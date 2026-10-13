@@ -963,6 +963,14 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
     connectRemoteItem.keyEquivalentModifierMask = [.command, .shift]
     connectRemoteItem.target = delegate
     wsMenu.addItem(connectRemoteItem)
+    // Client only (ClientOnlyMode): back to the wizard to run agents here.
+    // Hidden otherwise (refreshClientOnlyMenu).
+    let setUpLocalItem = NSMenuItem(title: L("Set Up Agents on This Mac…"),
+                                    action: #selector(ACAppDelegate.setUpLocalAgentsAction(_:)),
+                                    keyEquivalent: "")
+    setUpLocalItem.target = delegate
+    setUpLocalItem.isHidden = !ClientOnlyMode.isOn
+    wsMenu.addItem(setUpLocalItem)
     wsMenu.addItem(NSMenuItem.separator())
 
     let newTabItem = NSMenuItem(title: L("New tab"),
@@ -3716,7 +3724,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // (the source list of every profile — the standalone picker is gone);
         // before the base image exists, the setup window in `mainWindow` —
         // unless the first run chose This Mac, which needs neither.
-        if (imageManager.hasBaseImage && !profiles.isEmpty) || LocalMachineHost.shared.isHome {
+        if ClientOnlyMode.isOn {
+            // Client only: nothing local to show — land on the server picker.
+            // Closing it (Cancel) quits, like closing the last mirror window.
+            promptConnectRemoteHost()
+        } else if (imageManager.hasBaseImage && !profiles.isEmpty) || LocalMachineHost.shared.isHome {
             showUnifiedWindowAsHome()
             // Debug: exercise the option-click path (wizard over an open home)
             // without synthesizing a modifier-held click.
@@ -4346,6 +4358,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     w.dismissInfrastructureSheet()
                     if which == "newcluster" { w.showNewKubeCluster() } else { w.showNewRegistry() }
                     window = w.attachedSheet ?? w
+                case "connect":
+                    // The "Connect to Remote Bromure" window (client only's home).
+                    window = self.remoteConnectWindow
                 case "picker-sheet":
                     // The sheet on the first-run wizard (e.g. the This Mac
                     // no-sandbox warning).
@@ -4393,15 +4408,31 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 case "wizard":
                     // First-run wizard (doc/E2E hook): press its primary or
                     // secondary button, and report the step it's on.
+                    // button=reopen: client only's "Set Up Agents on This Mac…".
+                    if params["button"] as? String == "reopen" { self.setUpLocalAgentsAction(nil) }
+                    // button=close-connect / close-setup: close that window as
+                    // its close button would (client only quits with the last).
+                    if params["button"] as? String == "close-connect" {
+                        self.remoteConnectWindow?.performClose(nil)
+                        return ["ok": true, "clientOnly": ClientOnlyMode.isOn]
+                    }
+                    if params["button"] as? String == "close-setup" {
+                        self.mainWindow?.performClose(nil)
+                        return ["ok": true, "clientOnly": ClientOnlyMode.isOn]
+                    }
                     guard let wizard = self.onboarding else { return ["error": "no wizard on screen"] }
                     switch params["button"] as? String ?? "" {
                     case "primary":
                         switch wizard.step {
-                        case .welcome where wizard.mode == .thisMac:
+                        case .welcome where wizard.mode == .clientOnly:
+                            self.enterClientOnlyMode()
+                        case .welcome where wizard.usesThisMac:
                             // As the button: the no-sandbox warning first
                             // (answer it with button=consent-accept/-cancel).
                             LocalMachineHost.shared.confirmEnable(on: self.mainWindow) { ok in
-                                if ok { wizard.advanceFromWelcome() }
+                                guard ok else { return }
+                                wizard.advanceFromWelcome()
+                                if wizard.step == .installing { self.startInit(fromWizard: true) }
                             }
                         case .welcome:
                             wizard.advanceFromWelcome()
@@ -4418,9 +4449,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                             wizard.step = .done
                         case .done: self.leaveOnboarding()
                         }
-                    case "this-mac", "sandboxed":
+                    case "this-mac", "sandboxed", "both", "client-only":
                         // Welcome step: pick where agents run.
-                        wizard.mode = params["button"] as? String == "this-mac" ? .thisMac : .sandboxed
+                        switch params["button"] as? String {
+                        case "this-mac": wizard.mode = .thisMac
+                        case "both": wizard.mode = .both
+                        case "client-only": wizard.mode = .clientOnly
+                        default: wizard.mode = .sandboxed
+                        }
                     case "consent-accept", "consent-cancel":
                         // Answer the no-sandbox warning on the wizard's window.
                         guard let sheet = self.mainWindow?.attachedSheet
@@ -4449,7 +4485,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     var out: [String: Any] = ["ok": true, "step": "\(w?.step ?? wizard.step)",
                                               "findings": w?.findings.count ?? 0,
                                               "scanning": w?.scanning ?? false,
-                                              "mode": w?.mode == .thisMac ? "this-mac" : "sandboxed"]
+                                              "mode": Self.wizardModeName(w?.mode),
+                                              "clientOnly": ClientOnlyMode.isOn]
                     if let s = w?.signIn {
                         out["signIn"] = ["provider": s.provider.rawValue,
                                          "status": s.status ?? "",
@@ -7547,7 +7584,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// startup boot. Called at launch and whenever a profile is saved.
     @MainActor func reconcileBootLaunchAgent() {
         BootLaunchAgent.reconcile(
-            wantsStartupBoot: profiles.contains { $0.bootAtStartup },
+            wantsStartupBoot: !ClientOnlyMode.isOn && profiles.contains { $0.bootAtStartup },
             agentExecutable: Bundle.main.executableURL)
     }
 
@@ -7582,16 +7619,53 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
+    /// Quit once `closing` was the last window, when nothing on this Mac needs
+    /// the app to stay up. Client only: always (there's nothing local). A full
+    /// install quits only from a closing fat-client window, and only with no
+    /// VM running here and no scheduled automation that would need the app
+    /// to fire it — otherwise it stays in the menu bar as before. Remote
+    /// Access alone doesn't keep it up.
+    @MainActor private func quitIfNothingLeft(closing: NSWindow) {
+        guard !headless else { return }
+        let fromMirror = closing is RemoteHostWindow
+        guard ClientOnlyMode.isOn || fromMirror else { return }
+        // After the close has finished, so the window (and its sheets) are gone.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.quitPhase == .idle else { return }
+            let windowLeft = NSApp.windows.contains {
+                $0 !== closing && $0.isVisible && $0.sheetParent == nil
+                    && $0.styleMask.contains(.titled) && !($0 is NSPanel)
+            }
+            guard !windowLeft else { return }
+            if !ClientOnlyMode.isOn {
+                guard self.runningSessions.isEmpty, !self.anyBrowserVMsRunning,
+                      !self.scheduledAutomationStore.automations.contains(where: \.enabled)
+                else { return }
+            }
+            AppLog.stamp("quit: last window closed with nothing running here")
+            self.requestQuit(source: "last window closed")
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let win = notification.object as? NSWindow else { return }
         // Fat-client mirror window: drop the retained window + stop its poller.
         if let rw = win as? RemoteHostWindow {
             remoteHostWindows[rw.controller.host.id] = nil
             updateActivationPolicy()
+            quitIfNothingLeft(closing: win)
             return
         }
-        if win === remoteConnectWindow { remoteConnectWindow = nil; return }
-        if win === preferencesWindow { preferencesWindow = nil; return }
+        if win === remoteConnectWindow {
+            remoteConnectWindow = nil
+            quitIfNothingLeft(closing: win)
+            return
+        }
+        if win === preferencesWindow {
+            preferencesWindow = nil
+            quitIfNothingLeft(closing: win)
+            return
+        }
         // Registration throwaway window: route to its own teardown (destroys
         // the scratch VM + dir) instead of the normal per-profile session
         // cleanup, which would suspend/save state and could terminate the app.
@@ -7602,6 +7676,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if win === mainWindow {
             mainWindow = nil
             updateActivationPolicy()
+            quitIfNothingLeft(closing: win)
             return
         }
         if win === credentialApprovalsWindow {
@@ -7737,6 +7812,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             onCancelInstall: { [weak self] in self?.renderSetup() },
             onFinish: { [weak self] findings in self?.finishOnboarding(findings) },
             onDone: { [weak self] in self?.leaveOnboarding() },
+            onClientOnly: { [weak self] in self?.enterClientOnlyMode() },
             modelsHooks: wizardModelsHooks(),
             onCancelSignIn: { [weak self] in self?.cancelWizardSignIn() },
             onDismissSignIn: { [weak self] in self?.onboarding?.signIn = nil }))
@@ -9698,6 +9774,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let created = onboarding?.createdProfileID
         let wasNewWorkspace = onboarding?.purpose == .newWorkspace
         let choseThisMac = onboarding?.mode == .thisMac
+        // Back from client only: the wizard set up VMs and/or This Mac.
+        if ClientOnlyMode.isOn {
+            ClientOnlyMode.isOn = false
+            setupStatusItem()
+            reconcileBootLaunchAgent()
+            refreshClientOnlyMenu()
+        }
         onboarding?.agentsModel?.stopPolling()
         onboarding = nil
         if let w = mainWindow { w.close() }
@@ -12440,7 +12523,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let hc = NSHostingController(rootView: RemoteConnectView(model: model, onClose: { [weak self] in
             self?.remoteConnectWindow?.close()
             self?.remoteConnectWindow = nil
-        }, startInForm: existing != nil))
+        }, startInForm: existing != nil,
+           onSetUpLocal: ClientOnlyMode.isOn ? { [weak self] in self?.setUpLocalAgentsAction(nil) } : nil))
         let win = NSWindow(contentViewController: hc)
         win.title = "Connect to Remote Bromure"
         win.styleMask = [.titled, .closable]
@@ -12454,6 +12538,63 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     @objc func connectRemoteHostMenuAction(_ sender: Any?) {
         promptConnectRemoteHost()
+    }
+
+    /// The wizard's "Only as a client": no setup beyond this — open the
+    /// server picker, then drop the wizard (picker first, so closing the
+    /// wizard never finds the app windowless and quits).
+    @MainActor func enterClientOnlyMode() {
+        AppLog.stamp("client only: chosen in the wizard")
+        ClientOnlyMode.isOn = true
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        reconcileBootLaunchAgent()
+        refreshClientOnlyMenu()
+        promptConnectRemoteHost()
+        onboarding = nil
+        mainWindow?.close()
+    }
+
+    /// The wizard debug hook's name for a welcome-step mode.
+    static func wizardModeName(_ m: OnboardingWizardModel.Mode?) -> String {
+        switch m {
+        case .thisMac: return "this-mac"
+        case .both: return "both"
+        case .clientOnly: return "client-only"
+        default: return "sandboxed"
+        }
+    }
+
+    /// Show "Set Up Agents on This Mac…" only in client only. (A hidden item
+    /// is never validated, so validateMenuItem can't bring it back.)
+    @MainActor func refreshClientOnlyMenu() {
+        func walk(_ menu: NSMenu?) {
+            for item in menu?.items ?? [] {
+                if item.action == #selector(setUpLocalAgentsAction(_:)) {
+                    item.isHidden = !ClientOnlyMode.isOn
+                }
+                walk(item.submenu)
+            }
+        }
+        walk(NSApp.mainMenu)
+    }
+
+    /// Client only → back to the first-run wizard's "Where should your
+    /// agents run?". Client only stays on until the wizard finishes with VMs
+    /// and/or This Mac (leaveOnboarding); closing it midway changes nothing.
+    @MainActor @objc func setUpLocalAgentsAction(_ sender: Any?) {
+        if mainWindow != nil, onboarding != nil {
+            mainWindow?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        onboarding = nil
+        ensureInstallWindow()
+        renderSetup()
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     /// Debug: run a password login from inside the GUI app (via the embedded
@@ -14858,6 +14999,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// at the window-show sites (`attachWindow`, the picker opener).
     @MainActor
     func updateActivationPolicy() {
+        // Client only: never a menu-bar-only app (it quits with its last
+        // window instead), so the connect window keeps its Dock icon.
+        if ClientOnlyMode.isOn { NSApp.setActivationPolicy(.regular); return }
         // Fat-client mirror windows count as session UI: a pure fat client
         // must keep its Dock icon / ⌘Tab presence like any local session.
         let hasSessionUI = (unifiedWindow?.isVisible == true) || !profileWindows.isEmpty
@@ -14876,6 +15020,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// demoted to `.accessory`, so it must list running sessions + offer Quit.
     @MainActor
     func setupStatusItem() {
+        // Client only: nothing runs in the background, so no menu-bar item —
+        // the app quits with its last window instead.
+        guard statusItem == nil, !ClientOnlyMode.isOn else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             if let robot = BromureIcons.image("robot") {

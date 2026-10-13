@@ -40,6 +40,32 @@ final class OnboardingWizardModel {
         case sandboxed
         /// Directly on this Mac (LocalMachine.swift): no image, no VM.
         case thisMac
+        /// VMs plus This Mac: the sandboxed setup, with This Mac turned on.
+        case both
+        /// Nothing local: only mirror remote Bromure servers (ClientOnlyMode).
+        case clientOnly
+    }
+    /// Whether the VM card is ticked (alone or with This Mac).
+    var usesVMs: Bool { mode == .sandboxed || mode == .both }
+    /// Whether This Mac's card is ticked (alone or with VMs).
+    var usesThisMac: Bool { mode == .thisMac || mode == .both }
+    /// The VM and This Mac cards tick independently (at least one stays
+    /// ticked); the client-only card excludes both.
+    func toggleVMs() {
+        switch mode {
+        case .thisMac: mode = .both
+        case .both: mode = .thisMac
+        case .clientOnly: mode = .sandboxed
+        case .sandboxed: break
+        }
+    }
+    func toggleThisMac() {
+        switch mode {
+        case .sandboxed: mode = .both
+        case .both: mode = .sandboxed
+        case .clientOnly: mode = .thisMac
+        case .thisMac: break
+        }
     }
     var mode: Mode = .sandboxed
     /// The This Mac agents step's list (built when that step opens).
@@ -111,7 +137,8 @@ final class OnboardingWizardModel {
     var selectedCount: Int { findings.filter(\.include).count }
 
     /// Welcome → install (first run) or straight to the scan offer; This
-    /// Mac → its agents.
+    /// Mac → its agents. VMs plus This Mac take the sandboxed path (This
+    /// Mac's agents install from its row or the new-session screen).
     func advanceFromWelcome() {
         if mode == .thisMac {
             let local = LocalMachineHost.shared
@@ -169,6 +196,9 @@ struct OnboardingWizardView: View {
     let onFinish: ([ConfigScan.Finding]) -> Void
     /// Leave setup and land on the workspace home.
     let onDone: () -> Void
+    /// Welcome step, "Only as a client": skip the rest and open the server
+    /// picker (ClientOnlyMode).
+    var onClientOnly: () -> Void = {}
     /// Sign-in / log-out / model-list hooks for the Models step (nil hides
     /// the sign-in buttons — the pane still takes API keys).
     var modelsHooks: ModelsSubscriptionHooks? = nil
@@ -213,6 +243,8 @@ struct OnboardingWizardView: View {
         if model.purpose == .firstRun {
             s.append((.welcome, NSLocalizedString("Welcome", comment: "wizard step")))
         }
+        // Client only ends on the welcome step: Continue opens the server picker.
+        if model.mode == .clientOnly { return s }
         if model.mode == .thisMac {
             s.append((.agents, NSLocalizedString("Agents", comment: "wizard step")))
             s.append((.done, NSLocalizedString("Done", comment: "wizard step")))
@@ -366,22 +398,31 @@ struct OnboardingWizardView: View {
             heading(NSLocalizedString("Welcome to Bromure", comment: ""),
                     NSLocalizedString("Where should your coding agents run?", comment: "wizard welcome"))
             WizardModeCard(
-                selected: model.mode == .sandboxed,
+                selected: model.usesVMs,
                 symbol: "shield.lefthalf.filled", tint: .green,
                 title: NSLocalizedString("In sandboxed VMs", comment: "wizard mode"),
                 badge: NSLocalizedString("Recommended", comment: "wizard mode"),
                 detail: model.needsImage
                     ? NSLocalizedString("Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Needs a one-time image download.", comment: "wizard mode")
                     : NSLocalizedString("Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Your base image is ready.", comment: "wizard mode"),
-                action: { model.mode = .sandboxed })
+                multiple: true,
+                action: { model.toggleVMs() })
             WizardModeCard(
-                selected: model.mode == .thisMac,
+                selected: model.usesThisMac,
                 symbol: "desktopcomputer", tint: NativeMachine.tint,
                 title: NSLocalizedString("Directly on this Mac", comment: "wizard mode"),
                 badge: NativeMachine.notSandboxed,
                 detail: NSLocalizedString("No VM and no download: agents run as you, in your own folders, with your own tools and logins. Bromure orchestrates them — sessions, rooms, delegation, the board — but can’t contain them.", comment: "wizard mode"),
-                action: { model.mode = .thisMac })
-            Text(NSLocalizedString("You can have both: add a VM or turn This Mac on or off any time in Settings.", comment: "wizard welcome"))
+                multiple: true,
+                action: { model.toggleThisMac() })
+            WizardModeCard(
+                selected: model.mode == .clientOnly,
+                symbol: "network", tint: .blue,
+                title: NSLocalizedString("Only as a client", comment: "wizard mode"),
+                badge: NSLocalizedString("Nothing runs here", comment: "wizard mode"),
+                detail: NSLocalizedString("Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows.", comment: "wizard mode"),
+                action: { model.mode = .clientOnly })
+            Text(NSLocalizedString("Tick VMs, This Mac, or both. You can change this later: add a VM from the sidebar, or turn This Mac on or off in Settings.", comment: "wizard welcome"))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -565,17 +606,20 @@ struct OnboardingWizardView: View {
             Spacer()
             switch model.step {
             case .welcome:
-                Button(model.needsImage && model.mode == .sandboxed
+                Button(model.needsImage && model.usesVMs
                        ? NSLocalizedString("Get Started", comment: "wizard")
                        : NSLocalizedString("Continue", comment: "wizard")) {
+                    if model.mode == .clientOnly { onClientOnly(); return }
                     // This Mac goes on only past the no-sandbox warning.
-                    guard model.mode == .thisMac else {
+                    guard model.usesThisMac else {
                         model.advanceFromWelcome()
                         if model.step == .installing { onStartInstall() }
                         return
                     }
                     host.confirmEnable(on: NSApp.keyWindow) { ok in
-                        if ok { model.advanceFromWelcome() }
+                        guard ok else { return }
+                        model.advanceFromWelcome()
+                        if model.step == .installing { onStartInstall() }
                     }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -646,7 +690,8 @@ struct OnboardingWizardView: View {
 
 // MARK: - Mode cards (welcome step)
 
-/// One of the welcome step's two answers: a big radio card.
+/// One of the welcome step's answers: a big card. The VM and This Mac cards
+/// tick independently (`multiple`, a checkbox); client-only is a radio.
 private struct WizardModeCard: View {
     let selected: Bool
     let symbol: String
@@ -654,6 +699,7 @@ private struct WizardModeCard: View {
     let title: String
     let badge: String
     let detail: String
+    var multiple = false
     let action: () -> Void
 
     var body: some View {
@@ -681,7 +727,9 @@ private struct WizardModeCard: View {
                         .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                Image(systemName: multiple
+                      ? (selected ? "checkmark.square.fill" : "square")
+                      : (selected ? "checkmark.circle.fill" : "circle"))
                     .font(.system(size: 18))
                     .foregroundStyle(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
             }

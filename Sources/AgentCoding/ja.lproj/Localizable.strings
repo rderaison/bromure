@@ -4118,6 +4118,12 @@
 "Done once %1$@/%2$@ has it. If %1$@ moved on, %3$@ pulls, resolves conflicts and pushes." = "%1$@/%2$@ に反映された時点で完了です。%1$@ が先に進んでいる場合は、%3$@ がプルしてコンフリクトを解決し、プッシュします。";
 
 /* This Mac: agents without a sandbox (LocalMachine.swift) */
+"Only as a client" = "クライアントとしてのみ";
+"Nothing runs here" = "ここでは何も実行しません";
+"Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows." = "別の Mac の Bromure をこの Mac から使います（セッション、ワークスペース、ボード）。ダウンロードもメニューバー項目もなく、ウインドウを閉じるとアプリは終了します。";
+"Tick VMs, This Mac, or both. You can change this later: add a VM from the sidebar, or turn This Mac on or off in Settings." = "VM、この Mac、またはその両方を選びます。あとで変更できます：サイドバーから VM を追加するか、設定でこの Mac のオン／オフを切り替えます。";
+"Set Up Agents on This Mac…" = "この Mac でエージェントを設定…";
+"Run agents here too — in sandboxed VMs, directly on this Mac, or both" = "ここでもエージェントを実行します（サンドボックス化された VM、この Mac で直接、またはその両方）";
 "Coding agents and approvals" = "コーディングエージェントと承認";
 "Run agents without a sandbox?" = "サンドボックスなしでエージェントを実行しますか?";
 "Agents on This Mac run as you, with no VM around them. They can read, change or delete anything your account can: your files, SSH keys, cloud credentials, browser sessions and signed-in apps. None of Bromure’s protections apply to them — no credential swapping, guardrails, firewall, supply-chain, prompt-injection or PII scanning.\n\nIt also weakens your VMs. An agent in a sandboxed VM that may reach This Mac — by delegating to it or asking one of its sessions — can have an agent here do what its own sandbox prevents. A compromised or prompt-injected VM agent could use This Mac to escape. Workspaces set to reach “Every workspace” include This Mac; limit them in each workspace’s settings › General › Reach." = "「この Mac」のエージェントは VM に囲まれず、あなたとして実行されます。あなたのアカウントでできることはすべて、読み取り・変更・削除できます。ファイル、SSH 鍵、クラウドの認証情報、ブラウザのセッション、サインイン済みのアプリも含まれます。Bromure の保護は一切適用されません。認証情報の差し替え、ガードレール、ファイアウォール、サプライチェーン・プロンプトインジェクション・個人情報のスキャンはいずれも働きません。\n\nVM の安全性も下がります。「この Mac」に到達できるサンドボックス VM のエージェントは、作業を委任したりセッションに依頼したりすることで、自分のサンドボックスでは禁じられていることをここのエージェントに実行させられます。乗っ取られた、またはプロンプトインジェクションを受けた VM のエージェントが「この Mac」を使って脱出するおそれがあります。到達範囲が「すべてのワークスペース」のワークスペースには「この Mac」が含まれます。各ワークスペースの設定 › 一般 › 到達範囲で制限してください。";
@@ -4129,7 +4135,6 @@
 "Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Your base image is ready." = "各エージェントは使い捨ての Linux VM で動作します。ファイル、鍵、アカウントには手が届かず、認証情報はプロキシが送信時に差し替えるダミーとしてのみ渡されます。ベースイメージは準備済みです。";
 "Directly on this Mac" = "この Mac で直接";
 "No VM and no download: agents run as you, in your own folders, with your own tools and logins. Bromure orchestrates them — sessions, rooms, delegation, the board — but can’t contain them." = "VM もダウンロードも不要:エージェントはあなたとして、あなたのフォルダで、あなたのツールとログインを使って動作します。Bromure はセッション、ルーム、委任、ボードでエージェントを統括しますが、閉じ込めることはできません。";
-"You can have both: add a VM or turn This Mac on or off any time in Settings." = "両方使うこともできます:VM の追加や「この Mac」のオン/オフは設定からいつでも可能です。";
 "Pick your agents" = "エージェントを選択";
 "Each one installs from its maker, into your account on this Mac. You can add more later from This Mac in the sidebar." = "各エージェントは開発元のインストーラでこの Mac のあなたのアカウントにインストールされます。あとからサイドバーの「この Mac」で追加できます。";
 "This Mac is ready — start a session and pick an agent. Want isolation for some work? Add a VM from the sidebar any time." = "この Mac の準備ができました。セッションを開始してエージェントを選んでください。分離が必要な作業には、サイドバーからいつでも VM を追加できます。";

@@ -100,7 +100,9 @@ The rich client turns this Mac's copy of Bromure Agentic Coding — or **Bromure
 
 ### Connecting
 
-Open **Workspaces › Connect to Remote Bromure…** (⇧⌘K). The window sums up the choice: *"Mirror another Mac running Bromure — its grid, workspaces, tabs and automations. Sign in to reach your servers from anywhere, or add one directly by address on your LAN."* Both paths land in the same [mirror window](#the-mirror-window); they differ only in how the two devices find each other and authorize.
+Open **Workspaces › Connect to Remote Bromure…** (⇧⌘K). If you set this Mac up [only as a client](02-installation.mdx#only-as-a-client), the app opens on this window, and **Cancel** quits.
+
+Closing a mirror window quits the app when nothing else is left: no other window open, no VM running on this Mac, and no scheduled automation. Otherwise the app stays in the menu bar as usual. The window sums up the choice: *"Mirror another Mac running Bromure — its grid, workspaces, tabs and automations. Sign in to reach your servers from anywhere, or add one directly by address on your LAN."* Both paths land in the same [mirror window](#the-mirror-window); they differ only in how the two devices find each other and authorize.
 
 > **Note:** The SSH handshake adapts to the link: connect and handshake budgets scale with the measured round-trip time, so a high-latency link (hotel Wi-Fi, cellular, a continent away) connects slowly instead of timing out.
 

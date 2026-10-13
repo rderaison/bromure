@@ -4118,6 +4118,12 @@
 "Done once %1$@/%2$@ has it. If %1$@ moved on, %3$@ pulls, resolves conflicts and pushes." = "%1$@/%2$@ 包含它即完成。如果 %1$@ 已有新提交，%3$@ 会拉取、解决冲突并推送。";
 
 /* This Mac: agents without a sandbox (LocalMachine.swift) */
+"Only as a client" = "仅作为客户端";
+"Nothing runs here" = "此处不运行任何内容";
+"Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows." = "从这台 Mac 使用另一台 Mac 上的 Bromure——它的会话、工作区和看板。无需下载，没有菜单栏图标；关闭其窗口后应用即退出。";
+"Tick VMs, This Mac, or both. You can change this later: add a VM from the sidebar, or turn This Mac on or off in Settings." = "勾选 VM、此 Mac 或两者。之后可以更改：从边栏添加 VM，或在设置中打开或关闭此 Mac。";
+"Set Up Agents on This Mac…" = "在此 Mac 上设置智能体…";
+"Run agents here too — in sandboxed VMs, directly on this Mac, or both" = "也在这里运行智能体——在沙盒 VM 中、直接在此 Mac 上，或两者兼有";
 "Coding agents and approvals" = "编程智能体与审批";
 "Run agents without a sandbox?" = "在没有沙盒的情况下运行智能体?";
 "Agents on This Mac run as you, with no VM around them. They can read, change or delete anything your account can: your files, SSH keys, cloud credentials, browser sessions and signed-in apps. None of Bromure’s protections apply to them — no credential swapping, guardrails, firewall, supply-chain, prompt-injection or PII scanning.\n\nIt also weakens your VMs. An agent in a sandboxed VM that may reach This Mac — by delegating to it or asking one of its sessions — can have an agent here do what its own sandbox prevents. A compromised or prompt-injected VM agent could use This Mac to escape. Workspaces set to reach “Every workspace” include This Mac; limit them in each workspace’s settings › General › Reach." = "“此 Mac”上的智能体以你的身份运行,外面没有 VM。你的账户能做的一切,它们都能读取、修改或删除:你的文件、SSH 密钥、云凭证、浏览器会话和已登录的应用。Bromure 的任何防护都不适用于它们——没有凭证替换、防护规则、防火墙,也没有供应链、提示注入或个人信息扫描。\n\n它还会削弱你的 VM。沙盒 VM 中可访问“此 Mac”的智能体,可以通过向它委派任务或向它的会话发出请求,让这里的智能体去做其自身沙盒所禁止的事。被攻破或遭受提示注入的 VM 智能体可能借助“此 Mac”逃逸。访问范围设为“每个工作区”的工作区包含“此 Mac”;请在各工作区的设置 › 通用 › 访问范围中加以限制。";
@@ -4129,7 +4135,6 @@
 "Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Your base image is ready." = "每个代理都在一次性的 Linux VM 中工作。你的文件、密钥和账户都在它够不到的地方,凭据只会以代理服务器在出站时换回的假值送达。你的基础映像已就绪。";
 "Directly on this Mac" = "直接在此 Mac 上";
 "No VM and no download: agents run as you, in your own folders, with your own tools and logins. Bromure orchestrates them — sessions, rooms, delegation, the board — but can’t contain them." = "无需 VM,无需下载:代理以你的身份在你自己的文件夹中运行,使用你自己的工具和登录。Bromure 负责编排它们——会话、房间、委派、看板——但无法约束它们。";
-"You can have both: add a VM or turn This Mac on or off any time in Settings." = "两者可以兼得:随时在设置中添加 VM 或开关“此 Mac”。";
 "Pick your agents" = "选择你的代理";
 "Each one installs from its maker, into your account on this Mac. You can add more later from This Mac in the sidebar." = "每个代理都由其开发者安装到你在此 Mac 上的账户中。之后可在边栏的“此 Mac”中添加更多。";
 "This Mac is ready — start a session and pick an agent. Want isolation for some work? Add a VM from the sidebar any time." = "此 Mac 已就绪——开始一个会话并选择代理。某些工作需要隔离?随时可从边栏添加 VM。";

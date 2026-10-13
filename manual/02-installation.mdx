@@ -41,7 +41,7 @@ Because the published DMG is notarized, Gatekeeper opens it without warnings. If
 
 The first time you open the app, a setup window titled **Bromure Agentic Coding** opens instead of the main window. It is a six-step wizard: a column on the left lists the steps and marks the ones you've finished, the current step fills the right side, and the buttons for that step sit along the bottom.
 
-The wizard opens whenever the app has no base image yet, or has a base image but no machine (for example after a reinstall, or when the image was built from the command line). If the base image is already there, the **Install** step is left out of the list. The wizard doesn't open when the app is launched only to mirror a remote Mac (see [Remote Access & Clients](14-remote-access.mdx)) or as the windowless headless agent.
+The wizard opens whenever the app has no base image yet, or has a base image but no machine (for example after a reinstall, or when the image was built from the command line). If the base image is already there, the **Install** step is left out of the list. The wizard doesn't open when the app is launched only to mirror a remote Mac (see [Remote Access & Clients](14-remote-access.mdx)), when you chose [Only as a client](#only-as-a-client), or as the windowless headless agent.
 
 The steps are **Welcome**, **Install**, **Credentials**, **Choose**, **Models**, and **Done**.
 
@@ -51,9 +51,25 @@ The steps are **Welcome**, **Install**, **Credentials**, **Choose**, **Models**,
   <img src="images/onboarding-welcome.en.jpg" width="600" alt="The onboarding wizard on its Welcome step: a step list on the left (Welcome, Install, Credentials, Choose, Models, Done) over a landscape photo, the heading Welcome to Bromure with the subtitle Let's get started., a short explanation, and a Get Started button at the bottom right." />
 </p>
 
-The first step reads **Welcome to Bromure** — "Let's get started." A short paragraph explains that Bromure runs your coding agents inside disposable Linux VMs, and that the wizard will install the base image and then offer to bring over the credentials you already have on this Mac.
+The first step reads **Welcome to Bromure** and asks one question: **Where should your coding agents run?** Three cards answer it:
 
-Click **Get Started** (or press Return) to begin the install. If a base image is already present, the button reads **Continue** and takes you straight to the Credentials step.
+- **In sandboxed VMs** (recommended) — each agent works in a disposable Linux VM. This is the path the rest of this chapter describes.
+- **Directly on this Mac** — agents run as you, with no VM; see [This Mac (No Sandbox)](06f1-this-mac.mdx).
+- **Only as a client** — nothing runs on this Mac; see [Only as a client](#only-as-a-client) below.
+
+The first two are checkboxes: tick either or both. Ticking both runs this setup and turns This Mac on as well (past its no-sandbox warning). **Only as a client** excludes the other two.
+
+With VMs ticked, click **Get Started** (or press Return) to begin the install. If a base image is already present, the button reads **Continue** and takes you straight to the Credentials step.
+
+### Only as a client
+
+Pick **Only as a client** when this Mac only uses another Mac's Bromure (see [Mirroring a remote with the rich client](14-remote-access.mdx#mirroring-a-remote-with-the-rich-client)). Nothing is downloaded and no machine is created. From then on:
+
+- The app opens on **Connect to Remote Bromure**. **Cancel** there quits the app.
+- There is no menu-bar item, and no machine can start at login.
+- The app quits once you close its last window — the mirror, the connect window, or Settings.
+
+To run agents on this Mac after all, choose **Set Up Agents on This Mac…** in the connect window or the **Workspaces** menu. It reopens this wizard on the Welcome step; finishing it with VMs, This Mac or both leaves client-only mode, and the menu-bar item comes back. Close the wizard before the end and nothing changes.
 
 ### 2. Install
 
