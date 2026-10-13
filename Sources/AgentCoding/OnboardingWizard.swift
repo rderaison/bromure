@@ -29,8 +29,21 @@ final class OnboardingWizardModel {
         /// Review / add model providers (first run only — a new-workspace run
         /// inherits the global settings already in place).
         case models
+        /// This Mac chosen: install agents on the Mac itself.
+        case agents
         case done
     }
+
+    /// Where the agents run, picked on the welcome step (first run only).
+    enum Mode: Equatable {
+        /// Disposable Linux VMs: install the image, import credentials.
+        case sandboxed
+        /// Directly on this Mac (LocalMachine.swift): no image, no VM.
+        case thisMac
+    }
+    var mode: Mode = .sandboxed
+    /// The This Mac agents step's list (built when that step opens).
+    var agentsModel: MachineAgentsModel?
 
     /// Why the wizard is open. First run walks the whole flow; a
     /// new-workspace run (option-click on New Workspace) skips the welcome and
@@ -78,7 +91,9 @@ final class OnboardingWizardModel {
     enum StepState { case done, current, upcoming }
 
     /// Linear order used only for the rail's progress rendering.
-    private var order: [Step] { [.welcome, .installing, .scanOffer, .pick, .models, .done] }
+    private var order: [Step] {
+        mode == .thisMac ? [.welcome, .agents, .done] : [.welcome, .installing, .scanOffer, .pick, .models, .done]
+    }
 
     /// Whether this run shows the Models step: first run only.
     var showsModels: Bool { purpose == .firstRun }
@@ -95,8 +110,22 @@ final class OnboardingWizardModel {
     /// credential, yet it is plainly one of the items the user ticked.
     var selectedCount: Int { findings.filter(\.include).count }
 
-    /// Welcome → install (first run) or straight to the scan offer.
+    /// Welcome → install (first run) or straight to the scan offer; This
+    /// Mac → its agents.
     func advanceFromWelcome() {
+        if mode == .thisMac {
+            let local = LocalMachineHost.shared
+            if !local.enabled { local.enabled = true }
+            if agentsModel == nil {
+                let m = MachineAgentsModel(machineName: LocalMachineHost.displayName,
+                                           call: { meth, p, b in await local.control(meth, p, b, timeout: 30) })
+                m.onInstalledChange = { local.refreshAgents() }
+                m.startPolling()
+                agentsModel = m
+            }
+            step = .agents
+            return
+        }
         step = needsImage ? .installing : .scanOffer
     }
 
@@ -131,6 +160,7 @@ final class OnboardingWizardModel {
 
 struct OnboardingWizardView: View {
     @Bindable var model: OnboardingWizardModel
+    @State private var host = LocalMachineHost.shared
     /// Step 2's live install progress (reuses the existing installer view).
     let installProgress: InitProgressModel
     let onStartInstall: () -> Void
@@ -182,6 +212,11 @@ struct OnboardingWizardView: View {
         // `String` into `Text(label)`, and Text only auto-localizes a literal.
         if model.purpose == .firstRun {
             s.append((.welcome, NSLocalizedString("Welcome", comment: "wizard step")))
+        }
+        if model.mode == .thisMac {
+            s.append((.agents, NSLocalizedString("Agents", comment: "wizard step")))
+            s.append((.done, NSLocalizedString("Done", comment: "wizard step")))
+            return s
         }
         if model.needsImage {
             s.append((.installing, NSLocalizedString("Install", comment: "wizard step")))
@@ -308,6 +343,7 @@ struct OnboardingWizardView: View {
         case .scanOffer:  scanOffer
         case .pick:       pick
         case .models:     models
+        case .agents:     agents
         case .done:       done
         }
     }
@@ -322,18 +358,54 @@ struct OnboardingWizardView: View {
         }
     }
 
+    /// First the one real choice: where the agents run. Sandboxed VMs are
+    /// the default; This Mac is for people who want the orchestration
+    /// without the isolation (no image, no VM). Both can be had later.
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             heading(NSLocalizedString("Welcome to Bromure", comment: ""),
-                    NSLocalizedString("Let's get started.", comment: ""))
-            Text(model.needsImage
-                 ? NSLocalizedString("Bromure runs your coding agents inside disposable Linux VMs. First we'll install the base image, then optionally bring over the credentials you already have on this Mac.", comment: "")
-                 : NSLocalizedString("Bromure runs your coding agents inside disposable Linux VMs. Your base image is ready — next we can bring over the credentials you already have on this Mac.", comment: ""))
-                .font(.callout).foregroundStyle(.secondary)
+                    NSLocalizedString("Where should your coding agents run?", comment: "wizard welcome"))
+            WizardModeCard(
+                selected: model.mode == .sandboxed,
+                symbol: "shield.lefthalf.filled", tint: .green,
+                title: NSLocalizedString("In sandboxed VMs", comment: "wizard mode"),
+                badge: NSLocalizedString("Recommended", comment: "wizard mode"),
+                detail: model.needsImage
+                    ? NSLocalizedString("Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Needs a one-time image download.", comment: "wizard mode")
+                    : NSLocalizedString("Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Your base image is ready.", comment: "wizard mode"),
+                action: { model.mode = .sandboxed })
+            WizardModeCard(
+                selected: model.mode == .thisMac,
+                symbol: "desktopcomputer", tint: NativeMachine.tint,
+                title: NSLocalizedString("Directly on this Mac", comment: "wizard mode"),
+                badge: NativeMachine.notSandboxed,
+                detail: NSLocalizedString("No VM and no download: agents run as you, in your own folders, with your own tools and logins. Bromure orchestrates them — sessions, rooms, delegation, the board — but can’t contain them.", comment: "wizard mode"),
+                action: { model.mode = .thisMac })
+            Text(NSLocalizedString("You can have both: add a VM or turn This Mac on or off any time in Settings.", comment: "wizard welcome"))
+                .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer()
+            Spacer(minLength: 0)
         }
         .padding(28)
+    }
+
+    /// This Mac: pick and install agents, right here.
+    private var agents: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            heading(NSLocalizedString("Pick your agents", comment: "wizard agents"),
+                    NSLocalizedString("Each one installs from its maker, into your account on this Mac. You can add more later from This Mac in the sidebar.", comment: "wizard agents"))
+            if let m = model.agentsModel {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        UnsandboxedNote(machine: LocalMachineHost.displayName)
+                        MachineAgentsList(model: m)
+                    }
+                    .padding(.bottom, 8)
+                }
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 28)
     }
 
     private var installing: some View {
@@ -462,7 +534,9 @@ struct OnboardingWizardView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 30)).foregroundStyle(.green)
                 heading(NSLocalizedString("You're all set", comment: ""),
-                        model.summary.map(\.headline)
+                        model.mode == .thisMac
+                            ? NSLocalizedString("This Mac is ready — start a session and pick an agent. Want isolation for some work? Add a VM from the sidebar any time.", comment: "wizard done, This Mac")
+                            : model.summary.map(\.headline)
                             ?? (model.showsModels
                                 ? NSLocalizedString("Your first machine is ready — start a session and pick any agent.", comment: "")
                                 : NSLocalizedString("Enjoy — add credentials any time from a workspace's Credentials pane.", comment: "")))
@@ -491,11 +565,41 @@ struct OnboardingWizardView: View {
             Spacer()
             switch model.step {
             case .welcome:
-                Button(model.needsImage ? "Get Started" : "Continue") {
-                    model.advanceFromWelcome()
-                    if model.step == .installing { onStartInstall() }
+                Button(model.needsImage && model.mode == .sandboxed
+                       ? NSLocalizedString("Get Started", comment: "wizard")
+                       : NSLocalizedString("Continue", comment: "wizard")) {
+                    // This Mac goes on only past the no-sandbox warning.
+                    guard model.mode == .thisMac else {
+                        model.advanceFromWelcome()
+                        if model.step == .installing { onStartInstall() }
+                        return
+                    }
+                    host.confirmEnable(on: NSApp.keyWindow) { ok in
+                        if ok { model.advanceFromWelcome() }
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
+            case .agents:
+                Button(NSLocalizedString("Back", comment: "wizard")) { model.step = .welcome }
+                    .disabled(model.agentsModel?.busy == true)
+                let picked = model.agentsModel.map { m in
+                    m.agents.filter { m.selected.contains($0.id) && !$0.installed }.map(\.id)
+                } ?? []
+                if picked.isEmpty {
+                    Button(NSLocalizedString("Continue", comment: "wizard")) { model.step = .done }
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    // Installs keep going in the background; the sidebar's
+                    // This Mac row shows them landing.
+                    Button(picked.count == 1
+                           ? NSLocalizedString("Install & Continue", comment: "wizard")
+                           : String(format: NSLocalizedString("Install %d & Continue", comment: "wizard"), picked.count)) {
+                        model.agentsModel?.install(picked)
+                        model.step = .done
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.agentsModel?.busy == true)
+                }
             case .installing:
                 // The installer view owns its own cancel affordance on error.
                 EmptyView()
@@ -537,6 +641,59 @@ struct OnboardingWizardView: View {
         panel.showsHiddenFiles = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         model.addEnvFile(url)
+    }
+}
+
+// MARK: - Mode cards (welcome step)
+
+/// One of the welcome step's two answers: a big radio card.
+private struct WizardModeCard: View {
+    let selected: Bool
+    let symbol: String
+    let tint: Color
+    let title: String
+    let badge: String
+    let detail: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 14) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(tint.opacity(0.15))
+                    .frame(width: 40, height: 40)
+                    .overlay(Image(systemName: symbol)
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(tint))
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(title).font(.system(size: 14, weight: .semibold))
+                        Text(badge)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(tint.opacity(0.12)))
+                    }
+                    Text(detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18))
+                    .foregroundStyle(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.07) : Color.primary.opacity(0.03)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.08),
+                              lineWidth: selected ? 1.5 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

@@ -358,6 +358,13 @@ if [ -d "$FRAMEWORKS_DIR" ]; then
     done
 fi
 
+# Bromure AC carries Bromure Sidecar as "This Mac" (LocalMachine.swift),
+# signed inside-out here (hardened runtime + timestamp, for notarisation).
+if [ "$TARGET" = "bromure-ac" ]; then
+    swift build --build-system "$SWIFT_BUILD_SYSTEM" -c release --arch arm64 --product bromure-sidecar 2>&1
+    "$SCRIPT_DIR/scripts/embed-sidecar.sh" "$CONTENTS" "$BUILD_DIR" "$DEVELOPER_ID" --timestamp
+fi
+
 # The browser's sandboxed GPU renderer; Sidecar draws no VM and doesn't carry it.
 if [ "$TARGET" != "sidecar" ]; then
     bash "$SCRIPT_DIR/tools/gpu/embed-renderer-xpc.sh" "$CONTENTS" "$DEVELOPER_ID"

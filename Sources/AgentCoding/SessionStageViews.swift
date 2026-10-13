@@ -1592,6 +1592,10 @@ struct NewSessionView: View {
     /// Instructions to add to the agent's system prompt (nil: a server too
     /// old to apply them — no chip).
     let instructionStore: InstructionPresetStore?
+    /// Targets that are native machines (This Mac, a Sidecar Mac): no
+    /// sandbox — the footnote and the machine list say so, and an agent
+    /// that isn't there yet is installed when the session starts.
+    let nativeTargets: Set<UUID>
 
     struct RecentStart: Hashable {
         let profileID: UUID
@@ -1735,9 +1739,11 @@ struct NewSessionView: View {
          peerMentions: ((UUID) -> [PeerMention])? = nil,
          assignNickname: ((UUID, String) -> Void)? = nil,
          recentStarts: [RecentStart] = [],
-         instructionStore: InstructionPresetStore? = nil) {
+         instructionStore: InstructionPresetStore? = nil,
+         nativeTargets: Set<UUID> = []) {
         self.recentStarts = recentStarts
         self.instructionStore = instructionStore
+        self.nativeTargets = nativeTargets
         self.profiles = profiles
         self.runningIDs = runningIDs
         self.recentFolders = recentFolders
@@ -1888,10 +1894,19 @@ struct NewSessionView: View {
                             }
                         if recentStarts.count > 1 { recentStartsRow }
                         recentRow
+                        if nativeTargets.contains(profileID) {
+                            Label(String(format: NSLocalizedString("Runs directly on %@ — not sandboxed. The agent can reach your files, keys and signed-in accounts.", comment: "new session footnote, native machine"),
+                                         selectedProfile?.name ?? ""),
+                                  systemImage: "shield.slash.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(NativeMachine.tint)
+                                .multilineTextAlignment(.center)
+                        } else {
                         Text(Self.footnote)
                             .font(.system(size: 11.5))
                             .foregroundStyle(.tertiary)
                             .multilineTextAlignment(.center)
+                        }
                     }
                     Spacer(minLength: 48)
                 }
@@ -2252,6 +2267,8 @@ struct NewSessionView: View {
                                 .font(.system(size: 13, weight: selected ? .semibold : .medium))
                             Text(configured
                                  ? NSLocalizedString("Ready", comment: "new session agent")
+                                 : nativeTargets.contains(profileID)
+                                 ? NSLocalizedString("Installs when you start", comment: "new session agent, native machine")
                                  : t == .omp
                                  ? NSLocalizedString("Pick a model provider when it starts", comment: "new session agent")
                                  : NSLocalizedString("Sign in when it starts", comment: "new session agent"))
@@ -2287,16 +2304,21 @@ struct NewSessionView: View {
                     Button {
                         profileID = p.id; machinePopover = false
                     } label: {
+                        let native = nativeTargets.contains(p.id)
                         HStack(spacing: 10) {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color(hex: p.color.hexInUI).opacity(running ? 0.9 : 0.35))
+                                .fill(native ? NativeMachine.tint.opacity(0.85)
+                                             : Color(hex: p.color.hexInUI).opacity(running ? 0.9 : 0.35))
                                 .frame(width: 26, height: 26)
-                                .overlay(Image(systemName: "desktopcomputer")
+                                .overlay(Image(systemName: native ? "shield.slash.fill" : "desktopcomputer")
                                     .font(.system(size: 12, weight: .medium)).foregroundStyle(.white))
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(p.name).font(.system(size: 13, weight: p.id == profileID ? .semibold : .medium))
-                                Text(p.allToolSpecs.map { $0.tool.displayName }.joined(separator: " · "))
-                                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                                Text(native ? NativeMachine.notSandboxed
+                                            : p.allToolSpecs.map { $0.tool.displayName }.joined(separator: " · "))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(native ? AnyShapeStyle(NativeMachine.tint) : AnyShapeStyle(.secondary))
+                                    .lineLimit(1)
                             }
                             Spacer(minLength: 0)
                             if p.id == profileID {

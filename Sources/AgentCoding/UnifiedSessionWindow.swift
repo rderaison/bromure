@@ -517,7 +517,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             onSelectConnector: { _ in ConnectorWindowController.show() },
             onConnectorAction: { id, action in ConnectorWindowController.perform(id, action) },
             onRewindHome: { [weak self] id in self?.showRewindHome(id) },
-            onFleet: { [weak self] id, action in self?.acDelegate?.fleetAction(id, action, on: self) })
+            onFleet: { [weak self] id, action in self?.acDelegate?.fleetAction(id, action, on: self) },
+            onMachine: { [weak self] id, action in self?.nativeMachineAction(id, action) })
         // Native machines asking to join this Mac's fleet.
         fleetPrompter = FleetAdmissionPrompter(
             model: listModel, hostName: { nil }, window: { [weak self] in self },
@@ -2009,8 +2010,12 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             .filter { $0.state == .running || $0.state == .booting }.map(\.id))
         let store = delegate.homeSessionStore
         // Attached machines are targets too (the new session opens there).
+        let local = LocalMachineHost.shared
         let machines = delegate.attachedMachines.values.filter(\.connected)
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .sorted {
+                if local.isThisMac($0.id) != local.isThisMac($1.id) { return local.isThisMac($0.id) }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
         let view = NewSessionView(
             profiles: delegate.profiles + machines.map(\.profile),
             runningIDs: running,
@@ -2054,7 +2059,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 await delegate?.listGuestFolders(profileID: pid, path: path)
             },
             readyTools: { [weak delegate] p in
-                // A plain Mac runs whatever agent its user installed.
+                // This Mac: what's installed (the rest install on start);
+                // another plain Mac runs whatever agent its user installed.
+                if LocalMachineHost.shared.isThisMac(p.id), let have = LocalMachineHost.shared.installedAgents {
+                    return Set(have.compactMap(Profile.Tool.init(rawValue:)))
+                }
                 if delegate?.attachedMachines[p.id] != nil { return Set(Profile.Tool.allCases) }
                 return p.agentsReadyToStart(ModelSettingsStore.shared.effective(for: p),
                                      subscribed: delegate?.subscribedProviders(for: p) ?? [])
@@ -2067,7 +2076,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             },
             recentStarts: NewSessionView.RecentStart.from(delegate.allSessionRecords,
                                                           profiles: delegate.profiles),
-            instructionStore: delegate.instructionPresetStore)
+            instructionStore: delegate.instructionPresetStore,
+            nativeTargets: Set(machines.map(\.id)))
         showSessionOverlay(view)
         if let room, let name = delegate.agentRoomStore.room(room)?.name {
             showRoomBanner(name)
@@ -2307,20 +2317,49 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
 
     // MARK: Attached machines
 
+    /// A native machine row's action (This Mac's before it attached: nil).
+    func nativeMachineAction(_ id: UUID?, _ action: NativeMachineAction) {
+        guard let delegate = acDelegate else { return }
+        switch action {
+        case .newSession:
+            guard let id else { return }
+            showNewSession(on: id)
+        case .manageAgents:
+            delegate.showMachineAgents(id)
+        case .turnOff:
+            delegate.confirmTurnOffThisMac(on: self)
+        case .turnOn:
+            LocalMachineHost.shared.confirmEnable(on: self)
+        }
+    }
+
+    /// The new-session screen with machine `id` picked as the target.
+    func showNewSession(on id: UUID) {
+        UserDefaults.standard.set(id.uuidString, forKey: NewSessionView.lastProfileKey)
+        showNewSession()
+    }
+
     /// A new session on an attached machine: started there, selected once
-    /// the machine lists it (its next poll).
+    /// the machine lists it (its next poll). An agent This Mac doesn't have
+    /// yet is installed first (the Agents window, its install under way).
     private func startOnMachine(_ machine: AttachedMachine, _ req: AgentSessionEngine.NewSessionRequest,
                                 room: UUID? = nil) {
+        let local = LocalMachineHost.shared
+        if local.isThisMac(machine.id), let installed = local.installedAgents,
+           !installed.contains(req.tool.rawValue) {
+            acDelegate?.showMachineAgents(machine.id, install: [req.tool.rawValue])
+            return
+        }
         var body: [String: Any] = ["profile": machine.id.uuidString, "tool": req.tool.rawValue, "cwd": req.cwd]
         if let c = req.cloneURL, !c.isEmpty { body["cloneURL"] = c }
         if let m = req.openingMessage, !m.isEmpty { body["message"] = m }
         let wire = req.attachments.filter { $0.folder == nil }.map(\.wireDictionary)
         if !wire.isEmpty { body["attachments"] = wire }
         Task { @MainActor [weak self, weak machine] in
-            guard let machine,
-                  let r = await machine.control("POST", "/agent-sessions/start", body, timeout: 60),
-                  let id = (r.json["id"] as? String).flatMap(UUID.init(uuidString:)) else {
-                NSSound.beep()
+            guard let machine else { return }
+            let r = await machine.control("POST", "/agent-sessions/start", body, timeout: 60)
+            guard let r, let id = (r.json["id"] as? String).flatMap(UUID.init(uuidString:)) else {
+                self?.machineStartFailed(machine, tool: req.tool, error: r?.json["error"] as? String)
                 return
             }
             // Started from a room ("Add to Room"): into it, and back to its grid.
@@ -2333,6 +2372,25 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
             self?.selectSession(id)
+        }
+    }
+
+    /// Say why a start on a machine failed (it used to only beep); a missing
+    /// agent gets an Install button.
+    private func machineStartFailed(_ machine: AttachedMachine, tool: Profile.Tool, error: String?) {
+        let alert = NSAlert()
+        alert.messageText = String(format: NSLocalizedString("Couldn’t start %@ on %@", comment: "machine start"),
+                                   tool.displayName, machine.shownName)
+        alert.informativeText = error ?? String(format: NSLocalizedString("%@ didn’t answer. Try again in a moment.", comment: "machine start"),
+                                                machine.shownName)
+        let missing = error?.contains("isn't installed") == true
+        if missing {
+            alert.addButton(withTitle: String(format: NSLocalizedString("Install %@", comment: "machine start"), tool.displayName))
+            alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
+        }
+        alert.beginSheetModal(for: self) { [weak self] resp in
+            guard missing, resp == .alertFirstButtonReturn else { return }
+            self?.acDelegate?.showMachineAgents(machine.id, install: [tool.rawValue])
         }
     }
 
@@ -2626,6 +2684,14 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                                      title: String(format: NSLocalizedString("Branches on %@", comment: "branches window title"), m.name),
                                      icon: "arrow.triangle.branch", tint: .purple, keywords: "worktrees git stale native") { [weak self] in
                 self?.acDelegate?.branchesWindows.open(profileID: m.id)
+            })
+            // A native machine's settings are its agents.
+            items.append(PaletteItem(section: .machines,
+                                     title: String(format: NSLocalizedString("“%@” Settings…", comment: "session menu: machine settings"), m.shownName),
+                                     subtitle: NSLocalizedString("Coding agents and approvals", comment: "palette: native machine settings"),
+                                     icon: "gearshape.fill", tint: NativeMachine.tint,
+                                     keywords: "settings configure agents install approvals native") {
+                delegate.sidebarEditProfile(m.id)
             })
         }
         for p in delegate.profiles {
@@ -3853,6 +3919,8 @@ struct SessionSidebar: View {
     var onRewindHome: (Profile.ID) -> Void = { _ in }
     /// Admit, remove (block) or unblock a native machine.
     var onFleet: (UUID, FleetAction) -> Void = { _, _ in }
+    /// A native machine's own actions (nil: This Mac before it attached).
+    var onMachine: (UUID?, NativeMachineAction) -> Void = { _, _ in }
     /// The search text lives on the model (the debug hooks set it too).
     private var sessionFilter: String {
         get { model.sidebarFilter }
@@ -4022,20 +4090,28 @@ struct SessionSidebar: View {
     @ViewBuilder
     private var nativeSection: some View {
         let rows = model.profileRows.filter { model.machineIDs.contains($0.id) }
-        if !rows.isEmpty || !model.pendingMachines.isEmpty || !model.blockedMachines.isEmpty {
+        let placeholder = model.thisMacPlaceholder
+        if !rows.isEmpty || placeholder != nil || !model.pendingMachines.isEmpty || !model.blockedMachines.isEmpty {
             SidebarSectionHeader(title: NativeMachine.sectionTitle,
                                  narrowTitle: NativeMachine.sectionNarrowTitle,
                                  expanded: model.nativeExpanded,
                                  badges: [(rows.filter { $0.state == .running }.count, .orange)],
                                  count: rows.count,
-                                 help: NSLocalizedString("Macs whose agents run natively — not sandboxed — attached with Bromure Agent Host", comment: "sidebar"),
+                                 help: NSLocalizedString("This Mac and other Macs whose agents run natively — not sandboxed", comment: "sidebar"),
                                  onTitle: { withAnimation(.easeInOut(duration: 0.15)) { model.nativeExpanded.toggle() } })
             if model.nativeExpanded {
+                if let placeholder {
+                    ThisMacPlaceholderRow(status: placeholder, onAction: { onMachine(nil, $0) })
+                }
                 ForEach(rows) { row in
+                    let thisMac = row.id == model.thisMacID
                     NativeMachineSection(row: row,
                                          entry: model.entries.first { $0.id == row.id },
+                                         isThisMac: thisMac,
+                                         needsAgents: thisMac && model.thisMacAgents?.isEmpty == true,
                                          onSelectTab: onSelectTab,
-                                         onRemove: { onFleet(row.id, .block) })
+                                         onRemove: { onFleet(row.id, .block) },
+                                         onAction: { onMachine(row.id, $0) })
                 }
                 ForEach(model.pendingMachines) { m in
                     FleetAdmissionRow(machine: m, blocked: false, onAction: { onFleet(m.id, $0) })
@@ -5011,27 +5087,20 @@ private struct ControlMenu: View {
 private struct NativeMachineSection: View {
     let row: SessionListModel.ProfileRow
     var entry: SessionListModel.VMEntry?
+    /// The Mac this app runs on (LocalMachine.swift): a desktop, not a
+    /// laptop glyph, and it is turned off rather than removed.
+    var isThisMac = false
+    /// No agent installed yet: the row says how to get one.
+    var needsAgents = false
     let onSelectTab: (Profile.ID, Int) -> Void
     var onRemove: () -> Void = {}
+    var onAction: (NativeMachineAction) -> Void = { _ in }
     @State private var hovering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(NativeMachine.tint.opacity(row.state == .off ? 0.08 : 0.15))
-                    .frame(width: 24, height: 24)
-                    .overlay(RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(NativeMachine.tint.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                    .overlay(Image(systemName: "laptopcomputer")
-                        .font(.system(size: 12))
-                        .foregroundStyle(NativeMachine.tint.opacity(row.state == .off ? 0.5 : 1)))
-                    .overlay(alignment: .bottomTrailing) {
-                        NativeMachineBadge(size: 8)
-                            .padding(1)
-                            .background(Circle().fill(Color.acSidebar))
-                            .offset(x: 4, y: 4)
-                    }
+                NativeMachineIcon(symbol: isThisMac ? "desktopcomputer" : "laptopcomputer", dimmed: row.state == .off)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(row.name)
                         .font(.system(size: 13, weight: .semibold))
@@ -5043,6 +5112,17 @@ private struct NativeMachineSection: View {
                         .foregroundStyle(row.state == .off ? AnyShapeStyle(.tertiary) : AnyShapeStyle(NativeMachine.tint))
                 }
                 Spacer(minLength: 4)
+                if hovering, row.state != .off {
+                    Button { onAction(.newSession) } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help(String(format: NSLocalizedString("New session on %@", comment: "native machine"), row.name))
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -5052,9 +5132,40 @@ private struct NativeMachineSection: View {
             .onHover { hovering = $0 }
             .help(NativeMachine.help(row.name))
             .contextMenu {
-                Button(role: .destructive, action: onRemove) {
-                    Label(NSLocalizedString("Remove from Fleet…", comment: "native machine"), systemImage: "xmark.shield")
+                Button { onAction(.newSession) } label: {
+                    Label(NSLocalizedString("New Session…", comment: "native machine"), systemImage: "plus.bubble")
                 }
+                .disabled(row.state == .off)
+                Button { onAction(.manageAgents) } label: {
+                    Label(NSLocalizedString("Manage Agents…", comment: "native machine"), systemImage: "square.and.arrow.down.on.square")
+                }
+                .disabled(row.state == .off)
+                Divider()
+                if isThisMac {
+                    Button { onAction(.turnOff) } label: {
+                        Label(NSLocalizedString("Turn Off This Mac…", comment: "native machine"), systemImage: "power")
+                    }
+                } else {
+                    Button(role: .destructive, action: onRemove) {
+                        Label(NSLocalizedString("Remove from Fleet…", comment: "native machine"), systemImage: "xmark.shield")
+                    }
+                }
+            }
+
+            if needsAgents, row.state != .off {
+                Button { onAction(.manageAgents) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle.fill")
+                        Text(NSLocalizedString("Install a coding agent…", comment: "native machine"))
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(NativeMachine.tint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 30)
             }
 
             if let entry {
@@ -5072,6 +5183,77 @@ private struct NativeMachineSection: View {
                     }
                 }
                 .padding(.leading, 14)
+            }
+        }
+    }
+}
+
+/// What a native machine's row can ask for.
+enum NativeMachineAction {
+    case newSession
+    case manageAgents
+    /// This Mac only: stop hosting agents here (Settings › This Mac).
+    case turnOff
+    /// This Mac only: turn it back on, or try again after a failure.
+    case turnOn
+}
+
+/// A native machine's tile: its glyph on a dashed orange plate, with the
+/// unsandboxed badge.
+private struct NativeMachineIcon: View {
+    let symbol: String
+    var dimmed = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6)
+            .fill(NativeMachine.tint.opacity(dimmed ? 0.08 : 0.15))
+            .frame(width: 24, height: 24)
+            .overlay(RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(NativeMachine.tint.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+            .overlay(Image(systemName: symbol)
+                .font(.system(size: 12))
+                .foregroundStyle(NativeMachine.tint.opacity(dimmed ? 0.5 : 1)))
+            .overlay(alignment: .bottomTrailing) {
+                NativeMachineBadge(size: 8)
+                    .padding(1)
+                    .background(Circle().fill(Color.acSidebar))
+                    .offset(x: 4, y: 4)
+            }
+    }
+}
+
+/// This Mac while it isn't attached yet: starting, served by the
+/// standalone Sidecar, or failing — so the row is there from the first
+/// launch on and never silently missing.
+private struct ThisMacPlaceholderRow: View {
+    let status: String
+    let onAction: (NativeMachineAction) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            NativeMachineIcon(symbol: "desktopcomputer", dimmed: true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(LocalMachineHost.displayName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(.tertiary)
+                Text(status)
+                    .font(.system(size: 10))
+                    .lineLimit(1)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .contentShape(Rectangle())
+        .help(status)
+        .contextMenu {
+            Button { onAction(.turnOn) } label: {
+                Label(NSLocalizedString("Try Again", comment: "native machine"), systemImage: "arrow.clockwise")
+            }
+            Button { onAction(.turnOff) } label: {
+                Label(NSLocalizedString("Turn Off This Mac…", comment: "native machine"), systemImage: "power")
             }
         }
     }

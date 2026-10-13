@@ -1,0 +1,81 @@
+---
+title: "This Mac (No Sandbox)"
+description: "Running agents directly on your Mac, beside the VMs: choosing it at first run, installing agents, approvals, what it can and can't protect, and turning it off."
+order: 6.65
+---
+
+# This Mac (No Sandbox)
+
+Bromure Agentic Coding normally runs every agent inside a disposable Linux VM (see [Machines](06f-machines.mdx)). **This Mac** is the other option: agents run directly on your Mac, as you, in your own folders, with your own tools and logins — no VM, no base image to download.
+
+You keep everything Bromure adds around the agents: the sessions home and chat, rooms, delegation between agents, the Switchboard, branches, coding tasks and automations. What you give up is the sandbox.
+
+> **Warning:** An agent on This Mac can read and change anything your macOS account can — your files, SSH keys, cloud credentials, signed-in apps. Bromure orchestrates it but can't contain it, and the protections that live in the VM's network path (credential swapping, guardrails, the firewall, supply-chain and prompt-injection scanning, PII protection, tracing) don't apply. For code or prompts you don't fully trust, use a VM.
+
+## Turning it on
+
+This Mac is off until you turn it on, and every way of turning it on — choosing it at first run, or **Settings › This Mac** — first shows the same warning, **Run agents without a sandbox?** It spells out what you give up:
+
+- Agents on This Mac can read, change or delete anything your account can, and none of Bromure's protections apply to them.
+- It weakens your VMs too. An agent in a sandboxed VM that may reach This Mac — by delegating to it or asking one of its sessions — can have an agent here do what its own sandbox prevents, so a compromised or prompt-injected VM agent could use This Mac to escape.
+
+**Cancel** is the default button; **Turn On Without a Sandbox** turns it on.
+
+> **Warning:** Reach is how a VM gets to This Mac. A workspace set to reach **Every workspace** (the setting of workspaces created before Reach existed) includes This Mac. If you keep This Mac on, open each workspace's settings › **General** › **Reach**, turn off **Every workspace**, and tick only the workspaces it needs — leaving This Mac unticked. New workspaces reach nothing until you tick something. See [General](07-settings/general.mdx).
+
+## Choosing it at first run
+
+The first-run wizard opens on one question: **Where should your coding agents run?**
+
+- **In sandboxed VMs** (recommended) — the full setup: the base image download, the credential import and the Models step, then a first VM.
+- **Directly on this Mac** — **Continue** shows the warning first; past it, two short steps: **Agents** (tick the agents to install) and **Done**. Nothing is downloaded but the agents you pick, and the app opens on a new session aimed at This Mac. Cancel the warning and you stay on the first step.
+
+You can have both: add a VM later with **+** next to **Virtual Machines** in the sidebar (the first one installs the base image then), and turn This Mac on or off any time in **Settings › This Mac**.
+
+## In the sidebar
+
+This Mac is listed under **Native Machines**, beside the Virtual Machines section, with an orange desktop icon and the slashed-shield badge. Everything that runs on it carries the same cue: a dashed orange ring on its sessions, **Not sandboxed** in their header, an orange chip on the new-session screen, and a footnote under the composer: "Runs directly on This Mac — not sandboxed."
+
+- **+** (on hover) starts a new session on This Mac.
+- **Install a coding agent…** appears under it while no agent is installed.
+- Its context menu has **New Session…**, **Manage Agents…** and **Turn Off This Mac…**.
+
+While it is starting, or when something keeps it from running, the row is still there, dimmed, with the reason under its name.
+
+## Installing agents
+
+**Manage Agents…** opens **Coding Agents on This Mac** — so does **Settings…** wherever it names This Mac (a session's menu, the toolbar's machine menu, ⌘K), since a native machine has no workspace settings of its own. It lists Claude Code, Codex, Grok Build, Kimi Code and Oh My Pi, each with its install state.
+
+- Tick the agents you want and choose **Install**. Each one is installed by its maker's own one-line installer into your account (for example `~/.local/bin`); Bromure doesn't bundle or host any of them. Progress shows on each card, with **Show Log** for the installer's output.
+- **Update** runs the maker's installer again for the latest version.
+- **Look Again** re-checks after you installed an agent yourself from a terminal.
+
+You don't have to install first: pick an agent that isn't installed on the new-session screen ("Installs when you start"), press **Start**, and the window opens with that install under way.
+
+Claude Code is fully integrated (live status, chat, rooms and delegation); the other agents run in sessions with a terminal and the rest of the orchestration.
+
+## Approvals
+
+Each installed agent has an **Approvals** menu:
+
+- **Ask before acting** — the agent's own default.
+- **Auto mode (asks only when risky)** — Claude Code and Grok Build; Kimi Code's is **Ask only when needed**, and Codex's **Never ask, keep Codex's sandbox** keeps Codex's own command sandbox.
+- **Never ask, no limits** — asks for confirmation first, because on This Mac nothing stands between the agent and your account.
+
+The choice applies to sessions started or resumed from then on.
+
+## Signing in
+
+An agent on This Mac signs in the way it would in a terminal: the session's chat shows the agent's own sign-in, and the credential is stored in the agent's own files on your Mac. Bromure never sees it and can't swap or revoke it for you.
+
+## Turning it off
+
+**Settings › This Mac › Run agents directly on this Mac**, or **Turn Off This Mac…** in the sidebar. This Mac leaves the sidebar and new sessions start only in VMs. Agents already running keep running in the background and come back when you turn it on again.
+
+Quitting the app works the same way: agents on This Mac keep running and reappear on the next launch.
+
+## Bromure Sidecar
+
+This Mac is the engine of Bromure Sidecar (the menu-bar app that hosts agents on a plain Mac), built into this app. If the standalone Bromure Sidecar app is already running on the Mac, Bromure leaves the Mac to it (the row says **Served by Bromure Sidecar**); its agents show up the same way once it is attached to this app. Use the standalone app when the Mac's agents should be reachable from a Bromure server elsewhere; use This Mac when this app is where you work.
+
+Other devices connected to this Mac's Bromure (the iPhone, iPad and Vision Pro clients, or another Mac's mirror window) see This Mac under its real name, as a native machine.

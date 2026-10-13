@@ -8,7 +8,10 @@ import Foundation
 /// same socket refuses to talk). The server outlives the app, so agents keep
 /// running across an app restart or update.
 enum Tmux {
-    static let socketName = "bromure-agent-host"
+    /// `BROMURE_SIDECAR_TMUX_SOCKET`: a server of its own (an isolated test
+    /// instance must never reach the user's live agents).
+    static let socketName = ProcessInfo.processInfo.environment["BROMURE_SIDECAR_TMUX_SOCKET"]
+        .flatMap { $0.isEmpty ? nil : $0 } ?? "bromure-agent-host"
     static let session = "bromure"
 
     /// The bundled tmux (Contents/MacOS/tmux); a dev build run straight from

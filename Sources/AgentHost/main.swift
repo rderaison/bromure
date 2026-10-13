@@ -8,6 +8,8 @@ import AppKit
 //   __menu-shot <png>  the menu's header row and the menu-bar mark, drawn offscreen
 //   __agents           the Manage Agents window alone (no services started)
 //   __remote-menu      what a plain SSH login gets: a terminal on the agents
+//   __embedded <pid>   "This Mac" inside Bromure AC (EmbeddedHost): no menu
+//                      bar, attached to that app, exits when it does
 //   claude [args…]     start Claude here as a hosted session and attach
 //                      (also as `bromure-claude`, a link to this binary)
 // No arguments: the menu-bar app.
@@ -87,6 +89,9 @@ if args.count >= 2 {
             app.run()
         }
         exit(0)
+    case "__embedded":
+        // Inside Bromure AC, as "This Mac" (see EmbeddedHost).
+        EmbeddedHost.run(parent: args.count > 2 ? pid_t(args[2]) ?? getppid() : getppid())
     case "claude":
         exit(Launcher.runClaude(args: Array(args.dropFirst(2))))
     default:

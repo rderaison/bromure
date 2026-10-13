@@ -1821,7 +1821,25 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// session's state changes. No-op until the unified window exists.
     func refreshSidebar() {
         guard let w = unifiedWindow else { return }
-        let machines = attachedMachines.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // This Mac first, then the other native machines by name.
+        let local = LocalMachineHost.shared
+        let machines = attachedMachines.values.sorted {
+            if local.isThisMac($0.id) != local.isThisMac($1.id) { return local.isThisMac($0.id) }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+        let thisMac = machines.first { local.isThisMac($0.id) }?.id
+        if w.listModel.thisMacID != thisMac { w.listModel.thisMacID = thisMac }
+        let placeholder: String? = {
+            guard thisMac == nil else { return nil }
+            switch local.state {
+            case .off: return nil
+            case .starting, .running: return NSLocalizedString("Starting…", comment: "This Mac")
+            case .external: return NSLocalizedString("Served by Bromure Sidecar", comment: "This Mac")
+            case .unavailable(let why): return why
+            }
+        }()
+        if w.listModel.thisMacPlaceholder != placeholder { w.listModel.thisMacPlaceholder = placeholder }
+        if w.listModel.thisMacAgents != local.installedAgents { w.listModel.thisMacAgents = local.installedAgents }
         w.listModel.profileRows = profiles.map { p in
             SessionListModel.ProfileRow(
                 id: p.id,
@@ -1830,7 +1848,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 state: runState(for: p),
                 compromised: SessionDisk.isCompromised(profile: p, store: store))
         } + machines.map { m in
-            SessionListModel.ProfileRow(id: m.id, name: m.name, accentHex: m.accentHex,
+            SessionListModel.ProfileRow(id: m.id, name: m.shownName, accentHex: m.accentHex,
                                         state: m.connected ? .running : .off, compromised: false)
         }
         // Attached machines: a row always, a tab entry while connected (its
@@ -1850,7 +1868,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             w.listModel.entries.removeAll { former.contains($0.id) || ids.contains($0.id) }
             for m in machines where m.connected {
                 w.listModel.entries.append(SessionListModel.VMEntry(
-                    id: m.id, name: m.name, accentHex: m.accentHex, model: m.tabsModel))
+                    id: m.id, name: m.shownName, accentHex: m.accentHex, model: m.tabsModel))
             }
         }
         refreshHomeSessions()
@@ -1925,6 +1943,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     // Id-based wrappers so the sidebar's ⋯ menu can drive the Profile-typed
     // handlers without holding the Profile itself.
     func sidebarEditProfile(_ id: Profile.ID) {
+        // A native machine (This Mac, a Sidecar Mac) has no workspace to
+        // edit: its settings are its agents — the Agents window.
+        if attachedMachines[id] != nil { showMachineAgents(id); return }
         if let p = profiles.first(where: { $0.id == id }) { openEditorWindow(editing: p) }
     }
     func sidebarDuplicateProfile(_ id: Profile.ID) {
@@ -3693,8 +3714,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if !headless {
         // Pick the right initial home: with a base image, the unified window
         // (the source list of every profile — the standalone picker is gone);
-        // before the base image exists, the setup window in `mainWindow`.
-        if imageManager.hasBaseImage && !profiles.isEmpty {
+        // before the base image exists, the setup window in `mainWindow` —
+        // unless the first run chose This Mac, which needs neither.
+        if (imageManager.hasBaseImage && !profiles.isEmpty) || LocalMachineHost.shared.isHome {
             showUnifiedWindowAsHome()
             // Debug: exercise the option-click path (wizard over an open home)
             // without synthesizing a modifier-held click.
@@ -3712,6 +3734,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             //   2. New postinstall steps published since this image was
             //      installed → ask consent, then amend base.img.
             Task { @MainActor in
+                // This Mac only, no image yet: nothing to maintain.
+                guard self.imageManager.hasBaseImage else { return }
                 self.imageManager.migrateLegacyImageStateIfNeeded()
                 let remote = await ImageCatalogStore.shared.refresh()
                 let installedMajor = self.imageManager.installedImageVersion
@@ -4090,6 +4114,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         watchAttachedMachines()
         server.start()
         controlServer = server
+        // This Mac: the bundled Sidecar attaches through the socket just up.
+        LocalMachineHost.shared.onChange = { [weak self] in self?.refreshSidebar() }
+        LocalMachineHost.shared.startIfEnabled()
     }
 
     @MainActor func stopAutomationServer() {
@@ -4175,6 +4202,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 let window: NSWindow?
                 switch which {
                 case "picker": window = self.mainWindow
+                case "agents":
+                    // This Mac's Agents window (doc/E2E hook); only once the
+                    // Mac answers — the not-ready alert would block here.
+                    guard LocalMachineHost.shared.state == .running else { return ["error": "This Mac isn't running"] }
+                    self.showMachineAgents(nil)
+                    window = MachineAgentsWindow.current
                 case "editor": window = self.editorWindow
                 case "preferences":
                     // Bromure → Preferences… as currently open (E2E hook for
@@ -4313,6 +4346,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     w.dismissInfrastructureSheet()
                     if which == "newcluster" { w.showNewKubeCluster() } else { w.showNewRegistry() }
                     window = w.attachedSheet ?? w
+                case "picker-sheet":
+                    // The sheet on the first-run wizard (e.g. the This Mac
+                    // no-sandbox warning).
+                    window = self.mainWindow?.attachedSheet
                 case "popover":
                     // The visible popover's own window (e.g. a Models source popover).
                     window = NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
@@ -4360,6 +4397,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     switch params["button"] as? String ?? "" {
                     case "primary":
                         switch wizard.step {
+                        case .welcome where wizard.mode == .thisMac:
+                            // As the button: the no-sandbox warning first
+                            // (answer it with button=consent-accept/-cancel).
+                            LocalMachineHost.shared.confirmEnable(on: self.mainWindow) { ok in
+                                if ok { wizard.advanceFromWelcome() }
+                            }
                         case .welcome:
                             wizard.advanceFromWelcome()
                             if wizard.step == .installing { self.startInit(fromWizard: true) }
@@ -4367,8 +4410,25 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         case .scanOffer: wizard.beginScan()
                         case .pick: self.finishOnboarding(wizard.findings.filter(\.include))
                         case .models: wizard.step = .done
+                        case .agents:
+                            // As "Install & Continue": the ticked agents.
+                            if let m = wizard.agentsModel {
+                                m.install(m.agents.filter { m.selected.contains($0.id) && !$0.installed }.map(\.id))
+                            }
+                            wizard.step = .done
                         case .done: self.leaveOnboarding()
                         }
+                    case "this-mac", "sandboxed":
+                        // Welcome step: pick where agents run.
+                        wizard.mode = params["button"] as? String == "this-mac" ? .thisMac : .sandboxed
+                    case "consent-accept", "consent-cancel":
+                        // Answer the no-sandbox warning on the wizard's window.
+                        guard let sheet = self.mainWindow?.attachedSheet
+                                ?? NSApp.windows.first(where: { $0.isVisible && $0.isSheet }),
+                              let win = sheet.sheetParent
+                        else { return ["error": "no warning on screen", "windows": NSApp.windows.map { "\(type(of: $0)) visible=\($0.isVisible) sheet=\($0.isSheet)" }] }
+                        win.endSheet(sheet, returnCode: params["button"] as? String == "consent-accept"
+                                     ? .alertSecondButtonReturn : .alertFirstButtonReturn)
                     case "secondary":
                         switch wizard.step {
                         case .scanOffer, .pick: self.finishOnboarding([])
@@ -4388,7 +4448,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     let w = self.onboarding
                     var out: [String: Any] = ["ok": true, "step": "\(w?.step ?? wizard.step)",
                                               "findings": w?.findings.count ?? 0,
-                                              "scanning": w?.scanning ?? false]
+                                              "scanning": w?.scanning ?? false,
+                                              "mode": w?.mode == .thisMac ? "this-mac" : "sandboxed"]
                     if let s = w?.signIn {
                         out["signIn"] = ["provider": s.provider.rawValue,
                                          "status": s.status ?? "",
@@ -7203,6 +7264,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func applicationWillTerminate(_ notification: Notification) {
         AppLog.stamp("applicationWillTerminate (clean quit)")
+        // This Mac's helper goes with us (it would on its own too); its
+        // agents keep running in tmux for the next launch.
+        LocalMachineHost.shared.stop()
         // Discard the ephemeral browser VM (if any) so we don't orphan it.
         unifiedWindow?.teardownBrowserVM()
         // Nuke every workspace's ssh-agent. The orphaned-process risk is
@@ -8314,6 +8378,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     @MainActor
     func beginNewWorkspace(withWizard: Bool) {
+        // Started on This Mac alone: the first VM needs the base image, so
+        // the wizard installs it first, then carries on as a new workspace.
+        if !imageManager.hasBaseImage {
+            onboarding = OnboardingWizardModel(needsImage: true, purpose: .newWorkspace)
+            onboarding?.step = .installing
+            ensureInstallWindow()
+            renderSetup()
+            NSApp.activate(ignoringOtherApps: true)
+            startInit(fromWizard: true)
+            return
+        }
         guard withWizard else { openEditorWindow(editing: nil); return }
         // Reuse the wizard, entering at the scan offer: the app is already
         // running, so there's nothing to install and no welcome to give.
@@ -9622,9 +9697,21 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private func leaveOnboarding() {
         let created = onboarding?.createdProfileID
         let wasNewWorkspace = onboarding?.purpose == .newWorkspace
+        let choseThisMac = onboarding?.mode == .thisMac
+        onboarding?.agentsModel?.stopPolling()
         onboarding = nil
         if let w = mainWindow { w.close() }
         mainWindow = nil
+        // This Mac: no VM, no image — the home is the new-session screen,
+        // aimed at the Mac, from this launch on.
+        if choseThisMac {
+            UserDefaults.standard.set(true, forKey: LocalMachineHost.onboardedKey)
+            showUnifiedWindowAsHome()
+            if let id = LocalMachineHost.shared.machineID {
+                unifiedWindow?.showNewSession(on: id)
+            }
+            return
+        }
         // First run: the wizard asked everything it needs (credentials, then
         // models), so the first machine is created here without a form — the
         // user lands on the new-session screen and just starts.
