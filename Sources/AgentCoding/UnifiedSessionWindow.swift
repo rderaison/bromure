@@ -330,6 +330,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     /// from the guest over the shell vsock (see FileExplorer.swift).
     let fileExplorerModel = FileExplorerModel()
     private var filePaneHost: NonMovableHostingView<FileExplorerPane>!
+    /// The Sandbox drawer, floating over the stage's right edge.
+    private var policyDrawerHost: NSView?
+    private var policyDrawerTrailing: NSLayoutConstraint?
     private var filePaneWidthConstraint: NSLayoutConstraint?
     private var filePaneResizeHandle: SidebarResizeHandle?
     private(set) var filePaneOpen = false
@@ -914,6 +917,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             onToggleFusion: { [weak self] id, on in if let p = self?.pane(id) { self?.acDelegate?.setFusionEngaged(on, for: p.profile) } },
             onToggleFilePane: { [weak self] in self?.toggleFilePane(nil) },
             onToggleBrowser: { [weak self] in self?.toggleBrowserPane(nil) },
+            onTogglePolicyDrawer: { [weak self] in self?.togglePolicyDrawer(nil) },
             onToggleBeautified: { [weak self] id in self?.toggleBeautified(id) },
             onToggleLinux: { [weak self] in self?.toggleLinux() },
             onDetails: { [weak self] id in self?.showVMDashboard(id) },
@@ -989,6 +993,61 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     /// ⌃⌘E / the toolbar's sidebar.right button.
     @objc func toggleFilePane(_ sender: Any?) {
         setFilePaneOpen(!filePaneOpen, animated: true)
+    }
+
+    // MARK: Sandbox drawer
+
+    /// ⌃⌘N / the toolbar's shield button.
+    @objc func togglePolicyDrawer(_ sender: Any?) {
+        setPolicyDrawerOpen(!listModel.policyDrawerOpen)
+    }
+
+    func setPolicyDrawerOpen(_ open: Bool) {
+        let host = ensurePolicyDrawer()
+        listModel.policyDrawerOpen = open
+        if open { host.isHidden = false }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ctx.allowsImplicitAnimation = true
+            policyDrawerTrailing?.animator().constant = open ? -10 : 400
+            host.animator().alphaValue = open ? 1 : 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.listModel.policyDrawerOpen else { return }
+                self.policyDrawerHost?.isHidden = true
+            }
+        })
+    }
+
+    /// Built on first open, on top of everything on the stage.
+    private func ensurePolicyDrawer() -> NSView {
+        if let h = policyDrawerHost { return h }
+        let drawer = PolicyDrawer(
+            list: listModel,
+            onClose: { [weak self] in self?.setPolicyDrawerOpen(false) },
+            onOpenSettings: { [weak self] id in
+                ProfileEditorView.pendingWorkspaceCategory = (id, .firewall)
+                self?.acDelegate?.sidebarEditProfile(id)
+            })
+        let host = NSHostingView(rootView: drawer)
+        host.translatesAutoresizingMaskIntoConstraints = false
+        host.sizingOptions = []
+        host.wantsLayer = true
+        host.alphaValue = 0
+        host.isHidden = true
+        stage.addSubview(host, positioned: .above, relativeTo: nil)
+        let trailing = host.trailingAnchor.constraint(equalTo: stage.trailingAnchor, constant: 400)
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo: stage.topAnchor, constant: 10),
+            host.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -10),
+            host.widthAnchor.constraint(equalToConstant: 368),
+            trailing,
+        ])
+        stage.layoutSubtreeIfNeeded()
+        policyDrawerHost = host
+        policyDrawerTrailing = trailing
+        return host
     }
 
     /// Open/close the right file pane. Closed = width 0 and hidden (no rail);
@@ -1758,6 +1817,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self.selectSession(id)
             },
             editMachine: { [weak self] pid in self?.acDelegate?.sidebarEditProfile(pid) },
+            setSquelch: { [weak self] pid, on in self?.acDelegate?.setSquelch(pid, on) },
             openLinux: { [weak self] sid in self?.showLinux(for: sid) },
             openRoom: { [weak self] id in self?.showRoom(id) },
             newRoom: { [weak self] name, sid in
@@ -2036,7 +2096,12 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 }
                 var req = req
                 if let room { req.roomID = room }
-                let id = delegate.agentSessionEngine.start(req)
+                // The same start asked for again within seconds (Send
+                // clicked twice): the one already started.
+                let r = SessionStartCoalescer.shared.run(SessionStartCoalescer.key(req)) {
+                    ["ok": true, "id": delegate.agentSessionEngine.start(req).uuidString]
+                }
+                guard let id = (r["id"] as? String).flatMap(UUID.init(uuidString:)) else { return }
                 // Started from a room: back to its grid, where it launches.
                 if let room, delegate.agentRoomStore.room(room) != nil {
                     self.showRoom(room)
@@ -2065,8 +2130,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                     return Set(have.compactMap(Profile.Tool.init(rawValue:)))
                 }
                 if delegate?.attachedMachines[p.id] != nil { return Set(Profile.Tool.allCases) }
-                return p.agentsReadyToStart(ModelSettingsStore.shared.effective(for: p),
-                                     subscribed: delegate?.subscribedProviders(for: p) ?? [])
+                return Set((delegate?.readyToolSpecs(for: p) ?? p.allToolSpecs).map(\.tool))
             },
             peerMentions: { [weak delegate] pid in
                 delegate?.peerMentions(forWorkspace: pid, excluding: nil) ?? []
@@ -2355,13 +2419,44 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         if let m = req.openingMessage, !m.isEmpty { body["message"] = m }
         let wire = req.attachments.filter { $0.folder == nil }.map(\.wireDictionary)
         if !wire.isEmpty { body["attachments"] = wire }
+        // Send clicked again while the machine starts it: one session.
+        let key = SessionStartCoalescer.machineKey(req, machine: machine.id, room: room)
         Task { @MainActor [weak self, weak machine] in
-            guard let machine else { return }
-            let r = await machine.control("POST", "/agent-sessions/start", body, timeout: 60)
-            guard let r, let id = (r.json["id"] as? String).flatMap(UUID.init(uuidString:)) else {
-                self?.machineStartFailed(machine, tool: req.tool, error: r?.json["error"] as? String)
-                return
+            // The same start under way (a click before, or a client's through
+            // the hub): wait for it, then open its session — dropping this
+            // click left the window on the new-session screen.
+            var claim = SessionStartCoalescer.shared.claim(key)
+            let giveUp = Date().addingTimeInterval(SessionStartCoalescer.pendingWait)
+            while case .underWay = claim, Date() < giveUp {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                claim = SessionStartCoalescer.shared.claim(key)
             }
+            let id: UUID
+            switch claim {
+            case .underWay:
+                // The other start never answered: say so, as a failed one does.
+                NSSound.beep()
+                return
+            case .done(let reply):
+                guard let started = (reply["id"] as? String).flatMap(UUID.init(uuidString:)) else { return }
+                id = started
+            case .mine(let token):
+                guard let machine else {
+                    SessionStartCoalescer.shared.finish(key, token: token, reply: nil)
+                    return
+                }
+                let r = await machine.control("POST", "/agent-sessions/start", body, timeout: 60,
+                                              total: SessionStartCoalescer.machineStartBudget)
+                guard let r, let started = (r.json["id"] as? String).flatMap(UUID.init(uuidString:)) else {
+                    SessionStartCoalescer.shared.finish(key, token: token, reply: nil)
+                    self?.machineStartFailed(machine, tool: req.tool, error: r?.json["error"] as? String)
+                    return
+                }
+                id = started
+                // The id too: a client's same start through this host gets it.
+                SessionStartCoalescer.shared.finish(key, token: token, reply: ["ok": true, "id": id.uuidString])
+            }
+            guard let machine else { return }
             // Started from a room ("Add to Room"): into it, and back to its grid.
             if let room, let delegate = self?.acDelegate, delegate.agentRoomStore.room(room) != nil {
                 delegate.assignMachineRoom(id, room)
@@ -2399,11 +2494,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     /// terminal) — not started.
     private func makeMachineChatModel(_ machine: AttachedMachine, window w: Int,
                                       session s: AgentSession) -> BeautifiedSessionModel {
-        let provider = MachineTranscriptProvider(machine: machine, window: w,
+        let provider = MachineTranscriptProvider(machine: machine, window: w, sessionID: s.id,
                                                  accent: Color(hex: machine.accentHex))
         let m = BeautifiedSessionModel(provider: provider)
         let mid = machine.id
-        m.draftKey = "machine:\(mid.uuidString):\(w)"
+        m.draftKey = "machine:\(mid.uuidString):\(w):\(s.id.uuidString)"
         m.cachedTranscript = SessionTranscriptCache.loadDetached
         m.delegationStore = acDelegate?.delegationStore
         m.sessionStore = acDelegate?.homeSessionStore
@@ -3252,6 +3347,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         let view = AutomationEditorView(
             store: delegate.scheduledAutomationStore,
             profiles: delegate.profiles,
+            toolSpecs: { [weak delegate] p in delegate?.readyToolSpecs(for: p) ?? p.allToolSpecs },
+            listFolders: { [weak delegate] pid, path in await delegate?.listGuestFolders(profileID: pid, path: path) },
             editing: id,
             prefill: prefill,
             initialTrigger: trigger,
@@ -3367,13 +3464,42 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                     scanBaseline: { [weak self] id in
                         self?.acDelegate?.repoWatchEngine.scanNow(id, baseline: true)
                     },
-                    fix: { [weak self] id in self?.acDelegate?.repoWatchEngine.fix(id) },
-                    routeToSwitchboard: { [weak self] id, room in
-                        self?.acDelegate?.routeFindingToSwitchboard(id, room: room)
+                    fix: { [weak self] id, confirmed, done in
+                        guard let d = self?.acDelegate, let f = d.findingStore.finding(id) else {
+                            done(.failed(NSLocalizedString("that finding is gone", comment: "finding hand-over failure")))
+                            return
+                        }
+                        if f.handOverRefusal(confirmed: confirmed) != nil {
+                            done(.flagged(warning: f.screenWarning ?? "")); return
+                        }
+                        done(d.repoWatchEngine.fix(id) == nil
+                             ? .failed(NSLocalizedString("couldn't start the fix", comment: "finding hand-over failure"))
+                             : .done)
+                    },
+                    routeToSwitchboard: { [weak self] id, room, confirmed, done in
+                        guard let d = self?.acDelegate, let f = d.findingStore.finding(id) else {
+                            done(.failed(NSLocalizedString("that finding is gone", comment: "finding hand-over failure")))
+                            return
+                        }
+                        if f.handOverRefusal(confirmed: confirmed) != nil {
+                            done(.flagged(warning: f.screenWarning ?? "")); return
+                        }
+                        done(d.routeFindingToSwitchboard(id, room: room, confirmed: confirmed)
+                             ? .done
+                             : .failed(NSLocalizedString("no Switchboard could be started", comment: "finding hand-over failure")))
                     },
                     switchboardRooms: { [weak self] in self?.acDelegate?.switchboardRoomChoices() ?? [] },
-                    askSession: { [weak self] id, sid in
-                        self?.acDelegate?.routeFindingToSession(id, session: sid)
+                    askSession: { [weak self] id, sid, confirmed, done in
+                        Task { @MainActor in
+                            guard let d = self?.acDelegate else {
+                                done(.failed(NSLocalizedString("that session is gone", comment: "finding → session failure")))
+                                return
+                            }
+                            if let f = d.findingStore.finding(id), f.handOverRefusal(confirmed: confirmed) != nil {
+                                done(.flagged(warning: f.screenWarning ?? "")); return
+                            }
+                            done(await d.routeFindingToSession(id, session: sid, confirmed: confirmed).map { .failed($0) } ?? .done)
+                        }
                     },
                     sessionChoices: { [weak self] in self?.acDelegate?.findingSessionChoices() ?? [] },
                     openTask: { [weak self] id in self?.acDelegate?.openFixTask(id) },
@@ -3436,6 +3562,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 store: delegate.codingTaskStore,
                 model: listModel,
                 profilesProvider: { [weak self] in self?.acDelegate?.profiles ?? [] },
+                toolSpecs: { [weak self] p in self?.acDelegate?.readyToolSpecs(for: p) ?? p.allToolSpecs },
                 actions: CodingKanbanView.Actions(
                     start: { [weak self] id in self?.acDelegate?.codingTaskEngine.start(id) },
                     plan: { [weak self] id in
@@ -3469,6 +3596,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                         // The review window, on its Merge confirmation.
                         self?.acDelegate?.taskReviewWindows.open(taskID: id, confirm: .merge)
                     },
+                    mergeBatch: { [weak self] ids, push in
+                        self?.acDelegate?.codingTaskEngine.landBatch(ids, push: push)
+                    },
                     closeNoMerge: { [weak self] id in
                         self?.acDelegate?.codingTaskEngine.closeWithoutMerge(id)
                     },
@@ -3480,6 +3610,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                     },
                     startOver: { [weak self] id in
                         self?.acDelegate?.codingTaskEngine.startOver(id)
+                    },
+                    reorder: { [weak self] id, rank in
+                        self?.acDelegate?.codingTaskStore.mutate(id) { $0.queueRank = rank }
                     },
                     delete: { [weak self] id in
                         self?.acDelegate?.codingTaskStore.remove(id)
@@ -3507,8 +3640,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                     },
                     assignees: { [weak self] in self?.acDelegate?.taskDispatcher.choices() ?? TaskAssigneeChoices() },
                     assign: { [weak self] id, a in self?.acDelegate?.taskDispatcher.assign(id, to: a) },
-                    answer: { [weak self] id, text in
-                        Task { @MainActor in _ = await self?.acDelegate?.taskDispatcher.answer(id, text: text) }
+                    answer: { [weak self] id, ask, text in
+                        await self?.acDelegate?.taskDispatcher.answer(id, askID: ask, text: text) ?? false
                     },
                     recall: { [weak self] id in self?.acDelegate?.taskDispatcher.recall(id) },
                     openAssignee: { [weak self] task in
@@ -3869,8 +4002,8 @@ struct SessionSidebar: View {
     let onSuspend: (Profile.ID) -> Void
     let onRestart: (Profile.ID) -> Void
     let onEdit: (Profile.ID) -> Void
-    let onDuplicate: (Profile.ID) -> Void
-    let onReset: (Profile.ID) -> Void
+    let onDuplicate: ((Profile.ID) -> Void)?
+    let onReset: ((Profile.ID) -> Void)?
     let onDelete: (Profile.ID) -> Void
     let onNewProfile: () -> Void
     /// Scheduled automations — the third sidebar group, after the
@@ -4867,8 +5000,8 @@ private struct VMSection: View {
     let onSuspend: (Profile.ID) -> Void
     let onRestart: (Profile.ID) -> Void
     let onEdit: (Profile.ID) -> Void
-    let onDuplicate: (Profile.ID) -> Void
-    let onReset: (Profile.ID) -> Void
+    let onDuplicate: ((Profile.ID) -> Void)?
+    let onReset: ((Profile.ID) -> Void)?
     let onDelete: (Profile.ID) -> Void
     let onAddAllToGrid: (Profile.ID) -> Void
     let onRewindHome: (Profile.ID) -> Void
@@ -5037,8 +5170,8 @@ private struct ControlMenu: View {
     let onSuspend: (Profile.ID) -> Void
     let onRestart: (Profile.ID) -> Void
     let onEdit: (Profile.ID) -> Void
-    let onDuplicate: (Profile.ID) -> Void
-    let onReset: (Profile.ID) -> Void
+    let onDuplicate: ((Profile.ID) -> Void)?
+    let onReset: ((Profile.ID) -> Void)?
     let onDelete: (Profile.ID) -> Void
     let onAddAllToGrid: (Profile.ID) -> Void
     let onRewindHome: (Profile.ID) -> Void
@@ -5061,11 +5194,15 @@ private struct ControlMenu: View {
             }
             Divider()
             Button("Edit…") { onEdit(row.id) }
-            Button("Duplicate") { onDuplicate(row.id) }
+            // nil on a fat client: the server has no route for it.
+            if let onDuplicate { Button("Duplicate") { onDuplicate(row.id) } }
             Button(NSLocalizedString("Rewind home…", comment: "machine menu")) { onRewindHome(row.id) }
             Divider()
-            Button("Reset disk", role: .destructive) { onReset(row.id) }
-            Button("Delete workspace", role: .destructive) { onDelete(row.id) }
+            // A running or booting VM has the disk open: shut it down first
+            // (the host refuses too).
+            let inUse = row.state == .running || row.state == .booting
+            if let onReset { Button("Reset disk", role: .destructive) { onReset(row.id) }.disabled(inUse) }
+            Button("Delete workspace", role: .destructive) { onDelete(row.id) }.disabled(inUse)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .semibold))
@@ -5736,6 +5873,7 @@ struct UnifiedToolbarBar: View {
     let onToggleFusion: (Profile.ID, Bool) -> Void
     let onToggleFilePane: () -> Void
     let onToggleBrowser: () -> Void
+    var onTogglePolicyDrawer: () -> Void = {}
     let onToggleBeautified: (Profile.ID) -> Void
     /// Sessions-first: the Linux pill — a session's terminal tab, and from
     /// that tab the session again.
@@ -5844,6 +5982,7 @@ struct UnifiedToolbarBar: View {
                             onDetach: { onDetach(entry.id) },
                             onDetails: onDetails.map { f in { f(entry.id) } },
                             ip: entry.model.ipAddress)
+                PolicyDrawerButton(list: model, profileID: entry.id) { onTogglePolicyDrawer() }
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: model.browserPaneOpen) { onToggleBrowser() }
                 // The one Files view: the folder's files, git changes, drag

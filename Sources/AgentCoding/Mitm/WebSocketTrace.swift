@@ -514,3 +514,4 @@ enum WSTranscriptRenderer {
 private extension Optional where Wrapped == Bool {
     func intoBool() -> Bool { self ?? false }
 }
+

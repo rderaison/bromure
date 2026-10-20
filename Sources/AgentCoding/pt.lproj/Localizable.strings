@@ -1579,6 +1579,7 @@
 "Credential brokering" = "Intermediação de credenciais";
 "Supply chain" = "Cadeia de suprimentos";
 "Firewall" = "Firewall";
+"Sandbox Policy" = "Política de sandbox";
 "Credential used" = "Credencial usada";
 "Upstream TLS" = "TLS upstream";
 "Prompt injection" = "Injeção de prompt";
@@ -2202,8 +2203,6 @@
 "The planning session failed: %@" = "A sessão de planejamento falhou: %@";
 "No git identity or credentials found." = "Nenhuma identidade ou credencial git encontrada.";
 "Bromure flagged content the agent is about to send to the model (from %@). Allow it through, or block this request?\n\n%@" = "O Bromure sinalizou conteúdo que o agente está prestes a enviar ao modelo (de %@). Deixar passar ou bloquear esta requisição?\n\n%@";
-"an unverified package" = "um pacote não verificado";
-"Bromure couldn't reach %@ to vet %@ %@@%@. Installing it means accepting a package that wasn't checked against your configured reputation sources.\n\nAllow this install anyway?" = "O Bromure não conseguiu contatar %@ para verificar %@ %@@%@. Instalá-lo significa aceitar um pacote que não foi conferido com as fontes de reputação configuradas.\n\nPermitir esta instalação mesmo assim?";
 "to authenticate with the API server at %@" = "para autenticar com o servidor de API em %@";
 "Activity only" = "Só atividade";
 "AI request details" = "Detalhes das requisições de IA";
@@ -2396,7 +2395,6 @@
 "sign-in expired" = "login expirado";
 "Register a source on the left. Each agent runs its provider’s default model unless you pick one on the right." = "Registre uma fonte à esquerda. Cada agente usa o modelo padrão do seu provedor, a menos que você escolha outro à direita.";
 "Sign in to the providers you want to use, or paste API keys. Each agent then runs its provider’s default model — pick a specific one on the right if you like, now or later in Preferences → Models." = "Entre nos provedores que quiser usar ou cole chaves de API. Cada agente passa a usar o modelo padrão do seu provedor — escolha um específico à direita, se quiser, agora ou depois em Preferências → Modelos.";
-
 
 /* Added 2026-09-25: Switchboard + Signal / WhatsApp connector (and earlier gaps) */
 "%d model(s)" = "%d modelo(s)";
@@ -3565,6 +3563,8 @@
 "The latest published image, then the recommended packages. A few minutes." = "A imagem publicada mais recente e depois os pacotes recomendados. Alguns minutos.";
 "Recommended" = "Recomendado";
 "Rebuild locally" = "Reconstruir localmente";
+"Re-download and reinstall the agents" = "Baixar novamente e reinstalar os agentes";
+"Otherwise, while the published image hasn't changed, the saved copy is reused: only new packages and your customize script run." = "Caso contrário, enquanto a imagem publicada não mudar, a cópia salva é reutilizada: só os pacotes novos e o seu script de personalização são executados.";
 "Built from scratch on this Mac with the full installer. About 10 minutes." = "Criada do zero neste Mac com o instalador completo. Cerca de 10 minutos.";
 "Your workspaces aren't touched — each one offers a reset onto the new image the next time it starts." = "Seus espaços de trabalho não são alterados — cada um oferece redefinir para a nova imagem na próxima vez que iniciar.";
 "Download & Update" = "Baixar e atualizar";
@@ -4118,6 +4118,8 @@
 "Done once %1$@/%2$@ has it. If %1$@ moved on, %3$@ pulls, resolves conflicts and pushes." = "Concluído quando %1$@/%2$@ tiver. Se %1$@ avançou, %3$@ faz pull, resolve os conflitos e envia.";
 
 /* This Mac: agents without a sandbox (LocalMachine.swift) */
+"Couldn’t check" = "Não foi possível verificar";
+"The check didn’t finish: the login shell took too long. Choose Look Again to retry." = "A verificação não terminou: o shell de login demorou demais. Escolha Procurar novamente para tentar outra vez.";
 "Only as a client" = "Apenas como cliente";
 "Nothing runs here" = "Nada é executado aqui";
 "Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows." = "Use a partir deste Mac o Bromure de outro Mac — as sessões, espaços de trabalho e quadros dele. Sem download nem ícone na barra de menus; o app fecha quando você fecha as janelas dele.";
@@ -4196,3 +4198,141 @@
 "Native" = "Nativas";
 "Not sandboxed" = "Sem isolamento";
 "Runs natively on %@ — not in a sandboxed VM. Its agents can reach everything on that Mac." = "Roda nativamente em %@ — não em uma VM isolada. Os agentes dele podem acessar tudo nesse Mac.";
+/* Code review: handing a finding to a session failed */
+"Couldn't send it to %1$@: %2$@" = "Não foi possível enviar para %1$@: %2$@";
+"that session is gone" = "essa sessão não existe mais";
+"the server didn't answer" = "o servidor não respondeu";
+"the server runs an older Bromure — update it to hand findings to a session" = "o servidor executa uma versão antiga do Bromure — atualize-o para passar achados a uma sessão";
+"the server refused it" = "o servidor recusou";
+
+/* Code review: a hand-over that didn't reach the session */
+"Couldn't hand it to %1$@: %2$@" = "Não foi possível passar para %1$@: %2$@";
+"a menu or dialog stayed open in that session" = "um menu ou diálogo ficou aberto nessa sessão";
+"something else was typed in that session's input box" = "havia outra coisa digitada na caixa de entrada dessa sessão";
+"Couldn't hand it to the Switchboard: %@" = "Não foi possível passar para a Central: %@";
+"the Switchboard session is gone" = "a sessão da Central não existe mais";
+"the message couldn't be typed into the Switchboard" = "não foi possível digitar a mensagem na Central";
+"the Switchboard's agent never started" = "o agente da Central nunca iniciou";
+"its text was flagged by the prompt-injection screen (%@) — confirm it before handing it to an agent" = "o texto foi sinalizado pelo filtro de injeção de prompt (%@) — confirme antes de passá-lo a um agente";
+"Hand It Over Anyway" = "Passar mesmo assim";
+"The prompt-injection screen flagged it (%@). It came from an agent reading repository content, and the agent you hand it to would read it too. Check it before handing it over." = "O filtro de injeção de prompt o sinalizou (%@). Ele veio de um agente que lia o conteúdo do repositório, e o agente a quem você o passar também o leria. Verifique antes de passá-lo.";
+"Couldn't start the fix: %@" = "Não foi possível iniciar a correção: %@";
+"Couldn't ask the Switchboard: %@" = "Não foi possível perguntar à Central: %@";
+"that finding is gone" = "esse achado não existe mais";
+"couldn't start the fix" = "não foi possível iniciar a correção";
+"no Switchboard could be started" = "nenhuma Central pôde ser iniciada";
+
+/* Automations: runs at a time */
+"Runs at a time" = "Execuções ao mesmo tempo";
+"No limit" = "Sem limite";
+"A burst of events waits its turn, oldest first: the next one starts when a run finishes." = "Uma rajada de eventos espera a vez, do mais antigo ao mais recente: o próximo começa quando uma execução termina.";
+"Reviews at a time" = "Revisões ao mesmo tempo";
+"Commits and pull requests that arrive together wait their turn, oldest first, instead of all being reviewed at once." = "Commits e pull requests que chegam juntos esperam a vez, do mais antigo ao mais recente, em vez de serem revisados todos de uma vez.";
+
+/* Fat client: delete a workspace on the server */
+"Delete workspace “%@”?" = "Excluir o espaço de trabalho “%@”?";
+"Removes its disk, settings, and SSH key. The mounted host folder is untouched." = "Remove o disco, as configurações e a chave SSH. A pasta do host montada não é alterada.";
+"Couldn't delete “%@”" = "Não foi possível excluir “%@”";
+
+/* Base image upgrade skipped (a boot started during the prompt) */
+"“%@” wasn't upgraded" = "“%@” não foi atualizado";
+"It started on its current disk while the question was up (an automation launched it). Shut it down and start it again to be asked again." = "Ele foi iniciado no disco atual enquanto a pergunta estava aberta (uma automação o iniciou). Desligue-o e inicie-o novamente para ser perguntado de novo.";
+
+/* automation editor */
+"This workspace has no github.com token." = "Este espaço de trabalho não tem token do github.com.";
+
+/* automation editor */
+"This workspace has no Linear key." = "Este espaço de trabalho não tem chave do Linear.";
+
+/* automation editor */
+"The host couldn't list them (HTTP %d)." = "O host não conseguiu listá-los (HTTP %d).";
+
+/* task card: Merge/Send Back on a card whose branch isn't known yet */
+"The branch is still being recorded — try again in a moment." = "O branch ainda está sendo registrado — tente novamente em instantes.";
+
+/* task card: Review is still looking for a delivered branch's checkout */
+"Looking for the worktree…" = "Procurando o worktree…";
+
+/* task landing: git status fails with the repository's programs switched off */
+"Git can't read the task's checkout without running the repository's own filter program, so Bromure can't tell whether it's clean. Merge it yourself, then mark the task Done." = "O Git não consegue ler o checkout da tarefa sem executar o programa de filtro do próprio repositório, por isso o Bromure não sabe se está limpo. Faça o merge você mesmo e depois marque a tarefa como concluída.";
+
+/* files pane */
+"Git status failed here — changed files aren't marked" = "O git status falhou aqui — os arquivos alterados não estão marcados";
+
+/* review: git status/diff failed */
+"Git couldn't read the changes" = "O Git não conseguiu ler as alterações";
+
+/* review: git status/diff failed */
+"Git fails in this checkout without the repository's own filter program, which Bromure doesn't run. Look at it in a terminal." = "O Git falha neste checkout sem o programa de filtro do próprio repositório, que o Bromure não executa. Verifique-o num terminal.";
+
+/* fat client title bar: requests on their way */
+"Sending %d…" = "Enviando %d…";
+
+/* fat client title bar: a request on its way */
+"Sending…" = "Enviando…";
+
+/* fat client title bar */
+"Still sending to the host — the link is slow" = "Ainda enviando ao host — a conexão está lenta";
+
+/* describer: host time, host zone, local time, local zone */
+"%1$@ %2$@ (%3$@ %4$@ here)" = "%1$@ %2$@ (%3$@ %4$@ aqui)";
+
+/* automation editor: time zone */
+"%@ (the host's time)" = "%@ (hora do host)";
+
+/* automation editor */
+"Each run starts here, on a fresh branch: pick the workspace's clone of the repository the trigger watches." = "Cada execução começa aqui, numa branch nova: escolha o clone, no espaço de trabalho, do repositório que o gatilho observa.";
+
+/* automation editor: %@ is owner/repo */
+"Each run starts here, on a fresh branch: pick the workspace's clone of %@." = "Cada execução começa aqui, numa branch nova: escolha o clone de %@ no espaço de trabalho.";
+
+/* automation editor */
+"This window can't read the workspace's GitHub token — type the repository as owner/repo." = "Esta janela não consegue ler o token do GitHub do espaço de trabalho — digite o repositório como proprietário/repositório.";
+"A merged branch fires once, for its merge commit — not for each of its commits. Diff a commit against its first parent to see what it brought: git diff {{commit.key}}^1 {{commit.key}}." = "Um branch mesclado dispara uma vez, pelo seu commit de merge — não por cada um dos seus commits. Compare um commit com o primeiro pai para ver o que ele trouxe: git diff {{commit.key}}^1 {{commit.key}}.";
+"Changes apply to a running workspace as you make them — no restart, no Save needed; Cancel puts back the rules as they were. Untick a rule to switch it off without deleting it, or use its clock menu to turn it on for a limited time." = "As alterações se aplicam a um workspace em execução à medida que você as faz — sem reiniciar nem salvar; Cancelar restaura as regras como estavam. Desmarque uma regra para desativá-la sem excluí-la, ou use o menu de relógio dela para ativá-la por tempo limitado.";
+
+/* Squelch */
+"Squelch" = "Squelch";
+"Trim the noise out of command output before the model reads it" = "Tirar o ruído da saída dos comandos antes que o modelo a leia";
+"Saved so far" = "Economizado até agora";
+"%@ saved" = "%@ economizados";
+"Squelch trims the noise out of command output before the model reads it — click for what it saved" = "O Squelch tira o ruído da saída dos comandos antes que o modelo a leia — clique para ver o que ele economizou";
+"Squelch is off on this machine — click to trim the noise out of command output" = "O Squelch está desligado nesta máquina — clique para tirar o ruído da saída dos comandos";
+"Trims passing tests, progress bars and repeated lines out of command output before the model reads it. Errors and warnings stay." = "Retira os testes aprovados, as barras de progresso e as linhas repetidas da saída dos comandos antes que o modelo a leia. Erros e avisos permanecem.";
+"Inspired by" = "Inspirado no";
+"Tokens are estimated as characters ÷ 4." = "Os tokens são estimados como caracteres ÷ 4.";
+"Trim command output on “%@”" = "Enxugar a saída dos comandos em “%@”";
+"Off on “%@”: its agents' models read every command's output as printed." = "Desligado em “%@”: os modelos dos agentes leem a saída de cada comando como foi impressa.";
+"This conversation" = "Esta conversa";
+"All of “%@”" = "Todo o “%@”";
+"Where it came from" = "De onde veio";
+"%@ tokens · %@" = "%@ tokens · %@";
+"~%@ tokens saved" = "~%@ tokens economizados";
+"%@ of %@ tokens of command output · %d outputs, %d trimmed" = "%@ de %@ tokens de saída de comandos · %d saídas, %d enxugadas";
+"Last two weeks" = "Últimas duas semanas";
+"%@: %@ tokens saved" = "%@: %@ tokens economizados";
+
+/* Supply chain: unverified packages (issue #43) */
+"socket.dev didn't answer." = "O socket.dev não respondeu.";
+"socket.dev refused the API key (HTTP %d) — check it in the workspace's Supply Chain settings." = "O socket.dev recusou a chave de API (HTTP %d) — verifique-a nos ajustes de Cadeia de suprimentos do espaço de trabalho.";
+"socket.dev is rate-limiting this API key." = "O socket.dev está limitando esta chave de API.";
+"socket.dev hasn't finished analysing this version yet." = "O socket.dev ainda não terminou de analisar esta versão.";
+"socket.dev doesn't know this version (it may be very new)." = "O socket.dev não conhece esta versão (ela pode ser muito recente).";
+"socket.dev's reply couldn't be read." = "Não foi possível ler a resposta do socket.dev.";
+"socket.dev answered HTTP %d." = "O socket.dev respondeu HTTP %d.";
+"the OSV vulnerability database didn't answer." = "o banco de dados de vulnerabilidades OSV não respondeu.";
+"Install %@ from workspace “%@” without a reputation check?" = "Instalar %@ do espaço de trabalho “%@” sem verificação de reputação?";
+"Bromure couldn't vet %@ package %@: %@ Installing it means accepting a package that wasn't checked against your configured reputation sources." = "O Bromure não conseguiu verificar o pacote %@ %@: %@ Instalá-lo significa aceitar um pacote que não foi verificado nas suas fontes de reputação.";
+"%d more unverified packages are waiting for an answer." = "Mais %d pacotes não verificados aguardam uma resposta.";
+"Allow all unverified packages for 15 minutes" = "Permitir todos os pacotes não verificados por 15 minutos";
+"Don't allow unverified packages for the rest of the session" = "Não permitir pacotes não verificados pelo resto da sessão";
+"Don't allow %@" = "Não permitir %@";
+"all unverified packages" = "todos os pacotes não verificados";
+
+/* Coding tasks: an answer for an earlier question */
+"The agent asked a new question since you wrote this. Change your answer to send it." = "O agente fez uma nova pergunta desde que você escreveu isto. Altere sua resposta para enviá-la.";
+"The agent asked a new question before your answer went. Read it and answer again." = "O agente fez uma nova pergunta antes de sua resposta ser enviada. Leia-a e responda novamente.";
+
+/* Coding tasks: an answer that didn't go */
+"The answer couldn't be sent." = "Não foi possível enviar a resposta.";
+"Your answer is already on its way." = "Sua resposta já está a caminho.";

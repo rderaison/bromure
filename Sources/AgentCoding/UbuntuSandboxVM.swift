@@ -97,6 +97,20 @@ private final class SerialScanState: @unchecked Sendable {
 public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @unchecked Sendable {
     public enum State { case created, starting, running, stopped, error }
     public private(set) var state: State = .created
+
+    /// Every sandbox made in this process (weakly): workspace, Kubernetes
+    /// node, registration VMs alike.
+    private static let all: NSHashTable<UbuntuSandboxVM> = .weakObjects()
+    private static let allLock = NSLock()
+
+    /// A VM of this Mac's own is booting or up — the app is hosting work
+    /// (native mode), not only mirroring a remote. BromureApplication won't
+    /// stop the app on a swallowed exception then: it would take the VMs down.
+    static var anyLive: Bool {
+        allLock.withLock {
+            all.allObjects.contains { $0.state == .starting || $0.state == .running }
+        }
+    }
     public var onStopped: ((Error?) -> Void)?
 
     /// Called when the guest writes a URL request file into the outbox
@@ -121,6 +135,10 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     /// running + stopped). Empty when docker is absent / the daemon is down.
     /// Drives the "Docker" sub-tree and the dashboard.
     public var onDockerList: (([DockerContainer]) -> Void)?
+
+    /// One JSON line from an agent's PreToolUse hook (`agent-tool-*.jsonl`):
+    /// a tool call, before it runs, and the tmux window it came from.
+    public var onAgentToolCall: ((Data, Int?) -> Void)?
 
     /// Called ~every 2s WHILE a dashboard is open with per-container CPU/mem
     /// (from `docker stats --no-stream`). Keyed by full container id.
@@ -235,6 +253,18 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         VMNetSwitch.shared.setEgressPolicy(policy, for: switchPort)
     }
 
+    /// Cut (or restore) all of this VM's network traffic at the switch.
+    public func setNetworkQuarantined(_ on: Bool) {
+        guard let switchPort else { return }
+        VMNetSwitch.shared.setQuarantined(on, for: switchPort)
+    }
+
+    /// Off-subnet bytes this VM has sent (switch-side count).
+    public var egressByteCount: UInt64 {
+        guard let switchPort else { return 0 }
+        return VMNetSwitch.shared.egressByteCount(for: switchPort)
+    }
+
     /// Toggle transparent (IP-stack) interception for this VM's switch port
     /// mid-session — the live counterpart of the `interceptDisabled:` flag set
     /// at `attachPort` on cold boot. When disabled, off-subnet TCP is never
@@ -265,6 +295,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         self.imageManager = imageManager
         self.sessionDisk = nil
         super.init()
+        Self.allLock.withLock { Self.all.add(self) }
     }
 
     /// Profile-aware init. Boots from the per-profile CoW disk and
@@ -273,6 +304,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         self.imageManager = imageManager
         self.sessionDisk = sessionDisk
         super.init()
+        Self.allLock.withLock { Self.all.add(self) }
     }
 
     deinit {
@@ -375,7 +407,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
             // Fall back to Apple's NAT if the switch can't bring up vmnet.
             if let port = VMNetSwitch.shared.attachPort(profileID: sessionDisk?.profile.id,
                                                         egressPolicy: sessionDisk?.profile.resolvedEgressPolicy,
-                                                        interceptDisabled: sessionDisk?.profile.disableTransparentProxy ?? false) {
+                                                        interceptDisabled: sessionDisk?.profile.effectiveDisableTransparentProxy ?? false) {
                 net.attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: port)
                 self.switchPort = port
             } else {
@@ -636,6 +668,10 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     /// metadata + outbox dirs use stable per-profile paths, and the
     /// MAC + machine identifier are persisted in the profile dir.
     @MainActor
+    /// This session resumed a saved RAM snapshot (vs. a fresh boot) — the
+    /// guest's processes, including a strict sandbox's attestor, carried on.
+    public private(set) var didRestore = false
+
     public func restore() async throws {
         guard let vm = vm, let session = sessionDisk else {
             throw UbuntuImageError.installerStoppedEarly
@@ -656,6 +692,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         // journal, page cache) against a newer disk and corrupt the fs.
         session.clearSavedState()
         try await vm.resume()
+        didRestore = true
         state = .running
         startOutboxPolling()
         // Touch the resume marker on the meta share — the guest's
@@ -708,6 +745,27 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             vm.stop { _ in cont.resume() }
         }
+    }
+
+    /// A restore failed: stop that instance, if it still can be, before the
+    /// fresh boot builds another. Left as VZ leaves it, it may still hold
+    /// the workspace's disk, and the fresh boot fails on it.
+    @MainActor
+    public func discardFailedRestore() async {
+        guard let failed = vm else { return }
+        // Detached before anything awaits: a stop it already reported is
+        // queued for the main actor and runs at the first await — it must
+        // find an instance that isn't this sandbox's (a cluster node's
+        // onStopped would drop the node from its cluster mid-reboot).
+        failed.delegate = nil
+        vm = nil
+        // What its stop callback released — now ignored, so released here,
+        // before prepare() builds the next ones: the switch port (an fd and
+        // a read loop otherwise held until the app quits), the bridged
+        // filter, the MAC claim and the serial console.
+        releaseSerialConsole()
+        releaseMACToPool()
+        await Self.discardPausedInstance(failed)
     }
 
     // MARK: Configuration fingerprint (saved-state drift)
@@ -900,6 +958,8 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
             // relay / titles / roster) is latency-tolerant and stays on the
             // ~480ms cadence via the tick gate below.
             var ticks = 0
+            // agent-tool-<win>.jsonl: bytes already read, per file.
+            var toolOffsets: [String: Int] = [:]
             while !Task.isCancelled {
                 // FAST PATH — reboot-intent: the guest is going down for a
                 // reboot (systemd reboot.target), not a user-closed session.
@@ -958,6 +1018,29 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                 let maxURLFileSize = 8 * 1024
                 var urlsProcessedThisTick = 0
                 if let entries = try? fm.contentsOfDirectory(at: outbox, includingPropertiesForKeys: nil) {
+                    // agent-tool-<win>.jsonl — append-only, one line per tool
+                    // call, written by the agents' PreToolUse hooks before the
+                    // tool runs (NETWORK_LINEAGE.md). Read new complete lines;
+                    // truncate once fully consumed and large, so it can't grow
+                    // without bound (the hook appends with O_APPEND).
+                    for entry in entries where entry.lastPathComponent.hasPrefix("agent-tool-")
+                        && entry.pathExtension == "jsonl" {
+                        let key = entry.lastPathComponent
+                        let window = Int(key.dropFirst("agent-tool-".count).dropLast(".jsonl".count))
+                        guard let data = try? Data(contentsOf: entry) else { continue }
+                        var start = toolOffsets[key] ?? 0
+                        if start > data.count { start = 0 }   // truncated under us
+                        guard let lastNL = data.lastIndex(of: 0x0A), lastNL >= start else { continue }
+                        let chunk = data[start...lastNL]
+                        for line in chunk.split(separator: 0x0A) where line.count <= 8192 {
+                            self?.onAgentToolCall?(Data(line), window)
+                        }
+                        toolOffsets[key] = lastNL + 1
+                        if lastNL + 1 == data.count, data.count > 256 * 1024 {
+                            try? Data().write(to: entry)
+                            toolOffsets[key] = 0
+                        }
+                    }
                     for entry in entries where entry.pathExtension == "txt" {
                         let name = entry.lastPathComponent
                         // url-*.txt — guest's bromure-open relayed a URL.
@@ -1205,11 +1288,24 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         }
     }
 
+    /// A stop reported by an instance this sandbox already replaced (a
+    /// failed restore's, rebuilt by `prepare()` for the fresh-boot
+    /// fallback): not this sandbox's VM stopping. Handled as one, it tore
+    /// the running workspace down (state, MAC, metadata share, onStopped).
+    @MainActor func isCurrent(_ virtualMachine: VZVirtualMachine) -> Bool {
+        virtualMachine === vm
+    }
+
     public nonisolated func virtualMachine(
         _ virtualMachine: VZVirtualMachine,
         didStopWithError error: Error
     ) {
         Task { @MainActor in
+            guard self.isCurrent(virtualMachine) else {
+                FileHandle.standardError.write(Data(
+                    "[ac] a replaced VM instance stopped (\(error.localizedDescription)) — ignored\n".utf8))
+                return
+            }
             self.state = .error
             self.releaseSerialConsole()
             self.releaseMACToPool()
@@ -1219,6 +1315,10 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
 
     public nonisolated func guestDidStop(_ virtualMachine: VZVirtualMachine) {
         Task { @MainActor in
+            guard self.isCurrent(virtualMachine) else {
+                FileHandle.standardError.write(Data("[ac] a replaced VM instance stopped — ignored\n".utf8))
+                return
+            }
             self.state = .stopped
             self.outboxPollTask?.cancel()
             self.sessionDisk?.cleanupMetadataShare()

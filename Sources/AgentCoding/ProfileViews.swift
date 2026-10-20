@@ -88,13 +88,14 @@ enum EditorCategory: String, CaseIterable, Identifiable {
     case general     = "General"
     case localModels = "Models"
     case fusion      = "Fusion"
+    case squelch     = "Squelch"
     case folders     = "Folders"
     case credentials = "Credentials"
     case environment = "Environment"
     case mcp         = "MCP"
     case tracing     = "Tracing"
     case guardrails       = "Guardrails"
-    case firewall         = "Firewall"
+    case firewall         = "Sandbox Policy"
     case supplyChain      = "Supply Chain"
     case promptInjection  = "Prompt Injection"
     case pii              = "PII Protection"
@@ -119,7 +120,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
     var group: Group {
         switch self {
         case .general, .appearance: return .workspace
-        case .localModels, .fusion: return .models
+        case .localModels, .fusion, .squelch: return .models
         case .folders, .environment, .resources, .browser, .mcp: return .machine
         case .credentials, .guardrails, .firewall, .supplyChain, .promptInjection, .pii, .tracing: return .security
         case .thisMac, .automation: return .app
@@ -132,13 +133,14 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .general:         return "name color close login notes defaults task approved merge pull request kimi approvals never ask auto yolo sensitive reach delegation nickname"
         case .localModels:     return "llm provider api key anthropic openai bedrock openrouter ollama vllm local subscription"
         case .fusion:          return "mount mac folders fusion"
+        case .squelch:         return "tokens noise output trim filter compress savings context cost test logs"
         case .folders:         return "shared folder mount directory"
         case .credentials:     return "keys tokens secrets ssh aws github password vault 1password"
         case .environment:     return "env variables dotenv shell description auto mode safety servers staging production trusted"
         case .mcp:             return "tools servers mcp"
         case .tracing:         return "trace http log requests"
         case .guardrails:      return "credentials approval write policy kubernetes aws docker github destructive exfiltration"
-        case .firewall:        return "firewall egress outbound network connections block allow deny host port web methods interception proxy"
+        case .firewall:        return "firewall sandbox openshell kernel sentry landlock egress outbound network connections block allow deny host port web methods interception proxy"
         case .supplyChain:     return "npm pypi packages age socket osv install scripts depi"
         case .promptInjection: return "injection detector scan classifier"
         case .pii:             return "privacy personal data names email phone gdpr redact anonymize pseudonymize"
@@ -155,6 +157,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .general:     "person.text.rectangle.fill"
         case .localModels: "sparkles"
         case .fusion:      "bolt.fill"
+        case .squelch:     "line.3.horizontal.decrease.circle.fill"
         case .folders:     "folder.fill"
         case .credentials: "key.fill"
         case .environment: "terminal.fill"
@@ -178,6 +181,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .general:     .indigo
         case .localModels: .purple
         case .fusion:      .yellow
+        case .squelch:     .mint
         case .folders:     .orange
         case .credentials: .green
         case .environment: .teal
@@ -535,6 +539,13 @@ struct ProfileEditorView: View {
     /// Sheet state for the SSH-key import flow.
     @State private var importSheet: ImportSheetState?
     @State private var importError: String?
+    /// Sheet state for "Add from host agent…".
+    @State private var hostAgentSheet: HostAgentSheetState?
+    /// Filled off the main thread when the caller did not pass a list.
+    @State private var discoveredHostSockets: [String] = []
+    /// This workspace's live consent decisions (Guardrails badges), polled
+    /// from `consentGrants` while the pane is open.
+    @State private var liveGrants: [String: ConsentGrantStatus] = [:]
     @State private var confirmBrowserRedownload = false
     /// Keys of the disclosure groups the user has expanded in the
     /// Credentials pane. All sections start collapsed — the user
@@ -576,8 +587,45 @@ struct ProfileEditorView: View {
         var passphrase: String
     }
 
+    /// A live consent decision for one credential, as the Guardrails pane
+    /// shows it next to "Require approval to use".
+    struct ConsentGrantStatus: Equatable {
+        var denied: Bool
+        var expiration: Date
+        var sessionScoped: Bool
+    }
+
+    /// The host's consent broker, seen from the editor: this workspace's live
+    /// grants by consent id, and the right-click actions on them. nil = no
+    /// broker here (a new workspace, a remote editor) → no badges.
+    struct ConsentGrantControls {
+        var status: () async -> [String: ConsentGrantStatus]
+        /// minutes nil = the rest of the session.
+        var allow: (_ credentialID: String, _ displayName: String, _ minutes: Int?) async -> Void
+        var deny: (_ credentialID: String, _ displayName: String, _ minutes: Int?) async -> Void
+        var revoke: (_ credentialID: String) async -> Void
+    }
+
+    struct HostAgentSheetState: Identifiable {
+        let id = UUID()
+        /// A `hostAgentSocket` value: "" = bromure's SSH_AUTH_SOCK.
+        var socket: String
+        var keys: [ImportedSSHKey] = []
+        /// `publicKeyText` of the rows ticked.
+        var selected: Set<String> = []
+        var error: String?
+        var loaded = false
+        /// A list is in flight. Distinct from `loaded` so editing the socket
+        /// field does not show a spinner.
+        var loading = false
+    }
+
     let onSave: (Profile, _ generateSSH: Bool) -> Void
     let onCancel: () -> Void
+    /// The firewall table changed: put those rules in force now (the host
+    /// puts the opening ones back unless the editor is saved). nil: they
+    /// apply on Save.
+    let onFirewallEdited: ((String) -> Void)?
     /// Fires as the name is typed so a hosting NSWindow can keep its title bar
     /// in sync. SwiftUI's `navigationTitle` doesn't reach the window behind an
     /// NSHostingView, so the host is told explicitly.
@@ -590,6 +638,14 @@ struct ProfileEditorView: View {
     /// Called when the user removes a row — frees the on-disk file +
     /// keychain entry. Provided by ACAppDelegate.
     let onRemoveSSHKey: ((ImportedSSHKey) -> Void)?
+    /// Agent sockets to offer in "Add from host agent…" (`hostAgentSocket`
+    /// values, "" first = SSH_AUTH_SOCK). Empty means the editor discovers
+    /// them off the main thread when `onListHostAgentKeys` is set.
+    let hostAgentSockets: [String]
+    /// Lists the keys a host agent holds, ready to add. nil = not on the
+    /// host (remote clients) → the button is disabled.
+    let onListHostAgentKeys: (@Sendable (String) throws -> [ImportedSSHKey])?
+    let consentGrants: ConsentGrantControls?
     /// Returns the date this profile/preferences' Claude subscription was
     /// captured (nil = not registered). A closure (not a value) so it's
     /// re-read live after a register/forget. nil = no proxy engine → hide.
@@ -641,9 +697,13 @@ struct ProfileEditorView: View {
         siblingWorkspaces: [WorkspaceRef] = [],
         onSave: @escaping (Profile, _ generateSSH: Bool) -> Void,
         onCancel: @escaping () -> Void,
+        onFirewallEdited: ((String) -> Void)? = nil,
         onTitleChange: ((String) -> Void)? = nil,
         onImportSSHKey: ((URL, _ passphrase: String?, _ label: String) throws -> ImportedSSHKey)? = nil,
         onRemoveSSHKey: ((ImportedSSHKey) -> Void)? = nil,
+        hostAgentSockets: [String] = [],
+        onListHostAgentKeys: (@Sendable (String) throws -> [ImportedSSHKey])? = nil,
+        consentGrants: ConsentGrantControls? = nil,
         claudeAccountSavedAt: (() -> Date?)? = nil,
         claudeReauthRequiredAt: (() -> Date?)? = nil,
         codexReauthRequiredAt: (() -> Date?)? = nil,
@@ -667,6 +727,9 @@ struct ProfileEditorView: View {
     ) {
         self.onImportSSHKey = onImportSSHKey
         self.onRemoveSSHKey = onRemoveSSHKey
+        self.hostAgentSockets = hostAgentSockets
+        self.onListHostAgentKeys = onListHostAgentKeys
+        self.consentGrants = consentGrants
         self.claudeAccountSavedAt = claudeAccountSavedAt
         self.claudeReauthRequiredAt = claudeReauthRequiredAt
         self.codexReauthRequiredAt = codexReauthRequiredAt
@@ -729,6 +792,7 @@ struct ProfileEditorView: View {
         self.siblingWorkspaces = siblingWorkspaces
         self.onSave = onSave
         self.onCancel = onCancel
+        self.onFirewallEdited = onFirewallEdited
         self.onTitleChange = onTitleChange
     }
 
@@ -839,6 +903,10 @@ struct ProfileEditorView: View {
         .sheet(item: $importSheet) { sheet in
             importSheetView(for: sheet)
         }
+        .sheet(item: $hostAgentSheet) { _ in
+            hostAgentSheetView
+        }
+        .task { await loadHostAgentSocketChoices() }
         .sheet(item: $credSheet) { sheet in
             credentialSheetView(sheet)
         }
@@ -1135,6 +1203,7 @@ struct ProfileEditorView: View {
         case .general:     generalSection
         case .localModels: localModelsSection
         case .fusion:      fusionSection
+        case .squelch:     squelchSection
         case .folders:     foldersSection
         case .credentials: credentialsSection
         case .environment: environmentSection
@@ -2141,6 +2210,13 @@ struct ProfileEditorView: View {
                 Spacer()
             }
             .buttonStyle(.bordered).controlSize(.small).padding(.top, 2)
+
+            #if os(macOS)
+            if draft.usesOpenShellPolicy {
+                Divider()
+                OpenShellCredentialsSection(draft: $draft)
+            }
+            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -3290,8 +3366,18 @@ struct ProfileEditorView: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(onImportSSHKey == nil)
+                Button {
+                    openHostAgentSheet(socket: hostSocketChoices.first ?? "")
+                } label: {
+                    Label("From host agent…", systemImage: "key.radiowaves.forward")
+                }
+                .buttonStyle(.borderless)
+                .disabled(onListHostAgentKeys == nil)
             }
             Text("Point bromure at any existing SSH private key (RSA, ed25519, ecdsa) — encrypted ones included. The key is loaded into the per-workspace bromure ssh-agent at every session launch; passphrases are stored in the macOS Keychain.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("A key that can't be copied — on a YubiKey, in gpg-agent, Secretive or 1Password — can be picked from that ssh-agent instead. The VM sees only the keys you pick, and their signatures are made by the agent on your Mac.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -3305,11 +3391,18 @@ struct ProfileEditorView: View {
                 ForEach(Array(draft.importedSSHKeys.enumerated()), id: \.element.id) { (idx, key) in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Image(systemName: "key.horizontal.fill")
+                            Image(systemName: key.isFromHostAgent
+                                  ? "key.radiowaves.forward.fill" : "key.horizontal.fill")
                                 .foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 6) {
                                     Text(key.label).font(.callout)
+                                    if let socket = key.hostAgentSocket {
+                                        Text(Self.hostAgentSocketName(socket))
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                            .help("Signed by the ssh-agent on your Mac; never copied.")
+                                    }
                                     if key.hasPassphrase {
                                         Image(systemName: "lock.fill")
                                             .font(.caption2)
@@ -3392,6 +3485,156 @@ struct ProfileEditorView: View {
         }
         .padding(20)
         .frame(width: 480)
+    }
+
+    /// The "Add from host agent…" sheet: pick an agent socket, tick keys.
+    @ViewBuilder
+    private var hostAgentSheetView: some View {
+        let state = hostAgentSheet ?? HostAgentSheetState(socket: "")
+        let alreadyAdded = Set(draft.importedSSHKeys.compactMap { k in
+            k.isFromHostAgent ? Self.publicKeyBlobText(k.publicKeyText) : nil
+        })
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add keys from a host ssh-agent")
+                .font(.title3.bold())
+            HStack {
+                TextField("Agent socket", text: Binding(
+                    get: { hostAgentSheet?.socket ?? "" },
+                    set: {
+                        hostAgentSheet?.socket = $0
+                        hostAgentSheet?.loaded = false
+                        hostAgentSheet?.loading = false
+                    }
+                ), prompt: Text("SSH_AUTH_SOCK"))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.monospaced())
+                    .onSubmit { openHostAgentSheet(socket: hostAgentSheet?.socket ?? "") }
+                if hostSocketChoices.count > 1 {
+                    Menu {
+                        ForEach(hostSocketChoices, id: \.self) { socket in
+                            Button(Self.hostAgentSocketName(socket)) {
+                                openHostAgentSheet(socket: socket)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "list.bullet")
+                    }
+                    .fixedSize()
+                }
+                Button("Load") { openHostAgentSheet(socket: hostAgentSheet?.socket ?? "") }
+            }
+            Text("Empty = Bromure's SSH_AUTH_SOCK (the macOS agent, unless Bromure was started from a shell). For a YubiKey behind gpg-agent, use ~/.gnupg/S.gpg-agent.ssh.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+
+            if state.loading {
+                Text("Loading keys…")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let err = state.error {
+                Text(err).font(.caption).foregroundStyle(.red)
+            } else if state.loaded && state.keys.isEmpty {
+                Text("This agent holds no keys. Plug in the security key, or check the socket.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(state.keys, id: \.publicKeyText) { key in
+                let added = alreadyAdded.contains(Self.publicKeyBlobText(key.publicKeyText))
+                Toggle(isOn: Binding(
+                    get: { added || (hostAgentSheet?.selected.contains(key.publicKeyText) ?? false) },
+                    set: { on in
+                        if on { hostAgentSheet?.selected.insert(key.publicKeyText) }
+                        else { hostAgentSheet?.selected.remove(key.publicKeyText) }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(key.label).font(.callout)
+                        Text(key.publicKeyText.split(separator: " ").first.map(String.init) ?? "")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .disabled(added)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { hostAgentSheet = nil }
+                    .keyboardShortcut(.cancelAction)
+                Button("Add") {
+                    for key in state.keys where state.selected.contains(key.publicKeyText)
+                        && !alreadyAdded.contains(Self.publicKeyBlobText(key.publicKeyText)) {
+                        draft.importedSSHKeys.append(key)
+                    }
+                    hostAgentSheet = nil
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(state.selected.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+    }
+
+    /// Passed-in sockets, or the list discovered in the background.
+    private var hostSocketChoices: [String] {
+        hostAgentSockets.isEmpty ? discoveredHostSockets : hostAgentSockets
+    }
+
+    /// `gpgconf` and `stat` stay off the main thread. Remote editors pass
+    /// no lister, so they never scan this Mac.
+    private func loadHostAgentSocketChoices() async {
+        #if os(macOS)
+        guard onListHostAgentKeys != nil, hostAgentSockets.isEmpty else { return }
+        let found = await HostAgentClient.candidateHostSocketsDetached()
+        if !Task.isCancelled { discoveredHostSockets = found }
+        #endif
+    }
+
+    /// (Re)load the sheet's key list from `socket`, opening it if needed.
+    /// The agent query blocks (bounded); it runs off the main thread.
+    private func openHostAgentSheet(socket: String) {
+        guard let lister = onListHostAgentKeys else { return }
+        if hostAgentSheet == nil {
+            var state = HostAgentSheetState(socket: socket)
+            state.loading = true
+            hostAgentSheet = state
+        } else {
+            hostAgentSheet?.socket = socket
+            hostAgentSheet?.keys = []
+            hostAgentSheet?.selected = []
+            hostAgentSheet?.error = nil
+            hostAgentSheet?.loaded = false
+            hostAgentSheet?.loading = true
+        }
+        Task {
+            let outcome = await withCheckedContinuation { (cont: CheckedContinuation<([ImportedSSHKey], String?), Never>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        cont.resume(returning: (try lister(socket), nil))
+                    } catch {
+                        cont.resume(returning: ([], error.localizedDescription))
+                    }
+                }
+            }
+            guard hostAgentSheet?.socket == socket else { return }
+            hostAgentSheet?.keys = outcome.0
+            hostAgentSheet?.selected = []
+            hostAgentSheet?.error = outcome.1
+            hostAgentSheet?.loaded = true
+            hostAgentSheet?.loading = false
+        }
+    }
+
+    /// "SSH_AUTH_SOCK" for "", else the path as stored.
+    static func hostAgentSocketName(_ socket: String) -> String {
+        socket.isEmpty ? "SSH_AUTH_SOCK" : socket
+    }
+
+    /// The base64 blob field of an OpenSSH public-key line — identity
+    /// without the comment.
+    static func publicKeyBlobText(_ line: String) -> String {
+        let parts = line.split(separator: " ")
+        return parts.count >= 2 ? String(parts[1]) : line
     }
 
     private func presentImportPicker() {
@@ -3702,6 +3945,14 @@ struct ProfileEditorView: View {
             }
 
             // Manual tokens moved to Credentials → Other API keys.
+
+            // App-wide: this Mac's Preferences only.
+            #if os(macOS)
+            if isLocalPreferences {
+                Divider()
+                SecurityHistorySettingsView()
+            }
+            #endif
         }
     }
 
@@ -4120,17 +4371,18 @@ struct ProfileEditorView: View {
         // scrolling and clips the trailing toggles.
         guardrailsScrollWrapper {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Guardrails govern how this workspace's configured credentials are used. **Ask before use** pops a host-side confirmation the first time a credential is used in a session. A **write policy** strips or blocks destructive operations on the wire — enforced in the proxy, so a compromised agent can't bypass it. Only credentials you've configured appear here.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 4) {
+                    Text("How this workspace's credentials may be used.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    InfoTip("Guardrails govern how this workspace's configured credentials are used. **Ask before use** pops a host-side confirmation the first time a credential is used in a session. A **write policy** strips or blocks destructive operations on the wire — enforced in the proxy, so a compromised agent can't bypass it. Only credentials you've configured appear here.\n\nA write policy is per service, so two credentials for the same service (e.g. two GitHub tokens) share one policy.")
+                }
 
                 let refs = remoteCredentialRefs ?? draft.configuredCredentials()
                 if refs.isEmpty {
                     VStack(spacing: 6) {
                         Image(systemName: "shield.slash").font(.title2).foregroundStyle(.secondary)
                         Text("No credentials to guard").font(.subheadline.weight(.medium))
-                        Text("Add credentials in the Credentials pane. Each one appears here with an “ask before use” toggle and, where it applies, a write policy.")
+                        Text("Add credentials in the Credentials pane.")
                             .font(.caption).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
@@ -4141,22 +4393,67 @@ struct ProfileEditorView: View {
                         guardrailCredentialRow(ref)
                         Divider()
                     }
-                    Text("A write policy is per service, so two credentials for the same service (e.g. two GitHub tokens) share one policy.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .padding(.top, 2)
                 }
 
                 Divider().padding(.vertical, 4)
-                VStack(alignment: .leading, spacing: 2) {
-                    Toggle("Don't alert on credential exfiltration",
-                           isOn: $draft.disableExfiltrationAlerts)
-                    Text("By default, when a session credential is seen heading to a host it wasn't minted for, Bromure pauses the VM and pops up a compromise alert. Turn this on to suppress that modal. The leak is STILL blocked and still recorded in the Security Timeline — only the interruption goes away. Applies live, no restart.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                settingRow(caption: "A leaked credential is still blocked and logged; only the pop-up goes away.",
+                           info: "By default, when a session credential is seen heading to a host it wasn't minted for, Bromure pauses the VM and pops up a compromise alert. Turn this on to suppress that modal. The leak is STILL blocked and still recorded in the Security Timeline — only the interruption goes away. Applies live, no restart.") {
+                    Toggle("Don't alert on credential exfiltration", isOn: $draft.disableExfiltrationAlerts)
                 }
-                .padding(.top, 2)
+
+                Divider().padding(.vertical, 4)
+                Text("Protections").font(.headline)
+                VStack(alignment: .leading, spacing: 10) {
+                    settingRow(caption: "The agent asks you instead of retrying or finding a way round.",
+                               info: "When the firewall or the sandbox blocks something an agent tried, the agent is told what was blocked and why, and to ask you rather than retry or find another way round. Without it, an agent sees only a failed connection or “permission denied” and may keep trying. Claude Code reads it right after the command that hit the block; other agents get it when their turn ends. Until you choose, it's on while the workspace uses an OpenShell policy.") {
+                        Toggle("Tell the agent when policy blocks it",
+                               isOn: Binding(get: { draft.tellsAgentOnDeny }, set: { draft.tellAgentOnDeny = $0 }))
+                    }
+                    settingRow(caption: "Flags a session that behaves suspiciously; Quarantine also cuts its network and pauses it.",
+                               info: "Watches the session as a whole from outside the VM — bursts of blocked requests, credentials that don't belong, tampering, new destinations once the session has settled, and outbound volume far above its own baseline (counted at the network switch, independently of the proxy). Past a threshold within a minute it records a detection finding; in Quarantine it also cuts the VM's network and pauses it in milliseconds, then asks you. Applies live.") {
+                        Picker("Agent watchdog", selection: $draft.watchdogMode) {
+                            Text("Off").tag("off")
+                            Text("Alert").tag("alert")
+                            Text("Quarantine").tag("quarantine")
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 360)
+                    }
+
+                    settingRow(caption: "Blocks any credential Bromure didn't put there itself.",
+                               info: "Blocks any request that carries a credential Bromure didn't put there — an API key or token the agent found in a file, an environment dump or a git config, or guessed. Bromure's own credentials still flow to the hosts they're bound to, and tokens a site issues inside the VM (a login, an OAuth flow) can be sent back to that site. A blocked request raises the compromise alert; Allow approves that one credential for the session. Strict mode inspects every HTTP(S) request, so transparent interception stays on and the no-MITM list is ignored. Raw TCP (SSH, databases) can't be inspected: deny it with the firewall. Applies live.") {
+                        Toggle("Only allow credentials Bromure injects (strict mode)", isOn: $draft.strictCredentials)
+                            .disabled(Profile.organizationRequiresStrictCredentials)
+                    }
+                    if draft.strictCredentials, !draft.unboundCredentialNames.isEmpty {
+                        Label("Give these credentials a host filter before saving (strict mode doesn't allow credentials usable on any host): "
+                              + draft.unboundCredentialNames.joined(separator: ", "),
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption2).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    settingRow(caption: "For clients that break when Bromure intercepts them; proxy-aware tools still go through Bromure.",
+                               info: "Transparent interception (on by default) diverts the VM's HTTP/HTTPS into Bromure at the network layer, so the proxy sees the traffic even when a client doesn't use the proxy env vars. Turn it off and that forced divert stops: raw sockets and cert-pinned clients (Signal and similar) reach the real network — and the real upstream cert — directly. This does NOT disable the proxy itself: HTTP(S)_PROXY stays set, so proxy-aware tools (apt/git/pip/curl/node…) and the agent's own API calls still go through Bromure and keep credential/token swap, tracing, and guardrails. Applies live, no restart. Use for a workspace with a client that breaks under transparent interception.") {
+                        Toggle("Disable transparent interception", isOn: $draft.disableTransparentProxy)
+                            .disabled(draft.strictCredentials)
+                    }
+
+                    settingRow(caption: "Lets the agent skip one host's certificate check with a header.",
+                               info: "A lighter escape hatch than full passthrough. When a request to a self-signed / private-CA host fails validation, the agent can retry it with the header `X-bromure-insecure: yes` to skip validating THAT upstream's certificate. Interception, tracing, and the leak guard stay on, and Bromure injects no real credential on such a request (only the guest's fakes go out). Every use is recorded in the Security Timeline. On by default (it only acts when the guest explicitly sends the header); turn it off to forbid the header outright.") {
+                        Toggle("Allow per-request insecure bypass (X-bromure-insecure)",
+                               isOn: $draft.guardrails.allowInsecureBypass)
+                    }
+                }
             }
             .padding(.bottom, 8)
+        }
+        .task {
+            guard let controls = consentGrants else { return }
+            while !Task.isCancelled {
+                liveGrants = await controls.status()
+                try? await Task.sleep(for: .seconds(2))
+            }
         }
     }
 
@@ -4172,30 +4469,30 @@ struct ProfileEditorView: View {
                 // mirrors profiles but neither edits nor enforces egress
                 // rules, so the pane simply omits the table there.
                 #if os(macOS)
-                EgressRulesEditor(pfText: $draft.egressRules, profileID: draft.id,
-                                  logAllowed: $draft.logAllowedConnections)
+                FirewallEditor(draft: $draft, onEdited: onFirewallEdited)
                 #else
                 Text(NSLocalizedString("Outbound connection rules are edited on the Mac that runs this workspace.", comment: "Firewall pane, remote client"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 #endif
 
-                Divider().padding(.vertical, 4)
-                VStack(alignment: .leading, spacing: 2) {
-                    Toggle("Disable transparent interception", isOn: $draft.disableTransparentProxy)
-                    Text("Transparent interception (on by default) diverts the VM's HTTP/HTTPS into Bromure at the network layer, so the proxy sees the traffic even when a client doesn't use the proxy env vars. Turn it off and that forced divert stops: raw sockets and cert-pinned clients (Signal and similar) reach the real network — and the real upstream cert — directly. This does NOT disable the proxy itself: HTTP(S)_PROXY stays set, so proxy-aware tools (apt/git/pip/curl/node…) and the agent's own API calls still go through Bromure and keep credential/token swap, tracing, and guardrails. Applies live, no restart. Use for a workspace with a client that breaks under transparent interception.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Toggle("Allow per-request insecure bypass (X-bromure-insecure)",
-                           isOn: $draft.guardrails.allowInsecureBypass)
-                        .padding(.top, 8)
-                    Text("A lighter escape hatch than full passthrough. When a request to a self-signed / private-CA host fails validation, the agent can retry it with the header `X-bromure-insecure: yes` to skip validating THAT upstream's certificate. Interception, tracing, and the leak guard stay on, and Bromure injects no real credential on such a request (only the guest's fakes go out). Every use is recorded in the Security Timeline. On by default (it only acts when the guest explicitly sends the header); turn it off to forbid the header outright.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             .padding(.bottom, 8)
+        }
+    }
+
+    /// A setting with one line of caption under it and its full explanation
+    /// behind an ⓘ.
+    @ViewBuilder
+    private func settingRow<C: View>(caption: LocalizedStringKey, info: LocalizedStringKey,
+                                     @ViewBuilder _ control: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                control()
+                InfoTip(info)
+            }
+            Text(caption).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -4233,7 +4530,7 @@ struct ProfileEditorView: View {
                     .labelsHidden().pickerStyle(.menu).frame(width: 176)
                 }
             }
-            requireApprovalToggle(isOn: approvalBinding(for: ref))
+            approvalLine(ref)
                 .padding(.leading, 26)
         }
         .padding(.vertical, 3)
@@ -4267,11 +4564,105 @@ struct ProfileEditorView: View {
                 }
                 .padding(.leading, 26)
             }
-            requireApprovalToggle(isOn: approvalBinding(for: ref))
+            approvalLine(ref)
                 .padding(.leading, 26)
         }
         .padding(.vertical, 4)
         #endif
+    }
+
+    /// "Require approval to use", plus — while the credential has a live
+    /// grant or remembered deny — a badge counting it down. Right-click to
+    /// allow or deny for a fresh 5 min / 1 hr / the session, or revoke so the next
+    /// use asks again. Acts on the running session at once (grants aren't
+    /// profile settings, so nothing waits for Save).
+    @ViewBuilder
+    private func approvalLine(_ ref: CredentialRef) -> some View {
+        let isOn = approvalBinding(for: ref)
+        let line = HStack(spacing: 6) {
+            requireApprovalToggle(isOn: isOn)
+            if isOn.wrappedValue, let status = liveGrants[draft.consentCredentialID(ref)] {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    grantBadge(status, now: ctx.date)
+                }
+            }
+        }
+        if let controls = consentGrants, isOn.wrappedValue {
+            line.contextMenu { grantMenu(ref, controls: controls) }
+        } else {
+            line
+        }
+    }
+
+    @ViewBuilder
+    private func grantBadge(_ status: ConsentGrantStatus, now: Date) -> some View {
+        if status.sessionScoped && status.denied {
+            Text(NSLocalizedString("denied this session", comment: "guardrails deny badge"))
+                .font(.caption2).foregroundStyle(.red).lineLimit(1)
+                .help(NSLocalizedString("Refused without asking until the workspace stops. Right-click to change or revoke.", comment: ""))
+        } else if status.sessionScoped {
+            Text(NSLocalizedString("allowed this session", comment: "guardrails grant badge"))
+                .font(.caption2).foregroundStyle(.blue).lineLimit(1)
+                .help(NSLocalizedString("Allowed until the workspace stops. Right-click to change or revoke.", comment: ""))
+        } else if now < status.expiration {
+            let left = Self.grantRemaining(status.expiration.timeIntervalSince(now))
+            let until = status.expiration.formatted(date: .omitted, time: .shortened)
+            if status.denied {
+                Text(String(format: NSLocalizedString("denied · %@", comment: "guardrails deny badge; %@ = time left"), left))
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.red).lineLimit(1)
+                    .help(String(format: NSLocalizedString("Refused without asking until %@. Right-click to allow or to ask again.", comment: ""), until))
+            } else {
+                Label(left, systemImage: "clock")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.orange).lineLimit(1)
+                    .help(String(format: NSLocalizedString("Allowed without asking until %@. Right-click to extend or revoke.", comment: ""), until))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func grantMenu(_ ref: CredentialRef, controls: ConsentGrantControls) -> some View {
+        let id = draft.consentCredentialID(ref)
+        let name = draft.credentialTitle(ref)
+        let act: (@escaping () async -> Void) -> Void = { action in
+            Task { @MainActor in
+                await action()
+                liveGrants = await controls.status()
+            }
+        }
+        Button(NSLocalizedString("Allow for 5 minutes", comment: "")) {
+            act { await controls.allow(id, name, 5) }
+        }
+        Button(NSLocalizedString("Allow for 1 hour", comment: "")) {
+            act { await controls.allow(id, name, 60) }
+        }
+        Button(NSLocalizedString("Allow for the rest of the session", comment: "")) {
+            act { await controls.allow(id, name, nil) }
+        }
+        Divider()
+        Button(NSLocalizedString("Deny for 5 minutes", comment: "")) {
+            act { await controls.deny(id, name, 5) }
+        }
+        Button(NSLocalizedString("Deny for 1 hour", comment: "")) {
+            act { await controls.deny(id, name, 60) }
+        }
+        Button(NSLocalizedString("Deny for the rest of the session", comment: "")) {
+            act { await controls.deny(id, name, nil) }
+        }
+        if liveGrants[id] != nil {
+            Divider()
+            Button(NSLocalizedString("Revoke — ask next time", comment: ""), role: .destructive) {
+                act { await controls.revoke(id) }
+            }
+        }
+    }
+
+    /// "4m" / "1h 05m" / "45s" — rounded up, so a grant never reads 0 early.
+    static func grantRemaining(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds.rounded(.up)))
+        if s < 60 { return "\(s)s" }
+        let m = (s + 59) / 60
+        if m < 60 { return "\(m)m" }
+        return String(format: "%dh %02dm", m / 60, m % 60)
     }
 
     /// A `Binding<Bool>` into a configured credential's `requireApproval` flag,
@@ -4334,6 +4725,60 @@ struct ProfileEditorView: View {
         }
     }
 
+
+    // MARK: - Squelch section
+
+    @ViewBuilder
+    private var squelchSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox(label: Label(NSLocalizedString("Squelch", comment: "Squelch: feature name"),
+                                  systemImage: EditorCategory.squelch.symbol)) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(NSLocalizedString("Trim the noise out of command output before the model reads it", comment: "Squelch toggle"),
+                           isOn: $draft.squelch.enabled)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            #if os(macOS)
+            if draft.id != ProfileStore.templateID, let summary = SquelchLedger.shared.summary(draft.id) {
+                GroupBox(label: Label(NSLocalizedString("Saved so far", comment: "Squelch: savings"), systemImage: "chart.bar.fill")) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SquelchTallyRow(title: draft.name, tally: summary.total)
+                        if !summary.commands.isEmpty {
+                            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
+                                ForEach(summary.commands, id: \.name) { e in
+                                    GridRow {
+                                        Text(e.name).font(.system(size: 11.5, design: .monospaced)).lineLimit(1)
+                                        Text(String(format: NSLocalizedString("%@ tokens", comment: "session header"),
+                                                    SquelchFormat.tokens(e.tally.savedTokens)))
+                                            .monospacedDigit()
+                                        Text(SquelchFormat.percent(e.tally.savedFraction)).monospacedDigit().foregroundStyle(.secondary)
+                                    }
+                                    .font(.system(size: 11.5))
+                                }
+                            }
+                        }
+                        SquelchDaysChart(days: summary.days)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            #endif
+
+            Text(SquelchHome.tokenNote)
+                .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Text(NSLocalizedString("Inspired by", comment: "Squelch: credit, followed by the project's link"))
+                Link(destination: URL(string: "https://github.com/rtk-ai/rtk")!) {
+                    Text(verbatim: "rtk — Rust Token Killer (rtk-ai), Apache-2.0")
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+    }
 
     // MARK: - Supply Chain section
 
@@ -4794,7 +5239,22 @@ struct ProfileEditorView: View {
         // Only the name is required to save. Empty API key is allowed
         // (token mode users may want to paste the key after creation;
         // subscription mode never needs one).
-        !draft.name.trimmingCharacters(in: .whitespaces).isEmpty
+        guard !draft.name.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        #if os(macOS)
+        // A broken OpenShell policy fails closed (no network but the provider
+        // layer), so it can't be saved; the editor shows why.
+        if draft.usesOpenShellPolicy, (try? OpenShellPolicy.parse(draft.networkPolicy)) == nil { return false }
+        // …and must fit inside the organization boundary.
+        if draft.usesOpenShellPolicy,
+           OpenShellGovernance.shared.check(policyYAML: draft.networkPolicy,
+                                            providerRules: draft.openShellProviderRules)?.passed == false {
+            return false
+        }
+        #endif
+        // Strict credential mode binds every credential to its hosts; a custom
+        // token with no host filter would be injected anywhere.
+        if draft.strictCredentials, !draft.unboundCredentialNames.isEmpty { return false }
+        return true
     }
 
     @ViewBuilder
@@ -6967,5 +7427,30 @@ struct HostListField: View {
                 // Changed elsewhere (not by typing here): show it.
                 if Self.parse(text) != new { text = new.joined(separator: ", ") }
             }
+    }
+}
+
+/// An ⓘ beside a setting that shows its full explanation in a popover, so a
+/// settings pane reads as one short line per setting.
+struct InfoTip: View {
+    private let text: Text
+    @State private var shown = false
+
+    init(_ key: LocalizedStringKey) { text = Text(key) }
+    init(verbatim s: String) { text = Text(verbatim: s) }
+
+    var body: some View {
+        Button { shown.toggle() } label: {
+            Image(systemName: "info.circle").foregroundStyle(.secondary)
+        }
+        .buttonStyle(.borderless)
+        .help(Text("More about this setting"))
+        .accessibilityLabel(Text("More about this setting"))
+        .popover(isPresented: $shown, arrowEdge: .trailing) {
+            text.font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 340, alignment: .leading)
+                .padding(14)
+        }
     }
 }

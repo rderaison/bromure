@@ -480,6 +480,11 @@ private struct MachineAgentCard: View {
         case "missing":
             Text(NSLocalizedString("Not installed", comment: "machine agents"))
                 .font(.system(size: 11)).foregroundStyle(.tertiary)
+        case "unchecked":
+            // The machine's scan timed out (a slow login shell): no verdict.
+            Label(NSLocalizedString("Couldn’t check", comment: "machine agents"), systemImage: "questionmark.circle")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .help(NSLocalizedString("The check didn’t finish: the login shell took too long. Choose Look Again to retry.", comment: "machine agents"))
         default:
             Text(NSLocalizedString("Checking…", comment: "machine agents"))
                 .font(.system(size: 11)).foregroundStyle(.tertiary)

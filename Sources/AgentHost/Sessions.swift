@@ -416,13 +416,16 @@ final class SessionEngine: @unchecked Sendable {
             if let p = s.branchMerge?.phase, p == "merging" || p == "conflicts" {
                 return .failure(.bad("a merge is already under way"))
             }
-            s.branchMerge = BranchMerge(target: (body["into"] as? String) ?? s.branchParent ?? "main",
+            let target = (body["into"] as? String) ?? s.branchParent ?? "main"
+            if let bad = BranchMergeCommands.unsafeBranch(s.worktreeBranch, target) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
+            s.branchMerge = BranchMerge(target: target,
                                         squash: body["squash"] as? Bool ?? false, removeAfter: true,
                                         startedAt: Date(), phase: "requested",
                                         askedBy: (body["askedBy"] as? String).flatMap(UUID.init(uuidString:)))
         case "branch-merge":
             guard s.worktreeBranch != nil else { return .failure(.bad("not a branch session")) }
             let into = (body["into"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? s.branchMerge?.target ?? s.branchParent ?? "main"
+            if let bad = BranchMergeCommands.unsafeBranch(s.worktreeBranch, into) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
             s.branchMerge = BranchMerge(target: into, squash: body["squash"] as? Bool ?? false,
                                         removeAfter: body["removeAfter"] as? Bool ?? true,
                                         startedAt: Date(), phase: "merging", askedBy: s.branchMerge?.askedBy)
@@ -437,6 +440,7 @@ final class SessionEngine: @unchecked Sendable {
         case "branch-pr":
             guard let branch = s.worktreeBranch else { return .failure(.bad("not a branch session")) }
             let into = (body["into"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? s.branchParent ?? "main"
+            if let bad = BranchMergeCommands.unsafeBranch(branch, into) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
             let msg = Worktrees.pullRequestPrompt(branch: branch, into: into)
             DispatchQueue.global().async { _ = self.command(id, "resume", ["message": msg]) }
         case "branch-discard":
@@ -648,6 +652,12 @@ final class SessionEngine: @unchecked Sendable {
             if sessions[i] != before { saveLocked() }
         }
         notify()
+    }
+
+    /// Both names reach git — from the merge script and from the agent's
+    /// brief — so a name git would read as an option is refused up front.
+    static func unsafeBranchWhy(_ name: String) -> String {
+        "“\(name)” isn't a plain branch name — git would read it as an option. Rename the branch, then retry."
     }
 
     /// The merge the user asked for: on its own when the branch is clean,

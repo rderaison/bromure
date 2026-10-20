@@ -206,23 +206,35 @@ public struct ImportedSSHKey: Codable, Equatable, Sendable, Identifiable {
     /// When true, every SSH sign request using this key prompts for
     /// user consent on the host. See `ConsentBroker`.
     public var requireApproval: Bool
+    /// Set when the key isn't a file at all but lives in an ssh-agent on
+    /// the host — a YubiKey behind gpg-agent, Secretive, 1Password — whose
+    /// private half can't be copied. Holds that agent's socket path ("~"
+    /// allowed; "" = bromure's own `SSH_AUTH_SOCK`). Nothing is copied or
+    /// ssh-add'ed: the VM is shown this one key (matched by
+    /// `publicKeyText`) and its sign requests are forwarded to the socket.
+    /// The agent's other keys stay invisible to the VM.
+    public var hostAgentSocket: String?
+
+    public var isFromHostAgent: Bool { hostAgentSocket != nil }
 
     public init(id: UUID = UUID(),
                 label: String,
                 filename: String,
                 publicKeyText: String = "",
                 hasPassphrase: Bool = false,
-                requireApproval: Bool = false) {
+                requireApproval: Bool = false,
+                hostAgentSocket: String? = nil) {
         self.id = id
         self.label = label
         self.filename = filename
         self.publicKeyText = publicKeyText
         self.hasPassphrase = hasPassphrase
         self.requireApproval = requireApproval
+        self.hostAgentSocket = hostAgentSocket
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, filename, publicKeyText, hasPassphrase, requireApproval
+        case id, label, filename, publicKeyText, hasPassphrase, requireApproval, hostAgentSocket
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -232,6 +244,7 @@ public struct ImportedSSHKey: Codable, Equatable, Sendable, Identifiable {
         publicKeyText   = try c.decodeIfPresent(String.self, forKey: .publicKeyText) ?? ""
         hasPassphrase   = try c.decodeIfPresent(Bool.self, forKey: .hasPassphrase) ?? false
         requireApproval = try c.decodeIfPresent(Bool.self, forKey: .requireApproval) ?? false
+        hostAgentSocket = try c.decodeIfPresent(String.self, forKey: .hostAgentSocket)
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -241,6 +254,7 @@ public struct ImportedSSHKey: Codable, Equatable, Sendable, Identifiable {
         try c.encode(publicKeyText, forKey: .publicKeyText)
         try c.encode(hasPassphrase, forKey: .hasPassphrase)
         if requireApproval { try c.encode(true, forKey: .requireApproval) }
+        try c.encodeIfPresent(hostAgentSocket, forKey: .hostAgentSocket)
     }
 }
 
@@ -271,16 +285,26 @@ public struct ManualToken: Codable, Equatable, Sendable, Identifiable {
     /// When true, every fake→real substitution for this token prompts
     /// the user on the host. See `ConsentBroker`.
     public var requireApproval: Bool
+    /// Request-path selectors (OpenShell endpoint `path` syntax, e.g.
+    /// `/v1/**`) the swap is limited to. Empty = any path. Set when the token
+    /// comes from an OpenShell provider profile whose endpoints narrow by path.
+    public var pathFilters: [String] = []
+    /// Extra env var names that also receive the fake (a provider profile's
+    /// `env_vars` beyond the first, e.g. `GH_TOKEN` next to `GITHUB_TOKEN`).
+    public var envVarAliases: [String] = []
 
     public init(id: UUID = UUID(), name: String = "", realValue: String = "",
                 envVarName: String = "", hostFilters: [String] = [],
-                requireApproval: Bool = false) {
+                requireApproval: Bool = false, pathFilters: [String] = [],
+                envVarAliases: [String] = []) {
         self.id = id
         self.name = name
         self.realValue = realValue
         self.envVarName = envVarName
         self.hostFilters = hostFilters
         self.requireApproval = requireApproval
+        self.pathFilters = pathFilters
+        self.envVarAliases = envVarAliases
     }
 
     public var isUsable: Bool {
@@ -299,6 +323,7 @@ public struct ManualToken: Codable, Equatable, Sendable, Identifiable {
         // `hostFilter` (singular) is the legacy pre-multi-host key, decoded for
         // migration only; new profiles write `hostFilters`.
         case id, name, realValue, envVarName, hostFilter, hostFilters, requireApproval
+        case pathFilters, envVarAliases
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -317,6 +342,8 @@ public struct ManualToken: Codable, Equatable, Sendable, Identifiable {
             hostFilters = []
         }
         requireApproval = try c.decodeIfPresent(Bool.self, forKey: .requireApproval) ?? false
+        pathFilters = try c.decodeIfPresent([String].self, forKey: .pathFilters) ?? []
+        envVarAliases = try c.decodeIfPresent([String].self, forKey: .envVarAliases) ?? []
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -326,6 +353,22 @@ public struct ManualToken: Codable, Equatable, Sendable, Identifiable {
         try c.encode(envVarName, forKey: .envVarName)
         if !hostFilters.isEmpty { try c.encode(hostFilters, forKey: .hostFilters) }
         if requireApproval { try c.encode(true, forKey: .requireApproval) }
+        if !pathFilters.isEmpty { try c.encode(pathFilters, forKey: .pathFilters) }
+        if !envVarAliases.isEmpty { try c.encode(envVarAliases, forKey: .envVarAliases) }
+    }
+}
+
+/// An OpenShell provider profile attached to a workspace: the profile YAML as
+/// imported, the instance name its `_provider_<name>` rule carries, and the
+/// workspace credentials (`manualTokens`) minted from it.
+public struct OpenShellProviderAttachment: Codable, Equatable, Sendable, Identifiable {
+    public var id: UUID
+    public var instanceName: String
+    public var profileYAML: String
+    public var tokenIDs: [UUID]
+    public init(id: UUID = UUID(), instanceName: String, profileYAML: String, tokenIDs: [UUID]) {
+        self.id = id; self.instanceName = instanceName
+        self.profileYAML = profileYAML; self.tokenIDs = tokenIDs
     }
 }
 
@@ -1600,6 +1643,34 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// (switch L4 + SNI) and, via `web` rules, HTTP method restrictions.
     public var egressRules: String = ""
 
+    /// An NVIDIA OpenShell sandbox policy (YAML, schema version 1). When
+    /// non-empty it REPLACES `egressRules`: connections are default-deny and
+    /// allowed only by its `network_policies` (plus the provider layer Bromure
+    /// derives from the workspace's own credentials and agents), and requests
+    /// on inspected endpoints are checked in the MiTM. See `OpenShellPolicy`.
+    public var networkPolicy: String = ""
+
+    /// OpenShell provider profiles attached to this workspace. Each adds a
+    /// `_provider_<name>` rule (its endpoints) to the effective OpenShell
+    /// policy; its credentials live in `manualTokens`, bound to those endpoints.
+    public var openShellProviders: [OpenShellProviderAttachment] = []
+
+    /// OpenShell policy advisor for this workspace (`OpenShellAdvisor`):
+    /// whether agents may propose rules via `http://policy.local`, and whether
+    /// risk-free proposals are approved automatically. Stored as the raw mode
+    /// (`off` / `review` / `auto`).
+    public var openShellAdvisorMode: String = "off"
+
+    /// Agent watchdog (`AgentWatchdog`): `off`, `alert` (record a detection
+    /// finding when the session drifts), or `quarantine` (also cut the VM's
+    /// network and pause it). Stored raw so the iOS mirror can carry it.
+    public var watchdogMode: String = "off"
+
+    /// Whether the workspace's firewall is an OpenShell policy.
+    public var usesOpenShellPolicy: Bool {
+        !networkPolicy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// "Log allowed connections" (Firewall pane): whether the Security
     /// Timeline gets a row for connections the firewall lets through, not just
     /// the blocked ones. nil = automatic — logged while the workspace has
@@ -1608,9 +1679,29 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// destination (one a minute) and fold into a counted row.
     public var logAllowedConnections: Bool? = nil
 
+    /// "Tell the agent when policy blocks it" (`PolicySteering`): a note in
+    /// the agent's session naming what was refused and why, so it asks the
+    /// user instead of routing around the block. nil = automatic — on while
+    /// the workspace runs an OpenShell policy.
+    public var tellAgentOnDeny: Bool? = nil
+
+    /// Whether policy denials are told to the workspace's agents.
+    public var tellsAgentOnDeny: Bool { tellAgentOnDeny ?? usesOpenShellPolicy }
+
     /// Parsed firewall rules, or allow-all when empty/unparseable (never blocks
-    /// on a bad rule — the editor validates before save).
+    /// on a bad rule — the editor validates before save). An OpenShell policy
+    /// that fails to parse is the exception: it fails CLOSED (deny all but the
+    /// provider layer), as OpenShell does.
     public var resolvedEgressPolicy: EgressPolicy {
+        #if canImport(SandboxEngine)
+        // An organization boundary puts every workspace under OpenShell: its
+        // own policy (checked against the boundary), or the boundary itself.
+        if usesOpenShellPolicy || OpenShellGovernance.shared.boundaryYAML != nil {
+            var policy = resolvedOpenShellEgressPolicy
+            policy.logsAllowed = logAllowedConnections ?? policy.isActive
+            return policy
+        }
+        #endif
         #if canImport(SandboxEngine)
         var none = EgressPolicy.allowAll
         none.logsAllowed = logAllowedConnections
@@ -1646,6 +1737,120 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// interception (e.g. heavy cert-pinning not covered by the passthrough list).
     public var disableTransparentProxy: Bool = false
 
+    /// Strict credential mode: block any outbound request carrying a
+    /// credential Bromure didn't inject for that destination (a token the
+    /// agent found or guessed). Implies full interception — the transparent
+    /// proxy can't be disabled and the no-MITM passthrough list is ignored for
+    /// this workspace, so every HTTP(S) request is inspected. See
+    /// `UnmanagedCredentialGuard`.
+    public var strictCredentials: Bool = false
+
+    /// Custom credentials with no host filter (injected on any host) — not
+    /// allowed under strict credential mode.
+    public var unboundCredentialNames: [String] {
+        manualTokens.filter { $0.isUsable && $0.effectiveHostScopes == [""] }
+            .map { $0.name.isEmpty ? $0.envVarName : $0.name }
+    }
+
+    /// Strict sandbox: agents in this workspace get no path to root in the
+    /// guest (no sudo, no docker group, no console session) and a root-owned
+    /// attestor reports which executable opened each connection, so an
+    /// OpenShell policy's `binaries` are enforced (OpenShell RFC 0012 binary
+    /// identity). The cooperative proxy env is dropped — every connection goes
+    /// through transparent interception, where it can be attributed. Applies at
+    /// the next VM start.
+    public var strictSandbox: Bool = false
+
+    /// Kernel sentry: an in-kernel event stream (eBPF + a vsock bridge
+    /// module, lockdown raised after load) the host watches for tampering
+    /// and silence. `best_effort` runs without it when it can't load; `hard`
+    /// refuses to start agent sessions without it. Applies at the next VM
+    /// start.
+    public var kernelSentry: KernelSentryMode = .off
+    /// OpenShell credential placeholders: under an OpenShell policy, the
+    /// guest sees `openshell:resolve:env:<VAR>` instead of Bromure's
+    /// format-mimicking stand-ins for credentials delivered as environment
+    /// variables, resolved by the proxy with OpenShell's rules (headers
+    /// always; bodies / WebSocket text only where the endpoint opts in).
+    public var openShellCredentialPlaceholders: Bool = false
+    /// OpenShell engine: Python packages install into the home folder by
+    /// default (`pip install` → `~/.local`), since the sandbox has no root for
+    /// system-wide installs. npm already installs globally into
+    /// `~/.npm-global` on every workspace. Default on.
+    public var sandboxHomePackages: Bool = true
+    /// OpenShell engine: the agent can ask for a system package
+    /// (`apt-get install …`, with or without sudo); the request waits in the
+    /// Sandbox drawer and, once approved, the guest's root supervisor installs
+    /// it. The agent never gets root. Default on.
+    public var sandboxSystemPackages: Bool = true
+    /// The two above, in force: only under the OpenShell engine.
+    public var effectiveSandboxHomePackages: Bool { usesOpenShellPolicy && sandboxHomePackages }
+    public var effectiveSandboxSystemPackages: Bool { usesOpenShellPolicy && sandboxSystemPackages }
+    /// Don't intercept container traffic: flows the guest forwards for
+    /// containers (marked by the kernel sentry, which root can't forge) skip
+    /// the MiTM; the firewall still applies. Needs the kernel sentry.
+    public var containerTrafficDirect: Bool = false
+
+    /// Strict modes as actually applied: the workspace's own switches, or the
+    /// organization's requirement (bromure.io managed policy).
+    public var effectiveStrictCredentials: Bool {
+        Self.organizationRequiresStrictCredentials || strictCredentials
+    }
+
+    /// The organization (bromure.io managed policy) requires strict credential
+    /// mode on every workspace of this install.
+    public static var organizationRequiresStrictCredentials: Bool {
+        #if os(macOS)
+        return OpenShellGovernance.shared.managed?.requireStrictCredentials == true
+        #else
+        return false
+        #endif
+    }
+
+    /// The kernel sentry as applied: the workspace's own setting, raised to
+    /// the organization's minimum (bromure.io managed policy).
+    public var effectiveKernelSentry: KernelSentryMode {
+        #if os(macOS)
+        if let floor = OpenShellGovernance.shared.managed?.minKernelSentry.flatMap(KernelSentryMode.init(rawValue:)),
+           floor.rank > kernelSentry.rank { return floor }
+        #endif
+        return kernelSentry
+    }
+
+    public var effectiveStrictSandbox: Bool {
+        #if os(macOS)
+        if OpenShellGovernance.shared.managed?.requireStrictSandbox == true { return true }
+        #endif
+        return strictSandbox || policyHasProcessSection
+    }
+
+    /// An OpenShell `process` section needs the strict sandbox: its seccomp
+    /// filters and no_new_privs would otherwise be skipped (they'd break the
+    /// sudo a non-strict workspace grants), which silently fails open.
+    /// `containerTrafficDirect` as applied: never when the OpenShell policy
+    /// has request-level (L7) rules, which only the MiTM can enforce: exempting
+    /// containers would silently weaken the policy for them.
+    public var effectiveContainerTrafficDirect: Bool {
+        #if canImport(SandboxEngine)
+        guard containerTrafficDirect, effectiveKernelSentry != .off else { return false }
+        return resolvedEgressPolicy.inspectedPorts.isEmpty
+        #else
+        return false
+        #endif
+    }
+
+    public var policyHasProcessSection: Bool {
+        networkPolicy.split(separator: "\n", omittingEmptySubsequences: true).contains { line in
+            line.hasPrefix("process:") && !line.hasPrefix("process: null") && !line.hasPrefix("process: ~")
+        }
+    }
+
+    /// Interception opt-out as actually applied: strict credential mode
+    /// overrides the escape hatch.
+    public var effectiveDisableTransparentProxy: Bool {
+        disableTransparentProxy && !effectiveStrictCredentials && !effectiveStrictSandbox
+    }
+
     /// Suppress the interruptive "environment may be compromised" alert when a
     /// session credential is seen heading to a host it wasn't minted for. The
     /// leak is STILL blocked (the proxy returns 451) and STILL recorded in the
@@ -1666,6 +1871,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// PII protection — personal data swapped for stand-ins before it reaches
     /// the model provider, restored in the replies. Enforced in the MITM.
     public var pii: PIIPolicy
+    /// Squelch — noise cut from the command output the agent sends its
+    /// model (passing tests, progress, download chatter). Enforced in the MITM.
+    public var squelch = SquelchPolicy()
 
     /// DigitalOcean Personal Access Token. Injected as
     /// DIGITALOCEAN_ACCESS_TOKEN env + ~/.config/doctl/config.yaml in
@@ -2183,12 +2391,24 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case kubeconfigs
         case guardrails
         case egressRules
+        case networkPolicy
+        case openShellProviders
+        case openShellAdvisorMode
+        case watchdogMode
         case logAllowedConnections
+        case tellAgentOnDeny
         case disableTransparentProxy
+        case strictCredentials
+        case strictSandbox
+        case kernelSentry
+        case openShellCredentialPlaceholders
+        case sandboxHomePackages, sandboxSystemPackages
+        case containerTrafficDirect
         case disableExfiltrationAlerts
         case supplyChain
         case promptInjection
         case pii
+        case squelch
         case digitalOceanToken
         case linearToken
         case twilioCredential
@@ -2310,12 +2530,26 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         kubeconfigs = try c.decodeIfPresent([KubeconfigEntry].self, forKey: .kubeconfigs) ?? []
         guardrails = try c.decodeIfPresent(GuardrailsPolicy.self, forKey: .guardrails) ?? GuardrailsPolicy()
         egressRules = try c.decodeIfPresent(String.self, forKey: .egressRules) ?? ""
+        networkPolicy = try c.decodeIfPresent(String.self, forKey: .networkPolicy) ?? ""
+        openShellProviders = try c.decodeIfPresent([OpenShellProviderAttachment].self,
+                                                   forKey: .openShellProviders) ?? []
+        openShellAdvisorMode = try c.decodeIfPresent(String.self, forKey: .openShellAdvisorMode) ?? "off"
+        watchdogMode = try c.decodeIfPresent(String.self, forKey: .watchdogMode) ?? "off"
         logAllowedConnections = try c.decodeIfPresent(Bool.self, forKey: .logAllowedConnections)
+        tellAgentOnDeny = try c.decodeIfPresent(Bool.self, forKey: .tellAgentOnDeny)
         disableTransparentProxy = try c.decodeIfPresent(Bool.self, forKey: .disableTransparentProxy) ?? false
+        strictCredentials = try c.decodeIfPresent(Bool.self, forKey: .strictCredentials) ?? false
+        strictSandbox = try c.decodeIfPresent(Bool.self, forKey: .strictSandbox) ?? false
+        kernelSentry = (try? c.decodeIfPresent(KernelSentryMode.self, forKey: .kernelSentry)) ?? .off
+        openShellCredentialPlaceholders = try c.decodeIfPresent(Bool.self, forKey: .openShellCredentialPlaceholders) ?? false
+        sandboxHomePackages = try c.decodeIfPresent(Bool.self, forKey: .sandboxHomePackages) ?? true
+        sandboxSystemPackages = try c.decodeIfPresent(Bool.self, forKey: .sandboxSystemPackages) ?? true
+        containerTrafficDirect = try c.decodeIfPresent(Bool.self, forKey: .containerTrafficDirect) ?? false
         disableExfiltrationAlerts = try c.decodeIfPresent(Bool.self, forKey: .disableExfiltrationAlerts) ?? false
         supplyChain = try c.decodeIfPresent(SupplyChainPolicy.self, forKey: .supplyChain) ?? SupplyChainPolicy()
         promptInjection = try c.decodeIfPresent(PromptInjectionPolicy.self, forKey: .promptInjection) ?? PromptInjectionPolicy()
         pii = try c.decodeIfPresent(PIIPolicy.self, forKey: .pii) ?? PIIPolicy()
+        squelch = try c.decodeIfPresent(SquelchPolicy.self, forKey: .squelch) ?? SquelchPolicy()
         digitalOceanToken = try c.decodeIfPresent(String.self, forKey: .digitalOceanToken) ?? ""
         linearToken = try c.decodeIfPresent(String.self, forKey: .linearToken) ?? ""
         twilioCredential = try c.decodeIfPresent(TwilioCredential.self, forKey: .twilioCredential) ?? TwilioCredential()
@@ -2466,7 +2700,37 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         if !egressRules.isEmpty {
             try c.encode(egressRules, forKey: .egressRules)
         }
+        if !networkPolicy.isEmpty {
+            try c.encode(networkPolicy, forKey: .networkPolicy)
+        }
+        if !openShellProviders.isEmpty {
+            try c.encode(openShellProviders, forKey: .openShellProviders)
+        }
+        if openShellAdvisorMode != "off" {
+            try c.encode(openShellAdvisorMode, forKey: .openShellAdvisorMode)
+        }
+        if watchdogMode != "off" {
+            try c.encode(watchdogMode, forKey: .watchdogMode)
+        }
+        if strictCredentials {
+            try c.encode(strictCredentials, forKey: .strictCredentials)
+        }
+        if strictSandbox {
+            try c.encode(strictSandbox, forKey: .strictSandbox)
+        }
+        if openShellCredentialPlaceholders {
+            try c.encode(true, forKey: .openShellCredentialPlaceholders)
+        }
+        if !sandboxHomePackages { try c.encode(false, forKey: .sandboxHomePackages) }
+        if !sandboxSystemPackages { try c.encode(false, forKey: .sandboxSystemPackages) }
+        if containerTrafficDirect {
+            try c.encode(true, forKey: .containerTrafficDirect)
+        }
+        if kernelSentry != .off {
+            try c.encode(kernelSentry, forKey: .kernelSentry)
+        }
         try c.encodeIfPresent(logAllowedConnections, forKey: .logAllowedConnections)
+        try c.encodeIfPresent(tellAgentOnDeny, forKey: .tellAgentOnDeny)
         if disableExfiltrationAlerts {
             try c.encode(disableExfiltrationAlerts, forKey: .disableExfiltrationAlerts)
         }
@@ -2482,6 +2746,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         try c.encode(supplyChain, forKey: .supplyChain)
         try c.encode(promptInjection, forKey: .promptInjection)
         if pii != PIIPolicy() { try c.encode(pii, forKey: .pii) }
+        if squelch != SquelchPolicy() { try c.encode(squelch, forKey: .squelch) }
         if !digitalOceanToken.isEmpty {
             try c.encode(digitalOceanToken, forKey: .digitalOceanToken)
         }
@@ -4011,7 +4276,14 @@ public final class ProfileStore {
     /// for the guest-side rewrite). The whole `delegation` server: it only
     /// reaches the host, which enforces the per-workspace reach policy.
     /// And `display`: showing the user a picture or a chart touches nothing.
-    static let claudeAlwaysAllowed = ["mcp__delegation", "mcp__display"]
+    /// And the delegation inbox, where the files other agents hand over
+    /// land: reading and unpacking them never stops on a prompt (running
+    /// one still goes through the approval mode).
+    static let claudeAlwaysAllowed = ["mcp__delegation", "mcp__display"] + claudeInboxRules
+    static let claudeInboxRules = ["Read(~/.bromure/inbox/**)", "Edit(~/.bromure/inbox/**)"]
+    /// `permissions.additionalDirectories` merged in too: Claude's built-in
+    /// read-only commands (ls, cat, grep…) then run there unprompted.
+    static let claudeInboxDirectory = "~/.bromure/inbox"
 
     /// ~/.grok/hooks/bromure-status.json: a cancelled Grok turn
     /// (`StopCancelled`, fired instead of `Stop`) reports the tab done.
@@ -4442,6 +4714,9 @@ public final class ProfileStore {
                 allow.append(rule)
             }
             perms["allow"] = allow
+            var dirs = perms["additionalDirectories"] as? [String] ?? []
+            if !dirs.contains(Self.claudeInboxDirectory) { dirs.append(Self.claudeInboxDirectory) }
+            perms["additionalDirectories"] = dirs
             settings["permissions"] = perms
             // Auto mode's classifier: what this VM is (see ClaudeAutoMode) —
             // Bromure's entries replaced, the user's own kept.
@@ -4504,9 +4779,11 @@ public final class ProfileStore {
                 }
             }
             hooks["SessionStart"] = hookCmd("start") + othersUnder("SessionStart")
-            hooks["UserPromptSubmit"] = hookCmd("working") + othersUnder("UserPromptSubmit")
+            // `policy`: notes about actions the workspace's policy refused
+            // (PolicySteering), read right after the tool call that hit them.
+            hooks["UserPromptSubmit"] = hookCmd("working") + hookCmd("policy") + othersUnder("UserPromptSubmit")
             hooks["PreToolUse"] = hookCmd("working") + [pqPre] + othersUnder("PreToolUse")
-            hooks["PostToolUse"] = [pqPost] + othersUnder("PostToolUse")
+            hooks["PostToolUse"] = hookCmd("policy") + [pqPost] + othersUnder("PostToolUse")
             hooks["Stop"] = hookCmd("done") + [pqStop] + othersUnder("Stop")
             hooks["Notification"] = hookCmd("needsInput") + othersUnder("Notification")
             // A turn the API refused (auth, quota, overload) fires StopFailure,
@@ -4588,6 +4865,41 @@ public final class ProfileStore {
             # $TMUX_PANE explicitly (its pi.exec may not inherit the env).
             # Either way the pane resolves this tab's window index — reported in
             # the filename so each tab's dot is independent.
+            # `policy` (Claude's PostToolUse / UserPromptSubmit): hand the model
+            # the notes the host left for this tab when the workspace's policy
+            # blocked something it did (PolicySteering), as the hook's
+            # additionalContext. Each note is claimed by rename, so two hooks
+            # firing at once never hand over the same one.
+            if [ "${1:-}" = policy ]; then
+              [ -n "${TMUX_PANE:-}" ] || exit 0
+              idx=$(tmux display-message -p -t "$TMUX_PANE" '#{window_index}' 2>/dev/null)
+              [ -n "$idx" ] || exit 0
+              set -- "$HOME"/.bromure/policy-notes/w"$idx"-*.note
+              [ -e "$1" ] || exit 0
+              exec python3 -c '
+            import json, os, sys
+            event = "PostToolUse"
+            try:
+                event = json.load(sys.stdin).get("hook_event_name") or event
+            except Exception:
+                pass
+            notes = []
+            for f in sorted(sys.argv[1:]):
+                mine = "%s.%d" % (f, os.getpid())
+                try:
+                    os.rename(f, mine)
+                except OSError:
+                    continue
+                try:
+                    with open(mine) as h:
+                        notes.append(h.read().strip())
+                finally:
+                    os.unlink(mine)
+            if notes:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": event,
+                                                         "additionalContext": "\n".join(notes)}}))
+            ' "$@"
+            fi
             d=/mnt/bromure-outbox
             [ -d "$d" ] || exit 0
             # No pane → bail. An empty -t target resolves to the ACTIVE window,
@@ -5215,6 +5527,16 @@ public final class ProfileStore {
     # `grok update` installs — kept AHEAD of /usr/local/bin so a user update
     # actually shadows the baked root grok).
     export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.grok/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
+
+    # OpenShell engine (the sandbox has no root): pip installs into the home
+    # folder, and `apt-get install` (with or without sudo) becomes a request
+    # the user approves (Settings › Sandbox Policy › Sandbox, both switchable).
+    if [ -f /mnt/bromure-meta/home-packages ]; then
+        export PIP_USER=1 PIP_BREAK_SYSTEM_PACKAGES=1
+    fi
+    if [ -d /mnt/bromure-meta/pkg-bin ]; then
+        export PATH="/mnt/bromure-meta/pkg-bin:$PATH"
+    fi
 
     # MITM proxy env (HTTPS_PROXY + per-language CA bundles + ssh-agent
     # socket). Sourced before api_key.env so the fake API keys are
@@ -5946,7 +6268,12 @@ public final class ProfileStore {
     # Apply per-profile hostname BEFORE startx — see comment above.
     if [ -r /mnt/bromure-meta/hostname.txt ]; then
         NEW_HOST=$(head -1 /mnt/bromure-meta/hostname.txt | tr -d '[:space:]')
-        if [ -n "$NEW_HOST" ]; then
+        # Every terminal is a login shell too: only the first one (tty1, at
+        # boot) has anything to change. sudo -n everywhere in this file: under
+        # the strict sandbox the agent user has no sudo, and a plain sudo
+        # prompts for a password on the terminal (>/dev/null doesn't hide
+        # the prompt, which goes to the tty).
+        if [ -n "$NEW_HOST" ] && [ "$(hostname)" != "$NEW_HOST" ]; then
             # /etc/hosts first, so subsequent sudo calls can resolve.
             NEW_HOSTS=$(mktemp 2>/dev/null || echo /tmp/hosts.new)
             {
@@ -5955,10 +6282,10 @@ public final class ProfileStore {
                 printf '127.0.1.1\t%s\n'             "$NEW_HOST"
                 printf '\n# Bromure AC: managed at session boot.\n'
             } > "$NEW_HOSTS"
-            sudo install -m 644 "$NEW_HOSTS" /etc/hosts >/dev/null 2>&1 || true
+            sudo -n install -m 644 "$NEW_HOSTS" /etc/hosts >/dev/null 2>&1 || true
             rm -f "$NEW_HOSTS"
-            sudo hostname "$NEW_HOST" >/dev/null 2>&1 || true
-            echo "$NEW_HOST" | sudo tee /etc/hostname >/dev/null 2>&1 || true
+            sudo -n hostname "$NEW_HOST" >/dev/null 2>&1 || true
+            echo "$NEW_HOST" | sudo -n tee /etc/hostname >/dev/null 2>&1 || true
         fi
     fi
 
@@ -5976,8 +6303,8 @@ public final class ProfileStore {
     # 5-in-10s limit permanently failed the unit on a crash loop even after
     # the host restaged a fixed source.
     if [ "$(tty)" = "/dev/tty1" ] && [ -r /mnt/bromure-meta/bromure-agentd.py ]; then
-        if ! grep -sq "KillMode=process" /etc/systemd/system/bromure-agentd.service; then
-            sudo tee /etc/systemd/system/bromure-agentd.service >/dev/null <<'UNIT'
+        if ! grep -sq "python3 -s " /etc/systemd/system/bromure-agentd.service; then
+            sudo -n tee /etc/systemd/system/bromure-agentd.service >/dev/null <<'UNIT'
     [Unit]
     Description=Bromure guest agent daemon
     After=mnt-bromure\x2dmeta.mount network.target
@@ -5986,7 +6313,7 @@ public final class ProfileStore {
     [Service]
     Type=simple
     User=ubuntu
-    ExecStart=/usr/bin/python3 /mnt/bromure-meta/bromure-agentd.py
+    ExecStart=/usr/bin/python3 -s /mnt/bromure-meta/bromure-agentd.py
     Restart=always
     RestartSec=1
     KillMode=process
@@ -5994,10 +6321,10 @@ public final class ProfileStore {
     [Install]
     WantedBy=multi-user.target
     UNIT
-            sudo systemctl daemon-reload >/dev/null 2>&1 || true
-            sudo systemctl enable bromure-agentd.service >/dev/null 2>&1 || true
+            sudo -n systemctl daemon-reload >/dev/null 2>&1 || true
+            sudo -n systemctl enable bromure-agentd.service >/dev/null 2>&1 || true
         fi
-        sudo systemctl start bromure-agentd.service >/dev/null 2>&1 || true
+        sudo -n systemctl start bromure-agentd.service >/dev/null 2>&1 || true
     fi
     [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
     """#
@@ -6266,6 +6593,26 @@ public extension Profile {
         }
     }
 
+    /// The id the consent broker keeps this credential's grants under — the
+    /// same one each gated call site passes to `ConsentBroker.consent`.
+    func consentCredentialID(_ ref: CredentialRef) -> String {
+        switch ref {
+        case .primaryToolKey:        return ConsentCredentialID.primaryToolAPIKey(tool: tool.rawValue)
+        case .additionalTool(let t): return ConsentCredentialID.primaryToolAPIKey(tool: t.rawValue)
+        case .git(let u):            return ConsentCredentialID.gitHTTPS(u)
+        case .manual(let u):         return ConsentCredentialID.manualToken(u)
+        case .docker(let u):         return ConsentCredentialID.dockerRegistry(u)
+        case .database(let u):       return ConsentCredentialID.httpDatabase(u)
+        case .kube(let u):           return ConsentCredentialID.kubeconfig(u)
+        case .aws:                   return ConsentCredentialID.aws()
+        case .digitalOcean:          return ConsentCredentialID.digitalOcean()
+        case .linear:                return ConsentCredentialID.linear()
+        case .twilio:                return ConsentCredentialID.twilio()
+        case .managedSSHKey:         return ConsentCredentialID.bromureSSHKey()
+        case .importedSSHKey(let u): return ConsentCredentialID.sshKey(u.uuidString)
+        }
+    }
+
     /// A short human title for a credential row.
     func credentialTitle(_ ref: CredentialRef) -> String {
         switch ref {
@@ -6330,6 +6677,21 @@ public extension Profile {
         case .linear:       return ["linear.app"]
         case .twilio:       return ["twilio.com"]
         case .managedSSHKey, .importedSSHKey: return []
+        }
+    }
+}
+
+/// A workspace's kernel sentry requirement (see `Profile.kernelSentry`).
+public enum KernelSentryMode: String, Codable, CaseIterable, Sendable {
+    case off
+    case bestEffort = "best_effort"
+    case hard
+
+    var rank: Int {
+        switch self {
+        case .off: return 0
+        case .bestEffort: return 1
+        case .hard: return 2
         }
     }
 }

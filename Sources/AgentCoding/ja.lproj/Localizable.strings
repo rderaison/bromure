@@ -1579,6 +1579,7 @@
 "Credential brokering" = "資格情報ブローカー";
 "Supply chain" = "サプライチェーン";
 "Firewall" = "ファイアウォール";
+"Sandbox Policy" = "サンドボックスポリシー";
 "Credential used" = "資格情報の使用";
 "Upstream TLS" = "上流 TLS";
 "Prompt injection" = "プロンプトインジェクション";
@@ -2202,8 +2203,6 @@
 "The planning session failed: %@" = "計画セッションが失敗しました：%@";
 "No git identity or credentials found." = "git の作者情報も認証情報も見つかりません。";
 "Bromure flagged content the agent is about to send to the model (from %@). Allow it through, or block this request?\n\n%@" = "Bromure は、エージェントがモデルに送ろうとしている内容（%@ から）を検出しました。通しますか、それともこのリクエストをブロックしますか？\n\n%@";
-"an unverified package" = "未検証のパッケージ";
-"Bromure couldn't reach %@ to vet %@ %@@%@. Installing it means accepting a package that wasn't checked against your configured reputation sources.\n\nAllow this install anyway?" = "Bromure は %2$@ %3$@@%4$@ を審査するために %1$@ に接続できませんでした。インストールすると、設定した評価ソースで確認されていないパッケージを受け入れることになります。\n\nそれでもこのインストールを許可しますか？";
 "to authenticate with the API server at %@" = "%@ の API サーバで認証するため";
 "Activity only" = "アクティビティのみ";
 "AI request details" = "AI リクエストの詳細";
@@ -2396,7 +2395,6 @@
 "sign-in expired" = "サインインの期限切れ";
 "Register a source on the left. Each agent runs its provider’s default model unless you pick one on the right." = "左側でソースを登録してください。右側で選ばない限り、各エージェントはプロバイダの既定モデルを使います。";
 "Sign in to the providers you want to use, or paste API keys. Each agent then runs its provider’s default model — pick a specific one on the right if you like, now or later in Preferences → Models." = "使用するプロバイダにサインインするか、API キーを貼り付けてください。各エージェントはプロバイダの既定モデルを使います。特定のモデルを使う場合は右側で選択できます（後から「環境設定 → モデル」でも変更できます）。";
-
 
 /* Added 2026-09-25: Switchboard + Signal / WhatsApp connector (and earlier gaps) */
 "%d model(s)" = "%d 個のモデル";
@@ -3565,6 +3563,8 @@
 "The latest published image, then the recommended packages. A few minutes." = "最新の公開イメージを取得し、推奨パッケージを適用します。数分かかります。";
 "Recommended" = "推奨";
 "Rebuild locally" = "ローカルで再構築";
+"Re-download and reinstall the agents" = "再ダウンロードしてエージェントを再インストール";
+"Otherwise, while the published image hasn't changed, the saved copy is reused: only new packages and your customize script run." = "オフの場合、公開イメージが変わっていなければ保存済みのコピーを再利用し、新しいパッケージとカスタマイズスクリプトだけを実行します。";
 "Built from scratch on this Mac with the full installer. About 10 minutes." = "この Mac 上でフルインストーラーを使って一から作成します。約 10 分かかります。";
 "Your workspaces aren't touched — each one offers a reset onto the new image the next time it starts." = "ワークスペースは変更されません。次回起動時に、それぞれ新しいイメージへのリセットを提案します。";
 "Download & Update" = "ダウンロードして更新";
@@ -4118,6 +4118,8 @@
 "Done once %1$@/%2$@ has it. If %1$@ moved on, %3$@ pulls, resolves conflicts and pushes." = "%1$@/%2$@ に反映された時点で完了です。%1$@ が先に進んでいる場合は、%3$@ がプルしてコンフリクトを解決し、プッシュします。";
 
 /* This Mac: agents without a sandbox (LocalMachine.swift) */
+"Couldn’t check" = "確認できませんでした";
+"The check didn’t finish: the login shell took too long. Choose Look Again to retry." = "確認が完了しませんでした：ログインシェルに時間がかかりすぎました。「再検索」を選んでやり直してください。";
 "Only as a client" = "クライアントとしてのみ";
 "Nothing runs here" = "ここでは何も実行しません";
 "Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows." = "別の Mac の Bromure をこの Mac から使います（セッション、ワークスペース、ボード）。ダウンロードもメニューバー項目もなく、ウインドウを閉じるとアプリは終了します。";
@@ -4196,3 +4198,141 @@
 "Native" = "ネイティブ";
 "Not sandboxed" = "サンドボックスなし";
 "Runs natively on %@ — not in a sandboxed VM. Its agents can reach everything on that Mac." = "%@ でネイティブに実行されます(サンドボックス化された VM ではありません)。そのエージェントはその Mac 上のすべてにアクセスできます。";
+/* Code review: handing a finding to a session failed */
+"Couldn't send it to %1$@: %2$@" = "%1$@ に送信できませんでした: %2$@";
+"that session is gone" = "そのセッションはもうありません";
+"the server didn't answer" = "サーバーが応答しませんでした";
+"the server runs an older Bromure — update it to hand findings to a session" = "サーバーは古い Bromure を実行しています — 検出事項をセッションに渡すにはアップデートしてください";
+"the server refused it" = "サーバーが拒否しました";
+
+/* Code review: a hand-over that didn't reach the session */
+"Couldn't hand it to %1$@: %2$@" = "%1$@ に渡せませんでした: %2$@";
+"a menu or dialog stayed open in that session" = "そのセッションでメニューまたはダイアログが開いたままでした";
+"something else was typed in that session's input box" = "そのセッションの入力欄に別の内容が入力されていました";
+"Couldn't hand it to the Switchboard: %@" = "スイッチボードに渡せませんでした: %@";
+"the Switchboard session is gone" = "スイッチボードのセッションはもうありません";
+"the message couldn't be typed into the Switchboard" = "メッセージをスイッチボードに入力できませんでした";
+"the Switchboard's agent never started" = "スイッチボードのエージェントが起動しませんでした";
+"its text was flagged by the prompt-injection screen (%@) — confirm it before handing it to an agent" = "本文がプロンプトインジェクション検査でフラグ付けされました (%@) — エージェントに渡す前に確認してください";
+"Hand It Over Anyway" = "それでも渡す";
+"The prompt-injection screen flagged it (%@). It came from an agent reading repository content, and the agent you hand it to would read it too. Check it before handing it over." = "プロンプトインジェクション検査でフラグが付けられました (%@)。これはリポジトリの内容を読んだエージェントによるもので、渡す先のエージェントもこれを読むことになります。渡す前に確認してください。";
+"Couldn't start the fix: %@" = "修正を開始できませんでした: %@";
+"Couldn't ask the Switchboard: %@" = "スイッチボードに依頼できませんでした: %@";
+"that finding is gone" = "その検出事項はもうありません";
+"couldn't start the fix" = "修正を開始できませんでした";
+"no Switchboard could be started" = "スイッチボードを起動できませんでした";
+
+/* Automations: runs at a time */
+"Runs at a time" = "同時実行数";
+"No limit" = "制限なし";
+"A burst of events waits its turn, oldest first: the next one starts when a run finishes." = "まとめて届いたイベントは古い順に順番を待ち、実行が 1 つ終わると次が始まります。";
+"Reviews at a time" = "同時レビュー数";
+"Commits and pull requests that arrive together wait their turn, oldest first, instead of all being reviewed at once." = "まとめて届いたコミットやプルリクエストは、一度にすべてレビューされるのではなく、古い順に順番を待ちます。";
+
+/* Fat client: delete a workspace on the server */
+"Delete workspace “%@”?" = "ワークスペース「%@」を削除しますか？";
+"Removes its disk, settings, and SSH key. The mounted host folder is untouched." = "ディスク、設定、SSH キーを削除します。マウントされたホストのフォルダはそのまま残ります。";
+"Couldn't delete “%@”" = "「%@」を削除できませんでした";
+
+/* Base image upgrade skipped (a boot started during the prompt) */
+"“%@” wasn't upgraded" = "「%@」はアップグレードされませんでした";
+"It started on its current disk while the question was up (an automation launched it). Shut it down and start it again to be asked again." = "質問の表示中に現在のディスクで起動しました（オートメーションが起動しました）。シャットダウンしてから再度起動すると、もう一度確認されます。";
+
+/* automation editor */
+"This workspace has no github.com token." = "このワークスペースには github.com のトークンがありません。";
+
+/* automation editor */
+"This workspace has no Linear key." = "このワークスペースには Linear のキーがありません。";
+
+/* automation editor */
+"The host couldn't list them (HTTP %d)." = "ホストで一覧を取得できませんでした（HTTP %d）。";
+
+/* task card: Merge/Send Back on a card whose branch isn't known yet */
+"The branch is still being recorded — try again in a moment." = "ブランチをまだ記録中です。少ししてからもう一度お試しください。";
+
+/* task card: Review is still looking for a delivered branch's checkout */
+"Looking for the worktree…" = "ワークツリーを探しています…";
+
+/* task landing: git status fails with the repository's programs switched off */
+"Git can't read the task's checkout without running the repository's own filter program, so Bromure can't tell whether it's clean. Merge it yourself, then mark the task Done." = "リポジトリ独自のフィルタープログラムを実行しないと Git はタスクのチェックアウトを読み取れないため、Bromure はクリーンかどうか判断できません。ご自身でマージしてから、タスクを完了にしてください。";
+
+/* files pane */
+"Git status failed here — changed files aren't marked" = "ここでは git status が失敗しました — 変更されたファイルは表示されていません";
+
+/* review: git status/diff failed */
+"Git couldn't read the changes" = "Git が変更を読み取れませんでした";
+
+/* review: git status/diff failed */
+"Git fails in this checkout without the repository's own filter program, which Bromure doesn't run. Look at it in a terminal." = "このチェックアウトでは、Bromure が実行しないリポジトリ独自のフィルタープログラムがないと Git が失敗します。ターミナルで確認してください。";
+
+/* fat client title bar: requests on their way */
+"Sending %d…" = "%d 件送信中…";
+
+/* fat client title bar: a request on its way */
+"Sending…" = "送信中…";
+
+/* fat client title bar */
+"Still sending to the host — the link is slow" = "ホストへ送信中です — 回線が遅くなっています";
+
+/* describer: host time, host zone, local time, local zone */
+"%1$@ %2$@ (%3$@ %4$@ here)" = "%1$@ %2$@（こちらでは %3$@ %4$@）";
+
+/* automation editor: time zone */
+"%@ (the host's time)" = "%@（ホストの時刻）";
+
+/* automation editor */
+"Each run starts here, on a fresh branch: pick the workspace's clone of the repository the trigger watches." = "各実行はここから新しいブランチで始まります。トリガーが監視するリポジトリの、ワークスペース内のクローンを選んでください。";
+
+/* automation editor: %@ is owner/repo */
+"Each run starts here, on a fresh branch: pick the workspace's clone of %@." = "各実行はここから新しいブランチで始まります。ワークスペース内の %@ のクローンを選んでください。";
+
+/* automation editor */
+"This window can't read the workspace's GitHub token — type the repository as owner/repo." = "このウィンドウではワークスペースの GitHub トークンを読み取れません。リポジトリを owner/repo の形式で入力してください。";
+"A merged branch fires once, for its merge commit — not for each of its commits. Diff a commit against its first parent to see what it brought: git diff {{commit.key}}^1 {{commit.key}}." = "マージされたブランチは、そのマージコミットに対して 1 回だけ実行されます（ブランチ内の各コミットごとではありません）。コミットがもたらした変更は、最初の親との差分で確認できます: git diff {{commit.key}}^1 {{commit.key}}。";
+"Changes apply to a running workspace as you make them — no restart, no Save needed; Cancel puts back the rules as they were. Untick a rule to switch it off without deleting it, or use its clock menu to turn it on for a limited time." = "変更は行ったその場で実行中のワークスペースに適用されます。再起動も保存も不要で、「キャンセル」でルールを元に戻せます。ルールのチェックを外すと削除せずにオフにでき、時計メニューから期間限定でオンにすることもできます。";
+
+/* Squelch */
+"Squelch" = "Squelch";
+"Trim the noise out of command output before the model reads it" = "モデルが読む前にコマンド出力からノイズを取り除く";
+"Saved so far" = "これまでの節約";
+"%@ saved" = "%@ 節約";
+"Squelch trims the noise out of command output before the model reads it — click for what it saved" = "Squelch はモデルが読む前にコマンド出力からノイズを取り除きます — クリックすると節約量を表示します";
+"Squelch is off on this machine — click to trim the noise out of command output" = "このマシンでは Squelch はオフです — クリックするとコマンド出力のノイズを取り除きます";
+"Trims passing tests, progress bars and repeated lines out of command output before the model reads it. Errors and warnings stay." = "モデルが読む前に、コマンド出力から成功したテスト・進捗バー・繰り返し行を取り除きます。エラーと警告は残ります。";
+"Inspired by" = "着想元:";
+"Tokens are estimated as characters ÷ 4." = "トークン数は文字数 ÷ 4 で概算しています。";
+"Trim command output on “%@”" = "「%@」でコマンド出力を切り詰める";
+"Off on “%@”: its agents' models read every command's output as printed." = "「%@」ではオフ：エージェントのモデルは各コマンドの出力を表示されたとおりに読みます。";
+"This conversation" = "この会話";
+"All of “%@”" = "「%@」全体";
+"Where it came from" = "内訳";
+"%@ tokens · %@" = "%@ トークン · %@";
+"~%@ tokens saved" = "約 %@ トークン節約";
+"%@ of %@ tokens of command output · %d outputs, %d trimmed" = "コマンド出力 %2$@ トークンのうち %1$@ · 出力 %3$d 件、切り詰め %4$d 件";
+"Last two weeks" = "過去 2 週間";
+"%@: %@ tokens saved" = "%@：%@ トークン節約";
+
+/* Supply chain: unverified packages (issue #43) */
+"socket.dev didn't answer." = "socket.dev から応答がありませんでした。";
+"socket.dev refused the API key (HTTP %d) — check it in the workspace's Supply Chain settings." = "socket.dev が API キーを拒否しました（HTTP %d）。ワークスペースのサプライチェーン設定で確認してください。";
+"socket.dev is rate-limiting this API key." = "socket.dev がこの API キーのレートを制限しています。";
+"socket.dev hasn't finished analysing this version yet." = "socket.dev はこのバージョンの解析をまだ終えていません。";
+"socket.dev doesn't know this version (it may be very new)." = "socket.dev はこのバージョンを認識していません（公開されたばかりの可能性があります）。";
+"socket.dev's reply couldn't be read." = "socket.dev の応答を読み取れませんでした。";
+"socket.dev answered HTTP %d." = "socket.dev は HTTP %d を返しました。";
+"the OSV vulnerability database didn't answer." = "OSV 脆弱性データベースから応答がありませんでした。";
+"Install %@ from workspace “%@” without a reputation check?" = "ワークスペース「%2$@」の %1$@ を評判チェックなしでインストールしますか？";
+"Bromure couldn't vet %@ package %@: %@ Installing it means accepting a package that wasn't checked against your configured reputation sources." = "Bromure は %@ パッケージ %@ を検証できませんでした：%@ インストールすると、設定した評判ソースで確認されていないパッケージを受け入れることになります。";
+"%d more unverified packages are waiting for an answer." = "ほかに %d 個の未検証パッケージが回答を待っています。";
+"Allow all unverified packages for 15 minutes" = "未検証のパッケージを 15 分間すべて許可";
+"Don't allow unverified packages for the rest of the session" = "このセッションの間は未検証のパッケージを許可しない";
+"Don't allow %@" = "%@ を許可しない";
+"all unverified packages" = "すべての未検証パッケージ";
+
+/* Coding tasks: an answer for an earlier question */
+"The agent asked a new question since you wrote this. Change your answer to send it." = "これを書いた後、エージェントが新しい質問をしました。送信するには回答を編集してください。";
+"The agent asked a new question before your answer went. Read it and answer again." = "回答が届く前にエージェントが新しい質問をしました。読んでからもう一度回答してください。";
+
+/* Coding tasks: an answer that didn't go */
+"The answer couldn't be sent." = "回答を送信できませんでした。";
+"Your answer is already on its way." = "回答はすでに送信中です。";

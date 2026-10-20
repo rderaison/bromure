@@ -137,7 +137,7 @@ struct WorktreeEntry: Identifiable, Equatable, Sendable {
     && disp=$(awk -F"$(printf '\\037')" -v b="$b" '$1==b{print $3}' "$reg" | tail -1); \
     [ -n "$p" ] || p=$(git -C "$r" rev-parse --abbrev-ref HEAD 2>/dev/null); \
     a=$(git rev-list --count "$p..HEAD" 2>/dev/null || echo 0); \
-    c=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' '); \
+    c=$( { \(RepoGitPrograms.off("."))git status --porcelain --ignore-submodules=dirty 2>/dev/null\(RepoGitPrograms.statusFailed); \(RepoGitPrograms.dirtySubmodules(".")) } | wc -l | tr -d ' '); \
     t=$(git log -1 --format=%ct 2>/dev/null || echo 0); \
     printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$d" "$r" "$b" "$p" "$a" "$c" "$t" "$disp"; \
     done; true
@@ -359,6 +359,10 @@ struct AgentSession: Identifiable, Codable, Equatable, Sendable {
     /// Added to the agent's system prompt on every launch, resumes
     /// included (picked on the New session screen). nil = none.
     var instructions: String?
+    /// What Squelch saved in this conversation, as the host counted it.
+    /// Only on the wire: a host fills it in for its fat clients (its own
+    /// numbers live in `SquelchLedger`); nothing local sets or stores it.
+    var squelch: SquelchTally?
 
     init(id: UUID = UUID(), profileID: UUID, tool: Profile.Tool, title: String,
          cwd: String = "~", cloneURL: String? = nil, openingMessage: String? = nil,
@@ -732,6 +736,11 @@ final class AgentSessionStore {
     /// machine is back, decides again.
     func clearLiveness(outside attached: Set<UUID>) {
         var changed = false
+        // An index the probe never stamped, its machine gone meanwhile: it
+        // may be anyone's tab when the machine is back.
+        for s in sessions where !attached.contains(s.profileID) && s.windowID == nil {
+            if let w = s.windowIndex { inheritedIndex[s.id] = w }
+        }
         for i in sessions.indices where sessions[i].agentAlive != nil
             && !attached.contains(sessions[i].profileID) {
             sessions[i].agentAlive = nil
@@ -1196,6 +1205,20 @@ final class AgentSessionStore {
     private var deadSince: [UUID: Date] = [:]
     private var missingSince: [UUID: Date] = [:]
 
+    /// Unstamped bindings this run can't vouch for: read from disk (the
+    /// guest may have rebooted since), or held while their machine was
+    /// away. Anything else unstamped was bound from the live roster in this
+    /// run — reconcile just saw that tab at that index.
+    private var inheritedIndex: [UUID: Int] = [:]
+
+    /// A binding reconcile made from the live roster in this run and the
+    /// probe hasn't stamped yet (no window id, so `reapArchived` could never
+    /// prove it): its index is this session's tab, closable now.
+    func boundThisRun(_ s: AgentSession) -> Bool {
+        guard let w = s.windowIndex, s.windowID == nil else { return false }
+        return inheritedIndex[s.id] != w
+    }
+
     /// The session bound to a workspace's tmux window, if any.
     /// A live (not archived, not deleted) one first: an archived session can
     /// still hold the index a newcomer just took, until the probe lets go.
@@ -1573,6 +1596,9 @@ final class AgentSessionStore {
                 }
             }
             return s
+        }
+        for s in sessions where s.windowID == nil {
+            if let w = s.windowIndex { inheritedIndex[s.id] = w }
         }
         // Twins an earlier build left behind go now, before anything shows;
         // so does anything deleted whose tab is gone.

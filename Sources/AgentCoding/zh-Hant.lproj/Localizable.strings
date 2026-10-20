@@ -1582,6 +1582,7 @@
 "Credential brokering" = "憑證中介";
 "Supply chain" = "供應鏈";
 "Firewall" = "防火牆";
+"Sandbox Policy" = "沙盒原則";
 "Credential used" = "憑證使用";
 "Upstream TLS" = "上游 TLS";
 "Prompt injection" = "提示注入";
@@ -2205,8 +2206,6 @@
 "The planning session failed: %@" = "規劃工作階段失敗：%@";
 "No git identity or credentials found." = "找不到 git 身分或憑證。";
 "Bromure flagged content the agent is about to send to the model (from %@). Allow it through, or block this request?\n\n%@" = "Bromure 標記了代理程式即將傳送給模型的內容（來自 %@）。放行，還是封鎖此請求？\n\n%@";
-"an unverified package" = "一個未經驗證的套件";
-"Bromure couldn't reach %@ to vet %@ %@@%@. Installing it means accepting a package that wasn't checked against your configured reputation sources.\n\nAllow this install anyway?" = "Bromure 無法連線到 %1$@ 來審查 %2$@ %3$@@%4$@。安裝它意味著接受一個未經你設定的信譽來源核查的套件。\n\n仍然允許此次安裝？";
 "to authenticate with the API server at %@" = "以向 %@ 的 API 伺服器驗證";
 "Activity only" = "僅活動";
 "AI request details" = "AI 請求詳細資訊";
@@ -2399,7 +2398,6 @@
 "sign-in expired" = "登入已過期";
 "Register a source on the left. Each agent runs its provider’s default model unless you pick one on the right." = "在左側註冊一個來源。除非你在右側另選，每個代理程式都使用其供應商的預設模型。";
 "Sign in to the providers you want to use, or paste API keys. Each agent then runs its provider’s default model — pick a specific one on the right if you like, now or later in Preferences → Models." = "登入你要使用的供應商，或貼上 API 金鑰。每個代理程式隨後使用其供應商的預設模型——如有需要，可在右側選擇特定模型，現在或之後在「偏好設定 → 模型」中設定。";
-
 
 /* Added 2026-09-25: Switchboard + Signal / WhatsApp connector (and earlier gaps) */
 "%d model(s)" = "%d 個模型";
@@ -3568,6 +3566,8 @@
 "The latest published image, then the recommended packages. A few minutes." = "取得最新發布的映像檔，然後安裝建議的套件。需要幾分鐘。";
 "Recommended" = "建議";
 "Rebuild locally" = "在本機重建";
+"Re-download and reinstall the agents" = "重新下載並重新安裝代理程式";
+"Otherwise, while the published image hasn't changed, the saved copy is reused: only new packages and your customize script run." = "否則，只要發布的映像檔沒有變更，就會重複使用已儲存的副本：只會執行新的套件和你的自訂指令碼。";
 "Built from scratch on this Mac with the full installer. About 10 minutes." = "在這台 Mac 上用完整安裝程式從頭建立。大約 10 分鐘。";
 "Your workspaces aren't touched — each one offers a reset onto the new image the next time it starts." = "你的工作區不會被更動——每個工作區下次啟動時都會提示重設到新映像檔。";
 "Download & Update" = "下載並更新";
@@ -4121,6 +4121,8 @@
 "Done once %1$@/%2$@ has it. If %1$@ moved on, %3$@ pulls, resolves conflicts and pushes." = "%1$@/%2$@ 包含它即完成。如果 %1$@ 已有新提交，%3$@ 會拉取、解決衝突並推送。";
 
 /* This Mac: agents without a sandbox (LocalMachine.swift) */
+"Couldn’t check" = "無法檢查";
+"The check didn’t finish: the login shell took too long. Choose Look Again to retry." = "檢查未完成：登入 shell 耗時過長。選擇「重新尋找」以重試。";
 "Only as a client" = "僅作為用戶端";
 "Nothing runs here" = "此處不執行任何內容";
 "Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows." = "從這台 Mac 使用另一台 Mac 上的 Bromure——它的工作階段、工作區和看板。無需下載，沒有選單列圖像；關閉其視窗後 App 即結束。";
@@ -4199,3 +4201,141 @@
 "Native" = "原生";
 "Not sandboxed" = "無沙盒";
 "Runs natively on %@ — not in a sandboxed VM. Its agents can reach everything on that Mac." = "以原生方式在 %@ 上執行——不在沙盒 VM 中。其代理程式可以存取那台 Mac 上的一切。";
+/* Code review: handing a finding to a session failed */
+"Couldn't send it to %1$@: %2$@" = "無法傳送給 %1$@：%2$@";
+"that session is gone" = "該工作階段已不存在";
+"the server didn't answer" = "伺服器沒有回應";
+"the server runs an older Bromure — update it to hand findings to a session" = "伺服器執行的是舊版 Bromure——請更新後再將發現項目交給工作階段";
+"the server refused it" = "伺服器拒絕了";
+
+/* Code review: a hand-over that didn't reach the session */
+"Couldn't hand it to %1$@: %2$@" = "無法交給 %1$@：%2$@";
+"a menu or dialog stayed open in that session" = "該工作階段中有選單或對話框一直開著";
+"something else was typed in that session's input box" = "該工作階段的輸入框中已有其他內容";
+"Couldn't hand it to the Switchboard: %@" = "無法交給總機：%@";
+"the Switchboard session is gone" = "總機工作階段已不存在";
+"the message couldn't be typed into the Switchboard" = "無法將訊息輸入到總機";
+"the Switchboard's agent never started" = "總機的代理程式始終未啟動";
+"its text was flagged by the prompt-injection screen (%@) — confirm it before handing it to an agent" = "其文字被提示注入檢查標記 (%@) — 交給代理程式前請先確認";
+"Hand It Over Anyway" = "仍然交給它";
+"The prompt-injection screen flagged it (%@). It came from an agent reading repository content, and the agent you hand it to would read it too. Check it before handing it over." = "提示注入檢查標記了它 (%@)。它來自讀取儲存庫內容的代理程式，你交給的代理程式也會讀取它。交出前請先檢查。";
+"Couldn't start the fix: %@" = "無法開始修正：%@";
+"Couldn't ask the Switchboard: %@" = "無法詢問總機：%@";
+"that finding is gone" = "該發現項目已不存在";
+"couldn't start the fix" = "無法開始修正";
+"no Switchboard could be started" = "無法啟動總機";
+
+/* Automations: runs at a time */
+"Runs at a time" = "同時執行數";
+"No limit" = "不限";
+"A burst of events waits its turn, oldest first: the next one starts when a run finishes." = "一批事件會依從舊到新的順序排隊：一次執行結束後才開始下一個。";
+"Reviews at a time" = "同時審查數";
+"Commits and pull requests that arrive together wait their turn, oldest first, instead of all being reviewed at once." = "同時抵達的提交和拉取請求會依從舊到新的順序排隊，而不是同時全部審查。";
+
+/* Fat client: delete a workspace on the server */
+"Delete workspace “%@”?" = "刪除工作區「%@」？";
+"Removes its disk, settings, and SSH key. The mounted host folder is untouched." = "將刪除其磁碟、設定和 SSH 金鑰。掛載的主機檔案夾不受影響。";
+"Couldn't delete “%@”" = "無法刪除「%@」";
+
+/* Base image upgrade skipped (a boot started during the prompt) */
+"“%@” wasn't upgraded" = "「%@」未升級";
+"It started on its current disk while the question was up (an automation launched it). Shut it down and start it again to be asked again." = "在顯示此問題時，它已使用目前的磁碟啟動（由自動化啟動）。請將其關閉後重新啟動，以再次詢問。";
+
+/* automation editor */
+"This workspace has no github.com token." = "此工作區沒有 github.com 權杖。";
+
+/* automation editor */
+"This workspace has no Linear key." = "此工作區沒有 Linear 金鑰。";
+
+/* automation editor */
+"The host couldn't list them (HTTP %d)." = "主機無法列出它們（HTTP %d）。";
+
+/* task card: Merge/Send Back on a card whose branch isn't known yet */
+"The branch is still being recorded — try again in a moment." = "分支仍在記錄中——請稍後再試。";
+
+/* task card: Review is still looking for a delivered branch's checkout */
+"Looking for the worktree…" = "正在尋找工作樹…";
+
+/* task landing: git status fails with the repository's programs switched off */
+"Git can't read the task's checkout without running the repository's own filter program, so Bromure can't tell whether it's clean. Merge it yourself, then mark the task Done." = "不執行儲存庫自帶的過濾程式，Git 就無法讀取該任務的檢出，因此 Bromure 無法判斷它是否乾淨。請自行合併，然後將任務標記為完成。";
+
+/* files pane */
+"Git status failed here — changed files aren't marked" = "此處 git status 失敗 — 未標出已變更的檔案";
+
+/* review: git status/diff failed */
+"Git couldn't read the changes" = "Git 無法讀取變更";
+
+/* review: git status/diff failed */
+"Git fails in this checkout without the repository's own filter program, which Bromure doesn't run. Look at it in a terminal." = "在此檢出中，沒有儲存庫自帶的過濾程式（Bromure 不會執行它）Git 就會失敗。請在終端機中查看。";
+
+/* fat client title bar: requests on their way */
+"Sending %d…" = "正在傳送 %d 項…";
+
+/* fat client title bar: a request on its way */
+"Sending…" = "正在傳送…";
+
+/* fat client title bar */
+"Still sending to the host — the link is slow" = "仍在傳送到主機——連線較慢";
+
+/* describer: host time, host zone, local time, local zone */
+"%1$@ %2$@ (%3$@ %4$@ here)" = "%1$@ %2$@（本地 %3$@ %4$@）";
+
+/* automation editor: time zone */
+"%@ (the host's time)" = "%@（主機時間）";
+
+/* automation editor */
+"Each run starts here, on a fresh branch: pick the workspace's clone of the repository the trigger watches." = "每次執行都從這裡開始，在新分支上：請選擇工作區中該觸發條件所監看儲存庫的複製。";
+
+/* automation editor: %@ is owner/repo */
+"Each run starts here, on a fresh branch: pick the workspace's clone of %@." = "每次執行都從這裡開始，在新分支上：請選擇工作區中 %@ 的複製。";
+
+/* automation editor */
+"This window can't read the workspace's GitHub token — type the repository as owner/repo." = "此視窗無法讀取工作區的 GitHub 權杖——請以 擁有者/儲存庫 的形式輸入儲存庫。";
+"A merged branch fires once, for its merge commit — not for each of its commits. Diff a commit against its first parent to see what it brought: git diff {{commit.key}}^1 {{commit.key}}." = "合併的分支只觸發一次，針對其合併提交，而不是其中的每個提交。將提交與其第一個父提交比較，即可看到它帶來的變更：git diff {{commit.key}}^1 {{commit.key}}。";
+"Changes apply to a running workspace as you make them — no restart, no Save needed; Cancel puts back the rules as they were. Untick a rule to switch it off without deleting it, or use its clock menu to turn it on for a limited time." = "變更會在你修改時立即套用到執行中的工作區，無需重新啟動或儲存；按「取消」會將規則還原。取消勾選某條規則即可關閉它而不刪除，或使用其時鐘選單限時開啟。";
+
+/* Squelch */
+"Squelch" = "Squelch";
+"Trim the noise out of command output before the model reads it" = "在模型讀取之前，去除命令輸出中的雜訊";
+"Saved so far" = "至今節省";
+"%@ saved" = "節省 %@";
+"Squelch trims the noise out of command output before the model reads it — click for what it saved" = "Squelch 在模型讀取之前去除命令輸出中的雜訊——按一下查看節省了多少";
+"Squelch is off on this machine — click to trim the noise out of command output" = "此機器上的 Squelch 已關閉——按一下以去除命令輸出中的雜訊";
+"Trims passing tests, progress bars and repeated lines out of command output before the model reads it. Errors and warnings stay." = "在模型讀取之前，從命令輸出中移除通過的測試、進度列和重複行。錯誤和警告會保留。";
+"Inspired by" = "靈感來自";
+"Tokens are estimated as characters ÷ 4." = "token 數以字元數 ÷ 4 估算。";
+"Trim command output on “%@”" = "精簡「%@」上的命令輸出";
+"Off on “%@”: its agents' models read every command's output as printed." = "在「%@」上已關閉：其代理程式的模型會照原樣讀取每個命令的輸出。";
+"This conversation" = "此對話";
+"All of “%@”" = "「%@」全部";
+"Where it came from" = "來源";
+"%@ tokens · %@" = "%@ 個 token · %@";
+"~%@ tokens saved" = "約節省 %@ 個 token";
+"%@ of %@ tokens of command output · %d outputs, %d trimmed" = "命令輸出 %2$@ 個 token 中的 %1$@ · %3$d 個輸出，精簡 %4$d 個";
+"Last two weeks" = "最近兩週";
+"%@: %@ tokens saved" = "%@：節省 %@ 個 token";
+
+/* Supply chain: unverified packages (issue #43) */
+"socket.dev didn't answer." = "socket.dev 沒有回應。";
+"socket.dev refused the API key (HTTP %d) — check it in the workspace's Supply Chain settings." = "socket.dev 拒絕了 API 金鑰（HTTP %d）——請在工作區的供應鏈設定中檢查。";
+"socket.dev is rate-limiting this API key." = "socket.dev 正在限制此 API 金鑰的請求速率。";
+"socket.dev hasn't finished analysing this version yet." = "socket.dev 尚未完成此版本的分析。";
+"socket.dev doesn't know this version (it may be very new)." = "socket.dev 不認得此版本（它可能剛發布）。";
+"socket.dev's reply couldn't be read." = "無法讀取 socket.dev 的回應。";
+"socket.dev answered HTTP %d." = "socket.dev 回傳了 HTTP %d。";
+"the OSV vulnerability database didn't answer." = "OSV 漏洞資料庫沒有回應。";
+"Install %@ from workspace “%@” without a reputation check?" = "要在不檢查信譽的情況下從工作區「%2$@」安裝 %1$@ 嗎？";
+"Bromure couldn't vet %@ package %@: %@ Installing it means accepting a package that wasn't checked against your configured reputation sources." = "Bromure 無法核驗 %@ 套件 %@：%@ 安裝它代表接受一個未經你設定的信譽來源檢查的套件。";
+"%d more unverified packages are waiting for an answer." = "還有 %d 個未核驗的套件在等待答覆。";
+"Allow all unverified packages for 15 minutes" = "15 分鐘內允許所有未核驗的套件";
+"Don't allow unverified packages for the rest of the session" = "本次工作階段剩餘時間不允許未核驗的套件";
+"Don't allow %@" = "不允許 %@";
+"all unverified packages" = "所有未核驗的套件";
+
+/* Coding tasks: an answer for an earlier question */
+"The agent asked a new question since you wrote this. Change your answer to send it." = "你寫下這段內容後，代理又提出了新問題。修改你的回答後才能傳送。";
+"The agent asked a new question before your answer went. Read it and answer again." = "你的回答送出前，代理又提出了新問題。請閱讀後重新回答。";
+
+/* Coding tasks: an answer that didn't go */
+"The answer couldn't be sent." = "無法傳送回答。";
+"Your answer is already on its way." = "你的回答已在傳送中。";

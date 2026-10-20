@@ -138,6 +138,7 @@ enum AgentsControl {
             ]
             switch installer.phase(spec.id) {
             case .unknown: d["phase"] = "unknown"
+            case .unchecked: d["phase"] = "unchecked"   // the scan timed out: no verdict
             case .missing: d["phase"] = "missing"
             case .installed(let version, let path):
                 d["phase"] = "installed"; d["version"] = version; d["path"] = path
