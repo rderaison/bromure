@@ -31,6 +31,19 @@ private final class PollTimerBox {
 @Observable
 final class RemoteHostController {
     let host: RemoteHost
+    /// Stamps the Security window's history fetches; the range last asked
+    /// for; the stamp of the reply last applied (see `acceptsHistory`).
+    @ObservationIgnored var securityHistoryGeneration = 0
+    @ObservationIgnored var securityHistoryHours = 0
+    @ObservationIgnored var securityHistoryApplied = 0
+    /// History fetches under way, and when a failed one may be tried again
+    /// (backing off). A fetch that failed -- a restart's refetch, or the
+    /// window's first -- is retried by a later snapshot; a marker set before
+    /// the reply never was (Finding: "Failed restart history refetch is
+    /// never retried").
+    @ObservationIgnored var securityHistoryInFlight = 0
+    @ObservationIgnored var securityHistoryFailures = 0
+    @ObservationIgnored var securityHistoryRetryAt: Date?
     /// The reused source-list model (workspace rows + running entries).
     let listModel = SessionListModel()
     /// Mirror of the remote grid (StageLayout). Persisted to a per-host file so
@@ -112,6 +125,10 @@ final class RemoteHostController {
     /// Per-workspace tab models (live, shared into `VMEntry` by reference so the
     /// sidebar tab rows and the grid update together).
     private var tabsModels: [Profile.ID: TabsModel] = [:]
+#if os(macOS)
+    /// The server's VMs whose guest it reports as gone silent.
+    private var unresponsiveIDs = Set<Profile.ID>()
+#endif
     /// Called after a running workspace's tab roster is applied, with the tmux
     /// window indices that exist right now. The mirror window retires cached
     /// surfaces for dead windows — a killed window's grouped view session
@@ -220,8 +237,32 @@ final class RemoteHostController {
         var cpus = 0
         var diskAllocatedBytes: Int64 = 0
         var diskCapacityBytes: Int64 = 0
+        /// home.img's size on the server (nil: none, or a server that
+        /// doesn't say) -- what an open editor's home-size floor is.
+        var homeImageBytes: Int64? = nil
     }
     private(set) var specs: [Profile.ID: WorkspaceSpec] = [:]
+
+    /// Workspaces whose open editor should measure the server's storage
+    /// again: one booting (its prepare creates the home image), running,
+    /// stopped or back off after a failed boot -- and one whose home.img
+    /// changed with no run-state change at all (a compromise wipe deletes it
+    /// and the row stays off, a reset or a checkpoint rollback rewrites it;
+    /// the server's own notification never reaches this process). Finding
+    /// (CWE-670): "Compromise wipe deletes the home image without updating
+    /// an open editor's size floor".
+    nonisolated static func storageChanged(
+        rows: (was: [SessionListModel.ProfileRow], now: [SessionListModel.ProfileRow]),
+        specs: (was: [Profile.ID: WorkspaceSpec], now: [Profile.ID: WorkspaceSpec])
+    ) -> [Profile.ID] {
+        let was = Dictionary(rows.was.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return rows.now.compactMap { r in
+            guard let old = was[r.id] else { return nil }
+            let moved = old.state != r.state || old.compromised != r.compromised
+                || specs.was[r.id]?.homeImageBytes != specs.now[r.id]?.homeImageBytes
+            return moved ? r.id : nil
+        }
+    }
     /// Boot time of each running VM, derived from the mirrored uptime (kept
     /// stable across polls so the dashboard's uptime doesn't jitter).
     private(set) var bootTimes: [Profile.ID: Date] = [:]
@@ -287,6 +328,22 @@ final class RemoteHostController {
     private var registrationCallback: RegistrationCallbackTunnel?
     /// Sign-in URLs already opened, so a repeated poll doesn't reopen the page.
     private var openedRegistrationURLs: Set<String> = []
+    /// Sign-ins this client started, by the host's run id, each told how it
+    /// ended (/state's `registrationEnded`): a refused or failed run
+    /// otherwise just left /state, its reason shown only on the host.
+    private var registrationWaiters: [String: RegistrationWaiter] = [:]
+    private struct RegistrationWaiter {
+        let ended: (_ success: Bool, _ message: String?) -> Void
+        /// A snapshot showed the run in flight: once it's gone with no end
+        /// listed, the end was missed (the host forgot it), not yet to come.
+        var seenPending = false
+    }
+    /// The ends seen, by run id, for a waiter whose reply came late.
+    private var registrationEnds: [String: (success: Bool, message: String?)] = [:]
+    /// How long a sign-in card waits for its run at most: longer than the
+    /// host's own budget (VM boot, agent start, a four-minute credential
+    /// wait), so the card never stays on "browser will open" for good.
+    static let registrationWaitBudget: TimeInterval = 10 * 60
     /// The scratch login session we've opened a terminal for (nil = none).
     private var registrationTerminalID: UUID?
 
@@ -357,10 +414,78 @@ final class RemoteHostController {
 #endif
 
     /// Ask the remote to start a registration; the URL arrives via /state.
-    func beginRemoteRegistration(provider: String, profileID: UUID?) {
+    /// `ended` hears how it ends (a host too old to say never calls it).
+    func beginRemoteRegistration(provider: String, profileID: UUID?,
+                                 ended: ((_ success: Bool, _ message: String?) -> Void)? = nil) {
         var body: [String: Any] = ["provider": provider]
         if let profileID { body["profileId"] = profileID.uuidString }
-        send("POST", "/subscriptions/register", body: body)
+        let host = self.host
+        Task { @MainActor [weak self] in
+            let resp = try? await Task.detached(priority: .userInitiated) {
+                try RemoteTransport.client(for: host).request("POST", "/subscriptions/register", body: body)
+            }.value
+            guard let self else { return }
+            self.pollOnce()
+            guard let ended else { return }
+            if let run = resp?.json["registration"] as? String {
+                self.awaitRegistration(run, ended)
+            } else if resp.map({ $0.status >= 400 }) ?? true {
+                // The host's refusal says why (no proxy, one in flight).
+                let why = (resp?.json["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ended(false, why ?? NSLocalizedString("The sign-in didn't complete. You can try again.", comment: "sign-in"))
+            }
+        }
+    }
+
+    /// Tell `ended` how the host's sign-in run `id` ends — at once if it
+    /// already has.
+    func awaitRegistration(_ id: String, budget: TimeInterval = registrationWaitBudget,
+                           _ ended: @escaping (_ success: Bool, _ message: String?) -> Void) {
+        if let end = registrationEnds[id] {
+            ended(end.success, end.message)
+            return
+        }
+        registrationWaiters[id] = RegistrationWaiter(ended: ended)
+        // The deadline: a link down (or a Mac asleep) past the host's memory
+        // of the end must not leave the card waiting for ever.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(budget * 1_000_000_000))
+            self?.registrationWaiters.removeValue(forKey: id)?.ended(false, Self.missedRegistrationEnd)
+        }
+    }
+
+    private static var missedRegistrationEnd: String {
+        NSLocalizedString("The sign-in didn't complete. You can try again.", comment: "sign-in")
+    }
+
+    /// One /state snapshot's sign-in runs: the ends it lists (every recent
+    /// one, or only the last from an older host), then a waiter whose run
+    /// was seen in flight and is now neither in flight nor listed — its end
+    /// was missed, so it's told the run is over rather than left waiting.
+    func applyRegistrationSnapshot(pending: [String: Any]?, ended: [String: Any]?, endedList: [[String: Any]]?) {
+        for d in endedList ?? [] { applyRegistrationEnded(d) }
+        applyRegistrationEnded(ended)
+        let inFlight = pending?["id"] as? String
+        for (id, var w) in registrationWaiters {
+            if id == inFlight {
+                if !w.seenPending { w.seenPending = true; registrationWaiters[id] = w }
+            } else if w.seenPending {
+                registrationWaiters.removeValue(forKey: id)
+                w.ended(false, Self.missedRegistrationEnd)
+            }
+        }
+    }
+
+    /// One end from /state: the run's id and how it ended.
+    func applyRegistrationEnded(_ d: [String: Any]?) {
+        guard let d, let id = d["id"] as? String, registrationEnds[id] == nil else { return }
+        let success = d["success"] as? Bool ?? false
+        let message = d["message"] as? String
+        registrationEnds[id] = (success, message)
+        if registrationEnds.count > 64, let any = registrationEnds.keys.first(where: { registrationWaiters[$0] == nil }) {
+            registrationEnds.removeValue(forKey: any)
+        }
+        registrationWaiters.removeValue(forKey: id)?.ended(success, message)
     }
 
     /// Ask the remote to log a subscription out (its store, its scope rules);
@@ -411,6 +536,21 @@ final class RemoteHostController {
             registrationTerminalID = sid
             onRegistrationTerminal?(sid, (reg["provider"] as? String) ?? "")
         }
+        // A published sign-in URL is the guest's: only an agent's own sign-in
+        // page opens here (GuestURLGate.disposition) -- a page on this
+        // device's loopback or LAN, or any other page (a public name can
+        // resolve to the LAN, a public page redirect there), opens nowhere,
+        // and no callback tunnel stands up for it. An older server published
+        // such URLs, and Bromure Remote (iPhone, iPad, Vision Pro) opened them
+        // unchecked. The VM's terminal (shown above) still has the URL.
+        if let s = reg["url"] as? String, let url = URL(string: s), GuestURLGate.disposition(for: url) != .open {
+            if openedRegistrationURLs.insert(s).inserted {
+                FatClientLog.log("remote registration: refused a sign-in URL that isn't an agent sign-in page, or has a local/private host")
+            }
+            registrationCallback?.stop()
+            registrationCallback = nil
+            return
+        }
         // Loopback-callback flows (Claude/Codex sign in via a localhost redirect)
         // need a tunnel from our 127.0.0.1:port to the VM's port so the browser's
         // callback reaches the CLI in the VM. Device-code flows (Grok's
@@ -435,6 +575,8 @@ final class RemoteHostController {
         let tunnel = registrationCallback.map { "callback 127.0.0.1:\($0.port) -> \($0.vmIP):\($0.port)" }
             ?? "device-code (no callback)"
         FatClientLog.log("remote registration: opening sign-in page locally — \(tunnel)")
+        // Checked above, before the tunnel.
+        guard GuestURLGate.disposition(for: url) == .open else { return }
 #if os(macOS)
         NSWorkspace.shared.open(url)
 #else
@@ -457,7 +599,7 @@ final class RemoteHostController {
     /// `applyWorkspaces` until the server confirms them gone, so an in-flight
     /// stale poll can't flash the chip back. Cleared per-window once a snapshot
     /// no longer lists it (or a reboot legitimately rebuilds it).
-    private var pendingTabDrops: [Profile.ID: Set<Int>] = [:]
+    private var pendingTabDrops: [Profile.ID: [Int: Date]] = [:]
 
     /// The 0.75 s poll timer, held in a non-isolated box so it can be
     /// invalidated when the controller deallocates — a `@MainActor` class can't
@@ -591,9 +733,28 @@ final class RemoteHostController {
 #endif
     }
 
+#if os(macOS)
+    /// What the store says about this server's VMs follows what the server
+    /// reports, for as long as this controller is the one listening.
+    func noteUnresponsive(_ now: Set<Profile.ID>) {
+        for id in unresponsiveIDs.subtracting(now) { GuestLivenessStore.shared.clear(id) }
+        for id in now.subtracting(unresponsiveIDs) {
+            GuestLivenessStore.shared.mark(id, unresponsive: true) { [weak self] in
+                guard let self else { return }
+                let name = self.profile(for: id)?.name ?? "workspace"
+                if ACAppDelegate.confirmReboot(name, force: true) { self.hardRebootWorkspace(id) }
+            }
+        }
+        unresponsiveIDs = now
+    }
+#endif
+
     func stop() {
         Self.liveHosts[host.id] = nil
 #if os(macOS)
+        // Nobody will report these again, and a reopened window is a new
+        // controller that doesn't know it has them to clear.
+        noteUnresponsive([])
         delegationRelay?.stop()
         delegationRelay = nil
 #endif
@@ -922,6 +1083,9 @@ final class RemoteHostController {
         applyPendingPrompts((snapshot["pendingPrompts"] as? [[String: Any]]) ?? [])
         applySubscriptions((snapshot["subscriptions"] as? [String: Any]) ?? [:])
         applyPendingRegistration(snapshot["pendingRegistration"] as? [String: Any])
+        applyRegistrationSnapshot(pending: snapshot["pendingRegistration"] as? [String: Any],
+                                  ended: snapshot["registrationEnded"] as? [String: Any],
+                                  endedList: snapshot["registrationsEnded"] as? [[String: Any]])
 #if os(macOS)
         applyLocalModels(snapshot["localModels"] as? [String: Any])
         // Mirror the host's security-engine decisions so the Security Timeline
@@ -930,7 +1094,23 @@ final class RemoteHostController {
         // store is otherwise empty. Only rebuild when the key is present: a
         // partial/truncated snapshot must not wipe the last good timeline.
         if let rows = snapshot["securityTimeline"] as? [[String: Any]] {
-            SecurityTimeline.shared.applyMirror(rows, host: host.name.isEmpty ? host.address : host.name)
+            // Who the bucket is: its label in the window.
+            SecurityTimeline.shared.noteMachine(securityMirrorKey, host: host)
+            let epoch = snapshot["securityTimelineEpoch"] as? String
+            SecurityTimeline.shared.applyMirror(
+                rows, host: securityMirrorKey,
+                oldestRetained: (snapshot["securityTimelineOldest"] as? Double).map(Date.init(timeIntervalSince1970:)),
+                oldestSeq: snapshot["securityTimelineOldestSeq"] as? Int, epoch: epoch)
+            // The fetched history is from an earlier run of the host (it
+            // restarted) or didn't say -- its rows' numbers can't be compared
+            // -- or the last one asked for never landed: fetch it (again).
+            if Self.shouldFetchHistory(
+                requested: securityHistoryGeneration > 0,
+                outstanding: securityHistoryGeneration > securityHistoryApplied,
+                stale: SecurityTimeline.shared.historyIsStale(host: securityMirrorKey, epoch: epoch),
+                inFlight: securityHistoryInFlight > 0, now: Date(), retryAt: securityHistoryRetryAt) {
+                fetchSecurityHistory(hours: securityHistoryHours)
+            }
         }
 #endif
         revision &+= 1
@@ -949,6 +1129,7 @@ final class RemoteHostController {
         var newProfiles: [Profile.ID: Profile] = [:]
         var newCredentials: [Profile.ID: WorkspaceCredentials] = [:]
         var newSpecs: [Profile.ID: WorkspaceSpec] = [:]
+        var unsandboxed = Set<Profile.ID>()
         for w in workspaces {
             guard let idStr = w["id"] as? String, let id = UUID(uuidString: idStr) else { continue }
             let name = w["name"] as? String ?? "?"
@@ -967,13 +1148,17 @@ final class RemoteHostController {
                 squelchSummary: (w["squelchSummary"] as? [String: Any]).flatMap {
                     (try? JSONSerialization.data(withJSONObject: $0))
                         .flatMap { try? JSONDecoder().decode(SquelchSummary.self, from: $0) }
-                }))
+                },
+                notes: w["comments"] as? String ?? ""))
+            // Absent (an older host): unknown, so the shield stays.
+            if (w["sandboxed"] as? Bool) == false { unsandboxed.insert(id) }
 
             var spec = WorkspaceSpec()
             spec.memoryGB = w["memoryGB"] as? Int ?? 4
             spec.cpus = w["cpuCount"] as? Int ?? 0
             spec.diskAllocatedBytes = Int64((w["diskAllocatedBytes"] as? Int) ?? 0)
             spec.diskCapacityBytes = Int64((w["diskCapacityBytes"] as? Int) ?? 0)
+            spec.homeImageBytes = (w["homeImageBytes"] as? Int).map(Int64.init)
             newSpecs[id] = spec
 
             var p = Profile(
@@ -982,6 +1167,7 @@ final class RemoteHostController {
                 authMode: Profile.AuthMode(rawValue: w["authMode"] as? String ?? "") ?? .token)
             p.color = ProfileColor(rawValue: w["color"] as? String ?? "") ?? .gray
             p.squelch.enabled = (w["squelch"] as? Bool) ?? false
+            p.comments = w["comments"] as? String ?? ""
             p.memoryGB = spec.memoryGB
             p.additionalTools = Self.additionalTools(from: w, primary: p.tool)
             // Terminal appearance overrides, mirrored so the client's ghostty
@@ -1013,12 +1199,20 @@ final class RemoteHostController {
         }
         profilesByID = newProfiles
         if credentialsByID != newCredentials { credentialsByID = newCredentials }
+        let storageMoved = Self.storageChanged(rows: (listModel.profileRows, rows), specs: (specs, newSpecs))
         specs = newSpecs
         if listModel.profileRows != rows { listModel.profileRows = rows }
+        if listModel.unsandboxedProfileIDs != unsandboxed { listModel.unsandboxedProfileIDs = unsandboxed }
+        for id in storageMoved {
+            NotificationCenter.default.post(name: .bromureWorkspaceStorageChanged, object: id)
+        }
 
         // Running entries: one VMEntry per running VM, carrying a live TabsModel.
         var entries: [SessionListModel.VMEntry] = []
         var liveIDs = Set<Profile.ID>()
+#if os(macOS)
+        var unresponsiveNow = Set<Profile.ID>()
+#endif
         var rebootedIDs = Set<Profile.ID>()   // a new boot since last poll → the VM rebooted
         let offset = Self.wallClockOffset()
         let step = Self.clockStep(last: lastWallClockOffset, now: offset)
@@ -1044,6 +1238,9 @@ final class RemoteHostController {
             model.vmLoad = vm["load"] as? Double ?? 0
             model.vmDiskUsedKB = vm["diskUsedKB"] as? Int ?? 0
             model.vmDiskTotalKB = vm["diskTotalKB"] as? Int ?? 0
+#if os(macOS)
+            if vm["guestUnresponsive"] as? Bool == true { unresponsiveNow.insert(id) }
+#endif
             let stamp = vm["bootedAt"] as? Double
             var stampMoved = false
             if let stamp {
@@ -1112,14 +1309,9 @@ final class RemoteHostController {
             // once it's confirmed absent (or a reboot legitimately rebuilt it).
             if let pending = pendingTabDrops[id], !pending.isEmpty {
                 let present = Set(tabDicts.compactMap { $0["index"] as? Int })
-                let confirmed = pending.subtracting(present)   // server no longer lists it
-                if !confirmed.isEmpty {
-                    let remaining = pending.subtracting(confirmed)
-                    pendingTabDrops[id] = remaining.isEmpty ? nil : remaining
-                }
-                if let stillPending = pendingTabDrops[id] {
-                    tabDicts = tabDicts.filter { !stillPending.contains($0["index"] as? Int ?? -1) }
-                }
+                let stillPending = TabDrops.stillPending(pending, listed: present)
+                pendingTabDrops[id] = stillPending.isEmpty ? nil : stillPending
+                tabDicts = tabDicts.filter { stillPending[$0["index"] as? Int ?? -1] == nil }
             }
             applyRemoteTabs(model, tabDicts)
             // The server sends its guests' own rosters — live whenever there
@@ -1134,6 +1326,9 @@ final class RemoteHostController {
                 accentHex: model.accentHex, model: model))
         }
         tabsModels = tabsModels.filter { liveIDs.contains($0.key) }
+#if os(macOS)
+        noteUnresponsive(unresponsiveNow)
+#endif
         // Keep bootTimes across a brief running-absence (a reboot drops the VM
         // from /state for a few polls), so the uptime-reset comparison still
         // fires when it returns — only forget it when the workspace itself is
@@ -1356,13 +1551,9 @@ final class RemoteHostController {
         kubeStore.mirror(clusters: decoded.clusters, status: decoded.status, registries: decoded.registries)
     }
 
+    private let taskDecoder = SnapshotDecodeMemo<CodingTask>()
     private func applyTasks(_ payload: [String: Any]) {
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        let tasks = ((payload["tasks"] as? [[String: Any]]) ?? []).compactMap { dict -> CodingTask? in
-            guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
-            return try? dec.decode(CodingTask.self, from: data)
-        }
-        taskStore.mirror(tasks: tasks)
+        taskStore.mirror(tasks: taskDecoder.decode((payload["tasks"] as? [[String: Any]]) ?? []))
     }
 
     // MARK: Sessions (the sessions-first home, mirrored)
@@ -1398,15 +1589,11 @@ final class RemoteHostController {
     }
 #endif
 
+    private let sessionDecoder = SnapshotDecodeMemo<AgentSession>()
     private func applySessions(_ list: [[String: Any]]?) {
         guard let list else { supportsSessions = false; return }
         supportsSessions = true
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        let sessions = list.compactMap { dict -> AgentSession? in
-            guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
-            return try? dec.decode(AgentSession.self, from: data)
-        }
-        var mirrored = sessions
+        var mirrored = sessionDecoder.decode(list)
         // A rename just sent: keep showing it until the server says so too
         // (a few seconds at most) instead of the old title for a round trip.
         for (id, pending) in pendingTitles {
@@ -1418,7 +1605,38 @@ final class RemoteHostController {
                 mirrored[i].userTitled = true
             }
         }
+        // A read just sent: no unread mark flashing back for a round trip.
+        for (id, pending) in pendingReads {
+            guard let i = mirrored.firstIndex(where: { $0.id == id }) else { pendingReads[id] = nil; continue }
+            if (mirrored[i].readReplies ?? 0) >= pending.seen || Date().timeIntervalSince(pending.at) > 10 {
+                pendingReads[id] = nil
+            } else {
+                mirrored[i].readReplies = pending.seen
+            }
+        }
         sessionStore.applyMirror(mirrored)
+        // A reply on a session on screen: read as it arrives.
+        for id in watching() { markRead(id) }
+    }
+
+    /// Reads sent to the server and not yet in a snapshot: the reply count.
+    private var pendingReads: [UUID: (seen: Int, at: Date)] = [:]
+
+    /// The sessions the user is looking at now (the window is key, the app
+    /// active; on iOS the screen marks its own).
+    var watching: () -> [UUID] = { [] }
+
+    /// The user saw a session's replies: the mark goes at once, here and —
+    /// through the server — on every other client.
+    func markRead(_ id: UUID) {
+        guard let s = sessionStore.session(id), s.isUnread, let n = s.replies else { return }
+        pendingReads[id] = (n, Date())
+        var list = sessionStore.sessions
+        if let i = list.firstIndex(where: { $0.id == id }) {
+            list[i].readReplies = n
+            sessionStore.applyMirror(list)
+        }
+        sessionCommand(id, "read", body: ["seen": n])
     }
 
     /// Renames sent to the server and not yet in a snapshot.
@@ -1484,13 +1702,10 @@ final class RemoteHostController {
 
     /// Only when present: an older server sends none, and the mirror keeps
     /// what it has rather than reading that as "none".
+    private let delegationDecoder = SnapshotDecodeMemo<Delegation>()
     private func applyDelegations(_ list: [[String: Any]]?) {
         guard let list else { return }
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        let items = list.compactMap { dict -> Delegation? in
-            guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
-            return try? dec.decode(Delegation.self, from: data)
-        }
+        let items = delegationDecoder.decode(list)
         let before = delegationStore.delegations
         delegationStore.applyMirror(items)
         if before != delegationStore.delegations { onDelegationsMirrored?(self) }
@@ -1724,6 +1939,58 @@ final class RemoteHostController {
 
     func profile(for id: Profile.ID) -> Profile? { profilesByID[id] }
 
+    /// The document the settings window saves to the host: what the user
+    /// changed, nothing else.
+    ///
+    /// - A field changed is sent.
+    /// - A field cleared (the window opened with it, the edit no longer has
+    ///   it: the Profile encoder leaves a default out, `agentReach` nil is
+    ///   "Every workspace", `browserPersistent` only says true) is sent as an
+    ///   explicit null, which the host takes as "clear", as the CLI's
+    ///   `workspaces edit` does (`ProfileDocument.editedDocument`).
+    /// - A field as it opened stays out, and the host keeps what it has now,
+    ///   which may be newer: another window or the CLI may have changed it
+    ///   since. Sending the whole window back undid those, a restriction of
+    ///   the workspace's reach included (CWE-367).
+    ///
+    /// Without the baseline: reach is never widened (no null for it), and an
+    /// empty kube list is sent explicitly, as before (the host treats an
+    /// explicit array as the whole set). Notes and the Squelch switch follow
+    /// `dropUnedited`.
+    static func settingsDocument(edited: Profile, opened: Profile?) -> [String: Any]? {
+        guard var doc = ACAppDelegate.codableToDict(edited) else { return nil }
+        if let opened, let was = ACAppDelegate.codableToDict(opened) {
+            // `ProfileDocument.editedDocument`, which the iOS app doesn't build.
+            for key in was.keys where doc[key] == nil { doc[key] = NSNull() }
+            for key in Array(doc.keys) {
+                guard let now = doc[key], !(now is NSNull), let old = was[key] else { continue }
+                if (old as AnyObject).isEqual(now) { doc.removeValue(forKey: key) }
+            }
+            // The last kube context removed: an explicit empty list (a null
+            // would leave the host's contexts as they are).
+            if edited.kubeconfigs.isEmpty, !opened.kubeconfigs.isEmpty { doc["kubeconfigs"] = [[String: Any]]() }
+            dropUnedited(&doc, edited: edited, opened: opened)
+        } else if edited.kubeconfigs.isEmpty {
+            doc["kubeconfigs"] = [[String: Any]]()
+        }
+        return doc
+    }
+
+    /// A settings document without what the editor left as it opened it and
+    /// the app saves meanwhile (the dashboard's notes, the sidebar's Squelch
+    /// switch): the host's merge keeps a key left out (Finding CWE-362,
+    /// "Saving workspace settings overwrites notes edited on the VM
+    /// dashboard"). An edited Squelch policy goes whole: its encoder omits
+    /// the default one, which would read as "unchanged".
+    static func dropUnedited(_ doc: inout [String: Any], edited: Profile, opened: Profile) {
+        if edited.comments == opened.comments { doc.removeValue(forKey: "comments") }
+        if edited.squelch == opened.squelch {
+            doc.removeValue(forKey: "squelch")
+        } else if let sq = ACAppDelegate.codableToDict(edited.squelch) {
+            doc["squelch"] = sq
+        }
+    }
+
     /// The host deleted this workspace (DELETE /profiles answered 200): its
     /// row goes now, not at the next snapshot.
     func workspaceDeleted(_ id: Profile.ID) {
@@ -1808,7 +2075,7 @@ final class RemoteHostController {
     /// `applyWorkspaces`) until the server confirms it gone, so an in-flight
     /// stale poll can't flash the chip back. Kicks an immediate poll to confirm.
     func dropTabLocally(_ id: Profile.ID, index: Int) {
-        pendingTabDrops[id, default: []].insert(index)
+        pendingTabDrops[id, default: [:]][index] = Date()
         if let m = tabsModels[id], let pos = m.tabs.firstIndex(where: { $0.index == index }) {
             m.tabs.remove(at: pos)
             if m.activeIndex >= m.tabs.count { m.activeIndex = max(0, m.tabs.count - 1) }
@@ -2070,7 +2337,8 @@ final class RemoteHostController {
         let path = "/profiles/\(seg(id))?storage=1"
         guard let resp = try? await Task.detached(priority: .userInitiated, operation: {
             try RemoteTransport.client(for: host).request("GET", path)
-        }).value, resp.status == 200, let j = resp.json["baseBytes"] as? Int64 ?? (resp.json["baseBytes"] as? Int).map(Int64.init)
+        }).value, !Task.isCancelled,   // superseded while the request ran: its answer is stale
+              resp.status == 200, let j = resp.json["baseBytes"] as? Int64 ?? (resp.json["baseBytes"] as? Int).map(Int64.init)
         else { return nil }
         func bytes(_ k: String) -> Int64 {
             (resp.json[k] as? Int64) ?? (resp.json[k] as? Int).map(Int64.init) ?? 0
@@ -2092,6 +2360,8 @@ final class RemoteHostController {
             base: j, disk: bytes("diskBytes"), home: bytes("homeBytes"),
             homeMTime: (resp.json["homeModified"] as? String).flatMap(iso.date(from:)),
             homeCapacity: bytes("homeCapacity"))
+        c.defaultHomeGB = resp.json["defaultHomeGB"] as? Int
+        c.remeasure = { [weak self] in await self?.fetchStorageContext(id) }
         return c
     }
 
@@ -2124,6 +2394,49 @@ final class RemoteHostController {
         }
     }
 
+    /// One notes save in flight per workspace, in the order they were made.
+    /// Each PUT dialed its own connection and the host applies whichever
+    /// reaches its main queue first: a second blur's save (its base the
+    /// first's draft, not stored yet) could land first, be refused as
+    /// superseded, and the first then wrote the older draft over it. In
+    /// order, the second's base is what the first left stored -- or it lost
+    /// to notes saved meanwhile, as it should.
+    private let notesSaves = InOrder<Profile.ID, VMDashboardView.NotesSave>()
+
+    func saveNotesInOrder(_ id: Profile.ID, _ text: String, ifStill base: String?) async -> VMDashboardView.NotesSave {
+        await notesSaves.run(id) { await Self.saveNotes(self, id, text, ifStill: base) }
+    }
+
+    /// The dashboard's notes save on the host (`ACAppDelegate.setNotes`'s
+    /// remote twin): the host applies an implicit save only while its notes
+    /// are still `base`, and says when they weren't.
+    static func saveNotes(_ c: RemoteHostController, _ id: Profile.ID, _ text: String,
+                          ifStill base: String?) async -> VMDashboardView.NotesSave {
+        var doc: [String: Any] = ["comments": text]
+        if let base { doc["_commentsIfStill"] = base }
+        guard let r = try? await c.putProfileDoc(id, doc) else { return .failed }
+        return notesOutcome(status: r.status, json: r.json)
+    }
+
+    /// What the host's answer to a notes save means. Superseded (even when
+    /// the rest of the save then failed): the notes that won are in the
+    /// answer, and the card shows them.
+    nonisolated static func notesOutcome(status: Int, json: [String: Any]) -> VMDashboardView.NotesSave {
+        if (json["commentsSuperseded"] as? Bool) == true { return .superseded(json["comments"] as? String) }
+        return status == 200 && (json["ok"] as? Bool) == true ? .saved : .failed
+    }
+
+    /// PUT a workspace document; the host's answer whatever it says.
+    func putProfileDoc(_ id: Profile.ID, _ doc: [String: Any]) async throws -> (status: Int, json: [String: Any]) {
+        let host = self.host
+        let path = "/profiles/\(seg(id))"
+        let resp = try await Task.detached(priority: .userInitiated) {
+            try RemoteTransport.client(for: host).request("PUT", path, body: doc)
+        }.value
+        DispatchQueue.main.async { [weak self] in self?.pollOnce() }
+        return (resp.status, resp.json)
+    }
+
     /// Secret-preserving whole-document save (the counterpart of
     /// `fetchProfileDoc`). Returns the response body (e.g. `sshPublicKey`
     /// when the doc asked for a generated key).
@@ -2140,6 +2453,17 @@ final class RemoteHostController {
         }
         DispatchQueue.main.async { [weak self] in self?.pollOnce() }
         return resp.json
+    }
+
+    /// The size a new home gets on the remote Mac (its free space and
+    /// setting) — what its new-workspace editor shows. nil when it can't
+    /// say (an older host): the editor then measures this Mac, as before.
+    func fetchNewHomeDefaultGB() async -> Int? {
+        let host = self.host
+        guard let resp = try? await Task.detached(priority: .userInitiated, operation: {
+            try RemoteTransport.client(for: host).request("GET", "/storage/defaults")
+        }).value, resp.status == 200 else { return nil }
+        return resp.json["homeImageGB"] as? Int
     }
 
     /// The remote's preferences template (its Bromure → Preferences… defaults),
@@ -2433,10 +2757,38 @@ final class RemoteHostController {
     /// taken, so the text stays; sending it again can't post it twice (the
     /// board refuses an answer while one is on its way, and once it went,
     /// the question is gone). A server from before the reply waited answers
-    /// `{ok: true}` at once — as it always did.
+    /// `{ok: true, …}` at once — as it always did. Only that boolean is a
+    /// yes: a 200 whose body never arrived or was cut off comes back as `[:]`
+    /// (ControlClient's "200 but empty JSON"), and the verdict it carried —
+    /// maybe a refusal — is unknown, so the draft stays (Finding CWE-754,
+    /// "Fat-client answer treats an empty 200 as accepted and drops the draft").
     nonisolated static func answerAccepted(_ reply: [String: Any]?) -> Bool {
-        guard let reply else { return false }
-        return (reply["ok"] as? Bool) ?? (reply["error"] == nil)
+        reply?["ok"] as? Bool == true
+    }
+
+    /// Most bytes of files a task answer carries to the server: the server
+    /// reads a request body up to 16 MB, and base64 grows them by a third.
+    static let answerAttachmentLimit = 11 * 1024 * 1024
+
+    /// An answer's files as the server reads them (`DroppedFile(wire:)`, a
+    /// folder packed, as a remote new session's); nil when one can't be read
+    /// or they add up to more than `answerAttachmentLimit`.
+    static func answerAttachmentWire(_ files: [DroppedFile]) async -> [[String: Any]]? {
+        var wire: [[String: Any]] = []
+        var total = 0
+        for f in files {
+            var item = f
+            #if os(macOS)
+            if let folder = f.folder {
+                guard let data = try? await FolderUpload.packed(folder) else { return nil }
+                item = DroppedFile(name: f.name, data: data, isImage: false, packedFolder: true)
+            }
+            #endif
+            total += item.data.count
+            guard total <= answerAttachmentLimit else { return nil }
+            wire.append(item.wireDictionary)
+        }
+        return wire
     }
 
     func taskCommand(_ id: UUID, _ action: String, body: [String: Any]? = nil) {
@@ -2884,17 +3236,7 @@ final class RemoteTranscriptProvider: BeautifiedTranscriptProvider {
     /// own journal, never the folder's newest (two Kimi tabs in one folder).
     func transcriptPin(window w: Int) -> TranscriptPin {
         let s = controller.sessionStore.session(profileID: workspaceID, windowIndex: w)
-        if let s, s.tool == .kimi, let id = s.agentTranscriptID, AgentSessionLocator.isKimiSessionID(id) {
-            return TranscriptPin(kimiSession: id)
-        }
-        // Grok / Codex: the session's own conversation (see SessionPane).
-        if let s, s.tool == .grok || s.tool == .codex {
-            let pin = TranscriptPin.conversation(tool: s.tool.rawValue, id: s.agentTranscriptID)
-            if pin != TranscriptPin() { return pin }
-        }
-        var pin = TranscriptPin()
-        pin.kimiExclude = controller.sessionStore.kimiSessionsClaimed(profileID: workspaceID, besides: s?.id)
-        return pin
+        return controller.sessionStore.chatTranscriptPin(for: s, profileID: workspaceID)
     }
 }
 
@@ -2915,6 +3257,8 @@ struct RemoteToolbarBar: View {
     var onToggleLinux: () -> Void = {}
     /// The machine's dashboard (the machine menu's "Machine Details").
     var onDetails: ((Profile.ID) -> Void)? = nil
+    /// The Sandbox drawer (the shield): the host's blocks and proposals.
+    var onTogglePolicyDrawer: () -> Void = {}
     /// The session hosted by a machine's tmux window, if any (profile, window
     /// index): decides whether a terminal on stage offers the way back.
     var sessionForTab: (Profile.ID, Int) -> UUID? = { _, _ in nil }
@@ -2991,7 +3335,7 @@ struct RemoteToolbarBar: View {
                     }
                 }
                 if model.sessionsFirst, model.selectedSessionID != nil {
-                    LinuxPill(back: false, action: onToggleLinux)
+                    LinuxPill(back: false, chat: model.sessionTerminalShown, action: onToggleLinux)
                 } else if terminalHostsSession {
                     LinuxPill(back: true, action: onToggleLinux)
                 }
@@ -3004,6 +3348,9 @@ struct RemoteToolbarBar: View {
                             onDetach: { onDetach(entry.id) },
                             onDetails: onDetails.map { f in { f(entry.id) } },
                             ip: entry.model.ipAddress)
+                PolicyDrawerButton(list: model, profileID: entry.id, machine: controller.securityMirrorKey) {
+                    onTogglePolicyDrawer()
+                }
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: model.browserPaneOpen) { onToggleBrowser() }
                 HeaderIcon(system: "sidebar.right", help: "Show or hide the Files pane (⌃⌘E)",
@@ -3264,7 +3611,8 @@ final class RemoteHostWindow: NSWindow {
     /// The (session, batch of changes) the Files pane last popped up for —
     /// see `revealChangedFiles`.
     private var revealedChangesKey: String?
-    /// While a session is on stage: chat; a machine's tab: the terminal —
+    /// While a session is on stage: chat, or its terminal if the user chose
+    /// that (`SessionTerminalPreference`); a machine's tab: the terminal —
     /// never the app-wide default.
     private var sessionViewMode: SessionViewMode?
     private static let sessionHeaderHeightValue: CGFloat = 66
@@ -3292,6 +3640,13 @@ final class RemoteHostWindow: NSWindow {
     /// and prompt to restart when a VM-baked field (network, memory, mounts, …)
     /// changed — the remote applies those only on a fresh launch.
     private var settingsOriginals: [Profile.ID: Profile] = [:]
+    /// The pane last asked for per workspace while its editor loads: of two
+    /// opens in flight, the one that finishes last builds the editor, and it
+    /// must be on the later click's pane, not its own.
+    private var settingsRequestedPane: [Profile.ID: EditorCategory] = [:]
+    /// Editor loads under way per workspace: a failed one leaves the pane to
+    /// one still loading, which builds the editor on it.
+    private var settingsLoads: [Profile.ID: Int] = [:]
     /// A settings save still resolving, by workspace (its window may be
     /// closed already): a reopen waits for it, so the new editor reads what
     /// the save left in force and the old save can't touch the new window.
@@ -3409,9 +3764,12 @@ final class RemoteHostWindow: NSWindow {
         buildToolbar()
         observeSending()
         showGrid()
+        controller.watching = { [weak self] in self?.sessionsOnScreen ?? [] }
         controller.onSnapshotApplied = { [weak self] in
+            self?.preloadNextChat()
             guard let self else { return }
             self.syncSessionsHome()
+            self.refreshDashboardProfile()
             // Re-attempt the browser-MCP relay dial for the selected
             // workspace and any with an open/remembered browser: the
             // dial is guarded on a live VM, so a workspace selected
@@ -3989,6 +4347,7 @@ final class RemoteHostWindow: NSWindow {
             onToggleBeautified: { [weak self] id in self?.toggleBeautified(id) },
             onToggleLinux: { [weak self] in self?.toggleLinux() },
             onDetails: { [weak self] id in self?.showMachineDashboard(id) },
+            onTogglePolicyDrawer: { [weak self] in self?.togglePolicyDrawer() },
             sessionForTab: { [weak self] id, window in
                 self?.controller.sessionStore.session(profileID: id, windowIndex: window)?.id
             })
@@ -4003,6 +4362,91 @@ final class RemoteHostWindow: NSWindow {
         tb.allowsUserCustomization = false
         toolbarStyle = .unified
         toolbar = tb
+    }
+
+    // MARK: Sandbox drawer
+
+    /// The host's Sandbox drawer: blocks, file denials, the advisor's
+    /// proposals -- decided on the host, as in its own window.
+    private var policyDrawerHost: NSView?
+    private var policyDrawerTrailing: NSLayoutConstraint?
+    private lazy var policyBackend = RemotePolicyDrawerBackend(controller: controller)
+
+    func togglePolicyDrawer() {
+        let list = controller.listModel
+        guard list.policyDrawerOpen || list.hasSandboxDrawer(list.stageProfileID) else { return }
+        setPolicyDrawerOpen(!list.policyDrawerOpen)
+    }
+
+    func setPolicyDrawerOpen(_ open: Bool) {
+        let host = ensurePolicyDrawer()
+        controller.listModel.policyDrawerOpen = open
+        if open { host.isHidden = false }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ctx.allowsImplicitAnimation = true
+            policyDrawerTrailing?.animator().constant = open ? -10 : 400
+            host.animator().alphaValue = open ? 1 : 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.controller.listModel.policyDrawerOpen else { return }
+                self.policyDrawerHost?.isHidden = true
+            }
+        })
+    }
+
+    /// E2E: the drawer as the user would see it. The shield shows for the
+    /// stage's workspace; the drawer is on screen when its host is in the
+    /// window, unhidden, opaque, inside the stage, and topmost there.
+    static func policyDrawerReport(_ list: SessionListModel, host: NSView?, stage: NSView) -> [String: Any] {
+        let inStage = host?.superview === stage
+        let onScreen = inStage && host?.window != nil && host?.isHidden == false && (host?.alphaValue ?? 0) > 0.5
+            && stage.bounds.intersects(host?.frame ?? .zero)
+        return ["ok": true, "open": list.policyDrawerOpen,
+                "shield": list.hasSandboxDrawer(list.stageProfileID),
+                "stageProfile": list.stageProfileID?.uuidString ?? "",
+                "built": host != nil, "inStage": inStage, "onScreen": onScreen,
+                "topmost": stage.subviews.last === host && host != nil]
+    }
+
+    /// A stage occupant goes under the drawer, which stays on top.
+    static func addBelow(_ drawer: NSView?, _ view: NSView, on stage: NSView) {
+        if let drawer, drawer.superview === stage {
+            stage.addSubview(view, positioned: .below, relativeTo: drawer)
+        } else {
+            stage.addSubview(view)
+        }
+    }
+
+    /// Built on first open, on top of the stage.
+    private func ensurePolicyDrawer() -> NSView {
+        if let h = policyDrawerHost { return h }
+        let drawer = PolicyDrawer(
+            list: controller.listModel,
+            onClose: { [weak self] in self?.setPolicyDrawerOpen(false) },
+            onOpenSettings: { [weak self] id in
+                self?.openWorkspaceSettings(id, category: .firewall)
+            },
+            backend: policyBackend)
+        let host = NSHostingView(rootView: drawer)
+        host.translatesAutoresizingMaskIntoConstraints = false
+        host.sizingOptions = []
+        host.wantsLayer = true
+        host.alphaValue = 0
+        host.isHidden = true
+        stage.addSubview(host, positioned: .above, relativeTo: nil)
+        let trailing = host.trailingAnchor.constraint(equalTo: stage.trailingAnchor, constant: 400)
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo: stage.topAnchor, constant: 10),
+            host.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -10),
+            host.widthAnchor.constraint(equalToConstant: 368),
+            trailing,
+        ])
+        stage.layoutSubtreeIfNeeded()
+        policyDrawerHost = host
+        policyDrawerTrailing = trailing
+        return host
     }
 
     // MARK: File-explorer pane + file-browser windows
@@ -4043,11 +4487,42 @@ final class RemoteHostWindow: NSWindow {
     /// blanked) → edit → secret-preserving PUT. Host-side-only affordances
     /// (SSH-key import, subscription registration) stay hidden — their
     /// callbacks are nil, exactly like a freshly-created local profile.
-    private func openWorkspaceSettings(_ id: Profile.ID) {
-        if let win = settingsSessions[id]?.window { win.makeKeyAndOrderFront(nil); return }
+    /// This host's workspace editor on one pane (the Security Overview's
+    /// protection cells).
+    /// The pane goes with the request, through the fetch, into the editor
+    /// it makes: a shared slot was overwritten by the next cell clicked (or
+    /// cleared by a local editor) while this one loaded, and the editor
+    /// opened on General (Finding: "Remote protection cells lose their
+    /// requested pane while the editor loads"). An editor already open is
+    /// brought forward and switched, as this Mac's is.
+    func openWorkspaceSettings(_ id: Profile.ID, category: EditorCategory) {
+        openWorkspaceSettings(id, initialCategory: category)
+    }
+
+    /// Whether a failed editor load drops the pane asked for: only when it
+    /// was the last load under way for the workspace (itself included).
+    nonisolated static func dropsRequestedPane(loadsUnderWay: Int) -> Bool { loadsUnderWay <= 1 }
+
+    /// Bring an open editor forward, switched to `category` when one's asked.
+    private func showOpenSettings(_ win: NSWindow, _ id: Profile.ID, _ category: EditorCategory?) {
+        win.makeKeyAndOrderFront(nil)
+        guard let category else { return }
+        NotificationCenter.default.post(
+            name: .bromureACSelectEditorCategory,
+            object: "workspace:\(id.uuidString.lowercased()):\(category.rawValue.lowercased())")
+    }
+
+    private func openWorkspaceSettings(_ id: Profile.ID, initialCategory: EditorCategory? = nil) {
+        if let win = settingsSessions[id]?.window { showOpenSettings(win, id, initialCategory); return }
+        if let initialCategory { settingsRequestedPane[id] = initialCategory }
+        settingsLoads[id, default: 0] += 1
         let c = controller
         Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                let left = (self.settingsLoads[id] ?? 1) - 1
+                self.settingsLoads[id] = left > 0 ? left : nil
+            }
             if let pending = self.settingsSaves[id] { _ = await pending.result }
             // A close's revert (or a failed save's) only queues its POST:
             // the fetch below reads the host once it has landed.
@@ -4071,11 +4546,24 @@ final class RemoteHostWindow: NSWindow {
                 credentialRefs = (doc["configuredCredentialRefs"] as? [String])?
                     .compactMap { CredentialRef(wireID: $0) }
             } catch {
+                // Not left for a later open -- unless another load is still
+                // under way: the latest click's pane is that one's to open on
+                // (Finding: "Failed settings load clears another in-flight
+                // request's pane").
+                if Self.dropsRequestedPane(loadsUnderWay: self.settingsLoads[id] ?? 1) {
+                    self.settingsRequestedPane[id] = nil
+                }
                 Self.presentRemoteError(
                     NSLocalizedString("Couldn't load the workspace settings", comment: ""), error)
                 return
             }
+            // Another request made the editor meanwhile, on the latest pane
+            // asked for by then -- this one's included (it was asked before):
+            // just bring it forward. A click after it was made switched it.
             if let win = self.settingsSessions[id]?.window { win.makeKeyAndOrderFront(nil); return }
+            // The latest pane asked for while it loaded (a later click's, when
+            // there was one).
+            let pane = self.settingsRequestedPane.removeValue(forKey: id) ?? initialCategory
             self.settingsOriginals[id] = profile   // baseline for the restart diff
             let live = FirewallLiveEdit(profileID: id, opening: profile.egressRules,
                                         commit: { [c] text in c.commitFirewall(id, rules: text); return true },
@@ -4129,7 +4617,8 @@ final class RemoteHostWindow: NSWindow {
                 onRegisterKimi: { [weak self] in self?.beginRemoteRegistration(.kimi, id) },
                 onForgetKimi: { [weak self] in self?.controller.forgetRemoteSubscription(provider: "kimi", profileID: id) },
                 localModelsRemoteAny: modelBackend,
-                modelsPane: .workspace(global: remoteGlobalModels))
+                modelsPane: .workspace(global: remoteGlobalModels),
+                initialCategory: pane)
                 .withSubscriptionHealth({ [weak c] provider in provider.subscriptionKey.flatMap { c?.subscriptionStatus[$0]?.loginHealth } }))
             win.makeKeyAndOrderFront(nil)
             // Closed any way but a save: the firewall edits go back, and the
@@ -4158,17 +4647,24 @@ final class RemoteHostWindow: NSWindow {
         a.addButton(withTitle: NSLocalizedString("Continue", comment: ""))
         a.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        controller.beginRemoteRegistration(provider: provider.rawValue, profileID: profileID)
+        // A run that ends without its credential says why here: the host's
+        // own notice lands on a Mac nobody may be sitting at.
+        controller.beginRemoteRegistration(provider: provider.rawValue, profileID: profileID) { [weak self] ok, message in
+            guard !ok, let self else { return }
+            let failed = NSAlert()
+            failed.alertStyle = .warning
+            failed.messageText = String(format: NSLocalizedString("Register with %@", comment: ""), provider.displayName)
+            // A host older than the reasons sends none: still say it failed.
+            failed.informativeText = message ?? NSLocalizedString(
+                "The sign-in didn't complete. You can try again.", comment: "sign-in")
+            failed.beginSheetModal(for: self)
+        }
     }
 
     private func saveWorkspaceSettings(_ id: Profile.ID, _ edited: Profile, generateSSH: Bool) {
-        guard var doc = ACAppDelegate.codableToDict(edited) else { return }
-        // The Profile encoder omits an empty kubeconfigs array; send it explicitly
-        // so removing the last kube context is honored server-side (an absent key
-        // means "leave kube untouched" — see automationUpsertProfile).
-        if edited.kubeconfigs.isEmpty { doc["kubeconfigs"] = [[String: Any]]() }
-        if generateSSH { doc["generateSSH"] = true }
         let original = settingsOriginals[id]
+        guard var doc = RemoteHostController.settingsDocument(edited: edited, opened: original) else { return }
+        if generateSSH { doc["generateSSH"] = true }
         let c = controller
         // The firewall's live commits and this document are one ordered
         // stream: nothing more goes live, the ones sent land first, then the
@@ -4337,11 +4833,14 @@ final class RemoteHostWindow: NSWindow {
         let c = controller
         Task { @MainActor [weak self] in
             let global = (try? await c.fetchModelSettings()) ?? ModelSettings()
-            self?.presentNewWorkspaceEditor(draft: draft, remoteGlobalModels: global)
+            // Its home is sized on the remote Mac: show that Mac's default.
+            let homeGB = await c.fetchNewHomeDefaultGB()
+            self?.presentNewWorkspaceEditor(draft: draft, remoteGlobalModels: global, newHomeDefaultGB: homeGB)
         }
     }
 
-    private func presentNewWorkspaceEditor(draft: Profile, remoteGlobalModels: ModelSettings) {
+    private func presentNewWorkspaceEditor(draft: Profile, remoteGlobalModels: ModelSettings,
+                                           newHomeDefaultGB: Int?) {
         if let win = newWorkspaceWindow { win.makeKeyAndOrderFront(nil); return }
         let win = NSWindow(
             contentRect: NSRect(origin: .zero, size: ProfileEditorView.idealWindowSize),
@@ -4366,7 +4865,8 @@ final class RemoteHostWindow: NSWindow {
             onCancel: { [weak self] in self?.closeNewWorkspaceWindow() },
             onTitleChange: { [weak win] title in win?.title = "\(title) — \(hostName)" },
             localModelsRemoteAny: remoteModelBackend(),
-            modelsPane: .workspace(global: remoteGlobalModels))
+            modelsPane: .workspace(global: remoteGlobalModels),
+            newHomeDefaultGB: newHomeDefaultGB)
                 .withSubscriptionHealth({ [weak controller] provider in provider.subscriptionKey.flatMap { controller?.subscriptionStatus[$0]?.loginHealth } }))
         win.makeKeyAndOrderFront(nil)
         newWorkspaceWindow = win
@@ -5012,16 +5512,23 @@ final class RemoteHostWindow: NSWindow {
                             c.taskCommand(id, "assign", body: ["kind": "none"])
                         }
                     },
-                    answer: { id, ask, text in
+                    answer: { id, ask, text, files in
                         // The server's word on it: refused (the agent asked
                         // again), or not answered — the sheet keeps the text.
                         // The server replies once the answer went (its scan
                         // included): wait for it.
-                        let r = await c.taskCommandReply(
-                            id, "answer", body: ["text": text].merging(ask.map { ["ask": $0.uuidString] } ?? [:]) { a, _ in a },
-                            recvTimeoutSeconds: 180)
+                        var body: [String: Any] = ["text": text]
+                        if let ask { body["ask"] = ask.uuidString }
+                        // Dropped files go with it, as a remote new session's do;
+                        // the server lands them in the asker's inbox.
+                        if !files.isEmpty {
+                            guard let wire = await RemoteHostController.answerAttachmentWire(files) else { return false }
+                            body["attachments"] = wire
+                        }
+                        let r = await c.taskCommandReply(id, "answer", body: body, recvTimeoutSeconds: 180)
                         return RemoteHostController.answerAccepted(r)
                     },
+                    answerAttachmentLimit: RemoteHostController.answerAttachmentLimit,
                     recall: { c.taskCommand($0, "recall") },
                     retryLanding: { c.taskCommand($0, "retry-landing") }),
                 sessionStore: c.sessionStore)
@@ -5101,6 +5608,36 @@ final class RemoteHostWindow: NSWindow {
                 fail.messageText = String(format: NSLocalizedString("Couldn't delete “%@”", comment: "delete workspace failure"), p.name)
                 fail.informativeText = why
                 guard let self else { return }
+                fail.beginSheetModal(for: self)
+            }
+        }
+        alert.beginSheetModal(for: self, completionHandler: go)
+    }
+
+    /// "Wipe and Restore…" / "Clear Compromised Mark…" on a remote workspace
+    /// marked compromised: asked here, done by the server.
+    private func confirmCompromiseRemedy(_ id: UUID, _ remedy: CompromiseRemedy) {
+        guard let p = controller.profile(for: id) else { return }
+        let (title, message, button) = ACAppDelegate.compromiseActionParts(remedy, name: p.name)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: button)
+        alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
+        alert.buttons.first?.hasDestructiveAction = true
+        alert.buttons.first?.keyEquivalent = ""   // an explicit click, never Return
+        let go: (NSApplication.ModalResponse) -> Void = { [weak self] r in
+            guard r == .alertFirstButtonReturn, let self else { return }
+            self.controller.request("POST", "/profiles/\(ControlClient.encodeSegment(id.uuidString))/compromised",
+                                    body: ["action": remedy.rawValue]) { [weak self] status, json in
+                guard status != 200, let self else { return }
+                let fail = NSAlert()
+                fail.messageText = String(format: remedy == .wipe
+                    ? NSLocalizedString("Couldn't wipe “%@”", comment: "compromised workspace")
+                    : NSLocalizedString("Couldn't clear the mark on “%@”", comment: "compromised workspace"), p.name)
+                fail.informativeText = (json["error"] as? String) ?? NSLocalizedString(
+                    "The server didn't answer.", comment: "delete workspace failure")
                 fail.beginSheetModal(for: self)
             }
         }
@@ -5578,6 +6115,7 @@ final class RemoteHostWindow: NSWindow {
         let model = controller.listModel
         if selectedSessionID == id, !model.newSessionSelected {
             presentSession(s)
+            controller.markRead(id)
             return
         }
         gridView?.removeFromSuperview()
@@ -5597,6 +6135,23 @@ final class RemoteHostWindow: NSWindow {
         UserDefaults.standard.set(id.uuidString, forKey: Self.remoteSelectedSessionKey)
         sessionPresentationKey = nil
         presentSession(s)
+        controller.markRead(id)
+    }
+
+    /// The sessions on this window's stage while the user can see them (the
+    /// window key, the app active): one, or a room's page. Their replies are
+    /// read as they come.
+    var sessionsOnScreen: [UUID] {
+        let model = controller.listModel
+        guard NSApp.isActive, isKeyWindow, isVisible, !isMiniaturized, !model.newSessionSelected else { return [] }
+        if let rc = roomController { return rc.onScreenIDs }
+        return model.selectedSessionID.map { [$0] } ?? []
+    }
+
+    /// Back to this window (or to the app): what's on its stage is seen.
+    override func becomeKey() {
+        super.becomeKey()
+        for id in sessionsOnScreen { controller.markRead(id) }
     }
 
     private func sessionStageDidChange() {
@@ -5627,10 +6182,14 @@ final class RemoteHostWindow: NSWindow {
         default: running = false
         }
         let liveChat = live != nil && running && bucket != .ended
+        let liveTerminal = SessionTerminalPreference.showsTerminal(
+            prefers: SessionTerminalPreference.enabled, tabLive: live != nil && running && s.windowIndex != nil,
+            launching: s.isLaunching)
+        model.sessionTerminalShown = liveTerminal
         revealChangedFiles(for: s, live: live != nil && running)
         let key: String
-        if liveChat, let w = s.windowIndex {
-            key = "live:\(s.profileID.uuidString):\(w)"
+        if liveChat || liveTerminal, let w = s.windowIndex {
+            key = SessionTerminalPreference.liveKey(terminal: liveTerminal, profileID: s.profileID, tab: w)
         } else if s.isLaunching {
             key = "launch"
         } else {
@@ -5643,7 +6202,7 @@ final class RemoteHostWindow: NSWindow {
         guard key != sessionPresentationKey else { return }
         sessionPresentationKey = key
         setSessionHeader(visible: true)
-        if liveChat, let w = s.windowIndex {
+        if liveChat || liveTerminal, let w = s.windowIndex {
             sessionOverlayHost?.removeFromSuperview()
             sessionOverlayHost = nil
             let k = "\(s.profileID.uuidString):\(w)"
@@ -5654,7 +6213,7 @@ final class RemoteHostWindow: NSWindow {
                 seededSessions.insert(s.id)
                 sessionSeeds[k] = msg
             }
-            sessionViewMode = .beautified
+            sessionViewMode = liveTerminal ? .terminal : .beautified
             model.selectedID = s.profileID
             controller.selectTab(s.profileID, index: w)
             showWorkspace(s.profileID, window: w)
@@ -5735,6 +6294,7 @@ final class RemoteHostWindow: NSWindow {
     private func clearSessionStage() {
         clearRoom()
         let model = controller.listModel
+        model.sessionTerminalShown = false
         guard selectedSessionID != nil || model.newSessionSelected || sessionOverlayHost != nil else { return }
         selectedSessionID = nil
         model.selectedSessionID = nil
@@ -5872,8 +6432,19 @@ final class RemoteHostWindow: NSWindow {
         rc.onResumeAll = { ids in for sid in ids { c.sessionCommand(sid, "resume") } }
         rc.onEndAll = { ids in for sid in ids { c.sessionCommand(sid, "close") } }
         roomController = rc
+        // As the host's showRoom: wired before the view goes in, marked at
+        // once, and called once after the room opens (CWE-670, "Opening a
+        // room in the focused window never marks the chats on screen").
+        rc.onShownChanged = { [weak self, weak rc] in
+            guard let ids = rc?.onScreenIDs, !ids.isEmpty else { return }
+            DispatchQueue.main.async {
+                guard let self, self.isKeyWindow, NSApp.isActive else { return }
+                for sid in ids { c.markRead(sid) }
+            }
+        }
         setSessionHeader(visible: false)
         showSessionOverlay(RoomStageView(controller: rc))
+        rc.onShownChanged?()
     }
 
     /// Leave the room stage (its chat models stop polling).
@@ -5946,16 +6517,32 @@ final class RemoteHostWindow: NSWindow {
         }
     }
 
-    /// Linux mode: the terminal for every tab, the machine's controls back,
-    /// the Machines list unfolded.
-    /// Toolbar / ⌥⌘U, as in the local window: from a session, the Linux
-    /// machine behind it — its terminal tab in the Machines list. From that
-    /// terminal, the session again.
+    /// Toolbar / ⌥⌘U, as in the local window: flip the session on stage
+    /// between its chat and its terminal, in place, and keep that choice. With
+    /// no tab to show, the machine's dashboard. From a machine's tab that
+    /// hosts a session, that session.
     func toggleLinux() {
         if let id = selectedSessionID {
-            showLinux(for: id)
+            let model = controller.listModel
+            if model.sessionTerminalShown {
+                SessionTerminalPreference.enabled = false
+                selectSession(id)
+            } else if let s = controller.sessionStore.session(id), !s.isLaunching, s.windowIndex != nil,
+                      SessionHome.liveTabPosition(for: s, in: model) != nil, isRunning(s.profileID) {
+                SessionTerminalPreference.enabled = true
+                selectSession(id)
+            } else {
+                showLinux(for: id)
+            }
         } else if let id = sessionOnShownTab {
             selectSession(id)
+        }
+    }
+
+    private func isRunning(_ id: Profile.ID) -> Bool {
+        switch controller.runState(for: id) {
+        case .running, .booting: return true
+        default: return false
         }
     }
 
@@ -6226,6 +6813,11 @@ final class RemoteHostWindow: NSWindow {
                 "sidebarWidth": Double(sidebarWidthConstraint.constant),
                 "terminalFocused": focused(),
             ]
+        case "policy-drawer":
+            // {op: toggle|state}: the shield's click, and what's on screen.
+            if (p["op"] as? String) == "toggle" { togglePolicyDrawer() }
+            contentView?.layoutSubtreeIfNeeded()
+            return Self.policyDrawerReport(controller.listModel, host: policyDrawerHost, stage: stage)
         case "select":
             guard let id = resolveID() else { return ["error": "workspace not found"] }
             selectWorkspaceName(id)
@@ -6982,6 +7574,7 @@ final class RemoteHostWindow: NSWindow {
             onDuplicate: nil,
             onReset: nil,
             onDelete: { [weak self] id in self?.confirmDeleteWorkspace(id) },
+            onCompromise: { [weak self] id, remedy in self?.confirmCompromiseRemedy(id, remedy) },
             // Option-click runs the credential wizard first, same gesture as
             // the local window's "+".
             onNewProfile: { [weak self] in
@@ -7155,13 +7748,28 @@ final class RemoteHostWindow: NSWindow {
             onSuspend:     { c.suspendWorkspace(id) },
             onReboot:      { [weak self] in self?.confirmReboot(id) },
             onShutdown:    { c.shutdownWorkspace(id) },
-            onResume:      { c.startWorkspace(id) })
+            onResume:      { c.startWorkspace(id) },
+            // A partial document: the host overlays the one field it names.
+            onSaveNotes:   { text, base in await c.saveNotesInOrder(id, text, ifStill: base) })
         let host = NSHostingView(rootView: view)
         host.translatesAutoresizingMaskIntoConstraints = false
         host.sizingOptions = []   // never let SwiftUI size the window
         dashboardHost = host
         shownDashboard = (id, state)
         mount(host)
+    }
+
+    /// A snapshot changed the shown workspace's profile (notes saved in its
+    /// settings, a rename): the dashboard shows the new copy without being
+    /// rebuilt, so its vitals history keeps.
+    private func refreshDashboardProfile() {
+        guard let id = shownDashboard?.id, let host = dashboardHost,
+              let profile = controller.profile(for: id) else { return }
+        var view = host.rootView
+        guard view.profile != profile else { return }
+        view.profile = profile
+        view.accentHex = profile.color.hexInUI
+        host.rootView = view
     }
 
     /// A deleted workspace leaves the stage, the selection, its pop-out and
@@ -7527,7 +8135,15 @@ final class RemoteHostWindow: NSWindow {
         if shownWorkspace == id, let idx = shownWindowIndex, !liveWindows.contains(idx) {
             mountedTermView = nil          // retire already tore the view down
             shownWindowIndex = nil
-            showWorkspace(id)
+            // A session's terminal: its own next surface, not the machine's
+            // active tab — another session's shell, typeable, under this
+            // session's header.
+            if let sid = selectedSessionID, let s = controller.sessionStore.session(sid) {
+                sessionPresentationKey = nil
+                presentSession(s)
+            } else {
+                showWorkspace(id)
+            }
         }
         // Same fallback for a pop-out window the retire left empty.
         if let win = popOutWindows[id], let content = win.contentView,
@@ -7635,7 +8251,7 @@ final class RemoteHostWindow: NSWindow {
         // ON TOP of the mounted terminal; the next `mount(_:)` removes it.
         if host.superview !== stage {
             host.removeFromSuperview()
-            stage.addSubview(host)   // last subview = topmost
+            Self.addBelow(policyDrawerHost, host, on: stage)   // topmost but for the drawer
             NSLayoutConstraint.activate([
                 host.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
                 host.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
@@ -7811,8 +8427,20 @@ final class RemoteHostWindow: NSWindow {
                         "This tab isn't a session — sign in from the machine's settings instead.", comment: "sign-in")))
                     return
                 }
-                self.controller.sessionCommand(s.id, "signin")
                 events(.status(NSLocalizedString("Sign-in started — your browser will open shortly…", comment: "sign-in")))
+                // The card hears the end: a refused start in the reply, a
+                // later one (refused page, timeout, success) through /state.
+                Task { @MainActor [weak self] in
+                    let r = await self?.controller.sessionRequest(s.id, "signin")
+                    guard let self else { return }
+                    if let run = r?.json["registration"] as? String {
+                        self.controller.awaitRegistration(run) { ok, message in
+                            events(.finished(success: ok, message: message))
+                        }
+                    } else if r.map({ $0.status >= 400 }) ?? true {
+                        events(.finished(success: false, message: r?.json["error"] as? String))
+                    }
+                }
             }
         }
         // An interactive slash command shows the tab's real terminal inline —
@@ -7846,6 +8474,36 @@ final class RemoteHostWindow: NSWindow {
             }
         }
         return m
+    }
+
+    // MARK: Preloading conversations
+
+    private var preloading = false
+    private var preloaded: [UUID: ChatPreload.Done] = [:]
+
+    /// A snapshot came in: fetch the next conversation that's worth having ready,
+    /// one at a time. Quiet on a slow link, where it would compete with what the
+    /// user is doing.
+    private func preloadNextChat() {
+        guard !preloading, controller.connected, !controller.linkSlow else { return }
+        let warm = Set(warmChats.values.compactMap { $0.currentSession?()?.id })
+        let running = Set(controller.listModel.profileRows.filter { $0.state == .running }.map(\.id))
+        let list = controller.sessionStore.sessions.filter { running.contains($0.profileID) }
+        guard let s = ChatPreload.next(list, done: preloaded, skipping: warm.union(selectedSessionID.map { [$0] } ?? []),
+                                       activity: SessionHome.lastActivity(_:)),
+              let w = s.windowIndex else { return }
+        preloading = true
+        let provider = RemoteTranscriptProvider(controller: controller, workspaceID: s.profileID, windowIndex: w,
+                                                sessionID: s.id, accent: .accentColor)
+        let activity = SessionHome.lastActivity(s)
+        Task { [weak self] in
+            await BeautifiedSessionModel.preloadHistory(provider: provider, agent: s.tool.rawValue, profileID: s.profileID)
+            guard let self else { return }
+            // Tried is done, whatever came of it: a machine that can't be read
+            // isn't asked again until the session does something.
+            self.preloaded[s.id] = ChatPreload.Done(activity: activity, at: Date())
+            self.preloading = false
+        }
     }
 
     /// Chats recently on stage, kept streaming in the background (see
@@ -7893,11 +8551,17 @@ final class RemoteHostWindow: NSWindow {
     }
 
     private func mount(_ view: NSView) {
-        // Remove any current stage occupant except the one we're mounting.
-        for sub in stage.subviews where sub !== view { sub.removeFromSuperview() }
+        Self.mount(view, on: stage, keeping: policyDrawerHost)
+    }
+
+    /// Make `view` the stage's one occupant. Every other subview goes but the
+    /// Sandbox drawer, which floats over every occupant: removed with them,
+    /// the shield toggled a view no longer in the window.
+    static func mount(_ view: NSView, on stage: NSView, keeping drawer: NSView?) {
+        for sub in stage.subviews where sub !== view && sub !== drawer { sub.removeFromSuperview() }
         if view.superview !== stage {
             view.removeFromSuperview()
-            stage.addSubview(view)
+            addBelow(drawer, view, on: stage)
             NSLayoutConstraint.activate([
                 view.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
                 view.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
@@ -7923,7 +8587,9 @@ final class RemoteHostWindow: NSWindow {
         let reconnecting = presentation == .reconnecting
         let contentShown = presentation == .live || reconnecting
         statusHost?.isHidden = contentShown
-        stage.subviews.forEach { $0.isHidden = !contentShown }
+        for v in stage.subviews where v !== policyDrawerHost { v.isHidden = !contentShown }
+        // The drawer: shown only while open (and the content is).
+        policyDrawerHost?.isHidden = !(contentShown && controller.listModel.policyDrawerOpen)
         // The banner (down) or the slow-link pill. Non-blocking either way:
         // focus stays where the user left it — a terminal has its own
         // reconnect, and a blip shouldn't cost them a click back in.
@@ -8066,7 +8732,9 @@ final class StateStream: @unchecked Sendable {
         // iOS) instead of the short-request control path.
         let client = RemoteTransport.client(for: host, interactive: true)
         let fd: Int32
-        do { fd = try client.openStream("GET", "/state/subscribe", body: [:]) }
+        // Sections that changed, merged here; a server that doesn't know the
+        // header sends the whole state, which reads the same.
+        do { fd = try client.openStream("GET", "/state/subscribe", body: [:], headers: ["X-Bromure-State-Delta": "1"]) }
         catch { return false }
         lock.lock(); currentFD = fd; lock.unlock()
         // The server re-pushes at least every 15 s even when nothing changed,
@@ -8085,6 +8753,8 @@ final class StateStream: @unchecked Sendable {
 
         var buf = [UInt8](); buf.reserveCapacity(1 << 17)
         var rbuf = [UInt8](repeating: 0, count: 1 << 16)
+        // The state as of the last frame: deltas apply to it, in order.
+        var state: [String: Any]?
         while !isStopped {
             let n = rbuf.withUnsafeMutableBufferPointer { Darwin.read(fd, $0.baseAddress!, $0.count) }
             if n <= 0 { break }
@@ -8095,20 +8765,28 @@ final class StateStream: @unchecked Sendable {
             // terminal refresh pushes a frame) pinned tens of GB over hours.
             var bogus = false
             autoreleasepool {
-                while buf.count >= 4 {
-                    let len = (Int(buf[0]) << 24) | (Int(buf[1]) << 16) | (Int(buf[2]) << 8) | Int(buf[3])
-                    if len < 1 || len > 32 * 1024 * 1024 { bogus = true; return }   // bogus frame → drop + reconnect
-                    if buf.count < 4 + len { break }
-                    let flag = buf[4]
-                    var data = Data(buf[5 ..< 4 + len])
-                    buf.removeFirst(4 + len)
-                    if flag == 1, let inflated = try? (data as NSData).decompressed(using: .zlib) {
+                // A whole frame replaces what came before it, so only the last
+                // whole one and the deltas after it are read; each delta merges
+                // into the state, in order.
+                let frames = SnapshotFrames.takeAll(from: &buf)
+                bogus = frames.bogus
+                var changed = false
+                for frame in SnapshotFrames.fromLastWhole(frames.frames) {
+                    var data = frame.payload
+                    if frame.compressed, let inflated = try? (data as NSData).decompressed(using: .zlib) {
                         data = inflated as Data
                     }
-                    if let snap = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                        deliverSnapshot(snap)
+                    guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+                    if frame.delta {
+                        // A delta with nothing to apply to: the stream is out of step.
+                        guard let base = state else { bogus = true; break }
+                        state = SnapshotFrames.merge(base, delta: obj)
+                    } else {
+                        state = obj
                     }
+                    changed = true
                 }
+                if changed, let state { deliverSnapshot(state) }
             }
             if bogus { return true }
         }
@@ -8116,9 +8794,23 @@ final class StateStream: @unchecked Sendable {
         return true
     }
 
+    /// Newest wins: a main thread behind on snapshots catches up to the latest
+    /// instead of applying every state it missed, which kept it behind for good.
+    private var pendingSnapshot: [String: Any]?
     private func deliverSnapshot(_ snap: [String: Any]) {
+        lock.lock()
+        let scheduled = pendingSnapshot != nil
+        pendingSnapshot = snap
+        lock.unlock()
+        guard !scheduled else { return }
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.controller?.applyPushedSnapshot(snap) }
+            guard let self else { return }
+            self.lock.lock()
+            let latest = self.pendingSnapshot
+            self.pendingSnapshot = nil
+            self.lock.unlock()
+            guard let latest else { return }
+            MainActor.assumeIsolated { self.controller?.applyPushedSnapshot(latest) }
         }
     }
     private func deliverActive(_ active: Bool) {
@@ -8212,6 +8904,89 @@ final class RegistrationCallbackTunnel: @unchecked Sendable {
 /// on the parent's side through the same tunnel the mirror uses.
 extension RemoteHostController: RemoteDelegationLink {
     var hostName: String { host.name }
+    /// The host's bucket in the Security window (its events' `machine`) and
+    /// its filter's key: its id, never a display string -- a name made
+    /// unique among the saved hosts could still equal another host's (or a
+    /// peer's, which isn't saved), and one host's rows overwrote the other's
+    /// (Finding: "Security timeline host keys can still collide across
+    /// distinct hosts"). What the window shows is
+    /// `SecurityTimeline.machineLabel(_:)`.
+    var securityMirrorKey: String { host.id.uuidString }
+
+#if os(macOS)
+    /// The host's security timeline for the last `hours` (0 = all it holds),
+    /// replacing its bucket: the snapshot's mirror is only its most recent
+    /// rows, so counts made from it fell short of the server's own. A host
+    /// without the route (older) keeps the mirror.
+    func fetchSecurityHistory(hours: Int) {
+        let host = self.host
+        let key = securityMirrorKey
+        // Each fetch stamped with its range (see `acceptsHistory`).
+        securityHistoryGeneration &+= 1
+        let generation = securityHistoryGeneration
+        let range = max(0, hours)
+        securityHistoryHours = range
+        securityHistoryInFlight += 1
+        // Not the poll queue: a slow fetch must not hold the state polls.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let resp = try? RemoteTransport.client(for: host).request(
+                "GET", "/security-timeline?hours=\(range)", recvTimeoutSeconds: 30)
+            let rows = resp.flatMap { $0.status == 200 ? $0.json["rows"] as? [[String: Any]] : nil }
+            let epoch = resp?.json["epoch"] as? String
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.securityHistoryInFlight = max(0, self.securityHistoryInFlight - 1)
+                    guard let rows else {
+                        // Failed: a later snapshot tries again, backing off.
+                        self.securityHistoryFailures += 1
+                        self.securityHistoryRetryAt = Date().addingTimeInterval(
+                            Self.historyRetryDelay(failures: self.securityHistoryFailures))
+                        return
+                    }
+                    self.securityHistoryFailures = 0
+                    self.securityHistoryRetryAt = nil
+                    guard Self.acceptsHistory(generation: generation, hours: range,
+                                              requestedHours: self.securityHistoryHours,
+                                              applied: self.securityHistoryApplied) else { return }
+                    self.securityHistoryApplied = generation
+                    SecurityTimeline.shared.noteMachine(key, host: host)   // named before the first snapshot too
+                    // From the run it came from: if the host restarted since,
+                    // the next snapshot finds it stale and fetches again.
+                    SecurityTimeline.shared.applyHistory(rows, host: key, epoch: epoch)
+                }
+            }
+        }
+    }
+
+    /// Whether a snapshot fetches the host's history: the window asked for it
+    /// once, and what's held is from another run of the host, or the last
+    /// request never landed -- unless one is under way, or a failed one's
+    /// back-off hasn't passed.
+    nonisolated static func shouldFetchHistory(requested: Bool, outstanding: Bool, stale: Bool, inFlight: Bool,
+                                               now: Date, retryAt: Date?) -> Bool {
+        guard requested, !inFlight else { return false }
+        if let retryAt, now < retryAt { return false }
+        return stale || outstanding
+    }
+
+    /// After `failures` failed fetches in a row: 10 s, doubling, at most 2 min.
+    nonisolated static func historyRetryDelay(failures: Int) -> TimeInterval {
+        min(120, 10 * pow(2, Double(max(0, failures - 1))))
+    }
+    /// Whether a history reply lands: it covers the range asked for last (a
+    /// slower 24 h reply after the window went to 7 days would cut the
+    /// history back), and it's newer than the reply applied last (an older
+    /// one never replaces fresher rows). Not "only the newest request's":
+    /// a repeat for the same range that failed discarded the earlier one's
+    /// good reply, leaving only the live mirror (Finding: "Failed repeat
+    /// history fetch discards an earlier successful reply").
+    nonisolated static func acceptsHistory(generation: Int, hours: Int, requestedHours: Int, applied: Int) -> Bool {
+        guard generation > applied else { return false }
+        if hours == 0 { return true }                      // all it holds covers any range
+        return requestedHours != 0 && hours >= requestedHours
+    }
+#endif
     var remoteSessions: AgentSessionStore { sessionStore }
     var remoteDelegations: DelegationStore { delegationStore }
     func remoteWorkspaceName(_ id: UUID) -> String { profile(for: id)?.name ?? "" }
@@ -8308,3 +9083,146 @@ struct OutgoingIndicator: View {
 }
 #endif
 
+/// Runs the operations given for one key one after the other, in the order
+/// they were asked for; different keys don't wait on each other.
+@MainActor
+final class InOrder<Key: Hashable, Value> {
+    private var tails: [Key: Task<Value, Never>] = [:]
+
+    func run(_ key: Key, _ operation: @escaping @MainActor () async -> Value) async -> Value {
+        let previous = tails[key]
+        let task = Task { @MainActor in
+            _ = await previous?.value
+            return await operation()
+        }
+        tails[key] = task
+        let value = await task.value
+        if tails[key] == task { tails[key] = nil }
+        return value
+    }
+
+    var idle: Bool { tails.isEmpty }
+}
+
+
+/// The push stream's framing: a 4-byte length, a compression flag, the payload.
+enum SnapshotFrames {
+    struct Frame: Equatable {
+        var compressed: Bool
+        var payload: Data
+        /// Only the sections that changed (`merge`), not the whole state.
+        var delta = false
+    }
+
+    /// Takes every complete frame off `buf`, in order.
+    static func takeAll(from buf: inout [UInt8]) -> (frames: [Frame], bogus: Bool) {
+        var frames: [Frame] = []
+        var at = 0
+        var bogus = false
+        while buf.count - at >= 4 {
+            let len = (Int(buf[at]) << 24) | (Int(buf[at + 1]) << 16) | (Int(buf[at + 2]) << 8) | Int(buf[at + 3])
+            if len < 1 || len > 32 * 1024 * 1024 { bogus = true; break }
+            if buf.count - at < 4 + len { break }
+            let flag = buf[at + 4]
+            frames.append(Frame(compressed: flag & 1 != 0, payload: Data(buf[(at + 5) ..< (at + 4 + len)]),
+                                delta: flag & 2 != 0))
+            at += 4 + len
+        }
+        if at > 0 { buf.removeFirst(at) }
+        return (frames, bogus)
+    }
+
+    /// What has to be read of `frames`: the last whole one and the deltas
+    /// after it, or every delta when there's no whole one among them.
+    static func fromLastWhole(_ frames: [Frame]) -> ArraySlice<Frame> {
+        guard let i = frames.lastIndex(where: { !$0.delta }) else { return frames[...] }
+        return frames[i...]
+    }
+
+    /// `state` with a delta's sections set and removed.
+    static func merge(_ state: [String: Any], delta: [String: Any]) -> [String: Any] {
+        var out = state
+        for (k, v) in delta["set"] as? [String: Any] ?? [:] { out[k] = v }
+        for k in delta["unset"] as? [String] ?? [] { out[k] = nil }
+        return out
+    }
+
+    /// Takes every complete frame off `buf` and returns the last. `bogus`: a
+    /// length no frame could have, so the stream can't be trusted any further.
+    static func takeLatest(from buf: inout [UInt8]) -> (latest: Frame?, bogus: Bool) {
+        let all = takeAll(from: &buf)
+        return (all.frames.last, all.bogus)
+    }
+}
+
+/// Decoding the same records out of every snapshot is most of what applying one
+/// costs on the main thread: a record whose raw form hasn't changed since the
+/// last snapshot keeps its decoded value. What's applied is exactly what a fresh
+/// decode would give.
+final class SnapshotDecodeMemo<T: Decodable> {
+    private var known: [String: (raw: NSDictionary, value: T)] = [:]
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }()
+
+    func decode(_ list: [[String: Any]]) -> [T] {
+        var next: [String: (raw: NSDictionary, value: T)] = [:]
+        next.reserveCapacity(list.count)
+        let out = list.compactMap { dict -> T? in
+            let raw = dict as NSDictionary
+            let id = dict["id"] as? String
+            if let id, let hit = known[id], hit.raw.isEqual(raw) {
+                next[id] = hit
+                return hit.value
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: dict),
+                  let value = try? decoder.decode(T.self, from: data) else { return nil }
+            if let id { next[id] = (raw, value) }
+            return value
+        }
+        known = next
+        return out
+    }
+}
+
+
+/// Which conversation to have ready next, before the user asks for it.
+enum ChatPreload {
+    struct Done: Equatable { var activity: Date; var at: Date }
+    /// The sessions a user is likely to switch to: the most recently active.
+    static let candidates = 8
+    /// However busy a session is, it's fetched at most this often: a working
+    /// agent would otherwise be read back to back, for a chat nobody has open.
+    static let minimumInterval: TimeInterval = 20
+
+    @MainActor
+    static func next(_ sessions: [AgentSession], done: [UUID: Done], skipping: Set<UUID>,
+                     activity: (AgentSession) -> Date, now: Date = Date()) -> AgentSession? {
+        let live = sessions.filter { $0.windowIndex != nil && !$0.hasEnded && !$0.isDeleted && !$0.isArchived }
+            .sorted { activity($0) > activity($1) }
+            .prefix(candidates)
+        return live.first { s in
+            guard !skipping.contains(s.id) else { return false }
+            guard let d = done[s.id] else { return true }
+            return activity(s) > d.activity && now.timeIntervalSince(d.at) >= minimumInterval
+        }
+    }
+}
+
+
+/// Tabs closed here that the server hasn't confirmed gone yet.
+enum TabDrops {
+    /// How long a closed tab's index stays hidden while the server still lists it.
+    /// Long enough for a stale snapshot to pass. It can't be until the server
+    /// confirms: tmux reuses the lowest free index, so a new tab can take the
+    /// number before any snapshot without it is applied (only the newest of a
+    /// batch is), and it would stay hidden for as long as it exists.
+    static let patience: TimeInterval = 8
+
+    /// What of `pending` to keep hiding, given the indices the server lists.
+    static func stillPending(_ pending: [Int: Date], listed: Set<Int>, now: Date = Date()) -> [Int: Date] {
+        pending.filter { index, at in listed.contains(index) && now.timeIntervalSince(at) < patience }
+    }
+}

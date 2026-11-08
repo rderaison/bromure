@@ -1,4 +1,5 @@
 import Foundation
+import os
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -23,6 +24,22 @@ public enum ProfileColor: String, Codable, CaseIterable, Equatable, Sendable {
         case .teal:   return NSLocalizedString("Teal", comment: "Profile color name")
         case .gray:   return NSLocalizedString("Gray", comment: "Profile color name")
         }
+    }
+}
+
+/// `host:port` with an IPv6 literal bracketed, the one form the proxy's
+/// scopes and endpoint keys use (`TokenSwapper.splitScope` reads it back).
+enum HostAuthority {
+    /// Lowercased; an IPv6 literal without its brackets.
+    static func bare(_ host: String) -> String {
+        let h = host.lowercased()
+        return h.hasPrefix("[") && h.hasSuffix("]") ? String(h.dropFirst().dropLast()) : h
+    }
+
+    /// `h:6443`, `[2001:db8::1]:6443`.
+    static func format(host: String, port: Int) -> String {
+        let h = bare(host)
+        return h.contains(":") ? "[\(h)]:\(port)" : "\(h):\(port)"
     }
 }
 
@@ -150,11 +167,22 @@ public struct KubeconfigEntry: Codable, Equatable, Sendable, Identifiable {
     }
 
     /// Bare host[:port] used as the proxy's routing key when
-    /// registering client identities or scoped token swaps.
+    /// registering client identities and cluster CAs (see `endpointKey`).
     public var hostPattern: String {
         guard let url = URL(string: serverURL), let host = url.host else { return "" }
-        if let port = url.port { return "\(host):\(port)" }
+        if let port = url.port { return HostAuthority.format(host: host, port: port) }
         return host
+    }
+
+    /// The token swap's scope: host and the port kubectl dials, 443 (80 for
+    /// http) when the URL omits it, so a token meant for `h:6443` is never
+    /// handed to `h:443` or the other way round.
+    public var tokenScope: String {
+        guard let url = URL(string: serverURL), let host = url.host else { return "" }
+        let port = url.port ?? (url.scheme?.lowercased() == "http" ? 80 : 443)
+        // An IPv6 host is bracketed ([2001:db8::1]:443): its own colons
+        // would otherwise swallow the port (splitScope).
+        return HostAuthority.format(host: host, port: port)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1045,20 +1073,23 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         /// per-tab hooks — a trustworthy "the agent is finished" signal the
         /// automation engine can stamp, chain, and tear down a clone on.
         ///
-        /// Claude Code (`Stop` hook) and Kimi Code (`[[hooks]]` event =
-        /// "Stop", plus a clean exit from its one-shot `--prompt` mode) both
-        /// qualify. Codex and Grok have neither, so their only "done" is the
-        /// proxy's 4-second traffic-silence heuristic — which fires during
-        /// any long quiet stretch mid-run and would complete a run early.
-        /// See `ACAppDelegate.hookDrivenAgents` for the UI-side twin.
+        /// Claude Code (`Stop` hook), Kimi Code (`[[hooks]]` event = "Stop",
+        /// plus a clean exit from its one-shot `--prompt` mode), Codex
+        /// (`[[hooks.Stop]]` in ~/.codex/config.toml, seeded with its trust
+        /// by agentd `_seed_codex_hooks`) and Grok (the same
+        /// ~/.claude/settings.json Stop hook as Claude) all qualify. A tool
+        /// left out here never completes a run: its tab stays open and the
+        /// run reads as running for days, since the proxy's silence
+        /// heuristic doesn't report for hook-driven agents
+        /// (`ACAppDelegate.hookDrivenAgents`, the UI-side twin).
         public var hasReliableDoneSignal: Bool {
             switch self {
-            case .claude, .kimi: return true
+            case .claude, .kimi, .codex, .grok: return true
             // omp drives its per-tab sidebar dot via a turn hook (loaded with
             // --hook; see Profile bashrc), but its "done" isn't yet trusted for
             // automation teardown/chaining — automation uses the worktree-exit
-            // reporter fallback like Codex/Grok until the hook path is hardened.
-            case .codex, .grok, .omp:  return false
+            // reporter fallback until the hook path is hardened.
+            case .omp: return false
             }
         }
 
@@ -1401,6 +1432,12 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// stay on the host; the VM's env carries fakes. See ManualToken.
     public var manualTokens: [ManualToken]
 
+    /// Credentials the VM created through an API (STS, iam:CreateAccessKey,
+    /// registry and cluster logins …) and the proxy kept on the host,
+    /// handing the VM fakes. Saved here so the fakes keep working after a
+    /// restart. See `MintedCredential`.
+    public var mintedCredentials: [MintedCredential] = []
+
     /// Pre-existing SSH private keys the user has pointed at this
     /// profile. Loaded into the bromure ssh-agent at every session
     /// launch alongside the auto-generated key.
@@ -1671,6 +1708,24 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         !networkPolicy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Whether anything restricts the workspace's traffic: its OpenShell
+    /// policy, the organization boundary (which puts every workspace under
+    /// OpenShell), or a Bromure Firewall ruleset that restricts something.
+    /// What the Sandbox drawer (the shield) is for -- not only OpenShell:
+    /// the firewall blocks too, and the drawer allows them (Finding:
+    /// "Sandbox shield disappears for workspaces using the Bromure
+    /// Firewall").
+    public var restrictsEgress: Bool {
+        if usesOpenShellPolicy { return true }
+        #if canImport(SandboxEngine)
+        if OpenShellGovernance.shared.boundaryYAML != nil { return true }
+        let rules = egressRules.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !rules.isEmpty && ((try? EgressPolicy.parse(rules))?.isActive ?? false)
+        #else
+        return !egressRules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        #endif
+    }
+
     /// "Log allowed connections" (Firewall pane): whether the Security
     /// Timeline gets a row for connections the firewall lets through, not just
     /// the blocked ones. nil = automatic — logged while the workspace has
@@ -1786,10 +1841,6 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// The two above, in force: only under the OpenShell engine.
     public var effectiveSandboxHomePackages: Bool { usesOpenShellPolicy && sandboxHomePackages }
     public var effectiveSandboxSystemPackages: Bool { usesOpenShellPolicy && sandboxSystemPackages }
-    /// Don't intercept container traffic: flows the guest forwards for
-    /// containers (marked by the kernel sentry, which root can't forge) skip
-    /// the MiTM; the firewall still applies. Needs the kernel sentry.
-    public var containerTrafficDirect: Bool = false
 
     /// Strict modes as actually applied: the workspace's own switches, or the
     /// organization's requirement (bromure.io managed policy).
@@ -1811,8 +1862,8 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// the organization's minimum (bromure.io managed policy).
     public var effectiveKernelSentry: KernelSentryMode {
         #if os(macOS)
-        if let floor = OpenShellGovernance.shared.managed?.minKernelSentry.flatMap(KernelSentryMode.init(rawValue:)),
-           floor.rank > kernelSentry.rank { return floor }
+        let floor = OpenShellGovernance.shared.kernelSentryFloor
+        if floor.rank > kernelSentry.rank { return floor }
         #endif
         return kernelSentry
     }
@@ -1827,17 +1878,6 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// An OpenShell `process` section needs the strict sandbox: its seccomp
     /// filters and no_new_privs would otherwise be skipped (they'd break the
     /// sudo a non-strict workspace grants), which silently fails open.
-    /// `containerTrafficDirect` as applied: never when the OpenShell policy
-    /// has request-level (L7) rules, which only the MiTM can enforce: exempting
-    /// containers would silently weaken the policy for them.
-    public var effectiveContainerTrafficDirect: Bool {
-        #if canImport(SandboxEngine)
-        guard containerTrafficDirect, effectiveKernelSentry != .off else { return false }
-        return resolvedEgressPolicy.inspectedPorts.isEmpty
-        #else
-        return false
-        #endif
-    }
 
     public var policyHasProcessSection: Bool {
         networkPolicy.split(separator: "\n", omittingEmptySubsequences: true).contains { line in
@@ -1949,6 +1989,14 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
 
     /// Fields the app maintains itself, never the editor: a save from a
     /// working copy takes them from the stored profile instead.
+    /// What the app saves outside the editor while it's open -- the VM
+    /// dashboard's notes, the sidebar's Squelch switch: a field the editor
+    /// left as it `opened` it takes `stored`'s; one edited keeps the edit.
+    mutating func adoptAppEdits(from stored: Profile, opened: Profile) {
+        if comments == opened.comments { comments = stored.comments }
+        if squelch.enabled == opened.squelch.enabled { squelch.enabled = stored.squelch.enabled }
+    }
+
     public mutating func adoptRuntimeFields(from stored: Profile) {
         createdAt = stored.createdAt
         // The later of the two: a use recorded while the editor was open
@@ -1974,12 +2022,10 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// passed — so the next boot after it, whichever comes last.
     public var baseImageUpgradeRemindAfter: Date?
     /// Which workspaces agents here may reach — delegate work into, ask a
-    /// session of by @nickname. A list names the only ones (empty = none
-    /// but this one) — what a new workspace starts with
-    /// (`newProfileFromTemplate`): reach is opened by the user, workspace
-    /// by workspace, in General › Reach. nil = every workspace (and remote
-    /// hosts): only for workspaces that stored it before, or once the user
-    /// turns "Every workspace" on.
+    /// session of by @nickname. nil = every workspace (and remote hosts):
+    /// what a new workspace starts with (`newProfileFromTemplate`). A list
+    /// names the only ones (empty = none but this one), once the user turns
+    /// "Every workspace" off in General › Reach.
     public var agentReach: [UUID]?
 
     /// Visual color in the picker sidebar. Optional in JSON for forward
@@ -2001,11 +2047,13 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// Sensible default RAM for a new profile, scaled to host memory.
     /// Same tier idea as the browser, bumped one notch since agent
     /// loads (npm, rust, model context windows) eat more than Chromium:
+    ///   <16 GB host → 2 GB VM (an 8 GB Mac: room left for macOS and a second VM)
     ///   <18 GB host → 4 GB VM
     ///   <36 GB host → 6 GB VM
     ///   ≥36 GB host → 8 GB VM
-    public static func defaultMemoryGB() -> Int {
-        let hostGB = ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024)
+    public static func defaultMemoryGB(hostBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
+        let hostGB = hostBytes / (1024 * 1024 * 1024)
+        if hostGB < 16 { return 2 }
         if hostGB < 18 { return 4 }
         if hostGB < 36 { return 6 }
         return 8
@@ -2167,7 +2215,8 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// New profiles are created `.ext4`.
     public var homeModel: HomeModel
     /// Size of the ext4 home image, GiB; nil = the app-wide default
-    /// (`SessionDisk.resolvedHomeImageGB`). Grow-only: a larger value takes
+    /// (`SessionDisk.resolvedHomeImageGB`, scaled to free disk space when the
+    /// home is created, and not grown by it afterwards). Grow-only: a larger value takes
     /// effect at the next cold boot (the host grows home.img, the guest
     /// agent grows the filesystem) — a running VM can't see its disk grow.
     public var homeImageGB: Int? = nil
@@ -2366,6 +2415,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case gitHTTPSCredentials
         case additionalTools
         case manualTokens
+        case mintedCredentials
         case importedSSHKeys
         case environmentVariables
         case traceLevel
@@ -2403,7 +2453,6 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case kernelSentry
         case openShellCredentialPlaceholders
         case sandboxHomePackages, sandboxSystemPackages
-        case containerTrafficDirect
         case disableExfiltrationAlerts
         case supplyChain
         case promptInjection
@@ -2495,6 +2544,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         }
         additionalTools = dedup
         manualTokens = try c.decodeIfPresent([ManualToken].self, forKey: .manualTokens) ?? []
+        mintedCredentials = try c.decodeIfPresent([MintedCredential].self, forKey: .mintedCredentials) ?? []
         importedSSHKeys = try c.decodeIfPresent([ImportedSSHKey].self, forKey: .importedSSHKeys) ?? []
         environmentVariables = try c.decodeIfPresent([EnvironmentVariable].self,
                                                      forKey: .environmentVariables) ?? []
@@ -2544,7 +2594,6 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         openShellCredentialPlaceholders = try c.decodeIfPresent(Bool.self, forKey: .openShellCredentialPlaceholders) ?? false
         sandboxHomePackages = try c.decodeIfPresent(Bool.self, forKey: .sandboxHomePackages) ?? true
         sandboxSystemPackages = try c.decodeIfPresent(Bool.self, forKey: .sandboxSystemPackages) ?? true
-        containerTrafficDirect = try c.decodeIfPresent(Bool.self, forKey: .containerTrafficDirect) ?? false
         disableExfiltrationAlerts = try c.decodeIfPresent(Bool.self, forKey: .disableExfiltrationAlerts) ?? false
         supplyChain = try c.decodeIfPresent(SupplyChainPolicy.self, forKey: .supplyChain) ?? SupplyChainPolicy()
         promptInjection = try c.decodeIfPresent(PromptInjectionPolicy.self, forKey: .promptInjection) ?? PromptInjectionPolicy()
@@ -2625,6 +2674,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         }
         if !manualTokens.isEmpty {
             try c.encode(manualTokens, forKey: .manualTokens)
+        }
+        if !mintedCredentials.isEmpty {
+            try c.encode(mintedCredentials, forKey: .mintedCredentials)
         }
         if !importedSSHKeys.isEmpty {
             try c.encode(importedSSHKeys, forKey: .importedSSHKeys)
@@ -2723,9 +2775,6 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         }
         if !sandboxHomePackages { try c.encode(false, forKey: .sandboxHomePackages) }
         if !sandboxSystemPackages { try c.encode(false, forKey: .sandboxSystemPackages) }
-        if containerTrafficDirect {
-            try c.encode(true, forKey: .containerTrafficDirect)
-        }
         if kernelSentry != .off {
             try c.encode(kernelSentry, forKey: .kernelSentry)
         }
@@ -3099,6 +3148,14 @@ struct ProfileSecrets: Codable {
     /// write-only over the remote export path like everything else here.
     /// Keyed by EnvironmentVariable.id.uuidString.
     var environmentVariableValues: [String: String]?
+    /// Minted credentials' real values, keyed by MintedCredential.id: the
+    /// token or secret access key, and the session token. Optional for
+    /// older `secrets.enc` blobs.
+    var mintedCredentialSecrets: [String: MintedSecret]?
+    struct MintedSecret: Codable, Equatable {
+        var secret: String
+        var sessionToken: String
+    }
 
     var isEmpty: Bool {
         (apiKey?.isEmpty ?? true)
@@ -3121,6 +3178,7 @@ struct ProfileSecrets: Codable {
             && (mcpEnvironmentValues?.isEmpty ?? true)
             && (mcpRawJSONs?.isEmpty ?? true)
             && (environmentVariableValues?.isEmpty ?? true)
+            && (mintedCredentialSecrets?.isEmpty ?? true)
     }
 
     /// Pull every secret string out of the profile, replacing them
@@ -3157,6 +3215,13 @@ struct ProfileSecrets: Codable {
             }
         }
 
+        for (i, m) in profile.mintedCredentials.enumerated() where !m.secret.isEmpty || !m.sessionToken.isEmpty {
+            s.mintedCredentialSecrets = s.mintedCredentialSecrets ?? [:]
+            s.mintedCredentialSecrets?[m.id.uuidString] = MintedSecret(secret: m.secret, sessionToken: m.sessionToken)
+            profile.mintedCredentials[i].secret = ""
+            profile.mintedCredentials[i].sessionToken = ""
+        }
+
         if !profile.kubeconfigs.isEmpty {
             s.kubeconfigs = profile.kubeconfigs
             profile.kubeconfigs = []
@@ -3183,14 +3248,19 @@ struct ProfileSecrets: Codable {
         }
         if var o = profile.modelOverride {
             var keys: [String: String] = [:]
+            // The redaction stand-in ("••••••••", what a describe/export sends
+            // for a key) is no key: lifted as one, it overwrote the stored key
+            // on the round trip -- a fat client's save, or `PATCH` of a fetched
+            // document -- and the proxy then sent it upstream (non-ASCII: every
+            // request refused as malformed).
             for k in o.settings.providers.indices {
                 if let key = o.settings.providers[k].apiKey, !key.isEmpty {
-                    keys[o.settings.providers[k].provider.rawValue] = key
+                    if !ModelSettings.isRedactedSecret(key) { keys[o.settings.providers[k].provider.rawValue] = key }
                     o.settings.providers[k].apiKey = ""
                 }
             }
             if let key = o.settings.localServer?.apiKey, !key.isEmpty {
-                s.modelLocalServerKey = key
+                if !ModelSettings.isRedactedSecret(key) { s.modelLocalServerKey = key }
                 o.settings.localServer?.apiKey = ""
             }
             if !keys.isEmpty { s.modelProviderKeys = keys }
@@ -3275,6 +3345,13 @@ struct ProfileSecrets: Codable {
         for (i, t) in profile.manualTokens.enumerated() {
             if let v = manualTokenValues[t.id.uuidString] {
                 profile.manualTokens[i].realValue = v
+            }
+        }
+
+        for (i, m) in profile.mintedCredentials.enumerated() {
+            if let v = mintedCredentialSecrets?[m.id.uuidString] {
+                profile.mintedCredentials[i].secret = v.secret
+                profile.mintedCredentials[i].sessionToken = v.sessionToken
             }
         }
 
@@ -3365,6 +3442,9 @@ struct ProfileSecrets: Codable {
         additionalToolApiKeys.merge(newer.additionalToolApiKeys) { _, n in n }
         gitHTTPSTokens.merge(newer.gitHTTPSTokens) { _, n in n }
         manualTokenValues.merge(newer.manualTokenValues) { _, n in n }
+        if let v = newer.mintedCredentialSecrets {
+            mintedCredentialSecrets = (mintedCredentialSecrets ?? [:]).merging(v) { _, n in n }
+        }
         // Kube round-trips through the redacted export with blank auth. Merge per
         // id so an identity/guardrail edit (name, requireApproval, …) applies while
         // a blank auth keeps the stored cert/token; a real incoming auth still wins.
@@ -3394,10 +3474,10 @@ struct ProfileSecrets: Codable {
         if let v = newer.twilioSecret { twilioSecret = v }
         if let v = newer.modelProviderKeys {
             var merged = modelProviderKeys ?? [:]
-            for (k, key) in v { merged[k] = key }
+            for (k, key) in v where !ModelSettings.isRedactedSecret(key) { merged[k] = key }
             modelProviderKeys = merged
         }
-        if let v = newer.modelLocalServerKey { modelLocalServerKey = v }
+        if let v = newer.modelLocalServerKey, !ModelSettings.isRedactedSecret(v) { modelLocalServerKey = v }
         if let m = newer.dockerRegistryPasswords {
             dockerRegistryPasswords = (dockerRegistryPasswords ?? [:]).merging(m) { _, n in n }
         }
@@ -3514,6 +3594,113 @@ public final class MACBindings: @unchecked Sendable {
     }
 }
 
+
+/// The checkpoint code's log line: the app's log on the Mac. The iOS app
+/// builds this file without it (and has no checkpoints to log).
+func checkpointLog(_ line: @autoclosure () -> String) {
+    #if os(macOS)
+    AppLog.stamp(line())
+    #endif
+}
+
+/// Deletes old checkpoints one at a time, at background priority, in small steps.
+///
+/// No longer used for checkpoints the ladder drops: those are unlinked whole
+/// (`ProfileStore.pruneCheckpoints`), as deleting a clone of a large home
+/// stalled APFS shrunk or not. Its `enabled` (BROMURE_NO_REAPER) still says
+/// whether any are deleted or taken automatically.
+///
+/// Cloning an image is instant, but deleting a clone isn't: APFS has to walk its
+/// extents, which took 7-18 s for a 6 GB allocation on an idle Mac. A panic on a
+/// Mac running 8 VMs caught this happening with the APFS transaction flusher, the
+/// VMs' disk threads and logd all stuck on one lock until the watchdog rebooted the
+/// machine. Nothing showed the delete held that lock, but it's work we can pace.
+///
+/// A retired image is renamed first, so it's out of the list at once and a crash
+/// can't leave a shortened file passing for a checkpoint. It then shrinks by
+/// `step` at a time, a short transaction each (the longest call fell from about
+/// 7 s to about 110 ms). Truncating a clone leaves the image it shares blocks with
+/// alone, as APFS copies on write.
+public final class CheckpointReaper: @unchecked Sendable {
+    public static let shared = CheckpointReaper()
+    static let retiredExtension = "deleting"
+
+    private let queue = DispatchQueue(label: "io.bromure.checkpoint-reaper", qos: .background)
+    private let lock = NSLock()
+    private var queued = Set<String>()
+    private let step: off_t
+    private let stepPause: useconds_t
+    private let filePause: useconds_t
+    /// False under BROMURE_NO_REAPER=1: nothing is deleted, and the automatic
+    /// checkpoints a session start takes aren't taken (`ProfileStore.prune`,
+    /// `ACAppDelegate`), so no APFS clone is made or deleted that a
+    /// user didn't ask for. Checkpoints already retired stay on disk as
+    /// `.deleting` until a run without it.
+    public let enabled: Bool
+
+    static func enabled(in env: [String: String]) -> Bool { env["BROMURE_NO_REAPER"] != "1" }
+
+    /// Paced so a backlog (every checkpoint a long-running server should have
+    /// let go of) drains in the background: at 50 ms a step it held two thirds
+    /// of a core while it lasted.
+    init(step: off_t = 512 * 1024 * 1024, stepPause: useconds_t = 250_000, filePause: useconds_t = 2_000_000,
+         enabled: Bool = CheckpointReaper.enabled(in: ProcessInfo.processInfo.environment)) {
+        self.enabled = enabled
+        self.step = step
+        self.stepPause = stepPause
+        self.filePause = filePause
+    }
+
+    /// Take a checkpoint out of the list now, and delete it when its turn comes.
+    public func retire(_ url: URL) {
+        let retired = url.appendingPathExtension(Self.retiredExtension)
+        guard rename(url.path, retired.path) == 0 else { return }
+        enqueue(retired)
+    }
+
+    /// Queue whatever is already retired in `dir`.
+    public func sweep(_ dir: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for url in names where url.pathExtension == Self.retiredExtension { enqueue(url) }
+    }
+
+    /// Wait for everything queued so far.
+    func drain() { queue.sync {} }
+
+    private func enqueue(_ url: URL) {
+        lock.lock()
+        let isNew = queued.insert(url.path).inserted
+        lock.unlock()
+        guard isNew else { return }
+        queue.async { [self] in
+            remove(url)
+            lock.lock()
+            queued.remove(url.path)
+            lock.unlock()
+            usleep(filePause)
+        }
+    }
+
+    private func remove(_ url: URL) {
+        // O_NOFOLLOW and a single link: shrinking must only ever touch this one
+        // file. Anything else just gets unlinked.
+        let fd = open(url.path, O_WRONLY | O_NOFOLLOW)
+        if fd >= 0 {
+            var st = stat()
+            if fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1 {
+                var size = st.st_size
+                while size > 0 {
+                    size = max(0, size - step)
+                    guard ftruncate(fd, size) == 0 else { break }
+                    usleep(stepPause)
+                }
+            }
+            close(fd)
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
 /// Reads / writes profiles under ~/Library/Application Support/BromureAC/profiles/<id>/.
 /// Each profile dir holds:
 ///   profile.json   — the Profile struct
@@ -3522,8 +3709,10 @@ public final class MACBindings: @unchecked Sendable {
 public final class ProfileStore {
     private let rootDir: URL
     private let fm = FileManager.default
+    private let reaper: CheckpointReaper
 
-    public init(rootDir: URL? = nil) {
+    public init(rootDir: URL? = nil, reaper: CheckpointReaper = .shared) {
+        self.reaper = reaper
         if let rootDir {
             self.rootDir = rootDir
         } else {
@@ -3653,10 +3842,10 @@ public final class ProfileStore {
         p.createdAt = Date()
         p.lastUsedAt = nil
         p.baseImageVersionAtClone = nil
-        // Reach is explicit for new workspaces: agents here reach no other
-        // workspace until the user ticks some (nil = "every workspace" stays
-        // only for workspaces that already stored it).
-        p.agentReach = []
+        // A new workspace's agents reach every workspace (and the remote
+        // hosts this Mac mirrors) until the user narrows it in General ›
+        // Reach — whatever the template holds.
+        p.agentReach = nil
         // The template's finish choice is the APP default, not a
         // per-workspace override: a new workspace follows it live.
         p.taskFinish = nil
@@ -3667,8 +3856,72 @@ public final class ProfileStore {
         rootDir.appendingPathComponent(profile.id.uuidString, isDirectory: true)
     }
 
+    /// `vm run --rm`: a marker in the workspace's own directory, so the
+    /// mark outlives the process -- a quit, a signal or a crash while the
+    /// VM is stopped (a reboot's relaunch waiting on a prompt, a boot that
+    /// gave up) can't turn it into a kept workspace (Finding CWE-459, "vm
+    /// run --rm reboot keeps the workspace only in memory, so quit during
+    /// relaunch retains the disk"). It goes with the directory.
+    /// It holds the pid of the process that owns the workspace (made it, or
+    /// boots it): two processes share this store (the login agent and the
+    /// GUI), and only the owner -- or anyone once the owner is gone -- may
+    /// sweep it.
+    static let ephemeralMarker = "ephemeral"
+
+    private func ephemeralMarkerURL(_ profile: Profile) -> URL {
+        profileDirectory(for: profile).appendingPathComponent(Self.ephemeralMarker)
+    }
+
+    /// Mark (or re-claim) `profile` as `vm run --rm`, owned by `owner`.
+    public func markEphemeral(_ profile: Profile, owner: pid_t = getpid()) {
+        try? Data(String(owner).utf8).write(to: ephemeralMarkerURL(profile), options: .atomic)
+    }
+
+    public func isEphemeral(_ profile: Profile) -> Bool {
+        fm.fileExists(atPath: ephemeralMarkerURL(profile).path)
+    }
+
+    /// The marker's owning pid; nil with no marker, 0 when unreadable.
+    public func ephemeralOwner(_ profile: Profile) -> pid_t? {
+        guard isEphemeral(profile) else { return nil }
+        let text = (try? String(contentsOf: ephemeralMarkerURL(profile), encoding: .utf8)) ?? ""
+        return pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
+
+    /// Whether this process may delete a stopped `--rm` workspace: it owns
+    /// it (`mine`), or (`!mine`, a launch) its owner is no longer running.
+    /// A pid that's alive again under another program errs on keeping it.
+    public func ephemeralSweepable(_ profile: Profile, mine: Bool, isAlive: (pid_t) -> Bool = ProfileStore.processAlive) -> Bool {
+        guard let owner = ephemeralOwner(profile) else { return false }
+        if mine { return owner == getpid() }
+        return owner != getpid() && (owner <= 0 || !isAlive(owner))
+    }
+
+    /// Whether this process may claim or delete `profile`'s `--rm` mark:
+    /// there is one, and it is this process's or its owner is gone. Never a
+    /// live other process's (it may be running that workspace right now).
+    public func mayTakeEphemeral(_ profile: Profile, isAlive: (pid_t) -> Bool = ProfileStore.processAlive) -> Bool {
+        guard let owner = ephemeralOwner(profile) else { return false }
+        return owner == getpid() || owner <= 0 || !isAlive(owner)
+    }
+
+    /// `vm run --rm`, or a boot of a marked workspace: mark it this
+    /// process's -- unless a live other process owns it.
+    @discardableResult
+    public func claimEphemeral(_ profile: Profile, isAlive: (pid_t) -> Bool = ProfileStore.processAlive) -> Bool {
+        if isEphemeral(profile), !mayTakeEphemeral(profile, isAlive: isAlive) { return false }
+        markEphemeral(profile)
+        return true
+    }
+
+    public static func processAlive(_ pid: pid_t) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
+    }
+
     public func diskURL(for profile: Profile) -> URL {
-        profileDirectory(for: profile).appendingPathComponent("disk.img")
+        // `isDirectory:`: without it, building the path stats the file, and the
+        // main thread asks for this path constantly.
+        profileDirectory(for: profile).appendingPathComponent("disk.img", isDirectory: false)
     }
 
     /// The host-side dir mounted as /home/ubuntu in the guest (legacy
@@ -3684,7 +3937,7 @@ public final class ProfileStore {
     /// allocated size ~0); the guest agent formats it on first boot and
     /// fstrim/discard punches freed blocks back out of the host file.
     public func homeImageURL(for profile: Profile) -> URL {
-        profileDirectory(for: profile).appendingPathComponent("home.img")
+        profileDirectory(for: profile).appendingPathComponent("home.img", isDirectory: false)
     }
 
     /// Tiny host dir attached as the `bromure-home` virtiofs tag for
@@ -3775,6 +4028,9 @@ public final class ProfileStore {
         if profile.manualTokens.contains(where: { !$0.realValue.isEmpty }) {
             return true
         }
+        if profile.mintedCredentials.contains(where: { !$0.secret.isEmpty || !$0.sessionToken.isEmpty }) {
+            return true
+        }
         if !profile.awsCredentials.secretAccessKey.isEmpty
             || !profile.awsCredentials.sessionToken.isEmpty {
             return true
@@ -3785,9 +4041,11 @@ public final class ProfileStore {
         return false
     }
 
-    public func save(_ profile: Profile) throws {
+    @discardableResult
+    public func save(_ profile: Profile) throws -> Profile {
         let dir = profileDirectory(for: profile)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let profile = carryingStoredMinted(profile, dir: dir)
 
         // Split secrets out. The Profile in memory keeps every field;
         // on disk we write profile.json (no secrets) + secrets.enc
@@ -3799,6 +4057,29 @@ public final class ProfileStore {
         try data.write(to: dir.appendingPathComponent("profile.json"), options: .atomic)
 
         try writeSecretsBlob(secrets, dir: dir)
+        return profile
+    }
+
+    /// `profile` with the minted credentials already stored kept. Only the
+    /// process whose VM minted one records it, while every other copy in
+    /// memory -- the other Bromure process's, loaded at its startup, an
+    /// editor's, a launch's -- still has the older list: a save from one of
+    /// those dropped the record and its secret, and the access key the guest
+    /// still holds was then signed with the workspace's own key (Finding
+    /// CWE-284, "The other Bromure process's launch rewrites a workspace and
+    /// drops minted keys"). A stored credential the copy doesn't have is
+    /// kept; the copy's own version of one wins; long-expired ones go.
+    func carryingStoredMinted(_ profile: Profile, dir: URL) -> Profile {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("profile.json")),
+              var stored = try? JSONDecoder.iso8601().decode(Profile.self, from: data),
+              stored.id == profile.id else { return profile }
+        let have = Set(profile.mintedCredentials.map(\.id))
+        guard stored.mintedCredentials.contains(where: { !have.contains($0.id) }) else { return profile }
+        mergeSecrets(into: &stored, dir: dir)
+        var out = profile
+        out.mintedCredentials = MintedCredential.pruned(
+            profile.mintedCredentials + stored.mintedCredentials.filter { !have.contains($0.id) })
+        return out
     }
 
     /// Drop the encrypted blob (and best-effort delete any plaintext
@@ -3845,13 +4126,61 @@ public final class ProfileStore {
     /// launch; an older copy wrote it backwards).
     public func saveEdited(_ profile: inout Profile) throws {
         if let stored = storedProfile(id: profile.id) { profile.adoptRuntimeFields(from: stored) }
+        holdHomeSizeToImage(&profile)
         try save(profile)
     }
 
-    public func touch(_ profile: Profile) throws {
+    /// A home size below the workspace's existing image is raised to the
+    /// image's size. The disk layer only grows an image, so a smaller
+    /// setting never took effect and only came back as the size of the next
+    /// home after an erase -- and an editor that opened before the image
+    /// existed offered one (Finding CWE-670, "Home size stays shrinkable
+    /// after the image exists").
+    func holdHomeSizeToImage(_ profile: inout Profile) {
+        guard profile.homeModel == .ext4, let gb = profile.homeImageGB,
+              let n = (try? fm.attributesOfItem(atPath: homeImageURL(for: profile).path))?[.size] as? NSNumber
+        else { return }
+        let imageGB = Int(n.int64Value >> 30)
+        if gb < imageGB { profile.homeImageGB = imageGB }
+    }
+
+    /// A workspace whose directory is gone: the other process sharing this
+    /// store (login agent, GUI) deleted it -- a stopped `vm run --rm`
+    /// workspace its sweep took. An update from a stale copy must not write
+    /// it back, secrets and all, as a kept workspace (Finding CWE-459, "The
+    /// other Bromure process recreates a deleted vm run --rm workspace,
+    /// including its secrets").
+    public struct ProfileGone: LocalizedError {
+        public let name: String
+        public var errorDescription: String? {
+            String(format: NSLocalizedString(
+                "“%@” no longer exists: another Bromure process deleted it.",
+                comment: "workspace deleted by the other process (login agent or app)"), name)
+        }
+    }
+
+    /// Whether `profile` is still saved here (what `loadAll` lists).
+    public func exists(_ profile: Profile) -> Bool {
+        fm.fileExists(atPath: profileDirectory(for: profile).appendingPathComponent("profile.json").path)
+    }
+
+    /// Save a change to a workspace that is already saved -- from a copy
+    /// held in memory, which may outlive the directory. Never recreates it.
+    /// Returns what was written: `profile` with the stored minted
+    /// credentials it lacked (see `carryingStoredMinted`).
+    @discardableResult
+    public func update(_ profile: Profile) throws -> Profile {
+        guard exists(profile) else { throw ProfileGone(name: profile.name) }
+        return try save(profile)
+    }
+
+    /// Stamp a launch on a saved workspace; never recreates a deleted one.
+    /// Returns what was written, minted credentials as stored.
+    @discardableResult
+    public func touch(_ profile: Profile) throws -> Profile {
         var p = profile
         p.lastUsedAt = Date()
-        try save(p)
+        return try update(p)
     }
 
     public func delete(_ profile: Profile) throws {
@@ -3880,6 +4209,10 @@ public final class ProfileStore {
     public func duplicate(_ source: Profile, named newName: String) throws -> Profile {
         var fresh = source
         fresh.id = UUID()
+        // Its own kubeconfig entry ids: per-entry state on the host (the
+        // exec poller, consent grants) must not be shared by two running
+        // copies.
+        for i in fresh.kubeconfigs.indices { fresh.kubeconfigs[i].id = UUID() }
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         fresh.name = trimmed.isEmpty ? source.name + " copy" : trimmed
         fresh.lastUsedAt = nil
@@ -3888,6 +4221,15 @@ public final class ProfileStore {
         // would file the copy under wherever the original sits in the
         // list, which is confusing.
         fresh.createdAt = Date()
+
+        // The clones cost nothing at first but grow as either copy is
+        // written, like any new VM's disks: keep the same 1 GB floor.
+        // Before anything is written, so a refusal leaves no half-made
+        // profile behind. (macOS only: the iOS fat client compiles this file
+        // without SandboxEngine, and holds no VM disks.)
+        #if canImport(SandboxEngine)
+        try EphemeralDisk.checkDiskSpace(at: rootDir.path)
+        #endif
 
         // First, write the new profile.json + encrypted secrets blob to
         // the new dir. Doing this before the data clones means a clone
@@ -4025,25 +4367,34 @@ public final class ProfileStore {
 
     /// The tiered "go back in time" ladder: which of `dates` to KEEP.
     /// The newest `boots` stay unconditionally (the last few sessions), then
-    /// the newest checkpoint of each calendar day for `days` days, then the
-    /// newest of each calendar week for `weeks` weeks; everything older is
-    /// pruned. Worst case boots+days+weeks images — in practice the tiers
-    /// overlap and it's fewer, and clonefile copies only cost the blocks
-    /// that have since diverged.
+    /// the newest checkpoint of each of today and the `days` calendar days
+    /// before it, then the newest of each of this and the `weeks` calendar
+    /// weeks before it; everything older is pruned. The cut-offs are midnight
+    /// and the week's start: a day's checkpoint isn't dropped because it was
+    /// taken earlier in that day than it is now.
+    ///
+    /// By default: the last session, and the newest of each calendar day back
+    /// to the day before yesterday, so at most 3 an image (automatic ones are one a day). It kept
+    /// up to 14: a 128 GB home, grown over time, with that many clones sharing
+    /// its blocks stalled APFS whenever one was deleted, until the Mac's
+    /// watchdog rebooted it. Each clone makes every delete of the others cost more.
     public static func checkpointRetention(_ dates: [Date], now: Date,
-                                           boots: Int = 3, days: Int = 7,
-                                           weeks: Int = 4,
+                                           boots: Int = 1, days: Int = 2,
+                                           weeks: Int = 0,
                                            calendar: Calendar = .current) -> Set<Date> {
         let sorted = dates.sorted(by: >)
         var keep = Set(sorted.prefix(max(0, boots)))
-        if let dayCut = calendar.date(byAdding: .day, value: -days, to: now) {
+        if let dayCut = calendar.date(byAdding: .day, value: -days, to: calendar.startOfDay(for: now)) {
             var seen = Set<DateComponents>()
             for d in sorted where d >= dayCut {
                 let day = calendar.dateComponents([.year, .month, .day], from: d)
                 if seen.insert(day).inserted { keep.insert(d) }
             }
         }
-        if let weekCut = calendar.date(byAdding: .weekOfYear, value: -weeks, to: now) {
+        // Whole weeks, as the days are whole days: from the start of the week
+        // `weeks` back, not this moment's weekday and time `weeks` back.
+        if weeks > 0, let thisWeek = calendar.dateInterval(of: .weekOfYear, for: now)?.start,
+           let weekCut = calendar.date(byAdding: .weekOfYear, value: -weeks, to: thisWeek) {
             var seen = Set<DateComponents>()
             for d in sorted where d >= weekCut {
                 let week = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: d)
@@ -4053,36 +4404,59 @@ public final class ProfileStore {
         return keep
     }
 
-    /// CoW-clone the current disk into `checkpoints/<ts>.img` and prune to
-    /// the tiered ladder. clonefile is instant + near-zero space (shares
+    /// CoW-clone the current disk into `checkpoints/<ts>.img` (pruning to the
+    /// ladder is `pruneCheckpoints`, run after). clonefile is instant + near-zero space (shares
     /// blocks with the live disk until they diverge), so this is cheap to do
     /// every boot. Cloning a live disk yields a crash-consistent image (ext4
     /// journal replays on restore) — acceptable for a rollback point, and
     /// the source just booted.
+    ///
+    /// `automatic` (the one a session start takes): none if one was already
+    /// taken that calendar day. Never while the workspace's checkpoints are
+    /// being deleted: a clone would add to what that delete has to untangle.
     @discardableResult
-    public func snapshotDisk(for profile: Profile, at date: Date) throws -> DiskCheckpoint? {
-        try snapshotImage(diskURL(for: profile),
-                          into: checkpointsDirectory(for: profile), at: date)
+    public func snapshotDisk(for profile: Profile, at date: Date, automatic: Bool = false) throws -> DiskCheckpoint? {
+        try snapshotImage(diskURL(for: profile), of: profile,
+                          into: checkpointsDirectory(for: profile), at: date, automatic: automatic)
     }
+
+    /// Automatic home checkpoints stop above this: clones of a home that size
+    /// are what stalled APFS (see `checkpointRetention`).
+    public static let automaticHomeCheckpointCap: Int64 = 64 << 30
 
     /// Same rollback ladder for the ext4 home image — the "my agent trashed
     /// my code an hour ago" recovery path. No-op for legacy virtiofs homes
     /// (no home.img to clone).
+    /// `automatic`: as for the disk, and none for a home over
+    /// `automaticHomeCheckpointCap`.
     @discardableResult
-    public func snapshotHomeImage(for profile: Profile, at date: Date) throws -> DiskCheckpoint? {
-        try snapshotImage(homeImageURL(for: profile),
-                          into: homeCheckpointsDirectory(for: profile), at: date)
+    public func snapshotHomeImage(for profile: Profile, at date: Date, automatic: Bool = false) throws -> DiskCheckpoint? {
+        let image = homeImageURL(for: profile)
+        let dir = homeCheckpointsDirectory(for: profile)
+        if automatic, let size = (try? fm.attributesOfItem(atPath: image.path))?[.size] as? Int64,
+           size > Self.automaticHomeCheckpointCap {
+            checkpointLog("'\(profile.name)': home is \(size >> 30) GB, over \(Self.automaticHomeCheckpointCap >> 30) GB: no automatic checkpoint")
+            return nil   // the ones it has still age out (`pruneCheckpoints`)
+        }
+        return try snapshotImage(image, of: profile, into: dir, at: date, automatic: automatic)
     }
 
-    private func snapshotImage(_ image: URL, into dir: URL,
-                               at date: Date) throws -> DiskCheckpoint? {
+    private func snapshotImage(_ image: URL, of profile: Profile, into dir: URL,
+                               at date: Date, automatic: Bool) throws -> DiskCheckpoint? {
         guard fm.fileExists(atPath: image.path) else { return nil }
+        guard !Self.isPurgingCheckpoints(profile.id) else {
+            checkpointLog("'\(profile.name)': its checkpoints are being deleted: no new one of \(image.lastPathComponent)")
+            return nil
+        }
+        if automatic, let newest = list(in: dir).first,
+           Calendar.current.isDate(newest.createdAt, inSameDayAs: date) {
+            return nil   // one a day
+        }
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let ts = Int(date.timeIntervalSince1970)
         let dst = dir.appendingPathComponent("\(ts).img")
         guard !fm.fileExists(atPath: dst.path) else { return nil }   // one per second
         try Self.cloneItem(at: image, to: dst)
-        prune(in: dir, now: date)
         return list(in: dir).first { $0.id == String(ts) }
     }
 
@@ -4108,12 +4482,251 @@ public final class ProfileStore {
         }.sorted { $0.createdAt > $1.createdAt }
     }
 
-    private func prune(in dir: URL, now: Date) {
-        let all = list(in: dir)
-        let keep = Self.checkpointRetention(all.map(\.createdAt), now: now)
-        for cp in all where !keep.contains(cp.createdAt) {
-            try? fm.removeItem(at: cp.url)
+    /// A session start's checkpoints: the disk's, the home's, then what's beyond
+    /// the ladder. A delete of the workspace's checkpoints (the launch clearing
+    /// a backlog, Delete All) refuses new ones while it runs, so they wait for
+    /// it to end rather than being skipped: the session start doesn't come
+    /// again, and the boot would have no rollback point. Off the main thread.
+    func takeSessionStartCheckpoints(for profile: Profile, done: (@Sendable () -> Void)? = nil) {
+        Self.afterCheckpointPurge(profile.id) { [self] in
+            // Another delete started meanwhile: wait for that one too.
+            if Self.isPurgingCheckpoints(profile.id) {
+                checkpointLog("'\(profile.name)': session-start checkpoints wait for a checkpoint delete to end")
+                takeSessionStartCheckpoints(for: profile, done: done)
+                return
+            }
+            let now = Date()
+            do { _ = try snapshotDisk(for: profile, at: now, automatic: true) }
+            catch {
+                FileHandle.standardError.write(Data("[checkpoint] snapshot \(profile.name) failed: \(error)\n".utf8))
+            }
+            do { _ = try snapshotHomeImage(for: profile, at: now, automatic: true) }
+            catch {
+                FileHandle.standardError.write(Data("[checkpoint] home snapshot \(profile.name) failed: \(error)\n".utf8))
+            }
+            // Then what's beyond the ladder, both images at once.
+            pruneCheckpoints(for: profile, now: now)
+            done?()
         }
+    }
+
+    /// Delete what a workspace holds beyond the ladder, disk and home, in one
+    /// go: each renamed out of the list now, then unlinked whole, one after
+    /// another, off the main thread (`purgeCheckpointsInBackground`), the way
+    /// `rm` cleared the stalled server. Not shrunk step by step by the reaper.
+    /// Separate from taking a checkpoint: a delete under way refuses new ones,
+    /// and the disk's must not stop the home's. True if a delete started.
+    @discardableResult
+    public func pruneCheckpoints(for profile: Profile, now: Date) -> Bool {
+        guard reaper.enabled else { return false }   // BROMURE_NO_REAPER=1: keep everything
+        guard !Self.isPurgingCheckpoints(profile.id) else { return false }   // that delete has them
+        let files = Self.takeOutOfList(checkpointBacklog(for: profile, now: now))
+        guard !files.isEmpty else { return false }
+        return Self.purgeCheckpointsInBackground(files, of: profile.id, name: profile.name, why: "beyond the checkpoint ladder")
+    }
+
+    /// Rename each kept-looking checkpoint (`N.img`) to `N.img.deleting`, so no
+    /// list or revert offers it while it waits its turn. What can't be renamed
+    /// (gone already) is dropped. One whose `.deleting` name is taken (a
+    /// leftover, itself in the list to delete) stays put and is unlinked as it
+    /// is: renaming over the leftover would unlink it here, maybe on main.
+    static func takeOutOfList(_ files: [URL]) -> [URL] {
+        files.compactMap { url -> URL? in
+            guard url.pathExtension != CheckpointReaper.retiredExtension else { return url }
+            let to = url.appendingPathExtension(CheckpointReaper.retiredExtension)
+            var st = stat()
+            if lstat(to.path, &st) == 0 { return url }
+            return rename(url.path, to.path) == 0 ? to : nil
+        }
+    }
+
+    /// Every checkpoint file a workspace holds, disk and home, kept or already
+    /// retired (`.deleting`): what "Delete All Checkpoints" removes. Regular files
+    /// only, named as checkpoints are, directly in the two checkpoint folders:
+    /// nothing else in the workspace (disk.img, home.img) can be listed.
+    public func allCheckpointFiles(for profile: Profile) -> [URL] {
+        Self.checkpointFiles(in: [checkpointsDirectory(for: profile), homeCheckpointsDirectory(for: profile)])
+    }
+
+    static func checkpointFiles(in dirs: [URL]) -> [URL] {
+        dirs.flatMap { dir -> [URL] in
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+            return names.compactMap { name -> URL? in
+                var stem = name
+                if stem.hasSuffix("." + CheckpointReaper.retiredExtension) {
+                    stem = String(stem.dropLast(CheckpointReaper.retiredExtension.count + 1))
+                }
+                let ts = stem.dropLast(4)
+                guard stem.hasSuffix(".img"), !ts.isEmpty, ts.allSatisfy(\.isASCII), ts.allSatisfy(\.isNumber) else { return nil }
+                let url = dir.appendingPathComponent(name, isDirectory: false)
+                var st = stat()
+                guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return nil }
+                return url
+            }
+        }.sorted { $0.path < $1.path }
+    }
+
+    /// Workspaces whose checkpoints are being deleted: no revert reads one
+    /// meanwhile (`revertImage` refuses), and no second delete starts. Shared by
+    /// "Delete All Checkpoints" and the delete a home resize starts.
+    /// Each with what waits for it to end (`afterCheckpointPurge`).
+    private static let purging = OSAllocatedUnfairLock(initialState: [UUID: [@Sendable () -> Void]]())
+    static func isPurgingCheckpoints(_ id: UUID) -> Bool { purging.withLock { $0[id] != nil } }
+
+    /// Run `work` on a background queue once no delete of `id`'s checkpoints
+    /// runs: now if none does, else when it ends.
+    static func afterCheckpointPurge(_ id: UUID, _ work: @escaping @Sendable () -> Void) {
+        let now = purging.withLock { s -> Bool in
+            guard s[id] != nil else { return true }
+            s[id]!.append(work)
+            return false
+        }
+        if now { DispatchQueue.global(qos: .utility).async(execute: work) }
+    }
+
+    /// One delete at a time, app-wide: the backlog a launch clears for every
+    /// workspace goes through it file by file, not all at once.
+    static let purgeQueue = DispatchQueue(label: "io.bromure.checkpoint-purge", qos: .utility)
+
+    /// Delete `files` (a workspace's checkpoints) off the main thread, one unlink
+    /// each, logging each one's time. False if a delete for `id` already runs.
+    /// `done` runs on the main thread.
+    @discardableResult
+    static func purgeCheckpointsInBackground(_ files: [URL], of id: UUID, name: String, why: String,
+                                             done: @escaping @MainActor ((deleted: Int, failed: [URL]), TimeInterval) -> Void = { _, _ in })
+        -> Bool {
+        guard purging.withLock({ s -> Bool in
+            guard s[id] == nil else { return false }
+            s[id] = []
+            return true
+        }) else { return false }
+        checkpointLog("'\(name)': deleting \(files.count) checkpoints (\(why)), one unlink each")
+        purgeQueue.async {
+            let t0 = Date()
+            let result = unlinkOneByOne(files) { i, url, took in
+                checkpointLog("'\(name)': checkpoint \(i + 1)/\(files.count) \(url.lastPathComponent) gone in \(String(format: "%.1f", took)) s")
+            }
+            let total = Date().timeIntervalSince(t0)
+            let waiting = purging.withLock { $0.removeValue(forKey: id) ?? [] }
+            for work in waiting { DispatchQueue.global(qos: .utility).async(execute: work) }
+            checkpointLog("'\(name)': \(result.deleted) checkpoints deleted in \(Int(total)) s, \(result.failed.count) failed")
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(result, total) } }
+        }
+        return true
+    }
+
+    /// What this store's checkpoints were last pruned to: `ladderGeneration`,
+    /// or "off" while BROMURE_NO_REAPER=1 kept them all.
+    var checkpointLadderMark: URL { rootDir.appendingPathComponent(".checkpoint-ladder", isDirectory: false) }
+    static let ladderGeneration = "3-per-image"
+
+    /// The checkpoints a workspace holds beyond the ladder, and any left
+    /// retired (`.deleting`).
+    func checkpointBacklog(for profile: Profile, now: Date) -> [URL] {
+        let dirs = [checkpointsDirectory(for: profile), homeCheckpointsDirectory(for: profile)]
+        let extra = dirs.flatMap { dir -> [URL] in
+            let all = list(in: dir)
+            let keep = Self.checkpointRetention(all.map(\.createdAt), now: now)
+            return all.filter { !keep.contains($0.createdAt) }.map(\.url)
+        }
+        let retired = Self.checkpointFiles(in: dirs).filter { $0.pathExtension == CheckpointReaper.retiredExtension }
+        return (extra + retired).sorted { $0.path < $1.path }
+    }
+
+    /// At launch. A run under BROMURE_NO_REAPER=1 leaves every checkpoint, and
+    /// a smaller ladder leaves the ones the old one kept: unlink that backlog
+    /// whole now, one file at a time (what cleared the stalled server), before
+    /// the machines boot, rather than at their next session starts. Once
+    /// done, it isn't looked for again. Returns how many workspaces it started on.
+    @discardableResult
+    func settleCheckpointBacklog(_ profiles: [Profile], now: Date = Date(),
+                                 done: @escaping @MainActor () -> Void = {}) -> Int {
+        let mark = checkpointLadderMark
+        func write(_ s: String) { try? Data(s.utf8).write(to: mark, options: .atomic) }
+        guard reaper.enabled else {
+            try? fm.createDirectory(at: rootDir, withIntermediateDirectories: true)
+            write("off")
+            return 0
+        }
+        guard (try? String(contentsOf: mark, encoding: .utf8)) != Self.ladderGeneration else {
+            return sweepRetiredCheckpoints(profiles, done: done)
+        }
+        let jobs = profiles.map { ($0, checkpointBacklog(for: $0, now: now)) }.filter { !$0.1.isEmpty }
+        guard !jobs.isEmpty else {
+            try? fm.createDirectory(at: rootDir, withIntermediateDirectories: true)
+            write(Self.ladderGeneration)
+            DispatchQueue.main.async { MainActor.assumeIsolated { done() } }
+            return 0
+        }
+        // The mark is written once every delete ran clean, so a quit midway
+        // picks up the rest at the next launch.
+        let left = OSAllocatedUnfairLock(initialState: (count: jobs.count, clean: true))
+        var started = 0
+        for (p, files) in jobs {
+            let ok = Self.purgeCheckpointsInBackground(Self.takeOutOfList(files), of: p.id, name: p.name,
+                                                       why: "beyond the checkpoint ladder") { result, _ in
+                let last = left.withLock { s -> Bool in
+                    s.count -= 1
+                    if !result.failed.isEmpty { s.clean = false }
+                    return s.count == 0 && s.clean
+                }
+                if last { write(Self.ladderGeneration) }
+                if left.withLock({ $0.count == 0 }) { done() }
+            }
+            if ok { started += 1 } else {
+                left.withLock { $0.count -= 1; $0.clean = false }   // another delete runs: next launch
+            }
+        }
+        if started == 0 { DispatchQueue.main.async { MainActor.assumeIsolated { done() } } }
+        return started
+    }
+
+    /// Every launch, once the ladder is settled: the checkpoints a delete had
+    /// renamed out of the list (`.deleting`) but not unlinked when the app quit
+    /// or crashed. Hidden from every list, they would hold their space until
+    /// that workspace's next session start pruned it, which may never come.
+    /// One that fails to unlink is logged and tried again at the next launch.
+    /// Returns how many workspaces it started on.
+    @discardableResult
+    func sweepRetiredCheckpoints(_ profiles: [Profile], done: @escaping @MainActor () -> Void = {}) -> Int {
+        let jobs = profiles.map { p -> (Profile, [URL]) in
+            let dirs = [checkpointsDirectory(for: p), homeCheckpointsDirectory(for: p)]
+            return (p, Self.checkpointFiles(in: dirs).filter { $0.pathExtension == CheckpointReaper.retiredExtension })
+        }.filter { !$0.1.isEmpty }
+        let left = OSAllocatedUnfairLock(initialState: jobs.count)
+        var started = 0
+        for (p, files) in jobs {
+            let ok = Self.purgeCheckpointsInBackground(files, of: p.id, name: p.name,
+                                                       why: "left half deleted by a quit") { _, _ in
+                if left.withLock({ $0 -= 1; return $0 == 0 }) { done() }
+            }
+            if ok { started += 1 } else if left.withLock({ $0 -= 1; return $0 == 0 }), started > 0 {
+                DispatchQueue.main.async { MainActor.assumeIsolated { done() } }   // the others already ended
+            }
+        }
+        if started == 0 { DispatchQueue.main.async { MainActor.assumeIsolated { done() } } }
+        return started
+    }
+
+    /// Unlink each file at once, one after another: the opposite of the reaper's
+    /// paced truncation. On a Mac whose checkpoints stalled APFS while the reaper
+    /// shrank them, a plain `rm` of each, one at a time, is what cleared them.
+    /// Blocking (minutes, on a large long-used image): never on the main thread.
+    /// `unlink` doesn't follow a symlink; `checkpointFiles` lists none anyway.
+    @discardableResult
+    static func unlinkOneByOne(_ urls: [URL], progress: (Int, URL, TimeInterval) -> Void = { _, _, _ in })
+        -> (deleted: Int, failed: [URL]) {
+        precondition(!Thread.isMainThread, "deleting checkpoints blocks: run it off the main thread")
+        var deleted = 0
+        var failed: [URL] = []
+        for (i, url) in urls.enumerated() {
+            let t0 = Date()
+            let rc = unlink(url.path)
+            let err = errno
+            if rc == 0 || err == ENOENT { deleted += 1 } else { failed.append(url) }   // ENOENT: the reaper got it
+            progress(i, url, Date().timeIntervalSince(t0))
+        }
+        return (deleted, failed)
     }
 
     /// Restore a checkpoint over the live disk. The VM MUST be stopped first (the
@@ -4133,10 +4746,28 @@ public final class ProfileStore {
         try revertImage(fromCheckpoint: checkpointID,
                         in: homeCheckpointsDirectory(for: profile),
                         over: homeImageURL(for: profile), profile: profile)
+        Self.homeImageChanged(profile.id)   // a checkpoint from before a grow is smaller
+    }
+
+    /// A workspace's home image was created, grown, erased or rolled back:
+    /// an open editor measures it again. Posted where the file changes --
+    /// a boot creates it in `prepare()`, long before the session registers,
+    /// and a boot that then fails never registers at all (Finding CWE-670,
+    /// "Home-size floor stays at 8 GB after prepare() has created the image").
+    public static func homeImageChanged(_ id: UUID) {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .bromureWorkspaceStorageChanged, object: id)
+        }
     }
 
     private func revertImage(fromCheckpoint checkpointID: String, in dir: URL,
                              over image: URL, profile: Profile) throws {
+        // Checked last, right before the live image goes: a modal before this
+        // may have run the run loop, and a delete started from it.
+        guard !Self.isPurgingCheckpoints(profile.id) else {
+            throw NSError(domain: "BromureAC.checkpoint", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Its checkpoints are being deleted."])
+        }
         let src = dir.appendingPathComponent("\(checkpointID).img")
         guard fm.fileExists(atPath: src.path) else {
             throw NSError(domain: "BromureAC.checkpoint", code: 1,
@@ -4166,6 +4797,7 @@ public final class ProfileStore {
         let img = homeImageURL(for: profile)
         if fm.fileExists(atPath: img.path) {
             try fm.removeItem(at: img)
+            Self.homeImageChanged(profile.id)
         }
         // Erased means erased: the home's rollback checkpoints hold the
         // same data and must not survive the wipe.
@@ -4276,24 +4908,33 @@ public final class ProfileStore {
     /// for the guest-side rewrite). The whole `delegation` server: it only
     /// reaches the host, which enforces the per-workspace reach policy.
     /// And `display`: showing the user a picture or a chart touches nothing.
-    /// And the delegation inbox, where the files other agents hand over
-    /// land: reading and unpacking them never stops on a prompt (running
-    /// one still goes through the approval mode).
+    /// And reading the delegation inbox, where the files other agents hand
+    /// over land: a VM's home is its workspace's own, so that inbox holds
+    /// only what was sent to this workspace. Read only — rewriting or
+    /// unpacking a file there (another session's incoming files too) goes
+    /// through the approval mode like any other edit.
     static let claudeAlwaysAllowed = ["mcp__delegation", "mcp__display"] + claudeInboxRules
-    static let claudeInboxRules = ["Read(~/.bromure/inbox/**)", "Edit(~/.bromure/inbox/**)"]
+    static let claudeInboxRules = ["Read(~/.bromure/inbox/**)"]
+    /// Rules earlier builds seeded and every merge re-added, so the user
+    /// couldn't drop them: taken back out (CWE-732, "Sidecar Claude can read
+    /// and edit every workspace's delegation inbox without a prompt").
+    static let claudeRetractedRules = ["Edit(~/.bromure/inbox/**)"]
     /// `permissions.additionalDirectories` merged in too: Claude's built-in
     /// read-only commands (ls, cat, grep…) then run there unprompted.
     static let claudeInboxDirectory = "~/.bromure/inbox"
+    /// Claude Code's built-in /diff plugin (kept off: see writeHomeSeedFiles).
+    static let claudeDiffPlugin = "cc-plugin-diff@builtin"
 
     /// ~/.grok/hooks/bromure-status.json: a cancelled Grok turn
-    /// (`StopCancelled`, fired instead of `Stop`) reports the tab done.
+    /// (`StopCancelled`, fired instead of `Stop`) reports the tab idle --
+    /// done on its dot, but the turn didn't finish (`AgentStatus.endsTurn`).
     static let grokStatusHooksJSON = """
     {
       "hooks": {
         "StopCancelled": [
           {
             "hooks": [
-              { "type": "command", "command": "/home/ubuntu/.bromure/agent-status.sh done", "timeout": 5 }
+              { "type": "command", "command": "/home/ubuntu/.bromure/agent-status.sh idle", "timeout": 5 }
             ]
           }
         ]
@@ -4709,7 +5350,7 @@ public final class ProfileStore {
             // Agent-to-agent traffic (delegate, report, deliver…) is our own
             // MCP to the host; auto mode's guardrails kept blocking it.
             // Merged into the user's list, never replacing it.
-            var allow = perms["allow"] as? [String] ?? []
+            var allow = (perms["allow"] as? [String] ?? []).filter { !Self.claudeRetractedRules.contains($0) }
             for rule in Self.claudeAlwaysAllowed where !allow.contains(rule) {
                 allow.append(rule)
             }
@@ -4743,6 +5384,13 @@ public final class ProfileStore {
             // settings.json, so seed-only-if-unset never wins. Flipping it
             // back mid-session (/config) works but resets next session.
             settings["copyOnSelect"] = false
+            // Claude Code's built-in /diff plugin opens its own multi-window
+            // diff, which fights Bromure's session view and Files pane. Forced
+            // off at every session start (bromure-agentd's twin does the
+            // same); the user's other plugins are kept.
+            var plugins = settings["enabledPlugins"] as? [String: Any] ?? [:]
+            plugins[Self.claudeDiffPlugin] = false
+            settings["enabledPlugins"] = plugins
             // Managed status hooks — report working/done/needsInput to the host
             // for the sidebar status dot.
             let hookScript = "/home/ubuntu/.bromure/agent-status.sh"
@@ -4784,7 +5432,11 @@ public final class ProfileStore {
             hooks["UserPromptSubmit"] = hookCmd("working") + hookCmd("policy") + othersUnder("UserPromptSubmit")
             hooks["PreToolUse"] = hookCmd("working") + [pqPre] + othersUnder("PreToolUse")
             hooks["PostToolUse"] = hookCmd("policy") + [pqPost] + othersUnder("PostToolUse")
-            hooks["Stop"] = hookCmd("done") + [pqStop] + othersUnder("Stop")
+            // Stop drains them too: a note written after the blocked tool's
+            // PostToolUse ran would otherwise wait for the next message. One
+            // `stop` command (the hooks of an event run in parallel): it
+            // reports `done` only when no note kept the turn going.
+            hooks["Stop"] = hookCmd("stop") + [pqStop] + othersUnder("Stop")
             hooks["Notification"] = hookCmd("needsInput") + othersUnder("Notification")
             // A turn the API refused (auth, quota, overload) fires StopFailure,
             // not Stop: without it the tab sat "working" forever. A refused
@@ -4859,49 +5511,166 @@ public final class ProfileStore {
             let statusScript = #"""
             #!/bin/sh
             # Bromure Claude-hook status reporter → per-tab sidebar dot.
-            # $1 = working|done|needsInput.
+            # $1 = working|done|idle|needsInput (idle: at its prompt, no turn ended).
             # $2 = optional tmux pane. Claude/Kimi hooks run inside the tab's
             # pane, so $TMUX_PANE is set and $2 is omitted; omp's hook passes
             # $TMUX_PANE explicitly (its pi.exec may not inherit the env).
             # Either way the pane resolves this tab's window index — reported in
             # the filename so each tab's dot is independent.
-            # `policy` (Claude's PostToolUse / UserPromptSubmit): hand the model
+            # `policy` (Claude's PostToolUse / UserPromptSubmit / Stop): hand the model
             # the notes the host left for this tab when the workspace's policy
             # blocked something it did (PolicySteering), as the hook's
-            # additionalContext. Each note is claimed by rename, so two hooks
-            # firing at once never hand over the same one.
+            # additionalContext. The notes are in the host's read-only meta
+            # share, never a guest folder: a Stop note keeps the turn going, so
+            # one any guest process could write would be a prompt nobody typed.
+            # Each is claimed by an exclusive marker, so two hooks firing at
+            # once never hand over the same one.
+            # `stop` (Claude's one Stop hook): a turn that ends with notes
+            # owed is kept going with them (`decision: block`), and then it has
+            # NOT ended: reporting `done` too would let the host type a held
+            # notice and finish a task while the agent works on. Claude runs a
+            # Stop event's hooks in parallel, so the drain and the report are
+            # one command. A `done` run for a Stop event does the same, and a
+            # `policy` one leaves the notes to it: a settings file seeded before
+            # (Claude since turned off, Grok still loading it) lists both.
+            stop_json=""
+            stop_event='"hook_\{0,1\}[eE]vent_\{0,1\}[nN]ame"[[:space:]]*:[[:space:]]*"Stop"'
+            if [ "${1:-}" = stop ] || [ "${1:-}" = done ]; then
+              if [ ! -t 0 ]; then stop_json=$(cat 2>/dev/null); fi
+              stop_read=1
+              if [ "$1" = stop ] || printf '%s' "$stop_json" | grep -q "$stop_event"; then
+                kept=$(printf '%s' "$stop_json" | BROMURE_STOP_DRAIN=1 sh "$0" policy)
+                rc=$?
+                if [ -n "$kept" ]; then printf '%s\n' "$kept"; exit 0; fi
+                # 3: a note is owed but couldn't be checked or claimed here
+                # (the sandbox can't read the mount table, the home isn't
+                # writable). Not "the turn ended": done would let the host
+                # type a held notice and finish the task over an undelivered
+                # note — the tab says it needs you instead.
+                if [ "$rc" = 3 ]; then undelivered=1; else drained=1; fi
+              fi
+              if [ -n "${undelivered:-}" ]; then set -- needsInput "${2:-}"; else set -- done "${2:-}"; fi
+            fi
             if [ "${1:-}" = policy ]; then
+              pol_json=""
+              if [ ! -t 0 ]; then pol_json=$(cat 2>/dev/null); fi
+              if [ -z "${BROMURE_STOP_DRAIN:-}" ] && printf '%s' "$pol_json" | grep -q "$stop_event"; then exit 0; fi
               [ -n "${TMUX_PANE:-}" ] || exit 0
               idx=$(tmux display-message -p -t "$TMUX_PANE" '#{window_index}' 2>/dev/null)
               [ -n "$idx" ] || exit 0
-              set -- "$HOME"/.bromure/policy-notes/w"$idx"-*.note
+              set -- /mnt/bromure-meta/policy-notes/w"$idx"-*.note
               [ -e "$1" ] || exit 0
-              exec python3 -c '
-            import json, os, sys
+              printf '%s' "$pol_json" | python3 -I -c '
+            import json, os, stat, sys
             event = "PostToolUse"
             try:
-                event = json.load(sys.stdin).get("hook_event_name") or event
+                e = json.load(sys.stdin)
+                event = e.get("hook_event_name") or e.get("hookEventName") or event
             except Exception:
                 pass
+            # The host share itself, not something mounted over it (outside the
+            # strict sandbox the guest has sudo, and a bind mount would stack a
+            # guest folder on the path): the mount covering the notes must be
+            # the read-only virtiofs export, and each note must be on it.
+            share = "/mnt/bromure-meta"
+            def procfs(fd):
+                # The table is procfs itself, not a file bound over it.
+                if not sys.platform.startswith("linux"):
+                    return True
+                import ctypes
+                buf = ctypes.create_string_buffer(256)
+                if ctypes.CDLL(None, use_errno=True).fstatfs(fd, buf) != 0:
+                    return False
+                return int.from_bytes(buf.raw[:ctypes.sizeof(ctypes.c_long)], sys.byteorder) == 0x9FA0
+            def owed():
+                # A note is here and cannot be handed over from this pane.
+                sys.exit(3 if os.environ.get("BROMURE_STOP_DRAIN") else 0)
+            dev = None
+            try:
+                table = open("/proc/self/mountinfo")
+            except OSError:
+                owed()
+            try:
+                with table as h:
+                    if not procfs(h.fileno()):
+                        raise OSError("not procfs")
+                    for line in h:
+                        a, _, b = line.partition(" - ")
+                        a, b = a.split(), b.split()
+                        mp = a[4].replace("\\040", " ")
+                        if mp == share or share.startswith(mp.rstrip("/") + "/"):
+                            ok = (mp == share and a[3] == "/" and "ro" in a[5].split(",")
+                                  and b[:2] == ["virtiofs", "bromure-meta"])
+                            major, minor = a[2].split(":")
+                            dev = os.makedev(int(major), int(minor)) if ok else None
+                        elif mp.startswith(share + "/"):
+                            dev = None
+            except (OSError, ValueError, IndexError):
+                dev = None
+            if dev is None:
+                # Notes are here (the shell saw them) but the share cannot be
+                # vouched for: owed, not drained (Finding CWE-670, "A mount
+                # check that cannot validate the share reports done and drops
+                # the owed-note hold").
+                owed()
+            claims = os.path.join(os.path.expanduser("~"), ".bromure", "policy-claims")
+            try:
+                os.makedirs(claims, mode=0o700, exist_ok=True)
+            except OSError:
+                owed()
             notes = []
+            stuck = False
             for f in sorted(sys.argv[1:]):
-                mine = "%s.%d" % (f, os.getpid())
+                # Checked and read through one descriptor, so nothing can swap
+                # the file in between.
                 try:
-                    os.rename(f, mine)
+                    nfd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW)
                 except OSError:
                     continue
-                try:
-                    with open(mine) as h:
+                with os.fdopen(nfd) as h:
+                    st = os.fstat(nfd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_dev != dev:
+                        continue
+                    try:
+                        cfd = os.open(os.path.join(claims, os.path.basename(f)),
+                                      os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    except FileExistsError:
+                        continue            # handed over already
+                    except OSError:
+                        stuck = True        # cannot claim it: still owed
+                        continue
+                    os.close(cfd)
+                    try:
                         notes.append(h.read().strip())
-                finally:
-                    os.unlink(mine)
-            if notes:
+                    except (OSError, ValueError):
+                        pass
+            # Forget the claims on notes the host has since dropped.
+            try:
+                live = set(os.listdir(os.path.dirname(sys.argv[1])))
+                for n in os.listdir(claims):
+                    if n not in live:
+                        os.unlink(os.path.join(claims, n))
+            except OSError:
+                pass
+            if stuck and not notes:
+                owed()
+            if notes and event == "Stop":
+                # The turn ended on the blocked action, before the note was
+                # written: keep the turn going with the note, rather than
+                # holding it until the next message.
+                print(json.dumps({"decision": "block", "reason": "\n".join(notes)}))
+            elif notes:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": event,
                                                          "additionalContext": "\n".join(notes)}}))
             ' "$@"
+              exit $?
             fi
             d=/mnt/bromure-outbox
             [ -d "$d" ] || exit 0
+            # The host's folder for these reports: under an OpenShell sandbox
+            # the hook may write there and nowhere else in the outbox. A host
+            # that didn't make it reads them from the outbox itself.
+            [ -d "$d/agent" ] && d="$d/agent"
             # No pane → bail. An empty -t target resolves to the ACTIVE window,
             # which stamps this signal onto whatever tab the user is looking at
             # (a task's "done" once killed the plan interview).
@@ -4914,13 +5683,15 @@ public final class ProfileStore {
             # the transcript file (kept per tab, below) and, for a
             # Notification, WHICH notification. Not a terminal → nothing to read.
             hook_json=""
-            if [ ! -t 0 ]; then hook_json=$(cat 2>/dev/null); fi
+            if [ -n "${stop_read:-}" ]; then hook_json=$stop_json
+            elif [ ! -t 0 ]; then hook_json=$(cat 2>/dev/null); fi
             # Claude's Notification hook fires for more than questions: an
             # idle_prompt comes after the agent has merely sat at its prompt
             # for a while. Reporting that as "needs input" made every idle
             # agent look like it had a dialog up, and the host then held its
             # delegation notices indefinitely (that is the state it never
-            # types over). Only a real prompt is needsInput; idle is done;
+            # types over). Only a real prompt is needsInput; idle is "idle"
+            # (done on the dot, but no turn ended: no run or task finishes);
             # anything else (auth_success, elicitation bookkeeping, quota
             # notices) says nothing about the turn.
             # Grok runs these same hooks (it loads ~/.claude/settings.json)
@@ -4931,9 +5702,50 @@ public final class ProfileStore {
               case "$ntype" in
                 "") ;;
                 permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input) ;;
-                idle_prompt) signal="done" ;;
+                idle_prompt) signal="idle" ;;   # at its prompt: no turn ended
                 *) exit 0 ;;
               esac
+            fi
+            # A policy note owed to this tab that its Stop couldn't hand over
+            # (see `stop`): until new activity or a Stop that drains, no
+            # `done` for this tab — not the idle_prompt that follows a minute
+            # later, not Grok's StopCancelled, not a typed one — or the host
+            # finishes the task over the note.
+            # Kept in the outbox, beside the status this run writes: the home
+            # may be what couldn't be written (no claims folder).
+            owed="$d/.policy-owed-$idx"
+            if [ -n "${undelivered:-}" ]; then
+              : > "$owed" 2>/dev/null
+            elif [ -n "${drained:-}" ] || [ "$signal" = "working" ]; then
+              rm -f "$owed" 2>/dev/null
+            fi
+            # The mark holds for a note not handed over yet: with none left for
+            # this window (handed over, or pruned by the host), it goes. Window
+            # indexes are reused -- a new tab numbered like a closed one isn't
+            # owed that tab's note (Finding CWE-670, "Owed-note mark follows a
+            # reused tmux window after the note is gone").
+            if [ -e "$owed" ]; then
+              left=""
+              for n in /mnt/bromure-meta/policy-notes/w"$idx"-*.note; do
+                if [ -e "$n" ] && [ ! -e "$HOME/.bromure/policy-claims/${n##*/}" ]; then left=1; break; fi
+              done
+              [ -n "$left" ] || rm -f "$owed" 2>/dev/null
+            fi
+            # An idle report too: the note is still owed, the tab needs you.
+            if { [ "$signal" = "done" ] || [ "$signal" = "idle" ]; } && [ -e "$owed" ]; then signal="needsInput"; fi
+            # The mark goes on new activity (a PreToolUse `working`), but the
+            # note it held for may still be unread: a `done` that didn't drain
+            # (StopCancelled, an Interrupt, a typed `done`) is no turn end
+            # while a note for this tab sits unclaimed (Finding CWE-670,
+            # "PreToolUse working clears an owed policy note, so a non-Stop
+            # done finishes the task"). Notes are only written for tabs whose
+            # hooks drain them (Claude's).
+            if { [ "$signal" = "done" ] || [ "$signal" = "idle" ]; } && [ -z "${drained:-}" ]; then
+              for n in /mnt/bromure-meta/policy-notes/w"$idx"-*.note; do
+                [ -e "$n" ] || continue
+                [ -e "$HOME/.bromure/policy-claims/${n##*/}" ] && continue
+                signal="needsInput"; break
+              done
             fi
             # Tool-call lineage: a PreToolUse also lands, as one JSON line, in
             # agent-tool-<idx>.jsonl — the call's id, tool, command and the
@@ -6692,6 +7504,15 @@ public enum KernelSentryMode: String, Codable, CaseIterable, Sendable {
         case .off: return 0
         case .bestEffort: return 1
         case .hard: return 2
+        }
+    }
+
+    /// As the editor names it.
+    var label: String {
+        switch self {
+        case .off: return NSLocalizedString("Off", comment: "kernel sentry mode")
+        case .bestEffort: return NSLocalizedString("Best effort", comment: "kernel sentry mode")
+        case .hard: return NSLocalizedString("Required", comment: "kernel sentry mode")
         }
     }
 }

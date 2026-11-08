@@ -485,6 +485,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             onDuplicate: { [weak self] id in self?.acDelegate?.sidebarDuplicateProfile(id) },
             onReset:     { [weak self] id in self?.acDelegate?.sidebarResetProfile(id) },
             onDelete:    { [weak self] id in self?.acDelegate?.sidebarDeleteProfile(id) },
+            onCompromise: { [weak self] id, action in self?.acDelegate?.sidebarCompromise(id, action) },
             // Option-click runs the credential wizard first (same as the
             // Workspaces menu's alternate item), so the new workspace starts
             // pre-filled from this Mac's config files.
@@ -531,6 +532,15 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         // whole window (the window is isMovableByWindowBackground).
         let sidebarHost = NonMovableHostingView(rootView: sidebar)
         sidebarHost.translatesAutoresizingMaskIntoConstraints = false
+        // Default sizing, unlike the fat client's sidebar: without it the
+        // window collapsed to its header (118 pt) and couldn't be resized, even
+        // past a contentMinSize. It costs nothing while rows animate: the
+        // working dot's pulse is scale and opacity, which SwiftUI draws without
+        // measuring, and the unread orb turns in Core Animation (0 measure
+        // passes each; SidebarRedrawTests). What re-measured the sidebar on a
+        // busy server was its rows being rebuilt on every roster pass, which
+        // no longer happens. Anything that animates in the sidebar has to keep
+        // it that way.
         self.sidebarHost = sidebarHost
 
         // Empty stage — shows the selected off/suspended profile's Start card.
@@ -549,6 +559,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         paneSlot.clipsToBounds = true
         paneSlot.translatesAutoresizingMaskIntoConstraints = false
         emptyStateHost.translatesAutoresizingMaskIntoConstraints = false
+        // Pinned to the stage on all sides, hidden or not: never size the window.
+        emptyStateHost.sizingOptions = []
         stage.addSubview(paneSlot)
         stage.addSubview(emptyStateHost)
         // Tasks-first: the header strip above a live session's pane. Height 0
@@ -921,6 +933,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             onToggleBeautified: { [weak self] id in self?.toggleBeautified(id) },
             onToggleLinux: { [weak self] in self?.toggleLinux() },
             onDetails: { [weak self] id in self?.showVMDashboard(id) },
+            onDeleteCheckpoints: { [weak self] id in self?.acDelegate?.deleteAllCheckpoints(id, from: self) },
             sessionForTab: { [weak self] id, window in
                 self?.acDelegate?.sessionRecord(profileID: id, windowIndex: window)?.id
             })
@@ -999,7 +1012,16 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
 
     /// ⌃⌘N / the toolbar's shield button.
     @objc func togglePolicyDrawer(_ sender: Any?) {
+        // No sandbox on the stage's workspace: no drawer (⌃⌘N included).
+        guard listModel.policyDrawerOpen || listModel.hasSandboxDrawer(listModel.stageProfileID) else { return }
         setPolicyDrawerOpen(!listModel.policyDrawerOpen)
+    }
+
+    /// E2E (`/debug/fatclient` action policy-drawer): {op: toggle|state}.
+    func debugPolicyDrawer(_ p: [String: Any]) -> [String: Any] {
+        if (p["op"] as? String) == "toggle" { togglePolicyDrawer(nil) }
+        contentView?.layoutSubtreeIfNeeded()
+        return RemoteHostWindow.policyDrawerReport(listModel, host: policyDrawerHost, stage: stage)
     }
 
     func setPolicyDrawerOpen(_ open: Bool) {
@@ -1027,8 +1049,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             list: listModel,
             onClose: { [weak self] in self?.setPolicyDrawerOpen(false) },
             onOpenSettings: { [weak self] id in
-                ProfileEditorView.pendingWorkspaceCategory = (id, .firewall)
-                self?.acDelegate?.sidebarEditProfile(id)
+                // One call: a new editor opens on the pane, an open one is
+                // switched to it (the slot set here and never read, when the
+                // editor was open, opened a later editor on Firewall).
+                guard let d = self?.acDelegate, let p = d.profiles.first(where: { $0.id == id }) else { return }
+                d.openEditorWindow(editing: p, category: .firewall)
             })
         let host = NSHostingView(rootView: drawer)
         host.translatesAutoresizingMaskIntoConstraints = false
@@ -1352,6 +1377,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self.gridStore.autoAdd(profileID: profileID, windowIndex: tab.index, label: tab.shownLabel)
             }
         }
+        pane.onSessionTerminalGone = { [weak self] in self?.sessionStageDidChange() }
         listModel.entries.append(SessionListModel.VMEntry(
             id: pane.profile.id,
             name: pane.profile.name,
@@ -1429,6 +1455,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         if let sid = selectedSessionID, acDelegate?.sessionRecord(sid)?.profileID != id {
             clearSessionStage()
         }
+        // No session on stage: this is the machine itself. A pane left "on
+        // stage" by a move to another machine's session is a terminal again
+        // (and, its session's window gone since, would otherwise stay blank).
+        if selectedSessionID == nil { pane.sessionOnStage = false }
         selectedID = id
         listModel.selectedID = id
         mountSelected(pane)
@@ -1891,6 +1921,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     /// The toast that offers Undo after a quick action.
     private lazy var toasts = UndoToastHost(window: self)
     func debugToast(_ text: String) { toasts.show(text) {} }
+    /// A passing notice at the bottom of the window (no Undo).
+    func showNotice(_ text: String) { toasts.show(text, undo: nil) }
     func debugBranchAction(_ action: String, _ id: UUID) {
         let a = sessionStageActions
         switch action {
@@ -2158,6 +2190,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         if selectedSessionID == id, !listModel.newSessionSelected {
             presentSession(s)
             makeKeyAndOrderFront(nil)
+            delegate.markSessionRead(id)
             return
         }
         guard clearAutomationEditor() else { return }   // dirty draft kept
@@ -2178,6 +2211,21 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         sessionPresentationKey = nil   // a fresh surface on an explicit pick
         presentSession(s)
         makeKeyAndOrderFront(nil)
+        delegate.markSessionRead(id)
+    }
+
+    /// The sessions whose chats this window's stage shows: the selected one,
+    /// or a room's page (its zoomed cell).
+    var sessionsOnStage: [UUID] {
+        if listModel.newSessionSelected { return [] }
+        if let rc = roomController { return rc.onScreenIDs }
+        return listModel.selectedSessionID.map { [$0] } ?? []
+    }
+
+    /// Back to this window (or to the app): what's on its stage is seen.
+    override func becomeKey() {
+        super.becomeKey()
+        for id in sessionsOnStage { acDelegate?.markSessionRead(id) }
     }
 
     /// The session behind a workspace's tmux window (a kanban run's tab, an
@@ -2226,8 +2274,12 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         let machine = delegate.attachedMachines[s.profileID]
         // The tab itself is the surface while the agent runs; an ended
         // session's shell is reachable as a terminal from the Machines list.
-        let liveChat = livePosition != nil && (pane(s.profileID) != nil || machine?.connected == true)
-            && bucket != .ended
+        let tabReachable = livePosition != nil && (pane(s.profileID) != nil || machine?.connected == true)
+        let liveChat = tabReachable && bucket != .ended
+        let liveTerminal = SessionTerminalPreference.showsTerminal(
+            prefers: SessionTerminalPreference.enabled, tabLive: tabReachable && s.windowIndex != nil,
+            launching: s.isLaunching) && !DemoMode.isLive(s.id)
+        listModel.sessionTerminalShown = liveTerminal
         // B73: a live session in a workspace that runs with no pane here
         // (booted detached — at startup, by an automation or a CLI start —
         // or its window was closed with the VM kept up). Its roster still
@@ -2252,8 +2304,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         let key: String
         if DemoMode.isLive(s.id) {
             key = "demo:\(s.id.uuidString)"
-        } else if liveChat, let livePosition {
-            key = "live:\(s.profileID.uuidString):\(livePosition)"
+        } else if liveChat || liveTerminal, let livePosition {
+            key = SessionTerminalPreference.liveKey(terminal: liveTerminal, profileID: s.profileID, tab: livePosition)
         } else if s.isLaunching {
             key = "launch"
         } else {
@@ -2265,7 +2317,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         }
         // Same plan — unless the live chat's pane fell out of the slot (see
         // `selectTab`): then it's planned again, not left blank.
-        guard key != sessionPresentationKey || (liveChat && machine == nil && !isMounted(s.profileID)) else { return }
+        guard key != sessionPresentationKey
+                || ((liveChat || liveTerminal) && machine == nil && !isMounted(s.profileID)) else { return }
         sessionPresentationKey = key
         setSessionHeader(visible: true)
         // The browser pane follows the session: its own state when live,
@@ -2275,6 +2328,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         demoChat = nil
         machineChat?.stop()
         machineChat = nil
+        if liveTerminal, let machine, let w = s.windowIndex {
+            showMachineTerminal(machine, window: w)
+            return
+        }
         if liveChat, let machine, let w = s.windowIndex {
             let m = makeMachineChatModel(machine, window: w, session: s)
             machineChat = m
@@ -2290,8 +2347,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             return
         }
 
-        if liveChat, let livePosition, let pane = pane(s.profileID) {
+        if liveChat || liveTerminal, let livePosition, let pane = pane(s.profileID) {
             hideSessionOverlay()
+            pane.sessionTerminalWindow = liveTerminal ? s.windowIndex : nil
             // Before the tab switch mounts the view: the session's window is
             // an agent window whatever its title says yet, and a session
             // started with a message echoes it (with the thinking cue) the
@@ -2568,10 +2626,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         showMachineTerminal(machine, window: w)
     }
 
-    /// A session on stage is a chat. Pane-local — never rewrites the
-    /// app-wide beautified default.
+    /// A session on stage is a chat, or its terminal if that's what the user
+    /// asked for. Pane-local — never rewrites the app-wide beautified default.
     private func applySessionViewMode(_ pane: SessionPane) {
-        let mode: SessionViewMode = .beautified
+        let mode: SessionViewMode = pane.sessionTerminalWindow == nil ? .beautified : .terminal
         // The session's tab hosts an agent even before its title says so.
         if let active = pane.model.activeTab { pane.agentWindows.insert(active.index) }
         pane.sessionOnStage = true
@@ -2582,12 +2640,23 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         makeFirstResponder(pane.preferredFirstResponder)
     }
 
-    /// Toolbar / ⌥⌘U: from a session, the Linux machine behind it — its
-    /// terminal tab in the Machines list, with the machine's own toolbar.
-    /// From that terminal, the same chord brings the session back.
+    /// Toolbar / ⌥⌘U: flip the session on stage between its chat and its
+    /// terminal, in place. The choice holds: the next session opens the same
+    /// way. With no tab to show, the machine's dashboard, and nothing to
+    /// remember. From a machine's tab that hosts a session, that session.
     @objc func toggleLinux(_ sender: Any? = nil) {
         if let id = selectedSessionID {
-            showLinux(for: id)
+            if listModel.sessionTerminalShown {
+                SessionTerminalPreference.enabled = false
+                selectSession(id)
+            } else if let s = acDelegate?.sessionRecord(id), !s.isLaunching, s.windowIndex != nil,
+                      SessionHome.liveTabPosition(for: s, in: listModel) != nil,
+                      pane(s.profileID) != nil || acDelegate?.attachedMachines[s.profileID]?.connected == true {
+                SessionTerminalPreference.enabled = true
+                selectSession(id)
+            } else {
+                showLinux(for: id)
+            }
         } else if let id = sessionOnSelectedTab {
             selectSession(id)
         }
@@ -2685,6 +2754,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     /// took the stage. The remembered session survives for the next launch.
     func clearSessionStage() {
         clearRoom()
+        listModel.sessionTerminalShown = false
         guard selectedSessionID != nil || listModel.newSessionSelected || !sessionSlot.isHidden else { return }
         // Its machine, shown later from the Machines list or the grid, is a
         // terminal again.
@@ -2860,9 +2930,29 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             self?.roomController?.refresh()
         }
         roomController = controller
+        // The chats on show are read, and so is each page, zoom, dock or tab
+        // shown next. Wired BEFORE the view goes in (its appear and initial
+        // onChange fire during showSessionOverlay's layout), marked at once
+        // with the set that changed, and called once after the room opens:
+        // the controller already knows what the stage opens on. A window
+        // that isn't key reads them when it becomes key (`becomeKey`) --
+        // opening a room in the window already focused got no becomeKey and
+        // the assign-after-show missed the appear, so nothing was read
+        // (Finding CWE-670, "Opening a room in the focused window never
+        // marks the chats on screen").
+        // The set is taken now, the store written a turn later: this runs
+        // inside the view's onAppear/onChange too, mid view update.
+        controller.onShownChanged = { [weak self, weak controller] in
+            guard let ids = controller?.onScreenIDs, !ids.isEmpty else { return }
+            DispatchQueue.main.async {
+                guard let self, self.isKeyWindow, NSApp.isActive else { return }   // else becomeKey reads them
+                for sid in ids { delegate.markSessionRead(sid) }
+            }
+        }
         setSessionHeader(visible: false)
         showSessionOverlay(RoomStageView(controller: controller))
         makeKeyAndOrderFront(nil)
+        controller.onShownChanged?()
     }
 
     /// Leave the room stage (its chat models stop polling).
@@ -3261,7 +3351,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     /// Show the workspace VM dashboard (vitals + config) over the framebuffer.
     /// Shown for any run state: a running VM gets live vitals; a suspended/off
     /// one shows the spec + config (more useful than a black framebuffer).
-    func showVMDashboard(_ id: Profile.ID) {
+    func showVMDashboard(_ id: Profile.ID, editingNotes: Bool = false) {
         guard let profile = acDelegate?.profile(for: id) else { return }
         guard clearAutomationEditor() else { return }   // dirty draft kept
         clearAutomationBoard()
@@ -3277,8 +3367,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         let info = acDelegate?.vmDashboardData(for: id)
         let view = VMDashboardView(
             model: p?.model,
-            profile: p?.profile ?? profile,
-            accentHex: (p?.profile ?? profile).color.hexInUI,
+            // The saved copy: the pane's is the one it booted with (its
+            // notes from before a dashboard save).
+            profile: profile,
+            accentHex: profile.color.hexInUI,
             state: state,
             vCPUs: UbuntuSandboxVM.runtimeCPUs,
             diskAllocatedBytes: info?.diskAllocated ?? 0,
@@ -3288,7 +3380,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             onSuspend:     { [weak self] in self?.acDelegate?.suspendProfile(id) },
             onReboot:      { [weak self] in self?.acDelegate?.restartProfile(id) },
             onShutdown:    { [weak self] in self?.acDelegate?.shutdownProfile(id) },
-            onResume:      { [weak self] in self?.acDelegate?.startProfile(id); self?.clearVMDashboard() })
+            onResume:      { [weak self] in self?.acDelegate?.startProfile(id); self?.clearVMDashboard() },
+            onSaveNotes:   { [weak self] text, base in self?.acDelegate?.setNotes(id, text, ifStill: base) ?? .failed },
+            startsEditingNotes: editingNotes)
         let host = NonMovableHostingView(rootView: view)
         host.translatesAutoresizingMaskIntoConstraints = false
         vmDashboardSlot.addSubview(host)
@@ -3300,6 +3394,22 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         ])
         vmDashboardHosting = host
         updateVMOverlay()
+    }
+
+    /// The shown workspace's profile changed (a settings save, the sidebar
+    /// refresh): the dashboard shows the new copy — notes, name, color —
+    /// without being rebuilt, so its vitals history keeps.
+    func refreshVMDashboard() {
+        // The saved copy, never the pane's: a pane keeps the profile it
+        // booted with, and would turn a running workspace's dashboard back
+        // to its notes from before the save.
+        guard let id = vmDashboardSelectedID, let host = vmDashboardHosting,
+              let profile = acDelegate?.profile(for: id) else { return }
+        var view = host.rootView
+        guard view.profile != profile else { return }
+        view.profile = profile
+        view.accentHex = profile.color.hexInUI
+        host.rootView = view
     }
 
     func clearVMDashboard() {
@@ -3640,8 +3750,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                     },
                     assignees: { [weak self] in self?.acDelegate?.taskDispatcher.choices() ?? TaskAssigneeChoices() },
                     assign: { [weak self] id, a in self?.acDelegate?.taskDispatcher.assign(id, to: a) },
-                    answer: { [weak self] id, ask, text in
-                        await self?.acDelegate?.taskDispatcher.answer(id, askID: ask, text: text) ?? false
+                    answer: { [weak self] id, ask, text, files in
+                        await self?.acDelegate?.taskDispatcher.answer(id, askID: ask, text: text,
+                                                                      attachments: files) ?? false
                     },
                     recall: { [weak self] id in self?.acDelegate?.taskDispatcher.recall(id) },
                     openAssignee: { [weak self] task in
@@ -3753,6 +3864,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         // machine was picked: a pane removed and re-added while a room had
         // the stage (re-attached quietly, never mounted) kept `selectedID`,
         // and its sessions came back to a blank stage with no composer.
+        // The tab first: mounting the pane builds the chat of its active tab,
+        // which would be the session it showed last, not this one.
+        if let p = pane(id), p.model.tabs.indices.contains(index) { p.model.activeIndex = index }
         if selectedID != id || !isMounted(id) { select(profileID: id) }
         guard let pane = pane(id) else { return }
         pane.switchTo(index: index)
@@ -4005,6 +4119,9 @@ struct SessionSidebar: View {
     let onDuplicate: ((Profile.ID) -> Void)?
     let onReset: ((Profile.ID) -> Void)?
     let onDelete: (Profile.ID) -> Void
+    /// A workspace marked compromised: wipe it, or clear a false alarm.
+    /// nil where the host has no route for it.
+    var onCompromise: ((Profile.ID, CompromiseRemedy) -> Void)? = nil
     let onNewProfile: () -> Void
     /// Scheduled automations — the third sidebar group, after the
     /// workspace rows.
@@ -4339,6 +4456,7 @@ struct SessionSidebar: View {
                 onDuplicate: onDuplicate,
                 onReset: onReset,
                 onDelete: onDelete,
+                onCompromise: onCompromise,
                 onAddAllToGrid: onAddAllToGrid,
                 onRewindHome: onRewindHome,
                 sessionStore: model.sessionsFirst ? sessionStore : nil)
@@ -4396,6 +4514,7 @@ private struct CompactRail: View {
                             accentHex: model.profileRows.first { $0.id == s.profileID }?.accentHex ?? "#888888",
                             isActive: model.selectedSessionID == s.id
                                 && !model.gridSelected && !model.newSessionSelected,
+                            unread: SessionHome.showsUnread(s, in: model),
                             onSelect: { onSelectSession(s.id) })
                     }
                     Divider().padding(.horizontal, 10)
@@ -4482,6 +4601,7 @@ private struct RailSessionButton: View {
     let statusLine: String
     let accentHex: String
     let isActive: Bool
+    var unread = false
     let onSelect: () -> Void
     @State private var hovering = false
 
@@ -4498,6 +4618,9 @@ private struct RailSessionButton: View {
         Button(action: onSelect) {
             AgentAvatar(tool: session.tool, size: 22, status: dot)
                 .opacity(bucket == .ended || bucket == .asleep ? 0.55 : 1)
+                .overlay(alignment: .topTrailing) {
+                    if unread { UnreadMark(size: 7).offset(x: 3, y: -2) }
+                }
                 .frame(width: 30, height: 26)
                 .background(RoundedRectangle(cornerRadius: 6)
                     .fill(isActive ? Color(hex: accentHex).opacity(0.16)
@@ -5003,6 +5126,7 @@ private struct VMSection: View {
     let onDuplicate: ((Profile.ID) -> Void)?
     let onReset: ((Profile.ID) -> Void)?
     let onDelete: (Profile.ID) -> Void
+    var onCompromise: ((Profile.ID, CompromiseRemedy) -> Void)? = nil
     let onAddAllToGrid: (Profile.ID) -> Void
     let onRewindHome: (Profile.ID) -> Void
     /// Sessions-first: a tab whose session the user renamed shows that name.
@@ -5034,6 +5158,15 @@ private struct VMSection: View {
         }
     }
 
+    private func controlMenu(items: Bool = false) -> ControlMenu {
+        ControlMenu(row: row,
+                    onStart: onStart, onShutdown: onShutdown, onSuspend: onSuspend, onRestart: onRestart,
+                    onEdit: onEdit, onDuplicate: onDuplicate,
+                    onReset: onReset, onDelete: onDelete, onCompromise: onCompromise,
+                    onAddAllToGrid: onAddAllToGrid, onRewindHome: onRewindHome,
+                    itemsOnly: items)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             // Profile header
@@ -5045,10 +5178,12 @@ private struct VMSection: View {
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                             .foregroundStyle(isSelected ? .primary : .secondary)
+                            .help(row.notesExcerpt)   // its notes' opening; none: no tooltip
                         if row.compromised {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 9))
                                 .foregroundStyle(.red)
+                                .help(CompromiseRemedy.badgeHelp)
                         }
                     }
                     if let stateLabel {
@@ -5069,11 +5204,7 @@ private struct VMSection: View {
                 if isLive {
                     IconButton(system: "plus", help: "New tab (⌘T)") { onNewTab(row.id) }
                 }
-                ControlMenu(row: row,
-                            onStart: onStart, onShutdown: onShutdown, onSuspend: onSuspend, onRestart: onRestart,
-                            onEdit: onEdit, onDuplicate: onDuplicate,
-                            onReset: onReset, onDelete: onDelete,
-                            onAddAllToGrid: onAddAllToGrid, onRewindHome: onRewindHome)
+                controlMenu()
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -5091,6 +5222,8 @@ private struct VMSection: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { onSelect(row.id) }
+            // Right-click: the same verbs as the "…" menu.
+            .contextMenu { controlMenu(items: true) }
 
             // Nested rows for a running, attached VM: top-level tabs (attach
             // tabs are nested under their container instead), then the always-on
@@ -5163,6 +5296,17 @@ private struct VMSection: View {
 
 /// State-aware "⋯" control menu for a profile row: start/stop/restart plus
 /// edit / duplicate / reset / delete.
+typealias CompromiseRemedy = SessionDisk.CompromiseRemedy
+
+extension SessionDisk.CompromiseRemedy {
+    /// The red triangle by a workspace's name.
+    static var badgeHelp: String {
+        NSLocalizedString(
+            "Marked compromised: Bromure caught this workspace sending a credential somewhere it shouldn't (the request was blocked). Starting it asks to wipe its disk and home first. Right-click to wipe it now, or to clear the mark if it was a false alarm.",
+            comment: "compromised workspace badge")
+    }
+}
+
 private struct ControlMenu: View {
     let row: SessionListModel.ProfileRow
     let onStart: (Profile.ID) -> Void
@@ -5173,11 +5317,43 @@ private struct ControlMenu: View {
     let onDuplicate: ((Profile.ID) -> Void)?
     let onReset: ((Profile.ID) -> Void)?
     let onDelete: (Profile.ID) -> Void
+    var onCompromise: ((Profile.ID, CompromiseRemedy) -> Void)? = nil
     let onAddAllToGrid: (Profile.ID) -> Void
     let onRewindHome: (Profile.ID) -> Void
 
+    /// The items alone (a right-click menu), not the "…" button.
+    var itemsOnly = false
+
     var body: some View {
-        Menu {
+        if itemsOnly {
+            items
+        } else {
+            Menu { items } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+    }
+
+    @ViewBuilder private var items: some View {
+            // A running or booting VM has the disk open: shut it down first
+            // (the host refuses too).
+            let inUse = row.state == .running || row.state == .booting
+            if row.compromised, let onCompromise {
+                Button(NSLocalizedString("Wipe and Restore…", comment: "compromised workspace")) {
+                    onCompromise(row.id, .wipe)
+                }.disabled(inUse)
+                Button(NSLocalizedString("Clear Compromised Mark…", comment: "compromised workspace")) {
+                    onCompromise(row.id, .clear)
+                }
+                Divider()
+            }
             switch row.state {
             case .off:
                 Button("Start") { onStart(row.id) }
@@ -5198,21 +5374,8 @@ private struct ControlMenu: View {
             if let onDuplicate { Button("Duplicate") { onDuplicate(row.id) } }
             Button(NSLocalizedString("Rewind home…", comment: "machine menu")) { onRewindHome(row.id) }
             Divider()
-            // A running or booting VM has the disk open: shut it down first
-            // (the host refuses too).
-            let inUse = row.state == .running || row.state == .booting
             if let onReset { Button("Reset disk", role: .destructive) { onReset(row.id) }.disabled(inUse) }
             Button("Delete workspace", role: .destructive) { onDelete(row.id) }.disabled(inUse)
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 22, height: 20)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
     }
 }
 
@@ -5880,6 +6043,8 @@ struct UnifiedToolbarBar: View {
     var onToggleLinux: () -> Void = {}
     /// The machine's dashboard (the machine menu's "Machine Details").
     var onDetails: ((Profile.ID) -> Void)? = nil
+    /// ⌥ on the machine menu: delete every checkpoint of the machine. nil on a fat client.
+    var onDeleteCheckpoints: ((Profile.ID) -> Void)? = nil
     /// The session hosted by a machine's tmux window, if any (profile, window
     /// index): decides whether a terminal on stage offers the way back.
     var sessionForTab: (Profile.ID, Int) -> UUID? = { _, _ in nil }
@@ -5938,7 +6103,8 @@ struct UnifiedToolbarBar: View {
                                 onSettings: { onSettings(row.id) },
                                 onReboot: {}, onTrace: {}, onDetach: {},
                                 onDetails: onDetails.map { f in { f(row.id) } },
-                                running: false)
+                                running: false,
+                                onDeleteCheckpoints: onDeleteCheckpoints.map { f in { f(row.id) } })
                 }
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: false) {}
@@ -5969,7 +6135,7 @@ struct UnifiedToolbarBar: View {
                     }
                 }
                 if model.sessionsFirst, model.selectedSessionID != nil {
-                    LinuxPill(back: false, action: onToggleLinux)
+                    LinuxPill(back: false, chat: model.sessionTerminalShown, action: onToggleLinux)
                 } else if terminalHostsSession {
                     LinuxPill(back: true, action: onToggleLinux)
                 }
@@ -5981,7 +6147,8 @@ struct UnifiedToolbarBar: View {
                             onTrace: { onTrace(entry.id) },
                             onDetach: { onDetach(entry.id) },
                             onDetails: onDetails.map { f in { f(entry.id) } },
-                            ip: entry.model.ipAddress)
+                            ip: entry.model.ipAddress,
+                            onDeleteCheckpoints: onDeleteCheckpoints.map { f in { f(entry.id) } })
                 PolicyDrawerButton(list: model, profileID: entry.id) { onTogglePolicyDrawer() }
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: model.browserPaneOpen) { onToggleBrowser() }
@@ -6010,6 +6177,8 @@ struct MachineMenu: View {
     var ip: String? = nil
     /// Off or suspended: only what works without it (settings, details).
     var running = true
+    /// Shown only when the menu is opened with ⌥ held: rare, and it can stall the Mac.
+    var onDeleteCheckpoints: (() -> Void)? = nil
     @State private var hovering = false
 
     @State private var anchor = MenuAnchor()
@@ -6067,6 +6236,11 @@ struct MachineMenu: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(ip, forType: .string)
             }
+        }
+        // Read when the menu opens: ⌥-click shows it, a plain click doesn't.
+        if let onDeleteCheckpoints, NSEvent.modifierFlags.contains(.option) {
+            menu.addItem(.separator())
+            add(NSLocalizedString("Delete All Checkpoints…", comment: "machine menu"), "trash", onDeleteCheckpoints)
         }
         guard running else {
             popUpMenu(menu)
@@ -6127,19 +6301,22 @@ final class ClosureMenuItem: NSMenuItem {
     @objc private func fire() { run() }
 }
 
-/// Toolbar pill: from a session, the Linux machine behind it (its terminal
-/// tab in the Machines list); from that terminal (`back`), the session again.
+/// Toolbar pill: flips the session on stage to its terminal, and (`chat`)
+/// back to its chat; from a machine's tab that hosts a session (`back`), that
+/// session.
 struct LinuxPill: View {
     let back: Bool
+    var chat = false
     let action: () -> Void
     @State private var hovering = false
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: back ? "text.bubble" : "terminal")
+                Image(systemName: back || chat ? "text.bubble" : "terminal")
                     .font(.system(size: 12))
                 Text(back ? NSLocalizedString("Session", comment: "toolbar")
-                          : NSLocalizedString("Linux", comment: "toolbar"))
+                     : chat ? NSLocalizedString("Chat", comment: "toolbar")
+                     : NSLocalizedString("Terminal", comment: "toolbar"))
                     .font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(.secondary)
@@ -6152,7 +6329,8 @@ struct LinuxPill: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(back ? NSLocalizedString("Back to the session this terminal hosts (⌥⌘U)", comment: "toolbar")
-                   : NSLocalizedString("The Linux machine behind this session: its terminal tab in the Machines list (⌥⌘U)", comment: "toolbar"))
+                   : chat ? NSLocalizedString("Show this session as a chat (⌥⌘U)", comment: "toolbar")
+                   : NSLocalizedString("Show this session's terminal (⌥⌘U)", comment: "toolbar"))
     }
 }
 

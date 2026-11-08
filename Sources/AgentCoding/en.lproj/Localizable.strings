@@ -1195,6 +1195,20 @@
 "Couldn't start the network tunnel" = "Couldn't start the network tunnel";
 "%@\n\nBromure keeps working over its built-in per-app tunnel — this helper only adds direct access to the remote's VMs from other local apps." = "%@\n\nBromure keeps working over its built-in per-app tunnel — this helper only adds direct access to the remote's VMs from other local apps.";
 "The privileged network helper isn't reachable. Check that “Bromure Agentic Coding” is allowed in System Settings › General › Login Items, then try again." = "The privileged network helper isn't reachable. Check that “Bromure Agentic Coding” is allowed in System Settings › General › Login Items, then try again.";
+"The helper is running, but its socket only lets user %d in, not you (%d). Older versions of the helper hand the socket to whoever is logged in when it starts — and it starts at boot, before anyone logs in. Restart it: in System Settings › General › Login Items, turn “Bromure Agentic Coding” off and on again (or restart the Mac once this version is installed)." = "The helper is running, but its socket only lets user %d in, not you (%d). Older versions of the helper hand the socket to whoever is logged in when it starts — and it starts at boot, before anyone logs in. Restart it: in System Settings › General › Login Items, turn “Bromure Agentic Coding” off and on again (or restart the Mac once this version is installed).";
+"The helper isn't running. macOS has it registered from another copy of the app (%@) — it was approved there, and that copy was moved, replaced or deleted. Turn “Bromure Agentic Coding” off in Login Items, then turn the tunnel on again here to register this copy." = "The helper isn't running. macOS has it registered from another copy of the app (%@) — it was approved there, and that copy was moved, replaced or deleted. Turn “Bromure Agentic Coding” off in Login Items, then turn the tunnel on again here to register this copy.";
+"The helper isn't running: macOS starts it and it stops right away (last exit: %@). This usually means the app was rebuilt or updated with a different signature than the one you approved. Turn “Bromure Agentic Coding” off and on again in Login Items." = "The helper isn't running: macOS starts it and it stops right away (last exit: %@). This usually means the app was rebuilt or updated with a different signature than the one you approved. Turn “Bromure Agentic Coding” off and on again in Login Items.";
+"The helper isn't loaded in launchd, although Login Items shows it. Turn “Bromure Agentic Coding” off and on again in Login Items." = "The helper isn't loaded in launchd, although Login Items shows it. Turn “Bromure Agentic Coding” off and on again in Login Items.";
+"The helper isn't running yet, so its socket isn't there." = "The helper isn't running yet, so its socket isn't there.";
+"The helper's socket is there but nobody answers: the helper stopped. Turn “Bromure Agentic Coding” off and on again in Login Items." = "The helper's socket is there but nobody answers: the helper stopped. Turn “Bromure Agentic Coding” off and on again in Login Items.";
+"The helper didn't accept the connection." = "The helper didn't accept the connection.";
+"The network helper closed the connection without an answer. If you just updated the app, restart the helper: turn “Bromure Agentic Coding” off and on again in Login Items." = "The network helper closed the connection without an answer. If you just updated the app, restart the helper: turn “Bromure Agentic Coding” off and on again in Login Items.";
+"This Mac already routes %@ somewhere else — usually its own workspaces, which use the same subnet as the remote's. The tunnel can't take it over.\n\nHelper: %@" = "This Mac already routes %@ somewhere else — usually its own workspaces, which use the same subnet as the remote's. The tunnel can't take it over.\n\nHelper: %@";
+"The network helper only serves the user logged in at the screen.\n\nHelper: %@" = "The network helper only serves the user logged in at the screen.\n\nHelper: %@";
+"The network helper couldn't create the tunnel interface.\n\nHelper: %@" = "The network helper couldn't create the tunnel interface.\n\nHelper: %@";
+"The network helper only routes a private /24 network (in 10/8, 172.16/12, 192.168/16 or 100.64/10), and the remote's subnet %@ isn't one.\n\nHelper: %@" = "The network helper only routes a private /24 network (in 10/8, 172.16/12, 192.168/16 or 100.64/10), and the remote's subnet %@ isn't one.\n\nHelper: %@";
+"The network helper only serves the copy of Bromure Agentic Coding it was installed from, signed the same way. If you just updated or rebuilt the app, restart the helper: turn “Bromure Agentic Coding” off and on again in Login Items.\n\nHelper: %@" = "The network helper only serves the copy of Bromure Agentic Coding it was installed from, signed the same way. If you just updated or rebuilt the app, restart the helper: turn “Bromure Agentic Coding” off and on again in Login Items.\n\nHelper: %@";
+"The network helper already holds %d tunnels, its limit. Close the window of a remote you aren't using, or quit and reopen the app.\n\nHelper: %@" = "The network helper already holds %d tunnels, its limit. Close the window of a remote you aren't using, or quit and reopen the app.\n\nHelper: %@";
 "The network helper couldn't create the tunnel interface." = "The network helper couldn't create the tunnel interface.";
 
 /* Kanban boards — Automations + Coding Tasks (columns, cards, plan/review windows) */
@@ -1585,6 +1599,7 @@
 "Upstream TLS" = "Upstream TLS";
 "Prompt injection" = "Prompt injection";
 "swapped in %@" = "swapped in %@";
+"presented client certificate" = "presented client certificate";
 "signed" = "signed";
 "blocked — exfiltration attempt, VM paused" = "blocked — exfiltration attempt, VM paused";
 
@@ -1824,8 +1839,7 @@
 "Let's set up a machine first." = "Let's set up a machine first.";
 "Runs in an isolated machine of its own. Nothing on your Mac is touched." = "Runs in an isolated machine of its own. Nothing on your Mac is touched.";
 "Ask for anything — or just press Return to open %@." = "Ask for anything — or just press Return to open %@.";
-"Linux" = "Linux";
-"Open Linux (⌥⌘U) to answer in the terminal." = "Open Linux (⌥⌘U) to answer in the terminal.";
+"Open the terminal (⌥⌘U) to answer there." = "Open the terminal (⌥⌘U) to answer there.";
 "Waking up…" = "Waking up…";
 "Almost there…" = "Almost there…";
 "Asleep. Your next message wakes it up and carries on from here." = "Asleep. Your next message wakes it up and carries on from here.";
@@ -1862,6 +1876,9 @@
 "Another sign-in is already in progress." = "Another sign-in is already in progress.";
 "The Bromure proxy isn't running, so the sign-in can't be captured." = "The Bromure proxy isn't running, so the sign-in can't be captured.";
 "Couldn't start the sign-in machine." = "Couldn't start the sign-in machine.";
+"The sign-in was cancelled." = "The sign-in was cancelled.";
+"The sign-in window was closed." = "The sign-in window was closed.";
+"The sign-in machine stopped." = "The sign-in machine stopped.";
 "Finish signing in in your browser…" = "Finish signing in in your browser…";
 "Almost there — your browser will open in a moment…" = "Almost there — your browser will open in a moment…";
 "Sign in to %@…" = "Sign in to %@…";
@@ -2101,8 +2118,8 @@
 "VMs" = "VMs";
 "New automation…" = "New automation…";
 "“%@” runs %@, which doesn't report finishing, so this chain will never fire." = "“%@” runs %@, which doesn't report finishing, so this chain will never fire.";
-"Clone runs need an agent that reports completion (Claude Code or Kimi Code) — that signal is what tears the clone down." = "Clone runs need an agent that reports completion (Claude Code or Kimi Code) — that signal is what tears the clone down.";
-"Only agents that report completion through a hook (Claude Code, Kimi Code) can close their tab; other agents' tabs stay open." = "Only agents that report completion through a hook (Claude Code, Kimi Code) can close their tab; other agents' tabs stay open.";
+"Clone runs need an agent that reports completion (Claude Code, Codex, Grok or Kimi Code) — that signal is what tears the clone down." = "Clone runs need an agent that reports completion (Claude Code, Codex, Grok or Kimi Code) — that signal is what tears the clone down.";
+"Only agents that report completion through a hook (Claude Code, Codex, Grok, Kimi Code) can close their tab; other agents' tabs stay open." = "Only agents that report completion through a hook (Claude Code, Codex, Grok, Kimi Code) can close their tab; other agents' tabs stay open.";
 "The image catalog could not be downloaded." = "The image catalog could not be downloaded.";
 "Unsupported image compression: %@" = "Unsupported image compression: %@";
 "Could not expand the downloaded image: %@" = "Could not expand the downloaded image: %@";
@@ -2387,8 +2404,7 @@
 /* Added 2026-09-21: the Linux pill is a jump, the Session pill the way back */
 "Session" = "Session";
 "Back to the session this terminal hosts (⌥⌘U)" = "Back to the session this terminal hosts (⌥⌘U)";
-"The Linux machine behind this session: its terminal tab in the Machines list (⌥⌘U)" = "The Linux machine behind this session: its terminal tab in the Machines list (⌥⌘U)";
-"Or open Linux (⌥⌘U) to answer in the terminal." = "Or open Linux (⌥⌘U) to answer in the terminal.";
+"Or open the terminal (⌥⌘U) to answer there." = "Or open the terminal (⌥⌘U) to answer there.";
 "New machine…" = "New machine…";
 
 /* Added 2026-09-22 — Preferences window targets a remote server */
@@ -2898,6 +2914,19 @@
 "%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model." = "%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model.";
 "%d sessions whose machine or folder is gone" = "%d sessions whose machine or folder is gone";
 "(empty)" = "(empty)";
+"The sign-in page the agent opened points at this Mac or its local network, so Bromure didn't open it." = "The sign-in page the agent opened points at this Mac or its local network, so Bromure didn't open it.";
+"Restore these workspaces and their sessions at next start" = "Restore these workspaces and their sessions at next start";
+"Restoring your workspaces" = "Restoring your workspaces";
+"Restoring Workspaces" = "Restoring Workspaces";
+"Stop Restoring" = "Stop Restoring";
+"Starting “%@”…" = "Starting “%@”…";
+"%1$d of %2$d" = "%1$d of %2$d";
+"did not start in time" = "did not start in time";
+/* VM dashboard: workspace notes */
+"Notes" = "Notes";
+"Return saves · Shift-Return adds a line · Esc cancels" = "Return saves · Shift-Return adds a line · Esc cancels";
+"Save the notes (Return)" = "Save the notes (Return)";
+"Edit the notes as markdown" = "Edit the notes as markdown";
 "-y @upstash/context7-mcp" = "-y @upstash/context7-mcp";
 "/Users/you/Projects/app" = "/Users/you/Projects/app";
 "/usr/local/bin/aws" = "/usr/local/bin/aws";
@@ -3151,6 +3180,7 @@
 "Erasing and restoring storage is done on the server Mac." = "Erasing and restoring storage is done on the server Mac.";
 "Home folder size" = "Home folder size";
 "From %d GB (its current size — a home can't shrink) up to 1024 GB. A bigger home takes effect the next time the workspace starts. The disk image only takes the space its files use." = "From %d GB (its current size — a home can't shrink) up to 1024 GB. A bigger home takes effect the next time the workspace starts. The disk image only takes the space its files use.";
+"From %d GB up to 1024 GB. The home is created at this size when the workspace first starts; after that it can grow but not shrink. The disk image only takes the space its files use." = "From %d GB up to 1024 GB. The home is created at this size when the workspace first starts; after that it can grow but not shrink. The disk image only takes the space its files use.";
 "Queued — sent when the agent is done" = "Queued — sent when the agent is done";
 "Queued — sent when %@ is done" = "Queued — sent when %@ is done";
 "Queued — the agent reads it next" = "Queued — the agent reads it next";
@@ -3964,7 +3994,7 @@
 "access token renews on next use" = "access token renews on next use";
 "(exit code %d)" = "(exit code %d)";
 "Not delivered — the agent didn't take it in. Edit it or send it again." = "Not delivered — the agent didn't take it in. Edit it or send it again.";
-"Off by default: agents here reach no other workspace until you tick one below (or turn on Every workspace)." = "Off by default: agents here reach no other workspace until you tick one below (or turn on Every workspace).";
+"Agents here reach no other workspace until you tick one below (or turn on Every workspace)." = "Agents here reach no other workspace until you tick one below (or turn on Every workspace).";
 "Closes the editor without saving changes" = "Closes the editor without saving changes";
 
 /* prompt: Grok data-retention banner */
@@ -4370,3 +4400,79 @@
 /* Coding tasks: an answer that didn't go */
 "The answer couldn't be sent." = "The answer couldn't be sent.";
 "Your answer is already on its way." = "Your answer is already on its way.";
+"“%@” wasn't wiped" = "“%@” wasn't wiped";
+"It started on its current disk while the question was up (an automation launched it), so nothing was wiped and it's still marked compromised. Shut it down and start it again to wipe it." = "It started on its current disk while the question was up (an automation launched it), so nothing was wiped and it's still marked compromised. Shut it down and start it again to wipe it.";
+"Couldn't tell which program tried, and with Enforce binaries on a rule must name one. Try the connection again, then allow it." = "Couldn't tell which program tried, and with Enforce binaries on a rule must name one. Try the connection again, then allow it.";
+
+/* Supply chain: per-package override of reputation blocks (issue #54) */
+"Install %@ from workspace “%@” despite its supply-chain warning?" = "Install %@ from workspace “%@” despite its supply-chain warning?";
+"Bromure blocked %1$@ %2$@ %3$@: %4$@\n\nInstall it anyway only if you trust this package and its publisher." = "Bromure blocked %1$@ %2$@ %3$@: %4$@\n\nInstall it anyway only if you trust this package and its publisher.";
+"Allow %@ for this session" = "Allow %@ for this session";
+"Always allow %@ in this workspace" = "Always allow %@ in this workspace";
+"Don't allow %@, and don't ask again this session" = "Don't allow %@, and don't ask again this session";
+"downloaded — allowed by you despite: %@" = "downloaded — allowed by you despite: %@";
+"Trusted packages" = "Trusted packages";
+"When OSV or socket.dev blocks a package, Bromure asks whether to install it anyway (for this session, or always). Packages you always allow are listed here; their downloads skip those checks. A socket.dev malware verdict is never overridden." = "When OSV or socket.dev blocks a package, Bromure asks whether to install it anyway (for this session, or always). Packages you always allow are listed here; their downloads skip those checks. A socket.dev malware verdict is never overridden.";
+"Install despite reputation warnings (format: `npm:workerd`)" = "Install despite reputation warnings (format: `npm:workerd`)";
+"Always Allow %@ in This Workspace" = "Always Allow %@ in This Workspace";
+"Trust this package despite its reputation warning — later downloads in this workspace aren't blocked by it" = "Trust this package despite its reputation warning — later downloads in this workspace aren't blocked by it";
+"Change this workspace's trusted packages in its settings on the Mac that runs it." = "Change this workspace's trusted packages in its settings on the Mac that runs it.";
+
+/* Added since 5.4.1: compromised-workspace remedies */
+"Shut the workspace down first: its disk is in use." = "Shut the workspace down first: its disk is in use.";
+"Some of its files couldn't be erased (%@), so it's still marked compromised. Shut it down and try again." = "Some of its files couldn't be erased (%@), so it's still marked compromised. Shut it down and try again.";
+"Its compromised mark was cleared meanwhile, so nothing was wiped: it starts on its current disk." = "Its compromised mark was cleared meanwhile, so nothing was wiped: it starts on its current disk.";
+"It was already wiped: its disk and home were erased, and it boots fresh next time." = "It was already wiped: its disk and home were erased, and it boots fresh next time.";
+"Its compromised mark was cleared as a false alarm while the question was up, so nothing was wiped and it didn't start. Start it again to boot it on its current disk." = "Its compromised mark was cleared as a false alarm while the question was up, so nothing was wiped and it didn't start. Start it again to boot it on its current disk.";
+"Wipe “%@”?" = "Wipe “%@”?";
+"Its system disk, home, and saved state are erased; its settings and credentials stay, and so do the project folders it mounts. It's no longer marked compromised and boots fresh next time." = "Its system disk, home, and saved state are erased; its settings and credentials stay, and so do the project folders it mounts. It's no longer marked compromised and boots fresh next time.";
+"Wipe" = "Wipe";
+"Clear the compromised mark on “%@”?" = "Clear the compromised mark on “%@”?";
+"Only if it was a false alarm: the workspace starts on its current disk and home, without the wipe, as if nothing had happened. The leak itself was blocked either way; the Security Timeline keeps the event." = "Only if it was a false alarm: the workspace starts on its current disk and home, without the wipe, as if nothing had happened. The leak itself was blocked either way; the Security Timeline keeps the event.";
+"Clear Mark" = "Clear Mark";
+"Couldn't wipe “%@”" = "Couldn't wipe “%@”";
+"Couldn't clear the mark on “%@”" = "Couldn't clear the mark on “%@”";
+"Marked compromised: Bromure caught this workspace sending a credential somewhere it shouldn't (the request was blocked). Starting it asks to wipe its disk and home first. Right-click to wipe it now, or to clear the mark if it was a false alarm." = "Marked compromised: Bromure caught this workspace sending a credential somewhere it shouldn't (the request was blocked). Starting it asks to wipe its disk and home first. Right-click to wipe it now, or to clear the mark if it was a false alarm.";
+"Wipe and Restore…" = "Wipe and Restore…";
+"Clear Compromised Mark…" = "Clear Compromised Mark…";
+
+/* sandbox drawer: Allow help, no program known */
+"Add a rule for this host and port" = "Add a rule for this host and port";
+/* sandbox drawer: Allow help, the program's full path */
+"Add a rule for this host and port, for %@" = "Add a rule for this host and port, for %@";
+/* workspace deleted by the other process (login agent or app) */
+"“%@” no longer exists: another Bromure process deleted it." = "“%@” no longer exists: another Bromure process deleted it.";
+
+/* AWS consent scope: the API call being signed, e.g. sts:AssumeRole */
+"for %@ (SigV4 signing on the host)" = "for %@ (SigV4 signing on the host)";
+"“%@” is open in the other Bromure process (the app or its login agent). Use it there, or shut it down there first." = "“%@” is open in the other Bromure process (the app or its login agent). Use it there, or shut it down there first.";
+"The workspace is open in the other Bromure process, which runs this automation there" = "The workspace is open in the other Bromure process, which runs this automation there";
+
+/* session list: the agent replied and the user hasn't looked */
+"Unread" = "Unread";
+
+/* sign-in: a guest's OAuth callback port is held by another workspace's sign-in */
+"Sign-in not opened: port %d is in use by another sign-in. Finish or cancel that one, then try again." = "Sign-in not opened: port %d is in use by another sign-in. Finish or cancel that one, then try again.";
+
+/* guest URL open prompt */
+"Open a Page from the Workspace?" = "Open a Page from the Workspace?";
+
+/* guest URL open prompt: workspace name, URL */
+"Something in “%1$@” wants to open this page in your browser:\n\n%2$@\n\nOpen it only if you expect it: a page can lead your browser to services on this Mac or your network." = "Something in “%1$@” wants to open this page in your browser:\n\n%2$@\n\nOpen it only if you expect it: a page can lead your browser to services on this Mac or your network.";
+
+/* guest URL open prompt: URL */
+"Something in a workspace wants to open this page in your browser:\n\n%@\n\nOpen it only if you expect it: a page can lead your browser to services on this Mac or your network." = "Something in a workspace wants to open this page in your browser:\n\n%@\n\nOpen it only if you expect it: a page can lead your browser to services on this Mac or your network.";
+
+/* guest URL open prompt */
+"Open in Browser" = "Open in Browser";
+
+/* beautified: the guest has gone silent */
+"This workspace isn't responding" = "This workspace isn't responding";
+
+/* beautified: the guest has gone silent */
+"It may be out of memory. What's shown here may be out of date." = "It may be out of memory. What's shown here may be out of date.";
+"Show this session's terminal (⌥⌘U)" = "Show this session's terminal (⌥⌘U)";
+
+/* Suspend refused for lack of disk space */
+"Couldn't suspend “%@”: the disk is almost full." = "Couldn't suspend “%@”: the disk is almost full.";
+"The workspace is still running." = "The workspace is still running.";

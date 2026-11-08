@@ -39,7 +39,10 @@ final class AgentSessionEngine {
         self.store = store
         self.delegate = delegate
         // A session that leaves the store takes its transcript copy along.
-        store.onRemove = { [weak self] id in self?.transcripts.remove(id) }
+        store.onRemove = { [weak self] id in
+            self?.transcripts.remove(id)
+            TranscriptSearchIndex.shared.forget(id)   // its saved copy of the conversation too
+        }
         // A new agent run in an ended session's tab became a session of its
         // own: the window showing the old one follows the run.
         store.onSucceeded = { [weak self] old, new in
@@ -244,6 +247,15 @@ final class AgentSessionEngine {
             if $0.launchingSince == nil { $0.launchingSince = Date(); $0.launchBaselineIndex = nil }
         }
         BACDebug.log("sessions", "resume “\(s.title)”\(message == nil ? "" : " with a message")")
+        // Turned away for lack of memory before it ever started: this is that
+        // start again, opening message, attachments and all — a resume has no
+        // conversation to pick up, and would lose them.
+        if let refused = refusedLaunches.removeValue(forKey: id) {
+            let opening = [refused.prompt, message ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            launch(id, prompt: opening, flags: refused.flags, worktreeSlug: refused.worktreeSlug,
+                   attachments: refused.attachments, remotely: remotely)
+            return
+        }
         /// The resume didn't open a tab of its own (the agent was there, or
         /// it was relaunched in its tab): no launch to wait for.
         func settled() {
@@ -292,6 +304,14 @@ final class AgentSessionEngine {
                         self.holdForAgent(id, message, target: target, window: w)
                     }
                 } else {
+                    // Starting it again costs what any new agent does. What
+                    // the user just said stays for their next try.
+                    let message = message ?? self.refusedMessages.removeValue(forKey: id)
+                    if let refusal = self.memoryRefusal(for: s) {
+                        if let message { self.refusedMessages[id] = message }
+                        self.store.mutate(id) { $0.lastError = refusal }
+                        return
+                    }
                     // The agent exited, its shell is still there: relaunch
                     // in place so the conversation history is right at hand.
                     // Codex without a known conversation: its exit line names
@@ -642,6 +662,38 @@ final class AgentSessionEngine {
 
     /// `worktreeSlug`: branch the folder into a worktree (the guest's
     /// worktree-create) instead of opening the agent in it (agent-tab).
+    /// A start turned away for lack of memory, as asked for: what a retry needs.
+    private struct RefusedLaunch {
+        var prompt: String
+        var flags: String
+        var worktreeSlug: String?
+        var attachments: [DroppedFile]
+    }
+    private var refusedLaunches: [UUID: RefusedLaunch] = [:]
+    /// What the user said to an exited agent that couldn't be restarted.
+    private var refusedMessages: [UUID: String] = [:]
+
+    /// Why one more agent shouldn't start on `s`'s workspace, in the user's
+    /// words; nil if it fits. Only a VM whose guest reported recently can say
+    /// no: an attached machine, or one just booted, is let through as before.
+    private func memoryRefusal(for s: AgentSession, now: Date = Date()) -> String? {
+        if delegate?.runningSessions[s.profileID]?.guestUnresponsive == true {
+            return NSLocalizedString("This workspace isn't responding", comment: "beautified: the guest has gone silent")
+        }
+        guard let vm = delegate?.runningSessions[s.profileID], let at = vm.vmStatsAt,
+              now.timeIntervalSince(at) < 15 else { return nil }
+        let others = store.sessions.filter {
+            $0.profileID == s.profileID && $0.id != s.id && !$0.isDeleted && !$0.hasEnded
+                && ($0.windowIndex != nil || $0.isLaunching)
+        }
+        let verdict = MemoryAdmission.decide(
+            GuestMemorySnapshot(availableKB: vm.vmMemTotalKB - vm.vmMemUsedKB, totalKB: vm.vmMemTotalKB,
+                                pressureSome: vm.vmMemPressureSome, pressureFull: vm.vmMemPressureFull),
+            otherAgents: others.count,
+            launchingNow: others.filter { $0.isLaunching }.count)
+        return MemoryAdmission.refusal(verdict)
+    }
+
     private func launch(_ id: UUID, prompt: String, flags: String, alreadyUp: Bool = false,
                         worktreeSlug: String? = nil, attachments: [DroppedFile] = [],
                         remotely: Bool = false) {
@@ -659,6 +711,13 @@ final class AgentSessionEngine {
                     fail(NSLocalizedString("The workspace did not start in time", comment: "session start"))
                     return
                 }
+            }
+            if let refusal = self.memoryRefusal(for: s) {
+                BACDebug.log("sessions", "“\(s.title)” not started: \(refusal)")
+                self.refusedLaunches[id] = RefusedLaunch(prompt: prompt, flags: flags, worktreeSlug: worktreeSlug,
+                                                         attachments: attachments)
+                fail(refusal)
+                return
             }
             // Dropped files land in the machine before the agent starts, and
             // ride along as paths — the same shape a drop in the chat sends,
@@ -1875,6 +1934,14 @@ final class AgentSessionEngine {
     /// `remotely` for a fat client's click: the start's prompts go to that
     /// client (`PendingPromptBroker`), never a modal on this Mac. Time the
     /// client spends on such a prompt doesn't count against the boot.
+    /// Whether a boot wait goes on: within its deadline; past it, while the
+    /// guest's sentry was loading within `settleGrace`, up to the cap.
+    static func bootGoesOn(now: Date, deadline: Date, sentryCap: Date, lastLoading: Date?) -> Bool {
+        if now < deadline { return true }
+        guard now < sentryCap, let last = lastLoading else { return false }
+        return now < last.addingTimeInterval(BootBudget.settleGrace)
+    }
+
     func ensureUp(_ profileID: UUID, quietly: Bool = false, remotely: Bool = false) async -> Bool {
         guard let delegate else { return false }
         if (try? await delegate.guestExec(profileID: profileID, command: "true", timeout: 5)) != nil {
@@ -1892,9 +1959,20 @@ final class AgentSessionEngine {
         }
         defer { pendingBoots.remove(profileID) }
         var deadline = Date().addingTimeInterval(Self.bootTimeout)
+        // A guest still loading a required kernel sentry is still booting:
+        // waited out up to the sentry's worst case (BootBudget.workspace).
+        let sentryCap = Date().addingTimeInterval(Self.bootTimeout + KernelSentryService.loadBudget)
         // Cancelled, the sleep throws at once: without this check the loop
         // execs into the machine back to back until the boot timeout.
-        while Date() < deadline, !Task.isCancelled {
+        // When the guest last said its sentry was loading: past the deadline
+        // the boot goes on while it does, and `settleGrace` after (the server
+        // it then starts) — as BootBudget, sampled every turn.
+        var lastLoading: Date?
+        while !Task.isCancelled {
+            let now = Date()
+            if BootBudget.sentryLoading(profileID) { lastLoading = now }
+            guard Self.bootGoesOn(now: now, deadline: deadline, sentryCap: sentryCap, lastLoading: lastLoading)
+            else { break }
             try? await Task.sleep(nanoseconds: Self.bootPollInterval)
             if remotely, PendingPromptBroker.shared.hasPending(profileID: profileID) {
                 deadline = Date().addingTimeInterval(Self.bootTimeout)

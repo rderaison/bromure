@@ -59,13 +59,22 @@ public struct TokenMap: Sendable {
         /// exactly like an OpenShell placeholder outside its endpoint binding.
         public let paths: [String]
 
+        /// The 1Password reference `real` was resolved from (the refresher
+        /// sets it; on a blank too, which `isPlaceholder` still marks as
+        /// unresolved), nil for a value given as is. A live refresh carries a
+        /// resolved secret only to the same reference: a placeholder fake
+        /// (`openshell:resolve:env:VAR`) stays the same whatever the secret.
+        public let resolvedFrom: String?
+
         public init(fake: String, real: String, host: String? = nil,
                     header: Header = .authorization,
                     body: Bool = false,
                     acceptSiblings: Bool = false,
                     consentCredentialID: String? = nil,
                     consentDisplayName: String? = nil,
-                    paths: [String] = []) {
+                    paths: [String] = [],
+                    resolvedFrom: String? = nil) {
+            self.resolvedFrom = resolvedFrom
             self.paths = paths
             self.fake = fake
             self.real = real
@@ -76,9 +85,57 @@ public struct TokenMap: Sendable {
             self.consentCredentialID = consentCredentialID
             self.consentDisplayName = consentDisplayName
         }
+
+        /// This entry with another real value (resolved from `resolvedFrom`,
+        /// if a 1Password reference), everything else kept.
+        public func withReal(_ real: String, resolvedFrom: String? = nil) -> Entry {
+            Entry(fake: fake, real: real, host: host, header: header, body: body,
+                  acceptSiblings: acceptSiblings, consentCredentialID: consentCredentialID,
+                  consentDisplayName: consentDisplayName, paths: paths, resolvedFrom: resolvedFrom)
+        }
+
+        /// A real value a refresher fills in later: an exec plugin's
+        /// (empty until it first runs) or a 1Password reference.
+        var isPlaceholder: Bool { real.isEmpty || OnePasswordCLI.reference(in: real) != nil }
     }
 
     public var entries: [Entry]
+
+    /// A live refresh's map: `fresh` (re-minted from the profile) merged
+    /// over `current` (what the proxy holds). A fresh entry whose real is
+    /// still a placeholder takes the real value `current` already has for
+    /// that fake and host -- the exec poller or 1Password loop resolved it
+    /// -- instead of publishing the placeholder: an empty bearer to the
+    /// cluster (or the `op://` literal) until the refresher next ran
+    /// (Finding CWE-670, "Live refresh publishes an empty Kubernetes exec
+    /// token before the plugin runs"). Its consent metadata is the fresh
+    /// one's. Entries whose fakes weren't reissued stay, so a process still
+    /// holding an old fake finishes its work.
+    /// A 1Password reference takes only the secret resolved from that same
+    /// reference: a fake that doesn't change with the secret (an OpenShell
+    /// placeholder) kept the old secret when the credential became a new
+    /// `op://` value (Finding CWE-670, "Live merge keeps the previous secret
+    /// when a credential becomes an op:// reference"). An exec placeholder's
+    /// fake is reused only for the same plugin and host, so it carries.
+    public static func liveMerge(fresh: [Entry], current: [Entry]) -> TokenMap {
+        let freshFakes = Set(fresh.map(\.fake))
+        let carried = fresh.map { e -> Entry in
+            guard e.isPlaceholder else { return e }
+            if let ref = OnePasswordCLI.reference(in: e.real) {
+                // This reference's own resolved secret, not the first entry
+                // that shares the fake (another credential's, under an
+                // OpenShell placeholder).
+                guard let held = current.first(where: {
+                    $0.fake == e.fake && $0.host == e.host && !$0.isPlaceholder && $0.resolvedFrom == ref
+                }) else { return e }
+                return e.withReal(held.real, resolvedFrom: ref)
+            }
+            guard let held = current.first(where: { $0.fake == e.fake && $0.host == e.host && !$0.isPlaceholder })
+            else { return e }
+            return e.withReal(held.real, resolvedFrom: held.resolvedFrom)
+        }
+        return TokenMap(entries: carried + current.filter { !freshFakes.contains($0.fake) })
+    }
 
     public init(entries: [Entry] = []) {
         self.entries = entries
@@ -207,7 +264,7 @@ public final class TokenSwapper: @unchecked Sendable {
     /// the connection until the user (or a live grant) decides.
     static let openShellPlaceholderPrefix = "openshell:resolve:env:"
 
-    public func swap(rawRequest: Data, host: String, profileID: UUID,
+    public func swap(rawRequest: Data, host: String, port: Int? = nil, profileID: UUID,
                      placeholderBody: Bool = false) async -> SwapResult {
         // Read the map through a non-async helper so NSLock never sits
         // across an `await` (Swift 6 forbids it).
@@ -240,7 +297,7 @@ public final class TokenSwapper: @unchecked Sendable {
             if let h = entry.host, !h.isEmpty {
                 let matched = entry.acceptSiblings
                     ? Self.hostMatchesScopeFamily(host: host, scope: h)
-                    : Self.hostMatchesScope(host: host, scope: h)
+                    : Self.hostMatchesScope(host: host, port: port, scope: h)
                 if !matched && !sessionAllowed { continue }
             }
 
@@ -581,9 +638,12 @@ public final class TokenSwapper: @unchecked Sendable {
             // family match so a token minted for `api.anthropic.com`
             // doesn't trip a compromise alert when it appears on
             // `mcp-tools.anthropic.com`. Everything else stays strict.
+            // A port-scoped fake (a kube API on :6443) on its own host but
+            // another port goes out unswapped: useless there, not a leak.
+            let scopeHost = Self.splitScope(scope).host
             let matched = entry.acceptSiblings
-                ? Self.hostMatchesScopeFamily(host: host, scope: scope)
-                : Self.hostMatchesScope(host: host, scope: scope)
+                ? Self.hostMatchesScopeFamily(host: host, scope: scopeHost)
+                : Self.hostMatchesScope(host: host, scope: scopeHost)
             if matched { continue }
             leaks.append(CompromiseLeak(
                 fakeTokenPreview: Self.preview(entry.fake),
@@ -625,9 +685,45 @@ public final class TokenSwapper: @unchecked Sendable {
     /// Case-insensitive. Substring matching is intentionally NOT used —
     /// see the security note on `TokenMap.Entry.host`.
     static func hostMatchesScope(host: String, scope: String) -> Bool {
-        let h = host.lowercased()
-        let s = scope.lowercased()
+        // An IPv6 literal compares unbracketed: CONNECT's authority gives
+        // `[2001:db8::1]`, a URL's host and a peer address `2001:db8::1`.
+        let h = HostAuthority.bare(host)
+        let s = HostAuthority.bare(scope)
         return h == s || h.hasSuffix("." + s)
+    }
+
+
+    /// The swap's match: a `host:port` scope (a kubeconfig server, a docker
+    /// registry) names its host and the port the connection must be dialed
+    /// on -- the proxy's host is a bare name (CONNECT's host before the port,
+    /// or the SNI), so comparing it with the whole scope never matched and
+    /// the fake went upstream (Finding CWE-670, "Kube bearer and exec tokens
+    /// are scoped to host:port, so the proxy never injects them"). Two
+    /// contexts on one name and different ports keep their own tokens. An
+    /// unknown port matches no port-scoped entry; a bare scope, any port.
+    static func hostMatchesScope(host: String, port: Int?, scope: String) -> Bool {
+        let (scopeHost, scopePort) = splitScope(scope)
+        if let scopePort, scopePort != port { return false }
+        return hostMatchesScope(host: host, scope: scopeHost)
+    }
+
+    /// `host:port` → (host, port); a bare host, or an IPv6 literal's colons,
+    /// → (scope, nil). A bracketed IPv6 authority (`[2001:db8::1]:6443`, what
+    /// `KubeconfigEntry.tokenScope` writes) → its literal, unbracketed, and
+    /// its port; a bracketed literal alone → (literal, nil).
+    static func splitScope(_ scope: String) -> (host: String, port: Int?) {
+        if scope.hasPrefix("["), let close = scope.firstIndex(of: "]") {
+            let literal = String(scope[scope.index(after: scope.startIndex)..<close])
+            let rest = scope[scope.index(after: close)...]
+            if rest.isEmpty { return (literal, nil) }
+            guard rest.hasPrefix(":"), let port = Int(rest.dropFirst()), (1...65535).contains(port)
+            else { return (scope, nil) }
+            return (literal, port)
+        }
+        guard let colon = scope.lastIndex(of: ":"), !scope[..<colon].contains(":"),
+              let port = Int(scope[scope.index(after: colon)...]), (1...65535).contains(port)
+        else { return (scope, nil) }
+        return (String(scope[..<colon]), port)
     }
 
     /// Relaxed `hostMatchesScope` for compromise detection only.

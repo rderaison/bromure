@@ -36,6 +36,9 @@ public final class MitmEngine {
     /// requests and re-signs with material that lives only on the host.
     /// See `AWSResigner` for the threat model.
     public let awsResigner: AWSResigner
+    /// Rewrites the responses of calls that issue a credential; see
+    /// `CredentialMint`. The app sets its `sink` to save what it mints.
+    public let credentialMinter: CredentialMinter
     public let consent: ConsentBroker
     /// Per-profile, per-scope consent for the `.promptOnWrite`
     /// guardrails mode. Lives alongside the credential `consent`
@@ -73,6 +76,12 @@ public final class MitmEngine {
     /// re-resolve op-sourced credentials every 120 s and update the swap map
     /// in place. Cancelled in `unregister(profileID:)`.
     public let opRefresher = OnePasswordRefresher()
+    /// The exec contexts the poller runs per workspace, so a live refresh
+    /// can keep their fakes (`KubeconfigMaterializer.materialize(reusingExec:)`).
+    private var kubeExecContexts: [UUID: [KubeconfigMaterializer.ExecContext]] = [:]
+    public func kubeExecContexts(for profileID: UUID) -> [KubeconfigMaterializer.ExecContext] {
+        kubeExecContexts[profileID] ?? []
+    }
 
     /// Per-profile trace level + session id, set by ACAppDelegate at
     /// session launch. The HTTPProxy connection looks these up to
@@ -399,6 +408,7 @@ public final class MitmEngine {
                 ofItemAtPath: saltURL.path)
             self.fakeTokenSalt = fresh
         }
+        self.credentialMinter = CredentialMinter(salt: fakeTokenSalt, swapper: swapper, awsCreds: awsCreds)
     }
 
     /// Wire vsock listeners on the VM's socket device. Call once per
@@ -427,6 +437,7 @@ public final class MitmEngine {
         }
         // Claude subscription auth: one closure lets the proxy reach the shared
         // store (bogus-key lookup) + refresher (live access token).
+        HTTPMitmConnection.credentialMinterProvider = { [weak self] in self?.credentialMinter }
         HTTPMitmConnection.claudeSubscriptionProvider = { [weak self] in
             guard let self else { return nil }
             return (self.claudeSubscriptionStore, self.claudeRefresher)
@@ -501,6 +512,14 @@ public final class MitmEngine {
         MitmTasks.spawn { [weak self] in
             guard let self else { close(appFD); return }
 
+            // A frame the guest addressed to loopback / link-local reaches
+            // the switch only if it was forged; never dial the Mac's own.
+            if let ip = OpenShellPolicy.IPAddress(destIP), UpstreamPinning.isAlwaysBlocked(ip) {
+                SupplyChainLog.shared.record(
+                    "[firewall] ✗ deny tcp \(destIP):\(destPort) — always-blocked address (\(profileID.uuidString.prefix(8)))")
+                close(appFD); return
+            }
+
             // Strict sandbox: ask the guest's root attestor which executable
             // opened this connection (by its source port), before any policy
             // decision. No answer = no identity = only provider rules apply.
@@ -528,6 +547,7 @@ public final class MitmEngine {
             if plainHTTP {
                 let peeked = Self.peekHTTPHost(fd: appFD)
                 let host = peeked ?? destIP
+                BinaryIdentityService.shared.noteHost(identity, profileID: profileID, host: peeked, port: destPort)
                 let strict80 = self.guardrailsConfig(for: profileID)?.strictCredentials ?? false
                 var shouldSplice = !strict80 && PassthroughList.current().matches(host)
                 // `policy.local` on its reserved address: the advisor, answered
@@ -542,15 +562,19 @@ public final class MitmEngine {
                                           port: UInt16(truncatingIfNeeded: destPort), identity: identity) {
                     case .deny:
                         if EgressReportDeduper.shared.shouldReport(profileID: profileID, host: host,
-                                                                   port: destPort, denied: true) {
+                                                                   port: destPort, denied: true, exe: identity?.exe) {
                         SupplyChainLog.shared.record(
                             "[firewall] ✗ deny tcp \(host):\(destPort) (\(profileID.uuidString.prefix(8)))")
                         BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall",
                             eventData: ["action": .string("deny"), "proto": .string("tcp"),
                                         "host": .string(host), "port": .int(destPort), "layer": .string("l4"),
-                                        "dst_ip": .string(destIP),
+                                        "dst_ip": .string(destIP), "exe": .of(identity?.exe),
                                         "rule": .of(policy.firstMatch(ip: nil, hostnames: [host], proto: .tcp,
                                                                       port: UInt16(truncatingIfNeeded: destPort))?.text),
+                                        "reason": .of(identity.flatMap {
+                                            policy.identityDenialReason(hostnames: peeked.map { [$0] } ?? [], ip: destAddr,
+                                                                        port: UInt16(truncatingIfNeeded: destPort), exe: $0.exe)
+                                        }),
                                         "by_policy": .bool(true)])
                         }
                         close(appFD); return
@@ -593,6 +617,7 @@ public final class MitmEngine {
             // destination address) instead of letting them fail open: its rules
             // are default-deny, and the switch deferred these flows to us.
             let sniHost: String? = { if case .sni(let s) = decision { return s }; return nil }()
+            BinaryIdentityService.shared.noteHost(identity, profileID: profileID, host: sniHost, port: destPort)
             if let policy = self.guardrailsConfig(for: profileID)?.egressPolicy,
                sniHost != nil || policy.openShell != nil {
                 switch policy.verdict(ip: policy.openShell != nil ? destAddr : nil,
@@ -601,16 +626,22 @@ public final class MitmEngine {
                 case .deny:
                     let label = sniHost ?? destIP
                     if EgressReportDeduper.shared.shouldReport(profileID: profileID, host: label,
-                                                               port: destPort, denied: true) {
+                                                               port: destPort, denied: true, exe: identity?.exe) {
                     SupplyChainLog.shared.record(
                         "[firewall] ✗ deny tcp \(label):\(destPort) (\(profileID.uuidString.prefix(8)))")
                     BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall",
                         eventData: ["action": .string("deny"), "proto": .string("tcp"),
                                     "host": .string(label), "port": .int(destPort), "layer": .string("sni"),
-                                    "dst_ip": .string(destIP),
+                                    "dst_ip": .string(destIP), "exe": .of(identity?.exe),
                                     "rule": .of(policy.firstMatch(ip: nil, hostnames: sniHost.map { [$0] } ?? [],
                                                                   proto: .tcp,
                                                                   port: UInt16(truncatingIfNeeded: destPort))?.text),
+                                    // Allowed but not for this program (binaries enforced): which
+                                    // rule, which program -- not "default policy".
+                                    "reason": .of(identity.flatMap {
+                                        policy.identityDenialReason(hostnames: sniHost.map { [$0] } ?? [], ip: destAddr,
+                                                                    port: UInt16(truncatingIfNeeded: destPort), exe: $0.exe)
+                                    }),
                                     "by_policy": .bool(true)])
                     }
                     close(appFD); return
@@ -736,6 +767,37 @@ public final class MitmEngine {
         }
     }
 
+    /// Hand the proxy what a workspace's kubeconfigs need on the wire: the
+    /// real client identities (upstream mTLS), each cluster's own CA (the
+    /// only anchor its API server is checked against), and the exec-plugin
+    /// pollers. Replaces whatever the workspace had, so an entry added,
+    /// edited or removed while the VM runs takes effect at once.
+    ///
+    /// The launch path did all of this and the live credential refresh only
+    /// the token swaps: a kubeconfig imported into a running workspace got
+    /// its YAML and fakes but no CA ("signed by a CA the host running
+    /// Bromure AC does not trust") and no client certificate.
+    public func applyKubeMaterial(_ mat: KubeconfigMaterializer.Materialized, profileID: UUID) {
+        kubeExecContexts[profileID] = mat.execContexts.isEmpty ? nil : mat.execContexts
+        Self.applyKubeMaterial(mat, profileID: profileID, identities: clientIdentities,
+                               clusterCAs: clusterCAs, poller: execPoller, swapper: swapper)
+    }
+
+    static func applyKubeMaterial(_ mat: KubeconfigMaterializer.Materialized, profileID: UUID,
+                                  identities: ClientIdentityRegistry, clusterCAs: ClusterCATrustRegistry,
+                                  poller: ExecCredentialPoller, swapper: TokenSwapper) {
+        // Each registry swapped in one locked step: a handshake on the
+        // proxy's queue never sees the workspace cleared mid-rebuild.
+        identities.replaceAll(mat.clientIdentities.map {
+            (host: $0.host, entry: .init(identity: $0.identity, consentCredentialID: $0.consentCredentialID,
+                                         consentDisplayName: $0.consentDisplayName))
+        }, for: profileID)
+        clusterCAs.replaceAll(mat.clusterCAs.map { (pem: $0.caPEM, host: $0.host) }, for: profileID)
+        // Unchanged contexts keep their poller (no second run of the same
+        // plugin racing the first); changed ones restart, removed ones stop.
+        poller.sync(mat.execContexts, profileID: profileID, swapper: swapper)
+    }
+
     public func unregister(profileID: UUID) {
         listenerHolders.removeValue(forKey: profileID)
         // Kill this workspace's signing oracle along with its key maps.
@@ -751,7 +813,8 @@ public final class MitmEngine {
         awsCreds.clearCredentials(for: profileID)
         clientIdentities.clearAll(for: profileID)
         clusterCAs.clearAll(for: profileID)
-        execPoller.stopAll()
+        execPoller.stopAll(profileID: profileID)
+        kubeExecContexts[profileID] = nil
         opRefresher.stop(profileID: profileID)
         // Drop any consent grants the user issued during this session
         // — "Allow for the rest of the session" must not survive a

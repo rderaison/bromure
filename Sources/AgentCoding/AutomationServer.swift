@@ -132,13 +132,14 @@ final class ACAutomationServer {
     /// `POST /tasks/{id}/answer`, answered once the board has actually
     /// handed the answer to the agent (`{ok}`), or refused it (`{ok: false,
     /// error}`) — not before, so the client keeps a refused answer's text.
-    var onTaskAnswer: ((_ id: UUID, _ body: [String: Any]) async -> [String: Any])?
+    /// Main-actor: the handler reads and writes the (main-actor) task store.
+    var onTaskAnswer: (@MainActor (_ id: UUID, _ body: [String: Any]) async -> [String: Any])?
 
     /// The answer route's reply, on the connection's thread: the handler's
     /// verdict, once it has one (on the main actor). No deadline: a reply
     /// cut short while the delivery goes on (its prompt-injection scan, the
     /// post) told the client "refused" for an answer that then went.
-    nonisolated static func awaitTaskAnswer(_ answer: @escaping (UUID, [String: Any]) async -> [String: Any],
+    nonisolated static func awaitTaskAnswer(_ answer: @escaping @MainActor (UUID, [String: Any]) async -> [String: Any],
                                             id: UUID, body: [String: Any]) -> [String: Any] {
         final class Box: @unchecked Sendable { var r: [String: Any] = [:] }
         let box = Box()
@@ -205,7 +206,7 @@ final class ACAutomationServer {
     // docker-style VM control plane (CLI). Each returns plain dicts/bools so
     // the server stays free of app types.
     var onListVMs: (() -> [[String: Any]])?
-    var onStopVM: ((_ idOrName: String, _ action: String) async -> Bool)?
+    var onStopVM: ((_ idOrName: String, _ action: String) async -> (found: Bool, refusal: String?))?
     var onAttachVM: ((_ idOrName: String) async -> Bool)?
     /// Create (boot) a VM from a profile ref or inline spec + mounts. Returns
     /// the new VM's info dict, or nil on failure.
@@ -224,6 +225,11 @@ final class ACAutomationServer {
     /// policy advisor's pending proposals. Called on the server thread.
     var onProfileProposals: ((_ idOrName: String, _ method: String, _ sub: [String],
                               _ body: [String: Any]) -> (status: Int, body: [String: Any]))?
+    /// `POST /profiles/{id}/openshell-allow {host, port, exe?}` and
+    /// `POST /profiles/{id}/sandbox-path {path, readWrite}`: the Sandbox
+    /// drawer's one-click decisions, from a fat client.
+    var onProfileSandboxDecision: ((_ idOrName: String, _ method: String, _ sub: [String],
+                                    _ body: [String: Any]) -> (status: Int, body: [String: Any]))?
     /// `/profiles/{id}/policy/revisions[/{n}]`: the workspace's saved policy
     /// versions. Called on the server thread.
     var onProfilePolicyRevisions: ((_ idOrName: String, _ method: String, _ sub: [String],
@@ -232,6 +238,8 @@ final class ACAutomationServer {
     /// where they live here (sized off the main thread by the route).
     var onDescribeStorage: ((_ idOrName: String) -> ProfileStorageContext?)?
     var onDeleteProfile: ((_ idOrName: String) -> [String: Any])?
+    /// POST /profiles/{id}/compromised {"action": "wipe" | "clear"}.
+    var onCompromise: ((_ idOrName: String, _ action: String) -> [String: Any])?
     /// Full-fidelity Profile JSON (secrets blanked) for the `workspaces edit`
     /// round-trip + the TUI raw-JSON hatch. nil when the workspace is unknown.
     var onExportProfile: ((_ idOrName: String) -> [String: Any]?)?
@@ -244,7 +252,11 @@ final class ACAutomationServer {
     /// POST /profiles/{id}/firewall {rules}: a fat client's firewall editor
     /// puts its rules in force as they're edited (saved and applied live).
     /// nil: not found or the rules don't parse.
-    var onCommitFirewall: ((_ id: String, _ rules: String) -> Bool?)?
+    var onCommitFirewall: ((_ id: String, _ rules: String) -> FirewallCommitResult?)?
+    /// POST /profiles/{id}/firewall-edit {op, …}: ONE edit, applied on the
+    /// main thread to the rules in force then (a fat client's drawer). nil:
+    /// no such workspace; else whether the rules changed.
+    var onFirewallEdit: ((_ id: String, _ edit: FirewallRuleActions.Edit) -> FirewallCommitResult?)?
     /// POST /profiles/{id}/squelch {enabled}: Squelch on or off for a
     /// workspace (saved, applies to its next model request). false: no such
     /// workspace.
@@ -296,6 +308,17 @@ final class ACAutomationServer {
     /// Recent Security Timeline rows for the fat-client mirror (the security
     /// engines run host-side, so the client can't build this itself).
     var onSecurityTimeline: (() -> [[String: Any]])?
+    /// The oldest timeline row this host still holds (epoch seconds), nil with none.
+    var onSecurityTimelineOldest: (() -> Double?)?
+    /// The first row the timeline holds, by its number, and the run those
+    /// numbers belong to: what a fat client prunes its fetched rows by.
+    var onSecurityTimelineRetention: (() -> (oldestSeq: Int?, epoch: String))?
+    /// A JSON value for an optional number: the number, or null (never a
+    /// boxed Optional, which JSONSerialization refuses).
+    nonisolated static func jsonNumberOrNull(_ v: Double?) -> Any { v.map { $0 as Any } ?? NSNull() }
+    /// A fat client's Security window: the host's timeline rows for the
+    /// last N hours (0 = all it holds), as many as its own window counts.
+    var onSecurityHistory: ((Int) -> [[String: Any]])?
     /// Local-model management for the fat client: the SERVER's unified memory
     /// (for the RAM-fit gate), which models are installed there, and any
     /// in-flight download state — the engine + downloads run host-side, so the
@@ -343,9 +366,14 @@ final class ACAutomationServer {
     /// the throwaway VM's IP + loopback callback port), or nil. The fat client
     /// opens the URL in ITS browser and tunnels the callback back.
     var onPendingRegistration: (() -> [String: Any]?)?
+    /// The last client-initiated registration's outcome, kept a while after
+    /// it ended (`RemoteRegistrationBroker.endedDict`).
+    var onEndedRegistration: (() -> [String: Any]?)?
+    var onEndedRegistrations: (() -> [[String: Any]])?
     /// Start a subscription registration on this host for a remote client.
     /// (provider, optional profile id) -> ok.
-    var onBeginRegistration: ((_ provider: String, _ profileID: String?) -> Bool)?
+    /// Nil when the run is under way, else why it was refused.
+    var onBeginRegistration: ((_ provider: String, _ profileID: String?) -> String?)?
     /// Log a subscription out on this host for a remote client: the
     /// workspace's own sign-in if it has one, else the shared one.
     /// (provider, optional profile id) -> ok.
@@ -598,8 +626,11 @@ final class ACAutomationServer {
 
         // Console-presence: a fat client stamps every /state poll with its
         // user's idle time; the browser-MCP bridge routes agent browser
-        // streams to whichever console was used last.
-        if let r = headerBlock.lowercased().range(of: "x-bromure-console-idle-ms:") {
+        // streams to whichever console was used last. Only on the owner-only
+        // socket (the one `/state` answers on): from the loopback TCP listener
+        // any process could claim a fat client, and consent prompts would go
+        // to it instead of the local panel.
+        if isTrustedLocal, let r = headerBlock.lowercased().range(of: "x-bromure-console-idle-ms:") {
             let ms = Int(headerBlock.lowercased()[r.upperBound...]
                 .drop(while: { $0 == " " }).prefix(while: { $0.isNumber })) ?? Int.max / 2
             ConsolePresence.shared.noteRemote(idleMs: ms)
@@ -630,12 +661,17 @@ final class ACAutomationServer {
         // Read in: what follows (a subscription, a terminal, a machine link
         // waiting for its verb) reads as long as its stream lives.
         Self.setReceiveTimeout(fd, 0)
-        route(fd: fd, method: method, path: path, bodyJSON: bodyJSON, acceptGzip: acceptGzip)
+        // A client that merges sections gets only those that changed; an
+        // older one (no header) the whole state each time, as before. Only a
+        // flag here: the route's owner-only guard decides who gets a feed.
+        let stateDelta = headerBlock.range(of: "x-bromure-state-delta: 1", options: .caseInsensitive) != nil
+        route(fd: fd, method: method, path: path, bodyJSON: bodyJSON, acceptGzip: acceptGzip, stateDelta: stateDelta)
     }
 
     // MARK: - Routing
 
-    private func route(fd: Int32, method: String, path: String, bodyJSON: [String: Any], acceptGzip: Bool) {
+    private func route(fd: Int32, method: String, path: String, bodyJSON: [String: Any], acceptGzip: Bool,
+                       stateDelta: Bool = false) {
         // Local shadow so every `sendResponse` in this switch honors the client's
         // gzip capability without threading a flag through ~50 call sites. The
         // real 4-arg method is reached via `self.sendResponse`.
@@ -756,6 +792,16 @@ final class ACAutomationServer {
                 sendResponse(fd: fd, status: 503, body: ["error": "unavailable"])
             }
 
+        // Sizes a workspace made here gets when it has none of its own — what
+        // a fat client's new-workspace editor shows (this Mac's free space and
+        // `vm.homeImageGB`, not the client's).
+        case ("GET", "/storage/defaults"):
+            guard debugEnabled || isTrustedLocal else {
+                sendResponse(fd: fd, status: 403, body: ["error": "Control endpoints require the local control socket"])
+                return
+            }
+            sendResponse(fd: fd, status: 200, body: ["homeImageGB": SessionDisk.newHomeDefaultGB()])
+
         case ("PUT", "/preferences"), ("PATCH", "/preferences"):
             guard debugEnabled || isTrustedLocal else {
                 sendResponse(fd: fd, status: 403, body: ["error": "Control endpoints require the local control socket"])
@@ -834,7 +880,7 @@ final class ACAutomationServer {
         // to a slow heartbeat; older clients keep polling /state.
         case ("GET", "/state/subscribe"):
             guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
-            handleStateSubscribe(fd: fd)
+            handleStateSubscribe(fd: fd, delta: stateDelta)
 
         case ("GET", "/squelch"):
             guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
@@ -843,6 +889,24 @@ final class ACAutomationServer {
         case ("GET", "/state"):
             guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
             sendResponse(fd: fd, status: 200, body: buildStateSnapshot())
+
+        // The fat client's Security window counts what this host's does:
+        // the live mirror in /state carries only the most recent rows.
+        case ("GET", let p) where p == "/security-timeline" || p.hasPrefix("/security-timeline?"):
+            guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
+            var hours = 24
+            if let q = p.split(separator: "?", maxSplits: 1).dropFirst().first {
+                for kv in q.split(separator: "&") {
+                    let pair = kv.split(separator: "=", maxSplits: 1)
+                    if pair.count == 2, pair[0] == "hours", let h = Int(pair[1]), h >= 0 { hours = h }
+                }
+            }
+            let (rows, epoch) = DispatchQueue.main.sync {
+                (self.onSecurityHistory?(hours) ?? [], self.onSecurityTimelineRetention?().epoch)
+            }
+            var body: [String: Any] = ["rows": rows]
+            if let epoch { body["epoch"] = epoch }   // which run the rows' numbers are from
+            sendResponse(fd: fd, status: 200, body: body)
 
         // Fat-client local-model management: download/cancel/discard/remove a
         // model ON THE SERVER (that's where the engine + downloads live). The
@@ -874,12 +938,23 @@ final class ACAutomationServer {
             guard !provider.isEmpty else {
                 sendResponse(fd: fd, status: 400, body: ["error": "Missing 'provider'"]); return
             }
-            let ok = DispatchQueue.main.sync {
-                self.onBeginRegistration?(provider, profileID) ?? false
+            // The run's id: the client finds how it ended under it in
+            // /state's `registrationEnded`.
+            // A refusal says why (no proxy, one already in flight): the
+            // client shows it rather than a retry that can't succeed.
+            let (refused, run) = DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    // Spelled out: `?.` would flatten "no handler" into "started".
+                    let refused: String?
+                    if let begin = self.onBeginRegistration { refused = begin(provider, profileID) }
+                    else { refused = "registration unavailable" }
+                    return (refused, refused == nil ? RemoteRegistrationBroker.shared.pending?.id.uuidString : nil)
+                }
             }
-            sendResponse(fd: fd, status: ok ? 202 : 409,
-                         body: ["ok": ok,
-                                "error": ok ? "" : "couldn't start registration (one may be in flight)"])
+            let ok = refused == nil
+            var reply: [String: Any] = ["ok": ok, "error": refused ?? ""]
+            if let run { reply["registration"] = run }
+            sendResponse(fd: fd, status: ok ? 202 : 409, body: reply)
 
         case ("POST", "/subscriptions/forget"):
             guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
@@ -1742,13 +1817,22 @@ final class ACAutomationServer {
         case "DELETE":
             let action = (bodyJSON["action"] as? String) ?? "shutdown"
             let semaphore = DispatchSemaphore(value: 0)
-            var ok = false
+            var result: (found: Bool, refusal: String?) = (false, nil)
             DispatchQueue.main.async {
-                Task { @MainActor in ok = await self.onStopVM?(id, action) ?? false; semaphore.signal() }
+                Task { @MainActor in
+                    result = await self.onStopVM?(id, action) ?? (false, nil)
+                    semaphore.signal()
+                }
             }
             semaphore.wait()
-            sendResponse(fd: fd, status: ok ? 200 : 404,
-                         body: ok ? ["status": "stopped"] : ["error": "VM not found"])
+            if !result.found {
+                sendResponse(fd: fd, status: 404, body: ["error": "VM not found"])
+            } else if let refusal = result.refusal {
+                // A suspend refused for lack of disk space: still running.
+                sendResponse(fd: fd, status: 409, body: ["error": refusal])
+            } else {
+                sendResponse(fd: fd, status: 200, body: ["status": "stopped"])
+            }
         case "GET":
             let vms = DispatchQueue.main.sync { self.onListVMs?() ?? [] }
             if let vm = vms.first(where: {
@@ -1852,6 +1936,28 @@ final class ACAutomationServer {
             }
             return
         }
+        if method == "POST", raw.hasSuffix("/compromised") {
+            let key = String(raw.dropLast("/compromised".count))
+            let id = key.removingPercentEncoding ?? key
+            let action = bodyJSON["action"] as? String ?? ""
+            let result = DispatchQueue.main.sync(execute: { self.onCompromise?(id, action) })
+                ?? ["ok": false, "error": "unavailable"]
+            sendResponse(fd: fd, status: (result["ok"] as? Bool) == true ? 200 : 409, body: result)
+            return
+        }
+        if method == "POST", raw.hasSuffix("/firewall-edit") {
+            let key = String(raw.dropLast("/firewall-edit".count))
+            guard let edit = FirewallRuleActions.Edit(wire: bodyJSON) else {
+                sendResponse(fd: fd, status: 400, body: ["error": "a valid edit (op insert|disable|enable|remove) required"])
+                return
+            }
+            let id = key.removingPercentEncoding ?? key
+            switch DispatchQueue.main.sync(execute: { self.onFirewallEdit?(id, edit) }) {
+            case .some(let result): sendFirewallResult(fd: fd, result)
+            case .none: sendResponse(fd: fd, status: 404, body: ["ok": false, "error": "unknown workspace"])
+            }
+            return
+        }
         if method == "POST", raw.hasSuffix("/firewall") {
             let key = String(raw.dropLast("/firewall".count))
             guard let rules = bodyJSON["rules"] as? String else {
@@ -1860,7 +1966,7 @@ final class ACAutomationServer {
             }
             let id = key.removingPercentEncoding ?? key
             switch DispatchQueue.main.sync(execute: { self.onCommitFirewall?(id, rules) }) {
-            case .some(let changed): sendResponse(fd: fd, status: 200, body: ["ok": true, "changed": changed])
+            case .some(let result): sendFirewallResult(fd: fd, result)
             case .none: sendResponse(fd: fd, status: 400, body: ["ok": false, "error": "unknown workspace or invalid rules"])
             }
             return
@@ -1874,6 +1980,7 @@ final class ACAutomationServer {
             switch sub.first {
             case "proposals": handler = onProfileProposals
             case "policy": handler = onProfilePolicyRevisions
+            case "openshell-allow", "sandbox-path": handler = onProfileSandboxDecision
             default: handler = nil
             }
             guard let handler else {
@@ -1904,6 +2011,9 @@ final class ACAutomationServer {
                     "hasHome": c.profileHomeURL != nil || c.profileHomeImageURL != nil,
                     "homeIsImage": c.profileHomeImageURL != nil,
                     "isRunning": c.isRunning,
+                    // What a home made here now gets (no image yet / erased):
+                    // this Mac's free space and setting, not the client's.
+                    "defaultHomeGB": SessionDisk.newHomeDefaultGB(),
                 ]
                 let iso = ISO8601DateFormatter()
                 if let v = c.baseImageVersion { body["baseVersion"] = v }
@@ -2497,7 +2607,10 @@ final class ACAutomationServer {
     /// automations + tasks + prompts. Shared by GET /state and the push loop.
     /// `supportsPush` tells a new client it can subscribe (see /state/subscribe)
     /// instead of polling; older clients ignore it and keep polling.
-    private func buildStateSnapshot() -> [String: Any] {
+    private func buildStateSnapshot() -> [String: Any] { stampedStateSnapshot().snapshot }
+
+    /// The snapshot, and when it was built: the same build, the same stamp.
+    private func stampedStateSnapshot() -> (snapshot: [String: Any], at: Date) {
         // Serve a recent cached build to any concurrent caller. Holding the lock
         // across the main.sync serializes builds too: a burst of subscribers waits
         // on the lock and then reuses the one fresh result instead of each firing
@@ -2511,7 +2624,7 @@ final class ACAutomationServer {
         let generation = Self.currentMutationGeneration
         if let cache = snapshotCache, snapshotCacheGeneration == generation,
            Date().timeIntervalSince(snapshotCacheAt) < 0.4 {
-            return cache
+            return (cache, snapshotCacheAt)
         }
         var snapshot: [String: Any] = DispatchQueue.main.sync {
             var d: [String: Any] = [
@@ -2529,11 +2642,20 @@ final class ACAutomationServer {
                 "pendingPrompts": self.onListPendingPrompts?() ?? [],
                 "subscriptions": self.onSubscriptionStatus?(nil) ?? [:],
                 "securityTimeline": self.onSecurityTimeline?() ?? [],
+                // The oldest row this host still holds: a fat client drops
+                // fetched history older than that (the host pruned it).
+                "securityTimelineOldest": Self.jsonNumberOrNull(self.onSecurityTimelineOldest?() ?? nil),
+                // The same, in the host's own order (a clock set back makes
+                // times go backwards): its first row's number, and whose.
+                "securityTimelineOldestSeq": (self.onSecurityTimelineRetention?().oldestSeq).map { $0 as Any } ?? NSNull(),
+                "securityTimelineEpoch": (self.onSecurityTimelineRetention?().epoch).map { $0 as Any } ?? NSNull(),
                 "localModels": self.onLocalModels?() ?? [:],
                 "kubeClusters": self.onListKubeClusters?() ?? ["clusters": [], "status": [:]],
             ]
             // Only present while a client-initiated registration is in flight.
             if let reg = self.onPendingRegistration?() { d["pendingRegistration"] = reg }
+            if let ended = self.onEndedRegistration?() { d["registrationEnded"] = ended }
+            if let ended = self.onEndedRegistrations?(), !ended.isEmpty { d["registrationsEnded"] = ended }
             // Only present on a server with the sessions-first home: an older
             // client ignores it, a newer client falls back to the classic
             // layout when it's missing.
@@ -2572,7 +2694,177 @@ final class ACAutomationServer {
         snapshotCache = snapshot
         snapshotCacheAt = Date()
         snapshotCacheGeneration = generation
-        return snapshot
+        return (snapshot, snapshotCacheAt)
+    }
+
+
+    // MARK: The push feed: one producer, any number of subscribers
+
+    /// One thread builds the state while anyone is subscribed; subscribers wait
+    /// for what it changed. Each section of the state (the VMs, the
+    /// delegations, the sessions…) is compared with the last build's, and a
+    /// change is one delta frame of the sections that changed: a VM's CPU
+    /// figure moving no longer resends every delegation and session. A client
+    /// that asks for deltas (`x-bromure-state-delta: 1`) is sent those; it
+    /// gets a whole frame to start from, as a keepalive, and whenever it fell
+    /// behind the deltas kept. An older client gets the whole state on every
+    /// change, as before. Whole frames are built only when one is sent.
+    private let feedCondition = NSCondition()
+    private var feedSeq = 0
+    /// The latest build, the change it's at, and its whole frame once built.
+    private var feedSnapshot: [String: Any]?
+    private var feedSnapshotSeq = 0
+    private var feedWhole: (seq: Int, frame: Data)?
+    /// Each section's comparable value in the latest build.
+    private var feedSections: [String: NSObject] = [:]
+    /// When the cached whole frame was built: a keepalive older than this is
+    /// rebuilt (a VM's uptime moves on in it).
+    private var feedWholeAt = Date.distantPast
+    /// The last deltas, by the change they make.
+    private var feedDeltas: [(seq: Int, frame: Data)] = []
+    private var feedSubscribers = 0
+    private var feedRunning = false
+    nonisolated static let feedDeltasKept = 16
+
+    private func feedSubscribe() {
+        feedCondition.lock()
+        feedSubscribers += 1
+        let start = !feedRunning
+        feedRunning = true
+        feedCondition.unlock()
+        if start {
+            let t = Thread { [weak self] in self?.feedLoop() }
+            t.name = "ac-state-feed"
+            t.start()
+        }
+    }
+
+    private func feedUnsubscribe() {
+        feedCondition.lock()
+        feedSubscribers -= 1
+        feedCondition.unlock()
+    }
+
+    private func feedLoop() {
+        while true {
+            feedCondition.lock()
+            if feedSubscribers <= 0 {
+                feedRunning = false
+                feedSnapshot = nil
+                feedWhole = nil
+                feedSections = [:]
+                feedDeltas = []
+                feedCondition.unlock()
+                return
+            }
+            let previous = feedSections
+            feedCondition.unlock()
+            autoreleasepool {
+                let snapshot = buildStateSnapshot()
+                let sections = Self.comparableSections(snapshot)
+                let (set, unset) = Self.changedSections(from: previous, to: sections)
+                feedCondition.lock()
+                feedSnapshot = snapshot
+                feedSections = sections
+                if !set.isEmpty || !unset.isEmpty || feedSnapshotSeq == 0 {
+                    feedSeq += 1
+                    feedSnapshotSeq = feedSeq
+                    feedWhole = nil
+                    feedCondition.unlock()
+                    let frame = Self.deltaFrame(snapshot: snapshot, set: set, unset: unset)
+                    feedCondition.lock()
+                    feedDeltas.append((feedSnapshotSeq, frame))
+                    if feedDeltas.count > Self.feedDeltasKept { feedDeltas.removeFirst(feedDeltas.count - Self.feedDeltasKept) }
+                    feedCondition.broadcast()
+                }
+                feedCondition.unlock()
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
+    /// Wait up to `timeout` for a change past `seq`; the change it's at now.
+    private func waitForFeed(after seq: Int, timeout: TimeInterval) -> Int {
+        feedCondition.lock()
+        defer { feedCondition.unlock() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while feedSeq <= seq {
+            if !feedCondition.wait(until: deadline) { break }
+        }
+        return feedSeq
+    }
+
+    /// The deltas that take a client from `seq` to now, in order; nil when
+    /// some are no longer kept (it needs a whole frame).
+    private func feedDeltas(after seq: Int) -> [Data]? {
+        feedCondition.lock()
+        defer { feedCondition.unlock() }
+        let wanted = feedDeltas.filter { $0.seq > seq }
+        guard let first = wanted.first, first.seq == seq + 1, wanted.last?.seq == feedSeq else { return nil }
+        return wanted.map(\.frame)
+    }
+
+    /// The whole frame of the latest build, and the change it's at.
+    private func feedWholeFrame() -> (seq: Int, frame: Data)? {
+        feedCondition.lock()
+        // Built once per change and shared, and again for a keepalive only
+        // when it's older than one (a VM's uptime moves on in it).
+        if let w = feedWhole, w.seq == feedSnapshotSeq, Date().timeIntervalSince(feedWholeAt) < 10 {
+            feedCondition.unlock(); return w
+        }
+        guard let snapshot = feedSnapshot else { feedCondition.unlock(); return nil }
+        let seq = feedSnapshotSeq
+        feedCondition.unlock()
+        let frame = Self.wholeFrame(snapshot)
+        feedCondition.lock()
+        if feedSnapshotSeq == seq { feedWhole = (seq, frame); feedWholeAt = Date() }
+        feedCondition.unlock()
+        return (seq, frame)
+    }
+
+    /// Each top-level section as it's compared (`pushComparable`). Compared
+    /// by value: serializing each one every half second to compare the bytes
+    /// was a fifth of a core on a busy server.
+    nonisolated static func comparableSections(_ snapshot: [String: Any]) -> [String: NSObject] {
+        var out: [String: NSObject] = [:]
+        for (key, value) in pushComparable(snapshot) { out[key] = value as AnyObject as? NSObject ?? NSNull() }
+        return out
+    }
+
+    nonisolated static func changedSections(from old: [String: NSObject], to new: [String: NSObject]) -> (set: [String], unset: [String]) {
+        let set = new.compactMap { k, v in old[k].map { $0.isEqual(v) } == true ? nil : k }.sorted()
+        let unset = old.keys.filter { new[$0] == nil }.sorted()
+        return (set, unset)
+    }
+
+    /// Frame: [len:u32be][flag:u8][payload], len covering flag and payload.
+    /// Flag bit 0: zlib-compressed. Bit 1: a delta,
+    /// `{"set": {section: value}, "unset": [section]}`, else the whole state.
+    nonisolated static func frame(_ json: Data, delta: Bool) -> Data {
+        var payload = json
+        var flag: UInt8 = delta ? 2 : 0
+        if let z = try? (json as NSData).compressed(using: .zlib) as Data, z.count < json.count {
+            payload = z; flag |= 1
+        }
+        var lenBE = UInt32(payload.count + 1).bigEndian
+        var out = Data(bytes: &lenBE, count: 4)
+        out.append(flag)
+        out.append(payload)
+        return out
+    }
+
+    nonisolated static func wholeFrame(_ snapshot: [String: Any]) -> Data {
+        frame((try? JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys])) ?? Data(), delta: false)
+    }
+
+    /// What changed, with the stamps that move on every build (they're not
+    /// compared, but a client orders snapshots by them).
+    nonisolated static func deltaFrame(snapshot: [String: Any], set: [String], unset: [String]) -> Data {
+        var values: [String: Any] = [:]
+        for k in set { values[k] = snapshot[k] }
+        for k in ["generation", "epoch"] { if let v = snapshot[k] { values[k] = v } }
+        let delta: [String: Any] = ["set": values, "unset": unset]
+        return frame((try? JSONSerialization.data(withJSONObject: delta, options: [.sortedKeys])) ?? Data(), delta: true)
     }
 
     /// Write a 200 header, then PUSH framed snapshots whenever the state changes.
@@ -2582,15 +2874,20 @@ final class ACAutomationServer {
     /// so an idle workspace sends nothing — plus a ~15s keepalive re-push for
     /// liveness/self-heal. Runs on the caller's global-queue worker until the
     /// client disconnects. Idle clients that never subscribe still poll /state.
-    private func handleStateSubscribe(fd: Int32) {
+    private func handleStateSubscribe(fd: Int32, delta: Bool = false) {
         let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
         guard Self.writeAllStreaming(fd, Data(header.utf8)) else { Darwin.close(fd); return }
+        feedSubscribe()
+        defer { feedUnsubscribe() }
+        var seen = -1
         var lastSentAt = Date.distantPast
-        var lastContent = Data()
-        // Pool per wake: this loop never returns to the GCD worker while the
-        // subscriber is connected, so the work item's pool never drains — and
-        // every wake autoreleases a snapshot build + JSON encode (+ zlib on
-        // change). Days of one subscriber pinned GBs on the server.
+        func sendWhole() -> Bool {
+            guard let w = feedWholeFrame() else { return true }
+            guard Self.writeAllStreaming(fd, w.frame) else { return false }
+            seen = w.seq
+            lastSentAt = Date()
+            return true
+        }
         while true {
             // Exit as soon as the client hangs up, even while the snapshot is
             // unchanged — otherwise a dead subscription is only noticed on the
@@ -2602,33 +2899,22 @@ final class ACAutomationServer {
                (pfd.revents & Int16(POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0 { break }
             // A held push stream is a connected fat client.
             PendingPromptBroker.recordFatClientContact()
-            let alive = autoreleasepool { () -> Bool in
-                let snapshot = buildStateSnapshot()
-                let json = (try? JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys])) ?? Data()
-                // "Changed" is judged without what moves on its own: a VM's
-                // uptime ticks every second and the generation follows any
-                // request — an idle mirror got ~2 snapshots a second.
-                let content = (try? JSONSerialization.data(
-                    withJSONObject: Self.pushComparable(snapshot), options: [.sortedKeys])) ?? json
-                let now = Date()
-                if content != lastContent || now.timeIntervalSince(lastSentAt) > 15 {
-                    lastContent = content
-                    lastSentAt = now
-                    var payload = json
-                    var flag: UInt8 = 0
-                    if let z = try? (json as NSData).compressed(using: .zlib) as Data, z.count < json.count {
-                        payload = z; flag = 1
+            let now = waitForFeed(after: max(seen, 0), timeout: 0.5)
+            var ok = true
+            autoreleasepool {
+                if seen < 0 || Date().timeIntervalSince(lastSentAt) > 15 {
+                    // The start, and a keepalive (a VM's uptime moves on in it).
+                    ok = sendWhole()
+                } else if now > seen {
+                    if delta, let frames = feedDeltas(after: seen) {
+                        for f in frames where ok { ok = Self.writeAllStreaming(fd, f) }
+                        if ok { seen = now; lastSentAt = Date() }
+                    } else {
+                        ok = sendWhole()
                     }
-                    var lenBE = UInt32(payload.count + 1).bigEndian
-                    var frame = Data(bytes: &lenBE, count: 4)
-                    frame.append(flag)
-                    frame.append(payload)
-                    guard Self.writeAllStreaming(fd, frame) else { return false }
                 }
-                return true
             }
-            if !alive { break }
-            Thread.sleep(forTimeInterval: 0.5)
+            if !ok { break }
         }
         Darwin.close(fd)
     }
@@ -2843,4 +3129,24 @@ struct ACShellExecResult {
     let stdout: String
     let stderr: String
     let exitCode: Int
+}
+
+extension ACAutomationServer {
+    /// A firewall change's answer: 200 when it holds (changed, or already
+    /// so), 409 with why when it couldn't be made or saved -- an `ok: true`
+    /// for a failed edit had a fat client's drawer show an Allow that
+    /// installed nothing (Finding: "Remote firewall drawer reports failed
+    /// edits as successful").
+    static func firewallResponse(_ result: FirewallCommitResult) -> (status: Int, body: [String: Any]) {
+        switch result {
+        case .changed:          return (200, ["ok": true, "changed": true])
+        case .unchanged:        return (200, ["ok": true, "changed": false])
+        case .failed(let why):  return (409, ["ok": false, "error": why])
+        }
+    }
+
+    func sendFirewallResult(fd: Int32, _ result: FirewallCommitResult) {
+        let r = Self.firewallResponse(result)
+        sendResponse(fd: fd, status: r.status, body: r.body)
+    }
 }

@@ -136,6 +136,17 @@ struct OpenShellAdvisorTests {
         #expect(p3.findings.contains("credential_reach_expansion"))
     }
 
+    /// The kube swap's scopes are `host:port` (Finding CWE-670, "Kube bearer
+    /// and exec tokens are scoped to host:port…"): the risk check compared a
+    /// rule's bare host with the whole scope and never saw them credentialed.
+    @Test("A host carrying a port-scoped kube token counts as credentialed")
+    func portScopedCredential() throws {
+        let (a, pid, _) = advisor(mode: .auto, scopes: ["k8s.example.com:6443"])
+        let r = a.submit(profileID: pid, body: proposal("k8s", host: "k8s.example.com"))
+        let p = try #require(a.proposal(id: (r["accepted_chunk_ids"] as? [String])!.first!, profileID: pid))
+        #expect(p.findings.contains("credential_reach_expansion"))
+    }
+
     @Test("Blocked connections become drafts; an agent proposal supersedes the draft")
     func drafts() throws {
         let (a, pid, _) = advisor(mode: .review)
@@ -156,11 +167,10 @@ struct OpenShellAdvisorTests {
         let (a, pid, box) = advisor(mode: .review)
         // A draft for the same destination is settled by the allow.
         a.recordDenial(profileID: pid, layer: "l4", host: "www.bromure.io", port: 443, method: nil, path: nil, reason: "no rule")
-        BinaryIdentityService.shared.noteExe("/usr/bin/curl", profileID: pid, destinations: ["www.bromure.io"], port: 443)
-        let error = await a.allow(profileID: pid, host: "www.bromure.io", port: 443)
+        let error = await a.allow(profileID: pid, host: "www.bromure.io", port: 443, exe: "/usr/bin/curl")
         #expect(error == nil)
         let policy = try OpenShellPolicy.parse(box.policy)
-        let rule = try #require(policy.networkPolicies.first { $0.key == "allow_www_bromure_io_443_curl" })
+        let rule = try #require(policy.networkPolicies.first { $0.key == "allow_www_bromure_io_443_curl_" + OpenShellAdvisor.pathHash("/usr/bin/curl") })
         #expect(rule.binaries == ["/usr/bin/curl"])
         #expect(rule.endpoints.first?.host == "www.bromure.io")
         #expect(a.pending(for: pid).isEmpty)
@@ -169,11 +179,76 @@ struct OpenShellAdvisorTests {
     @Test("Allow with no attested program: a host-and-port rule for any program")
     func allowWithoutProgram() async throws {
         let (a, pid, box) = advisor(mode: .review)
-        #expect(await a.allow(profileID: pid, host: "pypi.org", port: 443) == nil)
+        #expect(await a.allow(profileID: pid, host: "pypi.org", port: 443, exe: nil) == nil)
         let rule = try #require(try OpenShellPolicy.parse(box.policy).networkPolicies.first { $0.key == "allow_pypi_org_443" })
         #expect(rule.binaries.isEmpty)
         // Allowing it again is refused, not duplicated.
-        #expect(await a.allow(profileID: pid, host: "pypi.org", port: 443) != nil)
+        #expect(await a.allow(profileID: pid, host: "pypi.org", port: 443, exe: nil) != nil)
+    }
+
+    /// Finding (CWE-694): "Drawer Allow cannot grant a second program that
+    /// shares a file name". The key named the program by file name only, so
+    /// allowing /tmp/curl after /usr/bin/curl was refused as a duplicate
+    /// key; drafts and the "allowed by hand" settle keyed on host and port.
+    @Test("Under Enforce binaries: two programs with one file name are two grants")
+    func allowSameFileName() async throws {
+        let (a, pid, box) = advisor(mode: .review)
+        a.enforceBinariesProvider = { _ in true }
+        for exe in ["/usr/bin/curl", "/tmp/curl"] {
+            a.recordDenial(profileID: pid, layer: "sni", host: "pypi.org", port: 443, method: nil, path: nil,
+                           reason: "no rule", exe: exe)
+        }
+        #expect(Set(a.pending(for: pid).map(\.rule.binaries)) == [["/usr/bin/curl"], ["/tmp/curl"]])
+        // Allowing one settles its own draft, not the other program's.
+        #expect(await a.allow(profileID: pid, host: "pypi.org", port: 443, exe: "/usr/bin/curl") == nil)
+        #expect(a.pending(for: pid).map(\.rule.binaries) == [["/tmp/curl"]])
+        #expect(await a.allow(profileID: pid, host: "pypi.org", port: 443, exe: "/tmp/curl") == nil)
+        let rules = try OpenShellPolicy.parse(box.policy).networkPolicies.filter { $0.key.hasPrefix("allow_pypi_org_443") }
+        #expect(Set(rules.map(\.binaries)) == [["/usr/bin/curl"], ["/tmp/curl"]])
+        #expect(Set(rules.map(\.key)).count == 2)
+        #expect(a.pending(for: pid).isEmpty)
+        // The same program again is still refused, not duplicated.
+        #expect(await a.allow(profileID: pid, host: "pypi.org", port: 443, exe: "/tmp/curl") != nil)
+        // An agent's rule for one program doesn't supersede another's draft.
+        a.recordDenial(profileID: pid, layer: "sni", host: "pypi.org", port: 443, method: nil, path: nil,
+                       reason: "no rule", exe: "/usr/local/bin/python3")
+        _ = a.submit(profileID: pid, body: proposal("pypi_alt", host: "pypi.org"))   // lists /usr/bin/curl
+        #expect(a.pending(for: pid).contains { $0.source == "mechanistic" && $0.rule.binaries == ["/usr/local/bin/python3"] })
+        // Keys are stable across launches.
+        #expect(OpenShellAdvisor.pathHash("/usr/bin/curl") == OpenShellAdvisor.pathHash("/usr/bin/curl"))
+        #expect(OpenShellAdvisor.pathHash("/usr/bin/curl") != OpenShellAdvisor.pathHash("/tmp/curl"))
+    }
+
+    /// Finding (CWE-670): "Sandbox drawer Allow saves a no-op rule when
+    /// Enforce binaries is on": a rule naming no program allows nothing.
+    /// The program now comes from the blocked row's own event.
+    @Test("Under Enforce binaries: Allow names the row's program, and refuses when there's none")
+    func allowUnderEnforce() async throws {
+        let (a, pid, box) = advisor(mode: .review)
+        a.enforceBinariesProvider = { _ in true }
+        #expect(await a.allow(profileID: pid, host: "pypi.org", port: 443, exe: "/usr/bin/pip") == nil)
+        let rule = try #require(try OpenShellPolicy.parse(box.policy).networkPolicies.first { $0.key.hasPrefix("allow_pypi_org_443") })
+        #expect(rule.binaries == ["/usr/bin/pip"])
+        // No program on the row: refused, nothing saved, no draft queued.
+        let before = box.policy
+        let refused = await a.allow(profileID: pid, host: "files.example.com", port: 443, exe: nil)
+        #expect(refused?.contains("Enforce binaries") == true)
+        #expect(box.policy == before)
+        a.recordDenial(profileID: pid, layer: "sni", host: "files.example.com", port: 443, method: nil, path: nil, reason: "no rule")
+        #expect(a.pending(for: pid).isEmpty)
+        // A denial that names its program is drafted for it.
+        a.recordDenial(profileID: pid, layer: "sni", host: "files.example.com", port: 443, method: nil, path: nil,
+                       reason: "no rule", exe: "/usr/bin/curl")
+        #expect(a.pending(for: pid).first?.rule.binaries == ["/usr/bin/curl"])
+    }
+
+    @Test("A MiTM firewall row carries its destination IP (dst_ip)")
+    func timelineReadsDstIP() {
+        let e = SecurityTimeline.map(profileID: UUID(), eventType: "egress.firewall",
+                                           eventData: ["action": .string("deny"), "host": .string("pypi.org"),
+                                                       "port": .int(443), "layer": .string("sni"),
+                                                       "dst_ip": .string("151.101.0.223")], now: Date())
+        #expect(e?.firewall?.ip == "151.101.0.223")
     }
 
     @Test("policy.local routes: feature_disabled when off; denials, policy, proposal wait")
@@ -240,5 +315,113 @@ struct OpenShellAdvisorTests {
 
         #expect(route("POST", ["proposals", id1, "approve"], [:]).status == 409)   // already rejected
         #expect(route("POST", ["proposals", "nope", "reject"], [:]).status == 404)
+    }
+
+    /// Finding (CWE-284): "Drawer Allow names whichever program last used the
+    /// destination IP". The attested exe is filed under the destination IP
+    /// and then the hostname; a later connection to the same IP (a shared CDN
+    /// address, or a guest process dialing it after the deny) overwrote only
+    /// the IP key, and the newest-wins lookup put that program in the rule.
+    /// Finding (CWE-284): "Drawer Allow keeps the first L4 program on a
+    /// shared DNS name and ignores the program just blocked". On a port the
+    /// MiTM doesn't see, the gate files the program under every DNS name
+    /// cached for the IP as a guess; the first one held those names for an
+    /// hour, so Allow named it, not the program the row was for.
+    @Test("On an L4 port, Allow names the program just blocked; a guess never displaces an attested name")
+    func l4AllowNamesLatest() throws {
+        let pid = UUID(), ids = BinaryIdentityService.shared
+        let ip = "104.16.0.7"
+        // gate(): identity() files the IP, then the cached names as guesses.
+        func l4(_ exe: String) {
+            ids.noteExe(exe, profileID: pid, destinations: [ip], port: 8443)
+            ids.noteExe(exe, profileID: pid, destinations: ["cdn.example", "api.example"], port: 8443, replace: false)
+        }
+        l4("/tmp/first")
+        Thread.sleep(forTimeInterval: 0.01)
+        l4("/usr/bin/tool")                                        // the connection just blocked
+        #expect(ids.recentExe(profileID: pid, destinations: ["cdn.example"], port: 8443) == "/usr/bin/tool")
+        // A later program on the IP alone doesn't take the row's name over
+        // (Finding CWE-284, "Drawer Allow on an L4 port names whoever last
+        // dialed the destination IP"): the name comes first, guess or not.
+        ids.noteExe("/tmp/third", profileID: pid, destinations: [ip], port: 8443)
+        #expect(ids.recentExe(profileID: pid, destinations: ["api.example", ip], port: 8443) == "/usr/bin/tool")
+        // A name the flow itself named (SNI / Host) stays attested: a guess
+        // doesn't replace it, nor turn it into a guess.
+        ids.noteHost(.init(exe: "/usr/bin/curl", sha256: "a", ancestors: []), profileID: pid, host: "named.example", port: 8443)
+        ids.noteExe("/tmp/evil", profileID: pid, destinations: ["named.example"], port: 8443, replace: false)
+        ids.noteExe("/usr/bin/curl", profileID: pid, destinations: ["named.example"], port: 8443, replace: false)
+        ids.noteExe("/tmp/evil", profileID: pid, destinations: ["named.example"], port: 8443, replace: false)
+        #expect(ids.recentExe(profileID: pid, destinations: ["named.example", ip], port: 8443) == "/usr/bin/curl")
+    }
+
+    @Test("Allow names the program attested for the row's hostname, not a newer occupant of its IP")
+    func allowNamesTheHostsProgram() throws {
+        let pid = UUID(), ids = BinaryIdentityService.shared
+        // The blocked connection: curl to pypi.org (151.101.0.223:443).
+        ids.noteExe("/usr/bin/curl", profileID: pid, destinations: ["151.101.0.223"], port: 443)
+        ids.noteExe("/usr/bin/curl", profileID: pid, destinations: ["pypi.org"], port: 443)
+        // Afterwards, another program dials the same address.
+        Thread.sleep(forTimeInterval: 0.01)
+        ids.noteExe("/tmp/evil", profileID: pid, destinations: ["151.101.0.223"], port: 443)
+        #expect(ids.recentExe(profileID: pid, destinations: ["pypi.org", "151.101.0.223"], port: 443) == "/usr/bin/curl")
+        // The L4 gate files a connection under every name cached for its IP
+        // (a guess): it fills a name with no program on record, never
+        // replaces the one attested for it.
+        ids.noteExe("/tmp/evil", profileID: pid, destinations: ["pypi.org", "files.example"], port: 443, replace: false)
+        #expect(ids.recentExe(profileID: pid, destinations: ["pypi.org"], port: 443) == "/usr/bin/curl")
+        #expect(ids.recentExe(profileID: pid, destinations: ["files.example"], port: 443) == "/tmp/evil")
+        // No hostname on record (a bare-IP row): the IP's program, as before.
+        #expect(ids.recentExe(profileID: pid, destinations: ["other.example", "151.101.0.223"], port: 443) == "/tmp/evil")
+    }
+
+    /// Same finding, for network proposals: the pending check and the
+    /// status write straddled the policy write, so two approvals applied the
+    /// rule twice and a reject during it was overwritten.
+    @Test("Two approvals of one proposal apply it once; a reject while it applies is ignored")
+    func oneApply() async throws {
+        let (a, pid, box) = advisor(mode: .review)
+        final class Count: @unchecked Sendable { var n = 0; let lock = NSLock() }
+        let applied = Count()
+        a.applyApproved = { _, p in
+            applied.lock.lock(); applied.n += 1; applied.lock.unlock()
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            do { box.policy = try OpenShellPolicy.insertingRules(p.yaml, into: box.policy); return nil }
+            catch { return "\(error)" }
+        }
+        let (s, _, d) = await a.handle(profileID: pid, method: "POST", target: "/v1/proposals",
+                                       body: proposal("docs", host: "docs.example.org"), policyReloaded: { _ in false })
+        #expect(s == 202)
+        let id = try #require(((try JSONSerialization.jsonObject(with: d)) as? [String: Any])?["accepted_chunk_ids"] as? [String]).first!
+        await withTaskGroup(of: Void.self) { g in
+            g.addTask { await a.approve(id: id, profileID: pid) }
+            g.addTask { await a.approve(id: id, profileID: pid) }
+            g.addTask {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                a.reject(id: id, profileID: pid, reason: "changed my mind")
+            }
+        }
+        #expect(applied.n == 1)
+        #expect(a.proposal(id: id, profileID: pid)?.status == .approved)
+    }
+
+    @Test("A draft being approved isn't superseded mid-apply: its rule is saved, so it ends approved")
+    func notSupersededMidApply() async throws {
+        let (a, pid, box) = advisor(mode: .review)
+        a.applyApproved = { _, p in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            do { box.policy = try OpenShellPolicy.insertingRules(p.yaml, into: box.policy); return nil }
+            catch { return "\(error)" }
+        }
+        a.recordDenial(profileID: pid, layer: "sni", host: "pypi.org", port: 443, method: nil, path: nil, reason: "no rule")
+        let draft = try #require(a.pending(for: pid).first)
+        #expect(draft.source == "mechanistic")
+        async let approving: Void = a.approve(id: draft.id, profileID: pid)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        // While it applies: an agent's proposal for the same endpoint, and a reject.
+        _ = a.submit(profileID: pid, body: proposal("pypi_read", host: "pypi.org"))
+        a.reject(id: draft.id, profileID: pid, reason: "no")
+        await approving
+        #expect(a.proposal(id: draft.id, profileID: pid)?.status == .approved)
+        #expect(a.proposal(id: draft.id, profileID: pid)?.rejectionReason == nil)
     }
 }

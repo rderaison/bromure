@@ -82,6 +82,10 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     /// that holds after a relaunch — and only while it's still what the
     /// card shows.
     var answerRefusal: String?
+    /// A refusal the guest reported before the run's tab could be listed:
+    /// held until the tab shows up (dropped) or the grace runs out without
+    /// it (then `lastError`). See `CodingTaskEngine.runRefused`.
+    var pendingRefusal: String?
     /// A start is being checked (workspace up, folder present, a repo of
     /// its own) — the card stays where it is with a "Starting…" spinner and
     /// moves to In Progress only once the launch can actually happen.
@@ -691,13 +695,47 @@ struct TaskAssigneeChoices: Equatable, Sendable {
         /// Its workspace: a task queued for it is that workspace's (the
         /// card's chip, review, merge), whatever the editor defaulted to.
         var profileID: UUID? = nil
+        /// The machine it runs on, when the list spans several (the quick
+        /// task panel summoned from another app: this Mac and every host).
+        var machine: String? = nil
     }
     struct Room: Identifiable, Equatable, Sendable, Hashable {
         let id: UUID
         let name: String
+        var machine: String? = nil
     }
+    /// Most recently active first (the "@" suggestions show the top few).
     var sessions: [Session] = []
     var rooms: [Room] = []
+
+    /// As the pickers list them: by name, the way Finder sorts ("agent-2"
+    /// before "agent-10", case aside) — a long list read in recency order
+    /// looked random. Equal names keep a steady order: workspace, machine.
+    var byName: TaskAssigneeChoices {
+        func order(_ a: [String], _ b: [String]) -> Bool {
+            for (x, y) in zip(a, b) {
+                let c = x.localizedStandardCompare(y)
+                if c != .orderedSame { return c == .orderedAscending }
+            }
+            return false
+        }
+        var out = self
+        out.sessions = sessions.enumerated().sorted { l, r in
+            let (a, b) = (l.element, r.element)
+            let ka = [a.label.trimmingCharacters(in: CharacterSet(charactersIn: "@")), a.workspace, a.machine ?? ""]
+            let kb = [b.label.trimmingCharacters(in: CharacterSet(charactersIn: "@")), b.workspace, b.machine ?? ""]
+            if order(ka, kb) { return true }
+            if order(kb, ka) { return false }
+            return l.offset < r.offset
+        }.map(\.element)
+        out.rooms = rooms.enumerated().sorted { l, r in
+            let (a, b) = (l.element, r.element)
+            if order([a.name, a.machine ?? ""], [b.name, b.machine ?? ""]) { return true }
+            if order([b.name, b.machine ?? ""], [a.name, a.machine ?? ""]) { return false }
+            return l.offset < r.offset
+        }.map(\.element)
+        return out
+    }
 
     /// The workspace a task queued this way belongs to: the session's, when
     /// it goes to one (nil: a room, the Switchboard, a new agent — keep the
@@ -1225,18 +1263,21 @@ enum AgentSessionLocator {
     /// real omp session. The transcript is the newest `*.jsonl` directly
     /// inside the dir; the logical and readlink-resolved paths are both tried
     /// (a worktree cwd may be a symlink).
+    /// POSIX sh setting `$v` to omp's session-dir name for the path in `$src`
+    /// (the scoped rules above). Inlined, not a shell function: fragments
+    /// concatenate with other agents' probes.
+    nonisolated static func ompDirName(_ src: String, into v: String) -> String {
+        "if [ \"$\(src)\" = \"$HOME\" ]; then \(v)=-; "
+        + "elif [ \"${\(src)#$HOME/}\" != \"$\(src)\" ]; then "
+        + "\(v)=\"-$(printf %s \"${\(src)#$HOME/}\" | tr /: -)\"; "
+        + "elif [ \"$\(src)\" = /tmp ]; then \(v)=-tmp; "
+        + "elif [ \"${\(src)#/tmp/}\" != \"$\(src)\" ]; then "
+        + "\(v)=\"-tmp-$(printf %s \"${\(src)#/tmp/}\" | tr /: -)\"; "
+        + "else \(v)=\"--$(printf %s \"${\(src)#/}\" | tr /: -)--\"; fi; "
+    }
+
     nonisolated static func ompFragment(since: Int, into varName: String) -> String {
-        // POSIX-sh encoder, inlined twice (fragments concatenate with other
-        // agents' probes, so no function definitions / reused temp names).
-        func enc(_ src: String, into v: String) -> String {
-            "if [ \"$\(src)\" = \"$HOME\" ]; then \(v)=-; "
-            + "elif [ \"${\(src)#$HOME/}\" != \"$\(src)\" ]; then "
-            + "\(v)=\"-$(printf %s \"${\(src)#$HOME/}\" | tr /: -)\"; "
-            + "elif [ \"$\(src)\" = /tmp ]; then \(v)=-tmp; "
-            + "elif [ \"${\(src)#/tmp/}\" != \"$\(src)\" ]; then "
-            + "\(v)=\"-tmp-$(printf %s \"${\(src)#/tmp/}\" | tr /: -)\"; "
-            + "else \(v)=\"--$(printf %s \"${\(src)#/}\" | tr /: -)--\"; fi; "
-        }
+        func enc(_ src: String, into v: String) -> String { ompDirName(src, into: v) }
         // omp doesn't always keep the tab's folder as its own cwd (it has been
         // seen running in /tmp while its tab sat in the home), so when the
         // folder-keyed store is empty fall back to the newest omp session
@@ -2192,7 +2233,7 @@ final class CodingTaskEngine {
             delegate.startProfileForAutomation(profileID, detached: detached)
         }
         defer { pendingBoots.remove(profileID) }
-        let budget = BootBudget(seconds: Self.bootTimeout, reason: "Starting a workspace for a task")
+        let budget = BootBudget.workspace(profileID, seconds: Self.bootTimeout, reason: "Starting a workspace for a task")
         while budget.remains {
             try? await Task.sleep(nanoseconds: Self.bootPollInterval)
             if let why = delegate.unattendedLaunchRefusal(profileID) { return why }
@@ -2384,6 +2425,7 @@ final class CodingTaskEngine {
                 $0.startedAt = Date()
                 $0.startingAt = nil
                 $0.lastError = nil
+                $0.pendingRefusal = nil   // an earlier run's
             }
             guard delegate.automationWorktreeCommand(
                 profileNameOrID: profileID.uuidString, action: "run", args: args) else {
@@ -2402,6 +2444,55 @@ final class CodingTaskEngine {
         }
     }
 
+    /// The guest refused to start a task's run (`worktree-error.txt` named
+    /// its slug): say why on the card now, not after the launch watch. A
+    /// claim any guest process can make (see the automation engine's
+    /// `runRefused`): not for a task whose tab is up, and shown as what the
+    /// workspace said.
+    /// Before the tab could be listed (`tabAppearGrace` from the start), no
+    /// tab says nothing: the refusal is held, and `settlePendingRefusals`
+    /// puts it on the card only if the grace runs out with no tab.
+    @discardableResult
+    func runRefused(profileID: UUID, slug: String, reason: String, liveBranches: [String]?,
+                    now: Date = Date()) -> ScheduledAutomationEngine.RefusalOutcome {
+        guard let t = store.tasks.first(where: { $0.profileID == profileID && $0.branchSlug == slug
+                                                  && $0.stage == .inProgress }) else { return .noRun }
+        // Its tab is up: the claim is ignored, and so is one held before.
+        if liveBranches?.contains(where: { AutomationBoard.branchMatches($0, slug: slug) }) == true {
+            if t.pendingRefusal != nil { store.mutate(t.id) { $0.pendingRefusal = nil } }
+            return .ignored
+        }
+        let text = ScheduledAutomationEngine.guestReported(reason)
+        if let started = t.startedAt, now.timeIntervalSince(started) < ScheduledAutomationEngine.tabAppearGrace {
+            store.mutate(t.id) { $0.pendingRefusal = text }
+            return .held
+        }
+        // Shown now: an older held one must not come back over it.
+        store.mutate(t.id) { $0.lastError = text; $0.pendingRefusal = nil }
+        return .applied
+    }
+
+    /// Held refusals: dropped once the task's tab is listed (or it left In
+    /// Progress), put on the card once the grace ran out with no tab --
+    /// unless the card already says why since (a later report, the launch
+    /// watch's own diagnosis): a held refusal is older than that, and never
+    /// written over it (Finding CWE-670, "Held task refusal overwrites a
+    /// later error on the card").
+    func settlePendingRefusals(now: Date = Date(), liveBranches: (UUID) -> [String]) {
+        for t in store.tasks where t.pendingRefusal != nil {
+            guard let reason = t.pendingRefusal else { continue }
+            guard t.stage == .inProgress, let slug = t.branchSlug else {
+                store.mutate(t.id) { $0.pendingRefusal = nil }
+                continue
+            }
+            if liveBranches(t.profileID).contains(where: { AutomationBoard.branchMatches($0, slug: slug) }) {
+                store.mutate(t.id) { $0.pendingRefusal = nil }
+            } else if now.timeIntervalSince(t.startedAt ?? .distantPast) >= ScheduledAutomationEngine.tabAppearGrace {
+                store.mutate(t.id) { $0.pendingRefusal = nil; if $0.lastError == nil { $0.lastError = reason } }
+            }
+        }
+    }
+
     /// An agent that takes its brief on the command line: watch the launch
     /// so one that dies at once (bad flag, missing binary) puts the reason
     /// on the card in seconds, not never.
@@ -2412,7 +2503,7 @@ final class CodingTaskEngine {
             guard case .died = outcome, let t = self.store.task(taskID), t.stage == .inProgress,
                   t.branchSlug.map({ "wt/" + $0 }) == branch || t.branch == branch else { return }
             let why = Self.launchFailure(worker: worker, outcome)
-            self.store.mutate(taskID) { $0.lastError = why }
+            self.store.mutate(taskID) { $0.lastError = why; $0.pendingRefusal = nil }
             self.noteSessionLaunchFailed(taskID, branch: branch, reason: why)
         }
     }
@@ -2457,7 +2548,7 @@ final class CodingTaskEngine {
             }
             BACDebug.log("tasks", "opening brief NOT delivered to \(branch)")
             let why = Self.onceUpFailure(worker: worker, failure)
-            self.store.mutate(taskID) { $0.lastError = why }
+            self.store.mutate(taskID) { $0.lastError = why; $0.pendingRefusal = nil }
             if case .launch = failure { self.noteSessionLaunchFailed(taskID, branch: branch, reason: why) }
         }
     }
@@ -2506,6 +2597,7 @@ final class CodingTaskEngine {
                 $0.startedAt = Date()
                 $0.startingAt = nil
                 $0.lastError = nil
+                $0.pendingRefusal = nil   // an earlier run's
             }
             BACDebug.log("tasks", "“\(task.title)”: resuming on its kept branch \(branch)")
             let prompt = self.store.task(taskID).map(Self.resumePrompt(for:)) ?? Self.resumePrompt(for: task)
@@ -2723,11 +2815,12 @@ final class CodingTaskEngine {
             // (Move to Review, then Send Back or Back to In Progress), the
             // finish no longer moves it.
             let armed = TaskFinishArmed(startedAt: task.startedAt, testingAt: task.testingAt)
+            let tool = task.tool
             // Finalize only after the session is quiet — a Stop-hook done
             // with background subagents still running isn't done.
             Task { [weak self] in
                 await self?.delegate?.waitForSessionQuiet(profileID: profileID,
-                                                          branch: branch)
+                                                          branch: branch, tool: tool)
                 guard let self else { return }
                 self.settling.remove(task.id)
                 await self.finalizeTaskDone(task.id, profileID: profileID,
@@ -2762,11 +2855,12 @@ final class CodingTaskEngine {
         }) {
             guard !settling.contains(parent.id) else { return }
             settling.insert(parent.id)
+            let tool = parent.tool
             Task { [weak self] in
                 // Subagents the planner spawned may still be exploring — or
                 // about to file phases through the MCP. Settle before judging.
                 await self?.delegate?.waitForSessionQuiet(profileID: profileID,
-                                                          branch: branch)
+                                                          branch: branch, tool: tool)
                 guard let self else { return }
                 self.settling.remove(parent.id)
                 guard let p = self.store.task(parent.id) else { return }
@@ -3056,6 +3150,7 @@ final class CodingTaskEngine {
             $0.approvedTarget = nil
             $0.sessionParkedAt = nil
             $0.startedAt = Date()   // restart the session-gone clock
+            $0.pendingRefusal = nil   // a fresh grace: an earlier run's hold isn't this one's
         }
         if await deliverToConversation(taskID, branch: branch, text: feedback) {
             markCommentsSent(taskID, ids)
@@ -3550,6 +3645,7 @@ final class CodingTaskEngine {
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
                 $0.startedAt = Date()   // restart the session-gone clock
+                $0.pendingRefusal = nil   // a fresh grace: an earlier run's hold isn't this one's
                 // A finished task picked back up is active again.
                 $0.completedAt = nil; $0.merged = false; $0.prOpened = nil; $0.landing = nil
                 $0.approvedTarget = nil
@@ -3891,6 +3987,15 @@ final class CodingTaskEngine {
     /// store; each task records the tool it ran.
     nonisolated static func taskTranscriptCommand(
         branch: String, agent: Profile.Tool = .claude) -> String? {
+        transcriptCommand(branch: branch, agent: agent,
+                          emit: "if [ -n \"$f\" ]; then head -c 25000000 \"$f\" "
+                            + "| iconv -f UTF-8 -t UTF-8 -c; fi")
+    }
+
+    /// Locates the session's transcript as `taskTranscriptCommand` does (into
+    /// `$f`), then runs `emit` on it.
+    private nonisolated static func transcriptCommand(
+        branch: String, agent: Profile.Tool, emit: String) -> String? {
         guard branch.hasPrefix("wt/") else { return nil }
         let slug = String(branch.dropFirst(3))
         guard !slug.isEmpty,
@@ -3903,8 +4008,6 @@ final class CodingTaskEngine {
         let markerCwd =
             "cwd=$(tmux -u list-windows -t bromure -F '#{@worktree}\t#{pane_current_path}' "
             + "2>/dev/null | awk -F'\t' -v b='wt/\(slug)' '$1==b {print $2; exit}'); "
-        let emit = "if [ -n \"$f\" ]; then head -c 25000000 \"$f\" "
-            + "| iconv -f UTF-8 -t UTF-8 -c; fi"
         switch agent {
         case .claude:
             return "d=$(ls -td ~/.claude/projects/*-\(slug) 2>/dev/null | head -1); "
@@ -3981,19 +4084,26 @@ final class CodingTaskEngine {
                 + "2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); fi; "
                 + emit
         case .omp:
-            // omp names each session dir after the run's cwd with '/' → '-'
-            // (e.g. /home/ubuntu/wt-foo → -home-ubuntu-wt-foo); the transcript
-            // is the newest `*.jsonl` inside. Prefer the marker cwd's dir (exact
-            // + readlink-resolved), else newest session overall.
-            return markerCwd
-                + "base=\"${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}/sessions\"; d=\"\"; "
+            // omp names each session dir after the run's cwd with its scoped
+            // rules (`ompDirName`: ~/proj → -proj, not -home-ubuntu-proj); the
+            // transcript is the newest `*.jsonl` directly inside. The marker
+            // cwd's dir (as is, and readlink-resolved) while the tab exists,
+            // else the dir named after the slug (a worktree's basename is the
+            // slug, "-N" when deduped; "--" closes the outside-home form).
+            // Never the newest session anywhere: another one in the workspace
+            // isn't this run's, and its writes held a finished run's completion.
+            let names: String = AgentSessionLocator.ompDirName("cwd", into: "s1")
+                + AgentSessionLocator.ompDirName("rc", into: "s2")
+            let byCwd: String = "base=\"${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}/sessions\"; d=\"\"; f=\"\"; "
                 + "if [ -n \"$cwd\" ]; then "
-                + "s1=$(printf %s \"$cwd\" | tr / -); "
-                + "s2=$(printf %s \"$(readlink -f \"$cwd\" 2>/dev/null || printf %s \"$cwd\")\" | tr / -); "
+                + "rc=$(readlink -f \"$cwd\" 2>/dev/null || printf %s \"$cwd\"); "
+                + names
                 + "d=$(ls -td \"$base/$s1\" \"$base/$s2\" 2>/dev/null | head -1); fi; "
-                + "f=$(find \"${d:-$base}\" -name '*.jsonl' 2>/dev/null "
+            let bySlug: String = "[ -z \"$d\" ] && d=$(ls -td \"$base\"/*-\(slug) \"$base\"/*-\(slug)-[0-9]* "
+                + "\"$base\"/*-\(slug)-- \"$base\"/*-\(slug)-[0-9]*-- 2>/dev/null | head -1); "
+            let newest: String = "[ -n \"$d\" ] && f=$(find \"$d\" -maxdepth 1 -name '*.jsonl' 2>/dev/null "
                 + "| xargs -r ls -t 2>/dev/null | head -1); "
-                + emit
+            return markerCwd + byCwd + bySlug + newest + emit
         }
     }
 
@@ -4009,10 +4119,29 @@ final class CodingTaskEngine {
     /// working?" probe. Project dir by worktree-slug glob, with the
     /// plain-tab fallback through the wt/ marker's cwd. Prints nothing
     /// when no transcript exists.
-    nonisolated static func transcriptAgeCommand(slug: String) -> String? {
+    ///
+    /// `agent`: Claude's and Kimi's trees are globbed by slug (below); the
+    /// other agents keep their sessions in stores of their own (Codex's
+    /// date-keyed rollouts, Grok's per-cwd updates, omp's per-cwd dirs), so
+    /// for them it's the age of the file `taskTranscriptCommand` reads. Only
+    /// globbing Claude's and Kimi's, the probe printed nothing for a Codex or
+    /// Grok run -- "quiet" at once -- and a watch agent's findings_done closed
+    /// its tab while it was still writing its last message (Finding, "Codex
+    /// and Grok findings_done lose their closing grace despite having no
+    /// supported quiet probe").
+    nonisolated static func transcriptAgeCommand(slug: String, agent: Profile.Tool? = nil) -> String? {
         guard !slug.isEmpty,
               slug.allSatisfy({ $0.isLowercase || $0.isNumber || $0 == "-" })
         else { return nil }
+        switch agent {
+        case .codex?, .grok?, .omp?:
+            return transcriptCommand(
+                branch: "wt/" + slug, agent: agent!,
+                emit: "if [ -n \"$f\" ]; then m=$(date -r \"$f\" +%s 2>/dev/null); "
+                    + "[ -n \"$m\" ] && echo $(( $(date +%s) - m )); fi")
+        case nil, .claude?, .kimi?:
+            break
+        }
         // Kimi Code's session store is keyed by an opaque workspace id
         // `wd_<dir-basename-slug>_<hash>` under ~/.kimi-code/sessions — and a
         // worktree's directory basename IS the slug (or "<slug>-N" on the
@@ -4061,6 +4190,20 @@ final class CodingTaskEngine {
             + "|| git init -q; } && " + ensureHeadFragment
     }
 
+    /// Waits (up to 30 s) for the guest's loopback proxy, when the command's
+    /// environment names one (HTTPS_PROXY=http://127.0.0.1:<port>, from
+    /// proxy.env). A workspace answers exec as soon as agentd is up, a few
+    /// seconds before agentd's proxy bridge listens: a clone fired on the
+    /// first answer (an automation on a freshly booted workspace) failed to
+    /// connect. No proxy named (OpenShell), or a port that never opens: no
+    /// wait, or the clone runs anyway and reports git's own error.
+    nonisolated static let proxyReadyFragment =
+        "_bp=\"${HTTPS_PROXY:-${https_proxy:-}}\"; "
+            + "case \"$_bp\" in http://127.0.0.1:[0-9]*) "
+            + "_bp=\"${_bp#http://127.0.0.1:}\"; _bp=\"${_bp%%/*}\"; _bi=0; "
+            + "until (: </dev/tcp/127.0.0.1/\"$_bp\") 2>/dev/null || [ \"$_bi\" -ge 60 ]; "
+            + "do _bi=$((_bi+1)); sleep 0.5; done;; esac; "
+
     /// The guest command that clones `quotedURL` into `quotedPath` for a task
     /// with a clone URL — only when the folder holds no repository yet: an
     /// existing repo is left untouched (restarts never re-clone over work),
@@ -4071,7 +4214,7 @@ final class CodingTaskEngine {
         "if git -C \(quotedPath) rev-parse --show-toplevel >/dev/null 2>&1; then :; "
             + "elif [ -e \(quotedPath) ] && [ -n \"$(ls -A \(quotedPath) 2>/dev/null)\" ]; then "
             + "echo 'the folder exists and is not a git repository' >&2; exit 3; "
-            + "else mkdir -p \"$(dirname \(quotedPath))\" && "
+            + "else " + proxyReadyFragment + "mkdir -p \"$(dirname \(quotedPath))\" && "
             + "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes' "
             + "git clone --quiet \(quotedURL) \(quotedPath) 2>&1 | tail -5 >&2; "
             + "test \"${PIPESTATUS[0]}\" -eq 0; fi"

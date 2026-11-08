@@ -147,14 +147,62 @@ public final class SessionDisk {
         try store.prepareBootstrapHomeDirectory(for: profile)
     }
 
-    /// Apparent (guest-visible) size of a freshly-created home image, GiB.
-    /// The host file is sparse, so this costs nothing up front; growing it
-    /// later is an online truncate + resize2fs, shrinking is not supported.
+    /// Apparent (guest-visible) size of a freshly-created home image, GiB:
+    /// `vm.homeImageGB` when set, else scaled to `freeBytes` (the free space
+    /// on the volume the workspaces live on; nil = unknown, the full default).
+    /// The host file is sparse, so this costs nothing up front -- but it is
+    /// how far the guest can fill the host's disk; growing it later is an
+    /// online truncate + resize2fs, shrinking is not supported.
     /// Override: defaults write io.bromure.agentic-coding vm.homeImageGB -int 128
-    public static func resolvedHomeImageGB() -> Int {
-        let raw = UserDefaults.standard.object(forKey: "vm.homeImageGB") as? Int ?? 64
-        return min(1024, max(8, raw))
+    public static func resolvedHomeImageGB(freeBytes: UInt64? = nil) -> Int {
+        min(1024, max(8, homeImageOverrideGB ?? scaledHomeImageGB(freeBytes: freeBytes)))
     }
+
+    /// The size a new home gets on THIS Mac (its `vm.homeImageGB`, else its
+    /// free space where the workspaces live): what a workspace with no size of
+    /// its own is created with here. A workspace on another Mac is sized by
+    /// that Mac — its editor shows the server's (`GET /storage/defaults`).
+    public static func newHomeDefaultGB() -> Int {
+        resolvedHomeImageGB(freeBytes: freeBytes(near: ProfileStore().profilesDirectory))
+    }
+
+    /// `vm.homeImageGB`, when the user set it.
+    static var homeImageOverrideGB: Int? {
+        UserDefaults.standard.object(forKey: "vm.homeImageGB") as? Int
+    }
+
+    /// A new home's size for the free space it will draw on:
+    ///   < 64 GB free  →  8 GB
+    ///   < 128 GB free → 12 GB
+    ///   otherwise     → 16 GB (`defaultHomeImageGB`)
+    /// 8 GB is the floor (`ProfileEditorView.minHomeGB`): the agents' CLIs, a
+    /// toolchain and one project's dependencies already take several.
+    public static func scaledHomeImageGB(freeBytes: UInt64?) -> Int {
+        guard let freeBytes else { return defaultHomeImageGB }
+        let gb = freeBytes >> 30
+        if gb < 64 { return 8 }
+        if gb < 128 { return 12 }
+        return defaultHomeImageGB
+    }
+
+    /// Free space where `url` is, or at its nearest existing parent (a new
+    /// workspace's directory doesn't exist yet).
+    static func freeBytes(near url: URL) -> UInt64? {
+        var dir = url
+        while !FileManager.default.fileExists(atPath: dir.path), dir.pathComponents.count > 1 {
+            dir = dir.deletingLastPathComponent()
+        }
+        return EphemeralDisk.freeBytes(at: dir.path)
+    }
+
+    /// The largest a new home gets, GiB, unless `vm.homeImageGB` says otherwise.
+    public static let defaultHomeImageGB = 16
+    /// A legacy (virtiofs) home is copied into a fresh image on its next
+    /// boot, and that home can hold far more than a new one starts with: a
+    /// workspace with no size of its own migrates into the size the image
+    /// default had before it dropped to 16 GB (a copy that doesn't fit fails
+    /// and retries every boot).
+    public static let migrationHomeImageGB = 64
 
     /// Create the sparse home image if missing. ftruncate on APFS makes an
     /// all-holes file — apparent size fixed, allocated size ~0. The guest
@@ -170,13 +218,27 @@ public final class SessionDisk {
         }
         defer { try? handle.close() }
         try handle.truncate(atOffset: homeImageTargetBytes)
+        ProfileStore.homeImageChanged(profile.id)
     }
 
     /// The home image's guest-visible size: the workspace's own setting,
-    /// else the app-wide default.
+    /// else the app-wide default for the free space where it lives (at least
+    /// `migrationHomeImageGB` for a legacy home's migration).
     public var homeImageTargetBytes: UInt64 {
-        let gb = profile.homeImageGB.map { min(1024, max(8, $0)) } ?? Self.resolvedHomeImageGB()
+        let free = Self.freeBytes(near: homeImageURL.deletingLastPathComponent())
+        let gb = profile.homeImageGB.map { min(1024, max(8, $0)) }
+            ?? (migrateHomeThisBoot ? max(Self.migrationHomeImageGB, Self.resolvedHomeImageGB(freeBytes: free))
+                                    : Self.resolvedHomeImageGB(freeBytes: free))
         return UInt64(gb) * 1024 * 1024 * 1024
+    }
+
+    /// Whether an existing home follows `homeImageTargetBytes` up: a size of
+    /// its own, or a migration. Not the app-wide default, free-space scaled or
+    /// `vm.homeImageGB` (which the manual says sizes new homes only): a home
+    /// made 8 GB on a full disk would otherwise grow at whichever cold boot
+    /// found more room, and a grow drops the home's checkpoints.
+    var homeGrowsToTarget: Bool {
+        profile.homeImageGB != nil || migrateHomeThisBoot
     }
 
     /// Grow an existing home image to its target size (never shrinks). The
@@ -195,12 +257,29 @@ public final class SessionDisk {
         guard size < target else {
             return "home image \(gib(size)) (setting \(profile.homeImageGB.map { "\($0) GB" } ?? "default"), target \(gib(target))) — nothing to grow"
         }
+        guard homeGrowsToTarget else {
+            return "home image \(gib(size)) (default size, kept: the default only sizes a new home) — nothing to grow"
+        }
         try EphemeralDisk.checkDiskSpace(at: homeImageURL.deletingLastPathComponent().path)
         guard let handle = FileHandle(forWritingAtPath: homeImageURL.path) else {
             throw CocoaError(.fileWriteUnknown)
         }
         defer { try? handle.close() }
         try handle.truncate(atOffset: target)
+        ProfileStore.homeImageChanged(profile.id)
+        // The checkpoints of the smaller home go, once it has grown: one from
+        // before is the old home (rewinding to it undoes the resize), and on a
+        // server whose 128 GB home had grown over time, its full set is what
+        // stalled APFS. Not when the size is saved: the grow waits for a cold
+        // boot (a saved state defers it, the size can be set back), and until
+        // it happens they're the only rollback points. The delete is marked
+        // before this returns, so no revert reads one meanwhile. Off the main
+        // thread.
+        let stale = ProfileStore.checkpointFiles(in: [store.homeCheckpointsDirectory(for: profile)])
+        if !stale.isEmpty {
+            ProfileStore.purgeCheckpointsInBackground(stale, of: profile.id, name: profile.name,
+                                                      why: "home grown to \(gib(target))")
+        }
         let now = ((try? fm.attributesOfItem(atPath: homeImageURL.path))?[.size] as? NSNumber)?.uint64Value ?? 0
         return "home image grown \(gib(size)) → \(gib(now)) (target \(gib(target)))"
     }
@@ -211,7 +290,7 @@ public final class SessionDisk {
     /// per-profile MAC + machine identifier files, so no sidecar JSON
     /// is needed.
     public var savedStateURL: URL {
-        store.profileDirectory(for: profile).appendingPathComponent("vm.state")
+        store.profileDirectory(for: profile).appendingPathComponent("vm.state", isDirectory: false)
     }
     public var hasSavedState: Bool {
         fm.fileExists(atPath: savedStateURL.path)
@@ -224,6 +303,15 @@ public final class SessionDisk {
     /// disk + home are presumed contaminated; only the profile's
     /// declared tokens / config (which live in profile.json, NOT
     /// here) are kept.
+    /// What the sidebar offers on a workspace marked compromised.
+    public enum CompromiseRemedy: String, Sendable {
+        /// Wipe its disk, home and saved state now (as "Wipe and Launch"
+        /// would), without booting it.
+        case wipe
+        /// A false alarm: drop the mark, keep everything.
+        case clear
+    }
+
     public var compromisedFlagURL: URL {
         store.profileDirectory(for: profile).appendingPathComponent("compromised.flag")
     }
@@ -234,18 +322,41 @@ public final class SessionDisk {
         let dir = compromisedFlagURL.deletingLastPathComponent()
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         try? Data().write(to: compromisedFlagURL, options: .atomic)
+        try? fm.removeItem(at: compromiseResolutionURL)
     }
     public func clearCompromised() {
         try? fm.removeItem(at: compromisedFlagURL)
+    }
+
+    /// How the latest mark went away: a wipe, or a clear as a false alarm.
+    /// A wipe or a clear confirmed while the other one ran finds the mark
+    /// gone, and this tells it whether the disk was erased. nil: never
+    /// marked, or the mark predates the record.
+    public var compromiseResolutionURL: URL {
+        store.profileDirectory(for: profile).appendingPathComponent("compromise.resolved")
+    }
+    public var lastCompromiseResolution: CompromiseRemedy? {
+        (try? String(contentsOf: compromiseResolutionURL, encoding: .utf8)).flatMap(CompromiseRemedy.init(rawValue:))
+    }
+    private func recordCompromiseResolution(_ how: CompromiseRemedy) {
+        try? Data(how.rawValue.utf8).write(to: compromiseResolutionURL, options: .atomic)
+    }
+
+    /// "Clear Compromised Mark…": a false alarm, the disk is kept.
+    public func clearCompromisedAsFalseAlarm() {
+        clearCompromised()
+        recordCompromiseResolution(.clear)
     }
 
     /// Static lookup used by the picker to badge profiles whose
     /// per-profile dir holds a compromised flag — saves the picker
     /// from having to construct a SessionDisk just to read one bit.
     public static func isCompromised(profile: Profile, store: ProfileStore) -> Bool {
-        let url = store.profileDirectory(for: profile)
-            .appendingPathComponent("compromised.flag")
-        return FileManager.default.fileExists(atPath: url.path)
+        FileManager.default.fileExists(atPath: compromiseMarkURL(profile: profile, store: store).path)
+    }
+
+    public static func compromiseMarkURL(profile: Profile, store: ProfileStore) -> URL {
+        store.profileDirectory(for: profile).appendingPathComponent("compromised.flag", isDirectory: false)
     }
 
     /// Wipe everything that could carry contamination from a
@@ -260,20 +371,39 @@ public final class SessionDisk {
     /// they live outside Bromure's storage and may legitimately
     /// hold the user's source. The caller surfaces a warning about
     /// this in the wipe-confirmation alert.
-    public func wipeForCompromise() {
+    ///
+    /// The boot checkpoints (disk and home) go too: they are copies of the
+    /// same images, and Rewind would put them back once the mark is gone.
+    /// The mark is cleared only when everything is gone; anything left
+    /// throws, and the workspace stays marked.
+    public func wipeForCompromise() throws {
         let dir = store.profileDirectory(for: profile)
-        try? fm.removeItem(at: diskURL)
-        try? fm.removeItem(at: homeDirectory)
-        // ext4-model home + its bootstrap dir + any pre-migration backup
-        // are all just as contaminated as the virtiofs home was.
-        try? fm.removeItem(at: homeImageURL)
-        try? fm.removeItem(at: bootstrapHomeDirectory)
-        try? fm.removeItem(at: store.homeBackupDirectory(for: profile))
-        try? fm.removeItem(at: dir.appendingPathComponent("vm.state"))
-        try? fm.removeItem(at: dir.appendingPathComponent("tabs.json"))
-        try? fm.removeItem(at: dir.appendingPathComponent("meta-share"))
-        try? fm.removeItem(at: dir.appendingPathComponent("outbox"))
+        let contaminated = [
+            diskURL, homeDirectory,
+            // ext4-model home + its bootstrap dir + any pre-migration backup
+            // are all just as contaminated as the virtiofs home was.
+            homeImageURL, bootstrapHomeDirectory, store.homeBackupDirectory(for: profile),
+            // Rollback images of both (checkpoints/ holds home/).
+            store.checkpointsDirectory(for: profile),
+            // The saved RAM image + its fingerprint, and the EFI variable
+            // store the guest could write (the next boot copies the base's).
+            savedStateURL, savedStateURL.appendingPathExtension("json"), efiVarsURL,
+            dir.appendingPathComponent("tabs.json"),
+            dir.appendingPathComponent("meta-share"),
+            dir.appendingPathComponent("outbox"),
+        ]
+        let hadHomeImage = fm.fileExists(atPath: homeImageURL.path)
+        for url in contaminated { try? fm.removeItem(at: url) }
+        if hadHomeImage { ProfileStore.homeImageChanged(profile.id) }
+        let left = contaminated.filter { fm.fileExists(atPath: $0.path) }
+        guard left.isEmpty else { throw WipeIncomplete(left: left) }
         clearCompromised()
+        recordCompromiseResolution(.wipe)
+    }
+
+    /// A compromise wipe that couldn't erase everything: still marked.
+    public struct WipeIncomplete: Error, Equatable {
+        public let left: [URL]
     }
 
     /// Per-tab snapshot persisted alongside `vm.state` so the host
@@ -347,6 +477,14 @@ public final class SessionDisk {
     /// wants the host to open (e.g. when the user clicks a URL in kitty);
     /// the host polls + relays to NSWorkspace.
     public private(set) var outboxDirectory: URL?
+    /// The outbox's folder for URL relay requests (`urls/url-*.txt`).
+    public static let outboxURLRelayFolder = "urls"
+    /// The outbox's folder for the agents' hooks (agent-status.sh): tab
+    /// status (`agent-status-<win>.txt`), tool-call lineage
+    /// (`agent-tool-<win>.jsonl`) and its own owed-note marks. The hooks run
+    /// inside the OpenShell sandbox when one is on, which may write here
+    /// (bromure-sandboxd) and nowhere else in the outbox.
+    public static let outboxAgentFolder = "agent"
 
     /// True if `ensureDiskExists()` had to clonefile() a fresh disk on the
     /// most recent call. Caller uses this to stamp the profile with the
@@ -561,10 +699,13 @@ public final class SessionDisk {
            tokenPlan?.claudeOAuthStandIn == nil {
             exported.insert("ANTHROPIC_API_KEY")
         }
+        // A key with no stand-in (its base URL names no host the proxy can
+        // swap on, e.g. "10.0.0.5:8000/v1" with no scheme) never goes in as
+        // itself: the VM gets "none", as for a keyless server.
         for extra in profile.ompExtraProviders where !exported.contains(extra.envVar) {
             let value = extra.apiKey.isEmpty
                 ? "none"
-                : (extra.host.flatMap { tokenPlan?.fakeForCloud(host: $0) } ?? extra.apiKey)
+                : (extra.host.flatMap { tokenPlan?.fakeForCloud(host: $0) } ?? "none")
             lines.append("export \(extra.envVar)=\(shellQuote(value))")
             exported.insert(extra.envVar)
         }
@@ -702,14 +843,6 @@ public final class SessionDisk {
                         try data.write(to: dest, options: .atomic)
                         try fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: dest.path)
                     }
-                }
-                // Containers bypass the proxy (the sentry marks their traffic;
-                // the switch skips the MiTM): agentd stops pointing them at it.
-                let containersDirect = tmp.appendingPathComponent("containers-direct")
-                if profile.effectiveContainerTrafficDirect {
-                    try "1\n".writeIfChanged(to: containersDirect)
-                } else {
-                    try? fm.removeItem(at: containersDirect)
                 }
                 let marker = tmp.appendingPathComponent("strict-sandbox")
                 if profile.effectiveStrictSandbox {
@@ -1564,6 +1697,48 @@ public final class SessionDisk {
     /// MCP.
     public static let planStreamVsockPort: UInt32 = 5832
 
+    /// `vsock_connect`, as the shims use it: direct, or through agentd's relay
+    /// when an OpenShell sandbox refuses AF_VSOCK (bromure-agentd.py §4b).
+    static let shimVsockConnect = """
+    VSOCK_RELAY = os.environ.get("BROMURE_VSOCK_RELAY") or "/tmp/bromure-vsock.sock"
+    def vsock_connect(port):
+        # The host's `port` over vsock. Under an OpenShell sandbox the seccomp
+        # filter refuses AF_VSOCK (EPERM): then through agentd's relay, which
+        # runs outside it (bromure-agentd.py §4b). The bytes are the same.
+        try:
+            s = socket.socket(getattr(socket, "AF_VSOCK", 40), socket.SOCK_STREAM)
+        except OSError as e:
+            if e.errno not in (errno.EPERM, errno.EACCES, errno.EAFNOSUPPORT):
+                raise
+            return vsock_relay_connect(port)
+        try:
+            s.connect((HOST_CID, port))
+        except BaseException:
+            s.close()
+            raise
+        return s
+    def vsock_relay_connect(port):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(60)
+            s.connect(VSOCK_RELAY)
+            s.sendall(("bromure-vsock %d\\n" % port).encode())
+            line = b""
+            while not line.endswith(b"\\n") and len(line) < 256:
+                b = s.recv(1)
+                if not b:
+                    break
+                line += b
+            if line != b"ok\\n":
+                raise ConnectionRefusedError(errno.ECONNREFUSED, "vsock relay: %s"
+                                             % (line.decode("utf-8", "replace").strip() or "closed"))
+            s.settimeout(None)
+            return s
+        except BaseException:
+            s.close()
+            raise
+    """
+
     /// The built-in `browser` MCP server entry (Claude JSON shape): a stdio
     /// shim the agent launches, which pipes JSON-RPC over vsock to the host.
     static var browserMCPClaudeEntry: [String: Any] {
@@ -1593,6 +1768,8 @@ public final class SessionDisk {
     import socket, sys, threading, time
     HOST_CID = socket.VMADDR_CID_HOST if hasattr(socket, "VMADDR_CID_HOST") else 2
     PORT = \(browserMCPVsockPort)
+    import errno, os
+    \(shimVsockConnect)
     state_lock = threading.Lock()
     conn_lock = threading.Lock()
     sock = None
@@ -1621,8 +1798,7 @@ public final class SessionDisk {
             delay = 0.2
             while stdin_open:
                 try:
-                    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
-                    s.connect((HOST_CID, PORT))
+                    s = vsock_connect(PORT)
                     with state_lock:
                         sock = s
                     return s
@@ -1687,6 +1863,8 @@ public final class SessionDisk {
     import socket, sys, threading, time
     HOST_CID = socket.VMADDR_CID_HOST if hasattr(socket, "VMADDR_CID_HOST") else 2
     PORT = \(taskBoardMCPVsockPort)
+    import errno, os
+    \(shimVsockConnect)
     HELLO = sys.argv[1] if len(sys.argv) > 1 else ""
     state_lock = threading.Lock()
     conn_lock = threading.Lock()
@@ -1716,8 +1894,7 @@ public final class SessionDisk {
             delay = 0.2
             while stdin_open:
                 try:
-                    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
-                    s.connect((HOST_CID, PORT))
+                    s = vsock_connect(PORT)
                     if HELLO:
                         s.sendall(("bromure-hello %s\\n" % HELLO).encode())
                     with state_lock:
@@ -1916,10 +2093,10 @@ public final class SessionDisk {
     event = "StopFailure"
     command = "/home/ubuntu/.bromure/agent-status.sh needsInput"
 
-    # Esc: no Stop follows.
+    # Esc: no Stop follows. Idle, not done: the turn didn't finish.
     [[hooks]]
     event = "Interrupt"
-    command = "/home/ubuntu/.bromure/agent-status.sh done"
+    command = "/home/ubuntu/.bromure/agent-status.sh idle"
 
     # Agent-to-agent traffic (our own delegation MCP to the host) never
     # waits on an approval. Kimi matches a rule's pattern (picomatch) against
@@ -2416,6 +2593,18 @@ public final class SessionDisk {
             // those; leave the live roster (tabs-alive.txt) and host commands.
             purgeStaleEvents(in: tmp)
         }
+        // Where the guest's URL relay (bromure-open, xdg-open, $BROWSER)
+        // drops its requests: a folder of its own, so a sandboxed agent can
+        // be let write there (bromure-sandboxd) and nowhere else in the
+        // outbox, where agentd's own signals (tabs, status, liveness) live.
+        try? fm.createDirectory(at: tmp.appendingPathComponent(Self.outboxURLRelayFolder, isDirectory: true),
+                                withIntermediateDirectories: true,
+                                attributes: [.posixPermissions: NSNumber(value: 0o777)])
+        // Same for the agents' hooks (status, tool calls): they run in the
+        // sandbox too, so they get a folder of their own.
+        try? fm.createDirectory(at: tmp.appendingPathComponent(Self.outboxAgentFolder, isDirectory: true),
+                                withIntermediateDirectories: true,
+                                attributes: [.posixPermissions: NSNumber(value: 0o777)])
         outboxDirectory = tmp
         return tmp
     }

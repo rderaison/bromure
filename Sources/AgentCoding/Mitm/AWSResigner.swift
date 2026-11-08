@@ -25,9 +25,11 @@ import Foundation
 /// `X-Amz-Security-Token` headers (we regenerate).
 ///
 /// **Out of scope (MVP)**:
-///   - `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` chunked S3 uploads — chunk-
-///     by-chunk signing chain isn't reproducible without the original
-///     secret. Detected and surfaced to the guest as a 501 with a clear
+///   - Signed aws-chunked S3 uploads (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`
+///     and the other signed `STREAMING-*` modes) — the chunk-by-chunk
+///     signing chain isn't reproducible without the original secret.
+///     `STREAMING-UNSIGNED-PAYLOAD-TRAILER` signs only the seed and is
+///     re-signed. Detected and surfaced to the guest as a 501 with a clear
 ///     message; the guest's SDK should fall back to single-shot uploads.
 ///   - SigV4A (asymmetric) — used by some cross-region S3 ops; rare.
 ///   - Query-string-signed requests (presigned URLs). The SDK doesn't
@@ -60,20 +62,19 @@ public final class AWSResigner: @unchecked Sendable {
         case failed(reason: String, response: Data)
     }
 
-    /// Match `*.amazonaws.com` and `*.amazonaws.com.cn` (covers
-    /// govcloud, ISO partitions, regional + bucket-style S3, etc.)
-    public static func isAWSHost(_ host: String) -> Bool {
-        let h = host.lowercased()
-        return h == "amazonaws.com"
-            || h == "amazonaws.com.cn"
-            || h.hasSuffix(".amazonaws.com")
-            || h.hasSuffix(".amazonaws.com.cn")
-    }
+    /// Every partition's DNS suffix (see `AWSHosts`).
+    static var partitionDNSSuffixes: [String] { AWSHosts.partitionDNSSuffixes }
+
+    /// An AWS endpoint, in any partition (see `AWSHosts.isAWSHost`).
+    public static func isAWSHost(_ host: String) -> Bool { AWSHosts.isAWSHost(host) }
 
     /// Strip and re-sign. Returns `.unchanged` for non-AWS hosts so the
     /// caller can use this as a transparent pass-through filter.
     public func resign(rawRequest: Data, host: String, profileID: UUID) async -> Outcome {
-        guard Self.isAWSHost(host) else { return .unchanged }
+        // A Spaces key the guest minted signs for DigitalOcean's
+        // S3-compatible hosts too (`MintedCredential.hosts`).
+        let isAWS = Self.isAWSHost(host)
+        guard isAWS || credServer.hasMintedHost(host, profileID: profileID) else { return .unchanged }
         guard let parsed = ParsedHTTPRequest(rawRequest: rawRequest) else {
             return .unchanged
         }
@@ -92,11 +93,15 @@ public final class AWSResigner: @unchecked Sendable {
                                 body: "bromure: could not parse AWS Authorization\n"))
         }
 
-        // STREAMING-AWS4-HMAC-SHA256-PAYLOAD: chunk-by-chunk signing
-        // can't be reproduced without the original secret (each chunk's
-        // signature chains off the previous). Bail with a clear error.
+        // aws-chunked uploads: STREAMING-UNSIGNED-PAYLOAD-TRAILER (the
+        // SDKs' default for S3 uploads with a checksum) signs only the
+        // seed, so it re-signs like UNSIGNED-PAYLOAD, the body untouched.
+        // Every other STREAMING-* mode signs each chunk (and trailer) off
+        // the previous signature, which can't be reproduced without the
+        // original secret. Bail with a clear error.
         let originalContentSHA = parsed.headerValue("X-Amz-Content-SHA256") ?? ""
-        if originalContentSHA == "STREAMING-AWS4-HMAC-SHA256-PAYLOAD" {
+        if originalContentSHA.hasPrefix("STREAMING-"),
+           originalContentSHA != Self.unsignedTrailer {
             return .failed(reason: "streaming chunked uploads not supported",
                            response: Self.errorResponse(
                                 status: 501,
@@ -104,27 +109,49 @@ public final class AWSResigner: @unchecked Sendable {
                                 body: "bromure: aws-chunked uploads not supported by the host signer\n"))
         }
 
-        // Pull the real signing material (consent-gated when the
-        // profile flagged the credential).
-        let scopeHint = NSLocalizedString(
-            "for any AWS API call (SigV4 signing on the host)",
-            comment: "")
-        let mat = await credServer.signingMaterial(
-            for: profileID, scopeHint: scopeHint)
+        // A key the guest minted through the proxy (STS, CreateAccessKey,
+        // Spaces) signs with its own real secret, matched on the access key
+        // id the guest signed with. Anything else signs as the workspace.
         let creds: SigV4Signer.Credentials
-        switch mat {
-        case .material(let c):
+        switch credServer.minted(accessKeyID: Self.parseAccessKeyID(oldAuth) ?? "",
+                                 host: host, profileID: profileID) {
+        case .material(let c, _):
             creds = c
-        case .denied:
+        case .expired(let source):
             return .denied(response: Self.errorResponse(
                 status: 403,
                 reason: "Forbidden",
-                body: "bromure: AWS API call denied by user consent\n"))
-        case .missing:
-            // Profile has no creds at all. Letting the request through
-            // gives the SDK an InvalidClientTokenId error, which is
-            // more diagnostic than us swallowing it.
-            return .unchanged
+                body: "bromure: the credentials from \(source) have expired; mint new ones\n"))
+        case .none:
+            guard isAWS else { return .unchanged }
+            // Pull the real signing material (consent-gated when the
+            // profile flagged the credential). The prompt names the call.
+            let action = CredentialMint.awsAction(
+                host: host.lowercased(), method: parsed.method, path: parsed.path,
+                query: parsed.query, headers: parsed.headers, body: parsed.body)
+            let scopeHint = action.map {
+                String(format: NSLocalizedString(
+                    "for %@ (SigV4 signing on the host)",
+                    comment: "AWS consent scope: the API call being signed, e.g. sts:AssumeRole"), $0)
+            } ?? NSLocalizedString(
+                "for any AWS API call (SigV4 signing on the host)",
+                comment: "")
+            let mat = await credServer.signingMaterial(
+                for: profileID, scopeHint: scopeHint)
+            switch mat {
+            case .material(let c):
+                creds = c
+            case .denied:
+                return .denied(response: Self.errorResponse(
+                    status: 403,
+                    reason: "Forbidden",
+                    body: "bromure: AWS API call denied by user consent\n"))
+            case .missing:
+                // Profile has no creds at all. Letting the request through
+                // gives the SDK an InvalidClientTokenId error, which is
+                // more diagnostic than us swallowing it.
+                return .unchanged
+            }
         }
 
         // Build the headers we'll BOTH sign over AND put on the wire.
@@ -136,7 +163,7 @@ public final class AWSResigner: @unchecked Sendable {
                  "x-amz-security-token",
                  "host", "content-length",
                  "connection", "proxy-connection", "transfer-encoding",
-                 "keep-alive", "te", "upgrade", "proxy-authorization":
+                 "keep-alive", "te", "upgrade", "proxy-authorization", "expect":
                 continue
             default:
                 keep.append((n, v))
@@ -146,12 +173,11 @@ public final class AWSResigner: @unchecked Sendable {
         let now = Date()
         let amzDate = SigV4Signer.isoBasic(now)
         let dateOnly = String(amzDate.prefix(8))
-        // Honor the SDK's intent on UNSIGNED-PAYLOAD; otherwise compute
-        // the body hash ourselves.
-        let unsignedPayload = (originalContentSHA == "UNSIGNED-PAYLOAD")
-        let payloadHash = unsignedPayload
-            ? "UNSIGNED-PAYLOAD"
-            : SigV4Signer.hexSHA256(parsed.body)
+        // Honor the SDK's intent on UNSIGNED-PAYLOAD and on an unsigned
+        // aws-chunked upload; otherwise compute the body hash ourselves.
+        let literalPayload: String? = originalContentSHA == "UNSIGNED-PAYLOAD"
+            || originalContentSHA == Self.unsignedTrailer ? originalContentSHA : nil
+        let payloadHash = literalPayload ?? SigV4Signer.hexSHA256(parsed.body)
 
         // Append the headers we generate. Order doesn't matter for
         // canonicalization (signer sorts) but does for wire consistency.
@@ -176,7 +202,7 @@ public final class AWSResigner: @unchecked Sendable {
                                      region: scope.region,
                                      service: scope.service),
             date: now,
-            unsignedPayload: unsignedPayload)
+            payloadHash: literalPayload)
 
         // Reassemble. We sign over Host so the signature matches what
         // URLSession will put on the wire (URLSession derives Host from
@@ -216,9 +242,19 @@ public final class AWSResigner: @unchecked Sendable {
 
     // MARK: - Helpers
 
+    /// The unsigned aws-chunked mode: only the seed request is signed.
+    static let unsignedTrailer = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
+
     /// Extract `(date, region, service)` from a SigV4 Authorization
     /// header. Format:
     ///   `AWS4-HMAC-SHA256 Credential=AKID/DATE/REGION/SERVICE/aws4_request, ...`
+    /// The access key id in a SigV4 Authorization header's `Credential=`.
+    static func parseAccessKeyID(_ auth: String) -> String? {
+        guard let credRange = auth.range(of: "Credential=") else { return nil }
+        let value = auth[credRange.upperBound...].prefix { $0 != "/" && $0 != "," && !$0.isWhitespace }
+        return value.isEmpty ? nil : String(value)
+    }
+
     static func parseScope(_ auth: String) -> (date: String, region: String, service: String)? {
         guard let credRange = auth.range(of: "Credential=") else { return nil }
         let after = auth[credRange.upperBound...]

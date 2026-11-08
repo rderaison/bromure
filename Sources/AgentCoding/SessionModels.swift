@@ -149,17 +149,32 @@ public struct ListeningPort: Equatable, Sendable {
 enum AgentStatus: String, Sendable {
     case working, done, needsInput
 
-    /// Parse a guest-hook signal ("working"/"done"/"needsInput"/"needs-input").
-    /// Only its first line: the reporter adds the hook's session id on a
-    /// second one (`AgentStatusReport`).
+    /// Parse a guest-hook signal ("working"/"done"/"idle"/"needsInput"/
+    /// "needs-input"). Only its first line: the reporter adds the hook's
+    /// session id on a second one (`AgentStatusReport`).
     init?(signal: String) {
-        let first = signal.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        switch first.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        switch Self.firstLine(signal) {
         case "working": self = .working
-        case "done": self = .done
+        case "done", "idle": self = .done
         case "needsinput", "needs-input", "needs_input": self = .needsInput
         default: return nil
         }
+    }
+
+    /// Whether the signal says the agent's turn ended (`done`: Stop), not just
+    /// that it sits at its prompt. `idle` -- an interrupt (Codex/Kimi Esc,
+    /// Grok's StopCancelled), Codex's SessionEnd, an idle_prompt notification
+    /// -- shows the tab as done but finishes no automation run or coding task:
+    /// the work stopped unfinished and can be resumed (Finding CWE-670,
+    /// "Interrupting Codex now completes and tears down an unfinished
+    /// automation").
+    static func endsTurn(signal: String) -> Bool {
+        firstLine(signal) != "idle"
+    }
+
+    private static func firstLine(_ signal: String) -> String {
+        (signal.split(whereSeparator: \.isNewline).first.map(String.init) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 }
 
@@ -367,6 +382,24 @@ final class SessionListModel {
         /// or a machine Squelch doesn't reach).
         var squelch = false
         var squelchSummary: SquelchSummary? = nil
+        /// The workspace's notes (markdown source), for the row's tooltip.
+        var notes = ""
+
+        /// The notes' opening, for a tooltip: the first five lines, at most
+        /// 300 characters, an ellipsis when there is more. Empty when none.
+        var notesExcerpt: String {
+            let trimmed = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "" }
+            let lines = trimmed.split(separator: "\n", omittingEmptySubsequences: false)
+            var excerpt = lines.prefix(5).joined(separator: "\n")
+            var cut = lines.count > 5
+            if excerpt.count > 300 {
+                excerpt = String(excerpt.prefix(300))
+                cut = true
+            }
+            excerpt = excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+            return cut ? excerpt + "…" : excerpt
+        }
     }
 
     /// Running, attached panes — carry live tab models.
@@ -409,6 +442,16 @@ final class SessionListModel {
     var filePaneOpen = false
     /// True while the Sandbox drawer (blocked connections, proposals) is open.
     var policyDrawerOpen = false
+    /// Workspaces known to run with nothing restricting their traffic (no
+    /// OpenShell policy, no organization boundary, no Bromure Firewall rule
+    /// that restricts): no shield, no drawer. Unknown (a fat client's older
+    /// host) isn't in it.
+    var unsandboxedProfileIDs: Set<Profile.ID> = []
+    /// The Sandbox drawer can show this workspace.
+    func hasSandboxDrawer(_ id: Profile.ID?) -> Bool {
+        guard let id else { return false }
+        return !unsandboxedProfileIDs.contains(id)
+    }
     /// When each workspace's drawer was last looked at: the toolbar badge
     /// counts blocks since.
     var policyDrawerSeen: [UUID: Date] = [:]
@@ -430,6 +473,9 @@ final class SessionListModel {
     /// (desktop-app look) instead of the raw terminal. Per-pane state mirrored
     /// here so the toolbar toggle can tint; updated on selection + flip.
     var beautifiedActive = false
+    /// The session on stage is showing its terminal, not its chat (see
+    /// `SessionTerminalPreference`): the toolbar pill offers the chat back.
+    var sessionTerminalShown = false
 
     // MARK: Sessions-first
 
@@ -597,4 +643,31 @@ enum FleetAction: Sendable {
     case block
     /// Forget a blocked machine's answer: it asks again when it next dials.
     case unblock
+}
+
+/// Sessions-first: whether a session opens as its chat or its terminal. The
+/// toolbar's Linux pill flips it, and it holds for every session from then on.
+/// Separate from `ui.beautifiedTranscript`, the default for a machine's own
+/// tabs: that one reads false for anyone who never set it, and a session is
+/// a chat until the user asks otherwise.
+enum SessionTerminalPreference {
+    static let key = "ui.sessionTerminalView"
+
+    static var enabled: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    /// The stage shows the terminal only when it's preferred and there is one
+    /// to show. A launch keeps its page, however its tab is doing. An agent
+    /// that exited still has its tab, which is what the user asked to see.
+    static func showsTerminal(prefers: Bool, tabLive: Bool, launching: Bool) -> Bool {
+        prefers && tabLive && !launching
+    }
+
+    /// What a live session's stage is planned from. The surface is part of it:
+    /// with the same key, a flip re-plans nothing and the pill does nothing.
+    static func liveKey(terminal: Bool, profileID: UUID, tab: Int) -> String {
+        "\(terminal ? "terminal" : "live"):\(profileID.uuidString):\(tab)"
+    }
 }

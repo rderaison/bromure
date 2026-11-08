@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SandboxEngine
 @preconcurrency import Virtualization
 
@@ -130,6 +131,16 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     /// of truth, so the host mirrors this directly as the tab bar; there's no
     /// per-process liveness reconciliation.
     public var onTabList: (([GuestTab]) -> Void)?
+    /// How many times the outbox poll has read tabs.txt, and how many tabs
+    /// the last read held (-1: never read). Debug only (`roster-state`): a
+    /// sandboxed workspace whose roster the host never listed (E2E 34.10).
+    var rosterReads = 0
+    var lastRosterCount = -1
+    /// Reads of a changed tabs.txt that returned nothing (unreadable, too big).
+    var rosterReadFailures = 0
+    /// The outbox poll is running, and on which folder (debug).
+    var isPollingOutbox: Bool { outboxPollTask != nil }
+    var polledOutboxPath: String? { sessionDisk?.outboxDirectory?.path }
 
     /// Called ~every 2s with the guest's container list (from `docker ps -a`,
     /// running + stopped). Empty when docker is absent / the daemon is down.
@@ -150,6 +161,12 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     /// allocation overstates real usage. 0/0 from an older guest agent.
     public var onVMStats: ((_ cpu: Double, _ memUsedKB: Int, _ memTotalKB: Int, _ load: Double,
                             _ diskUsedKB: Int, _ diskTotalKB: Int) -> Void)?
+    /// `/proc/pressure/memory` avg10, reported just before each `onVMStats`.
+    /// 0/0 from an older guest agent.
+    public var onVMMemoryPressure: ((_ some: Double, _ full: Double) -> Void)?
+    /// Whether the guest still proves it can run a process (`GuestLiveness`).
+    /// Told `true` whenever polling starts, as a new boot owes nothing yet.
+    public var onGuestResponsive: ((Bool) -> Void)?
 
     /// Called ~every 2s WHILE a dashboard is open with the local image list
     /// (from `docker images`).
@@ -278,6 +295,39 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     }
 
     private var outboxPollTask: Task<Void, Never>?
+    /// The poll's scanner: cancelled with it, so a tick it has queued
+    /// consumes nothing (`OutboxScanner.cancel`).
+    private var outboxScanner: OutboxScanner?
+
+    /// Stop the outbox poll: its task, and its scanner, whose queued tick
+    /// would otherwise still read (and remove) what a relaunched guest
+    /// writes to the same outbox.
+    @MainActor @discardableResult
+    private func cancelOutboxPoll() -> Task<Void, Never>? {
+        let task = outboxPollTask
+        outboxPollTask?.cancel()
+        outboxPollTask = nil
+        outboxScanner?.cancel()
+        outboxScanner = nil
+        return task
+    }
+
+    /// Wait (a little, a disk can stall) for a cancelled poll's last tick:
+    /// the one-shots it removed are applied first — a reboot intent sets the
+    /// flag that tells the stop that follows from a shutdown.
+    nonisolated static func settle(_ task: Task<Void, Never>?, within seconds: Double) async {
+        guard let task else { return }
+        let once = OSAllocatedUnfairLock(initialState: false)
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            @Sendable func finish() {
+                if once.withLock({ was in defer { was = true }; return !was }) { cont.resume() }
+            }
+            Task { await task.value; finish() }
+            Task { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); finish() }
+        }
+    }
+    private var guestLiveness = GuestLiveness()
+    private var guestSilent = false
 
     /// CPU count for the runtime VM. RAM is per-profile (Profile.memoryGB).
     public static let runtimeCPUs: Int = 4
@@ -331,6 +381,18 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
             throw UbuntuImageError.installerStoppedEarly
         }
 
+        // Every boot, cold or restored, keeps a free-space floor (1 GB) on
+        // the volume holding the VM's disks. The system disk is a CoW clone
+        // and the home image is sparse: both grow as the guest writes, so
+        // how much a session will need can't be known up front. Checking
+        // only when a disk is first created let an existing workspace boot
+        // onto a full volume. Throws SandboxError.diskFull, which the launch
+        // site shows.
+        let diskDir = (sessionDisk?.diskURL ?? imageManager.baseDiskURL).deletingLastPathComponent()
+        try EphemeralDisk.checkDiskSpace(
+            at: FileManager.default.fileExists(atPath: diskDir.path)
+                ? diskDir.path : imageManager.storageDir.path)
+
         // Resolve the disk to boot. Profile sessions get their own CoW
         // clone (created on first launch); legacy mode boots base directly.
         let bootDiskURL: URL
@@ -362,9 +424,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         platform.machineIdentifier = Self.persistentMachineIdentifier(for: sessionDisk)
         config.platform = platform
 
-        let diskAttachment = try VZDiskImageStorageDeviceAttachment(
-            url: bootDiskURL, readOnly: false
-        )
+        let diskAttachment = try Self.diskAttachment(bootDiskURL)
         config.storageDevices = [
             VZVirtioBlockDeviceConfiguration(attachment: diskAttachment),
         ]
@@ -385,13 +445,12 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                 ? "saved state present — home image kept at its size until a cold boot"
                 : try session.growHomeImageIfNeeded()
             AppLog.stamp("'\(session.profile.name)': \(homeNote)")
-            let homeAttachment = try VZDiskImageStorageDeviceAttachment(
-                url: session.homeImageURL, readOnly: false)
+            let homeAttachment = try Self.diskAttachment(session.homeImageURL)
             config.storageDevices.append(
                 VZVirtioBlockDeviceConfiguration(attachment: homeAttachment))
         }
         for url in extraDiskURLs {
-            let attachment = try VZDiskImageStorageDeviceAttachment(url: url, readOnly: false)
+            let attachment = try Self.diskAttachment(url)
             config.storageDevices.append(VZVirtioBlockDeviceConfiguration(attachment: attachment))
         }
 
@@ -483,7 +542,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         serialOut.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
-            scan.consoleFile?.write(data)
+            try? scan.consoleFile?.write(contentsOf: data)
             scan.logBuffer.append(data)
             while let nl = scan.logBuffer.firstIndex(of: 0x0A) {
                 let line = String(decoding: scan.logBuffer[..<nl], as: UTF8.self)
@@ -627,6 +686,18 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         self.vm = virtualMachine
     }
 
+    /// A writable disk whose guest flushes are an fsync, not VZ's default full
+    /// sync. A full sync is an F_FULLFSYNC: it makes APFS commit the whole
+    /// container and the drive empty its cache. Several Linux guests booting at
+    /// once send a stream of them (journal commits, fstrim), into a container a
+    /// panic caught already stalled. fsync still hands the data to the drive;
+    /// what it gives up is only an Mac losing power before the drive's cache is
+    /// written out, where a guest's ext4 journal replays on its next boot.
+    static func diskAttachment(_ url: URL) throws -> VZDiskImageStorageDeviceAttachment {
+        try VZDiskImageStorageDeviceAttachment(url: url, readOnly: false,
+                                               cachingMode: .automatic, synchronizationMode: .fsync)
+    }
+
     public func start() async throws {
         guard let vm = vm else { throw UbuntuImageError.installerStoppedEarly }
         state = .starting
@@ -634,12 +705,34 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         // (never consumed) names a window of the previous boot — read now it
         // flashed "Working" on whatever tab took that index.
         if let outbox = sessionDisk?.outboxDirectory,
-           let names = try? FileManager.default.contentsOfDirectory(atPath: outbox.path) {
+           let names = Self.listing(outbox, max: Self.maxOutboxEntriesPerTick) {
             for n in names where n.hasPrefix("agent-status-") && n.hasSuffix(".txt") {
                 try? FileManager.default.removeItem(at: outbox.appendingPathComponent(n))
             }
+            // And the hooks' own folder's (a real folder only: never
+            // through a symlink the guest left onto the Mac).
+            let agentDir = outbox.appendingPathComponent(SessionDisk.outboxAgentFolder, isDirectory: true)
+            if (try? FileManager.default.attributesOfItem(atPath: agentDir.path))?[.type] as? FileAttributeType == .typeDirectory,
+               let names = Self.listing(agentDir, max: Self.maxOutboxEntriesPerTick) {
+                for n in names where n.hasPrefix("agent-status-") && n.hasSuffix(".txt") {
+                    try? FileManager.default.removeItem(at: agentDir.appendingPathComponent(n))
+                }
+            }
+            // The last boot's heartbeat isn't this one's.
+            try? FileManager.default.removeItem(at: outbox.appendingPathComponent("liveness.txt"))
         }
-        try await vm.start()
+        // One of a few starts at a time, app-wide (VMStartGate): held until
+        // the guest is up, so boots don't all hit the disk together.
+        let gate = VMStartGate.shared
+        await gate.acquire()
+        let began = Date()
+        do { try await vm.start() } catch { gate.release(); throw error }
+        if let outbox = sessionDisk?.outboxDirectory {
+            gate.release(whenSettled: { VMStartGate.guestReportedAddress(outbox: outbox, since: began) },
+                         cap: VMStartGate.bootSettleCap)
+        } else {
+            gate.release(whenSettled: { false }, cap: VMStartGate.bootSettleCap)
+        }
         state = .running
         startOutboxPolling()
     }
@@ -657,8 +750,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     /// the outbox before we hand the same directory to a fresh sandbox.
     @MainActor
     public func stopPolling() {
-        outboxPollTask?.cancel()
-        outboxPollTask = nil
+        cancelOutboxPoll()
     }
 
     /// Restore the VM from a previously-saved RAM snapshot. The VZ
@@ -684,14 +776,19 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
             FileHandle.standardError.write(Data(
                 "[ac] saved state of '\(session.profile.name)' was taken with a different configuration: \(drift)\n".utf8))
         }
-        try await vm.restoreMachineStateFrom(url: stateURL)
+        // Reading the saved RAM back is the heaviest disk work a start does:
+        // one of a few at a time, app-wide (VMStartGate).
+        let gate = VMStartGate.shared
+        await gate.acquire()
+        do { try await vm.restoreMachineStateFrom(url: stateURL) } catch { gate.release(); throw error }
         // The snapshot is consumed — its contents are the VM's RAM now.
         // Delete it BEFORE resuming: from the first resumed instruction the
         // guest mutates the ext4 home image, so if the app crashed with the
         // file still on disk, the next launch would restore stale RAM (dirty
         // journal, page cache) against a newer disk and corrupt the fs.
         session.clearSavedState()
-        try await vm.resume()
+        do { try await vm.resume() } catch { gate.release(); throw error }
+        gate.release(whenSettled: { false }, cap: VMStartGate.restoreSettle)
         didRestore = true
         state = .running
         startOutboxPolling()
@@ -720,16 +817,56 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         guard vm.canPause else {
             throw UbuntuImageError.installerStoppedEarly
         }
-        outboxPollTask?.cancel()
+        // The RAM snapshot needs room (a few hundred MB for a typical guest,
+        // up to its RAM size). Below the 1 GB floor, refuse before touching
+        // the VM: it keeps running and the caller says why.
+        let stateDir = session.savedStateURL.deletingLastPathComponent().path
+        try EphemeralDisk.checkDiskSpace(at: stateDir)
+        cancelOutboxPoll()
         try await vm.pause()
         // VZ refuses to overwrite the destination (Code 11). restore()
         // consumes the snapshot, so normally nothing is here — but clear
         // any leftover (e.g. a suspend that crashed mid-teardown) first.
         try? FileManager.default.removeItem(at: session.savedStateURL)
-        try await vm.saveMachineStateTo(url: session.savedStateURL)
+        do {
+            try await vm.saveMachineStateTo(url: session.savedStateURL)
+        } catch {
+            // Measured before the partial snapshot goes: deleting it frees
+            // the very space whose lack failed the save.
+            let free = EphemeralDisk.freeBytes(at: stateDir)
+            try? FileManager.default.removeItem(at: session.savedStateURL)
+            // Left paused. The caller resumes it (`resumeAfterFailedSuspend`)
+            // only once it knows its deadline didn't abandon this call: a
+            // resume from here could land after it force-stopped the VM.
+            if let free, free < EphemeralDisk.minimumFreeBytes {
+                throw SandboxError.diskFull(availableMB: free / (1024 * 1024), path: stateDir)
+            }
+            throw error
+        }
         Self.writeFingerprint(configFingerprint, to: Self.fingerprintURL(for: session.savedStateURL))
         await Self.discardPausedInstance(vm)
         state = .stopped
+    }
+
+    /// Run again a VM whose suspend failed after pausing it (a snapshot that
+    /// ran out of disk). True if it is running. Doesn't restart the outbox
+    /// poll: a caller whose deadline abandoned this call may have stopped
+    /// the VM by the time it returns (`restartOutboxPollAfterFailedSuspend`).
+    @MainActor
+    public func resumeAfterFailedSuspend() async -> Bool {
+        guard let vm else { return false }
+        if vm.state == .paused {
+            do { try await vm.resume() } catch { return false }
+        }
+        return self.vm === vm && vm.state == .running
+    }
+
+    /// The outbox poll a failed suspend cancelled, once the VM is kept
+    /// running. A no-op if it never stopped (the suspend refused before
+    /// pausing).
+    @MainActor
+    public func restartOutboxPollAfterFailedSuspend() {
+        if outboxPollTask == nil { startOutboxPolling() }
     }
 
     /// Stop the paused instance once its state is on disk. A paused
@@ -799,6 +936,156 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         try? data.write(to: url, options: .atomic)
     }
 
+    // MARK: Guest outbox, bounded
+
+    /// The guest writes the outbox, so a compromised workload can make any
+    /// file in it as large as it likes: nothing there is read whole. A text
+    /// status file over this is skipped.
+    nonisolated static let maxOutboxTextFile = 1 << 20
+
+    /// The file's text, or nil when it's missing or over `max`.
+    /// A one-shot outbox report the host reads and deletes: `<stem>.txt`
+    /// (a guest from before per-report files) or `<stem>-<unique>.txt`. Each
+    /// file is written once, so reading then deleting it can't drop another.
+    nonisolated static func isOneShot(_ name: String, stem: String) -> Bool {
+        name == stem + ".txt" || (name.hasPrefix(stem + "-") && name.hasSuffix(".txt"))
+    }
+    /// One-shot reports surfaced per poll; the rest wait for the next tick.
+    nonisolated static let maxOneShotsPerTick = 32
+
+    /// Outbox names looked at per heavy tick, and of its URL relay folder:
+    /// the guest (and in the relay, a sandboxed agent) can fill either with
+    /// files, and listing them whole each tick made the host's work and
+    /// memory grow with the backlog (CWE-400).
+    nonisolated static let maxOutboxEntriesPerTick = 2048
+    nonisolated static let maxRelayNamesPerTick = 4096
+    /// url-*.txt kept from the relay per tick (names that aren't one are
+    /// skipped while reading, so they can't fill this).
+    nonisolated static let maxRelayEntriesPerTick = 256
+    /// What the host takes from the outbox's agent/ folder: a hook's tab
+    /// status or tool-call log, nothing named like the outbox's own signals.
+    nonisolated static func isAgentHookFile(_ name: String) -> Bool {
+        (name.hasPrefix("agent-status-") && name.hasSuffix(".txt"))
+            || (name.hasPrefix("agent-tool-") && name.hasSuffix(".jsonl"))
+    }
+    /// More URL files than this in one tick's listing is a flood: past the
+    /// per-tick cap they're removed unopened, so the backlog drains with
+    /// bounded work instead of delaying a real sign-in URL forever. Fewer
+    /// wait for the next tick, as before.
+    nonisolated static let urlBacklogHighWater = 64
+
+    /// A folder read a bounded slice at a time, each slice where the last
+    /// one stopped: a huge folder is never materialized, and every name in it
+    /// comes up in turn (a listing restarted at the top each tick kept
+    /// returning the same first names, and a flood of them hid the rest).
+    /// At the end it closes, so the next slice reopens: new files, and the
+    /// folder as it is now. Not thread-safe: one owner, one queue.
+    final class DirCursor {
+        private var dir: UnsafeMutablePointer<DIR>?
+        deinit { if let dir { closedir(dir) } }
+
+        /// Up to `keep` names that pass `match`, looking at `examine` names
+        /// at most (no "." or ".."); nil when the folder can't be opened.
+        func next(_ url: URL, examine: Int, keep: Int, match: (String) -> Bool = { _ in true }) -> [String]? {
+            if dir == nil { dir = opendir(url.path) }
+            guard let d = dir else { return nil }
+            var names: [String] = []
+            var seen = 0
+            while seen < examine, names.count < keep {
+                guard let ent = readdir(d) else {
+                    closedir(d)
+                    dir = nil
+                    break
+                }
+                let name = withUnsafePointer(to: ent.pointee.d_name) {
+                    $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+                }
+                if name == "." || name == ".." { continue }
+                seen += 1
+                if match(name) { names.append(name) }
+            }
+            return names
+        }
+
+        /// Close now: the next slice starts over (the folder is gone, or
+        /// isn't one any more).
+        func reset() {
+            if let dir { closedir(dir) }
+            dir = nil
+        }
+    }
+
+    /// At most `max` names of `dir`, read with readdir so the rest of a huge
+    /// directory is never materialized; nil when it can't be opened.
+    nonisolated static func listing(_ dir: URL, max: Int) -> [String]? {
+        DirCursor().next(dir, examine: max, keep: max)
+    }
+
+    nonisolated static func boundedText(_ url: URL, max: Int = maxOutboxTextFile) -> String? {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? h.close() }
+        guard let d = try? h.read(upToCount: max + 1), d.count <= max else { return nil }
+        return String(decoding: d, as: UTF8.self)
+    }
+
+    /// An agent-tool-<win>.jsonl (the hooks append one line per tool call),
+    /// read a window at a time from where the last read stopped.
+    struct ToolLog {
+        var offset = 0
+        /// A fully read, large log renamed out of the way: its tail is read
+        /// once more (an append in flight when it moved lands there), then
+        /// it's deleted.
+        var retired: (url: URL, offset: Int)?
+
+        static let window = 64 << 10
+        /// Unread backlog past this is skipped, not loaded.
+        static let backlogCap = 1 << 20
+        static let rotateAt = 256 << 10
+        static let maxLine = 8192
+
+        /// The complete new lines (each ≤ maxLine) in `url` since the last call.
+        mutating func read(_ url: URL) -> [Data] {
+            var lines: [Data] = []
+            if let r = retired {
+                var o = r.offset
+                lines += Self.lines(at: r.url, offset: &o)
+                try? FileManager.default.removeItem(at: r.url)
+                retired = nil
+            }
+            guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue
+            else { return lines }
+            if size < offset { offset = 0 }                     // replaced under us
+            if size - offset > Self.backlogCap { offset = size } // a flood: skipped, never loaded
+            lines += Self.lines(at: url, offset: &offset)
+            if offset == size, size > Self.rotateAt {
+                // Rename, not truncate: a hook appending right now writes into
+                // the renamed file, whose tail the next call reads.
+                let moved = url.appendingPathExtension("retired")
+                try? FileManager.default.removeItem(at: moved)
+                if (try? FileManager.default.moveItem(at: url, to: moved)) != nil {
+                    retired = (moved, offset)
+                    offset = 0
+                }
+            }
+            return lines
+        }
+
+        /// Up to one window of complete lines from `offset`, advancing it.
+        static func lines(at url: URL, offset: inout Int) -> [Data] {
+            guard let h = try? FileHandle(forReadingFrom: url) else { return [] }
+            defer { try? h.close() }
+            guard (try? h.seek(toOffset: UInt64(offset))) != nil,
+                  let d = try? h.read(upToCount: window), !d.isEmpty else { return [] }
+            guard let lastNL = d.lastIndex(of: 0x0A) else {
+                // A full window with no newline is one oversized line: skip it.
+                if d.count == window { offset += d.count }
+                return []
+            }
+            offset += lastNL + 1
+            return d[...lastNL].split(separator: 0x0A).filter { $0.count <= maxLine }.map { Data($0) }
+        }
+    }
+
     static func readFingerprint(at url: URL) -> [String: String]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: String]
@@ -825,7 +1112,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         guard let vm = vm, let session = sessionDisk else {
             throw UbuntuImageError.installerStoppedEarly
         }
-        outboxPollTask?.cancel()
+        cancelOutboxPoll()
         try? FileManager.default.removeItem(at: session.savedStateURL)
         try await vm.saveMachineStateTo(url: session.savedStateURL)
         Self.writeFingerprint(configFingerprint, to: Self.fingerprintURL(for: session.savedStateURL))
@@ -877,9 +1164,9 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         }
         if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil) }
         guard let h = try? FileHandle(forWritingTo: url) else { return nil }
-        h.seekToEndOfFile()
+        _ = try? h.seekToEnd()
         let stamp = ISO8601DateFormatter().string(from: Date())
-        h.write(Data("\n=== \(stamp) boot ===\n".utf8))
+        try? h.write(contentsOf: Data("\n=== \(stamp) boot ===\n".utf8))
         return h
     }
 
@@ -920,7 +1207,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     /// label, container, cwd, worktree, parent_branch, root_repo, display,
     /// repoRoot. Older guests send only the first 4 — trailing fields default
     /// to nil, so a stale image degrades to plain tabs instead of misparsing.
-    static func parseRoster(_ raw: String) -> [GuestTab] {
+    nonisolated static func parseRoster(_ raw: String) -> [GuestTab] {
         var tabs: [GuestTab] = []
         for line in raw.split(whereSeparator: \.isNewline) {
             let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
@@ -946,339 +1233,515 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     /// `bromure-open` script and forwards each one to `onURLOpen`.
     private func startOutboxPolling() {
         guard let outbox = sessionDisk?.outboxDirectory else { return }
-        outboxPollTask?.cancel()
+        cancelOutboxPoll()
+        guestLiveness = GuestLiveness()
+        guestSilent = false
+        onGuestResponsive?(true)
+        // The file work runs on the scanner's own queue: read on the main
+        // thread, a stalled disk (a panic caught one, two minutes long) froze
+        // the app with it. Only what a tick found comes back here.
+        let scanner = OutboxScanner(outbox: outbox)
+        outboxScanner = scanner
         outboxPollTask = Task { @MainActor [weak self] in
-            let fm = FileManager.default
-            // Roster mtime seen last, so the fast tick can re-parse tabs.txt
-            // only when it actually changed (a new/closed tab shows up in
-            // ~one fast tick instead of waiting for the ~480ms heavy scan).
-            var lastTabsMTime: Date?
-            // One task, two cadences. The reboot-intent marker is drained
-            // every tick (~40ms); everything else in the outbox (ip / url
-            // relay / titles / roster) is latency-tolerant and stays on the
-            // ~480ms cadence via the tick gate below.
-            var ticks = 0
-            // agent-tool-<win>.jsonl: bytes already read, per file.
-            var toolOffsets: [String: Int] = [:]
             while !Task.isCancelled {
-                // FAST PATH — reboot-intent: the guest is going down for a
-                // reboot (systemd reboot.target), not a user-closed session.
-                // Drained on the fast tick so the host flags the reboot BEFORE
-                // the slow-path roster scan publishes the empty tabs.txt that
-                // would otherwise trigger the close-action shutdown.
-                let rebootMarker = outbox.appendingPathComponent("reboot-intent")
-                if fm.fileExists(atPath: rebootMarker.path) {
-                    try? fm.removeItem(at: rebootMarker)
-                    self?.onGuestReboot?()
+                let found = await scanner.tick()
+                guard let self else { return }
+                // Cancelled meanwhile (a relaunch, a stop): what it read is
+                // stale (the outbox is the next guest's now, and this
+                // sandbox's callbacks, keyed by the workspace, would tell its
+                // session stale news) — except the one-shots it removed before
+                // the cancel: the old guest's (a reboot intent, its home
+                // migrated), gone from the outbox, so applied, or lost for
+                // good. A tick queued after the cancel removed nothing.
+                guard !Task.isCancelled, !scanner.isCancelled else {
+                    for apply in found.oneShots { apply(self) }
+                    return
                 }
-
-                // FAST PATH — roster. Tab open/close/switch is felt directly
-                // (the pill appears / the grid cell mounts), so read tabs.txt
-                // on the fast tick, but only re-parse when its mtime changed —
-                // the guest publishes it immediately after any tab command, so
-                // this picks the change up in ~one 40ms tick instead of up to
-                // the ~480ms heavy cadence.
-                let tabsFile = outbox.appendingPathComponent("tabs.txt")
-                if let mtime = try? fm.attributesOfItem(atPath: tabsFile.path)[.modificationDate] as? Date,
-                   mtime != lastTabsMTime {
-                    lastTabsMTime = mtime
-                    let raw = (try? String(contentsOf: tabsFile, encoding: .utf8)) ?? ""
-                    self?.onTabList?(Self.parseRoster(raw))
-                }
-
-                // Throttle the heavier scan to ~every 12th tick (~480ms) so
-                // titles / url relay keep their original cadence.
-                ticks &+= 1
-                if ticks % 12 != 0 {
-                    try? await Task.sleep(nanoseconds: 40_000_000)
-                    continue
-                }
-
-                // Read the always-present ip.txt without consuming it —
-                // the guest rewrites it every 5s.
-                let ipFile = outbox.appendingPathComponent("ip.txt")
-                if let raw = try? String(contentsOf: ipFile, encoding: .utf8) {
-                    let ip = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !ip.isEmpty, ip != self?.lastReportedIP {
-                        self?.lastReportedIP = ip
-                        self?.onIPUpdate?(ip)
-                    }
-                }
-                // Bound how much guest-driven URL relay work happens
-                // per poll tick. A compromised guest could otherwise
-                // flood the outbox with url-*.txt files and use the
-                // host's default browser as a spam cannon. The cap
-                // resets every poll iteration, so legitimate OAuth
-                // URLs are only delayed (~ticks-to-drain), never
-                // dropped.
-                let maxURLsPerTick = 8
-                // Real OAuth URLs are well under 4 KB. Anything larger
-                // is either junk or an attempt to flood the host's
-                // memory + URL parser with a huge body.
-                let maxURLFileSize = 8 * 1024
-                var urlsProcessedThisTick = 0
-                if let entries = try? fm.contentsOfDirectory(at: outbox, includingPropertiesForKeys: nil) {
-                    // agent-tool-<win>.jsonl — append-only, one line per tool
-                    // call, written by the agents' PreToolUse hooks before the
-                    // tool runs (NETWORK_LINEAGE.md). Read new complete lines;
-                    // truncate once fully consumed and large, so it can't grow
-                    // without bound (the hook appends with O_APPEND).
-                    for entry in entries where entry.lastPathComponent.hasPrefix("agent-tool-")
-                        && entry.pathExtension == "jsonl" {
-                        let key = entry.lastPathComponent
-                        let window = Int(key.dropFirst("agent-tool-".count).dropLast(".jsonl".count))
-                        guard let data = try? Data(contentsOf: entry) else { continue }
-                        var start = toolOffsets[key] ?? 0
-                        if start > data.count { start = 0 }   // truncated under us
-                        guard let lastNL = data.lastIndex(of: 0x0A), lastNL >= start else { continue }
-                        let chunk = data[start...lastNL]
-                        for line in chunk.split(separator: 0x0A) where line.count <= 8192 {
-                            self?.onAgentToolCall?(Data(line), window)
-                        }
-                        toolOffsets[key] = lastNL + 1
-                        if lastNL + 1 == data.count, data.count > 256 * 1024 {
-                            try? Data().write(to: entry)
-                            toolOffsets[key] = 0
-                        }
-                    }
-                    for entry in entries where entry.pathExtension == "txt" {
-                        let name = entry.lastPathComponent
-                        // url-*.txt — guest's bromure-open relayed a URL.
-                        if name.hasPrefix("url-") {
-                            // Hit the per-tick cap: leave the file on
-                            // disk so the next tick can pick it up
-                            // (rather than dropping a legitimate URL
-                            // that lost a race with a flood).
-                            if urlsProcessedThisTick >= maxURLsPerTick {
-                                continue
-                            }
-                            urlsProcessedThisTick += 1
-                            let size = (try? entry.resourceValues(
-                                forKeys: [.fileSizeKey]).fileSize) ?? 0
-                            let raw: String
-                            if size > 0, size <= maxURLFileSize,
-                               let body = try? String(contentsOf: entry, encoding: .utf8) {
-                                raw = body.trimmingCharacters(in: .whitespacesAndNewlines)
-                            } else {
-                                // Empty / oversize / unreadable —
-                                // consume + drop so it can't recur.
-                                raw = ""
-                            }
-                            try? fm.removeItem(at: entry)
-                            // mailto: is intentionally NOT here.
-                            // Historically Mail.app / Outlook /
-                            // Thunderbird have leaked local file paths
-                            // via mailto:?attach= parameters
-                            // (CVE-2020-9922 and friends). CLIs that
-                            // call xdg-open / $BROWSER for login are
-                            // always http(s); we don't lose anything
-                            // real by dropping it.
-                            guard let url = URL(string: raw),
-                                  let scheme = url.scheme?.lowercased(),
-                                  ["http", "https"].contains(scheme) else {
-                                continue
-                            }
-                            self?.onURLOpen?(url)
-                            continue
-                        }
-                        // tabs.txt is read on the fast tick above (mtime-gated),
-                        // not here — skip it in the heavy scan.
-                        if name == "tabs.txt" { continue }
-                        // home-migrate.txt — live progress of the home-storage
-                        // upgrade copy ("<phase> <copied> <total>"), rewritten
-                        // by the guest agent ~2×/s. Read, never consumed.
-                        if name == "home-migrate.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            let p = raw.split(whereSeparator: { $0 == " " || $0.isNewline })
-                            if p.count >= 3, let done = Int64(p[1]), let total = Int64(p[2]) {
-                                self?.onHomeMigrationProgress?(String(p[0]), done, total)
-                            }
-                            continue
-                        }
-                        // home-migrated.txt — one-shot completion marker: the
-                        // copy is verified and the image is mounted over
-                        // /home/ubuntu. Consumed; host stamps homeModel=.ext4.
-                        if name == "home-migrated.txt" {
-                            try? fm.removeItem(at: entry)
-                            self?.onHomeMigrated?()
-                            continue
-                        }
-                        // docker.txt — `docker ps -a --format '{{json .}}'`, one
-                        // JSON object per line (running + stopped). Rewritten
-                        // atomically every ~2s; empty when there's no docker.
-                        if name == "docker.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            var containers: [DockerContainer] = []
-                            for line in raw.split(whereSeparator: \.isNewline) {
-                                guard let data = line.data(using: .utf8),
-                                      let ps = try? JSONDecoder().decode(DockerPSJSON.self, from: data)
-                                else { continue }
-                                containers.append(DockerContainer(
-                                    id: ps.ID, name: ps.Names, image: ps.Image,
-                                    status: ps.Status, state: ps.State.lowercased(),
-                                    ports: ps.Ports ?? "", runningFor: ps.RunningFor ?? "",
-                                    mounts: ps.Mounts ?? ""))
-                            }
-                            self?.onDockerList?(containers)
-                            continue
-                        }
-                        // docker-stats.txt — `docker stats --no-stream` NDJSON;
-                        // dashboard-only (gated by the .docker-watch marker).
-                        if name == "docker-stats.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            var stats: [(id: String, cpu: String, mem: String)] = []
-                            for line in raw.split(whereSeparator: \.isNewline) {
-                                guard let data = line.data(using: .utf8),
-                                      let s = try? JSONDecoder().decode(DockerStatsJSON.self, from: data)
-                                else { continue }
-                                stats.append((id: s.ID, cpu: s.CPUPerc ?? "", mem: s.MemUsage ?? ""))
-                            }
-                            self?.onDockerStats?(stats)
-                            continue
-                        }
-                        // vmstat.txt — VM vitals (key value per line) for the
-                        // workspace dashboard: cpu / mem_used_kb / mem_total_kb /
-                        // load / disk_used_kb / disk_total_kb (guest root FS, df).
-                        if name == "vmstat.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            var cpu = 0.0, used = 0, total = 0, load = 0.0
-                            var diskUsed = 0, diskTotal = 0
-                            for line in raw.split(whereSeparator: \.isNewline) {
-                                let p = line.split(separator: " ")
-                                guard p.count == 2 else { continue }
-                                let v = String(p[1])
-                                switch p[0] {
-                                case "cpu":           cpu = Double(v) ?? 0
-                                case "mem_used_kb":   used = Int(v) ?? 0
-                                case "mem_total_kb":  total = Int(v) ?? 0
-                                case "load":          load = Double(v) ?? 0
-                                case "disk_used_kb":  diskUsed = Int(v) ?? 0
-                                case "disk_total_kb": diskTotal = Int(v) ?? 0
-                                default: break
-                                }
-                            }
-                            self?.onVMStats?(cpu, used, total, load, diskUsed, diskTotal)
-                            continue
-                        }
-                        // ports.txt — raw `ss -tulnH` lines from the guest's
-                        // ports loop (~3s cadence). Parse → dashboard/API; only
-                        // fire when the content actually changed.
-                        if name == "ports.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            if raw != self?.lastPortsRaw {
-                                self?.lastPortsRaw = raw
-                                self?.onPortsList?(Self.parseListeningPorts(raw))
-                            }
-                            continue
-                        }
-                        // docker-images.txt — `docker images` NDJSON; dashboard-only.
-                        if name == "docker-images.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            var images: [DockerImage] = []
-                            for line in raw.split(whereSeparator: \.isNewline) {
-                                guard let data = line.data(using: .utf8),
-                                      let im = try? JSONDecoder().decode(DockerImageJSON.self, from: data)
-                                else { continue }
-                                images.append(DockerImage(
-                                    id: im.ID, repository: im.Repository, tag: im.Tag,
-                                    size: im.Size ?? "", created: im.CreatedSince ?? ""))
-                            }
-                            self?.onDockerImages?(images)
-                            continue
-                        }
-                        // docker-volumes.txt — `docker volume inspect` NDJSON
-                        // (+ merged Size); dashboard-only.
-                        if name == "docker-volumes.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            var volumes: [DockerVolume] = []
-                            for line in raw.split(whereSeparator: \.isNewline) {
-                                guard let data = line.data(using: .utf8),
-                                      let vol = try? JSONDecoder().decode(DockerVolumeJSON.self, from: data)
-                                else { continue }
-                                volumes.append(DockerVolume(
-                                    name: vol.Name, driver: vol.Driver ?? "",
-                                    mountpoint: vol.Mountpoint ?? "",
-                                    createdAt: vol.CreatedAt ?? "", size: vol.Size ?? ""))
-                            }
-                            self?.onDockerVolumes?(volumes)
-                            continue
-                        }
-                        // docker-binfmt.txt — space-separated qemu arch suffixes
-                        // currently emulated; may be empty (probed, none).
-                        if name == "docker-binfmt.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            let arches = raw.split(whereSeparator: { $0 == " " || $0.isNewline })
-                                .map(String.init)
-                            self?.onDockerBinfmt?(arches)
-                            continue
-                        }
-                        // docker-arch.txt — "id<TAB>arch" per running container.
-                        if name == "docker-arch.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            var out: [(id: String, arch: String)] = []
-                            for line in raw.split(whereSeparator: \.isNewline) {
-                                let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
-                                guard cols.count >= 2 else { continue }
-                                out.append((id: String(cols[0]).trimmingCharacters(in: .whitespaces),
-                                            arch: String(cols[1]).trimmingCharacters(in: .whitespaces)))
-                            }
-                            self?.onDockerArch?(out)
-                            continue
-                        }
-                        // docker-run-status.txt — "state\timage\tdone\ttotal" while
-                        // a detached run pulls/starts; empty when idle.
-                        if name == "docker-run-status.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
-                            let cols = raw.split(separator: "\t", omittingEmptySubsequences: false)
-                            if cols.count >= 4, !cols[0].isEmpty {
-                                self?.onDockerRunStatus?((
-                                    state: String(cols[0]), image: String(cols[1]),
-                                    done: Int(cols[2]) ?? 0, total: Int(cols[3]) ?? 0))
-                            } else {
-                                self?.onDockerRunStatus?((state: "", image: "", done: 0, total: 0))
-                            }
-                            continue
-                        }
-                        // docker-error.txt — one-shot: a failed docker action's
-                        // stderr. Read, delete, surface. (Deleting makes it fire
-                        // once rather than every 40ms poll.)
-                        if name == "docker-error.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8))?
-                                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            try? fm.removeItem(at: entry)
-                            if !raw.isEmpty { self?.onDockerError?(raw) }
-                            continue
-                        }
-                        // worktree-error.txt — one-shot, same pattern: a failed
-                        // git worktree create/merge/remove surfaced to the host.
-                        if name == "worktree-error.txt" {
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8))?
-                                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            try? fm.removeItem(at: entry)
-                            if !raw.isEmpty { self?.onWorktreeError?(raw) }
-                            continue
-                        }
-                        // agent-status-<windowIndex>.txt — one-shot: a Claude
-                        // hook reporting working/done/needsInput for that tab's
-                        // status dot. Per-window filename so two tabs signalling
-                        // at once don't clobber each other.
-                        if name.hasPrefix("agent-status-"), name.hasSuffix(".txt") {
-                            let idxStr = name.dropFirst("agent-status-".count).dropLast(".txt".count)
-                            let raw = (try? String(contentsOf: entry, encoding: .utf8))?
-                                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            try? fm.removeItem(at: entry)
-                            if let idx = Int(idxStr), !raw.isEmpty { self?.onAgentStatus?(idx, raw) }
-                            continue
-                        }
-                        // shortcut-<key>.txt is handled by the fast path at the
-                        // top of the loop; it never reaches this scan.
-                        //
-                        // cmd-*.txt — host-written, consumed by the in-VM
-                        // tab agent. Leave alone.
-                    }
-                }
+                for apply in found.all { apply(self) }
                 try? await Task.sleep(nanoseconds: 40_000_000)
             }
+        }
+    }
+
+    /// The outbox poll's file work, a tick at a time on a queue of its own;
+    /// what it finds comes back as work for the main actor. Its state is
+    /// touched only on `queue`, one tick at a time.
+    final class OutboxScanner: @unchecked Sendable {
+        typealias Event = @MainActor (UbuntuSandboxVM) -> Void
+        private typealias VM = UbuntuSandboxVM
+        private let outbox: URL
+        private let queue: DispatchQueue
+
+        /// One queue per outbox, shared by every scanner of it: a relaunch's
+        /// new scanner (same outbox) waits behind a tick the old one still has
+        /// in flight on a stalled disk, rather than racing it for the
+        /// one-shot files.
+        private static let queues = OSAllocatedUnfairLock(initialState: [String: DispatchQueue]())
+        static func queue(for outbox: URL) -> DispatchQueue {
+            let key = outbox.standardizedFileURL.path
+            return queues.withLock { q in
+                if let existing = q[key] { return existing }
+                let made = DispatchQueue(label: "io.bromure.outbox-poll", qos: .userInitiated)
+                q[key] = made
+                return made
+            }
+        }
+        // Roster mtime seen last, so the fast tick can re-parse tabs.txt
+        // only when it actually changed (a new/closed tab shows up in
+        // ~one fast tick instead of waiting for the ~480ms heavy scan).
+        private var lastTabsMTime: Date?
+        // One task, two cadences. The reboot-intent marker is drained
+        // every tick (~40ms); everything else in the outbox (ip / url
+        // relay / titles / roster) is latency-tolerant and stays on the
+        // ~480ms cadence via the tick gate below.
+        private var ticks = 0
+        // The outbox and its URL relay, read a bounded slice per heavy tick.
+        private let outboxCursor = DirCursor()
+        private let relayCursor = DirCursor()
+        private let agentCursor = DirCursor()
+        // agent-tool-<win>.jsonl: bytes already read, per file.
+        private var toolLogs: [String: ToolLog] = [:]
+
+        init(outbox: URL) { self.outbox = outbox; queue = Self.queue(for: outbox) }
+
+        private let cancelled = OSAllocatedUnfairLock(initialState: false)
+        /// From now on a tick, queued or not, scans nothing: the one-shot
+        /// files it would take (reboot-intent, a URL to open, the home's
+        /// migration mark) may be the next guest's.
+        func cancel() { cancelled.withLock { $0 = true } }
+        var isCancelled: Bool { cancelled.withLock { $0 } }
+
+        /// A tick's findings: everything, in order, and of those the ones
+        /// read from one-shot files it removed.
+        struct Found {
+            var all: [Event] = []
+            var oneShots: [Event] = []
+        }
+
+        func tick() async -> Found {
+            await withCheckedContinuation { cont in
+                queue.async {
+                    // Checked on the queue, where the scan runs: a cancel
+                    // before it starts means it never touches the outbox.
+                    cont.resume(returning: self.isCancelled ? Found() : self.scan())
+                }
+            }
+        }
+
+        /// Remove a one-shot the scan has read, unless the scanner was
+        /// cancelled meanwhile (a scan stalled on the disk while the guest was
+        /// relaunched): then it's left for the next guest's scanner, and the
+        /// scan stops there, keeping what it already took.
+        private func consume(_ url: URL) -> Bool {
+            guard !isCancelled else { return false }
+            try? FileManager.default.removeItem(at: url)
+            return true
+        }
+
+        private func scan() -> Found {
+            var events: [Event] = []
+            // What a removed one-shot file said: its file is gone, so it's
+            // owed to this sandbox even if the poll is cancelled meanwhile.
+            var oneShots: [Event] = []
+            func oneShot(_ e: @escaping Event) { events.append(e); oneShots.append(e) }
+            func found() -> Found { Found(all: events, oneShots: oneShots) }
+            let fm = FileManager.default
+            let outbox = self.outbox
+            // FAST PATH — reboot-intent: the guest is going down for a
+            // reboot (systemd reboot.target), not a user-closed session.
+            // Drained on the fast tick so the host flags the reboot BEFORE
+            // the slow-path roster scan publishes the empty tabs.txt that
+            // would otherwise trigger the close-action shutdown.
+            let rebootMarker = outbox.appendingPathComponent("reboot-intent")
+            if fm.fileExists(atPath: rebootMarker.path) {
+                guard consume(rebootMarker) else { return found() }
+                oneShot { $0.onGuestReboot?() }
+            }
+
+            // FAST PATH — roster. Tab open/close/switch is felt directly
+            // (the pill appears / the grid cell mounts), so read tabs.txt
+            // on the fast tick, but only re-parse when its mtime changed —
+            // the guest publishes it immediately after any tab command, so
+            // this picks the change up in ~one 40ms tick instead of up to
+            // the ~480ms heavy cadence.
+            let tabsFile = outbox.appendingPathComponent("tabs.txt")
+            if let mtime = try? fm.attributesOfItem(atPath: tabsFile.path)[.modificationDate] as? Date,
+               mtime != lastTabsMTime {
+                lastTabsMTime = mtime
+                if let raw = VM.boundedText(tabsFile) {
+                    let roster = VM.parseRoster(raw)
+                    events.append { vm in
+                        vm.rosterReads += 1
+                        vm.lastRosterCount = roster.count
+                        vm.onTabList?(roster)
+                    }
+                } else {
+                    events.append { $0.rosterReadFailures += 1 }
+                }
+            }
+
+            // Throttle the heavier scan to ~every 12th tick (~480ms) so
+            // titles / url relay keep their original cadence.
+            ticks &+= 1
+            if ticks % 12 != 0 {
+                return found()
+            }
+
+            // Read the always-present ip.txt without consuming it —
+            // the guest rewrites it every 5s.
+            let ipFile = outbox.appendingPathComponent("ip.txt")
+            if let raw = VM.boundedText(ipFile, max: 4096) {
+                let ip = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !ip.isEmpty {
+                    events.append { vm in
+                        guard ip != vm.lastReportedIP else { return }
+                        vm.lastReportedIP = ip
+                        vm.onIPUpdate?(ip)
+                    }
+                }
+            }
+            // Read first, so a tick the host itself delayed judges the
+            // guest on what it has written since.
+            let beat = VM.boundedText(outbox.appendingPathComponent("liveness.txt"), max: 256)
+            events.append { vm in
+                let silent = vm.guestLiveness.observe(
+                    beat,
+                    running: vm.vm?.state == .running,
+                    now: ProcessInfo.processInfo.systemUptime)
+                if silent != vm.guestSilent {
+                    vm.guestSilent = silent
+                    vm.onGuestResponsive?(!silent)
+                }
+            }
+            // Bound how much guest-driven URL relay work happens
+            // per poll tick. A compromised guest could otherwise
+            // flood the outbox with url-*.txt files and use the
+            // host's default browser as a spam cannon. The cap
+            // resets every poll iteration, so legitimate OAuth
+            // URLs are only delayed (~ticks-to-drain), never
+            // dropped.
+            let maxURLsPerTick = 8
+            // Real OAuth URLs are well under 4 KB. Anything larger
+            // is either junk or an attempt to flood the host's
+            // memory + URL parser with a huge body.
+            let maxURLFileSize = 8 * 1024
+            var urlsProcessedThisTick = 0
+            var oneShotsThisTick = 0
+            if var entries = outboxCursor.next(outbox, examine: VM.maxOutboxEntriesPerTick,
+                                               keep: VM.maxOutboxEntriesPerTick)?
+                .map({ outbox.appendingPathComponent($0) }) {
+                // The URL relay's own folder (what a sandboxed agent can
+                // write): its url-*.txt only, never anything else named
+                // like the outbox's own signals.
+                // A real folder only: the guest can replace it with a symlink
+                // to a folder of the Mac's (attributesOfItem doesn't follow one).
+                let relay = outbox.appendingPathComponent(SessionDisk.outboxURLRelayFolder, isDirectory: true)
+                if (try? fm.attributesOfItem(atPath: relay.path))?[.type] as? FileAttributeType == .typeDirectory {
+                    entries += (relayCursor.next(relay, examine: VM.maxRelayNamesPerTick,
+                                                 keep: VM.maxRelayEntriesPerTick) {
+                        $0.hasPrefix("url-") && $0.hasSuffix(".txt")
+                    } ?? []).map { relay.appendingPathComponent($0) }
+                } else {
+                    relayCursor.reset()
+                }
+                // The agents' hooks' folder (what a sandboxed agent's hooks
+                // can write): their status and tool-call files only. Same
+                // real-folder check and bounded slices as the relay.
+                let agentDir = outbox.appendingPathComponent(SessionDisk.outboxAgentFolder, isDirectory: true)
+                if (try? fm.attributesOfItem(atPath: agentDir.path))?[.type] as? FileAttributeType == .typeDirectory {
+                    entries += (agentCursor.next(agentDir, examine: VM.maxRelayNamesPerTick,
+                                                 keep: VM.maxRelayEntriesPerTick) {
+                        VM.isAgentHookFile($0)
+                    } ?? []).map { agentDir.appendingPathComponent($0) }
+                } else {
+                    agentCursor.reset()
+                }
+                let urlBacklog = entries.filter {
+                    $0.lastPathComponent.hasPrefix("url-") && $0.pathExtension == "txt"
+                }.count
+                let shedding = urlBacklog > VM.urlBacklogHighWater
+                var shed = 0
+                defer {
+                    if shed > 0 {
+                        FileHandle.standardError.write(Data(
+                            "[ac] outbox: \(shed) URL request(s) dropped — the guest is flooding the relay\n".utf8))
+                    }
+                }
+                // agent-tool-<win>.jsonl — append-only, one line per tool
+                // call, written by the agents' PreToolUse hooks before the
+                // tool runs (NETWORK_LINEAGE.md). Read new complete lines;
+                // truncate once fully consumed and large, so it can't grow
+                // without bound (the hook appends with O_APPEND).
+                for entry in entries where entry.lastPathComponent.hasPrefix("agent-tool-")
+                    && entry.pathExtension == "jsonl" {
+                    let name = entry.lastPathComponent
+                    let window = Int(name.dropFirst("agent-tool-".count).dropLast(".jsonl".count))
+                    // Per file: the outbox's and agent/'s same-named logs
+                    // keep their own offsets.
+                    let key = entry.deletingLastPathComponent().lastPathComponent == SessionDisk.outboxAgentFolder
+                        ? SessionDisk.outboxAgentFolder + "/" + name : name
+                    // Bounded: a window per tick from the saved offset,
+                    // never the whole file (the guest can make it huge).
+                    var log = toolLogs[key] ?? ToolLog()
+                    for line in log.read(entry) { events.append { $0.onAgentToolCall?(line, window) } }
+                    toolLogs[key] = log
+                }
+                for entry in entries where entry.pathExtension == "txt" {
+                    let name = entry.lastPathComponent
+                    // url-*.txt — guest's bromure-open relayed a URL.
+                    if name.hasPrefix("url-") {
+                        // Hit the per-tick cap: leave the file on
+                        // disk so the next tick can pick it up
+                        // (rather than dropping a legitimate URL
+                        // that lost a race with a flood).
+                        // A flood (more than the high-water mark listed):
+                        // the excess goes unopened, so it drains.
+                        if urlsProcessedThisTick >= maxURLsPerTick {
+                            if shedding {
+                                guard consume(entry) else { return found() }
+                                shed += 1
+                            }
+                            continue
+                        }
+                        urlsProcessedThisTick += 1
+                        let size = (try? entry.resourceValues(
+                            forKeys: [.fileSizeKey]).fileSize) ?? 0
+                        let raw: String
+                        if size > 0, size <= maxURLFileSize,
+                           let body = VM.boundedText(entry, max: maxURLFileSize) {
+                            raw = body.trimmingCharacters(in: .whitespacesAndNewlines)
+                        } else {
+                            // Empty / oversize / unreadable —
+                            // consume + drop so it can't recur.
+                            raw = ""
+                        }
+                        guard consume(entry) else { return found() }
+                        // mailto: is intentionally NOT here.
+                        // Historically Mail.app / Outlook /
+                        // Thunderbird have leaked local file paths
+                        // via mailto:?attach= parameters
+                        // (CVE-2020-9922 and friends). CLIs that
+                        // call xdg-open / $BROWSER for login are
+                        // always http(s); we don't lose anything
+                        // real by dropping it.
+                        guard let url = URL(string: raw),
+                              let scheme = url.scheme?.lowercased(),
+                              ["http", "https"].contains(scheme) else {
+                            continue
+                        }
+                        oneShot { $0.onURLOpen?(url) }
+                        continue
+                    }
+                    // tabs.txt is read on the fast tick above (mtime-gated),
+                    // not here — skip it in the heavy scan.
+                    if name == "tabs.txt" { continue }
+                    // home-migrate.txt — live progress of the home-storage
+                    // upgrade copy ("<phase> <copied> <total>"), rewritten
+                    // by the guest agent ~2×/s. Read, never consumed.
+                    if name == "home-migrate.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        let p = raw.split(whereSeparator: { $0 == " " || $0.isNewline })
+                        if p.count >= 3, let done = Int64(p[1]), let total = Int64(p[2]) {
+                            events.append { $0.onHomeMigrationProgress?(String(p[0]), done, total) }
+                        }
+                        continue
+                    }
+                    // home-migrated.txt — one-shot completion marker: the
+                    // copy is verified and the image is mounted over
+                    // /home/ubuntu. Consumed; host stamps homeModel=.ext4.
+                    if name == "home-migrated.txt" {
+                        guard consume(entry) else { return found() }
+                        oneShot { $0.onHomeMigrated?() }
+                        continue
+                    }
+                    // docker.txt — `docker ps -a --format '{{json .}}'`, one
+                    // JSON object per line (running + stopped). Rewritten
+                    // atomically every ~2s; empty when there's no docker.
+                    if name == "docker.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        var containers: [DockerContainer] = []
+                        for line in raw.split(whereSeparator: \.isNewline) {
+                            guard let data = line.data(using: .utf8),
+                                  let ps = try? JSONDecoder().decode(DockerPSJSON.self, from: data)
+                            else { continue }
+                            containers.append(DockerContainer(
+                                id: ps.ID, name: ps.Names, image: ps.Image,
+                                status: ps.Status, state: ps.State.lowercased(),
+                                ports: ps.Ports ?? "", runningFor: ps.RunningFor ?? "",
+                                mounts: ps.Mounts ?? ""))
+                        }
+                        events.append { $0.onDockerList?(containers) }
+                        continue
+                    }
+                    // docker-stats.txt — `docker stats --no-stream` NDJSON;
+                    // dashboard-only (gated by the .docker-watch marker).
+                    if name == "docker-stats.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        var stats: [(id: String, cpu: String, mem: String)] = []
+                        for line in raw.split(whereSeparator: \.isNewline) {
+                            guard let data = line.data(using: .utf8),
+                                  let s = try? JSONDecoder().decode(DockerStatsJSON.self, from: data)
+                            else { continue }
+                            stats.append((id: s.ID, cpu: s.CPUPerc ?? "", mem: s.MemUsage ?? ""))
+                        }
+                        events.append { $0.onDockerStats?(stats) }
+                        continue
+                    }
+                    // vmstat.txt — VM vitals (key value per line) for the
+                    // workspace dashboard: cpu / mem_used_kb / mem_total_kb /
+                    // load / disk_used_kb / disk_total_kb (guest root FS, df).
+                    if name == "vmstat.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        var cpu = 0.0, used = 0, total = 0, load = 0.0
+                        var diskUsed = 0, diskTotal = 0
+                        var psiSome = 0.0, psiFull = 0.0
+                        for line in raw.split(whereSeparator: \.isNewline) {
+                            let p = line.split(separator: " ")
+                            guard p.count == 2 else { continue }
+                            let v = String(p[1])
+                            switch p[0] {
+                            case "cpu":           cpu = Double(v) ?? 0
+                            case "mem_used_kb":   used = Int(v) ?? 0
+                            case "mem_total_kb":  total = Int(v) ?? 0
+                            case "load":          load = Double(v) ?? 0
+                            case "disk_used_kb":  diskUsed = Int(v) ?? 0
+                            case "disk_total_kb": diskTotal = Int(v) ?? 0
+                            case "mem_psi_some":  psiSome = Double(v) ?? 0
+                            case "mem_psi_full":  psiFull = Double(v) ?? 0
+                            default: break
+                            }
+                        }
+                        events.append { $0.onVMMemoryPressure?(psiSome, psiFull) }
+                        events.append { $0.onVMStats?(cpu, used, total, load, diskUsed, diskTotal) }
+                        continue
+                    }
+                    // ports.txt — raw `ss -tulnH` lines from the guest's
+                    // ports loop (~3s cadence). Parse → dashboard/API; only
+                    // fire when the content actually changed.
+                    if name == "ports.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        let ports = VM.parseListeningPorts(raw)
+                        events.append { vm in
+                            guard raw != vm.lastPortsRaw else { return }
+                            vm.lastPortsRaw = raw
+                            vm.onPortsList?(ports)
+                        }
+                        continue
+                    }
+                    // docker-images.txt — `docker images` NDJSON; dashboard-only.
+                    if name == "docker-images.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        var images: [DockerImage] = []
+                        for line in raw.split(whereSeparator: \.isNewline) {
+                            guard let data = line.data(using: .utf8),
+                                  let im = try? JSONDecoder().decode(DockerImageJSON.self, from: data)
+                            else { continue }
+                            images.append(DockerImage(
+                                id: im.ID, repository: im.Repository, tag: im.Tag,
+                                size: im.Size ?? "", created: im.CreatedSince ?? ""))
+                        }
+                        events.append { $0.onDockerImages?(images) }
+                        continue
+                    }
+                    // docker-volumes.txt — `docker volume inspect` NDJSON
+                    // (+ merged Size); dashboard-only.
+                    if name == "docker-volumes.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        var volumes: [DockerVolume] = []
+                        for line in raw.split(whereSeparator: \.isNewline) {
+                            guard let data = line.data(using: .utf8),
+                                  let vol = try? JSONDecoder().decode(DockerVolumeJSON.self, from: data)
+                            else { continue }
+                            volumes.append(DockerVolume(
+                                name: vol.Name, driver: vol.Driver ?? "",
+                                mountpoint: vol.Mountpoint ?? "",
+                                createdAt: vol.CreatedAt ?? "", size: vol.Size ?? ""))
+                        }
+                        events.append { $0.onDockerVolumes?(volumes) }
+                        continue
+                    }
+                    // docker-binfmt.txt — space-separated qemu arch suffixes
+                    // currently emulated; may be empty (probed, none).
+                    if name == "docker-binfmt.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        let arches = raw.split(whereSeparator: { $0 == " " || $0.isNewline })
+                            .map(String.init)
+                        events.append { $0.onDockerBinfmt?(arches) }
+                        continue
+                    }
+                    // docker-arch.txt — "id<TAB>arch" per running container.
+                    if name == "docker-arch.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        var out: [(id: String, arch: String)] = []
+                        for line in raw.split(whereSeparator: \.isNewline) {
+                            let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
+                            guard cols.count >= 2 else { continue }
+                            out.append((id: String(cols[0]).trimmingCharacters(in: .whitespaces),
+                                        arch: String(cols[1]).trimmingCharacters(in: .whitespaces)))
+                        }
+                        events.append { $0.onDockerArch?(out) }
+                        continue
+                    }
+                    // docker-run-status.txt — "state\timage\tdone\ttotal" while
+                    // a detached run pulls/starts; empty when idle.
+                    if name == "docker-run-status.txt" {
+                        let raw = VM.boundedText(entry) ?? ""
+                        let cols = raw.split(separator: "\t", omittingEmptySubsequences: false)
+                        if cols.count >= 4, !cols[0].isEmpty {
+                            let status = (
+                                state: String(cols[0]), image: String(cols[1]),
+                                done: Int(cols[2]) ?? 0, total: Int(cols[3]) ?? 0)
+                            events.append { $0.onDockerRunStatus?(status) }
+                        } else {
+                            events.append { $0.onDockerRunStatus?((state: "", image: "", done: 0, total: 0)) }
+                        }
+                        continue
+                    }
+                    // docker-error.txt — one-shot: a failed docker action's
+                    // stderr. Read, delete, surface. (Deleting makes it fire
+                    // once rather than every 40ms poll.)
+                    if VM.isOneShot(name, stem: "docker-error") {
+                        if oneShotsThisTick >= VM.maxOneShotsPerTick { continue }
+                        oneShotsThisTick += 1
+                        let raw = VM.boundedText(entry)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard consume(entry) else { return found() }
+                        if !raw.isEmpty { oneShot { $0.onDockerError?(raw) } }
+                        continue
+                    }
+                    // worktree-error-*.txt — one-shot, same pattern: a failed
+                    // git worktree create/merge/remove, or a refused
+                    // automation run, surfaced to the host. One file per
+                    // report: refusals of runs started together each land.
+                    if VM.isOneShot(name, stem: "worktree-error") {
+                        if oneShotsThisTick >= VM.maxOneShotsPerTick { continue }
+                        oneShotsThisTick += 1
+                        let raw = VM.boundedText(entry)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard consume(entry) else { return found() }
+                        if !raw.isEmpty { oneShot { $0.onWorktreeError?(raw) } }
+                        continue
+                    }
+                    // agent-status-<windowIndex>.txt — one-shot: a Claude
+                    // hook reporting working/done/needsInput for that tab's
+                    // status dot. Per-window filename so two tabs signalling
+                    // at once don't clobber each other.
+                    if name.hasPrefix("agent-status-"), name.hasSuffix(".txt") {
+                        let idxStr = name.dropFirst("agent-status-".count).dropLast(".txt".count)
+                        let raw = VM.boundedText(entry)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard consume(entry) else { return found() }
+                        if let idx = Int(idxStr), !raw.isEmpty { oneShot { $0.onAgentStatus?(idx, raw) } }
+                        continue
+                    }
+                    // shortcut-<key>.txt is handled by the fast path at the
+                    // top of the loop; it never reaches this scan.
+                    //
+                    // cmd-*.txt — host-written, consumed by the in-VM
+                    // tab agent. Leave alone.
+                }
+            }
+            return found()
         }
     }
 
@@ -1320,7 +1783,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                 return
             }
             self.state = .stopped
-            self.outboxPollTask?.cancel()
+            await Self.settle(self.cancelOutboxPoll(), within: 2)
             self.sessionDisk?.cleanupMetadataShare()
             self.releaseSerialConsole()
             self.releaseMACToPool()

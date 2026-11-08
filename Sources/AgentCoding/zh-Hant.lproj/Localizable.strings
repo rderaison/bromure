@@ -1197,6 +1197,20 @@
 "Couldn't start the network tunnel" = "無法啟動網路通道";
 "%@\n\nBromure keeps working over its built-in per-app tunnel — this helper only adds direct access to the remote's VMs from other local apps." = "%@\n\nBromure 會繼續透過其內建的逐應用程式通道運作——此輔助程式只是讓其他本機應用程式能直接存取遠端虛擬機器。";
 "The privileged network helper isn't reachable. Check that “Bromure Agentic Coding” is allowed in System Settings › General › Login Items, then try again." = "無法連線特權網路輔助程式。請確認「系統設定 › 一般 › 登入項目」中已允許「Bromure Agentic Coding」，然後再試一次。";
+"The helper is running, but its socket only lets user %d in, not you (%d). Older versions of the helper hand the socket to whoever is logged in when it starts — and it starts at boot, before anyone logs in. Restart it: in System Settings › General › Login Items, turn “Bromure Agentic Coding” off and on again (or restart the Mac once this version is installed)." = "輔助程式正在執行，但它的通訊端只允許使用者 %d 存取，而不是你（%d）。舊版輔助程式會把通訊端交給啟動時已登入的使用者，而它在 Mac 開機時、還沒有人登入前就已啟動。請重新啟動它：在「系統設定 › 一般 › 登入項目」中關閉再開啟「Bromure Agentic Coding」（或在安裝此版本後重新啟動 Mac）。";
+"The helper isn't running. macOS has it registered from another copy of the app (%@) — it was approved there, and that copy was moved, replaced or deleted. Turn “Bromure Agentic Coding” off in Login Items, then turn the tunnel on again here to register this copy." = "輔助程式沒有執行。macOS 是從該 App 的另一個副本（%@）註冊它的——當時在那裡獲得了核准，而該副本已被移動、取代或刪除。請在「登入項目」中關閉「Bromure Agentic Coding」，然後在這裡重新開啟通道，以註冊目前的副本。";
+"The helper isn't running: macOS starts it and it stops right away (last exit: %@). This usually means the app was rebuilt or updated with a different signature than the one you approved. Turn “Bromure Agentic Coding” off and on again in Login Items." = "輔助程式沒有執行：macOS 啟動它後它立即結束（上次結束：%@）。這通常是因為 App 重新建置或更新後的簽署與你核准時不同。請在「登入項目」中關閉再開啟「Bromure Agentic Coding」。";
+"The helper isn't loaded in launchd, although Login Items shows it. Turn “Bromure Agentic Coding” off and on again in Login Items." = "儘管「登入項目」中顯示了輔助程式，但它沒有載入 launchd。請在「登入項目」中關閉再開啟「Bromure Agentic Coding」。";
+"The helper isn't running yet, so its socket isn't there." = "輔助程式尚未執行，因此它的通訊端不存在。";
+"The helper's socket is there but nobody answers: the helper stopped. Turn “Bromure Agentic Coding” off and on again in Login Items." = "輔助程式的通訊端存在，但沒有回應：輔助程式已停止。請在「登入項目」中關閉再開啟「Bromure Agentic Coding」。";
+"The helper didn't accept the connection." = "輔助程式沒有接受連線。";
+"The network helper closed the connection without an answer. If you just updated the app, restart the helper: turn “Bromure Agentic Coding” off and on again in Login Items." = "網路輔助程式未作回應就關閉了連線。如果你剛更新了 App，請重新啟動輔助程式：在「登入項目」中關閉再開啟「Bromure Agentic Coding」。";
+"This Mac already routes %@ somewhere else — usually its own workspaces, which use the same subnet as the remote's. The tunnel can't take it over.\n\nHelper: %@" = "這台 Mac 已經把 %@ 路由到別處——通常是它自己的工作區，它們與遠端的工作區使用相同的子網路。通道無法接管它。\n\n輔助程式：%@";
+"The network helper only serves the user logged in at the screen.\n\nHelper: %@" = "網路輔助程式只為在螢幕上登入的使用者服務。\n\n輔助程式：%@";
+"The network helper couldn't create the tunnel interface.\n\nHelper: %@" = "網路輔助程式無法建立通道介面。\n\n輔助程式：%@";
+"The network helper only routes a private /24 network (in 10/8, 172.16/12, 192.168/16 or 100.64/10), and the remote's subnet %@ isn't one.\n\nHelper: %@" = "網路輔助程式只路由私有 /24 網路（位於 10/8、172.16/12、192.168/16 或 100.64/10 內），而遠端主機的子網路 %@ 不在其中。\n\n輔助程式：%@";
+"The network helper only serves the copy of Bromure Agentic Coding it was installed from, signed the same way. If you just updated or rebuilt the app, restart the helper: turn “Bromure Agentic Coding” off and on again in Login Items.\n\nHelper: %@" = "網路輔助程式只為安裝它的那份 Bromure Agentic Coding（簽署相同）服務。如果你剛更新或重新建置了 App，請重新啟動輔助程式：在「登入項目」中關閉再開啟「Bromure Agentic Coding」。\n\n輔助程式：%@";
+"The network helper already holds %d tunnels, its limit. Close the window of a remote you aren't using, or quit and reopen the app.\n\nHelper: %@" = "網路輔助程式已持有 %d 條通道，達到上限。請關閉一個未使用的遠端主機視窗，或結束後重新開啟 App。\n\n輔助程式：%@";
 "The network helper couldn't create the tunnel interface." = "網路輔助程式無法建立通道介面。";
 
 /* Kanban boards — Automations + Coding Tasks (columns, cards, plan/review windows) */
@@ -1587,6 +1601,7 @@
 "Upstream TLS" = "上游 TLS";
 "Prompt injection" = "提示注入";
 "swapped in %@" = "已替換為 %@";
+"presented client certificate" = "已出示用戶端憑證";
 "signed" = "已簽署";
 "blocked — exfiltration attempt, VM paused" = "已封鎖 — 憑證外洩嘗試,虛擬機器已暫停";
 
@@ -1813,8 +1828,7 @@
 "Let's set up a machine first." = "先來設定一台機器吧。";
 "Runs in an isolated machine of its own. Nothing on your Mac is touched." = "在一台專屬的隔離機器裡執行。你 Mac 上的任何東西都不會被碰到。";
 "Ask for anything — or just press Return to open %@." = "想要什麼都可以問 — 或者直接按 Return 打開 %@。";
-"Linux" = "Linux";
-"Open Linux (⌥⌘U) to answer in the terminal." = "打開 Linux (⌥⌘U) 在終端機中回答。";
+"Open the terminal (⌥⌘U) to answer there." = "打開終端機 (⌥⌘U) 在那裡回答。";
 "Waking up…" = "正在喚醒…";
 "Almost there…" = "快好了…";
 "Asleep. Your next message wakes it up and carries on from here." = "睡眠中。你的下一則訊息會喚醒它並從這裡繼續。";
@@ -1851,6 +1865,9 @@
 "Another sign-in is already in progress." = "另一個登入已在進行中。";
 "The Bromure proxy isn't running, so the sign-in can't be captured." = "Bromure 代理伺服器沒有執行，無法擷取登入。";
 "Couldn't start the sign-in machine." = "無法啟動登入機器。";
+"The sign-in was cancelled." = "登入已取消。";
+"The sign-in window was closed." = "登入視窗已關閉。";
+"The sign-in machine stopped." = "登入機器已停止。";
 "Finish signing in in your browser…" = "請在瀏覽器中完成登入…";
 "Almost there — your browser will open in a moment…" = "快好了 — 瀏覽器馬上打開…";
 "Sign in to %@…" = "登入 %@…";
@@ -2070,8 +2087,8 @@
 "VMs" = "虛擬機器";
 "New automation…" = "新增自動化…";
 "“%@” runs %@, which doesn't report finishing, so this chain will never fire." = "「%@」執行 %@，而它不會回報完成，所以這條鏈永遠不會觸發。";
-"Clone runs need an agent that reports completion (Claude Code or Kimi Code) — that signal is what tears the clone down." = "複製執行需要一個會回報完成的代理程式（Claude Code 或 Kimi Code）— 正是這個訊號拆除複製品。";
-"Only agents that report completion through a hook (Claude Code, Kimi Code) can close their tab; other agents' tabs stay open." = "只有透過鉤子回報完成的代理程式（Claude Code、Kimi Code）能關閉自己的分頁；其他代理程式的分頁保持開啟。";
+"Clone runs need an agent that reports completion (Claude Code, Codex, Grok or Kimi Code) — that signal is what tears the clone down." = "複製執行需要一個會回報完成的代理程式（Claude Code、Codex、Grok 或 Kimi Code）— 正是這個訊號拆除複製品。";
+"Only agents that report completion through a hook (Claude Code, Codex, Grok, Kimi Code) can close their tab; other agents' tabs stay open." = "只有透過鉤子回報完成的代理程式（Claude Code、Codex、Grok、Kimi Code）能關閉自己的分頁；其他代理程式的分頁保持開啟。";
 "The image catalog could not be downloaded." = "無法下載映像檔目錄。";
 "Unsupported image compression: %@" = "不支援的映像檔壓縮格式：%@";
 "Could not expand the downloaded image: %@" = "無法解壓縮下載的映像檔：%@";
@@ -2356,8 +2373,7 @@
 /* Added 2026-09-21: the Linux pill is a jump, the Session pill the way back */
 "Session" = "工作階段";
 "Back to the session this terminal hosts (⌥⌘U)" = "返回此終端機承載的工作階段 (⌥⌘U)";
-"The Linux machine behind this session: its terminal tab in the Machines list (⌥⌘U)" = "此工作階段背後的 Linux 機器：它在機器列表中的終端機分頁 (⌥⌘U)";
-"Or open Linux (⌥⌘U) to answer in the terminal." = "或打開 Linux (⌥⌘U) 在終端機中回答。";
+"Or open the terminal (⌥⌘U) to answer there." = "或打開終端機 (⌥⌘U) 在那裡回答。";
 "New machine…" = "新增機器…";
 
 /* Added 2026-09-22 — Preferences window targets a remote server */
@@ -2867,6 +2883,19 @@
 "%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model." = "%1$@ 無法使用 %2$@ 的模型，因此改用它自己的供應商。請選擇其他模型。";
 "%d sessions whose machine or folder is gone" = "%d 個工作階段的機器或檔案夾已不存在";
 "(empty)" = "（空白）";
+"The sign-in page the agent opened points at this Mac or its local network, so Bromure didn't open it." = "代理程式開啟的登入頁面指向這台 Mac 或其區域網路，因此 Bromure 沒有開啟它。";
+"Restore these workspaces and their sessions at next start" = "下次啟動時還原這些工作區及其工作階段";
+"Restoring your workspaces" = "正在還原你的工作區";
+"Restoring Workspaces" = "還原工作區";
+"Stop Restoring" = "停止還原";
+"Starting “%@”…" = "正在啟動「%@」…";
+"%1$d of %2$d" = "%1$d / %2$d";
+"did not start in time" = "未能及時啟動";
+/* VM dashboard: workspace notes */
+"Notes" = "備註";
+"Return saves · Shift-Return adds a line · Esc cancels" = "Return 儲存 · Shift-Return 換行 · Esc 取消";
+"Save the notes (Return)" = "儲存備註（Return）";
+"Edit the notes as markdown" = "以 Markdown 編輯備註";
 "-y @upstash/context7-mcp" = "-y @upstash/context7-mcp";
 "/Users/you/Projects/app" = "/Users/you/Projects/app";
 "/usr/local/bin/aws" = "/usr/local/bin/aws";
@@ -3120,6 +3149,7 @@
 "Erasing and restoring storage is done on the server Mac." = "儲存空間的清除與還原需在伺服器 Mac 上進行。";
 "Home folder size" = "主檔案夾大小";
 "From %d GB (its current size — a home can't shrink) up to 1024 GB. A bigger home takes effect the next time the workspace starts. The disk image only takes the space its files use." = "從 %d GB（目前大小——主檔案夾無法縮小）到 1024 GB。較大的主檔案夾會在工作區下次啟動時生效。磁碟映像只佔用其檔案實際使用的空間。";
+"From %d GB up to 1024 GB. The home is created at this size when the workspace first starts; after that it can grow but not shrink. The disk image only takes the space its files use." = "從 %d GB 到 1024 GB。主檔案夾會在工作區首次啟動時以此大小建立；之後只能增大，無法縮小。磁碟映像只佔用其檔案實際使用的空間。";
 "Queued — sent when the agent is done" = "佇列中 — 代理程式完成後傳送";
 "Queued — sent when %@ is done" = "佇列中 — %@ 完成後傳送";
 "Queued — the agent reads it next" = "佇列中 — 代理程式接下來會讀取";
@@ -3933,7 +3963,7 @@
 "access token renews on next use" = "存取權杖將在下次使用時續期";
 "(exit code %d)" = "（結束代碼 %d）";
 "Not delivered — the agent didn't take it in. Edit it or send it again." = "未送達 — 代理沒有接收。請編輯或再次傳送。";
-"Off by default: agents here reach no other workspace until you tick one below (or turn on Every workspace)." = "預設關閉：在下方勾選某個工作區（或開啟「每個工作區」）之前，這裡的代理無法存取其他工作區。";
+"Agents here reach no other workspace until you tick one below (or turn on Every workspace)." = "在下方勾選某個工作區（或開啟「每個工作區」）之前，這裡的代理無法存取其他工作區。";
 "Closes the editor without saving changes" = "關閉編輯器，不儲存變更";
 
 /* prompt: Grok data-retention banner */
@@ -4339,3 +4369,79 @@
 /* Coding tasks: an answer that didn't go */
 "The answer couldn't be sent." = "無法傳送回答。";
 "Your answer is already on its way." = "你的回答已在傳送中。";
+"“%@” wasn't wiped" = "「%@」未被抹除";
+"It started on its current disk while the question was up (an automation launched it), so nothing was wiped and it's still marked compromised. Shut it down and start it again to wipe it." = "在問題顯示期間，它已用目前的磁碟啟動（由自動化啟動），因此未抹除任何內容，它仍被標記為已遭入侵。請將其關閉後重新啟動以進行抹除。";
+"Couldn't tell which program tried, and with Enforce binaries on a rule must name one. Try the connection again, then allow it." = "無法確定是哪個程式嘗試連線；啟用「Enforce binaries」時，規則必須指明程式。請重新嘗試連線，然後再允許。";
+
+/* Supply chain: per-package override of reputation blocks (issue #54) */
+"Install %@ from workspace “%@” despite its supply-chain warning?" = "儘管有供應鏈警告，仍要從工作區「%2$@」安裝 %1$@ 嗎？";
+"Bromure blocked %1$@ %2$@ %3$@: %4$@\n\nInstall it anyway only if you trust this package and its publisher." = "Bromure 已封鎖 %1$@ %2$@ %3$@：%4$@\n\n只有在你信任此套件及其發行者時，才應繼續安裝。";
+"Allow %@ for this session" = "在本次工作階段中允許 %@";
+"Always allow %@ in this workspace" = "在此工作區中一律允許 %@";
+"Don't allow %@, and don't ask again this session" = "不允許 %@，並且本次工作階段中不再詢問";
+"downloaded — allowed by you despite: %@" = "已下載 — 儘管有以下警告，你仍允許了：%@";
+"Trusted packages" = "受信任的套件";
+"When OSV or socket.dev blocks a package, Bromure asks whether to install it anyway (for this session, or always). Packages you always allow are listed here; their downloads skip those checks. A socket.dev malware verdict is never overridden." = "當 OSV 或 socket.dev 封鎖某個套件時，Bromure 會詢問是否仍要安裝（僅本次工作階段或一律）。你一律允許的套件列在這裡，它們的下載會略過這些檢查。socket.dev 的惡意軟體判定永遠不會被略過。";
+"Install despite reputation warnings (format: `npm:workerd`)" = "儘管有信譽警告仍安裝（格式：`npm:workerd`）";
+"Always Allow %@ in This Workspace" = "在此工作區中一律允許 %@";
+"Trust this package despite its reputation warning — later downloads in this workspace aren't blocked by it" = "儘管有信譽警告，仍信任此套件 — 此工作區中之後的下載不會再因此被封鎖";
+"Change this workspace's trusted packages in its settings on the Mac that runs it." = "請在執行此工作區的 Mac 上，於其設定中更改受信任的套件。";
+
+/* Added since 5.4.1: compromised-workspace remedies */
+"Shut the workspace down first: its disk is in use." = "請先關閉此工作區：它的磁碟正在使用中。";
+"Some of its files couldn't be erased (%@), so it's still marked compromised. Shut it down and try again." = "部分檔案無法清除（%@），因此它仍被標記為已遭入侵。請將其關閉後再試一次。";
+"Its compromised mark was cleared meanwhile, so nothing was wiped: it starts on its current disk." = "在此期間，其已遭入侵標記已被清除，因此未清除任何內容：它將使用目前的磁碟啟動。";
+"It was already wiped: its disk and home were erased, and it boots fresh next time." = "它已被清除：其磁碟和主目錄已刪除，下次將全新啟動。";
+"Its compromised mark was cleared as a false alarm while the question was up, so nothing was wiped and it didn't start. Start it again to boot it on its current disk." = "在提示顯示期間，其已遭入侵標記已作為誤報被清除，因此未清除任何內容，也未啟動。請再次啟動，以使用目前的磁碟啟動它。";
+"Wipe “%@”?" = "要清除「%@」嗎？";
+"Its system disk, home, and saved state are erased; its settings and credentials stay, and so do the project folders it mounts. It's no longer marked compromised and boots fresh next time." = "它的系統磁碟、主目錄和已儲存的狀態將被清除；它的設定和憑證會保留，掛載的專案檔案夾也不受影響。它將不再被標示為遭入侵，下次啟動時為全新狀態。";
+"Wipe" = "清除";
+"Clear the compromised mark on “%@”?" = "要移除「%@」的遭入侵標記嗎？";
+"Only if it was a false alarm: the workspace starts on its current disk and home, without the wipe, as if nothing had happened. The leak itself was blocked either way; the Security Timeline keeps the event." = "僅在誤報時使用：工作區將以目前的磁碟和主目錄啟動，不做清除，就像什麼都沒發生過。外洩本身無論如何都已被阻擋；安全時間軸會保留該事件。";
+"Clear Mark" = "移除標記";
+"Couldn't wipe “%@”" = "無法清除「%@」";
+"Couldn't clear the mark on “%@”" = "無法移除「%@」的標記";
+"Marked compromised: Bromure caught this workspace sending a credential somewhere it shouldn't (the request was blocked). Starting it asks to wipe its disk and home first. Right-click to wipe it now, or to clear the mark if it was a false alarm." = "已標示為遭入侵：Bromure 發現此工作區試圖將憑證傳送到不應傳送的地方（請求已被阻擋）。啟動時會先詢問是否清除其磁碟和主目錄。按右鍵可立即清除，或在誤報時移除標記。";
+"Wipe and Restore…" = "清除並復原…";
+"Clear Compromised Mark…" = "移除遭入侵標記…";
+
+/* sandbox drawer: Allow help, no program known */
+"Add a rule for this host and port" = "為此主機和連接埠新增規則";
+/* sandbox drawer: Allow help, the program's full path */
+"Add a rule for this host and port, for %@" = "為此主機和連接埠新增規則，適用於 %@";
+/* workspace deleted by the other process (login agent or app) */
+"“%@” no longer exists: another Bromure process deleted it." = "「%@」已不存在：另一個 Bromure 程序已將其刪除。";
+
+/* AWS consent scope: the API call being signed, e.g. sts:AssumeRole */
+"for %@ (SigV4 signing on the host)" = "用於 %@（SigV4 在主機端簽章）";
+"“%@” is open in the other Bromure process (the app or its login agent). Use it there, or shut it down there first." = "「%@」已在另一個 Bromure 程序（App 或其登入代理程式）中開啟。請在那裡使用它，或先在那裡將其關閉。";
+"The workspace is open in the other Bromure process, which runs this automation there" = "工作區已在另一個 Bromure 程序中開啟，此自動化將在那裡執行";
+
+/* session list: the agent replied and the user hasn't looked */
+"Unread" = "未讀";
+
+/* sign-in: a guest's OAuth callback port is held by another workspace's sign-in */
+"Sign-in not opened: port %d is in use by another sign-in. Finish or cancel that one, then try again." = "未開啟登入：連接埠 %d 正被另一個登入使用。請先完成或取消該登入，然後再試一次。";
+
+/* guest URL open prompt */
+"Open a Page from the Workspace?" = "要打開來自工作區的頁面嗎？";
+
+/* guest URL open prompt: workspace name, URL */
+"Something in “%1$@” wants to open this page in your browser:\n\n%2$@\n\nOpen it only if you expect it: a page can lead your browser to services on this Mac or your network." = "「%1$@」中的某個程式想在你的瀏覽器中打開此頁面：\n\n%2$@\n\n只有在你預期如此時才打開：頁面可能把你的瀏覽器引向這台 Mac 或你網路上的服務。";
+
+/* guest URL open prompt: URL */
+"Something in a workspace wants to open this page in your browser:\n\n%@\n\nOpen it only if you expect it: a page can lead your browser to services on this Mac or your network." = "某個工作區中的程式想在你的瀏覽器中打開此頁面：\n\n%@\n\n只有在你預期如此時才打開：頁面可能把你的瀏覽器引向這台 Mac 或你網路上的服務。";
+
+/* guest URL open prompt */
+"Open in Browser" = "在瀏覽器中打開";
+
+/* beautified: the guest has gone silent */
+"This workspace isn't responding" = "此工作區沒有回應";
+
+/* beautified: the guest has gone silent */
+"It may be out of memory. What's shown here may be out of date." = "可能記憶體不足。此處顯示的內容可能已過時。";
+"Show this session's terminal (⌥⌘U)" = "顯示此工作階段的終端機 (⌥⌘U)";
+
+/* Suspend refused for lack of disk space */
+"Couldn't suspend “%@”: the disk is almost full." = "無法暫停「%@」：磁碟幾乎已滿。";
+"The workspace is still running." = "工作區仍在執行中。";

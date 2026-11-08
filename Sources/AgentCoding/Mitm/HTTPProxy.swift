@@ -3,6 +3,22 @@ import Compression
 @preconcurrency import Virtualization
 import SandboxEngine
 
+/// A static provider the proxies read on their connections' threads while
+/// `MitmEngine.register` replaces it (at every session's start, on the main
+/// thread): under a lock. Unlocked, a read in the middle of a replace could
+/// take the closure being released, and free it a second time.
+final class LockedProvider<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value?
+
+    init() {}
+
+    var current: Value? {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
 /// One MITM connection's lifetime: read CONNECT, send 200, terminate
 /// TLS with a forged leaf cert, read the wrapped HTTP request, swap
 /// tokens, fire to upstream, stream response back.
@@ -25,12 +41,22 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// reported it (strict sandbox, transparent flows only). nil on the
     /// cooperative proxy path, which can't be attributed.
     var binaryIdentity: OpenShellPolicy.BinaryIdentity?
-    /// Under an OpenShell policy: the upstream addresses that passed its
-    /// destination checks (resolved host-side). Every upstream leg of this
-    /// connection dials only these. nil = not pinned.
+    /// The scheme the guest's request travels in ("http" on a cleartext
+    /// flow), for the firewall events the OCSF export maps.
+    private var flowScheme = "https"
+    /// The upstream addresses that passed the destination checks (resolved
+    /// host-side: OpenShell's, or `UpstreamPinning.defaultCheck` without a
+    /// policy). Every upstream leg of this connection dials only these.
+    /// nil = not pinned.
     private var pinnedUpstream: [OpenShellPolicy.IPAddress]?
     private var destinationChecked = false
     private var pinnedPort: Int?
+    /// No OpenShell policy: a destination other than the pinned one (a
+    /// redirect, a Depi re-route) is resolved, checked and pinned at its dial
+    /// rather than refused.
+    private var checkOtherDestinations: Bool {
+        guardrailsProvider()?.egressPolicy?.openShell == nil
+    }
     let certCache: CertCache
     let swapper: TokenSwapper
     let awsResigner: AWSResigner
@@ -67,10 +93,18 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// scanning + log/ask/block action). Set once by `MitmEngine`; nil →
     /// detection off. Static to avoid threading a closure through every
     /// listener/delegate layer.
-    nonisolated(unsafe) static var promptInjectionPolicyProvider: (@Sendable (UUID) -> PromptInjectionPolicy?)?
+    static var promptInjectionPolicyProvider: (@Sendable (UUID) -> PromptInjectionPolicy?)? {
+        get { promptInjectionPolicyProviderSlot.current }
+        set { promptInjectionPolicyProviderSlot.current = newValue }
+    }
+    private static let promptInjectionPolicyProviderSlot = LockedProvider<@Sendable (UUID) -> PromptInjectionPolicy?>()
     /// Per-profile PII protection (swap personal data for stand-ins on the
     /// way to the model, restore it on the way back). Same static rationale.
-    nonisolated(unsafe) static var piiPolicyProvider: (@Sendable (UUID) -> PIIPolicy?)?
+    static var piiPolicyProvider: (@Sendable (UUID) -> PIIPolicy?)? {
+        get { piiPolicyProviderSlot.current }
+        set { piiPolicyProviderSlot.current = newValue }
+    }
+    private static let piiPolicyProviderSlot = LockedProvider<@Sendable (UUID) -> PIIPolicy?>()
     /// Per-profile Squelch (command-output noise cut from AI requests).
     /// Reads the workspaces' settings as last saved (`SquelchSettings`).
     nonisolated(unsafe) static var squelchPolicyProvider: (@Sendable (UUID) -> SquelchPolicy?)? = {
@@ -79,27 +113,66 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// Reads whether Fusion is currently engaged for a profile's session.
     /// Set once by `MitmEngine.register`; nil → treat as disengaged.
     /// Static, same rationale as `promptInjectionPolicyProvider`.
-    nonisolated(unsafe) static var fusionEngagedProvider: (@Sendable (UUID) -> Bool)?
+    static var fusionEngagedProvider: (@Sendable (UUID) -> Bool)? {
+        get { fusionEngagedProviderSlot.current }
+        set { fusionEngagedProviderSlot.current = newValue }
+    }
+    private static let fusionEngagedProviderSlot = LockedProvider<@Sendable (UUID) -> Bool>()
     /// Per-profile Fusion config (legs + judge + auth modes). nil → not
     /// configured. Set by `MitmEngine.register`; same static-provider rationale.
-    nonisolated(unsafe) static var fusionConfigProvider: (@Sendable (UUID) -> Fusion.Config?)?
+    static var fusionConfigProvider: (@Sendable (UUID) -> Fusion.Config?)? {
+        get { fusionConfigProviderSlot.current }
+        set { fusionConfigProviderSlot.current = newValue }
+    }
+    private static let fusionConfigProviderSlot = LockedProvider<@Sendable (UUID) -> Fusion.Config?>()
     /// Per-profile LLM routing context (Cloud/Local/Hybrid + hybrid policy
     /// engine). nil → cloud pass-through. Set by `MitmEngine.register`;
     /// same static-provider rationale as the Fusion providers above.
-    nonisolated(unsafe) static var routingProvider: (@Sendable (UUID) -> LLMRoutingContext?)?
+    static var routingProvider: (@Sendable (UUID) -> LLMRoutingContext?)? {
+        get { routingProviderSlot.current }
+        set { routingProviderSlot.current = newValue }
+    }
+    private static let routingProviderSlot = LockedProvider<@Sendable (UUID) -> LLMRoutingContext?>()
     /// Reaches the host-owned Claude subscription store + refresher. nil →
     /// subscription auth off. Set once by `MitmEngine.register`; static, same
     /// rationale as the providers above.
-    nonisolated(unsafe) static var claudeSubscriptionProvider: (@Sendable () -> (ClaudeSubscriptionStore, ClaudeSubscriptionRefresher)?)?
+    /// The engine's `CredentialMinter`: rewrites the responses of calls
+    /// that issue a credential (`CredentialMint`). Set by MitmEngine.
+    static var credentialMinterProvider: (@Sendable () -> CredentialMinter?)? {
+        get { credentialMinterProviderSlot.current }
+        set { credentialMinterProviderSlot.current = newValue }
+    }
+    private static let credentialMinterProviderSlot = LockedProvider<@Sendable () -> CredentialMinter?>()
+    static var claudeSubscriptionProvider: (@Sendable () -> (ClaudeSubscriptionStore, ClaudeSubscriptionRefresher)?)? {
+        get { claudeSubscriptionProviderSlot.current }
+        set { claudeSubscriptionProviderSlot.current = newValue }
+    }
+    private static let claudeSubscriptionProviderSlot = LockedProvider<@Sendable () -> (ClaudeSubscriptionStore, ClaudeSubscriptionRefresher)?>()
     /// A sign-in the host is capturing for this workspace (SignInCapture.swift):
     /// the token exchange is answered by the host, not the provider.
-    nonisolated(unsafe) static var signInCaptureProvider: (@Sendable (UUID) -> SignInCapture?)?
+    static var signInCaptureProvider: (@Sendable (UUID) -> SignInCapture?)? {
+        get { signInCaptureProviderSlot.current }
+        set { signInCaptureProviderSlot.current = newValue }
+    }
+    private static let signInCaptureProviderSlot = LockedProvider<@Sendable (UUID) -> SignInCapture?>()
     /// Codex / ChatGPT counterpart of `claudeSubscriptionProvider`.
-    nonisolated(unsafe) static var codexSubscriptionProvider: (@Sendable () -> (CodexSubscriptionStore, CodexSubscriptionRefresher)?)?
+    static var codexSubscriptionProvider: (@Sendable () -> (CodexSubscriptionStore, CodexSubscriptionRefresher)?)? {
+        get { codexSubscriptionProviderSlot.current }
+        set { codexSubscriptionProviderSlot.current = newValue }
+    }
+    private static let codexSubscriptionProviderSlot = LockedProvider<@Sendable () -> (CodexSubscriptionStore, CodexSubscriptionRefresher)?>()
     /// Grok (xAI) counterpart of `claudeSubscriptionProvider`.
-    nonisolated(unsafe) static var grokSubscriptionProvider: (@Sendable () -> (GrokSubscriptionStore, GrokSubscriptionRefresher)?)?
+    static var grokSubscriptionProvider: (@Sendable () -> (GrokSubscriptionStore, GrokSubscriptionRefresher)?)? {
+        get { grokSubscriptionProviderSlot.current }
+        set { grokSubscriptionProviderSlot.current = newValue }
+    }
+    private static let grokSubscriptionProviderSlot = LockedProvider<@Sendable () -> (GrokSubscriptionStore, GrokSubscriptionRefresher)?>()
     /// Kimi (Moonshot) counterpart of `claudeSubscriptionProvider`.
-    nonisolated(unsafe) static var kimiSubscriptionProvider: (@Sendable () -> (KimiSubscriptionStore, KimiSubscriptionRefresher)?)?
+    static var kimiSubscriptionProvider: (@Sendable () -> (KimiSubscriptionStore, KimiSubscriptionRefresher)?)? {
+        get { kimiSubscriptionProviderSlot.current }
+        set { kimiSubscriptionProviderSlot.current = newValue }
+    }
+    private static let kimiSubscriptionProviderSlot = LockedProvider<@Sendable () -> (KimiSubscriptionStore, KimiSubscriptionRefresher)?>()
     /// Process-wide consent broker for the "ask me what to do" action.
     static let promptInjectionBroker = PromptInjectionConsentBroker()
 
@@ -173,6 +246,26 @@ final class HTTPMitmConnection: @unchecked Sendable {
         return nil
     }
 
+    /// The client port a connection may label its flow with: the one its
+    /// preamble names, only when that line was seen (and counted) at once.
+    static func claimedSport(parsed: Int?, peeked: Int?) -> Int? {
+        guard let parsed, parsed == peeked else { return nil }
+        return parsed
+    }
+
+    /// The preamble's client port, read without consuming the stream (the
+    /// request read that follows still sees it), waiting briefly for the
+    /// first bytes: agentd writes the line before any client byte.
+    static func peekPreambleSport(fd: Int32, waitMs: Int32 = 500) -> Int? {
+        var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        guard poll(&p, 1, waitMs) > 0 else { return nil }
+        var buf = [UInt8](repeating: 0, count: 160)
+        let n = recv(fd, &buf, buf.count, MSG_PEEK)
+        guard n > 0 else { return nil }
+        var d = Data(buf.prefix(n))
+        return stripClientPreamble(&d)
+    }
+
     func run() async {
         defer { closeFD() }
         do {
@@ -190,13 +283,20 @@ final class HTTPMitmConnection: @unchecked Sendable {
         //    request line (Latin-1: byte-exact, never fails) — a forward-proxy
         //    request carries headers and possibly a body after it, and one
         //    non-ASCII byte there must not make the whole request "malformed".
+        // A preamble's claim is counted from its first line, before the
+        // request is read (see NetworkLineage.noteClaimant).
+        let peekedSport = Self.peekPreambleSport(fd: fd)
+        let claim = peekedSport.map { NetworkLineage.shared.noteClaimant(profileID: profileID, sport: $0) }
         var connectReq = try readRawHTTPRequest(plainFD: fd, maxBytes: 16 * 1024)
         // The guest's proxy bridge (agentd, 127.0.0.1:65534 → vsock) may
         // open the stream with `BROMURE-CLIENT 1 sport=<n> peer=<ip>\n`: the
         // client socket this request came from, which the kernel sentry
         // reports as a loopback flow. It ties the CONNECT target to the
         // process chain (NETWORK_LINEAGE.md). Optional: older guests omit it.
-        let clientSport = Self.stripClientPreamble(&connectReq)
+        // The target is only ever recorded for a connection counted above:
+        // one whose line didn't arrive at once (agentd's always does) can't
+        // label a flow, so it can't dodge the claimant count either.
+        let clientSport = Self.claimedSport(parsed: Self.stripClientPreamble(&connectReq), peeked: peekedSport)
         guard let lineEndBytes = connectReq.range(of: Data("\r\n".utf8)),
               let firstLineStr = String(data: connectReq[connectReq.startIndex..<lineEndBytes.lowerBound],
                                         encoding: .isoLatin1) else {
@@ -227,7 +327,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
             let afterScheme = target[scheme.upperBound...]
             let authority = String(afterScheme.prefix { $0 != "/" })
             let (host, port) = parseHTTPHostPort(authority)   // default 80
-            if let clientSport { NetworkLineage.shared.noteProxied(profileID: profileID, sport: clientSport, host: host, port: port) }
+            if clientSport != nil, let claim { NetworkLineage.shared.noteProxied(profileID: profileID, claim: claim, host: host, port: port) }
             let originPath = String(afterScheme.dropFirst(authority.count))
             let path = originPath.isEmpty ? "/" : originPath
 
@@ -245,6 +345,12 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 try? writeAll(fd: fd, bytes: Array(connectDeniedResponse(host: host, port: port).utf8))
                 return
             }
+            // The destination check CONNECT gets (never the Mac's own loopback).
+            if case .failure(let denial) = checkDestination(host: host, port: port) {
+                try? writeAll(fd: fd, bytes: Array(destinationDeniedResponse(host: host, port: port,
+                                                                              reason: denial.reason).utf8))
+                return
+            }
             reportProxyAllowed(host: host, port: port)
             try await trackedForFirewall(host: host, port: port, route: "proxy") {
                 try await driveTLS(host: host, port: port, t0: t0, cleartext: true, prefix: rewritten)
@@ -254,7 +360,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
 
         let target = String(parts[1])
         let (host, port) = parseHostPort(target)
-        if let clientSport { NetworkLineage.shared.noteProxied(profileID: profileID, sport: clientSport, host: host, port: port) }
+        if clientSport != nil, let claim { NetworkLineage.shared.noteProxied(profileID: profileID, claim: claim, host: host, port: port) }
 
         // Connection-layer egress verdict for the cooperative-proxy path. The
         // transparent path enforces this in acceptTransparentFlow, but proxied
@@ -285,10 +391,10 @@ final class HTTPMitmConnection: @unchecked Sendable {
             if verdict == .splice {
                 let own = dup(fd)
                 if own >= 0 {
-                    if let pinned = pinnedUpstream {
-                        MitmPassthrough.splice(appFD: own, addresses: pinned, destPort: port)
+                    if let addrs = upstreamAddresses(host: host, port: port) {
+                        MitmPassthrough.splice(appFD: own, addresses: addrs, destPort: port)
                     } else {
-                        MitmPassthrough.splice(appFD: own, host: host, destPort: port)
+                        close(own)
                     }
                 }
                 return
@@ -327,14 +433,17 @@ final class HTTPMitmConnection: @unchecked Sendable {
         let rule = guardrailsProvider()?.egressPolicy?
             .firstMatch(ip: nil, hostnames: [host], proto: .tcp, port: p16)?.text
         let token = EgressConnectionRegistry.shared.register(
-            profileID: profileID, host: host, port: port, route: route, rule: rule) { [weak self] in
+            profileID: profileID, host: host, port: port, route: route, rule: rule,
+            identity: binaryIdentity) { [weak self] in
                 self?.cutForFirewall()
             }
         defer { EgressConnectionRegistry.shared.unregister(token) }
         // `policy.local` (the OpenShell advisor) is answered here, never
-        // forwarded: no rule governs it.
+        // forwarded: no rule governs it. Decided for the attested program:
+        // without it, a strict workspace's `binaries:` rules match nothing
+        // and every flow they allow was closed here, unlogged.
         if host.lowercased() != OpenShellAdvisor.host, let policy = guardrailsProvider()?.egressPolicy,
-           policy.verdict(ip: nil, hostnames: [host], proto: .tcp, port: p16) == .deny {
+           policy.verdict(ip: nil, hostnames: [host], proto: .tcp, port: p16, identity: binaryIdentity) == .deny {
             return
         }
         try await body()
@@ -448,7 +557,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
     private func egressVerdict(host: String, port: Int) -> EgressPolicy.Verdict {
         guard let policy = guardrailsProvider()?.egressPolicy else { return .allow }
         let p16 = UInt16(truncatingIfNeeded: port)
-        let verdict = policy.verdict(ip: nil, hostnames: [host], proto: .tcp, port: p16)
+        let verdict = policy.verdict(ip: nil, hostnames: [host], proto: .tcp, port: p16, identity: binaryIdentity)
         guard verdict == .deny else { return verdict }
         // Refused every time; reported once a minute per destination.
         guard EgressReportDeduper.shared.shouldReport(profileID: profileID, host: host,
@@ -573,9 +682,11 @@ final class HTTPMitmConnection: @unchecked Sendable {
         return out
     }
 
-    /// OpenShell destination check for this connection's upstream (once per
+    /// Destination check for this connection's upstream (once per
     /// connection): resolve host-side, validate every address, remember the
-    /// survivors for the upstream legs. No OpenShell policy → nothing pinned.
+    /// survivors for the upstream legs. Without an OpenShell policy the check
+    /// is `UpstreamPinning.defaultCheck` (the Mac's own loopback / link-local
+    /// is refused) and its answers are pinned the same way.
     private func checkDestination(host: String, port: Int) -> Result<Void, OpenShellPolicy.DestinationDenial> {
         if destinationChecked { return .success(()) }
         destinationChecked = true
@@ -622,13 +733,16 @@ final class HTTPMitmConnection: @unchecked Sendable {
     }
 
     private func rejectBeforePolicy(tls: MitmServerStream, status: Int, error: String, detail: String,
-                                    host: String, port: Int) {
+                                    host: String, port: Int, method: String? = nil, path: String? = nil) {
         SupplyChainLog.shared.record(
             "[firewall] ✗ deny \(host):\(port) — \(detail) (\(profileID.uuidString.prefix(8)))")
-        BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall", eventData: [
+        var data: [String: AnyJSON] = [
             "action": .string("deny"), "layer": .string("l7"), "proto": .string("tcp"),
-            "host": .string(host), "port": .int(port), "reason": .string(detail),
-        ])
+            "host": .string(host), "port": .int(port), "reason": .string(detail), "scheme": .string(flowScheme),
+        ]
+        if let method { data["method"] = .string(method) }
+        if let path { data["path"] = .string(path) }
+        BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall", eventData: data)
         let body = "{\"error\":\"\(error)\",\"detail\":\(Self.jsonString(detail)),\"layer\":\"l7\"}"
         let reason = status == 403 ? "Forbidden" : "Bad Request"
         let resp = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: application/json\r\n"
@@ -727,6 +841,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
         //    (the forward-proxy path). Everything downstream is identical; only
         //    the upstream scheme differs (http vs https).
         let tls: MitmServerStream
+        flowScheme = cleartext ? "http" : "https"
         if cleartext {
             tls = PlaintextServerStream(fd: fd, prefix: prefix)
         } else {
@@ -762,7 +877,19 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
                 rejectBeforePolicy(tls: tls, status: 403, error: "request_authority_mismatch",
                                    detail: "HTTP request authority does not match the authorized tunnel endpoint",
-                                   host: host, port: port)
+                                   host: host, port: port, method: head.method, path: head.target)
+                return
+            }
+            // An upgrade the inspected route can't follow (h2c anywhere; any
+            // Upgrade on JSON-RPC / MCP / GraphQL) is refused whatever the
+            // enforcement mode — after it, no rule would see the traffic.
+            if let detail = openShell.unsupportedUpgradeDetail(
+                host: host, port: UInt16(truncatingIfNeeded: port), target: head.target,
+                headerBlock: head.headerString, identity: binaryIdentity,
+                enforceBinaries: guardrailsProvider()?.egressPolicy?.enforceBinaries ?? false) {
+                if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
+                rejectBeforePolicy(tls: tls, status: 403, error: "unsupported_l7_protocol", detail: detail,
+                                   host: host, port: port, method: head.method, path: head.target)
                 return
             }
             if let canonical = openShell.canonicalRequestTarget(host: host, port: UInt16(truncatingIfNeeded: port),
@@ -774,7 +901,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
         }
         // Transparent flows reach here without a CONNECT: validate the
         // destination the upstream leg will dial (no-op if already done).
-        if openShellMode != nil, host.lowercased() != OpenShellAdvisor.host,
+        if host.lowercased() != OpenShellAdvisor.host,
            case .failure(let denial) = checkDestination(host: host, port: port) {
             if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
             rejectBeforePolicy(tls: tls, status: 403, error: "destination_denied", detail: denial.reason,
@@ -827,6 +954,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 "action": .string(enforced ? "deny" : "audit"), "layer": .string("l7"),
                 "proto": .string("tcp"), "host": .string(host), "port": .int(port),
                 "method": .string(reqMethod), "path": .string(reqPath), "reason": .string(reason),
+                "scheme": .string(flowScheme),
             ]
             if let rule { data["rule"] = .string(rule) }
             BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall",
@@ -1136,7 +1264,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
         }()
         var swap = insecure
             ? SwapResult(modified: request, swaps: [])
-            : await swapper.swap(rawRequest: request, host: host, profileID: profileID,
+            : await swapper.swap(rawRequest: request, host: host, port: port, profileID: profileID,
                                  placeholderBody: placeholderBody)
         if !swap.swaps.isEmpty {
             for s in swap.swaps {
@@ -1475,7 +1603,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 // the real path.
                 upstream = sim
             } else {
-                let captureSession = upstreamSession(for: host, insecure: insecure)
+                let captureSession = upstreamSession(for: host, port: port, insecure: insecure)
                 noteUpstreamSession(captureSession)
                 defer { captureSession.finishTasksAndInvalidate() }
                 upstream = try await relayUpstreamCollecting(
@@ -1556,7 +1684,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 let wsPath = OpenShellPolicy.canonicalPath(ofTarget: reqPath)
                 let placeholders = swapper.entries(for: profileID).filter { e in
                     e.fake.hasPrefix(TokenSwapper.openShellPlaceholderPrefix)
-                        && (e.host.map { $0.isEmpty || TokenSwapper.hostMatchesScope(host: host, scope: $0) } ?? true)
+                        && (e.host.map { $0.isEmpty || TokenSwapper.hostMatchesScope(host: host, port: port, scope: $0) } ?? true)
                         && (e.paths.isEmpty || wsPath.map { p in
                             e.paths.contains { OpenShellPolicy.pathSelector($0, matches: p) } } ?? false)
                 }
@@ -1598,6 +1726,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
             }
             let pid = profileID
             let wsPath = reqPath
+            let wsScheme = flowScheme == "http" ? "ws" : "wss"
             let onViolation: @Sendable (String, Bool) -> Void = { reason, enforced in
                 SupplyChainLog.shared.record(
                     "[firewall] \(enforced ? "✗ deny" : "⚠ audit") WEBSOCKET_TEXT \(host)\(wsPath) — \(reason) (\(pid.uuidString.prefix(8)))")
@@ -1605,6 +1734,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                     "action": .string(enforced ? "deny" : "audit"), "layer": .string("l7"),
                     "proto": .string("tcp"), "host": .string(host), "port": .int(port),
                     "method": .string("WEBSOCKET_TEXT"), "path": .string(wsPath), "reason": .string(reason),
+                    "scheme": .string(wsScheme),
                 ])
             }
             // PII protection / prompt-injection detection on a model
@@ -1613,10 +1743,21 @@ final class HTTPMitmConnection: @unchecked Sendable {
             // An OpenShell message policy needs the opaque pump's per-message
             // gate, so it takes precedence: policy enforcement is never traded
             // for scanning.
-            let contentGuard = (insecure || messagePolicy != nil || messageTransform != nil) ? nil
-                : WSContentGuard.make(host: host, path: reqPath, profileID: profileID,
-                                      conversation: SquelchRewriter.sessionKey(
-                                        headers: String(decoding: swap.modified.prefix(16 << 10), as: UTF8.self)))
+            let wsConversation = SquelchRewriter.sessionKey(
+                headers: String(decoding: swap.modified.prefix(16 << 10), as: UTF8.self))
+            let onPolicyPump = messagePolicy != nil || messageTransform != nil
+            let contentGuard = (insecure || onPolicyPump) ? nil
+                : WSContentGuard.make(host: host, path: reqPath, profileID: profileID, conversation: wsConversation)
+            // Squelch on the policy pump too: client text trimmed ahead of the
+            // OpenShell rewrites, server events read for the calls a chained
+            // turn's bare results are matched with. (It has no other socket
+            // path; PII / prompt injection still skip this pump.)
+            let squelchOnPump = !insecure && onPolicyPump
+                && WSContentGuard.squelchApplies(host: host, profileID: profileID)
+            if squelchOnPump {
+                messageTransform = WSContentGuard.squelchingTransform(then: messageTransform, profileID: profileID,
+                                                                      conversation: wsConversation)
+            }
             let result = try await handleWebSocketUpgrade(
                 serverTLS: tls,
                 rawRequest: upgradeRequest,
@@ -1626,6 +1767,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 messageTransform: messageTransform,
                 onViolation: onViolation,
                 contentGuard: contentGuard,
+                squelchLearnFor: squelchOnPump ? profileID : nil,
                 onUpstreamMessage: realtimeTap.map { tap in
                     { @Sendable msg in tap.handle(msg) }
                 })
@@ -1665,6 +1807,40 @@ final class HTTPMitmConnection: @unchecked Sendable {
         //     with a response written straight back to the guest, so
         //     the SDK gets a meaningful HTTP error rather than an
         //     opaque InvalidSignatureException after a round-trip.
+        // A call that issues a credential (sts:AssumeRole, iam:CreateAccessKey,
+        // ecr:GetAuthorizationToken, doctl registry/kubernetes/spaces …): its
+        // response is buffered and the credentials in it replaced by fakes
+        // before the VM sees it (`CredentialMint`); one whose secret no fake
+        // can stand in for is refused here, in every guardrail mode.
+        let mintKind: CredentialMint.Kind?
+        switch CredentialMint.classify(rawRequest: swap.modified, host: host) {
+        case .deny(let action)?:
+            FileHandle.standardError.write(Data("[mitm] refused \(action) on \(host): issues an unswappable credential\n".utf8))
+            if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
+            let response = CredentialMint.denial(action)
+            try tls.write(response)
+            await emitTrace(host: host, port: port, preSwapRequest: request,
+                            upstreamResponse: response, upstreamWireBytes: response.count,
+                            responseTruncated: false, swaps: swap.swaps, leaks: leaks,
+                            latencyMs: Date().timeIntervalSince(t0) * 1000)
+            return
+        case .mint(let kind)?:
+            mintKind = kind
+        case nil:
+            mintKind = nil
+        }
+        let minter = Self.credentialMinterProvider?()
+        if mintKind != nil, minter == nil || bodyFile != nil {
+            if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
+            let response = CredentialMint.refusal(minter == nil ? "no credential minter" : "a streamed body")
+            try tls.write(response)
+            await emitTrace(host: host, port: port, preSwapRequest: request,
+                            upstreamResponse: response, upstreamWireBytes: response.count,
+                            responseTruncated: false, swaps: swap.swaps, leaks: leaks,
+                            latencyMs: Date().timeIntervalSince(t0) * 1000)
+            return
+        }
+
         var toForward: Data
         // Skip AWS SigV4 re-signing for an insecure request — resigning uses
         // the real AWS secret, exactly the credential we won't put on an
@@ -1717,7 +1893,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
         //     The session's delegate looks up the profile's per-host
         //     SecIdentity (Kubernetes API server et al.) when the
         //     upstream challenges for a client cert.
-        let session = upstreamSession(for: host, insecure: insecure)
+        let session = upstreamSession(for: host, port: port, insecure: insecure)
         noteUpstreamSession(session)
         // URLSession strong-refs its delegate until invalidated (per
         // Apple's docs). Without this `defer`, every MITM connection
@@ -2003,13 +2179,17 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 var scOutcome = "allowed"
                 var scReasonKind: String? = nil
                 var scReason: String? = nil
+                // A blocked package the user may let through (the timeline
+                // row's "Always allow" action), or one they did.
+                var scOverridable = false
                 let scProfileID = self.profileID
                 defer {
                     emitSupplyChainFetch(profileID: scProfileID,
                         ecosystem: ecosystem.rawValue,
                         package: pkg, version: version,
                         kind: "artifact", outcome: scOutcome,
-                        reasonKind: scReasonKind, reason: scReason)
+                        reasonKind: scReasonKind, reason: scReason,
+                        overridable: scOverridable)
                 }
 
                 // Three pre-flight checks before forward. Each may
@@ -2062,6 +2242,11 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 var verifyGaps: [String] = []
                 // Why each gave no verdict, in the words the prompt shows.
                 var verifyWhy: [String] = []
+                // What the reputation checks (OSV, socket.dev) found: the
+                // first block, applied after both ran unless the user
+                // overrides it (GitHub issue #54). A socket.dev malware
+                // verdict can't be overridden and wins over anything else.
+                var reputationBlock: (reason: String, kind: String, log: String, overridable: Bool)?
 
                 // 2. OSV check (free, no key, off by default).
                 if policy.osvEnabled {
@@ -2075,13 +2260,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                 "has \(blocking.count) vulnerabilit\(blocking.count == 1 ? "y" : "ies") " +
                                 "at \(policy.osvSeverity.displayName.lowercased()): " +
                                 "\(v.id) — \(v.summary)"
-                            try? tls.write(SupplyChainEnforcer.blockResponse(reason: reason))
-                            SupplyChainLog.shared.record(
-                                "[supply-chain] OSV 451: \(pkg)@\(version) → \(v.id)")
-                            scOutcome = "blocked"
-                            scReasonKind = "osv"
-                            scReason = reason
-                            return
+                            reputationBlock = (reason, "osv", "OSV 451: \(pkg)@\(version) → \(v.id)", true)
                         }
                     } else {
                         // Lookup failed (network error, non-200, 429 rate-limit,
@@ -2098,32 +2277,27 @@ final class HTTPMitmConnection: @unchecked Sendable {
                         ecosystem: ecosystem.rawValue, name: pkg, version: version,
                         apiKey: policy.socketAPIKey)
                   if case .success(let result) = socketLookup {
-                    if policy.socketBlockCompromised, let bad = result.compromised.first {
+                    if policy.socketBlockCompromised,
+                       let bad = SocketDevClient.blockingIssue(result.compromised) {
                         let reason = "\(ecosystem.rawValue) package \(pkg)@\(version) " +
                             "flagged by socket.dev (\(bad.severity.rawValue)): " +
                             "\(bad.type) — \(bad.summary)"
-                        try? tls.write(SupplyChainEnforcer.blockResponse(reason: reason))
-                        SupplyChainLog.shared.record(
-                            "[supply-chain] socket.dev compromised 451: \(pkg)@\(version) → \(bad.type) [\(bad.severity.rawValue)]")
-                        scOutcome = "blocked"
-                        scReasonKind = "socket_compromised"
-                        scReason = reason
-                        return
+                        let malware = SocketDevClient.isMalwareVerdict(bad.type)
+                        if reputationBlock == nil || malware {
+                            reputationBlock = (reason, "socket_compromised",
+                                               "socket.dev compromised 451: \(pkg)@\(version) → \(bad.type) [\(bad.severity.rawValue)]",
+                                               !malware)
+                        }
                     }
-                    if policy.socketBlockCVE {
+                    if policy.socketBlockCVE, reputationBlock == nil {
                         let threshold = SocketDevClient.Severity.from(string: policy.socketCVESeverity.rawValue)
                         let bad = result.vulnerabilities.first { $0.severity.rank >= threshold.rank }
                         if let v = bad {
                             let reason = "\(ecosystem.rawValue) package \(pkg)@\(version) " +
                                 "has known CVE per socket.dev (\(v.severity.rawValue)): " +
                                 "\(v.type) — \(v.summary)"
-                            try? tls.write(SupplyChainEnforcer.blockResponse(reason: reason))
-                            SupplyChainLog.shared.record(
-                                "[supply-chain] socket.dev CVE 451: \(pkg)@\(version) → \(v.type) [\(v.severity.rawValue)]")
-                            scOutcome = "blocked"
-                            scReasonKind = "socket_cve"
-                            scReason = reason
-                            return
+                            reputationBlock = (reason, "socket_cve",
+                                               "socket.dev CVE 451: \(pkg)@\(version) → \(v.type) [\(v.severity.rawValue)]", true)
                         }
                     }
                   } else if case .failure(let why) = socketLookup {
@@ -2132,6 +2306,36 @@ final class HTTPMitmConnection: @unchecked Sendable {
                     verifyGaps.append("socket.dev")
                     verifyWhy.append(why.reason.explanation)
                   }
+                }
+
+                // 3a. The reputation verdict: blocked, unless the package is
+                //     on the workspace's override list or the user lets it
+                //     through now (malware verdicts never are).
+                if let block = reputationBlock {
+                    var allowed = false
+                    if block.overridable {
+                        if policy.reputationAllows(ecosystem: ecosystem.rawValue, name: pkg) {
+                            allowed = true
+                        } else {
+                            allowed = await supplyChainBroker.consentOverride(
+                                profileID: profileID, ecosystem: ecosystem.rawValue, name: pkg,
+                                version: version, reason: block.reason)
+                        }
+                    }
+                    if !allowed {
+                        try? tls.write(SupplyChainEnforcer.blockResponse(reason: block.reason))
+                        SupplyChainLog.shared.record("[supply-chain] \(block.log)")
+                        scOutcome = "blocked"
+                        scReasonKind = block.kind
+                        scReason = block.reason
+                        scOverridable = block.overridable
+                        return
+                    }
+                    SupplyChainLog.shared.record(
+                        "[supply-chain] overridden by the user: \(ecosystem.rawValue) \(pkg)@\(version) — \(block.reason)")
+                    scOutcome = "overridden"
+                    scReasonKind = block.kind
+                    scReason = block.reason
                 }
 
                 // 3b. Fail closed. An enabled reputation check couldn't reach
@@ -2340,6 +2544,16 @@ final class HTTPMitmConnection: @unchecked Sendable {
            pi.onDetection != .log,
            let conv = ConversationParser.parse(host: host, requestBody: toForward,
                                                responseBody: nil) {
+            // A detector model still loading: "try again" now, not a
+            // request held for the whole load.
+            let warming = Self.warmingDetectors(
+                injection: pi,
+                source: pi.detectSourceInjection ? await PromptInjectionClassifier.shared.readiness() : .absent,
+                rules: pi.detectRulesInjection ? await PromptInjectionClassifier.claudeMd.readiness() : .absent)
+            if !warming.isEmpty {
+                await answerWarming(warming, tls: tls, request: request, host: host, port: port, t0: t0, leaks: leaks)
+                return
+            }
             if let f = await Self.detectPromptInjection(in: conv, policy: pi) {
                 let pid = profileID
                 // Record + forward the *resolved outcome* (not just the mode):
@@ -2440,6 +2654,10 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                            inHeaderSection: String(decoding: head, as: UTF8.self)) != nil
             if !encoded, PIIRewriter.isEligible(host: host, method: reqMethod, body: body,
                                                 localEngineOffMac: offMacEngine != nil) {
+                if await PIIDetector.shared.readiness() == .loading {
+                    await answerWarming(["PII protection"], tls: tls, request: request, host: host, port: port, t0: t0, leaks: leaks)
+                    return
+                }
                 let vault = PIIVault.forProfile(profileID)
                 let t = Date()
                 let outcome = await PIIRewriter.rewriteRequest(body, policy: pii, vault: vault)
@@ -2521,7 +2739,15 @@ final class HTTPMitmConnection: @unchecked Sendable {
         }
         defer { if ownsRelaySession { relaySession.finishTasksAndInvalidate() } }
         let relay: RelayResponse
-        if depiRouted {
+        if let mintKind, let minter {
+            // Buffered so no byte of a real credential reaches the guest; a
+            // response the rewrite can't account for becomes a 502.
+            let pid = profileID
+            relay = try await relayUpstreamBuffered(
+                rawRequest: toForward, host: upstreamHost, port: upstreamPort,
+                session: relaySession, tls: tls, scheme: upstreamScheme,
+                rewrite: { minter.process(response: $0, kind: mintKind, profileID: pid) })
+        } else if depiRouted {
             // Depi-routed npm traffic goes through the buffered
             // relay so a 401 can be swapped for a self-explanatory
             // error before any byte reaches the guest — the
@@ -2660,6 +2886,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                         messageTransform: ((String) -> OpenShellWebSocket.MessageTransform)? = nil,
                                         onViolation: @escaping @Sendable (String, Bool) -> Void = { _, _ in },
                                         contentGuard: WSContentGuard? = nil,
+                                        squelchLearnFor: UUID? = nil,
                                         onUpstreamMessage: (@Sendable (WSMessage) -> Void)? = nil) async throws -> WebSocketResult {
         // This path bypasses URLSession, so it must resolve the same
         // upstream TLS material `ClientCertChallengeDelegate` supplies on
@@ -2667,7 +2894,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // pinned cluster CA. Skipping either is what made `kubectl exec`
         // (an HTTP upgrade) fail its upstream handshake against a private
         // API server while `kubectl get` succeeded.
-        let identityEntry = clientIdentities.entry(for: host, profileID: profileID)
+        let identityEntry = clientIdentities.entry(for: host, port: port, profileID: profileID)
         // Same consent gate the URLSession path applies to the identity, so
         // an upgrade can't become a way around a prompt that an ordinary
         // request would raise.
@@ -2700,10 +2927,12 @@ final class HTTPMitmConnection: @unchecked Sendable {
             }
         }
         let clientIdentity = identityEntry?.identity
-        let pinnedCA = clusterCAs.ca(for: host, profileID: profileID)
+        let pinnedCA = clusterCAs.ca(for: host, port: port, profileID: profileID)
 
-        let upstreamFD = try pinnedUpstream.map { try UpstreamPinning.connect($0, port: port) }
-            ?? connectTCP(host: host, port: port)
+        guard let upstreamAddrs = upstreamAddresses(host: host, port: port) else {
+            throw MitmError.upstreamFailed("\(host):\(port): destination refused")
+        }
+        let upstreamFD = try UpstreamPinning.connect(upstreamAddrs, port: port)
         // The handshake reads block: an upstream that never answers the
         // upgrade (seen with Codex's reconnect loop) held its thread for
         // good. Bounded here; the relay below polls and ignores it.
@@ -2727,6 +2956,14 @@ final class HTTPMitmConnection: @unchecked Sendable {
             throw error
         }
         defer { close(upstreamFD) }
+        // Recorded once the handshake succeeded and the upstream asked for,
+        // and got, the identity -- not when it was merely looked up: a
+        // refused destination, a failed connect or handshake, or a server
+        // that asks for none presented nothing (Finding: "Failed WebSocket
+        // connections are logged as presented client certificates").
+        if let entry = identityEntry, (upstreamTLS as? TLSClientStream)?.clientCertificateSent == true {
+            Self.emitClientCertEvent(entry, host: host, port: port, profileID: profileID)
+        }
 
         // Forward the upgrade request as-is. URLSession's hop-by-hop
         // header strip would have eaten Upgrade/Connection — that's
@@ -2816,9 +3053,35 @@ final class HTTPMitmConnection: @unchecked Sendable {
             ? WSInflater(noContextTakeover: deflate!.serverNoContextTakeover) : nil
         let c2uCollector = captureBody
             ? WSTraceCollector(direction: .clientToUpstream, inflater: c2uInflater) : nil
+        // Squelch and the realtime tap read whole server messages (as the
+        // content-guard relay does, up to its 32 MB), not the trace's 1 MB
+        // preview: a tool call with a long argument, or the response.completed
+        // that carries it, is one big event that a cut-off prefix can't parse.
+        let learnCap = (squelchLearnFor != nil || onUpstreamMessage != nil)
+            ? WSMessageAssembler.maxMessage : WSTraceCollector.perMessageCap
         let u2cCollector = captureBody
-            ? WSTraceCollector(direction: .upstreamToClient, inflater: u2cInflater) : nil
-        u2cCollector?.onMessage = onUpstreamMessage
+            ? WSTraceCollector(direction: .upstreamToClient, inflater: u2cInflater, deliverCap: learnCap) : nil
+        // Squelch's server side on the pump: the model's calls, learned from
+        // every server text message — through the trace collector when there
+        // is one, else a parser that keeps nothing.
+        let learn: (@Sendable (WSMessage) -> Void)? = squelchLearnFor.map { pid in
+            { msg in
+                if msg.kind == .text, !msg.truncated {
+                    SquelchCallRegistry.shared.learn(fromServerEvent: msg.payload, profileID: pid)
+                }
+            }
+        }
+        let u2cLearner = (u2cCollector == nil && learn != nil)
+            ? WSTraceCollector(direction: .upstreamToClient,
+                               inflater: deflate.map { WSInflater(noContextTakeover: $0.serverNoContextTakeover) },
+                               retainsMessages: false, deliverCap: learnCap) : nil
+        u2cLearner?.onMessage = learn
+        if let learn {
+            let tap = onUpstreamMessage
+            u2cCollector?.onMessage = { msg in learn(msg); tap?(msg) }
+        } else {
+            u2cCollector?.onMessage = onUpstreamMessage
+        }
         // OpenShell per-message inspection of client text (see caller).
         let inspector = messagePolicy.map { decide in
             OpenShellWebSocket.ClientStream(compression: deflate != nil, decide: { text in
@@ -2887,7 +3150,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 Self.pumpDirection(
                     readFD: upstreamFD, readNB: { try upstream.readNB(maxBytes: 16 * 1024) },
                     writeFD: serverFD, writeNB: { try server.writeNB($0) },
-                    onChunk: { counters.addUpstream($0.count); u2cCollector?.feed($0); beat.tick($0) })
+                    onChunk: { counters.addUpstream($0.count); u2cCollector?.feed($0); u2cLearner?.feed($0); beat.tick($0) })
             }
             await group.next()
             group.cancelAll()
@@ -2962,37 +3225,43 @@ final class HTTPMitmConnection: @unchecked Sendable {
         var pending = Data()
         var gateStopped = false
         while true {
-            if Task.isCancelled { return }
-            // 1. Drain all readable bytes into `pending`.
-            var eof = false
-            drain: while true {
-                let outcome: StreamReadOutcome
-                do { outcome = try readNB() } catch { return }
-                switch outcome {
-                case .bytes(let d):
-                    guard let gate else { onChunk(d); pending.append(d); continue }
-                    let (fwd, stop) = gate(d)
-                    onChunk(fwd); pending.append(fwd)
-                    if stop { gateStopped = true; eof = true; break drain }
-                case .wouldBlock:   break drain
-                case .eof:          eof = true; break drain
+            // One pool per pass: this runs on a raw Thread (mitm-io) for the
+            // connection's lifetime, and its implicit pool never drains.
+            let go = autoreleasepool { () -> Bool in
+                if Task.isCancelled { return false }
+                // 1. Drain all readable bytes into `pending`.
+                var eof = false
+                drain: while true {
+                    let outcome: StreamReadOutcome
+                    do { outcome = try readNB() } catch { return false }
+                    switch outcome {
+                    case .bytes(let d):
+                        guard let gate else { onChunk(d); pending.append(d); continue }
+                        let (fwd, stop) = gate(d)
+                        onChunk(fwd); pending.append(fwd)
+                        if stop { gateStopped = true; eof = true; break drain }
+                    case .wouldBlock:   break drain
+                    case .eof:          eof = true; break drain
+                    }
                 }
+                // 2. Flush `pending` to the write side, waiting for writability if
+                //    the socket buffer is full (backpressure).
+                while !pending.isEmpty {
+                    let n: Int
+                    do { n = try writeNB(pending) } catch { return false }
+                    if n > 0 { pending.removeFirst(n); continue }
+                    if Task.isCancelled { return false }
+                    var pfd = pollfd(fd: writeFD, events: Int16(POLLOUT), revents: 0)
+                    if poll(&pfd, 1, 250) < 0 && errno != EINTR { return false }
+                }
+                if gateStopped { onGateStop(); return false }
+                if eof { return false }
+                // 3. Wait for the next readable event.
+                var pfd = pollfd(fd: readFD, events: Int16(POLLIN), revents: 0)
+                if poll(&pfd, 1, 250) < 0 && errno != EINTR { return false }
+                return true
             }
-            // 2. Flush `pending` to the write side, waiting for writability if
-            //    the socket buffer is full (backpressure).
-            while !pending.isEmpty {
-                let n: Int
-                do { n = try writeNB(pending) } catch { return }
-                if n > 0 { pending.removeFirst(n); continue }
-                if Task.isCancelled { return }
-                var pfd = pollfd(fd: writeFD, events: Int16(POLLOUT), revents: 0)
-                if poll(&pfd, 1, 250) < 0 && errno != EINTR { return }
-            }
-            if gateStopped { onGateStop(); return }
-            if eof { return }
-            // 3. Wait for the next readable event.
-            var pfd = pollfd(fd: readFD, events: Int16(POLLIN), revents: 0)
-            if poll(&pfd, 1, 250) < 0 && errno != EINTR { return }
+            if !go { return }
         }
     }
 
@@ -3001,6 +3270,50 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// response followed (after the standard CRLFCRLF separator) by
     /// the rendered frame transcript, so the inspector's existing
     /// body-display path serves it without any new code path.
+    /// Audit trail for credential.token_swap: every fake → real substitution
+    /// that just left the VM, one event per swap (the Security window's
+    /// credential brokering, the admin UI's "AI authenticated as <token>
+    /// against <host>"). Previews only — real values stay in memory. Sent
+    /// whatever the trace level: the timeline is always on.
+    static func emitSwapEvents(_ swaps: [SwapRecord], host: String, path: String, profileID: UUID,
+                               emit: (UUID, String, [String: AnyJSON]) -> Void = { pid, type, data in
+                                   BACEventEmitter.shared.emitDetached(profileID: pid, eventType: type, eventData: data)
+                               }) {
+        guard !swaps.isEmpty else { return }
+        BACDebug.log("[mitm/trace]", "swap-events emit count=\(swaps.count) host=\(host)")
+        for s in swaps {
+            emit(profileID, "credential.token_swap", [
+                "host": .string(host),
+                "path": .string(path),
+                "fake_preview": .string(s.fakePreview),
+                "real_preview": .string(s.realPreview),
+            ])
+        }
+    }
+
+    /// Audit trail for a client certificate the proxy presented upstream for
+    /// the guest (a kubeconfig's client-cert user: kubectl against k3s, kind,
+    /// most self-hosted clusters). No token is swapped there, so without this
+    /// the Security window's credential brokering never saw it. Names the
+    /// identity, never its key.
+    static func emitClientCertEvent(_ entry: ClientIdentityRegistry.Entry, host: String, port: Int,
+                                    profileID: UUID) {
+        BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "credential.client_cert",
+                                            eventData: clientCertEventData(entry, host: host, port: port))
+    }
+
+    static func clientCertEventData(_ entry: ClientIdentityRegistry.Entry, host: String, port: Int) -> [String: AnyJSON] {
+        var subject: String?
+        var cert: SecCertificate?
+        if SecIdentityCopyCertificate(entry.identity, &cert) == errSecSuccess, let cert {
+            subject = SecCertificateCopySubjectSummary(cert) as String?
+        }
+        return [
+            "host": .string(port == 443 ? host : "\(host):\(port)"),
+            "identity": .string(entry.consentDisplayName ?? subject ?? "client certificate"),
+        ]
+    }
+
     private func emitWebSocketTrace(host: String, port: Int,
                                     preSwapRequest: Data,
                                     handshakeResponse: Data,
@@ -3012,6 +3325,8 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                     leaks: [LeakEntry],
                                     latencyMs: Double,
                                     skipLLMExtract: Bool = false) async {
+        // Before the trace gate, as on the HTTP path.
+        Self.emitSwapEvents(swaps, host: host, path: Self.parseRequestLine(preSwapRequest).1, profileID: profileID)
         guard let session = sessionTraceProvider(),
               session.level.recordsActivity else { return }
 
@@ -3059,19 +3374,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
             BACDebug.log("[mitm/wsTrace]",
                          "llmextract done host=\(host) took=\(BACDebug.ms(wsExtractT0))")
         }
-        // Audit trail for credential.token_swap on the WS path —
-        // mirror the HTTP-emit hook above.
-        for s in swaps {
-            BACEventEmitter.shared.emitDetached(
-                profileID: profileID,
-                eventType: "credential.token_swap",
-                eventData: [
-                    "host": .string(host),
-                    "path": .string(path),
-                    "fake_preview": .string(s.fakePreview),
-                    "real_preview": .string(s.realPreview),
-                ])
-        }
+        // (credential.token_swap went out above, before the trace gate.)
 
         let record = TraceRecord(
             sessionID: session.sessionID,
@@ -3096,9 +3399,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // handshake before they hit the trace store.
         let req = captureBody ? Self.redactSensitiveHeaders(preSwapRequest) : nil
         let res = captureBody ? Self.redactSensitiveHeaders(responseBlob) : nil
-        await MainActor.run {
-            store.record(record, requestBody: req, responseBody: res)
-        }
+        store.record(record, requestBody: req, responseBody: res)
     }
 
     /// Pull the numeric status code out of a raw response header
@@ -3115,6 +3416,19 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// here so the proxy hot path doesn't pay the cost when traces
     /// are off. Runs on the connection's Task — no main-actor hop
     /// for the body files (TraceStore.queue handles them off-thread).
+    /// Answer a request whose detector model is still loading (see
+    /// `detectorWarmingResponse`), and trace it like any other.
+    private func answerWarming(_ detectors: [String], tls: MitmServerStream, request: Data,
+                               host: String, port: Int, t0: Date, leaks: [LeakEntry]) async {
+        FileHandle.standardError.write(Data(
+            "[mitm] \(host): \(detectors.joined(separator: " + ")) model still loading — answered 503\n".utf8))
+        let response = Self.detectorWarmingResponse(detectors)
+        try? tls.write(response)
+        await emitTrace(host: host, port: port, preSwapRequest: request, upstreamResponse: response,
+                        upstreamWireBytes: response.count, responseTruncated: false, swaps: [],
+                        leaks: leaks, latencyMs: Date().timeIntervalSince(t0) * 1000)
+    }
+
     private func emitTrace(host: String, port: Int,
                            preSwapRequest: Data,
                            upstreamResponse: Data,
@@ -3124,6 +3438,10 @@ final class HTTPMitmConnection: @unchecked Sendable {
                            leaks: [LeakEntry],
                            latencyMs: Double,
                            servedBy: String? = nil) async {
+        // Before the trace gate: the Security window's credential brokering
+        // counts these, and tracing is off by default -- behind the gate it
+        // stayed at 0.
+        Self.emitSwapEvents(swaps, host: host, path: Self.parseRequestLine(preSwapRequest).1, profileID: profileID)
         guard let session = sessionTraceProvider(),
               session.level.recordsActivity else { return }
         let traceT0 = Date()
@@ -3196,25 +3514,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 Self.logPromptInjection(in: conv, policy: pi, host: host, profileID: profileID)
             }
         }
-        // Audit trail for credential.token_swap: every fake → real
-        // substitution that just left the VM. One event per swap so
-        // the admin UI can list "AI authenticated as <token name>
-        // against <host>". Previews only — real values stay in
-        // memory; the server would never see the secret bytes.
-        if !swaps.isEmpty {
-            BACDebug.log("[mitm/trace]", "swap-events emit count=\(swaps.count) host=\(host)")
-        }
-        for s in swaps {
-            BACEventEmitter.shared.emitDetached(
-                profileID: profileID,
-                eventType: "credential.token_swap",
-                eventData: [
-                    "host": .string(host),
-                    "path": .string(path),
-                    "fake_preview": .string(s.fakePreview),
-                    "real_preview": .string(s.realPreview),
-                ])
-        }
+        // (credential.token_swap went out above, before the trace gate.)
 
         let record = TraceRecord(
             sessionID: session.sessionID,
@@ -3252,14 +3552,8 @@ final class HTTPMitmConnection: @unchecked Sendable {
         let res = canStoreResponseBody
             ? Self.bodyForTrace(upstreamResponse).map { Self.redactSensitiveHeaders($0) }
             : nil
-        let storeT0 = Date()
-        BACDebug.log("[mitm/trace]",
-                     "store.record hop->main start host=\(host) reqBodyBytes=\(req?.count ?? 0) resBodyBytes=\(res?.count ?? 0)")
-        await MainActor.run {
-            store.record(record, requestBody: req, responseBody: res)
-        }
-        BACDebug.log("[mitm/trace]",
-                     "store.record hop->main done host=\(host) took=\(BACDebug.ms(storeT0))")
+        // No wait on the main thread: the store batches its ring update.
+        store.record(record, requestBody: req, responseBody: res)
     }
 
     /// "injected … token" lines, at most once a minute per (what, host,
@@ -3479,6 +3773,34 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// forwarded (it would leave unscanned). 415 is the status RFC 9110
     /// §15.5.16 assigns to an unsupported content coding; the plain-text body
     /// tells the user why their agent's call failed and what to change.
+    /// The detectors an enforcing prompt-injection policy waits on whose
+    /// model is still loading.
+    static func warmingDetectors(injection pi: PromptInjectionPolicy,
+                                 source: ModelReadiness, rules: ModelReadiness) -> [String] {
+        guard pi.isActive, pi.onDetection != .log else { return [] }
+        var out: [String] = []
+        if pi.detectSourceInjection, source == .loading { out.append("prompt-injection detection") }
+        if pi.detectRulesInjection, rules == .loading { out.append("instruction-file detection") }
+        return out
+    }
+
+    /// 503 while a detector's model loads (seconds, at first use or after an
+    /// idle release). Every agent retries a 503 on its own, by then against
+    /// a loaded model; nothing was sent.
+    static func detectorWarmingResponse(_ detectors: [String]) -> Data {
+        let body = "Bromure is loading its \(detectors.joined(separator: " and ")) model. "
+            + "This request was not sent; retry in a few seconds.\n"
+        var r = "HTTP/1.1 503 Service Unavailable\r\n"
+        r += "Content-Type: text/plain; charset=utf-8\r\n"
+        r += "Content-Length: \(body.utf8.count)\r\n"
+        r += "Retry-After: \(detectorWarmingRetryAfter)\r\n"
+        r += "X-Bromure-Blocked: detector-model-loading\r\n"
+        r += "Connection: close\r\n\r\n"
+        r += body
+        return Data(r.utf8)
+    }
+    static let detectorWarmingRetryAfter = 2
+
     static func undecodableBodyResponse(encoding: String, engines: [String]) -> Data {
         let names = engines.map { $0 == "pii" ? "PII protection" : "prompt-injection scanning" }
             .joined(separator: " and ")
@@ -3631,12 +3953,12 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// profile's identity registry. The session is single-use because
     /// URLSessionDelegate must be retained for the session's lifetime
     /// and we want the connection's identity binding to be tight.
-    private func upstreamSession(for host: String, insecure: Bool = false) -> URLSession {
+    private func upstreamSession(for host: String, port: Int, insecure: Bool = false) -> URLSession {
         let delegate = ClientCertChallengeDelegate(
             identityRegistry: clientIdentities,
             caRegistry: clusterCAs,
             consent: consent,
-            profileID: profileID, host: host, insecure: insecure)
+            profileID: profileID, host: host, port: port, insecure: insecure)
         let cfg = URLSessionConfiguration.ephemeral
         // `timeoutIntervalForRequest` is an IDLE timer — it fires when no byte
         // arrives from upstream for this long, NOT a wall-clock cap on the
@@ -3650,14 +3972,33 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // `timeoutIntervalForResource` (unchanged) remains the hard backstop,
         // and a closed guest is still detected promptly on the next write.
         cfg.timeoutIntervalForRequest = 3600
-        // OpenShell: the TCP leg goes through a loopback dialer bound to the
-        // validated addresses; TLS (SNI, certificate) still runs end to end.
-        if let pinned = pinnedUpstream, !pinned.isEmpty,
-           let dialer = try? PinnedUpstreamDialer(host: host, port: pinnedPort ?? 443, addresses: pinned) {
-            cfg.connectionProxyDictionary = dialer.proxyDictionary
-            delegate.dialer = dialer
+        // The TCP leg goes through a loopback dialer bound to the validated
+        // addresses; TLS (SNI, certificate) still runs end to end. Without an
+        // OpenShell policy every other destination the session reaches is
+        // checked and pinned there too: nothing dials by name.
+        var others: (@Sendable (String, Int) -> [OpenShellPolicy.IPAddress]?)?
+        if checkOtherDestinations {
+            others = { h, p in UpstreamPinning.checkedForDial(host: h, port: p) }
+        }
+        if others != nil || pinnedUpstream?.isEmpty == false {
+            if let dialer = try? PinnedUpstreamDialer(host: host, port: pinnedPort ?? port,
+                                                      addresses: pinnedUpstream ?? [], others: others) {
+                cfg.connectionProxyDictionary = dialer.proxyDictionary
+                delegate.dialer = dialer
+            } else {
+                cfg.protocolClasses = [RefusedUpstreamProtocol.self]   // never fall back to a dial by name
+            }
         }
         return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+    }
+
+    /// The addresses a raw upstream leg (WebSocket, `tls: skip` splice) to
+    /// `host:port` dials: the pinned ones, else — no OpenShell policy, or an
+    /// endpoint it left unpinned — resolved and checked now. nil = refused.
+    private func upstreamAddresses(host: String, port: Int) -> [OpenShellPolicy.IPAddress]? {
+        if let pinned = pinnedUpstream, !pinned.isEmpty, pinnedPort == port { return pinned }
+        if let pinned = pinnedUpstream, !checkOtherDestinations { return pinned }
+        return UpstreamPinning.checkedForDial(host: host, port: port)
     }
 
     /// The standard reason phrase for a status (RFC 9110), for response heads
@@ -4491,81 +4832,6 @@ private func readUntilDoubleCRLF(via tls: MitmClientStream, maxBytes: Int) throw
     return buffer
 }
 
-/// Open a synchronous TCP socket to `host:port` using `getaddrinfo`
-/// on a background queue so we don't block the cooperative pool.
-/// Returns the connected FD (caller owns the close). Tries each
-/// resolved address until one connects; throws `upstreamFailed` if
-/// none succeed.
-private func connectTCP(host: String, port: Int) throws -> Int32 {
-    var hints = addrinfo(
-        ai_flags: 0,
-        ai_family: AF_UNSPEC,
-        ai_socktype: SOCK_STREAM,
-        ai_protocol: IPPROTO_TCP,
-        ai_addrlen: 0,
-        ai_canonname: nil,
-        ai_addr: nil,
-        ai_next: nil
-    )
-    var res: UnsafeMutablePointer<addrinfo>? = nil
-    let rc = getaddrinfo(host, String(port), &hints, &res)
-    if rc != 0 || res == nil {
-        let msg = String(cString: gai_strerror(rc))
-        throw MitmError.upstreamFailed("getaddrinfo(\(host)): \(msg)")
-    }
-    defer { freeaddrinfo(res) }
-
-    // Happy-Eyeballs-lite: start a NON-BLOCKING connect to every resolved
-    // address at once and take the first that completes. A sequential BLOCKING
-    // connect() with no timeout hung the WebSocket-upgrade path forever when a
-    // host (chatgpt.com/Cloudflare) returned an IPv6 (AAAA) address this machine
-    // can't route — connect() to the dead v6 never returns. URLSession's HTTP
-    // path never hit it because URLSession already races the address families.
-    var fds: [Int32] = []
-    var savedFlags: [Int32: Int32] = [:]
-    var cursor = res
-    while let info = cursor {
-        cursor = info.pointee.ai_next
-        let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
-        if fd < 0 { continue }
-        let flags = fcntl(fd, F_GETFL, 0)
-        savedFlags[fd] = flags
-        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-        if connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0 {
-            _ = fcntl(fd, F_SETFL, flags)   // restore blocking; the rest of the path expects it
-            fds.forEach { close($0) }
-            return fd
-        }
-        if errno == EINPROGRESS { fds.append(fd) } else { close(fd) }
-    }
-    guard !fds.isEmpty else {
-        throw MitmError.upstreamFailed("connect(\(host):\(port)): no reachable address")
-    }
-
-    let start = Date()
-    while Date().timeIntervalSince(start) < 10 {
-        var pfds = fds.map { pollfd(fd: $0, events: Int16(POLLOUT), revents: 0) }
-        let pr = poll(&pfds, UInt32(pfds.count), 1000)
-        if pr < 0 { if errno == EINTR { continue }; break }
-        for p in pfds where (p.revents & Int16(POLLOUT | POLLERR | POLLHUP | POLLNVAL)) != 0 {
-            var soErr: Int32 = 0
-            var len = socklen_t(MemoryLayout<Int32>.size)
-            getsockopt(p.fd, SOL_SOCKET, SO_ERROR, &soErr, &len)
-            if soErr == 0 {
-                _ = fcntl(p.fd, F_SETFL, savedFlags[p.fd] ?? 0)   // restore blocking
-                fds.removeAll { $0 == p.fd }
-                fds.forEach { close($0) }   // drop the losers
-                return p.fd
-            }
-            close(p.fd)
-            fds.removeAll { $0 == p.fd }
-        }
-        if fds.isEmpty { break }
-    }
-    fds.forEach { close($0) }
-    throw MitmError.upstreamFailed("connect(\(host):\(port)): timed out / all addresses failed")
-}
-
 private func writeAll(fd: Int32, bytes: [UInt8]) throws {
     var sent = 0
     while sent < bytes.count {
@@ -4892,7 +5158,8 @@ private func emitSupplyChainFetch(profileID: UUID,
                                    kind: String,
                                    outcome: String,
                                    reasonKind: String? = nil,
-                                   reason: String? = nil) {
+                                   reason: String? = nil,
+                                   overridable: Bool = false) {
     var data: [String: AnyJSON] = [
         "ecosystem": .string(ecosystem),
         "package": .string(package),
@@ -4902,6 +5169,7 @@ private func emitSupplyChainFetch(profileID: UUID,
     if let version { data["version"] = .string(version) }
     if let reasonKind { data["reason_kind"] = .string(reasonKind) }
     if let reason { data["reason"] = .string(reason) }
+    if overridable { data["overridable"] = .bool(true) }
     BACEventEmitter.shared.emitDetached(
         profileID: profileID,
         eventType: "supply_chain.fetch",
@@ -4914,7 +5182,7 @@ private func emitSupplyChainFetch(profileID: UUID,
 /// by installing a CA on the host, and the one we record on the Security
 /// Timeline. `body` is a plain-text explanation surfaced to the guest tool.
 // internal (not private) so `UpstreamErrorTests` can exercise the mapping.
-func describeUpstreamError(_ error: Error, host: String, allowInsecureHint: Bool = false)
+func describeUpstreamError(_ error: Error, host: String, dialerFailure: String? = nil, allowInsecureHint: Bool = false)
     -> (isTrust: Bool, reason: String, body: String) {
     let ns = error as NSError
     var isTrust = false
@@ -4943,6 +5211,12 @@ func describeUpstreamError(_ error: Error, host: String, allowInsecureHint: Bool
         default:
             reason = "the host running Bromure AC could not reach \(host): \(ns.localizedDescription)"
         }
+    } else if ns.domain == (kCFErrorDomainCFNetwork as String), ns.code == 306 || ns.code == 310 {
+        // kCFErrorHTTP(S)ProxyConnectionFailure: the session's loopback
+        // pinned dialer refused the destination or couldn't connect to it.
+        // It noted why; the bare code alone says nothing.
+        reason = "the host running Bromure AC could not connect to \(host)"
+            + (dialerFailure.map { " (\($0))" } ?? "")
     } else {
         reason = "the upstream request to \(host) failed: \(error.localizedDescription)"
     }
@@ -5228,7 +5502,11 @@ private func relayUpstream(rawRequest: Data, host: String, port: Int,
         // streamed a status line + body we can't inject a new status, so
         // rethrow and let the connection close.
         if responseStarted { throw error }
-        let d = describeUpstreamError(error, host: host, allowInsecureHint: insecureBypassAllowed)
+        // The reason THIS request's dialer noted (its session's own), never
+        // another request's.
+        let dialerFailure = (session.delegate as? ClientCertChallengeDelegate)?.dialer?.lastFailure
+        let d = describeUpstreamError(error, host: host, dialerFailure: dialerFailure,
+                                      allowInsecureHint: insecureBypassAllowed)
         var resp = "HTTP/1.1 502 Bad Gateway\r\n"
         resp += "Content-Type: text/plain; charset=utf-8\r\n"
         resp += "Content-Length: \(d.body.utf8.count)\r\n"
@@ -5401,18 +5679,32 @@ private final class StreamingRelayDelegate: NSObject, URLSessionDataDelegate, @u
 
 // MARK: - Client-cert challenge handler
 
+/// The session for a pinned upstream whose loopback dialer couldn't be set
+/// up: every request fails rather than reaching the name unpinned.
+private final class RefusedUpstreamProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+    }
+    override func stopLoading() {}
+}
+
 /// URLSessionDelegate that satisfies an upstream's mTLS challenge by
 /// looking up the matching SecIdentity from the per-profile registry,
 /// and (when a per-host CA is registered) anchors the server-trust
 /// evaluation against it instead of the system trust store. The CA
 /// override is what lets us reach private k8s API servers whose cert
 /// chains don't appear in macOS's roots.
-private final class ClientCertChallengeDelegate: NSObject, URLSessionDelegate {
+private final class ClientCertChallengeDelegate: NSObject, URLSessionTaskDelegate {
     let identityRegistry: ClientIdentityRegistry
     let caRegistry: ClusterCATrustRegistry
     let consent: ConsentBroker
     let profileID: UUID
     let host: String
+    /// The upstream port: the identity and CA are the ones registered for
+    /// this endpoint, not for another context on the same host name.
+    let port: Int
     /// The guest asked (and the profile permitted) this request to skip
     /// upstream cert validation — accept any server trust. See
     /// `GuardrailsPolicy.allowInsecureBypass`.
@@ -5426,15 +5718,34 @@ private final class ClientCertChallengeDelegate: NSObject, URLSessionDelegate {
         dialer = nil
     }
 
+    /// A redirect URLSession would follow by itself (the buffered relays)
+    /// gets the destination check the guest's own request got: one to the
+    /// Mac's loopback / link-local goes back to the guest as the 3xx instead.
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let next = request.url, let nextHost = next.host else { completionHandler(nil); return }
+        let nextPort = next.port ?? (next.scheme?.lowercased() == "http" ? 80 : 443)
+        if case .failure(let denial) = UpstreamPinning.defaultCheck(host: nextHost, port: nextPort) {
+            SupplyChainLog.shared.record(
+                "[firewall] ✗ deny redirect \(host) → \(nextHost):\(nextPort) — \(denial.reason) (\(profileID.uuidString.prefix(8)))")
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
     init(identityRegistry: ClientIdentityRegistry,
          caRegistry: ClusterCATrustRegistry,
          consent: ConsentBroker,
-         profileID: UUID, host: String, insecure: Bool = false) {
+         profileID: UUID, host: String, port: Int, insecure: Bool = false) {
         self.identityRegistry = identityRegistry
         self.caRegistry = caRegistry
         self.consent = consent
         self.profileID = profileID
         self.host = host
+        self.port = port
         self.insecure = insecure
     }
 
@@ -5445,7 +5756,7 @@ private final class ClientCertChallengeDelegate: NSObject, URLSessionDelegate {
         let method = challenge.protectionSpace.authenticationMethod
         switch method {
         case NSURLAuthenticationMethodClientCertificate:
-            guard let entry = identityRegistry.entry(for: host, profileID: profileID) else {
+            guard let entry = identityRegistry.entry(for: host, port: port, profileID: profileID) else {
                 completionHandler(.performDefaultHandling, nil)
                 return
             }
@@ -5470,6 +5781,7 @@ private final class ClientCertChallengeDelegate: NSObject, URLSessionDelegate {
                             "to authenticate with the API server at %@",
                             comment: ""), hostName))
                     if allowed {
+                        HTTPMitmConnection.emitClientCertEvent(entry, host: hostName, port: self.port, profileID: pid)
                         completionHandler(.useCredential,
                                           URLCredential(identity: entry.identity,
                                                         certificates: nil,
@@ -5479,6 +5791,7 @@ private final class ClientCertChallengeDelegate: NSObject, URLSessionDelegate {
                     }
                 }
             } else {
+                HTTPMitmConnection.emitClientCertEvent(entry, host: host, port: port, profileID: profileID)
                 completionHandler(.useCredential,
                                   URLCredential(identity: entry.identity,
                                                 certificates: nil,
@@ -5496,7 +5809,7 @@ private final class ClientCertChallengeDelegate: NSObject, URLSessionDelegate {
                 return
             }
             guard let trust = challenge.protectionSpace.serverTrust,
-                  let ca = caRegistry.ca(for: host, profileID: profileID) else {
+                  let ca = caRegistry.ca(for: host, port: port, profileID: profileID) else {
                 completionHandler(.performDefaultHandling, nil)
                 return
             }

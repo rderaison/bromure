@@ -22,6 +22,9 @@ enum Ext4Error: Error, CustomStringConvertible {
     case badInode(UInt32)
     case notADirectory(String)
     case notFound(String)
+    /// Past what this reader takes on (`Ext4Volume.maxDirectoryBytes`,
+    /// `maxDirectoryEntries`): not known to be corrupt, just not checked.
+    case tooLarge(UInt32)
 
     var description: String {
         switch self {
@@ -32,6 +35,7 @@ enum Ext4Error: Error, CustomStringConvertible {
         case .badInode(let n): return "corrupt inode \(n)"
         case .notADirectory(let p): return "not a directory: \(p)"
         case .notFound(let p): return "no such file: \(p)"
+        case .tooLarge(let n): return "directory inode \(n) is too large to read here"
         }
     }
 }
@@ -84,8 +88,13 @@ struct Ext4Superblock {
         hasCsumSeed ? checksumSeedRaw : Crc32c.hash(0xFFFF_FFFF, uuid)
     }
     var groupCount: Int {
-        Int((blocksCount - UInt64(firstDataBlock) + UInt64(blocksPerGroup) - 1) / UInt64(blocksPerGroup))
+        let span = blocksCount - UInt64(firstDataBlock), per = UInt64(blocksPerGroup)
+        return Int(span / per + (span % per == 0 ? 0 : 1))
     }
+    /// Far past any real filesystem (a 1 PiB one with 128 MiB groups has
+    /// 8 Mi): what a superblock may claim before it's refused. The GDT read
+    /// and the per-group table are sized by it.
+    static let maxGroups: UInt64 = 1 << 24
     var isClean: Bool { state & 0x1 != 0 }
 
     init?(_ b: [UInt8]) {
@@ -93,6 +102,10 @@ struct Ext4Superblock {
         inodesCount = le32(b, 0)
         let blkLo = UInt64(le32(b, 4))
         let logBS = le32(b, 24)
+        // Every field is the image's word: ext4 blocks are 1–64 KiB, and a
+        // superblock that says otherwise is refused here rather than
+        // trapping (a shift, a division by zero) further on.
+        guard logBS <= 6, le32(b, 32) > 0, le32(b, 40) > 0 else { return nil }
         blockSize = 1024 << logBS
         blocksPerGroup = le32(b, 32)
         inodesPerGroup = le32(b, 40)
@@ -104,6 +117,7 @@ struct Ext4Superblock {
         featureIncompat = le32(b, 96)
         featureRoCompat = le32(b, 100)
         let dsz = Int(le16(b, 254))
+        guard dsz <= 1024 else { return nil }   // EXT4_MAX_DESC_SIZE
         state = le16(b, 58)
         uuid = Array(b[104..<120])            // s_uuid @0x68, 16 bytes
         checksumSeedRaw = le32(b, 0x270)      // s_checksum_seed
@@ -112,6 +126,8 @@ struct Ext4Superblock {
         // 64-bit block count
         let blkHi = (featureIncompat & Ext4Superblock.INCOMPAT_64BIT != 0) ? UInt64(le32(b, 0x150)) : 0
         blocksCount = blkLo | (blkHi << 32)
+        guard blocksCount > UInt64(firstDataBlock),
+              (blocksCount - UInt64(firstDataBlock)) / UInt64(blocksPerGroup) < Self.maxGroups else { return nil }
         descSize = (featureIncompat & Ext4Superblock.INCOMPAT_64BIT != 0)
             ? (dsz < 32 ? 32 : dsz) : 32
         // volume name @ 120, 16 bytes, NUL-padded
@@ -175,7 +191,17 @@ final class Ext4Device {
 
     deinit { close(fd) }
 
+    /// The image's length, read once: every read is clamped to it.
+    private lazy var length: UInt64 = imageSize()
+
+    /// Up to `count` bytes at `offset`, never past the image's end. Offsets
+    /// and counts come from the image itself (block numbers, sizes), so a
+    /// read is clamped to what the file holds rather than allocating what a
+    /// corrupt field asks for, or trapping on an offset past off_t.
     func read(at offset: UInt64, count: Int) throws -> [UInt8] {
+        let (start, overflow) = base.addingReportingOverflow(offset)
+        guard !overflow, start < length, count > 0 else { return [] }
+        let count = Int(min(UInt64(count), length - start))
         var buf = [UInt8](repeating: 0, count: count)
         var got = 0
         try buf.withUnsafeMutableBytes { raw in
@@ -196,6 +222,10 @@ final class Ext4Device {
 
     func write(at offset: UInt64, _ bytes: [UInt8]) throws {
         guard writable else { throw Ext4Error.io("device opened read-only") }
+        let (start, overflow) = base.addingReportingOverflow(offset)
+        guard !overflow, start <= UInt64(Int64.max) - UInt64(bytes.count) else {
+            throw Ext4Error.io("write past the image (offset \(offset))")
+        }
         var put = 0
         try bytes.withUnsafeBytes { raw in
             let p = raw.baseAddress!
@@ -311,6 +341,8 @@ final class Ext4Volume {
         let count = sb.groupCount
         let bytes = try readBlocks(startBlock: gdtBlock,
                                    count: (count * sb.descSize + blockSize - 1) / blockSize)
+        // Short when the table runs past the image's end (reads are clamped).
+        guard bytes.count >= count * sb.descSize else { throw Ext4Error.io("group descriptors run past the image") }
         groupInodeTable.reserveCapacity(count)
         for g in 0..<count {
             let o = g * sb.descSize
@@ -335,11 +367,17 @@ final class Ext4Volume {
     }
 
     func readBlock(_ block: UInt64) throws -> [UInt8] {
-        try fsRead(at: block * UInt64(blockSize), count: blockSize)
+        let (at, overflow) = block.multipliedReportingOverflow(by: UInt64(blockSize))
+        guard block < sb.blocksCount, !overflow else { throw Ext4Error.io("block \(block) is past the filesystem") }
+        return try fsRead(at: at, count: blockSize)
     }
 
     private func readBlocks(startBlock: UInt64, count: Int) throws -> [UInt8] {
-        try fsRead(at: startBlock * UInt64(blockSize), count: count * blockSize)
+        let (bytes, overflow) = count.multipliedReportingOverflow(by: blockSize)
+        let (at, overflow2) = startBlock.multipliedReportingOverflow(by: UInt64(blockSize))
+        guard startBlock < sb.blocksCount, UInt64(max(count, 0)) <= sb.blocksCount - startBlock,
+              !overflow, !overflow2 else { throw Ext4Error.io("blocks \(startBlock)+\(count) are past the filesystem") }
+        return try fsRead(at: at, count: bytes)
     }
 
     // MARK: inodes
@@ -370,47 +408,152 @@ final class Ext4Volume {
     // MARK: file contents
 
     /// The full byte contents of a regular file or directory inode.
-    func readData(_ inode: Ext4Inode) throws -> [UInt8] {
+    /// The filesystem's size in bytes. blocksCount is the image's word, so
+    /// the product saturates rather than trapping.
+    var byteSize: UInt64 {
+        let (p, overflow) = sb.blocksCount.multipliedReportingOverflow(by: UInt64(blockSize))
+        return overflow ? .max : p
+    }
+
+    /// The most a whole-file read holds in memory (`readData` with no limit):
+    /// a resource bound, not a validity one. A sparse file's logical size can
+    /// pass the filesystem's own (an 8 MiB volume holds a 16 MiB file with
+    /// holes), so that's no sign of corruption; past this it's `tooLarge`.
+    /// `writeData` streams, and has no such bound.
+    static let maxBufferedBytes: UInt64 = 512 << 20
+
+    /// An inode's data: its first `limit` bytes, or all of it when no limit
+    /// is given. i_size is the image's word, and a guest makes a terabyte
+    /// sparse file with one `truncate`, so a read never allocates more than
+    /// `limit`, or without one `maxBufferedBytes`.
+    func readData(_ inode: Ext4Inode, limit: Int? = nil) throws -> [UInt8] {
         if inode.isInline {
             // Inline data: first 60 bytes live in i_block; the tail (if any) is
             // in a system.data xattr, which we don't parse — cap to what we have.
-            let want = Int(min(inode.size, 60))
+            let want = Int(min(inode.size, 60, UInt64(max(limit ?? 60, 0))))
             return Array(inode.iBlock.prefix(want))
         }
-        let bs = blockSize
-        let total = Int(inode.size)
-        let numBlocks = (total + bs - 1) / bs
-        var out = [UInt8](); out.reserveCapacity(total)
-        let map = try blockMap(inode, upTo: numBlocks)
-        for lbn in 0..<numBlocks {
-            if let phys = map[lbn], phys != 0 {
-                out.append(contentsOf: try readBlock(phys))
-            } else {
-                out.append(contentsOf: repeatElement(0, count: bs))   // sparse hole
-            }
+        let size: UInt64
+        if let limit {
+            size = min(inode.size, UInt64(max(limit, 0)))
+        } else {
+            guard inode.size <= Self.maxBufferedBytes else { throw Ext4Error.tooLarge(inode.ino) }
+            size = inode.size
         }
-        if out.count > total { out.removeLast(out.count - total) }
+        var out = [UInt8](); out.reserveCapacity(Int(size))
+        try forEachBlock(inode, size: size) { out.append(contentsOf: $0) }
         return out
     }
 
+    /// A whole file written to `handle` (the browser's Extract): only the
+    /// blocks its map has, each at its offset; its holes are left as holes,
+    /// and the size set at the end. Never held in memory, and a sparse file stays sparse, whatever
+    /// its logical size (which can pass the filesystem's). Returns its size.
+    func writeData(_ inode: Ext4Inode, to handle: FileHandle) throws -> UInt64 {
+        if inode.isInline {
+            let bytes = try readData(inode)
+            try handle.write(contentsOf: bytes)
+            return UInt64(bytes.count)
+        }
+        // A logical block number is 32 bits: no file is larger (16 TiB at 4K).
+        let bs = blockSize
+        guard inode.size <= (UInt64(1) << 32) * UInt64(bs), inode.size <= UInt64(Int.max) else {
+            throw Ext4Error.badInode(inode.ino)
+        }
+        let base = try handle.offset()
+        let total = Int(inode.size)
+        let numBlocks = (total + bs - 1) / bs
+        // A file can't take more blocks than the filesystem has, data and map
+        // alike: a hostile map pointing at the same blocks over and over stops
+        // there, not after writing terabytes.
+        var budget = sb.blocksCount
+        func spend() throws {
+            guard budget > 0 else { throw Ext4Error.badInode(inode.ino) }
+            budget -= 1
+        }
+        func put(_ lbn: Int, _ phys: UInt64) throws {
+            guard lbn < numBlocks, phys != 0 else { return }   // a hole stays one
+            try spend()
+            let block = try readBlock(phys)
+            let want = min(bs, total - lbn * bs)
+            try handle.seek(toOffset: base + UInt64(lbn * bs))
+            try handle.write(contentsOf: want == bs ? block : Array(block.prefix(want)))
+        }
+        // What the file has, as its map says it: never a walk of every block
+        // up to i_size, which may be a terabyte of holes.
+        if inode.usesExtents {
+            try walkExtentTree(Array(inode.iBlock), from: 0, limit: numBlocks, onRead: spend) { logical, len, phys in
+                let lo = max(logical, 0), hi = min(logical + len, numBlocks)
+                if lo < hi { for b in lo..<hi { try put(b, phys + UInt64(b - logical)) } }
+            }
+        } else {
+            try walkLegacy(inode, limit: numBlocks, onRead: spend, put)
+        }
+        // The size, its trailing hole included; never shorter than the file was.
+        let end = try handle.seekToEnd()
+        if end < base + inode.size { try handle.truncate(atOffset: base + inode.size) }
+        return inode.size
+    }
+
+    /// The first `size` bytes of a block-mapped inode, block by block (holes
+    /// as zeros), the last one trimmed.
+    private func forEachBlock(_ inode: Ext4Inode, size: UInt64, _ body: ([UInt8]) throws -> Void) throws {
+        let bs = blockSize
+        let total = Int(size)
+        let numBlocks = (total + bs - 1) / bs
+        let map = try blockMap(inode, upTo: numBlocks)
+        for lbn in 0..<numBlocks {
+            let want = min(bs, total - lbn * bs)
+            if let phys = map[lbn], phys != 0 {
+                let block = try readBlock(phys)
+                try body(want == bs ? block : Array(block.prefix(want)))
+            } else {
+                try body([UInt8](repeating: 0, count: want))   // sparse hole
+            }
+        }
+    }
+
     /// logical-block -> physical-block map for the first `upTo` blocks.
-    func blockMap(_ inode: Ext4Inode, upTo: Int) throws -> [Int: UInt64] {
+    /// The physical block of each mapped logical block in `from..<upTo`.
+    func blockMap(_ inode: Ext4Inode, from: Int = 0, upTo: Int) throws -> [Int: UInt64] {
         if inode.usesExtents {
             var map = [Int: UInt64]()
-            try walkExtents(Array(inode.iBlock), into: &map, limit: upTo)
+            try walkExtents(Array(inode.iBlock), into: &map, from: from, limit: upTo)
             return map
         } else {
-            return try legacyBlockMap(inode, upTo: upTo)
+            return try legacyBlockMap(inode, from: from, upTo: upTo)
         }
     }
 
     /// Recursively walk an extent tree node (header + entries).
-    private func walkExtents(_ node: [UInt8], into map: inout [Int: UInt64], limit: Int) throws {
+    /// ext4's extent trees are at most 5 levels below the inode.
+    static let maxExtentDepth = 5
+
+    private func walkExtents(_ node: [UInt8], into map: inout [Int: UInt64], from: Int = 0, limit: Int) throws {
+        try walkExtentTree(node, from: from, limit: limit) { logical, len, phys in
+            // Only the part inside the window, not every block it covers.
+            let lo = max(logical, from), hi = min(logical + len, limit)
+            if lo < hi { for b in lo..<hi { map[b] = phys + UInt64(b - logical) } }
+        }
+    }
+
+    /// Each leaf extent (first logical block, length, first physical block)
+    /// that may cover `from..<limit`, in tree order. `onRead` is told before
+    /// each interior node is read (a budget can stop a hostile tree there).
+    private func walkExtentTree(_ node: [UInt8], from: Int, limit: Int, expectedDepth: Int? = nil,
+                                onRead: () throws -> Void = {},
+                                _ visit: (Int, Int, UInt64) throws -> Void) throws {
         guard node.count >= 12, le16(node, 0) == 0xF30A else {
             throw Ext4Error.unsupported("bad extent header")
         }
         let entries = Int(le16(node, 2))
         let depth = Int(le16(node, 6))
+        // Each level is one shallower than its parent, so an index that
+        // points back up the tree (or at itself) ends here, not in a stack
+        // overflow on the host.
+        guard depth <= Self.maxExtentDepth, expectedDepth.map({ depth == $0 }) ?? true else {
+            throw Ext4Error.unsupported("bad extent tree depth")
+        }
         for i in 0..<entries {
             let e = 12 + i * 12
             guard e + 12 <= node.count else { break }
@@ -422,22 +565,67 @@ final class Ext4Volume {
                 let physHi = UInt64(le16(node, e + 6))
                 let physLo = UInt64(le32(node, e + 8))
                 let phys = (physHi << 32) | physLo
-                for k in 0..<len where logical + k < limit {
-                    map[logical + k] = phys + UInt64(k)
-                }
+                try visit(logical, len, phys)
             } else {
-                // internal: ext4_extent_idx -> child node block
+                // internal: ext4_extent_idx -> child node block. It covers
+                // its first logical block up to the next index's: one wholly
+                // outside the window isn't read (each window would re-read
+                // the whole tree).
+                let first = Int(le32(node, e))
+                if first >= limit { break }
+                if i + 1 < entries, 12 + (i + 1) * 12 + 12 <= node.count,
+                   Int(le32(node, 12 + (i + 1) * 12)) <= from { continue }
                 let leafLo = UInt64(le32(node, e + 4))
                 let leafHi = UInt64(le16(node, e + 8))
                 let child = (leafHi << 32) | leafLo
+                try onRead()
                 let childBytes = try readBlock(child)
-                try walkExtents(childBytes, into: &map, limit: limit)
+                try walkExtentTree(childBytes, from: from, limit: limit, expectedDepth: depth - 1,
+                                   onRead: onRead, visit)
             }
         }
     }
 
+    /// Each mapped block of a classic direct/indirect map below `limit`, in
+    /// order; a hole's whole subtree is passed over in one step, not block by
+    /// block. `onRead` is told before each table is read.
+    private func walkLegacy(_ inode: Ext4Inode, limit: Int, onRead: () throws -> Void,
+                            _ visit: (Int, UInt64) throws -> Void) throws {
+        let ib = Array(inode.iBlock)
+        let ptrsPerBlock = blockSize / 4
+        func ptr(_ i: Int) -> UInt64 { UInt64(le32(ib, i * 4)) }
+        var lbn = 0
+        for i in 0..<12 {
+            guard lbn < limit else { return }
+            if ptr(i) != 0 { try visit(lbn, ptr(i)) }
+            lbn += 1
+        }
+        // False once past `limit`.
+        func indirect(_ blk: UInt64, level: Int) throws -> Bool {
+            guard lbn < limit else { return false }
+            if blk == 0 {
+                lbn += Int(powInt(ptrsPerBlock, level))
+                return lbn < limit
+            }
+            try onRead()
+            let table = try readBlock(blk)
+            for i in 0..<ptrsPerBlock {
+                let p = UInt64(le32(table, i * 4))
+                if level == 1 {
+                    guard lbn < limit else { return false }
+                    if p != 0 { try visit(lbn, p) }
+                    lbn += 1
+                } else if try !indirect(p, level: level - 1) { return false }
+            }
+            return true
+        }
+        if try !indirect(ptr(12), level: 1) { return }
+        if try !indirect(ptr(13), level: 2) { return }
+        _ = try indirect(ptr(14), level: 3)
+    }
+
     /// Classic ext2/3 direct/indirect block map.
-    private func legacyBlockMap(_ inode: Ext4Inode, upTo: Int) throws -> [Int: UInt64] {
+    private func legacyBlockMap(_ inode: Ext4Inode, from: Int = 0, upTo: Int) throws -> [Int: UInt64] {
         var map = [Int: UInt64]()
         let ib = Array(inode.iBlock)
         let ptrsPerBlock = blockSize / 4
@@ -446,7 +634,7 @@ final class Ext4Volume {
         var lbn = 0
         func place(_ phys: UInt64) -> Bool {
             if lbn >= upTo { return false }
-            if phys != 0 { map[lbn] = phys }
+            if phys != 0, lbn >= from { map[lbn] = phys }
             lbn += 1
             return true
         }
@@ -454,10 +642,11 @@ final class Ext4Volume {
         for i in 0..<12 { if !place(ptr(i)) { return map } }
         // single / double / triple indirect
         func indirect(_ blk: UInt64, level: Int) throws -> Bool {
-            if blk == 0 {
-                // Skip the blocks this pointer would have covered (all holes).
-                let span = Int(powInt(ptrsPerBlock, level))
-                for _ in 0..<span { if !place(0) { return false } }
+            let span = Int(powInt(ptrsPerBlock, level))
+            // All holes, or all before the window: skipped, not read.
+            if blk == 0 || lbn + span <= from {
+                if lbn + span > upTo { lbn = upTo; return false }
+                lbn += span
                 return true
             }
             let table = try readBlock(blk)
@@ -478,14 +667,60 @@ final class Ext4Volume {
 
     /// List a directory inode's entries (linear parse; works for htree dirs too,
     /// whose leaf blocks are ordinary dir blocks). "." and ".." are omitted.
-    func listDir(_ ino: UInt32) throws -> [Ext4DirEntry] {
+    ///
+    /// Read a block at a time, its block map a window at a time
+    /// (`dirWindowBlocks`), holes skipped: what's held is the entries, never
+    /// i_size's worth of bytes. A directory with many entries grows past any
+    /// small cap (one of 64 MiB took a real directory for a corrupt inode,
+    /// and fsck then refused to clear the error flag). One larger than the
+    /// filesystem is corrupt. Past ext4's own limit without `large_dir`
+    /// (2 GiB), or past `maxDirectoryEntries`, it's `tooLarge`: not read (i_size
+    /// and the entries are the image's word; a hostile one mustn't have the
+    /// host read and hold the whole image), and not called corrupt either.
+    static let dirWindowBlocks = 16_384
+    static let maxDirectoryBytes: UInt64 = 2 << 30
+    static let maxDirectoryEntries = 4_000_000
+
+    func listDir(_ ino: UInt32, maxBytes: UInt64 = maxDirectoryBytes,
+                 maxEntries: Int = maxDirectoryEntries) throws -> [Ext4DirEntry] {
         let node = try inode(ino)
         guard node.isDir else { throw Ext4Error.notADirectory("inode \(ino)") }
         if node.isInline {
             return try inlineDirEntries(node)
         }
-        let data = try readData(node)
-        return parseDirBlock(data, includeDots: false)
+        guard node.size <= byteSize, node.size <= UInt64(Int.max) else { throw Ext4Error.badInode(ino) }
+        guard node.size <= maxBytes else { throw Ext4Error.tooLarge(ino) }
+        let bs = blockSize, total = Int(node.size)
+        let numBlocks = (total + bs - 1) / bs
+        var out = [Ext4DirEntry]()
+        var from = 0
+        while from < numBlocks {
+            let to = min(numBlocks, from + Self.dirWindowBlocks)
+            let map = try blockMap(node, from: from, upTo: to)
+            for lbn in map.keys.sorted() {
+                guard let phys = map[lbn], phys != 0 else { continue }   // a hole: no entries
+                let block = try readBlock(phys)
+                let want = min(bs, total - lbn * bs)
+                out += parseDirBlock(want == bs ? block : Array(block.prefix(want)), includeDots: false)
+                guard out.count <= maxEntries else { throw Ext4Error.tooLarge(ino) }
+            }
+            from = to
+        }
+        return out
+    }
+
+    /// A directory's own "." and ".." inode numbers, nil when missing. They
+    /// are always the first two entries of its logical block 0, which is
+    /// all that's read (never i_size's worth). An inline directory has no
+    /// "." entry (it is itself) and keeps ".." in the first four bytes of
+    /// its i_block area.
+    func dotEntries(_ ino: UInt32) throws -> (dot: UInt32?, dotdot: UInt32?) {
+        let node = try inode(ino)
+        guard node.isDir else { throw Ext4Error.notADirectory("inode \(ino)") }
+        if node.isInline { return (ino, le32(Array(node.iBlock), 0)) }
+        guard let phys = try blockMap(node, upTo: 1)[0], phys != 0, phys < sb.blocksCount else { return (nil, nil) }
+        let all = parseDirBlock(try readBlock(phys), includeDots: true)
+        return (all.first { $0.name == "." }?.ino, all.first { $0.name == ".." }?.ino)
     }
 
     private func parseDirBlock(_ data: [UInt8], includeDots: Bool) -> [Ext4DirEntry] {
@@ -564,7 +799,7 @@ final class Ext4Volume {
         if node.size < 60 && !node.usesExtents {
             return String(decoding: node.iBlock.prefix(Int(node.size)), as: UTF8.self)
         }
-        return String(decoding: try readData(node), as: UTF8.self)
+        return String(decoding: try readData(node, limit: Int(PATH_MAX)), as: UTF8.self)
     }
 }
 

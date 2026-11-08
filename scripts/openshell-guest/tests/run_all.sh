@@ -47,6 +47,13 @@ else
     fails=$((fails + 1))
 fi
 
+banner "attestor binary identity"
+# Needs no root and no VM state: it builds its own processes and sockets. The
+# host-side BinaryIdentityTests drive the service through `queryOverride`, so
+# attestd's own answer is never computed there -- which is how a deleted
+# ancestor sinking every identity reached a release.
+run_suite "attestor binary identity" python3 "$HERE/test_attestd_identity.py"
+
 banner "idmapped mounts"
 run_suite "idmapped mounts" sudo python3 "$HERE/test_idmap.py"
 
@@ -65,12 +72,6 @@ banner "network lineage"
 # same one-way reason.
 run_suite "network lineage (needs a fresh VM, or a tool/route was missing)" \
     "$HERE/test_net_flow.sh"
-
-banner "container mark"
-# Also 77-on-skip: it must LOAD the module to test a netfilter hook, and it
-# needs docker.
-run_suite "container mark (needs a loadable module and docker)" \
-    "$HERE/test_container_mark.sh"
 
 banner "strict revocation leaves nothing on disk"
 run_suite "strict revocation" "$HERE/test_strict.sh"

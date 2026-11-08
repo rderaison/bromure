@@ -50,7 +50,7 @@ import Testing
         let later = delegate.applyBaseImageUpgradeAnswer(2, profile: &p, current: "999")
         #expect(later == .diskInUse(upgradeSkipped: false))
         #expect(p.baseImageUpgradeRemindAfter != nil && p.baseImageUpgradeDeclinedFor == nil)
-        #expect(!delegate.wipeCompromised(profile: p))
+        #expect(delegate.wipeCompromised(profile: p) != .wiped)   // unmarked here: nothing erased
         // Once that boot is over, the answer applies.
         delegate.bootsInFlight.end(p.id)
         let after = delegate.applyBaseImageUpgradeAnswer(1, profile: &p, current: "999")
@@ -145,5 +145,30 @@ import Testing
         let none = await delegate.whileHoldingDisk(id) {}
         #expect(none == nil)
         #expect(delegate.bootsInFlight.takeStop(id) == .suspend)
+    }
+}
+
+/// Finding (CWE-362): "Confirmed compromise wipe is dropped with no notice
+/// when the disk is already open". "Wipe and Launch" with a boot that began
+/// while the question was up: the wipe is (rightly) refused, but it came
+/// back as Cancel, so the dialog just closed and the launch looked done.
+@Suite("Compromise wipe: confirmed but refused is not Cancel")
+@MainActor
+struct CompromiseWipeOutcomeTests {
+    @Test("cancel, wiped, and confirmed-but-the-disk-is-open are three different answers")
+    func outcomes() {
+        final class Calls: @unchecked Sendable { var n = 0 }
+        let calls = Calls()
+        #expect(ACAppDelegate.compromiseWipe(confirmed: false, wiped: { calls.n += 1; return .wiped }) == .cancelled)
+        #expect(calls.n == 0)                                   // Cancel never wipes
+        #expect(ACAppDelegate.compromiseWipe(confirmed: true, wiped: { .wiped }) == .wiped)
+        #expect(ACAppDelegate.compromiseWipe(confirmed: true, wiped: { .diskInUse }) == .diskInUse)
+    }
+
+    @Test("the notice says nothing was wiped and how to retry")
+    func notice() {
+        let (title, message) = ACAppDelegate.wipeSkippedParts("api")
+        #expect(title.contains("api") && title.contains("wasn't wiped"))
+        #expect(message.contains("still marked compromised") && message.contains("start it again"))
     }
 }

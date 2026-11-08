@@ -104,7 +104,7 @@ final class Ext4BrowserModel: ObservableObject {
                 return
             }
             let cap = 1 << 20                                    // preview up to 1 MiB
-            let bytes = Array(try volume.readData(node).prefix(cap))
+            let bytes = try volume.readData(node, limit: cap)
             let isText = Self.looksLikeText(bytes)
             let text = isText ? String(decoding: bytes, as: UTF8.self) : Self.hexDump(bytes)
             preview = Preview(title: row.name, text: text, isBinary: !isText,
@@ -121,10 +121,50 @@ final class Ext4BrowserModel: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let node = try volume.inode(row.id)
-            let bytes = try volume.readData(node)
-            try Data(bytes).write(to: url)
-            banner = "Extracted \(row.name) (\(bytes.count) bytes)"
+            let written = try Self.extract(node, from: volume, to: url)
+            banner = "Extracted \(row.name) (\(written) bytes)"
         } catch { banner = "Extract failed: \(error)" }
+    }
+
+    /// The file written beside `url` first, then put in its place: an
+    /// extraction that fails (a corrupt inode, a read error, a full disk)
+    /// leaves whatever was at `url` as it was. It used to open `url` for
+    /// writing first: the file the user picked to replace was emptied, and
+    /// then the guest's was never written.
+    /// The temporary file's name: short and fixed, not built on the
+    /// destination's. A destination named near the 255-byte limit, wrapped in
+    /// a prefix and a suffix, made a name too long to create (ENAMETOOLONG).
+    static func extractTempName() -> String {
+        ".bromure-extract-" + UUID().uuidString.prefix(12).lowercased()
+    }
+
+    static func extract(_ node: Ext4Inode, from volume: Ext4Volume, to url: URL) throws -> UInt64 {
+        let fm = FileManager.default
+        let tmp = url.deletingLastPathComponent()
+            .appendingPathComponent(Self.extractTempName(), isDirectory: false)
+        // A new name only (never an existing file or a link planted there),
+        // and the owner's alone while the guest's bytes go in.
+        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Ext4Error.io("cannot create \(tmp.path): \(String(cString: strerror(errno)))") }
+        var placed = false
+        defer { if !placed { try? fm.removeItem(at: tmp) } }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let written: UInt64
+        do {
+            written = try volume.writeData(node, to: handle)
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        if fm.fileExists(atPath: url.path) {
+            _ = try fm.replaceItemAt(url, withItemAt: tmp)   // keeps the replaced file's permissions
+        } else {
+            try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: tmp.path)
+            try fm.moveItem(at: tmp, to: url)
+        }
+        placed = true
+        return written
     }
 
     // MARK: editing

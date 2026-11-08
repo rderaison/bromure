@@ -114,9 +114,6 @@ public final class VMNetSwitch: @unchecked Sendable {
         public let proto: UInt8          // 6 = TCP, 17 = UDP
         public let port: UInt16
         public let denied: Bool          // true = blocked by the policy
-        /// Container traffic the workspace exempts from interception (the
-        /// guest sentry's DSCP mark): firewall applied, MiTM skipped.
-        public var containerDirect: Bool = false
         /// The rule that decided (its `EgressPolicy.Rule.text`); nil when the
         /// default action did, or for a transport drop (`byPolicy` false).
         public var rule: String? = nil
@@ -131,6 +128,10 @@ public final class VMNetSwitch: @unchecked Sendable {
         /// reported within the dedupe window: not a new row, just one more
         /// to count on the allowed row it folds into.
         public var isRepeat: Bool = false
+        /// The program the guest's attestor named for a connection the
+        /// identity gate denied: the row's Allow names it (never a lookup at
+        /// click time, which a later connection could have changed).
+        public var exe: String? = nil
     }
     public typealias EgressObserver = @Sendable (EgressEvent) -> Void
     private var egressObserver: EgressObserver?
@@ -139,6 +140,8 @@ public final class VMNetSwitch: @unchecked Sendable {
     /// IP. `dstIP` is 0 when `name` is set.
     private struct EgressKey: Hashable {
         let portID: Int; let name: String; let dstIP: UInt32; let dstPort: UInt16; let proto: UInt8
+        /// A deny for another program is its own report (and drawer row).
+        var exe: String? = nil
     }
     /// When each flow was last reported: a repeat within `egressReportEvery`
     /// isn't re-reported (a busy connection would flood the log), but one
@@ -146,6 +149,12 @@ public final class VMNetSwitch: @unchecked Sendable {
     /// the first to a destination since launch.
     private var egressSeen: [EgressKey: Date] = [:]
     private static let egressReportEvery: TimeInterval = 60
+    /// The most `egressSeen` holds; past it the table starts over.
+    static let egressSeenCap = 32_768
+    /// When `egressSeen` was last pruned of expired entries.
+    private var egressSeenPruned = Date.distantPast
+    /// How many flows `egressSeen` holds (tests).
+    var egressSeenCount: Int { lock.lock(); defer { lock.unlock() }; return egressSeen.count }
     /// port id → firewall rules (nil = allow-all). Guarded by `lock`.
     private var portEgressPolicy: [Int: EgressPolicy] = [:]
     /// port ids that opted out of transparent interception (Profile
@@ -478,7 +487,9 @@ public final class VMNetSwitch: @unchecked Sendable {
         while !port.stopped {
             let n = Darwin.read(port.hostFD, buf, bufSize)
             guard n > 0 else { break }
-            handleFromVM(port.id, buf, n)
+            // This GCD block never returns, so its pool never drains; the
+            // egress observer handleFromVM calls builds Foundation objects.
+            autoreleasepool { handleFromVM(port.id, buf, n) }
         }
     }
 
@@ -1079,47 +1090,6 @@ public final class VMNetSwitch: @unchecked Sendable {
     private var quarantinedPorts: Set<Int> = []
     private var egressByteCounts: [Int: UInt64] = [:]
 
-    /// DSCP value the guest kernel sentry stamps on traffic the guest
-    /// FORWARDS (containers: Docker bridges, pods, anything behind a veth) and
-    /// clears from everything the guest originates, so only real container
-    /// traffic carries it. Lockdown keeps the module loaded, so root can't
-    /// forge it.
-    public static let containerDSCP: UInt8 = 43
-    /// Workspaces whose container traffic skips the MiTM. Set only while the
-    /// VM's sentry is attested running with the container mark (fail closed:
-    /// without the sentry the mark could be forged, so it's not honoured).
-    private var containerDirectProfiles: Set<UUID> = []
-
-    public func setContainerTrafficDirect(_ enabled: Bool, profileID: UUID) {
-        lock.lock(); defer { lock.unlock() }
-        if enabled { containerDirectProfiles.insert(profileID) } else { containerDirectProfiles.remove(profileID) }
-    }
-
-    public func isContainerTrafficDirect(profileID: UUID) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return containerDirectProfiles.contains(profileID)
-    }
-
-    /// Read and strip the container DSCP mark from an IPv4 header at `ip`
-    /// (fixing the header checksum incrementally, RFC 1624), so it never leaves
-    /// the host. Returns whether the mark was present.
-    public static func takeContainerMark(_ buf: UnsafeMutablePointer<UInt8>, ip: Int) -> Bool {
-        let tos = buf[ip + 1]
-        guard tos >> 2 == containerDSCP else { return false }
-        let newTOS = tos & 0x03                        // keep ECN, clear DSCP
-        let oldWord = UInt16(buf[ip]) << 8 | UInt16(tos)
-        let newWord = UInt16(buf[ip]) << 8 | UInt16(newTOS)
-        let oldSum = UInt16(buf[ip + 10]) << 8 | UInt16(buf[ip + 11])
-        // HC' = ~(~HC + ~m + m')
-        var sum = UInt32(~oldSum) + UInt32(~oldWord) + UInt32(newWord)
-        sum = (sum & 0xFFFF) + (sum >> 16)
-        sum = (sum & 0xFFFF) + (sum >> 16)
-        let newSum = ~UInt16(sum & 0xFFFF)
-        buf[ip + 1] = newTOS
-        buf[ip + 10] = UInt8(newSum >> 8); buf[ip + 11] = UInt8(newSum & 0xFF)
-        return true
-    }
-
     /// The connection verdict a port's CURRENT policy gives a flow — the exact
     /// snapshot `handleEgress` uses (tests).
     func egressVerdict(portID: Int, ip: UInt32, hostnames: [String], proto: EgressPolicy.Proto,
@@ -1154,6 +1124,17 @@ public final class VMNetSwitch: @unchecked Sendable {
     }
 
     /// Firewall + interception for one off-subnet frame from a session VM.
+    /// Whether an L4 denial is handed to the MiTM instead, which decides again
+    /// from the TLS SNI / Host header (the switch may not know the hostname).
+    /// Never for an always-blocked address -- loopback, link-local with the
+    /// metadata address, unspecified: no hostname makes it allowed, and handed
+    /// over, the guest's connect() succeeded before the MiTM dropped the flow,
+    /// where OpenShell refuses the connect itself.
+    public static func defersDenialToInterception(proto: UInt8, dport: UInt16, dstIP: UInt32,
+                                                  policyDefers: Bool, intercepted: Bool) -> Bool {
+        proto == 6 && policyDefers && intercepted && !OpenShellPolicy.isAlwaysBlocked(.v4(dstIP))
+    }
+
     /// Returns true when the frame was consumed (dropped by policy, or diverted
     /// into the MiTM); false to let the native switch forward it.
     ///
@@ -1198,13 +1179,8 @@ public final class VMNetSwitch: @unchecked Sendable {
         // separate control (bridgePeers), not this firewall.
         guard (dstIP & subnetMask) != (gatewayIP & subnetMask) else { return false }
 
-        var g = portGovernance(srcPortID)
+        let g = portGovernance(srcPortID)
         guard let pid = g.pid else { return false }          // non-session → native
-        // Container traffic: strip the sentry's mark always (it must never
-        // leave the host), and skip the MiTM when the workspace allows it.
-        // The firewall below still applies.
-        let containerDirect = Self.takeContainerMark(buf, ip: 14) && isContainerTrafficDirect(profileID: pid)
-        if containerDirect { g.interceptor = nil; g.interceptPorts = [] }
 
         // Outbound volume per VM, for the watchdog's exfiltration signal
         // (counted here, independent of the proxy's own accounting).
@@ -1251,8 +1227,10 @@ public final class VMNetSwitch: @unchecked Sendable {
         // On an intercepted port the MiTM re-decides with the TLS SNI / Host
         // header — and fails closed on flows that carry neither — so hand the
         // flow over instead of dropping it here.
-        if verdict == .deny, proto == 6, g.policy?.defersToInterception(port: dport) == true,
-           g.interceptor != nil, g.interceptPorts.contains(dport) {
+        if verdict == .deny, Self.defersDenialToInterception(
+               proto: proto, dport: dport, dstIP: dstIP,
+               policyDefers: g.policy?.defersToInterception(port: dport) == true,
+               intercepted: g.interceptor != nil && g.interceptPorts.contains(dport)) {
             verdict = .allow
         }
 
@@ -1261,6 +1239,7 @@ public final class VMNetSwitch: @unchecked Sendable {
         // executable that opened it. The first SYN is held while the guest's
         // attestor answers (the guest retransmits it); later packets of an
         // allowed connection pass on the remembered decision.
+        var deniedExe: String? = nil
         if proto == 6, let policy = g.policy, policy.enforceBinaries,
            !(g.interceptor != nil && g.interceptPorts.contains(dport)) {
             let sport = Self.u16(buf, 14 + ihl)
@@ -1273,7 +1252,8 @@ public final class VMNetSwitch: @unchecked Sendable {
                 guard let gate = identityGate else { verdict = .deny; return dropDenied() }
                 switch gate(pid, sport, dstIP, dport, hostnames, policy) {
                 case nil:      return true                       // attestation in flight
-                case .deny?:   verdict = .deny
+                case let d? where d.verdict == .deny:
+                    verdict = .deny; deniedExe = d.exe
                 default:       verdict = .allow; rememberAttested(key)
                 }
             } else if standing == .current {
@@ -1282,7 +1262,7 @@ public final class VMNetSwitch: @unchecked Sendable {
         }
         func dropDenied() -> Bool {
             fireEgress(portID: srcPortID, profileID: pid, dstIP: dstIP, hostnames: hostnames,
-                       proto: proto, port: dport, denied: true, policy: g.policy, ep: ep, now: now)
+                       proto: proto, port: dport, denied: true, policy: g.policy, ep: ep, now: now, exe: deniedExe)
             if Self.isTCPSyn(buf, n) { injectIPToPort(srcPortID, ipPacket: Self.buildTCPReset(buf, n)) }
             return true
         }
@@ -1293,7 +1273,7 @@ public final class VMNetSwitch: @unchecked Sendable {
             let midFlow = tcpFlags.map { Self.denyReset(tcpFlags: $0) != .syn } ?? false
             fireEgress(portID: srcPortID, profileID: pid, dstIP: dstIP, hostnames: hostnames,
                        proto: proto, port: dport, denied: true, policy: g.policy, ep: ep, now: now,
-                       midFlow: midFlow)
+                       midFlow: midFlow, exe: deniedExe)
             if proto == 6 {
                 switch Self.denyReset(tcpFlags: tcpFlags) {
                 case .syn:                                     // fail the connect fast
@@ -1318,13 +1298,10 @@ public final class VMNetSwitch: @unchecked Sendable {
         // Allow verdicts are only worth a log line / Timeline row when the
         // firewall is actually on: with no rules (allow-all) every flow would
         // otherwise be reported as "allowed" by a firewall that's off (B25).
-        // Container traffic the workspace exempts from the MiTM is always
-        // reported: that it skipped interception is the point of the row.
-        if containerDirect || Self.reportsAllowedFlows(g.policy) {
+        if Self.reportsAllowedFlows(g.policy) {
             fireEgress(portID: srcPortID, profileID: pid, dstIP: dstIP, hostnames: hostnames,
                        proto: proto, port: dport, denied: false, policy: g.policy, ep: ep, now: now,
-                       newConnection: Self.denyReset(tcpFlags: tcpFlags) == .syn,
-                       containerDirect: containerDirect)
+                       newConnection: Self.denyReset(tcpFlags: tcpFlags) == .syn)
         }
 
         // Allowed: divert intercepted TCP into the MiTM (the SNI layer re-checks
@@ -1388,18 +1365,18 @@ public final class VMNetSwitch: @unchecked Sendable {
     /// `newConnection` (an allowed TCP SYN): a deduped repeat is still passed
     /// on, flagged `isRepeat`, so the allowed row's ×N counts every
     /// connection rather than one per dedupe window.
-    private func fireEgress(portID: Int, profileID: UUID?, dstIP: UInt32, hostnames: [String],
+    func fireEgress(portID: Int, profileID: UUID?, dstIP: UInt32, hostnames: [String],
                             proto: UInt8, port: UInt16, denied: Bool,
                             policy: EgressPolicy?, ep: EgressPolicy.Proto = .any, now: Date = Date(),
-                            midFlow: Bool = false, newConnection: Bool = false,
-                            containerDirect: Bool = false) {
+                            midFlow: Bool = false, newConnection: Bool = false, exe: String? = nil) {
         let name = hostnames.first ?? ""
-        let key = EgressKey(portID: portID, name: name, dstIP: name.isEmpty ? dstIP : 0,
+        var key = EgressKey(portID: portID, name: name, dstIP: name.isEmpty ? dstIP : 0,
                             // A dying flow's trailing segments dedupe apart from
                             // fresh connections: the app may fold them into the
                             // "connection closed" row, and a new connect after
                             // that must still get its own "deny" row.
                             dstPort: port, proto: (denied ? proto | 0x80 : proto) | (midFlow ? 0x40 : 0))
+        key.exe = denied ? exe : nil
         lock.lock()
         let now = Date()
         guard let observer = egressObserver else { lock.unlock(); return }
@@ -1415,15 +1392,20 @@ public final class VMNetSwitch: @unchecked Sendable {
             }
             return
         }
-        if egressSeen.count > 8192 {
+        // Pruned at most once a second, and capped: a guest flooding fresh
+        // destinations can't make every report scan the whole table, nor grow
+        // it without bound (a dropped entry only means one more report).
+        if egressSeen.count > 8192, now.timeIntervalSince(egressSeenPruned) >= 1 {
             egressSeen = egressSeen.filter { now.timeIntervalSince($0.value) < Self.egressReportEvery }
+            egressSeenPruned = now
         }
+        if egressSeen.count > Self.egressSeenCap { egressSeen.removeAll(keepingCapacity: true) }
         egressSeen[key] = now
         lock.unlock()
         var event = EgressEvent(profileID: profileID, dstIP: dstIP, hostnames: hostnames,
                                 proto: proto, port: port, denied: denied)
         event.midFlow = midFlow
-        event.containerDirect = containerDirect
+        if denied { event.exe = exe }
         if let policy {
             event.rule = policy.firstMatch(ip: dstIP, hostnames: hostnames, proto: ep,
                                            port: port, now: now)?.text
@@ -1448,9 +1430,10 @@ public final class VMNetSwitch: @unchecked Sendable {
     /// Hook for binary-identity enforcement (set by the app): the verdict for
     /// a new TCP connection from `srcPort` given the executable the guest's
     /// attestor names for it, or nil while that answer is still coming.
+    /// `exe` is the program it was decided for (reported with a deny).
     public var identityGate: (@Sendable (_ profileID: UUID, _ srcPort: UInt16, _ dstIP: UInt32,
                                          _ dport: UInt16, _ hostnames: [String],
-                                         _ policy: EgressPolicy) -> EgressPolicy.Verdict?)?
+                                         _ policy: EgressPolicy) -> (verdict: EgressPolicy.Verdict, exe: String?)?)?
 
     private struct AttestedFlow: Hashable { let portID: Int; let sport: UInt16; let dstIP: UInt32; let dport: UInt16 }
     /// Flows allowed for their executable: when, and under which policy

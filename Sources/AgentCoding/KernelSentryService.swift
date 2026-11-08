@@ -28,6 +28,16 @@ public final class KernelSentryService: @unchecked Sendable {
     /// How long a freshly started VM may take to bring the sentry up.
     public static let bootBudget: TimeInterval = 90
     public static let shutdownBudget: TimeInterval = 20
+    /// How long past the boot budget a guest may still say it's loading the
+    /// module: bromure-sentryd's host wait, then apt and make (900 s each).
+    public static let loadBudget: TimeInterval = 45 + 900 + 900 + 60
+
+    /// The guest's sentry status while the module is still being fetched or
+    /// built: `pending` (no status file yet) or `waiting` (asking the host,
+    /// then building locally).
+    static func isLoading(_ guestSentry: String?) -> Bool {
+        guestSentry == "pending" || guestSentry == "waiting"
+    }
 
     private let lock = NSLock()
     private var bridges: [UUID: SentryBridge] = [:]
@@ -37,48 +47,6 @@ public final class KernelSentryService: @unchecked Sendable {
     /// set by the app. A VM that isn't running sends nothing, and that isn't
     /// silence.
     public var vmRunningProvider: (@Sendable (UUID) -> Bool) = { _ in true }
-    /// Whether the workspace exempts container traffic from the MiTM
-    /// (`Profile.effectiveContainerTrafficDirect`); set by the app.
-    public var containerDirectProvider: (@Sendable (UUID) -> Bool) = { _ in false }
-    /// VMs whose connected sentry announced the container mark.
-    private var containerMarked: Set<UUID> = []
-    /// VMs where the mark can no longer be trusted this boot: someone changed
-    /// egress traffic control (`tc`), which can rewrite DSCP after the
-    /// sentry's netfilter hook. Cleared by the next boot's hello.
-    private var containerMarkRevoked: Set<UUID> = []
-
-    /// The switch honours the container mark only while this VM's sentry is
-    /// connected and stamps it, and the workspace allows it: without the
-    /// sentry, a guest could forge the mark. Re-run when the option changes.
-    public func refreshContainerDirect(profileID: UUID) {
-        lock.lock()
-        let marked = containerMarked.contains(profileID) && !containerMarkRevoked.contains(profileID)
-        lock.unlock()
-        let on = marked && containerDirectProvider(profileID)
-        VMNetSwitch.shared.setContainerTrafficDirect(on, profileID: profileID)
-    }
-
-    /// Egress traffic control changed in this VM after boot: stop honouring
-    /// the container mark until the VM reboots.
-    func revokeContainerMark(profileID: UUID) -> Bool {
-        lock.lock()
-        let first = containerMarkRevoked.insert(profileID).inserted
-        lock.unlock()
-        refreshContainerDirect(profileID: profileID)
-        return first
-    }
-
-    /// A new boot's hello: the revocation was for the previous boot.
-    func rearmContainerMark(profileID: UUID) {
-        lock.lock(); containerMarkRevoked.remove(profileID); lock.unlock()
-    }
-
-    func noteContainerMark(profileID: UUID, active: Bool) {
-        lock.lock()
-        if active { containerMarked.insert(profileID) } else { containerMarked.remove(profileID) }
-        lock.unlock()
-        refreshContainerDirect(profileID: profileID)
-    }
     /// The workspace's directory, where the sentry pin survives a host restart.
     @MainActor public var pinDirectory: ((Profile) -> URL?)?
 
@@ -179,10 +147,6 @@ public final class KernelSentryService: @unchecked Sendable {
         case "tc_change":
             // Rare and root-only; can rewrite packets after netfilter.
             return (3, "tampering")
-        case "container_mark_forged":
-            // A guest process set the container DSCP itself to dodge the MiTM
-            // (the sentry cleared it): an escape attempt.
-            return (10, "tampering")
         case "ptrace":
             return (3, "privilege")
         case "mount", "unshare", "setns":
@@ -329,6 +293,17 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
 
     static let maxFrame = 1 << 20
 
+    /// Hand each frame to `handle` until EOF. One pool per frame: this runs
+    /// on a raw Thread for the VM's lifetime, whose pool never drains, and
+    /// every frame's JSON objects would stay alive until the VM stopped.
+    static func serveFrames(_ fd: Int32, _ handle: ([String: Any]) -> Void) {
+        while autoreleasepool(invoking: { () -> Bool in
+            guard let frame = readFrame(fd) else { return false }
+            handle(frame)
+            return true
+        }) {}
+    }
+
     /// Read one frame; nil on EOF / error / oversize.
     static func readFrame(_ fd: Int32) -> [String: Any]? {
         var header = [UInt8](repeating: 0, count: 4)
@@ -415,9 +390,6 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
             return
         }
         persistPin()
-        if conn == 0 { KernelSentryService.shared.rearmContainerMark(profileID: profileID) }
-        KernelSentryService.shared.noteContainerMark(
-            profileID: profileID, active: (hello["container_mark"] as? Int) == Int(VMNetSwitch.containerDSCP))
         var data: [String: AnyJSON] = ["state": .string("connected")]
         if let k = info.kernel { data["kernel"] = .string(k) }
         if let m = info.module { data["module"] = .string(m) }
@@ -425,16 +397,13 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
 
         tv = timeval(tv_sec: 0, tv_usec: 0)
         setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        while let frame = Self.readFrame(cfd) {
-            handle(frame)
-        }
+        Self.serveFrames(cfd) { handle($0) }
         lock.lock()
         let wasOurs = fd == cfd
         if wasOurs { fd = -1 }
         lock.unlock()
         close(cfd)
         if wasOurs {
-            KernelSentryService.shared.noteContainerMark(profileID: profileID, active: false)
             emit("sentry.state", ["state": .string("disconnected")])
         }
     }
@@ -519,16 +488,6 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
             lock.lock(); let first = !reportedStuckBoot; reportedStuckBoot = true; lock.unlock()
             if first {
                 alarm("sentry_boot_phase", "the kernel sentry still labels events as boot-time \(Int(KernelSentryService.bootBudget))s after the VM started", weight: 0)
-            }
-        }
-        // Egress traffic control (`tc`) changed after boot: it can rewrite the
-        // container mark after the sentry's hook, so the mark is untrusted for
-        // the rest of this boot and container traffic goes back to the proxy.
-        if kind == "tc_change", (fields["phase"] as? String) != "boot" {
-            let who = "\(frame["comm"] as? String ?? "?") (pid \(frame["pid"] as? Int ?? 0))"
-            if KernelSentryService.shared.revokeContainerMark(profileID: profileID),
-               KernelSentryService.shared.containerDirectProvider(profileID) {
-                alarm("tampering", "\(who) changed the VM's egress traffic control (tc \(frame["op"] as? String ?? "change")), which could fake the container mark: container traffic is intercepted again until the VM restarts", weight: 10)
             }
         }
         // Network lineage: the process tree (exec) and each flow (net_flow).
@@ -689,12 +648,20 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
             let silence = now.timeIntervalSince(last)
             if silence >= KernelSentryService.silenceTamper, !trippedSilence { trippedSilence = true; trip = true }
             else if silence >= KernelSentryService.silenceWarning, !warnedSilence { warnedSilence = true; warn = true }
-        } else if now.timeIntervalSince(attachedAt) >= KernelSentryService.bootBudget, !reportedAbsent,
-                  GuestSandboxStatusStore.shared.status(for: profileID)?.sentry != "pending" {
-            // (Still pending = the guest is building a module; judge it once
-            // it settles, as running, unavailable, or silent.)
-            reportedAbsent = true
-            absent = true
+        } else if now.timeIntervalSince(attachedAt) >= KernelSentryService.bootBudget {
+            // Still pending / waiting = the guest is fetching or building a
+            // module (the host's wait, then apt and make): judge it once it
+            // settles, as running, unavailable, or silent — but not past the
+            // loader's own worst case, so a guest can't park on "waiting".
+            let guest = GuestSandboxStatusStore.shared.sentryState(for: profileID)
+            let loading = KernelSentryService.isLoading(guest)
+                && now.timeIntervalSince(attachedAt) < KernelSentryService.bootBudget + KernelSentryService.loadBudget
+            if loading {
+                reportedAbsent = false          // a late module still connects cleanly
+            } else if !reportedAbsent {
+                reportedAbsent = true
+                absent = true
+            }
         }
         let silence = lastFrameAt.map { Int(now.timeIntervalSince($0)) } ?? 0
         lock.unlock()
@@ -708,10 +675,12 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
             // kernel without a matching build, say) is a failure to report,
             // not an attack: only an unexplained absence is tampering, and
             // only when the sentry is required.
-            let guest = GuestSandboxStatusStore.shared.status(for: profileID)
-            if guest?.sentry == "unavailable" {
+            // From the latest report, even one sent before the sandbox
+            // published (a required sentry's inline load ends first).
+            let store = GuestSandboxStatusStore.shared
+            if store.sentryState(for: profileID) == "unavailable" {
                 alarm("sentry_unavailable",
-                      "the kernel sentry couldn't start" + (guest?.sentryReason.map { ": \($0)" } ?? ""),
+                      "the kernel sentry couldn't start" + (store.sentryReason(for: profileID).map { ": \($0)" } ?? ""),
                       weight: 0)
             } else {
                 alarm(requirement == .hard ? "tampering" : "sentry_unavailable",
@@ -725,7 +694,7 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
         let connected = fd >= 0
         let secret = pinnedSecret
         lock.unlock()
-        guard connected, let secret, guestSentry != "pending" else { return }
+        guard connected, let secret, !KernelSentryService.isLoading(guestSentry) else { return }
         if guestSentry == "unavailable" || guestSentry == "off" {
             alarm("tampering", "something is connected on the sentry port while the guest reports the sentry \(guestSentry!) (impersonation)", weight: 20)
             return
@@ -758,12 +727,5 @@ final class KernelSentryRunState: @unchecked Sendable {
     private let lock = NSLock()
     private var running: Set<UUID> = []
     func set(_ s: Set<UUID>) { lock.lock(); running = s; lock.unlock() }
-    /// Replace the set; returns the ids whose membership changed.
-    func replace(_ s: Set<UUID>) -> Set<UUID> {
-        lock.lock(); defer { lock.unlock() }
-        let changed = running.symmetricDifference(s)
-        running = s
-        return changed
-    }
     func isRunning(_ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return running.contains(id) }
 }

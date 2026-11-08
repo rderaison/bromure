@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 /// A file dragged onto a composer (host bytes + name + whether it's an
 /// image, so the drop can show a thumbnail). Shared by the chat's composer
 /// and the new-session screen, on every platform.
-struct DroppedFile {
+struct DroppedFile: Equatable {
     let name: String
     let data: Data
     let isImage: Bool
@@ -994,7 +994,7 @@ struct SessionHeaderView: View {
         let detail: String?
         switch bucket {
         case .working: detail = nil
-        case .idle:    detail = SessionHome.elapsed(since: s.lastSeenAt)
+        case .idle:    detail = SessionHome.elapsed(since: SessionHome.lastActivity(s))
         case .ended:   detail = SessionHome.elapsed(since: s.endedAt).map {
             // "3 min ago" — but never "just now ago".
             $0 == NSLocalizedString("just now", comment: "elapsed")

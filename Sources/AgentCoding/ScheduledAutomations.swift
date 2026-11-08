@@ -383,7 +383,8 @@ struct AutomationRunRecord: Codable, Identifiable, Equatable, Sendable {
     /// Stable identity of the event this run handled ("pr:123",
     /// "issue:45", "commit:abc1234", "linear:ENG-1"). An event with a
     /// `launched` or `blocked` record here is considered processed and never
-    /// fires again — this is the dedup key. nil for schedule runs.
+    /// fires again — this is the dedup key (but for a run the guest refused:
+    /// `handledItemKeys`). nil for schedule runs.
     var itemKey: String?
     /// The workspace the run actually executed in, when it differs from the
     /// automation's own — i.e. the disposable clone of a clone-first run.
@@ -405,6 +406,15 @@ struct AutomationRunRecord: Codable, Identifiable, Equatable, Sendable {
     /// When the run was queued in the guest, if later than `firedAt` (a
     /// clone or a boot came first): its tab's grace starts here.
     var queuedAt: Date?
+    /// Failed only because the guest said it refused the run (its outbox,
+    /// which any process there can write), not by anything the host saw.
+    /// Nothing from the guest brings it back (`runForBranch`); its event
+    /// fires again instead (`requeueRefused`).
+    var refusedByGuest: Bool?
+    /// A refusal the guest reported before the run's tab could be listed
+    /// (inside `tabAppearGrace`): held, not applied, until the tab shows up
+    /// (dropped) or the grace runs out without it (the run fails then).
+    var pendingRefusal: String?
 
     /// What a repository-watch review run covered, kept on the run so its
     /// completion can move the watch's "reviewed through" mark.
@@ -514,6 +524,10 @@ final class ScheduledAutomationStore {
         /// back from — the next poll walks the branch's first-parent chain
         /// down to it, so each landing is seen once whatever it touched.
         var tipSHA: String?
+        /// Commit trigger: the tip each dispatched commit's poll walked down
+        /// from ("commit:<sha7>" → sha), so a run the guest refuses can be
+        /// walked again (`requeueRefused`).
+        var commitBases: [String: String]?
     }
 
     private let fileURL: URL
@@ -607,6 +621,68 @@ final class ScheduledAutomationStore {
               runs[i].completedAt == nil else { return }
         runs[i].completedAt = date
         save()
+    }
+
+    /// The launched run behind a worktree branch (`wt/<slug>`, or with the
+    /// guest's -N dedup suffix) whose session runs in `profileID`, newest
+    /// first. A run the guest reported refused isn't one: the branch is what
+    /// a guest vsock client said in its hello, and every sign that run is up
+    /// after all (its done, its findings, its tab in the roster) comes from
+    /// the guest too, so taking one back let any process finish a review
+    /// that never ran, advance `lastReviewed` and fire the chain (Finding
+    /// CWE-807, "Any guest vsock client can finish a refused run and move the
+    /// review mark"). It stays failed; the next tick tries again.
+    func runForBranch(_ branch: String, profileID: UUID) -> AutomationRunRecord? {
+        guard branch.hasPrefix("wt/") else { return nil }
+        let slugPart = String(branch.dropFirst(3))
+        guard let run = runs.first(where: { run in
+            guard run.outcome == .launched, let slug = run.branchSlug else { return false }
+            return slugPart == slug || (slugPart.hasPrefix(slug + "-")
+                && Int(slugPart.dropFirst(slug.count + 1)) != nil)
+        }), let automation = automation(run.automationID),
+              (run.runProfileID ?? automation.profileID) == profileID
+        else { return nil }
+        return run
+    }
+
+    /// Hold (or drop, nil) a refusal reported before the run's tab could
+    /// be listed.
+    func setPendingRefusal(_ runID: UUID, _ reason: String?) {
+        guard let i = runs.firstIndex(where: { $0.id == runID }), runs[i].pendingRefusal != reason else { return }
+        runs[i].pendingRefusal = reason
+        save()
+    }
+
+    /// The events this automation has handled: every run's `itemKey` but a
+    /// refused one's. A refusal is the guest's word only, and nothing from
+    /// the guest completes that run (`runForBranch`), so its event fires
+    /// again on the next poll (Finding CWE-670, "A guest refusal
+    /// permanently drops a commit, PR, or issue scan"). A run still
+    /// launched keeps its key: a live run never fires twice.
+    func handledItemKeys(for automationID: UUID) -> Set<String> {
+        Set(runs(for: automationID).filter { $0.refusedByGuest != true }.compactMap(\.itemKey))
+    }
+
+    /// `markFailed`, for a refusal the guest reported.
+    func markRefused(_ runID: UUID, reason: String) -> Bool {
+        guard markFailed(runID, reason: reason),
+              let i = runs.firstIndex(where: { $0.id == runID }) else { return false }
+        runs[i].refusedByGuest = true
+        save()
+        return true
+    }
+
+    /// A launched run the guest refused to start (its base couldn't be
+    /// fetched, its checkout is gone, no tab opened): failed, with why —
+    /// not a green "launched" in Done. Only a run still launched and not done.
+    @discardableResult
+    func markFailed(_ runID: UUID, reason: String) -> Bool {
+        guard let i = runs.firstIndex(where: { $0.id == runID }),
+              runs[i].outcome == .launched, runs[i].completedAt == nil else { return false }
+        runs[i].outcome = .failed
+        runs[i].detail = reason
+        save()
+        return true
     }
 
     /// A review run whose head commit wasn't known at fire time learns it
@@ -1476,6 +1552,10 @@ final class ScheduledAutomationEngine {
     }
     /// Automations with a GitHub poll in flight — one at a time per automation.
     private var pollsInFlight: Set<UUID> = []
+    /// Event automations `repollSoon` asked to poll early since their poll
+    /// last started. A poll keeps the cleared `lastPolledAt` only for one
+    /// asked for while it ran; one that started from it saves its own time.
+    private var repollRequested: Set<UUID> = []
     /// Branches already told to finish this session — avoids resending on
     /// repeated .done flips. (The authoritative watch lives in the run
     /// records' branchSlug, which survives app restarts.)
@@ -1521,8 +1601,9 @@ final class ScheduledAutomationEngine {
     var prepareWatchRun: ((ScheduledAutomation, _ forceBaseline: Bool) async -> WatchRunPreparation?)?
 
     /// How long a run whose agent DECLARED itself done (findings_done) but
-    /// has no transcript the quiet probe can read gets to finish its last
-    /// message before its tab is closed.
+    /// has no transcript the quiet probe could read gets to finish its last
+    /// message before its tab is closed. Whether the probe read one is the
+    /// probe's answer (`waitForSessionQuiet`), not the tool's hook support.
     static let declaredDoneGrace: UInt64 = 45_000_000_000
 
     func start() {
@@ -1556,6 +1637,11 @@ final class ScheduledAutomationEngine {
     }
 
     func tick(now: Date = Date()) {
+        if let delegate {
+            let live = { (pid: UUID) in delegate.openWorktreeBranches(profileID: pid) }
+            settlePendingRefusals(now: now, liveBranches: live)
+            delegate.codingTaskEngine.settlePendingRefusals(now: now, liveBranches: live)
+        }
         for a in store.automations where a.enabled {
             switch a.trigger {
             case .schedule:
@@ -1610,7 +1696,21 @@ final class ScheduledAutomationEngine {
         let previous = store.pollState(for: a.id)
         var next = ScheduledAutomationStore.PRPollState(
             lastPolledAt: now, highWater: previous?.highWater, tipSHA: previous?.tipSHA)
-        defer { store.setPollState(next, for: a.id) }
+        next.commitBases = previous?.commitBases
+        repollRequested.remove(a.id)
+        defer {
+            // A refusal while this poll ran rewound the tip or asked for a
+            // poll soon (`requeueRefused`): this poll's view is older. A nil
+            // `lastPolledAt` this poll started from is answered by it --
+            // keeping it would poll every tick, backoff gone (Finding
+            // CWE-670, "Event automations poll every tick once an early poll
+            // has been requested").
+            if let current = store.pollState(for: a.id) {
+                if current.tipSHA != previous?.tipSHA { next.tipSHA = current.tipSHA }
+            }
+            if repollRequested.contains(a.id) { next.lastPolledAt = nil }
+            store.setPollState(next, for: a.id)
+        }
 
         guard let delegate,
               let profile = delegate.profile(for: a.profileID) else {
@@ -1622,6 +1722,8 @@ final class ScheduledAutomationEngine {
         let items: [TriggerItem]
         var landed: [GitHubPRPoller.LandedCommit] = []
         var reviewedBefore: (GitHubPRPoller.LandedCommit) -> Bool = { _ in false }
+        /// The commit the walk stopped above (the oldest landed's parent).
+        var walkBase: String?
         let scope: String
         do {
             switch a.trigger {
@@ -1649,7 +1751,7 @@ final class ScheduledAutomationEngine {
                     // skips a merge whose branch the old listing reviewed
                     // commit by commit.
                     let upgraded = previous?.highWater != nil && previous?.tipSHA == nil
-                    let known = upgraded ? Set(store.runs(for: a.id).compactMap { $0.itemKey }) : []
+                    let known = upgraded ? store.handledItemKeys(for: a.id) : []
                     let isKnown = { (sha: String) in known.contains("commit:\(sha.prefix(7))") }
                     let walk = try await GitHubPRPoller.fetchLandedCommits(
                         repo: a.githubRepo, token: token,
@@ -1657,6 +1759,7 @@ final class ScheduledAutomationEngine {
                         subfolder: a.filters.commitSubfolder,
                         since: previous?.tipSHA, isKnown: isKnown)
                     landed = walk.landed
+                    walkBase = walk.base
                     if upgraded {
                         // Once: from here on the tip is where this walk stopped.
                         next.tipSHA = walk.base
@@ -1696,11 +1799,12 @@ final class ScheduledAutomationEngine {
         // An event is "processed" once a run record carries its itemKey —
         // written at DISPATCH for launched runs, and also for blocked and
         // backlog-seeded (.skipped) items. Failed-to-launch runs carry NO
-        // itemKey, so they retry on the next poll. This is why "processed"
+        // itemKey, and a guest-refused run's key doesn't count, so they
+        // retry on the next poll. This is why "processed"
         // means dispatched, not "Claude finished": polls recur every few
         // minutes, so completion-gating would relaunch an item while its
         // first run is still working.
-        let processed = Set(store.runs(for: a.id).compactMap { $0.itemKey })
+        let processed = store.handledItemKeys(for: a.id)
             .union(launchesUnderWay(a.id))
 
         let firstPoll = previous?.highWater == nil
@@ -1783,6 +1887,19 @@ final class ScheduledAutomationEngine {
             }
             BACDebug.log("automation", "“\(a.name)”: firing for \(label) \(enriched.displayKey)")
             slots -= 1
+            if a.trigger == .githubCommit {
+                // Where to walk from again should the guest refuse it: the
+                // commit before it on the branch, or this poll's own tip —
+                // or, with none yet, where the walk stopped (its parent).
+                let at = landed.firstIndex { GitHubPRPoller.eventKey($0.item, kind: a.trigger) == key }
+                if let base = at.flatMap({ $0 > 0 ? landed[$0 - 1].sha : next.tipSHA ?? walkBase }) {
+                    var bases = next.commitBases ?? [:]
+                    bases[key] = base
+                    next.commitBases = Self.trimmedCommitBases(
+                        bases, runs: store.runs(for: a.id), handled: store.handledItemKeys(for: a.id),
+                        underWay: launchesUnderWay(a.id), firing: key)
+                }
+            }
             fire(a, now: Date(),
                  promptOverride: GitHubPRPoller.substitute(a.prompt, item: enriched,
                                                            kind: a.trigger),
@@ -1790,6 +1907,26 @@ final class ScheduledAutomationEngine {
                  slugSuffix: Self.slugSuffix(for: enriched, kind: a.trigger),
                  itemKey: key)
         }
+    }
+
+    /// `commitBases` past `limit` entries keeps the bases a refusal can
+    /// still rewind to: runs not done yet, refused runs not fired again,
+    /// launches still on their way (a clone, checkout or boot records its
+    /// run only after an await -- an earlier commit of this same poll isn't
+    /// in `runs` yet), and the one firing now. A done run can't be refused
+    /// any more (Finding CWE-670, "A commit's rewind base is dropped before
+    /// an async launch is recorded").
+    nonisolated static func trimmedCommitBases(_ bases: [String: String], runs: [AutomationRunRecord],
+                                               handled: Set<String>, underWay: Set<String>,
+                                               firing key: String, limit: Int = 200) -> [String: String] {
+        guard bases.count > limit else { return bases }
+        var keep = underWay.union([key])
+        for r in runs {
+            guard let k = r.itemKey else { continue }
+            if r.outcome == .launched, r.completedAt == nil { keep.insert(k) }
+            if r.refusedByGuest == true, !handled.contains(k) { keep.insert(k) }
+        }
+        return bases.filter { keep.contains($0.key) }
     }
 
     /// The github.com token for comment enrichment (GitHub triggers only).
@@ -1858,6 +1995,7 @@ final class ScheduledAutomationEngine {
               var state = store.pollState(for: automationID) else { return }
         state.lastPolledAt = nil
         store.setPollState(state, for: automationID)
+        repollRequested.insert(automationID)
     }
 
     /// Manual "Run now" — the same path as a scheduled fire; the schedule is
@@ -1968,6 +2106,20 @@ final class ScheduledAutomationEngine {
             return
         }
 
+        // Running in the other Bromure process (the app, or its login
+        // agent), whose engine fires this automation into it: booting it
+        // here would start a second VM from this process's stale copy.
+        if delegate.workspaceOpenElsewhere(a.profileID) {
+            BACDebug.log("automation", "skipping “\(a.name)” — workspace open in the other Bromure process")
+            store.record(AutomationRunRecord(
+                automationID: a.id, firedAt: now, outcome: .skipped,
+                detail: NSLocalizedString(
+                    "The workspace is open in the other Bromure process, which runs this automation there",
+                    comment: "skipped automation run"),
+                itemKey: itemKey))
+            return
+        }
+
         // Workspace off/suspended. Only boot it when the automation says so;
         // otherwise the fire is recorded as skipped — visible, not silent.
         guard a.startWorkspaceIfNeeded else {
@@ -1989,7 +2141,7 @@ final class ScheduledAutomationEngine {
             pendingBoots.insert(a.profileID)
             delegate.startProfileForAutomation(a.profileID)
         }
-        let budget = BootBudget(seconds: Self.bootTimeout, reason: "Starting “\(a.name)”’s workspace")
+        let budget = BootBudget.workspace(a.profileID, seconds: Self.bootTimeout, reason: "Starting “\(a.name)”’s workspace")
         handedOver = true
         Task { [weak self] in
             defer { self?.releaseLaunch(a.id, hold) }
@@ -2102,7 +2254,7 @@ final class ScheduledAutomationEngine {
                 self.delegate?.startProfileForAutomation(a.profileID)
             }
             defer { self.pendingBoots.remove(a.profileID) }
-            let budget = BootBudget(seconds: Self.bootTimeout, reason: "Starting “\(a.name)”’s workspace")
+            let budget = BootBudget.workspace(a.profileID, seconds: Self.bootTimeout, reason: "Starting “\(a.name)”’s workspace")
             while budget.remains {
                 try? await Task.sleep(nanoseconds: Self.bootPollInterval)
                 switch await self.launchWithCheckout(a, cloneURL: cloneURL, args: args, booted: budget) {
@@ -2143,7 +2295,7 @@ final class ScheduledAutomationEngine {
             }
             BACDebug.log("automation", "“\(a.name)”: cloned workspace → “\(clone.name)” — booting")
             delegate.startProfileForAutomation(clone.id)
-            let budget = BootBudget(seconds: Self.bootTimeout, reason: "Starting “\(a.name)”’s cloned workspace")
+            let budget = BootBudget.workspace(clone.id, seconds: Self.bootTimeout, reason: "Starting “\(a.name)”’s cloned workspace")
             var why = NSLocalizedString("The cloned workspace did not boot in time",
                                         comment: "failed automation run")
             while budget.remains {
@@ -2175,17 +2327,16 @@ final class ScheduledAutomationEngine {
     /// Delegate callback: a Claude tab flipped to .done. If its branch maps
     /// back to a launched automation run (persisted branchSlug — survives
     /// app restarts), ask the guest to save the transcript into the worktree
-    /// and close the tab. Claude only: its per-window Stop hook is the one
-    /// reliable "done" signal — the Codex/Grok proxy heuristic can report
-    /// .done during a long silent stretch, and closing a tab on a false
+    /// and close the tab. Only an agent whose own per-window Stop hook says
+    /// so (`Profile.Tool.hasReliableDoneSignal`): closing a tab on a false
     /// positive would kill live work. Runs that pause on .needsInput finish
     /// whenever the user unblocks them and the next .done arrives.
     func agentFinished(profileID: UUID, worktreeBranch: String?) {
         guard let branch = worktreeBranch,
               let found = launchedRun(profileID: profileID, branch: branch),
-              // Only a hook-driven done is trustworthy — the Codex/Grok proxy
-              // heuristic can flip .done during a long silent stretch.
-              found.automation.tool.hasReliableDoneSignal
+              // The agent the run was launched with (the automation may have
+              // been switched to another since).
+              (found.run.tool ?? found.automation.tool).hasReliableDoneSignal
         else { return }
         finishRun(found.run, found.automation, profileID: profileID, branch: branch, declared: false)
     }
@@ -2198,8 +2349,11 @@ final class ScheduledAutomationEngine {
         guard let branch = worktreeBranch,
               let found = launchedRun(profileID: profileID, branch: branch)
         else { return false }
+        // Declared whatever the agent: a findings_done is a tool call inside
+        // the turn, not its end. finishRun holds it on the transcript, or on
+        // the grace when there's none to watch.
         finishRun(found.run, found.automation, profileID: profileID, branch: branch,
-                  declared: !found.automation.tool.hasReliableDoneSignal)
+                  declared: true)
         return true
     }
 
@@ -2208,22 +2362,122 @@ final class ScheduledAutomationEngine {
     /// `profileID` (a clone-first run's clone, else the automation's own).
     private func launchedRun(profileID: UUID, branch: String)
         -> (run: AutomationRunRecord, automation: ScheduledAutomation)? {
-        guard branch.hasPrefix("wt/"), !finishSent.contains(branch) else { return nil }
-        let slugPart = String(branch.dropFirst(3))
-        guard let run = store.runs.first(where: { run in
-            guard run.outcome == .launched, let slug = run.branchSlug else { return false }
-            return slugPart == slug || (slugPart.hasPrefix(slug + "-")
-                && Int(slugPart.dropFirst(slug.count + 1)) != nil)
-        }),
-            let automation = store.automation(run.automationID),
-            (run.runProfileID ?? automation.profileID) == profileID
-        else { return nil }
+        guard !finishSent.contains(branch),
+              let run = store.runForBranch(branch, profileID: profileID),
+              let automation = store.automation(run.automationID) else { return nil }
         return (run: run, automation: automation)
     }
 
+    /// The guest refused to start run `slug` (`worktree-error.txt` named it):
+    /// that run failed. Never chains, never stamps completion — so a watch's
+    /// `lastReviewed` doesn't move and the next tick tries again.
+    ///
+    /// The report comes through the outbox, which any process in the guest
+    /// can write (Finding CWE-807, "A guest process can fail any in-flight
+    /// run by writing worktree-error.txt"), so it is a claim, not a fact: a
+    /// run whose tab is up (`liveBranches`, the workspace's open worktree
+    /// tabs) isn't failed, and the text is shown as what the workspace said.
+    /// One failed this way stays failed (see `runForBranch`): a wrong report
+    /// costs a retry, never a review recorded as done.
+    ///
+    /// Before its tab could be listed (`tabAppearGrace`, as `activeRunCount`
+    /// counts it), no tab says nothing: the refusal is held, the run keeps
+    /// its slot, and `settlePendingRefusals` applies it only if the grace
+    /// runs out with no tab (Finding CWE-807, "A guest worktree-error before
+    /// the tab is listed still fails Codex, Grok, and omp runs for good").
+    /// What a guest refusal did to the run (or task) it named: the host's
+    /// "Worktree action failed" sheet is for `.applied` only -- a held or
+    /// ignored claim isn't a failure yet, and may never be (Finding
+    /// CWE-670, "Worktree failure sheet still fires while the refusal is
+    /// only held").
+    enum RefusalOutcome: Equatable { case noRun, ignored, held, applied }
+
+    @discardableResult
+    func runRefused(profileID: UUID, slug: String, reason: String, liveBranches: [String]?,
+                    now: Date = Date()) -> RefusalOutcome {
+        guard let run = store.runs.first(where: { r in
+            r.outcome == .launched && r.completedAt == nil && r.branchSlug == slug
+                && (r.runProfileID ?? store.automation(r.automationID)?.profileID) == profileID
+        }) else { return .noRun }
+        if liveBranches?.contains(where: { AutomationBoard.branchMatches($0, slug: slug) }) == true {
+            BACDebug.log("automation", "run \(slug): refusal ignored, its tab is live")
+            return .ignored
+        }
+        if now.timeIntervalSince(run.queuedAt ?? run.firedAt) < Self.tabAppearGrace {
+            BACDebug.log("automation", "run \(slug): refusal held until its tab can be listed")
+            store.setPendingRefusal(run.id, Self.guestReported(reason))
+            return .held
+        }
+        guard store.markRefused(run.id, reason: Self.guestReported(reason)) else { return .ignored }
+        BACDebug.log("automation", "run \(slug) refused by the guest: \(reason)")
+        requeueRefused(run.automationID)
+        return .applied
+    }
+
+    /// Whether the host shows its failure sheet for a guest worktree error:
+    /// one naming no run (an action of the user's own), or a refusal one of
+    /// the engines applied -- not one held for the tab grace, or ignored.
+    nonisolated static func showsWorktreeFailure(_ outcomes: [RefusalOutcome]) -> Bool {
+        outcomes.contains(.applied) || outcomes.allSatisfy { $0 == .noRun }
+    }
+
+    /// A refused run's event fires again (it no longer counts as handled:
+    /// `handledItemKeys`). A commit watch also walks back to before the
+    /// oldest refused commit not yet fired again — its poll tip had moved
+    /// past it, so it would never be listed. Then a poll soon.
+    func requeueRefused(_ automationID: UUID) {
+        guard let a = store.automation(automationID) else { return }
+        if a.trigger == .githubCommit, var state = store.pollState(for: automationID),
+           let bases = state.commitBases {
+            let handled = store.handledItemKeys(for: automationID)
+            let oldest = store.runs(for: automationID)
+                .filter { $0.refusedByGuest == true }
+                .compactMap { r in r.itemKey.flatMap { k in handled.contains(k) ? nil : bases[k].map { (r.firedAt, $0) } } }
+                .min { $0.0 < $1.0 }
+            if let base = oldest?.1, state.tipSHA != base {
+                state.tipSHA = base
+                store.setPollState(state, for: automationID)
+            }
+        }
+        repollSoon(automationID)
+    }
+
+    /// Held refusals: dropped once the run's tab is listed (or the run is
+    /// over), applied once `tabAppearGrace` ran out with no tab.
+    /// `liveBranches`: a workspace's open worktree tabs.
+    func settlePendingRefusals(now: Date = Date(), liveBranches: (UUID) -> [String]) {
+        for run in store.runs where run.pendingRefusal != nil {
+            guard let reason = run.pendingRefusal else { continue }
+            guard run.outcome == .launched, run.completedAt == nil, let slug = run.branchSlug,
+                  let pid = run.runProfileID ?? store.automation(run.automationID)?.profileID else {
+                store.setPendingRefusal(run.id, nil)
+                continue
+            }
+            if liveBranches(pid).contains(where: { AutomationBoard.branchMatches($0, slug: slug) }) {
+                BACDebug.log("automation", "run \(slug): its tab is up, the held refusal is dropped")
+                store.setPendingRefusal(run.id, nil)
+            } else if now.timeIntervalSince(run.queuedAt ?? run.firedAt) >= Self.tabAppearGrace {
+                store.setPendingRefusal(run.id, nil)
+                guard store.markRefused(run.id, reason: reason) else { continue }
+                BACDebug.log("automation", "run \(slug) refused by the guest (no tab came up)")
+                requeueRefused(run.automationID)
+            }
+        }
+    }
+
+    /// A reason the guest wrote, as data: one line, no control characters,
+    /// bounded, and said to come from the workspace.
+    nonisolated static func guestReported(_ text: String) -> String {
+        let flat = String(text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : Character($0) })
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let bounded = flat.count > 300 ? String(flat.prefix(300)) + "…" : flat
+        return String(format: NSLocalizedString("The workspace reported: %@", comment: "a run the guest refused"), bounded)
+    }
+
     /// Stamp, chain, archive the transcript and (closeWhenDone) close the
-    /// run's tab. `declared`: the agent has no transcript the quiet probe
-    /// can read — give its closing message a fixed grace instead.
+    /// run's tab. `declared`: the agent said so mid-turn (findings_done) —
+    /// its closing message is still coming: held on the transcript going
+    /// quiet, or, when the probe read none, a fixed grace.
     private func finishRun(_ run: AutomationRunRecord, _ automation: ScheduledAutomation,
                            profileID: UUID, branch: String, declared: Bool) {
         finishSent.insert(branch)
@@ -2235,14 +2489,17 @@ final class ScheduledAutomationEngine {
         let automationID = automation.id
         let tool = run.tool ?? automation.tool
         Task { [weak self] in
-            if declared {
-                try? await Task.sleep(nanoseconds: Self.declaredDoneGrace)
-            }
             // A done with background subagents still running isn't done —
             // settle on transcript quiescence before stamping, chaining,
             // and tearing the session down.
-            await self?.delegate?.waitForSessionQuiet(profileID: profileID,
-                                                      branch: branch)
+            let watched = await self?.delegate?.waitForSessionQuiet(profileID: profileID,
+                                                                    branch: branch, tool: tool) ?? false
+            // A declared done comes mid-turn (the agent goes on to write its
+            // closing message): with no transcript the probe could watch, a
+            // fixed grace stands in for it.
+            if declared && !watched {
+                try? await Task.sleep(nanoseconds: Self.declaredDoneGrace)
+            }
             guard let self else { return }
 
             // The run is over — stamp it (the kanban board's In Progress →
@@ -2380,11 +2637,20 @@ final class ScheduledAutomationEngine {
         }
     }
 
-    /// A filesystem/branch-safe slug from the automation name, timestamped so
-    /// repeated fires don't collide on the branch name. ASCII only (accents
-    /// folded): the worktree folder is named after it, and agents' stores
-    /// mangle other scripts (`AgentSession.worktreeSlug`).
-    nonisolated static func branchSlug(for name: String, at date: Date) -> String {
+    /// A filesystem/branch-safe slug from the automation name, timestamped and
+    /// tagged so repeated fires don't collide. ASCII only (accents folded):
+    /// the worktree folder is named after it, and agents' stores mangle other
+    /// scripts (`AgentSession.worktreeSlug`).
+    ///
+    /// The slug is the run's identity everywhere (the guest's refusal echoes
+    /// it, the binding and completion match it), so the minute alone wasn't
+    /// enough: two fires in one minute (Run now while a review still
+    /// fetches) shared it, and a refusal failed the newest while the one that
+    /// failed looked finished (Finding CWE-706, "Same-minute runs share a
+    /// slug, so a refusal fails the newest run and leaves the other looking
+    /// finished"). `tag` starts with a letter, so it never reads as the
+    /// guest's own `-N` worktree suffix.
+    nonisolated static func branchSlug(for name: String, at date: Date, tag: String = runTag()) -> String {
         var out = ""
         var lastDash = false
         for ch in AgentSession.asciiFolded(name).lowercased() {
@@ -2399,7 +2665,13 @@ final class ScheduledAutomationEngine {
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyMMdd-HHmm"
         let stamp = fmt.string(from: date)
-        return (base.isEmpty ? "automation" : String(base)) + "-" + stamp
+        return (base.isEmpty ? "automation" : String(base)) + "-" + stamp + "-" + tag
+    }
+
+    /// Four random characters: a letter, then letters or digits.
+    nonisolated static func runTag() -> String {
+        let letters = Array("abcdefghijklmnopqrstuvwxyz"), alnum = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        return String(letters.randomElement()!) + String((0..<3).map { _ in alnum.randomElement()! })
     }
 
     /// Expand the user's repo path to an absolute guest path. The guest home
@@ -2618,3 +2890,19 @@ enum AutomationDescriber {
         return NSLocalizedString("The session stays open for you to check", comment: "describer")
     }
 }
+
+#if os(macOS)
+extension ACAppDelegate {
+    /// `worktree-error.txt`: the run it belongs to (`run-slug: <slug>` on the
+    /// first line, from an automation run), and the message to show.
+    nonisolated static func splitWorktreeError(_ raw: String) -> (slug: String?, message: String) {
+        let prefix = "run-slug: "
+        guard raw.hasPrefix(prefix) else { return (nil, raw) }
+        let rest = raw.dropFirst(prefix.count)
+        let line = rest.prefix { $0 != "\n" }
+        let slug = line.trimmingCharacters(in: .whitespaces)
+        let message = rest.dropFirst(line.count).drop { $0 == "\n" }
+        return (slug.isEmpty ? nil : slug, String(message))
+    }
+}
+#endif

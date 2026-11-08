@@ -40,6 +40,7 @@ Section index
   §2  Self-hash / hot-upgrade support
   §3  shell-agent   (vsock 5800 guest-initiated pool; exec + pty + views)
   §4  vm-bridge     (127.0.0.1:65534 + unix sockets → host vsock MITM)
+  §4b vsock relay   (/tmp/bromure-vsock.sock → host vsock, for the sandbox)
   §5  claude-token  (vsock 8446, ~/.claude/.credentials.json)
   §6  codex-token   (vsock 8447, ~/.codex/auth.json)
   §7  loopback-relay(vsock 5010, OAuth callback relay)
@@ -54,6 +55,7 @@ import errno
 import fcntl
 import glob
 import hashlib
+import itertools
 import ipaddress
 import json
 import os
@@ -140,6 +142,24 @@ LLM_ENGINE_TCP_PORT = 11434
 # shell-agent pool
 POOL_SIZE = 4
 MAX_REQUEST_SIZE = 10 * 1024 * 1024  # 10 MB
+# The host refuses a shell-channel response this large (AutomationServer's
+# `exchangeJSON`): one past it is never sent.
+MAX_RESPONSE_SIZE = 50 * 1024 * 1024
+# What a captured command's stdout and stderr keep at most, the two together
+# (`_drain`, `_CaptureBudget`). agentd is unconfined and serves every shell and
+# tab: a command printing without end must not take its memory. Two transcript
+# windows (2 x 24 MB, the chat's largest read) fit.
+CAPTURE_LIMIT = 48 * 1024 * 1024
+# How long a capture waits, once its command has exited, for the rest of the
+# output when it has no deadline of its own. Whatever still holds the pipe
+# then is a child the command left behind (`sleep 60 &`): its readers are
+# stopped rather than kept blocked for as long as it lives.
+CAPTURE_EXIT_GRACE = 10.0
+# Most entries a file-browser listing returns (`_file_op` "list"): a directory
+# the workload filled with a million names must not become a million objects.
+FILE_LIST_MAX = 100000
+# What each stream keeps of its own before drawing on the shared budget.
+CAPTURE_RESERVE = 64 * 1024
 
 # paths
 # Overridable for the same reason as HOST_CID above: the two-incarnation boot is
@@ -159,6 +179,14 @@ OPENSHELL_SPEC = os.path.join(META, "openshell-sandbox.json")
 SANDBOX_RUN_DIR = os.environ.get("BROMURE_RUN_DIR", "/run/bromure-sandbox")
 SANDBOX_STATUS = os.path.join(SANDBOX_RUN_DIR, "status.json")
 SANDBOX_CTL = os.path.join(SANDBOX_RUN_DIR, "ctl.sock")
+# bromure-sentryd's own status (`sentry`: waiting / running / unavailable / off).
+SENTRY_STATUS = os.path.join(SANDBOX_RUN_DIR, "sentry.json")
+# The loader runs in its own unit, never inline in a root script with a short
+# timeout: for a kernel the host has no module staged for yet it waits for one
+# (up to BROMURE_SENTRY_WAIT_S), then may build one here (apt + make, minutes).
+SENTRY_UNIT = "bromure-sentryd"
+# The longest that can take: its wait, then apt and make at 900 s each.
+SENTRY_SETTLE_S = 45 + 900 + 900 + 60
 _SANDBOX = {}          # the applied status, or {} when there is no sandbox
 
 
@@ -228,6 +256,10 @@ def _tmux_argv():
     return ["tmux", "-S", socket_path] if socket_path else ["tmux"]
 
 
+# bromure-sandboxd's APT_DEADLINE_S (1800) + APT_STOP_GRACE_S (120), and a margin.
+APT_REPLY_WAIT_S = 1800 + 120 + 60
+
+
 def _sandbox_ctl_request(request, timeout=20.0):
     """One JSON request to bromure-sandboxd; its reply, or None. The reply may
     be larger than one recv (an install's output), so read to the newline."""
@@ -289,6 +321,17 @@ _GIT_SAFE_ENV = {
     "GIT_ASKPASS": "/bin/false",
     "GIT_ALLOW_PROTOCOL": "file",
 }
+
+
+# What a network git call (a review's fetch) may be told to use. Never `file`
+# or `ext`: see `_ws_run`.
+_GIT_NETWORK_PROTOCOLS = frozenset(("https", "ssh"))
+# All a network git call keeps of agentd's environment.
+_GIT_NETWORK_ENV_KEEP = frozenset((
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR",
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+    "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy",
+))
 
 
 class SandboxRoutingError(RuntimeError):
@@ -414,10 +457,21 @@ def _ws_run(args, capture_output=False, text=True, timeout=None, cwd=None,
         # the caller's env win, because the caller's env losing to the hardening
         # is the behaviour that protects every other call site -- and because
         # `git_protocols=` is grep-able, which "it works if you set the right
-        # variable" is not. `file` stays in the set regardless; `ext` is never
-        # added, since `ext::` is arbitrary command execution.
+        # variable" is not.
+        #
+        # The list REPLACES `file`, never adds to it. GIT_ALLOW_PROTOCOL is a
+        # whitelist that overrides `protocol.file.allow=never`, so keeping
+        # `file` in a network fetch's set let the repository's own config run
+        # a program: `remote.origin.uploadpack=<script>` on a file origin, or
+        # an `url.file://….insteadOf=https://…` rewrite of an https one, both
+        # exec'd locally (measured on git 2.43). `ext` (arbitrary command
+        # execution) and `file` are refused outright.
         if git_protocols:
-            env["GIT_ALLOW_PROTOCOL"] = "file:" + git_protocols
+            allowed = git_protocols.split(":")
+            if not allowed or any(p not in _GIT_NETWORK_PROTOCOLS for p in allowed):
+                raise ValueError("git_protocols may only name %s, not %r"
+                                 % ("/".join(sorted(_GIT_NETWORK_PROTOCOLS)), git_protocols))
+            env["GIT_ALLOW_PROTOCOL"] = git_protocols
     # The caller's own values win: this supplies a default, it does not override.
     for key, value in _ca_trust_for_exec().items():
         env.setdefault(key, value)
@@ -462,18 +516,37 @@ def _ws_run(args, capture_output=False, text=True, timeout=None, cwd=None,
             "up -- and if the command genuinely must not be confined, say so "
             "through _run_unconfined(args, reason=...)." % (args[:2],))
     if not _SANDBOX.get("control_socket"):
-        run_env = dict(os.environ)
+        # A network git call gets the git-safety variables and the few it
+        # needs to reach the network, not agentd's whole environment (any
+        # GIT_* there — GIT_SSH_COMMAND, GIT_CONFIG_* — would undo the flags).
+        if git_protocols:
+            run_env = {k: v for k, v in os.environ.items() if k in _GIT_NETWORK_ENV_KEEP}
+        else:
+            run_env = dict(os.environ)
         run_env.update(env)
+        # A plain capture keeps its output to CAPTURE_LIMIT, as the confined
+        # path below does (`subprocess.run` would hold all of it).
+        if capture_output and stdout is None and stderr is None and not kwargs:
+            return _run_captured(args, text=text, timeout=timeout, cwd=cwd, check=check,
+                                 env=run_env if env else None)
         return subprocess.run(args, capture_output=capture_output, text=text,
                               timeout=timeout, cwd=cwd, check=check,
                               stdout=stdout, stderr=stderr,
                               env=run_env if env else None, **kwargs)
 
-    def _sink(requested, fallback_pipe):
+    def _sink(requested, fallback_pipe, merge_into=None):
         """(child_fd, read_fd) for one output stream."""
         if requested is None or requested is subprocess.PIPE or capture_output:
             return fallback_pipe
-        if isinstance(requested, int):
+        # subprocess's own markers are negative ints, not descriptors:
+        # `os.dup(DEVNULL)` raised EBADF before the supervisor was asked, so
+        # every sandboxed call passing `_DEVNULL` (the review base fetch, its
+        # `_commit_exists`, worktree checks) died, taking its thread along.
+        if requested == subprocess.DEVNULL:
+            return os.open(os.devnull, os.O_WRONLY), None
+        if requested == subprocess.STDOUT and merge_into is not None:
+            return os.dup(merge_into), None
+        if isinstance(requested, int) and requested >= 0:
             return os.dup(requested), None
         if hasattr(requested, "fileno"):
             return os.dup(requested.fileno()), None
@@ -482,7 +555,7 @@ def _ws_run(args, capture_output=False, text=True, timeout=None, cwd=None,
     out_r, out_w = os.pipe()
     err_r, err_w = os.pipe()
     out_child, out_read = _sink(stdout, (out_w, out_r))
-    err_child, err_read = _sink(stderr, (err_w, err_r))
+    err_child, err_read = _sink(stderr, (err_w, err_r), merge_into=out_child)
     if out_child is not out_w:
         os.close(out_w)
         os.close(out_r)
@@ -490,6 +563,16 @@ def _ws_run(args, capture_output=False, text=True, timeout=None, cwd=None,
         os.close(err_w)
         os.close(err_r)
     devnull = os.open(os.devnull, os.O_RDONLY)
+    # The pipes are read WHILE the supervisor runs the command. Read after its
+    # reply, a command writing more than a pipe holds (64 KiB) blocked on the
+    # write, never exited, so the supervisor never replied: every confined
+    # command with a large output timed out with 126 -- a session's chat could
+    # never load a real transcript under a sandbox (an unconfined run is
+    # `subprocess.run`, which reads as it waits).
+    budget = _CaptureBudget(CAPTURE_LIMIT)
+    out_reader = _drain_async(out_read, budget) if out_read is not None else None
+    err_reader = _drain_async(err_read, budget) if err_read is not None else None
+    deadline = None if timeout is None else time.monotonic() + timeout
     try:
         reply = _sandbox_exec(args, cwd=cwd, env=env,
                               fds=[devnull, out_child, err_child],
@@ -500,8 +583,12 @@ def _ws_run(args, capture_output=False, text=True, timeout=None, cwd=None,
                 os.close(fd)
             except OSError:
                 pass
-    stdout = _drain(out_read) if out_read is not None else b""
-    stderr = _drain(err_read) if err_read is not None else b""
+    # The command is done; a child it left behind can still hold the pipes.
+    out, err = _collect_after_exit((out_reader, err_reader), deadline)
+    if out is None or err is None:
+        raise subprocess.TimeoutExpired(args, timeout if timeout is not None else CAPTURE_EXIT_GRACE)
+    stdout, out_cut = out
+    stderr, err_cut = err
     # A command the supervisor refused, or one whose confined child died before
     # `execvpe`, produced a bare 127 with empty output. On the first
     # `run_as_user: sandbox` workspace that made every command look like
@@ -525,19 +612,244 @@ def _ws_run(args, capture_output=False, text=True, timeout=None, cwd=None,
         stdout = stdout.decode("utf-8", "replace")
         stderr = stderr.decode("utf-8", "replace")
     result = subprocess.CompletedProcess(args, code, stdout, stderr)
+    # Output past CAPTURE_LIMIT was dropped: callers that ship it say so.
+    result.truncated = out_cut or err_cut
     if check and code != 0:
         raise subprocess.CalledProcessError(code, args, stdout, stderr)
     return result
 
 
-def _drain(fd):
+def _exec_response_bytes(response):
+    """An exec reply, encoded; one the host would refuse (MAX_RESPONSE_SIZE)
+    becomes an error saying so, not a reply that fails the whole channel
+    exchange. Measured before it is built: JSON escaping can grow output that
+    fit CAPTURE_LIMIT sixfold (a NUL is `\\u0000`), and building that to find
+    out held a gigabyte."""
+    return _shell_reply_bytes(response, lambda: {
+        "stdout": "",
+        "stderr": "bromure: the command's output is too large to return "
+                  "(over %d MiB as JSON)\n" % (MAX_RESPONSE_SIZE >> 20),
+        "exit_code": -1,
+        "truncated": True,
+    })
+
+
+def _shell_reply_bytes(response, too_large):
+    """`response` as the shell channel sends it, or `too_large()` when its
+    JSON would reach MAX_RESPONSE_SIZE (the host refuses it). Never builds the
+    oversized text: `_json_size` counts it a slice at a time and stops at the
+    limit."""
+    if _json_size(response, MAX_RESPONSE_SIZE) >= MAX_RESPONSE_SIZE:
+        return json.dumps(too_large()).encode("utf-8")
+    return json.dumps(response).encode("utf-8")
+
+
+# How much of a string `_json_size` escapes at once: at most 12 bytes a
+# character come out (an astral one as two \\u escapes), so 12 MB at a time.
+_JSON_SIZE_SLICE = 1024 * 1024
+
+
+def _json_size(obj, limit):
+    """len(json.dumps(obj)) -- default separators, ASCII escaping -- without
+    building it; once the count passes `limit` it stops and returns more than
+    `limit`. Strings are escaped a slice at a time with json's own escaper,
+    so the count is exact and the escaped text never exists whole."""
+    if isinstance(obj, str):
+        total = 2
+        for i in range(0, len(obj), _JSON_SIZE_SLICE):
+            total += len(_json_escape(obj[i:i + _JSON_SIZE_SLICE])) - 2
+            if total > limit:
+                return total
+        return total
+    if isinstance(obj, dict):
+        total = 2 + max(0, 2 * (len(obj) - 1))            # {} and ", "
+        for k, v in obj.items():
+            key = k if isinstance(k, str) else json.dumps(k) if not isinstance(k, bool) else str(k).lower()
+            total += _json_size(str(key), limit - total) + 2   # ": "
+            if total > limit:
+                return total
+            total += _json_size(v, limit - total)
+            if total > limit:
+                return total
+        return total
+    if isinstance(obj, (list, tuple)):
+        total = 2 + max(0, 2 * (len(obj) - 1))
+        for v in obj:
+            total += _json_size(v, limit - total)
+            if total > limit:
+                return total
+        return total
+    return len(json.dumps(obj))
+
+
+_json_escape = json.encoder.encode_basestring_ascii
+
+
+def _run_captured(args, text=True, timeout=None, cwd=None, check=False, env=None):
+    """`subprocess.run(args, capture_output=True, …)`, with stdout and stderr
+    kept to CAPTURE_LIMIT together (`_drain`); `.truncated` says some was dropped.
+    Decodes as the confined path does (UTF-8, invalid bytes replaced)."""
+    out_r, out_w = os.pipe()
+    err_r, err_w = os.pipe()
+    try:
+        # A session of its own: on a timeout the whole group goes, including
+        # what it left running in the background (`sleep 60 &` holding the
+        # pipes), not just a shell that has already exited.
+        p = subprocess.Popen(args, stdout=out_w, stderr=err_w, cwd=cwd, env=env,
+                             start_new_session=True)
+    except BaseException:
+        for fd in (out_r, err_r):
+            os.close(fd)
+        raise
+    finally:
+        os.close(out_w)
+        os.close(err_w)
+    budget = _CaptureBudget(CAPTURE_LIMIT)
+    out_reader = _drain_async(out_r, budget)
+    err_reader = _drain_async(err_r, budget)
+    deadline = None if timeout is None else time.monotonic() + timeout
+
+    def left():
+        return None if deadline is None else max(0.0, deadline - time.monotonic())
+    try:
+        p.wait(timeout=left())
+        # Its output ends when the last writer goes (a child it left behind
+        # can hold the pipe): within the same deadline.
+        out, err = _collect_after_exit((out_reader, err_reader), deadline)
+        if out is None or err is None:
+            raise subprocess.TimeoutExpired(args, timeout if timeout is not None else CAPTURE_EXIT_GRACE)
+    except subprocess.TimeoutExpired:
+        # As `subprocess.run`: kill it and raise -- its whole group, and the
+        # readers stopped either way (a child that left the group can still
+        # hold the pipes): no thread or descriptor outlives the request.
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.kill()
+        p.wait()
+        out_reader.cancel()
+        err_reader.cancel()
+        raise
+    (stdout, out_cut), (stderr, err_cut) = out, err
+    if text:
+        stdout = stdout.decode("utf-8", "replace")
+        stderr = stderr.decode("utf-8", "replace")
+    result = subprocess.CompletedProcess(args, p.returncode, stdout, stderr)
+    result.truncated = out_cut or err_cut
+    if check and p.returncode != 0:
+        raise subprocess.CalledProcessError(p.returncode, args, stdout, stderr)
+    return result
+
+
+def _collect_after_exit(readers, deadline):
+    """The readers' results once the command has exited: within its deadline
+    (at least half a second, for what was still in the pipe), or
+    CAPTURE_EXIT_GRACE without one. A reader still blocked then -- something
+    left behind holds its pipe -- is stopped, and both results are None."""
+    if deadline is None:
+        end = time.monotonic() + CAPTURE_EXIT_GRACE
+    else:
+        end = max(deadline, time.monotonic() + 0.5)
+    results = []
+    for reader in readers:
+        if reader is None:
+            results.append((b"", False))
+            continue
+        results.append(reader(max(0.0, end - time.monotonic())))
+    if any(r is None for r in results):
+        for reader in readers:
+            if reader is not None:
+                reader.cancel()
+        return None, None
+    return results[0], results[1]
+
+
+def _drain_async(fd, budget=None):
+    """Start reading `fd` to EOF on a thread; the returned call waits for it
+    and gives `_drain`'s (bytes, truncated). `result(timeout)` gives None if
+    the reading isn't done by then; `result.cancel()` stops the reading (the
+    thread ends and closes `fd` within a poll interval) and waits for it."""
+    box = {}
+    stop = threading.Event()
+    t = threading.Thread(target=lambda: box.__setitem__("data", _drain(fd, budget=budget, stop=stop)),
+                         daemon=True)
+    t.start()
+
+    def result(timeout=None):
+        t.join(timeout)
+        if t.is_alive():
+            return None
+        return box.get("data", (b"", False))
+
+    def cancel():
+        stop.set()
+        t.join()
+    result.cancel = cancel
+    return result
+
+
+# How often a stoppable `_drain` looks up from a pipe nobody writes to.
+_DRAIN_POLL_MS = 250
+
+
+class _CaptureBudget(object):
+    """What a command's two streams may keep between them, past each one's
+    CAPTURE_RESERVE: each up to CAPTURE_LIMIT on its own held twice that."""
+
+    def __init__(self, total):
+        self._left = total
+        self._lock = threading.Lock()
+
+    def take(self, n):
+        """Up to `n` more bytes: how many may be kept."""
+        with self._lock:
+            n = min(n, self._left)
+            self._left -= n
+            return n
+
+
+def _drain(fd, limit=None, budget=None, stop=None):
+    """Read `fd` to EOF: (its first `limit` bytes -- fewer if a `budget`
+    shared with the command's other stream runs out first -- and whether
+    there was more).
+
+    Past the limit (CAPTURE_LIMIT) the rest is still read, and dropped: the
+    writer must never block on a full pipe (see `_ws_run`), and agentd must
+    never hold what a command prints without end. With `stop`, it also ends
+    once that is set, even with a writer still holding the pipe.
+    """
+    if limit is None:
+        limit = CAPTURE_LIMIT
     chunks = []
+    kept = 0
+    truncated = False
+    poller = None
+    if stop is not None:
+        poller = select.poll()
+        poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
     try:
         while True:
+            if poller is not None:
+                if stop.is_set():
+                    break
+                if not poller.poll(_DRAIN_POLL_MS):
+                    continue
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
-            chunks.append(chunk)
+            room = max(limit - kept, 0)
+            if budget is not None:
+                # Its first CAPTURE_RESERVE bytes are its own: a short error
+                # on stderr survives a stdout that took the whole budget.
+                own = min(room, len(chunk), max(CAPTURE_RESERVE - kept, 0))
+                room = own + budget.take(min(room, len(chunk)) - own)
+            if len(chunk) > room:
+                truncated = True
+                chunk = chunk[:room]
+            if chunk:
+                chunks.append(chunk)
+                kept += len(chunk)
     except OSError:
         pass
     finally:
@@ -545,7 +857,7 @@ def _drain(fd):
             os.close(fd)
         except OSError:
             pass
-    return b"".join(chunks)
+    return b"".join(chunks), truncated
 
 
 class _SandboxPty(object):
@@ -659,6 +971,21 @@ def _ws_popen(args, cwd=None, env=None, stdout=None, stderr=None, stdin=None):
     return _WsProcess(args, cwd, env, fd)
 
 
+def _confined_env(env, pty):
+    """The environment a confined command runs with. A non-interactive one
+    (the host's `vm exec`, a workspace command) also gets $TMUX naming the
+    sandbox's tmux server, as tmux gives its own panes: the host's commands
+    run a bare `tmux` (tab liveness, captures, the transcript a tab pinned),
+    and under a sandbox there is no server on the default socket -- every
+    such command failed, and a session's chat never found its transcript.
+    Not for a pty: an interactive shell's `tmux attach` would refuse to nest."""
+    env = dict(env or {})
+    socket_path = _SANDBOX.get("tmux_socket")
+    if not pty and socket_path and "TMUX" not in env:
+        env["TMUX"] = "%s,0,0" % socket_path
+    return env
+
+
 def _sandbox_exec(argv, cwd=None, env=None, fds=(), pty=False, timeout=None):
     """Hand argv and its descriptors to the supervisor. Blocks until it exits."""
     try:
@@ -666,7 +993,7 @@ def _sandbox_exec(argv, cwd=None, env=None, fds=(), pty=False, timeout=None):
         c.settimeout(timeout if timeout else None)
         c.connect(SANDBOX_CTL)
         payload = json.dumps({"op": "exec", "argv": list(argv),
-                              "cwd": cwd, "env": env or {},
+                              "cwd": cwd, "env": _confined_env(env, pty),
                               "pty": bool(pty)}).encode()
         socket.send_fds(c, [payload], list(fds))
         data = b""
@@ -692,7 +1019,18 @@ def _sandbox_exec(argv, cwd=None, env=None, fds=(), pty=False, timeout=None):
 _SANDBOX_READY = threading.Event()
 
 
-def sandbox_gate(timeout=90.0):
+# bromure-sandboxd's hard-sentry hold lasts at most this (SENTRY_SETTLE_S),
+# plus a margin for the supervisor to start the server after it.
+_SENTRY_HOLD_MAX_S = 45 + 900 + 900 + 60 + 60
+
+
+def _sentry_held():
+    """bromure-sandboxd is holding the workload for a required sentry. Read
+    fresh each time: a cached status would hold forever once it said so."""
+    return bool(_load_sandbox_status().get("sentry_hold"))
+
+
+def sandbox_gate(timeout=90.0, through_sentry_hold=False):
     """Block until the sandbox is in place, for anything that touches the
     workspace. Returns (ok, reason).
 
@@ -738,13 +1076,25 @@ def sandbox_gate(timeout=90.0):
     if _SANDBOX_READY.is_set():
         return True, None
 
-    deadline = time.time() + timeout
+    # A hard-sentry hold (Finding CWE-670, "Hard-sentry hold fails unattended
+    # boots at 180s while the module is still loading"): the supervisor
+    # publishes its socket paths before the sentry settles but serves no
+    # workload until it does, so a published `tmux_socket` isn't a server
+    # yet — waited out here instead of refused with 126 by the supervisor.
+    # An interactive attach (a terminal pane) waits through the whole hold,
+    # which the supervisor bounds itself; anything else keeps `timeout`.
+    started = time.time()
+    deadline = started + timeout
     strict_ok = supervisor_ok = False
-    while time.time() < deadline:
+    held = False
+    while time.time() < deadline or (through_sentry_hold and held
+                                      and time.time() < started + _SENTRY_HOLD_MAX_S):
         strict_ok = (not strict_sandbox_requested()) or strict_sandbox_applied()
+        held = openshell_requested() and _sentry_held()
         supervisor_ok = (not openshell_requested()
-                         or bool(_SANDBOX.get("tmux_socket")
-                                 or _load_sandbox_status().get("tmux_socket")))
+                         or (not held
+                             and bool(_SANDBOX.get("tmux_socket")
+                                      or _load_sandbox_status().get("tmux_socket"))))
         if strict_ok and supervisor_ok:
             _SANDBOX_READY.set()
             return True, None
@@ -754,9 +1104,11 @@ def sandbox_gate(timeout=90.0):
     # Name the half that is missing. "still starting" on its own sent a whole
     # round looking at the wrong daemon.
     waiting_for = []
+    if held:
+        waiting_for.append("the kernel sentry to load (requirement: hard)")
     if not strict_ok:
         waiting_for.append("the strict revocation (%s)" % STRICT_DONE)
-    if not supervisor_ok:
+    if not supervisor_ok and not held:
         waiting_for.append("the sandbox supervisor (%s)"
                            % (_SANDBOX.get("degraded_reason")
                               or _SANDBOX.get("server_error") or "no status yet"))
@@ -778,19 +1130,29 @@ def ensure_sandbox_server(reason="", timeout=20.0):
         return False
     if _has_session():
         return True
-    reply = _sandbox_ctl("start")
-    if reply is None or not reply.get("ok"):
-        log("sandbox", "supervisor would not start a server%s: %s"
-            % (" (%s)" % reason if reason else "",
-               (reply or {}).get("reason", "no reply")))
-        return False
-    _load_sandbox_status()
     deadline = time.time() + timeout
+    # Asked again while the deadline lasts: a start that loses to another one
+    # in flight (the hard-sentry settle starting the server at the same
+    # moment) is answered once that one is done — a one-shot ask returned
+    # False, and create_session then never sent session_ready.
+    while True:
+        reply = _sandbox_ctl("start")
+        if reply is not None and reply.get("ok"):
+            break
+        if _has_session():
+            return True
+        if time.time() >= deadline:
+            log("sandbox", "supervisor would not start a server%s: %s"
+                % (" (%s)" % reason if reason else "",
+                   (reply or {}).get("reason", "no reply")))
+            return False
+        time.sleep(1.0)
+    _load_sandbox_status()
     while time.time() < deadline:
         if _has_session():
             return True
         time.sleep(0.2)
-    return False
+    return _has_session()
 # New shells (the initial window + plain new-tab) open here. Without an
 # explicit -c, tmux windows inherit the server's start directory, which
 # under systemd is "/" — so pin it to the user's home.
@@ -1247,8 +1609,12 @@ def _file_op(spec):
             return {"error": "path must be absolute", "exit_code": 1}
         if op == "list":
             entries = []
+            truncated = False
             with os.scandir(path) as it:
                 for e in it:
+                    if len(entries) >= FILE_LIST_MAX:
+                        truncated = True
+                        break
                     try:
                         st = e.stat(follow_symlinks=False)
                         isdir = e.is_dir(follow_symlinks=True)
@@ -1261,7 +1627,10 @@ def _file_op(spec):
                         "size": int(st.st_size),
                         "mtime": int(st.st_mtime),
                     })
-            return {"entries": entries, "exit_code": 0}
+            reply = {"entries": entries, "exit_code": 0}
+            if truncated:
+                reply["truncated"] = True
+            return reply
         if op == "read":
             offset = int(spec.get("offset", 0) or 0)
             length = int(spec.get("length", FILE_READ_MAX) or FILE_READ_MAX)
@@ -1379,15 +1748,19 @@ def _shell_handle_connection(vsock_sock, replenish_fn):
         # strict sandbox, and the sandboxed agent can't reach the supervisor.
         apt = req.get("apt_install")
         if isinstance(apt, dict):
+            # Longer than the supervisor's own deadline for the whole install
+            # (APT_DEADLINE_S plus its stop grace), so "no reply" never means
+            # "apt is still running": the supervisor always answers first.
             reply = _sandbox_ctl_request({"op": "apt_install",
                                           "packages": apt.get("packages") or []},
-                                         timeout=900.0)
+                                         timeout=APT_REPLY_WAIT_S)
             if reply is None:
                 resp = {"exit_code": 1, "output": "no reply from the sandbox supervisor"}
             else:
                 resp = {"exit_code": int(reply.get("exit_code", 1)),
                         "output": reply.get("output") or reply.get("reason") or ""}
-            resp_data = json.dumps(resp).encode("utf-8")
+            resp_data = _shell_reply_bytes(resp, lambda: {
+                "exit_code": 1, "output": "the install's output is too large to return"})
             vsock_sock.sendall(struct.pack(">I", len(resp_data)) + resp_data)
             return  # finally: close + replenish
         # The host's firewall cut a proxied connection: reset its bridge.
@@ -1412,7 +1785,7 @@ def _shell_handle_connection(vsock_sock, replenish_fn):
                 # first, then block.
                 replenished = True
                 replenish_fn()
-            ready, why = sandbox_gate()
+            ready, why = sandbox_gate(through_sentry_hold=bool(req.get("interactive")))
             if not ready:
                 log("shell", "refusing a workspace request: %s" % why)
                 resp_data = json.dumps({
@@ -1425,7 +1798,8 @@ def _shell_handle_connection(vsock_sock, replenish_fn):
         # Native file op (host file browser) — no shell involved.
         fileop = req.get("file")
         if isinstance(fileop, dict):
-            resp_data = json.dumps(_file_op(fileop)).encode("utf-8")
+            resp_data = _shell_reply_bytes(_file_op(fileop), lambda: {
+                "error": "the reply is too large to return", "exit_code": 1})
             vsock_sock.sendall(struct.pack(">I", len(resp_data)) + resp_data)
             return  # finally: close + replenish (+ version-pinned respawn)
 
@@ -1495,11 +1869,24 @@ def _shell_handle_connection(vsock_sock, replenish_fn):
                 (["/bin/sh", "-c", runnable] if use_shell else runnable),
                 capture_output=True, text=True, timeout=timeout, cwd=workdir
             )
-            response = {
-                "stdout": result.stdout,
-                "stderr": result.stderr,
-                "exit_code": result.returncode,
-            }
+            if getattr(result, "truncated", False):
+                # Cut output is not the command's output: a transcript read
+                # would pass for whole and its offsets for exact. An error,
+                # not part of it.
+                response = {
+                    "stdout": "",
+                    "stderr": "bromure: the command printed more than %d MiB "
+                              "(stdout and stderr together); its output is not "
+                              "returned\n" % (CAPTURE_LIMIT >> 20),
+                    "exit_code": -1,
+                    "truncated": True,
+                }
+            else:
+                response = {
+                    "stdout": result.stdout,
+                    "stderr": result.stderr,
+                    "exit_code": result.returncode,
+                }
             # Additive, and only when there is something to say. This is the one
             # channel that still works when the ATTESTOR is down -- and attestd
             # is what sends `sandbox_status`, so a workspace with no attestor
@@ -1522,7 +1909,7 @@ def _shell_handle_connection(vsock_sock, replenish_fn):
                 "exit_code": -1,
             }
 
-        resp_data = json.dumps(response).encode("utf-8")
+        resp_data = _exec_response_bytes(response)
         resp_hdr = struct.pack(">I", len(resp_data))
         vsock_sock.sendall(resp_hdr + resp_data)
 
@@ -1608,10 +1995,164 @@ BRIDGE_LOG_PATH = "/tmp/bromure-vm-bridge.log"
 
 def _bridge_log(msg):
     try:
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
         with open(BRIDGE_LOG_PATH, "a") as f:
-            f.write(msg + "\n")
+            f.write("%s.%03dZ %s\n" % (stamp, int(now * 1000) % 1000, msg))
     except Exception:
         pass
+
+
+# How long a bridged client waits for the host to accept its vsock connection.
+# The kernel's default connect timeout is 2 s, and the host accepts vsock
+# connections one after another: a burst of parallel clients (docker push, API
+# discovery) queued past 2 s, and each one that did was reset. A slow accept is
+# not a dead host, so the bridge waits it out: a timed-out connect is retried
+# until the deadline. A refused or reset one (nothing listening on that port, or
+# a host restarting its listener) is retried only briefly, so a client of a
+# service the host doesn't run hears so at once.
+BRIDGE_CONNECT_DEADLINE = 30.0
+BRIDGE_CONNECT_ATTEMPT = 15.0
+BRIDGE_REFUSED_RETRY_FOR = 2.0
+BRIDGE_TIMEOUT_ERRNOS = (errno.ETIMEDOUT, errno.EINTR)
+BRIDGE_REFUSED_ERRNOS = (errno.ECONNREFUSED, errno.ECONNRESET)
+# A connect slower than this is logged, so host-side accept lag shows up in the
+# bridge log before it costs anyone a failure.
+BRIDGE_SLOW_CONNECT = 1.0
+
+
+def _vsock_connect(vsock_port, label, deadline=None, attempt=None,
+                   make_socket=None, sleep=time.sleep, clock=time.monotonic):
+    """A vsock connection to the host's `vsock_port`, retried until `deadline`
+    seconds have passed. Raises the last OSError when it runs out."""
+    deadline = BRIDGE_CONNECT_DEADLINE if deadline is None else deadline
+    attempt = BRIDGE_CONNECT_ATTEMPT if attempt is None else attempt
+    if make_socket is None:
+        def make_socket():
+            return socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    started = clock()
+    tries = 0
+    backoff = 0.05
+    while True:
+        tries += 1
+        left = deadline - (clock() - started)
+        host = make_socket()
+        try:
+            if (not _vsock_set_connect_timeout(host, max(0.1, min(attempt, left)))
+                    and not _CONNECT_TIMEOUT_WARNED and hasattr(socket, "AF_VSOCK")
+                    and getattr(host, "family", None) == socket.AF_VSOCK):
+                _CONNECT_TIMEOUT_WARNED.append(True)
+                _bridge_log("[%s] could not set the vsock connect timeout; "
+                            "the kernel's 2 s default applies" % label)
+            host.connect((HOST_CID, vsock_port))
+        except OSError as e:
+            host.close()
+            elapsed = clock() - started
+            if e.errno in BRIDGE_TIMEOUT_ERRNOS:
+                left = deadline - elapsed
+            elif e.errno in BRIDGE_REFUSED_ERRNOS:
+                left = min(deadline, BRIDGE_REFUSED_RETRY_FOR) - elapsed
+            else:
+                raise
+            if left <= backoff:
+                raise
+            _bridge_log("[%s] vsock connect to host:%d attempt %d failed: %s"
+                        "; retrying" % (label, vsock_port, tries, e))
+            sleep(backoff)
+            backoff = min(backoff * 2, 1.0)
+            continue
+        took = clock() - started
+        if took >= BRIDGE_SLOW_CONNECT or tries > 1:
+            _bridge_log("[%s] vsock connect to host:%d took %.2fs (%d attempt%s)"
+                        % (label, vsock_port, took, tries,
+                           "" if tries == 1 else "s"))
+        return host
+
+
+# SO_VM_SOCKETS_CONNECT_TIMEOUT from <linux/vm_sockets.h>: 6 (the _OLD name,
+# which is the only one on 64-bit), taking a native struct timeval. CPython
+# neither names it nor can pass it: socket.setsockopt on an AF_VSOCK socket
+# takes an int and hands the kernel a u64, which it refuses (EINVAL). So the
+# option goes through libc.
+_VSOCK_CONNECT_TIMEOUT_OPT = 6
+_LIBC = []
+_CONNECT_TIMEOUT_WARNED = []
+
+
+def _vsock_set_connect_timeout(sock, seconds):
+    """Set the socket's vsock connect timeout to `seconds`. Best effort: where
+    it can't be set the kernel's 2 s default applies, and the retry loop in
+    _vsock_connect still waits out a slow host."""
+    level = getattr(socket, "AF_VSOCK", None)
+    if level is None or getattr(sock, "family", None) != level:
+        return False
+    try:
+        if not _LIBC:
+            import ctypes
+            _LIBC.append(ctypes.CDLL(None, use_errno=True))
+        import ctypes
+        sec = int(seconds)
+        tv = struct.pack("@ll", sec, int((seconds - sec) * 1000000))
+        rc = _LIBC[0].setsockopt(ctypes.c_int(sock.fileno()), ctypes.c_int(level),
+                                 ctypes.c_int(_VSOCK_CONNECT_TIMEOUT_OPT),
+                                 ctypes.c_char_p(tv), ctypes.c_uint(len(tv)))
+        return rc == 0
+    except Exception:
+        return False
+
+
+# What a client of an HTTP bridge (the proxy, the local LLM engine) reads when
+# the host could not be reached: a proxy error it can show and retry, not a
+# reset. curl prints "CONNECT tunnel failed, response 503"; docker and most HTTP
+# clients retry a 503 with Retry-After.
+BRIDGE_HTTP_LABELS = ("http", "llm")
+
+
+def _bridge_unavailable_reply(reason):
+    body = ("Bromure: the host proxy did not answer (%s). Retry.\n"
+            % reason).encode("utf-8", "replace")
+    return (b"HTTP/1.1 503 Service Unavailable\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Retry-After: 1\r\n"
+            b"Connection: close\r\n"
+            b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n"
+            b"\r\n" + body)
+
+
+def _bridge_refuse(client, label, reason, drain_for=1.0):
+    """End a client the bridge couldn't serve without resetting it.
+
+    Closing a socket with unread bytes in its receive queue sends an RST, and
+    the client's request (the CONNECT line, an agent query) is exactly such
+    bytes. So: answer HTTP clients with a 503, send FIN, read what the client
+    sent until it closes or `drain_for` passes, then close."""
+    try:
+        if label in BRIDGE_HTTP_LABELS:
+            try:
+                client.settimeout(drain_for)
+                client.sendall(_bridge_unavailable_reply(reason))
+            except OSError:
+                pass
+        try:
+            client.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        end = time.monotonic() + drain_for
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                client.settimeout(left)
+                if not client.recv(64 * 1024):
+                    break
+            except OSError:
+                break
+    finally:
+        try:
+            client.close()
+        except OSError:
+            pass
 
 
 class _BridgeConn(object):
@@ -1631,14 +2172,38 @@ _BRIDGES = {}
 _BRIDGES_LOCK = threading.Lock()
 
 
+RELAY_CHUNK = 64 * 1024
+
+
+def _relay(src, dst, on_first=None, moved=None):
+    """Copy bytes from src to dst until src ends; the bytes moved (also kept
+    in `moved[0]` as they go, for a caller that's told of an error).
+
+    Into one buffer, reused: `recv` makes a new 64 KB object for every read,
+    and with a thread per direction of every open connection that churn is
+    spread over glibc's per-thread arenas, which keep what's freed. On glibc
+    2.39, 150 idle connections: 112 MB resident before, 78 MB after.
+    `on_first` sees the first chunk (a copy)."""
+    buf = bytearray(RELAY_CHUNK)
+    view = memoryview(buf)
+    total = 0
+    while True:
+        n = src.recv_into(buf)
+        if not n:
+            return total
+        if on_first is not None:
+            on_first(bytes(view[:n]))
+            on_first = None
+        dst.sendall(view[:n])
+        total += n
+        if moved is not None:
+            moved[0] = total
+
+
 def _bridge_pump(src, dst, conn=None, to_client=False):
     """Copy bytes from src to dst until either side closes."""
     try:
-        while True:
-            chunk = src.recv(64 * 1024)
-            if not chunk:
-                break
-            dst.sendall(chunk)
+        _relay(src, dst)
     except (OSError, ConnectionError):
         pass
     finally:
@@ -1721,12 +2286,13 @@ def _client_preamble(addr):
 def _bridge(client, vsock_port, label, preamble=None):
     """Open a vsock connection to the host, then pump both directions."""
     try:
-        host = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
-        host.connect((HOST_CID, vsock_port))
-    except OSError as e:
+        host = _vsock_connect(vsock_port, label)
+    except Exception as e:
+        # Any failure, not only OSError: an unrefused client would be closed
+        # with its request unread, which is the reset this replaces.
         _bridge_log("[%s] vsock connect to host:%d failed: %s"
                     % (label, vsock_port, e))
-        client.close()
+        _bridge_refuse(client, label, "connect failed")
         return
 
     if preamble:
@@ -1739,8 +2305,8 @@ def _bridge(client, vsock_port, label, preamble=None):
             # half-written line is the one state nobody can parse.
             _bridge_log("[%s] could not write the client preamble: %s"
                         % (label, e))
-            client.close()
             host.close()
+            _bridge_refuse(client, label, "preamble not sent")
             return
 
     conn = _BridgeConn(client, host)
@@ -1877,6 +2443,216 @@ def bridge_llm_engine_service():
             target=_bridge, args=(conn, LLM_ENGINE_VSOCK_PORT, "llm"),
             daemon=True).start()
 
+
+
+# ─────────────── §4b vsock relay (for what the sandbox confines) ────────────
+# Under an OpenShell sandbox the workload's seccomp filter refuses AF_VSOCK, as
+# OpenShell's own does: with it, a confined process could reach every port the
+# host listens on -- the shell pool (5800) whose connections carry the host's
+# commands, the attestor (5840), the sentry's stream (5841) -- and pose as the
+# guest's own services. A few of the helpers the agent starts still have to
+# reach the host: its Bromure MCP servers and the plan driver. They ask agentd,
+# which runs outside the sandbox, over this socket:
+#
+#     client → "bromure-vsock <port>\n"
+#     agentd → "ok\n", then the bytes both ways, unchanged
+#            → "err <reason>\n", then closes
+#
+# Only the ports in VSOCK_RELAY_PORTS. That adds nothing a confined process
+# couldn't already say on those ports: the host tells MCP callers apart by what
+# is in the stream (the hello line), never by where the connection came from.
+# Outside a sandbox the helpers open AF_VSOCK themselves and never come here.
+#
+# Mode 0666 in /tmp, like the ssh-agent socket next to it: the confined
+# workload may run under a uid of its own. Whoever could replace this socket
+# could only intercept its own helpers' traffic -- every client is a process
+# the workload started.
+VSOCK_RELAY_PATH = "/tmp/bromure-vsock.sock"
+# The browser, task-board, plan-stream, automations, infrastructure, delegation
+# and Switchboard channels (SessionDisk's *VsockPort; a test keeps them equal).
+VSOCK_RELAY_PORTS = frozenset((5830, 5831, 5832, 5833, 5834, 5835, 5836))
+VSOCK_RELAY_HEADER_MAX = 64
+VSOCK_RELAY_HEADER_TIMEOUT = 5.0
+# At most this many relay clients at once, each holding two threads, a host
+# connection and two descriptors: the socket is open to the workload, and
+# agentd's threads and descriptors also serve the shell pool and every tab.
+# Each agent tab keeps about five MCP connections, so this is ~25 agents.
+# One more is answered "err busy" before anything is opened for it.
+VSOCK_RELAY_MAX_CLIENTS = 128
+# A relayed connection with no byte either way for this long is closed. The
+# shims and the plan driver reconnect on a drop (and an MCP call in flight
+# sends its reply long before this), so it costs a quiet tab nothing.
+VSOCK_RELAY_IDLE = 30 * 60.0
+# How often a relay pump wakes to look at the idle clock.
+VSOCK_RELAY_TICK = 30.0
+
+
+def _vsock_relay_port(conn):
+    """The port a relay client asks for, or None for a malformed request."""
+    conn.settimeout(VSOCK_RELAY_HEADER_TIMEOUT)
+    line = b""
+    while not line.endswith(b"\n"):
+        if len(line) >= VSOCK_RELAY_HEADER_MAX:
+            return None
+        b = conn.recv(1)   # one at a time: nothing past the line is ours
+        if not b:
+            return None
+        line += b
+    conn.settimeout(None)
+    parts = line.decode("ascii", "replace").split()
+    if len(parts) != 2 or parts[0] != "bromure-vsock" or not parts[1].isdigit():
+        return None
+    return int(parts[1])
+
+
+def _vsock_relay_handle(conn, connect=None):
+    """Serve one relay client: check its port, connect, then splice."""
+    if connect is None:
+        def connect(port):
+            return _vsock_connect(port, "relay:%d" % port)
+    host = None
+    try:
+        try:
+            port = _vsock_relay_port(conn)
+        except OSError:
+            port = None
+        if port is None:
+            _bridge_log("[relay] malformed request")
+            _vsock_relay_reply(conn, b"err malformed request\n")
+            return
+        if port not in VSOCK_RELAY_PORTS:
+            _bridge_log("[relay] refused host port %d" % port)
+            _vsock_relay_reply(conn, b"err port not relayed\n")
+            return
+        try:
+            host = connect(port)
+        except Exception as e:
+            _bridge_log("[relay] vsock connect to host:%d failed: %s" % (port, e))
+            _vsock_relay_reply(conn, b"err host unreachable\n")
+            return
+        try:
+            conn.sendall(b"ok\n")
+        except OSError:
+            return
+        _vsock_relay_splice(conn, host)
+    finally:
+        for sock in (host, conn):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+
+def _vsock_relay_splice(conn, host, idle=None, tick=None):
+    """Relay both ways until both sides have ended, or nothing has moved for
+    `idle` seconds (VSOCK_RELAY_IDLE). An end of stream is passed on as a
+    half-close, as `_bridge_pump` does (a shim sends its request, shuts its
+    side, and reads the reply). On idle or an error both sockets are shut
+    down, which also frees a send blocked on a peer that stopped reading."""
+    idle = VSOCK_RELAY_IDLE if idle is None else idle
+    tick = min(VSOCK_RELAY_TICK if tick is None else tick, idle)
+    last = [time.monotonic()]
+    done = threading.Event()
+    lock = threading.Lock()
+    ended = [0]
+
+    def cut():
+        done.set()
+        for sock in (conn, host):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def stale():
+        return time.monotonic() - last[0] >= idle
+
+    def pump(src, dst):
+        buf = bytearray(RELAY_CHUNK)
+        view = memoryview(buf)
+        poller = select.poll()
+        poller.register(src, select.POLLIN | select.POLLHUP | select.POLLERR)
+        try:
+            while not done.is_set():
+                if not poller.poll(int(tick * 1000)):
+                    if stale():
+                        cut()
+                        return
+                    continue
+                n = src.recv_into(buf)
+                if not n:
+                    try:
+                        dst.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    break
+                last[0] = time.monotonic()
+                dst.sendall(view[:n])
+                last[0] = time.monotonic()
+        except (OSError, ValueError):
+            cut()
+            return
+        # This side has ended; the other may still be talking. Watch the idle
+        # clock for it (no third thread) until it ends too.
+        with lock:
+            ended[0] += 1
+            if ended[0] == 2:
+                done.set()
+        while not done.wait(tick):
+            if stale():
+                cut()
+
+    # A send bounded too: with both peers sending and neither reading, both
+    # pumps would sit in `sendall` with no one looking at the clock. Reads
+    # only follow a poll that saw data, so this timeout never ends one.
+    for sock in (conn, host):
+        sock.settimeout(idle)
+    t = threading.Thread(target=pump, args=(conn, host), daemon=True)
+    t.start()
+    pump(host, conn)
+    t.join()
+
+
+def _vsock_relay_reply(conn, line):
+    try:
+        conn.sendall(line)
+    except OSError:
+        pass
+
+
+def vsock_relay_service(path=None):
+    path = path or VSOCK_RELAY_PATH
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(path)
+    os.chmod(path, 0o666)
+    s.listen(16)
+    _bridge_log("[relay] listening on %s" % path)
+    slots = threading.BoundedSemaphore(VSOCK_RELAY_MAX_CLIENTS)
+    while True:
+        conn, _addr = s.accept()
+        if not slots.acquire(blocking=False):
+            # Full: refused here, on the accepting thread, before any thread
+            # or host connection exists for it.
+            _bridge_log("[relay] %d clients already: refused one" % VSOCK_RELAY_MAX_CLIENTS)
+            try:
+                conn.settimeout(0.5)
+                conn.sendall(b"err busy\n")
+            except OSError:
+                pass
+            conn.close()
+            continue
+
+        def serve(conn=conn):
+            try:
+                _vsock_relay_handle(conn)
+            finally:
+                slots.release()
+        threading.Thread(target=serve, daemon=True).start()
 
 # ─────────────────── §5 claude-token (vsock 8446, credentials) ──────────────
 # Connects to the host over vsock and answers read/write RPCs against
@@ -2208,26 +2984,20 @@ def _loopback_connect(port):
 
 
 def _loopback_pipe(src, dst, label=None):
-    total = 0
-    first = True
+    moved = [0]
+
+    def first_line(chunk):
+        head = chunk.split(b"\r\n", 1)[0][:160].decode("latin1", "replace")
+        _loopback_log("%s first line: %r" % (label, head))
+
     try:
-        while True:
-            chunk = src.recv(65536)
-            if not chunk:
-                break
-            if first and label:
-                head = chunk.split(b"\r\n", 1)[0][:160].decode("latin1",
-                                                               "replace")
-                _loopback_log("%s first line: %r" % (label, head))
-                first = False
-            total += len(chunk)
-            dst.sendall(chunk)
+        _relay(src, dst, on_first=first_line if label else None, moved=moved)
     except OSError as exc:
         if label:
-            _loopback_log("%s pipe error after %dB: %s" % (label, total, exc))
+            _loopback_log("%s pipe error after %dB: %s" % (label, moved[0], exc))
     finally:
         if label:
-            _loopback_log("%s done, %dB" % (label, total))
+            _loopback_log("%s done, %dB" % (label, moved[0]))
         try:
             dst.shutdown(socket.SHUT_WR)
         except OSError:
@@ -2778,8 +3548,12 @@ def _sp(s):
 
 # ── atomic outbox publishing ────────────────────────────────────────────────
 def _atomic_publish(tmp_name, final_name, content):
-    """Write content to OUTBOX/tmp_name then mv -f to OUTBOX/final_name."""
-    tmp = os.path.join(OUTBOX, tmp_name)
+    """Write content to a temp file then mv -f to OUTBOX/final_name.
+
+    The temp name is this writer's own: threads publishing at once (two
+    automation runs refused together) shared one, so one could rename the
+    other's half-written file into place."""
+    tmp = os.path.join(OUTBOX, "%s.%d.%d" % (tmp_name, os.getpid(), threading.get_ident()))
     dst = os.path.join(OUTBOX, final_name)
     try:
         with open(tmp, "w") as f:
@@ -2790,12 +3564,32 @@ def _atomic_publish(tmp_name, final_name, content):
         return False
 
 
+# One-shot reports the host reads and deletes get a file each: a shared name
+# kept only the last of two published together, and the host's delete could
+# remove one it never read (Finding CWE-362, "Concurrent guest refusals share
+# one worktree-error file, so one run stays a finished review").
+_ONE_SHOT_SEQ = itertools.count()
+
+
+def _one_shot_name(stem):
+    return "%s-%d-%d-%d.txt" % (stem, time.time_ns(), os.getpid(), next(_ONE_SHOT_SEQ))
+
+
 def docker_err(msg):
-    _atomic_publish(".docker-error.tmp", "docker-error.txt", msg)
+    _atomic_publish(".docker-error.tmp", _one_shot_name("docker-error"), msg)
+
+
+# The automation run a refusal belongs to (set by _automation_run): its slug
+# rides on the error's first line, so the host marks that run failed rather
+# than leaving it "launched" (Finding CWE-670, "A review whose base cannot be
+# fetched is recorded as a successful launch").
+_RUN_CTX = threading.local()
 
 
 def worktree_err(msg):
-    _atomic_publish(".worktree-error.tmp", "worktree-error.txt", msg)
+    slug = getattr(_RUN_CTX, "slug", None)
+    _atomic_publish(".worktree-error.tmp", _one_shot_name("worktree-error"),
+                    ("run-slug: %s\n" % slug if slug else "") + msg)
 
 
 def docker_run_status(state, image, done, total):
@@ -2994,6 +3788,11 @@ def _worktree_include(main_root, wt_dir):
 # One branch per line ("wt/<slug>"): the host's automation runs.
 _RETIRED_WORKTREES = "/mnt/bromure-meta/retired-worktrees.txt"
 
+# At most this many worktree tabs come back per repo per boot (the newest
+# registered): each one starts an agent, and a registry left full of old
+# branches must not bring back dozens of them at once and exhaust the guest.
+_WT_RESTORE_MAX = 6
+
 
 def _restore_worktrees(repo_root, repo_name):
     """Reboot restore: re-open a tab for each registered worktree of this repo
@@ -3029,11 +3828,14 @@ def _restore_worktrees(repo_root, repo_name):
     open_branches = set(
         _capture([*_tmux_argv(), "list-windows", "-t", TMUX_S, "-F",
                   "#{@worktree}"]).splitlines())
-    for r_branch, r_parent, r_display, r_tool in rows:
+    restored = 0
+    for r_branch, r_parent, r_display, r_tool in reversed(rows):
         if not r_branch:
             continue
         if r_branch in open_branches:   # already open
             continue
+        if restored >= _WT_RESTORE_MAX:
+            break
         wdir = _worktree_dir_for_branch(repo_root, r_branch)
         if not wdir or not os.path.isdir(wdir):   # git worktree gone
             continue
@@ -3050,6 +3852,7 @@ def _restore_worktrees(repo_root, repo_name):
         _set_window_option(win, "@root_repo", repo_root)
         _set_window_option(win, "@label", r_tool)
         _set_window_option(win, "@display", r_display)
+        restored += 1
 
 
 # Per-tool CLI flags that make an unattended run skip the tool's interactive
@@ -3644,8 +4447,10 @@ _CODEX_STATUS_HOOKS = [
     ("PostToolUse", "*", "working"),
     ("PermissionRequest", "*", "needsInput"),
     ("Stop", None, "done"),
-    ("Interrupt", None, "done"),     # Esc — no Stop follows
-    ("SessionEnd", None, "done"),
+    # Esc (no Stop follows) and the session ending: idle at the prompt, not a
+    # finished turn -- an automation run or a task stays open to resume.
+    ("Interrupt", None, "idle"),
+    ("SessionEnd", None, "idle"),
 ]
 _CODEX_HOOKS_BEGIN = "# >>> bromure-status-hooks (managed)"
 _CODEX_HOOKS_END = "# <<< bromure-status-hooks"
@@ -4620,6 +5425,14 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
 
 
 def _automation_run(cwd, slug, display, tool, prompt_b64, mode="", base=""):
+    _RUN_CTX.slug = slug
+    try:
+        _automation_run_body(cwd, slug, display, tool, prompt_b64, mode, base)
+    finally:
+        _RUN_CTX.slug = None
+
+
+def _automation_run_body(cwd, slug, display, tool, prompt_b64, mode="", base=""):
     """Automation fire: a worktree when cwd is inside a git repo, a plain
     agent tab otherwise (the host can't tell — the guest decides here).
     Unattended, so the agent launches in yolo mode (no trust/permission
@@ -4647,9 +5460,16 @@ def _automation_run(cwd, slug, display, tool, prompt_b64, mode="", base=""):
                      "git repository first" % cwd)
         return
     if root:
+        start = ""
+        if base:
+            start = _resolve_run_base(cwd, base)
+            if start is None:
+                # Never review some other commit as the one asked for.
+                worktree_err("%s: %s isn't in %s, even after fetching origin — "
+                             "the run didn't start" % (mode or "automation", base, cwd))
+                return
         _worktree_create(cwd, slug, display, tool, prompt_b64, yolo=True,
-                         task=(mode == "task"),
-                         base=_resolve_run_base(cwd, base) if base else "",
+                         task=(mode == "task"), base=start,
                          review=(mode == "review"))
     elif mode == "task":
         # A plain tab has no branch, so the card could never leave In
@@ -4665,30 +5485,87 @@ def _commit_exists(cwd, ref):
                           stderr=_DEVNULL).returncode == 0
 
 
+# The ssh a network fetch uses: no config files (no ProxyCommand from the
+# workspace), never interactive.
+_FETCH_SSH_COMMAND = "/usr/bin/ssh -F /dev/null -o BatchMode=yes"
+
+# The cooperative proxy's variables, as proxy.env gives them to shells (this
+# service never sources it): with transparent interception off, an https
+# origin is reached only through that proxy.
+_FETCH_PROXY_KEYS = frozenset(("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+                               "NO_PROXY", "no_proxy"))
+
+
+def _meta_proxy_env():
+    out = {}
+    try:
+        with open(os.path.join(META, "proxy.env")) as f:
+            for line in f:
+                # Read as the shell would: a later line wins, and a
+                # profile's own (shell-quoted) export loses its quotes.
+                m = re.match(r"^export ([A-Za-z_]+)=(.*)$", line.strip())
+                if not m or m.group(1) not in _FETCH_PROXY_KEYS:
+                    continue
+                try:
+                    words = shlex.split(m.group(2))
+                except ValueError:
+                    continue
+                if len(words) == 1:
+                    out[m.group(1)] = words[0]
+    except OSError:
+        pass
+    return out
+
+
+# The fetch a review run makes for a base its checkout lacks. The upload
+# pack is pinned to git's own on the command line (it beats any
+# remote.origin.uploadpack the repository sets), and receive-pack with it.
+def _review_fetch_argv(cwd):
+    return ["git", "-C", cwd,
+            "-c", "remote.origin.uploadpack=git-upload-pack",
+            "-c", "remote.origin.receivepack=git-receive-pack",
+            "fetch", "--quiet", "--upload-pack=git-upload-pack", "origin"]
+
+
 def _resolve_run_base(cwd, base):
     """The start point a review run is pinned to, if the checkout has it —
     fetching once when it doesn't (a checkout cloned weeks ago lags the
-    branch the host just asked GitHub about). "" = start from the
-    checkout's HEAD: the prompt then tells the agent how to catch up, so a
-    failed fetch degrades the run instead of failing it."""
+    branch the host just asked GitHub about). None = the base asked for
+    isn't there even after the fetch: the caller refuses the run rather
+    than review some other commit (HEAD) as if it were the one asked."""
     if not base or base.startswith("-"):
-        return ""
+        return None
     if _commit_exists(cwd, base):
         return base
     try:
         # The only network git call in this file, so the only one that needs a
         # transport beyond `file`. ssh as well as https: a workspace's `origin`
         # may be either, and which one is not ours to assume.
-        _ws_run(["git", "-C", cwd, "fetch", "--quiet", "origin"],
-                       stdout=_DEVNULL, stderr=_DEVNULL, timeout=600,
-                       git_protocols="https:ssh",
-                       env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+        # GIT_SSH_COMMAND, because `_harden_argv` pins core.sshCommand to
+        # /bin/false for every git call (so a repository can't name its own
+        # ssh): without it an ssh origin's fetch ran /bin/false and exited
+        # 128, quietly. It overrides that config and any GIT_SSH_COMMAND in
+        # agentd's environment; `-F /dev/null` skips user and system ssh
+        # config, so a workspace ProxyCommand / LocalCommand can't run;
+        # BatchMode never prompts. SSH_AUTH_SOCK, because the only key the
+        # VM has is the host's, through agentd's own bridge: agentd's
+        # environment never had it (it comes from proxy.env, which shells
+        # and `vm exec` source and this service doesn't), so an ssh origin
+        # had nothing to authenticate with and the base stayed on HEAD.
+        p = _ws_run(_review_fetch_argv(cwd),
+                    stdout=_DEVNULL, stderr=_DEVNULL, timeout=600,
+                    git_protocols="https:ssh",
+                    env=dict(_meta_proxy_env(),
+                             GIT_SSH_COMMAND=_FETCH_SSH_COMMAND,
+                             SSH_AUTH_SOCK=SSH_AGENT_UNIX_PATH))
+        if getattr(p, "returncode", 0) != 0:
+            log("automation", "fetch for %s exited %s" % (base, p.returncode))
     except Exception as e:
         log("automation", "fetch for %s failed: %s" % (base, e))
     if _commit_exists(cwd, base):
         return base
-    log("automation", "review base %s not found — starting from HEAD" % base)
-    return ""
+    log("automation", "review base %s not found, even after fetching origin" % base)
+    return None
 
 
 _AUTOMATIONS_MCP_SHIM = "/mnt/bromure-meta/bromure-automations-mcp.py"
@@ -5272,6 +6149,23 @@ def _heal_stuck_mouse(tty, cmd, mouse_any):
         pass
 
 
+_ROSTER_FAILING = set()
+
+
+def _roster_note(step, ok, why):
+    """Say when the roster stops reaching the host, and when it's back --
+    once per streak, not every 0.7s tick. Both failures were silent: the host
+    just kept the last tab list (a sandboxed workspace whose new tab was never
+    listed left nothing in this log to say why)."""
+    if ok:
+        if step in _ROSTER_FAILING:
+            _ROSTER_FAILING.discard(step)
+            log("roster", "%s: working again" % step)
+    elif step not in _ROSTER_FAILING:
+        _ROSTER_FAILING.add(step)
+        log("roster", why)
+
+
 def publish_roster():
     """Build and atomically publish the window list to tabs.txt. Safe to call
     from both the roster loop (periodic) and the command loop (immediately
@@ -5280,6 +6174,7 @@ def publish_roster():
     with _ROSTER_LOCK:
         p = _tmux("list-windows", "-t", TMUX_S, "-F", _ROSTER_FMT)
         if p.returncode == 0:
+            _roster_note("list", True, "")
             out_lines = []
             seen_ttys = set()
             for raw in p.stdout.splitlines():
@@ -5314,8 +6209,12 @@ def publish_roster():
             for gone in [t for t in _stuck_mouse if t not in seen_ttys]:
                 _stuck_mouse.pop(gone, None)
             content = "".join(line + "\n" for line in out_lines)
-            _atomic_publish(".tabs.tmp", "tabs.txt", content)
-        elif not _has_session():
+            _roster_note("publish", _atomic_publish(".tabs.tmp", "tabs.txt", content),
+                         "couldn't write tabs.txt to the outbox: the host keeps the last tab list")
+        elif _has_session():
+            _roster_note("list", False, "tmux list-windows failed (%d): %s"
+                         % (p.returncode, (p.stderr or "").strip()[:200]))
+        else:
             # list-windows failed AND the session is genuinely gone — the user
             # closed the last window. Mark a pending reboot FIRST (host drains it
             # on its fast tick), then publish an EMPTY roster so the host's
@@ -5338,6 +6237,213 @@ def roster_loop_service():
 
 
 # ── vitals loops (vmstat / ports / docker), published to the outbox ──────────
+def memory_pressure(path="/proc/pressure/memory"):
+    """(some, full) avg10 from PSI, as strings; "0" where the kernel has none."""
+    found = {"some": "0", "full": "0"}
+    try:
+        with open(path, "r") as f:
+            for line in f:
+                cells = line.split()
+                if cells and cells[0] in found:
+                    for cell in cells[1:]:
+                        if cell.startswith("avg10="):
+                            float(cell[6:])
+                            found[cells[0]] = cell[6:]
+    except (OSError, ValueError):
+        pass
+    return found["some"], found["full"]
+
+
+# Who the kernel's OOM killer must not take. It picks by size, and agentd is often
+# among the biggest processes in the guest; tmux going takes every session with
+# it. Those two are protected, and nothing else is ranked: size still decides
+# between an agent, a build and a database, and an agent's MCP helpers (a few MB
+# each) stay too small to be picked off under it.
+#
+# Protection is inherited across fork, so what the two go on to start would be
+# protected as well. Everything below them is set back to neutral, which needs no
+# privilege. A process that detaches in the moment before a pass keeps it, and one
+# could ask for it back: it keeps the inherited floor. Where this runs at all, sudo
+# is passwordless, so that's nothing an agent couldn't do anyway.
+OOM_PROTECT_ADJ = -500
+
+
+def _proc_table(proc_root):
+    """pid -> (comm, ppid) for every process under proc_root."""
+    table = {}
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        return table
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "stat"), "r", errors="replace") as f:
+                stat = f.read()
+            # comm can hold spaces and parentheses: ppid follows the LAST ")".
+            close = stat.rindex(")")
+            table[int(name)] = (stat[stat.index("(") + 1:close], int(stat[close + 2:].split()[1]))
+        except (OSError, ValueError, IndexError):
+            continue
+    return table
+
+
+def _oom_adj(proc_root, pid):
+    try:
+        with open(os.path.join(proc_root, str(pid), "oom_score_adj"), "r") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _is_workspace_tmux(proc_root, pid, session=TMUX_S):
+    """The tmux server the workspace's sessions live in, not one an agent started:
+    that would get protection on demand, by name alone."""
+    try:
+        with open(os.path.join(proc_root, str(pid), "cmdline"), "rb") as f:
+            argv = f.read().decode("utf-8", "replace").split("\0")
+    except OSError:
+        return False
+    return any(a == "-s" and b == session for a, b in zip(argv, argv[1:]))
+
+
+def oom_order_pass(agentd_pid, can_protect, protect, proc_root="/proc"):
+    """Protect agentd and the tmux servers, and put what runs below them back to
+    neutral. `protect(pid)` is the one privileged step; it returns False when
+    there's no privilege to be had. Returns whether to go on trying it."""
+    table = _proc_table(proc_root)
+    roots = {p for p, (comm, _) in table.items()
+             if comm.startswith("tmux: server") and _is_workspace_tmux(proc_root, p)}
+    if agentd_pid in table:
+        roots.add(agentd_pid)
+    for pid in sorted(roots):
+        adj = _oom_adj(proc_root, pid)
+        if can_protect and adj is not None and adj > OOM_PROTECT_ADJ:
+            can_protect = protect(pid)
+    children = {}
+    for pid, (_, ppid) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    stack = [c for root in roots for c in children.get(root, [])]
+    below = set()
+    while stack:
+        pid = stack.pop()
+        if pid not in below and pid not in roots:
+            below.add(pid)
+            stack.extend(children.get(pid, []))
+    for pid in below:
+        # Only what's been inherited: anything else negative was somebody's choice.
+        if _oom_adj(proc_root, pid) == OOM_PROTECT_ADJ:
+            try:
+                with open(os.path.join(proc_root, str(pid), "oom_score_adj"), "w") as f:
+                    f.write("0")
+            except OSError:
+                pass  # gone, or another uid's
+    return can_protect
+
+
+def _oom_protect(pid):
+    out = _sys_capture(["sudo", "-n", "sh", "-c",
+                        "echo %d > /proc/%d/oom_score_adj && echo ok" % (OOM_PROTECT_ADJ, pid)],
+                       "protect the supervisor and tmux from the OOM killer", timeout=10)
+    if out.strip() == "ok":
+        return True
+    # A strict workspace has no sudo, and asking again every pass would only
+    # make noise. Size alone then decides, as it always did.
+    log("agentd", "no privilege to protect pid %d from the OOM killer" % pid)
+    return False
+
+
+def oom_order_service():
+    """Every 5 s: see `OOM_PROTECT_ADJ`."""
+    # Known to have no sudo (a strict workspace): don't try, an attempt is a
+    # security event of its own.
+    can_protect = _have_sudo()
+    while _RUNNING.is_set():
+        can_protect = oom_order_pass(os.getpid(), can_protect, _oom_protect)
+        time.sleep(5)
+
+
+# A long-lived guest's agentd was seen holding 934 MB, 84% of it in glibc's
+# per-thread arenas and only 43 MB in the main heap: freed memory that long-lived
+# threads keep, and nothing else returns. On a guest that is running out of memory
+# that is several agents' worth. See MEMORY_MANAGEMENT.md.
+MALLOC_TRIM_INTERVAL = 60
+
+
+def malloc_trim():
+    """Give freed heap back to the kernel. True if any was released; False also
+    where there is no such call (it is glibc's)."""
+    try:
+        if not _LIBC:
+            import ctypes
+            _LIBC.append(ctypes.CDLL(None, use_errno=True))
+        import ctypes
+        return _LIBC[0].malloc_trim(ctypes.c_size_t(0)) == 1
+    except Exception:
+        return False
+
+
+# A codereview guest's agentd at 318 MB with the minute's trim running: no
+# connection open, the main heap 14 MB, and ~250 MB in glibc's per-thread
+# arenas, 13-48 MB each. glibc raises its mmap threshold (up to 32 MB) each time
+# a large mapped block is freed; after that, a service thread's large transients
+# (a subprocess's output, a big read) come out of its arena instead, and one
+# freed in the middle of an arena never goes back, trim or not. Fixed at 128
+# KiB, they stay mappings, unmapped the moment they're freed. On glibc 2.39, 24
+# threads building 30 MB transients: 833 MB kept as it was, 93 MB fixed (83 MB
+# with the trim). Capping the arenas instead made it worse. From <malloc.h>.
+M_MMAP_THRESHOLD = -3
+MALLOC_MMAP_THRESHOLD = 128 * 1024
+
+
+def fix_mmap_threshold(threshold=MALLOC_MMAP_THRESHOLD):
+    """Fix glibc's mmap threshold at `threshold` (which also stops it moving).
+    First thing in main(), before any thread allocates. True if it took;
+    False also where it's not glibc."""
+    try:
+        if not _LIBC:
+            import ctypes
+            _LIBC.append(ctypes.CDLL(None, use_errno=True))
+        import ctypes
+        return _LIBC[0].mallopt(ctypes.c_int(M_MMAP_THRESHOLD), ctypes.c_int(threshold)) == 1
+    except Exception:
+        return False
+
+
+# How often agentd says what it holds (its log): resident memory, threads,
+# open bridges. One line, so a report of it growing says where.
+MEMORY_REPORT_INTERVAL = 600
+
+
+def memory_report():
+    rss = hwm = "?"
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    rss = line.split()[1]
+                elif line.startswith("VmHWM:"):
+                    hwm = line.split()[1]
+    except OSError:
+        pass
+    with _BRIDGES_LOCK:
+        bridges = len(_BRIDGES)
+    return "rss %s kB (peak %s kB), %d threads, %d bridges" % (
+        rss, hwm, threading.active_count(), bridges)
+
+
+def malloc_trim_service():
+    since_report = 0
+    while _RUNNING.is_set():
+        time.sleep(MALLOC_TRIM_INTERVAL)
+        malloc_trim()
+        since_report += MALLOC_TRIM_INTERVAL
+        if since_report >= MEMORY_REPORT_INTERVAL:
+            since_report = 0
+            log("agentd", "memory: " + memory_report())
+
+
 def vmstat_loop_service():
     """Aggregate CPU% / mem / load / disk → vmstat.txt every 1.5s."""
     prev_idle = 0
@@ -5373,6 +6479,7 @@ def vmstat_loop_service():
         except Exception:
             pass
         memused = memtotal - memavail
+        psi_some, psi_full = memory_pressure()
         load = "0"
         try:
             with open("/proc/loadavg", "r") as f:
@@ -5390,9 +6497,50 @@ def vmstat_loop_service():
                 diskused = cells[2]
         content = ("cpu %s\nmem_used_kb %s\nmem_total_kb %s\nload %s\n"
                    "disk_used_kb %s\ndisk_total_kb %s\n"
-                   % (cpu, memused, memtotal, load, diskused, disktotal))
+                   "mem_psi_some %s\nmem_psi_full %s\n"
+                   % (cpu, memused, memtotal, load, diskused, disktotal,
+                      psi_some, psi_full))
         _atomic_publish(".vmstat.tmp", "vmstat.txt", content)
         time.sleep(1.5)
+
+
+# How the host tells a guest that is alive from one that has frozen. A process
+# has to be spawned for the beat to go out: under memory exhaustion agentd itself
+# (protected from the OOM killer, see oom_order_service) can keep running while
+# nothing new can start, and a loop that only read /proc would go on reporting.
+# A wedged spawn stops the beats too, which is the point. GuestLiveness.swift
+# reads the file and counts on it changing about this often.
+LIVENESS_INTERVAL = 60
+LIVENESS_SPAWN_TIMEOUT = 30
+
+
+def liveness_probe(argv=("/usr/bin/true",)):
+    """Milliseconds it took to run a small process, or None if it couldn't."""
+    started = time.monotonic()
+    try:
+        subprocess.run(list(argv), stdin=_DEVNULL, stdout=_DEVNULL, stderr=_DEVNULL,
+                       timeout=LIVENESS_SPAWN_TIMEOUT, check=True)
+    except (OSError, subprocess.SubprocessError) as e:
+        log("liveness", "couldn't run a process: %s" % e)
+        return None
+    return int((time.monotonic() - started) * 1000)
+
+
+def liveness_beat(seq, probe=liveness_probe):
+    """Publish a heartbeat, only if a process could be run."""
+    ms = probe()
+    if ms is None:
+        return False
+    return _atomic_publish(".liveness.tmp", "liveness.txt",
+                           "%d %d %d\n" % (os.getpid(), seq, ms))
+
+
+def liveness_service():
+    seq = 0
+    while _RUNNING.is_set():
+        seq += 1
+        liveness_beat(seq)
+        time.sleep(LIVENESS_INTERVAL)
 
 
 def ports_loop_service():
@@ -5612,29 +6760,6 @@ _ENV_EXTRACT_CMD = (
     "| grep -vE '^(PATH|PWD|SHLVL|_|SHELL|HOME|HOSTNAME)='") % {"meta": META}
 
 
-CONTAINERS_DIRECT_MARKER = os.path.join(META, "containers-direct")
-
-
-def containers_direct():
-    """True when this workspace opted out of intercepting CONTAINER traffic.
-
-    The host stages the marker when the profile option is on. With it present,
-    containers are not pointed at the MITM proxy, so they connect out directly
-    and the switch recognises them by the sentry's DSCP mark instead -- a label
-    guest root cannot forge, which is the whole reason the option can be
-    offered at all.
-
-    **dockerd's own proxy is NOT affected**, deliberately: image pulls stay
-    inspected, so the supply-chain checks still see every layer that enters the
-    VM. Only the traffic of the containers themselves goes direct.
-
-    Read on every call rather than cached at startup: the host can stage or
-    remove the marker while the workspace is running, and a cached answer would
-    leave containers proxied (or not) until the next boot.
-    """
-    return os.path.exists(CONTAINERS_DIRECT_MARKER)
-
-
 def _docker_run(arg):
     """Launch a container with host-injected env/proxy forwarding.
 
@@ -5663,33 +6788,13 @@ def _docker_run(arg):
         if ef is None:
             fd, ef = tempfile.mkstemp()
             os.close(fd)
-        direct = containers_direct()
         try:
             with open(ef, "a") as f:
                 for ln in _PROXY_ENV_LINES:
-                    # With `containers-direct` staged, the PROXY variables are
-                    # withheld and nothing else is. Pointing a container at
-                    # the MITM while the workspace has opted out would defeat
-                    # the option silently -- the traffic would still be
-                    # intercepted and the user would have no way to tell.
-                    #
-                    # The CA and SSL_CERT_* lines stay: they cost nothing when
-                    # unused, and stripping them would break an image that
-                    # expects the bundle for its own reasons.
-                    if direct and ln.split("=", 1)[0].lower() in (
-                            "http_proxy", "https_proxy", "no_proxy"):
-                        continue
                     f.write(ln + "\n")
         except OSError:
             pass
-        if direct:
-            log("session", "containers-direct: container proxy env withheld "
-                           "(dockerd's own proxy is unchanged, so image pulls "
-                           "are still inspected)")
-        else:
-            # Only needed to make `host.docker.internal` resolve for the proxy
-            # address, so it goes with the proxy.
-            extra = extra + " --add-host=host.docker.internal:host-gateway"
+        extra = extra + " --add-host=host.docker.internal:host-gateway"
         if os.access("/etc/ssl/certs/ca-certificates.crt", os.R_OK):
             extra += (" -v /etc/ssl/certs/ca-certificates.crt:"
                       "/etc/ssl/certs/ca-certificates.crt:ro")
@@ -5915,6 +7020,66 @@ def command_loop_service():
 
 
 # ── session lifecycle ───────────────────────────────────────────────────────
+def _sentry_requirement():
+    try:
+        with open(OPENSHELL_SPEC) as f:
+            spec = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return ((spec.get("sentry") or {}) if isinstance(spec, dict) else {}).get("requirement")
+
+
+def _sentry_state():
+    try:
+        with open(SENTRY_STATUS) as f:
+            return (json.load(f) or {}).get("sentry")
+    except (OSError, ValueError):
+        return None
+
+
+def _unit_active(unit):
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _await_hard_sentry(deadline_s=SENTRY_SETTLE_S, poll=1.0, grace=10.0):
+    """`requirement: hard` = no agent code before the sentry watches.
+
+    The loader runs in its own unit (see task_strict_sandbox); this holds the
+    session until it has settled -- running, or unavailable with its reason
+    (the host then refuses per the requirement). It stops waiting when the
+    loader's unit is gone without a verdict, and after the loader's own worst
+    case, so a dead loader can't hold the workspace forever. Meanwhile the
+    status says `waiting`, which the host shows. Returns the final state.
+    """
+    if _sentry_requirement() != "hard":
+        return None
+    started = time.time()
+    last_log = 0.0
+    while True:
+        state = _sentry_state()
+        if state in ("running", "unavailable", "off"):
+            break
+        # A few seconds' grace: the unit may not be listed active yet.
+        if time.time() - started > grace and not _unit_active(SENTRY_UNIT):
+            log("sentry", "the loader ended without a verdict (state %r); starting the "
+                          "session — the host judges the missing sentry" % state)
+            break
+        if time.time() - started > deadline_s:
+            log("sentry", "no verdict after %.0fs; starting the session" % deadline_s)
+            break
+        if time.time() - last_log >= 60:
+            last_log = time.time()
+            log("sentry", "requirement hard: holding the session until the sentry "
+                          "settles (%s)" % (state or "no status yet"))
+        time.sleep(poll)
+    log("sentry", "settled after %.0fs: %s" % (time.time() - started, state))
+    return state
+
+
 def create_session():
     """Create the single tmux session the tabs live in (startup one-shot).
 
@@ -5928,6 +7093,7 @@ def create_session():
                        "start an unconfined session")
         return
     if openshell_requested():
+        _await_hard_sentry()
         started = time.time()
         if not ensure_sandbox_server("session startup"):
             log("session", "gave up after %.0fs (%s); not starting a session"
@@ -6137,7 +7303,12 @@ def _migrate_home_into(dev):
         total = [0]
 
         def _du():
-            out = _capture(["du", "-sb", HOME_MOUNT], timeout=600)
+            # Housekeeping, like the probes in `_grow_home_fs`: this runs
+            # before the OpenShell supervisor is up, where `_capture` refuses
+            # to route (SandboxRoutingError killed this thread, so the
+            # progress never got a total).
+            out = _sys_capture(["du", "-sb", HOME_MOUNT], "home size for the migration progress",
+                               timeout=600)
             try:
                 total[0] = int(out.split()[0])
             except (ValueError, IndexError):
@@ -6333,9 +7504,11 @@ def _approve_claude_api_key(suffix):
 
 
 # Claude Code permissions.allow rules merged into settings.json (mirrors
-# Profile.swift's claudeAlwaysAllowed).
+# Profile.swift's claudeAlwaysAllowed). The inbox is read-only unprompted.
 _CLAUDE_ALWAYS_ALLOWED = ["mcp__delegation", "mcp__display",
-                          "Read(~/.bromure/inbox/**)", "Edit(~/.bromure/inbox/**)"]
+                          "Read(~/.bromure/inbox/**)"]
+# Seeded by earlier builds, taken back out (claudeRetractedRules).
+_CLAUDE_RETRACTED_RULES = ["Edit(~/.bromure/inbox/**)"]
 # Merged into permissions.additionalDirectories (claudeInboxDirectory):
 # the delegation inbox, where other agents' files land.
 _CLAUDE_INBOX_DIR = "~/.bromure/inbox"
@@ -6424,6 +7597,7 @@ def _seed_claude_settings():
     # guardrails kept blocking it. Merged, never replacing the user's list.
     allow = perms.get("allow")
     allow = allow if isinstance(allow, list) else []
+    allow = [r for r in allow if r not in _CLAUDE_RETRACTED_RULES]
     for rule in _CLAUDE_ALWAYS_ALLOWED:
         if rule not in allow:
             allow.append(rule)
@@ -6456,6 +7630,13 @@ def _seed_claude_settings():
     # and persists it, and its copy-on-select double-copies against the
     # terminal's own selection copy (host Profile.swift does the same).
     settings["copyOnSelect"] = False
+    # Claude Code's built-in /diff plugin opens its own multi-window diff,
+    # which fights Bromure's session view: forced off, the user's other
+    # plugins kept (host Profile.swift does the same).
+    plugins = settings.get("enabledPlugins")
+    plugins = plugins if isinstance(plugins, dict) else {}
+    plugins["cc-plugin-diff@builtin"] = False
+    settings["enabledPlugins"] = plugins
     hook = "/home/ubuntu/.bromure/agent-status.sh"
 
     def _hook_cmd(arg):
@@ -6485,7 +7666,11 @@ def _seed_claude_settings():
                                  + _keep_others("UserPromptSubmit"))
     hooks["PreToolUse"] = _hook_cmd("working") + _keep_others("PreToolUse")
     hooks["PostToolUse"] = _hook_cmd("policy") + _keep_others("PostToolUse")
-    hooks["Stop"] = _hook_cmd("done") + _keep_others("Stop")
+    # Stop drains the notes too: one written after the blocked tool's
+    # PostToolUse ran would otherwise wait for the next message. One `stop`
+    # command (an event's hooks run in parallel): it reports `done` only when
+    # no note kept the turn going (host Profile.swift twin).
+    hooks["Stop"] = _hook_cmd("stop") + _keep_others("Stop")
     hooks["Notification"] = _hook_cmd("needsInput") + _keep_others("Notification")
     # A refused turn fires StopFailure, not Stop (host Profile.swift twin).
     hooks["StopFailure"] = _hook_cmd("needsInput") + _keep_others("StopFailure")
@@ -6525,10 +7710,18 @@ def _grow_home_fs(dev):
     """The host grows home.img when the workspace's home size goes up
     (at a cold boot — a running VM never sees its disk grow). ext4 grows
     online, so this runs on the mounted filesystem; with nothing to gain
-    resize2fs just says so."""
+    resize2fs just says so.
+
+    The probes are housekeeping (fixed argv, a device path agentd found
+    itself), so they run as agentd via `_sys_capture`, like the fsck next
+    door. Through `_capture` they went into the OpenShell sandbox, where
+    sudo is refused: both came back empty and every grow was skipped."""
+    if not _have_sudo():
+        return
     try:
-        dev_bytes = int(_capture(["sudo", "blockdev", "--getsize64", dev]).strip() or 0)
-        head = _capture(["sudo", "dumpe2fs", "-h", dev])
+        dev_bytes = int(_sys_capture(["sudo", "blockdev", "--getsize64", dev],
+                                     "home device size").strip() or 0)
+        head = _sys_capture(["sudo", "dumpe2fs", "-h", dev], "ext4 superblock of the home device")
         count = int(re.search(r"^Block count:\s+(\d+)", head, re.M).group(1))
         size = int(re.search(r"^Block size:\s+(\d+)", head, re.M).group(1))
     except (AttributeError, ValueError):
@@ -6933,6 +8126,63 @@ def task_fix_systemd_unit():
     _sudo(["install", "-m", "644", tmp, _UNIT_PATH])
     _sudo(["systemctl", "daemon-reload"])
     log("session", "systemd unit upgraded (KillMode=process, python3 -s)")
+
+
+# The guest's URL relay (setup.sh installs it; `xdg-open` is a link to it and
+# $BROWSER names it): the same script, kept in step on images built before
+# it wrote to the outbox's `urls/` folder. Under an OpenShell filesystem
+# policy that folder is the only part of the outbox a sandboxed agent may
+# write, and without it no agent could open a URL on the Mac (a sign-in
+# page included).
+_BROMURE_OPEN_PATH = "/usr/local/bin/bromure-open"
+_BROMURE_OPEN = """#!/bin/sh
+# Usage: bromure-open <URL>
+# Sends the URL to the macOS host's default browser via the outbox share.
+URL="$1"
+[ -z "$URL" ] && exit 1
+OUTBOX=/mnt/bromure-outbox
+if [ ! -d "$OUTBOX" ]; then
+    echo "bromure-open: outbox share not mounted; cannot relay $URL" >&2
+    exit 2
+fi
+# The relay's own folder when the host made one: a sandboxed agent may
+# write there and nowhere else in the outbox.
+DIR="$OUTBOX/urls"
+[ -d "$DIR" ] || DIR="$OUTBOX"
+# Unique filename per call so concurrent opens don't collide.
+F="$DIR/url-$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n').txt"
+if ! { printf '%s\\n' "$URL" > "$F"; } 2>/dev/null; then
+    echo "bromure-open: cannot write $DIR to relay $URL (a sandboxed agent may write only $OUTBOX/urls, which the host creates)" >&2
+    exit 2
+fi
+"""
+
+
+def task_bromure_open():
+    """Converge /usr/local/bin/bromure-open to _BROMURE_OPEN (before the
+    strict sandbox takes sudo away)."""
+    try:
+        with open(_BROMURE_OPEN_PATH) as f:
+            if f.read() == _BROMURE_OPEN:
+                return
+    except OSError:
+        return   # not installed (dev run): setup.sh owns creation
+    if not _have_sudo():
+        return
+    # The content goes to root on stdin, into root's own folder, then into
+    # place: never through /tmp, which a sandboxed agent can write (a file
+    # it planted there would be what root installed).
+    staged = _BROMURE_OPEN_PATH + ".new"
+    try:
+        subprocess.run(["sudo", "sh", "-c",
+                        'umask 022 && cat > "$1" && chmod 755 "$1" && mv -f "$1" "$2"',
+                        "sh", staged, _BROMURE_OPEN_PATH],
+                       input=_BROMURE_OPEN, text=True, stdout=_DEVNULL, stderr=_DEVNULL,
+                       check=True, timeout=30)
+    except Exception as e:
+        log("session", "bromure-open: could not upgrade it: %s" % e)
+        return
+    log("session", "bromure-open upgraded (relays through the outbox's urls/ folder)")
 
 
 def _sudo_write(path, content, mode="0644"):
@@ -7490,14 +8740,18 @@ if [ -r %(attestd)s ]; then
   fi
 fi
 # The kernel sentry, then the sandbox supervisor. Both are root-only and both
-# must exist before the revocation; the sentry additionally has to load before
-# it raises lockdown, after which no unsigned module loads at all.
+# must be started before the revocation; the sentry additionally has to load
+# before it raises lockdown, after which no unsigned module loads at all.
+#
+# The sentry loader runs in ITS OWN UNIT, not inline. For a kernel the host has
+# no module staged for yet it waits for one and may then build one here -- far
+# longer than this script's 60 s. Inline, the timeout killed the script before
+# the supervisor started and before the revocation below: a workspace with no
+# sandbox, no session and sudo intact. A `hard` sentry holds the SESSION
+# instead (create_session waits for the loader to finish).
 if [ -r %(spec)s ] && [ -r %(sentryd)s ]; then
-  # `env %(setenv)s`, because `sudo` strips the environment and sentryd is run
-  # directly rather than through systemd-run. Without it the BROMURE_* overrides
-  # never reach it -- which is why the sentry's own boot path could not be
-  # exercised by a test, the same gap that hid attestd's startup bug.
-  env %(plainenv)s /usr/bin/python3 %(sentryd)s >/dev/null 2>&1
+  systemctl reset-failed %(sentryunit)s >/dev/null 2>&1
+  systemd-run --unit=%(sentryunit)s --collect -p Restart=no %(setenv)s /usr/bin/python3 %(sentryd)s >/dev/null 2>&1
 fi
 if [ -r %(spec)s ] && [ -r %(sandboxd)s ]; then
   # Clear any leftover failed unit first: a unit that hit systemd's start limit
@@ -7549,7 +8803,7 @@ touch %(done)s
 [ -f /run/bromure-attestd.ready ]
 """ % {"attestd": shlex.quote(attestd), "sentryd": shlex.quote(sentryd),
        "sandboxd": shlex.quote(sandboxd), "spec": shlex.quote(OPENSHELL_SPEC),
-       "plainenv": _plain_setenv(),
+       "sentryunit": SENTRY_UNIT,
        "ctl": shlex.quote(SANDBOX_CTL), "setenv": _systemd_setenv(),
        "strictd": shlex.quote(strictd), "done": STRICT_DONE}
     p = subprocess.run(["sudo", "-n", "sh", "-c", script], capture_output=True, text=True, timeout=60)
@@ -7618,13 +8872,16 @@ def task_openshell_root_helpers():
 
     loader = os.path.join(META, "bromure-sentryd")
     if os.access(loader, os.R_OK):
-        # `env` with the overrides, because `sudo` strips the environment and
-        # this is the non-strict twin of the root script's sentry branch. In
-        # production the list is empty and this is `sudo -n env python3 loader`.
-        p = subprocess.run(["sudo", "-n", "env", *_plain_setenv_args(),
-                            "/usr/bin/python3", loader],
-                           capture_output=True, text=True, timeout=900)
-        log("sentry", "loader exit=%d %s"
+        # Its own unit, as in the strict root script: the loader's wait and
+        # local build can outlast any timeout here, and a timeout would skip
+        # starting the supervisor below. A `hard` sentry holds the session.
+        subprocess.run(["sudo", "-n", "systemctl", "reset-failed", SENTRY_UNIT],
+                       capture_output=True, timeout=30)
+        p = subprocess.run(
+            ["sudo", "-n", "systemd-run", "--unit=" + SENTRY_UNIT, "--collect",
+             "-p", "Restart=no", *_systemd_setenv_args(), "/usr/bin/python3", loader],
+            capture_output=True, text=True, timeout=120)
+        log("sentry", "loader started exit=%d %s"
             % (p.returncode, p.stderr.strip()[-200:]))
 
     launcher = os.path.join(META, "bromure-sandboxd")
@@ -7687,13 +8944,16 @@ def _run_once(name, fn):
 
 
 def main():
+    # 0. Before any thread allocates (see fix_mmap_threshold).
+    mmap_fixed = fix_mmap_threshold()
     # 1. Parse env / basic setup.
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
     compute_self_hash()
-    log("agentd", "starting (pid %d, python %s, self %s)"
+    log("agentd", "starting (pid %d, python %s, self %s, mmap threshold %s)"
         % (os.getpid(), sys.version.split()[0],
-           (SELF_HASH[:8] if SELF_HASH else "?")))
+           (SELF_HASH[:8] if SELF_HASH else "?"),
+           ("fixed" if mmap_fixed else "glibc's")))
 
     # Truncate the vm-bridge log on each run (the original bridge did this).
     try:
@@ -7721,6 +8981,7 @@ def main():
         _run_once("home", task_home_setup)
         _run_once("folder-shares", task_folder_shares)
         _run_once("agent-stubs", task_heal_agent_stubs)
+        _run_once("bromure-open", task_bromure_open)
         # Only for workspaces without the strict sandbox; with strict, the root
         # script below starts attestd, the sentry and the supervisor before
         # revoking sudo, in that same order.
@@ -7768,11 +9029,15 @@ def main():
         ("ssh-agent", bridge_ssh_agent_service),
         ("aws-creds", bridge_aws_creds_service),
         ("llm-engine", bridge_llm_engine_service),
+        ("vsock-relay", vsock_relay_service),
         ("claude-token", claude_token_service),
         ("codex-token", codex_token_service),
         ("loopback-relay", loopback_relay_service),
         ("roster", roster_loop_service),
         ("vmstat", vmstat_loop_service),
+        ("liveness", liveness_service),
+        ("oom-order", oom_order_service),
+        ("malloc-trim", malloc_trim_service),
         ("ports", ports_loop_service),
         ("docker", docker_loop_service),
         ("command", command_loop_service),

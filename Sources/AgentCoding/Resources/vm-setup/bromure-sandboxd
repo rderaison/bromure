@@ -51,6 +51,7 @@ import json
 import os
 import pwd
 import re
+import select
 import signal
 import socket
 import struct
@@ -129,6 +130,20 @@ ADDITIONS_READ_WRITE = [
     # session plumbing, which is exactly what makes a real denial hard to see.
     # Inert under the strict sandbox for the reason below.
     ("/var/log/wtmp", "the login-record log utempter writes alongside /run/utmp"),
+    # The URL relay to the Mac's browser: bromure-open (also xdg-open and
+    # $BROWSER) drops url-*.txt files here, the host opens them. Every agent's
+    # sign-in goes through it, and without it no sandboxed agent could open a
+    # page on the Mac. Only this folder, never the outbox itself: agentd's
+    # own signals to the host (tabs, status, liveness) stay out of reach.
+    ("/mnt/bromure-outbox/urls", "the URL relay to the Mac's browser (bromure-open, xdg-open, $BROWSER)"),
+    # The agents' hooks (~/.bromure/agent-status.sh) run in the sandbox, as
+    # children of the agent CLI, and report each tab's state (working, done,
+    # needs input), the tool calls behind its network flows, and their own
+    # owed-note marks. Without it a sandboxed tab never leaves "idle", tasks
+    # never finish and the lineage loses the agent's reasoning. Its own
+    # folder: the host reads only agent-status-*.txt and agent-tool-*.jsonl
+    # from it.
+    ("/mnt/bromure-outbox/agent", "the agents' status and tool-call hooks (agent-status.sh)"),
     # bash opens /dev/tty to look for a controlling terminal -- on every
     # `sh -c`, not only interactive ones. A policy that does not list it
     # therefore produces one `sandbox_denied` per `vm exec`, forever, which is
@@ -153,6 +168,12 @@ ADDITIONS_READ_ONLY = [
     # The host's read-only meta share: proxy.env, api_key.env, the MCP shims and
     # the agent stubs agentd runs in panes all live here.
     (META, "host meta share (read-only)"),
+    # Process information. Claude's policy hook proves a note comes from the
+    # host by checking /proc/self/mountinfo; without it every note was
+    # refused, and the turn reported done over it. OpenShell's own baseline
+    # adds /proc only to a policy with network rules, and most tools (ps,
+    # node, python's os) read it anyway. Read-only.
+    ("/proc", "process information (the policy-note hook's mount check, ps, node)"),
 ]
 
 
@@ -1033,7 +1054,11 @@ def confine_self(plan, prepared, outcome, supervisor_tgid):
         with stage("installing the Landlock ruleset and seccomp filters"):
             osh.enforce(prepared, outcome, supervisor_tgid=tgid,
                         supervisor_pgid=pgid,
-                        child_hardening=True, allow_inet=True)
+                        child_hardening=True, allow_inet=True,
+                        # OpenShell's AF_VSOCK ban: Bromure's helpers reach
+                        # the host through agentd's relay instead
+                        # (bromure-agentd.py §4b).
+                        allow_vsock=False)
     else:
         # Landlock while still root -- no nnp, no filters, bounding set intact.
         # `plan.groups` was resolved in the parent precisely so nothing here
@@ -1537,6 +1562,78 @@ SANDBOX_CGROUP_NAME = "bromure-sandbox"
 SENTRY_STATUS_PATH = os.path.join(RUN_DIR, "sentry.json")
 SENTRY_PHASE_PATH = "/sys/module/bromure_sentry/parameters/phase"
 SENTRY_CGROUP_PATH = "/sys/module/bromure_sentry/parameters/sandbox_cgroup"
+# The loader's unit (agentd starts it; it may wait for a module and build one).
+SENTRY_UNIT = "bromure-sentryd"
+# Its worst case: the host wait, then apt and make at 900 s each.
+SENTRY_SETTLE_S = 45 + 900 + 900 + 60
+SENTRY_UNIT_GRACE_S = 10.0
+
+
+def _unit_active(unit):
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+class SentryHold(object):
+    """`sentry.requirement: hard` = no workload before the sentry watches.
+
+    The loader runs in its own unit and can take minutes for a kernel the host
+    has no module staged for, so the supervisor can't simply wait for it before
+    serving: agentd needs the control socket to come up. Instead, while held,
+    the supervisor starts no tmux server and runs no `exec` -- nothing of the
+    workload's -- until the loader settles: running, or unavailable with its
+    reason (the host judges that per the requirement). A loader whose unit is
+    gone without a verdict, or one past its own worst case, releases the hold,
+    so a dead loader can't keep the workspace sessionless forever.
+    """
+
+    def __init__(self, hard, unit_active=_unit_active, now=time.time,
+                 deadline_s=SENTRY_SETTLE_S, grace_s=SENTRY_UNIT_GRACE_S,
+                 status_path=None):
+        self.hard = bool(hard)
+        self.unit_active = unit_active
+        self.now = now
+        self.started = now()
+        self.deadline_s = deadline_s
+        self.grace_s = grace_s
+        self.status_path = status_path or SENTRY_STATUS_PATH
+        self.released = not self.hard
+
+    def state(self):
+        try:
+            with open(self.status_path) as handle:
+                return (json.load(handle) or {}).get("sentry")
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def held(self):
+        """True while the workload must wait. Once released, stays released."""
+        if self.released:
+            return False
+        state = self.state()
+        elapsed = self.now() - self.started
+        if state in ("running", "unavailable", "off"):
+            why = "the sentry settled: %s" % state
+        elif elapsed > self.deadline_s:
+            why = "no sentry verdict after %.0fs" % self.deadline_s
+        elif elapsed > self.grace_s and not self.unit_active(SENTRY_UNIT):
+            why = "the sentry loader ended without a verdict (%s)" % state
+        else:
+            return True
+        self.released = True
+        log("sentry hold released after %.0fs: %s" % (elapsed, why))
+        return False
+
+    def wait(self, poll=1.0):
+        while self.held():
+            time.sleep(poll)
+
+
+WAITING_FOR_SENTRY = ("waiting for the kernel sentry to load (requirement: hard); "
+                      "the workload starts once it does")
 
 
 def mark_sentry_session():
@@ -1682,49 +1779,385 @@ def is_descendant_of(pid, ancestor):
 # package gets installed, as root, and only by exact name: a name is
 # [a-z0-9][a-z0-9+.-]* (optionally =version or /release), never an option, a
 # path or a .deb, so nothing on the request line can change what apt does.
+#
+# The shape alone isn't enough: apt reads a name that isn't exactly a package
+# as something else. A trailing `-` removes (`python3-` uninstalls python3
+# and everything that needs it), a trailing `+` installs, and failing those
+# the name is tried as a glob, then a regex (`a.+` selects most of the
+# archive). So each name must be an exact binary package in apt's cache
+# before apt-get sees it; one that isn't is refused, never passed on.
 
 _APT_NAME = re.compile(r"^[a-z0-9][a-z0-9+.\-]{0,99}([=/][A-Za-z0-9.+~:\-]{1,64})?$")
 
 
-def apt_install(packages):
-    """Install `packages` with apt-get. Returns (exit code, output tail)."""
+# One deadline for the whole call -- the list refresh and the install, with
+# its retry -- and the caller (agentd, then the host) waits longer than it,
+# so nothing up the chain reports "failed" while apt is still running. A step
+# that overruns it, or whose caller hung up, is stopped -- apt and every
+# process it started -- with SIGTERM first: SIGKILL mid-unpack leaves dpkg
+# interrupted.
+APT_DEADLINE_S = 1800
+APT_STOP_GRACE_S = 120
+# One install at a time: a second approval (the same names asked again while
+# the first is still in dpkg) waits for it rather than racing a second apt.
+_APT_LOCK = threading.Lock()
+
+
+def _proc_table():
+    """{pid: (ppid, start, state, pgid, sid)} for every process; `start`
+    tells a reused pid apart. /proc on the guest; `ps` elsewhere (the tests
+    run on macOS, whose ps has no session id: os.getsid)."""
+    table = {}
+    if os.path.isdir("/proc/self"):
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open("/proc/%s/stat" % name) as handle:
+                    rest = handle.read().rsplit(")", 1)[-1].split()
+                table[int(name)] = (int(rest[1]), rest[19], rest[0], int(rest[2]), int(rest[3]))
+            except (OSError, IndexError, ValueError):
+                pass
+        return table
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,lstart="],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return table
+    for line in out.splitlines():
+        f = line.split(None, 4)
+        if len(f) == 5 and f[0].isdigit() and f[1].isdigit() and f[2].isdigit():
+            try:
+                sid = os.getsid(int(f[0]))
+            except OSError:
+                sid = None
+            table[int(f[0])] = (int(f[1]), f[4].strip(), f[3][:1], int(f[2]), sid)
+    return table
+
+
+# apt runs under this: a child subreaper of its own, so a process apt starts
+# that then daemonizes (setsid, a double fork, start-stop-daemon) is
+# reparented here, not to init, when its parent exits -- however it moved
+# between scans. It exits with apt's status when apt exits -- a daemon a
+# completed install started is left running, as it always was -- unless a
+# stop said so first (one byte on its control pipe, argv[1], which only it
+# holds): then it waits for every child it has, apt and
+# whatever was reparented to it, and its exit is the "all of it is gone"
+# `_apt_stop` waits for. It ignores the stop's signals (apt runs in a group of
+# its own, so they don't reach it); apt gets the default dispositions back.
+# Without PR_SET_CHILD_SUBREAPER (not Linux) it is a plain parent, and the
+# group tracking below is all there is.
+_APT_REAPER = r"""
+import ctypes, os, signal, sys
+try:
+    ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER
+except (AttributeError, OSError):
+    pass
+ctl, argv = int(sys.argv[1]), sys.argv[2:]
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(s, signal.SIG_IGN)
+pid = os.fork()
+if pid == 0:
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, signal.SIG_DFL)
+    os.close(ctl)
+    os.setpgid(0, 0)
+    try:
+        os.execvp(argv[0], argv)
+    except OSError as exc:
+        sys.stderr.write("%s: %s\n" % (argv[0], exc))
+        os._exit(127)
+os.set_blocking(ctl, False)
+code, stopping = 1, False
+while True:
+    try:
+        p, status = os.wait()
+    except ChildProcessError:
+        break
+    if p == pid:
+        code = os.waitstatus_to_exitcode(status)
+        code = 128 - code if code < 0 else code
+        try:
+            stopping = os.read(ctl, 1) == b"s"
+        except BlockingIOError:
+            stopping = False
+        if not stopping:
+            break
+sys.exit(code)
+"""
+
+
+def _apt_tree(root, known, groups=None):
+    """Update `known` ({pid: start}): drop the members that have exited, add
+    every live descendant of `root` (None once apt itself is reaped: its pid
+    may be reused) or of a member. A member stays one after its parent dies
+    and it is reparented -- which is what dpkg is once apt is gone.
+
+    `groups` ({id}) holds the process groups and sessions the members are
+    in, and a live process in one of them is a member however it got there:
+    one started after a scan whose parent then exited (a maintainer script's
+    SIGTERM trap backgrounding a subshell) is reparented to init before any
+    scan sees its parent, so the parent link alone missed it (Finding
+    CWE-670, "apt stop misses root children reparented to init between
+    process-tree scans"). An id no live process carries any more is dropped
+    for good: only then could the kernel hand it out again. (A process that
+    calls setsid itself between two scans and whose parent then exits is
+    reparented to `_APT_REAPER`, apt's parent, and so to `root` again.)"""
+    table = _proc_table()
+    for pid, start in list(known.items()):
+        row = table.get(pid)
+        if row is None or row[1] != start or row[2] == "Z":
+            del known[pid]
+    if groups is not None:
+        carried = {i for row in table.values() if row[2] != "Z" for i in row[3:5]}
+        groups.intersection_update(carried)
+    # Never our own group or session -- nor the reaper's (`root`, its own
+    # group and session leader): signalling it would hand its children to init.
+    mine = {os.getpgrp(), os.getsid(0), 0, 1, None, root}
+    grew = True
+    while grew:
+        grew = False
+        for pid, (ppid, start, state, pgid, sid) in table.items():
+            if state == "Z":
+                continue
+            if pid not in known and (ppid == root or ppid in known
+                                     or (groups is not None and (pgid in groups or sid in groups))):
+                known[pid] = start
+                grew = True
+            # Every pass: a member (dpkg) may have called setsid since.
+            if pid in known and groups is not None:
+                for i in (pgid, sid):
+                    if i not in mine and i not in groups:
+                        groups.add(i)
+                        grew = True
+    return known
+
+
+def _apt_stop(proc):
+    """Stop apt and everything it started, and return only once all of it
+    has exited.
+
+    apt runs dpkg (`--unpack`, `--configure --pending`) in a session of its
+    own, so a signal to apt's process group never reaches dpkg or the
+    maintainer scripts under it: apt died at once, dpkg went on configuring
+    as root after this returned, and the install lock let a second apt in
+    beside it. (Finding CWE-670, "apt stop signals only apt-get's process
+    group, so dpkg and maintainer scripts keep running".) So the whole tree
+    is tracked by pid, through the reparenting, and SIGTERMed; whatever is
+    left after APT_STOP_GRACE_S is SIGKILLed.
+
+    `proc` is `_APT_REAPER`: everything below it is the tree (a daemonized
+    grandchild included, reparented to it), and its exit is the end -- it
+    leaves only once it has no child left (Finding CWE-670, "apt stop still
+    returns while a setsid child reparented to init keeps running")."""
+    stop_fd = getattr(proc, "bromure_stop_fd", None)
+    if stop_fd is not None:
+        try:
+            os.write(stop_fd, b"s")           # the reaper: wait for all of it
+        except OSError:
+            pass
+    groups = set()
+    tree = _apt_tree(proc.pid, {}, groups)
+    signalled = set()
+
+    def send(sig):
+        # Every group a member is in (apt's; dpkg's, which apt started
+        # with setsid; a session id that isn't a group just fails), then
+        # each member: SIGTERM once each (a repeat would re-enter dpkg's
+        # handler before it's done), SIGKILL every pass.
+        for pgid in sorted(groups):
+            if sig == signal.SIGTERM and ("g", pgid) in signalled:
+                continue
+            try:
+                os.killpg(pgid, sig)
+            except OSError:
+                pass
+            signalled.add(("g", pgid))
+        for pid in list(tree):
+            if sig == signal.SIGTERM and pid in signalled:
+                continue
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+            signalled.add(pid)
+
+    send(signal.SIGTERM)
+    grace = time.time() + APT_STOP_GRACE_S
+    killed_at = None
+    while True:
+        done = proc.poll() is not None
+        _apt_tree(None if done else proc.pid, tree, groups)
+        if done and not tree:
+            return
+        if killed_at is None and time.time() > grace:
+            send(signal.SIGKILL)
+            killed_at = time.time()
+        elif killed_at is None:
+            send(signal.SIGTERM)          # anything started since the last look
+        elif time.time() - killed_at > 30:
+            # Unkillable (D state): leave it rather than hang the caller.
+            # The reaper waits for it, so it isn't waited for here.
+            log("apt: still running after SIGKILL: %s" % sorted(tree))
+            return
+        else:
+            send(signal.SIGKILL)
+        time.sleep(0.2)
+
+
+def _apt_step(argv, env, deadline, cancelled):
+    """Run one apt command. (exit code, output, stopped-why or None)."""
+    ctl_r, ctl_w = os.pipe()
+    try:
+        proc = subprocess.Popen([sys.executable, "-I", "-c", _APT_REAPER, str(ctl_r)] + list(argv), env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                                pass_fds=(ctl_r,))
+    except OSError as exc:
+        os.close(ctl_w)
+        return 1, "%s: %s" % (argv[0], exc), None
+    finally:
+        os.close(ctl_r)
+    proc.bromure_stop_fd = ctl_w
+    chunks = []
+    reader = threading.Thread(target=lambda: chunks.append(proc.stdout.read()), daemon=True)
+    reader.start()
+    why = None
+    while True:
+        try:
+            proc.wait(timeout=1.0)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        if time.time() > deadline:
+            why = "took longer than %ds" % APT_DEADLINE_S
+        elif cancelled():
+            why = "the request was abandoned"
+        if why:
+            log("apt: stopping %s: %s" % (" ".join(argv[:2]), why))
+            _apt_stop(proc)
+            break
+    os.close(ctl_w)
+    reader.join(timeout=5)
+    out = b"".join(c for c in chunks if c).decode("utf-8", "replace")
+    if why:
+        out += "\n%s stopped: %s" % (argv[0], why)
+    # None: a process past SIGKILL (D state) still holds the reaper.
+    return 1 if proc.returncode is None else proc.returncode, out, why
+
+
+def _apt_package(spec):
+    """The package name in `spec` (before its `=version` or `/release`)."""
+    return re.split(r"[=/]", spec, 1)[0]
+
+
+def _apt_is_package(name, run):
+    """`name` is exactly one binary package's name in the apt cache.
+
+    `apt-cache show` falls back to a glob or regex as well when the name
+    isn't a package, so every record it prints must carry this very name.
+    """
+    code, out = run(["apt-cache", "show", "--no-all-versions", "--", name])
+    if code != 0:
+        return False
+    found = [line[len("Package:"):].strip() for line in out.splitlines()
+             if line.startswith("Package:")]
+    return bool(found) and all(p == name for p in found)
+
+
+def apt_install(packages, cancelled=lambda: False, run=None):
+    """Install `packages` with apt-get. Returns (exit code, output tail).
+
+    `cancelled()` is polled while apt runs: True = the caller has gone, and
+    apt is stopped before this returns. `run(argv)` -> (exit code, output)
+    runs one apt step (tests stub it); the default stops a step at the
+    call's deadline or when the caller goes.
+    """
     if not isinstance(packages, list) or not packages or len(packages) > 20 \
             or not all(isinstance(p, str) and _APT_NAME.match(p) and not p.endswith(".deb")
                        for p in packages):
         return 2, "refused: not a list of 1 to 20 package names"
     env = dict(os.environ, DEBIAN_FRONTEND="noninteractive",
                APT_LISTCHANGES_FRONTEND="none", NEEDRESTART_MODE="a")
-    cmd = ["apt-get", "install", "-y", "--no-install-recommends", "--"] + packages
-    log("apt_install %s" % " ".join(packages))
+    deadline = time.time() + APT_DEADLINE_S
+    stopped = []
+    if run is None:
+        def run(argv):
+            code, out, why = _apt_step(argv, env, deadline, cancelled)
+            if why:
+                stopped.append(why)
+            return code, out
+    # The exact-name checks and their list refresh run under the lock and
+    # inside the deadline too: they're apt calls like the install.
+    if not _APT_LOCK.acquire(timeout=APT_DEADLINE_S):
+        return 75, "another package install is still running"
+    try:
+        log("apt_install %s" % " ".join(packages))
+        out = ""
+        updated = False
 
-    def run(argv):
-        try:
-            p = subprocess.run(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               timeout=840)
-            return p.returncode, p.stdout.decode("utf-8", "replace")
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return 1, "apt-get: %s" % exc
+        def unknown():
+            return [p for p in packages
+                    if not stopped and not _apt_is_package(_apt_package(p), run)]
 
-    code, out = run(cmd)
-    # The image ships without package lists (or with stale ones): refresh
-    # once and retry.
-    if code != 0 and ("Unable to locate package" in out or "has no installation candidate" in out
-                      or "Failed to fetch" in out):
-        ucode, uout = run(["apt-get", "update"])
-        out += "\n" + uout
-        if ucode == 0:
-            code, out2 = run(cmd)
-            out += "\n" + out2
-    log("apt_install %s: exit %d" % (" ".join(packages), code))
-    return code, out[-16000:]
+        # The image ships without package lists (or with stale ones): a name
+        # apt doesn't know yet gets one refresh before it's refused.
+        missing = unknown()
+        if missing and not stopped:
+            ucode, uout = run(["apt-get", "update"])
+            out += uout
+            updated = ucode == 0 and not stopped
+            if updated:
+                missing = unknown()
+        if stopped:
+            log("apt_install %s: stopped: %s" % (" ".join(packages), stopped[0]))
+            return 1, out[-16000:]
+        if missing:
+            log("apt_install %s: refused, not package names: %s" % (" ".join(packages), " ".join(missing)))
+            return 2, (out + "\nrefused: no package is named exactly %s" % ", ".join(missing))[-16000:]
+
+        cmd = ["apt-get", "install", "-y", "--no-install-recommends", "--"] + packages
+        code, out2 = run(cmd)
+        out += ("\n" if out else "") + out2
+        # Not after a stop: that's the answer.
+        if not stopped and code != 0 and not updated and "Failed to fetch" in out2:
+            ucode, uout = run(["apt-get", "update"])
+            out += "\n" + uout
+            if ucode == 0 and not stopped:
+                code, out2 = run(cmd)
+                out += "\n" + out2
+        if stopped and code == 0:
+            code = 1
+        log("apt_install %s: exit %d" % (" ".join(packages), code))
+        return code, out[-16000:]
+    finally:
+        _APT_LOCK.release()
+
+
+def _peer_gone(conn):
+    """The client end of `conn` has closed (or errored)."""
+    try:
+        ready, _, _ = select.select([conn], [], [], 0)
+        if not ready:
+            return False
+        return conn.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
 
 
 class Supervisor(object):
-    def __init__(self, plan, status, agentd_pid):
+    def __init__(self, plan, status, agentd_pid, sentry_hold=None):
         self.plan = plan
         self.status = status
+        self.sentry_hold = sentry_hold or SentryHold(False)
         self.agentd_pid = agentd_pid
         self.starts = 0            # supervisor-performed starts, total
+        # One start at a time: the hard-sentry settle thread and agentd's
+        # `start` (create_session) arrive together, and start_server unlinks
+        # the socket first — the second would delete the first's live server's
+        # socket (Finding CWE-362, "Hard-sentry settle and the boot start both
+        # launch tmux and unlink its socket"). Held from the "already
+        # running?" check through the publish, so the second caller finds it.
+        self._start_lock = threading.Lock()
         self.start_times = []
         self.last_start = 0.0
         # A session exists only once agentd says so. The supervisor starting a
@@ -1894,12 +2327,18 @@ class Supervisor(object):
         return True, None
 
     def start(self, reason):
+        with self._start_lock:
+            return self._start_locked(reason)
+
+    def _start_locked(self, reason):
         # "Is one already running" comes FIRST. Asking for a server that exists
         # is not a start and must never be refused by the rate limiter -- an
         # earlier version checked the limiter first and turned a no-op request
         # into a failure.
         if server_pid() is not None:
             return True, None
+        if self.sentry_hold.held():
+            return False, WAITING_FOR_SENTRY
         allowed, why = self.may_start()
         if not allowed:
             log("refusing to start the server (%s): %s" % (reason, why))
@@ -1908,6 +2347,11 @@ class Supervisor(object):
         self.start_times.append(self.last_start)
         outcome, report = start_server(self.plan, self.live_agentd_pid())
         self.starts += 1
+        # The hold's flag goes in the same publish as the started server (or
+        # its failure): cleared any earlier, a republish in between (the
+        # sentry's status changing) would announce the socket of a server
+        # that isn't listening yet.
+        self.status["sentry_hold"] = False
         self.publish(outcome, report)
         if report["ok"]:
             if self.first_server_at is None:
@@ -2073,7 +2517,8 @@ class Supervisor(object):
             # Only agentd gets here (the peer checks above), and only for a
             # package the user approved on the host. Long: no socket timeout.
             conn.settimeout(None)
-            code, output = apt_install(request.get("packages"))
+            code, output = apt_install(request.get("packages"),
+                                       cancelled=lambda: _peer_gone(conn))
             conn.sendall((json.dumps({"ok": code == 0, "exit_code": code,
                                       "output": output}) + "\n").encode())
         elif op == "poweroff":
@@ -2099,6 +2544,14 @@ class Supervisor(object):
         thread: an interactive shell here lasts as long as the user's session,
         and a single-threaded supervisor would stop answering anything else.
         """
+        if self.sentry_hold.held():
+            for fd in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            conn.sendall((json.dumps({"ok": False, "reason": WAITING_FOR_SENTRY}) + "\n").encode())
+            return
         pid, error = exec_in_sandbox(
             self.plan, self.live_agentd_pid(),
             request.get("argv"), request.get("cwd"), request.get("env"),
@@ -2389,10 +2842,15 @@ def build_plan(spec, policy, status, group_gid, sandbox_cgroup=None):
     # the agent user sudo, and silently breaking it would be worse than not
     # applying the filters. So the process/seccomp layer requires the strict
     # sandbox; Landlock, which touches no credentials, does not.
+    #
+    # Requested is enough: agentd's root script starts this supervisor BEFORE
+    # it marks the revocation done, so at boot `strict_applied` is still false.
+    # Gating on it as well left a strict workspace whose policy has no
+    # `process` section with Landlock only -- no no_new_privs, no filters, no
+    # child self-protection -- until something restarted the supervisor.
     strict_applied = os.path.exists(STRICT_DONE)
     strict_requested = bool(spec.get("strict_sandbox"))
-    apply_seccomp = (policy.process.present or strict_applied) and \
-                    (strict_applied or strict_requested)
+    apply_seccomp = strict_applied or strict_requested
     if apply_seccomp:
         ensure_seccomp_logging(status)
     if policy.process.present and not (strict_applied or strict_requested):
@@ -2662,7 +3120,32 @@ def main():
     mark_sentry_cgroup(sandbox_cgroup)
 
     agentd_pid = _agentd_pid()
-    supervisor = Supervisor(plan, status, agentd_pid)
+    hard = ((spec.get("sentry") or {}).get("enabled")
+            and (spec.get("sentry") or {}).get("requirement") == "hard")
+    supervisor = Supervisor(plan, status, agentd_pid, SentryHold(hard))
+
+    if supervisor.sentry_hold.held():
+        # Serve the control socket now (agentd waits for it) and start the
+        # server only once the sentry has settled; until then `start` and
+        # `exec` answer that they're waiting.
+        log(WAITING_FOR_SENTRY)
+        # Said in the status so agentd doesn't take the published socket
+        # paths for a running server: nothing serves the workload yet.
+        supervisor.status["sentry_hold"] = True
+        supervisor.publish()
+
+        def _start_when_settled():
+            supervisor.sentry_hold.wait()
+            ok, why = supervisor.start("initial, after the sentry")   # clears sentry_hold
+            if not ok:
+                log("initial start failed: %s" % why)
+                supervisor.publish()
+            return ok
+        if os.environ.get("BROMURE_SANDBOXD_ONESHOT"):
+            return 0 if _start_when_settled() else 1
+        threading.Thread(target=_start_when_settled, daemon=True).start()
+        supervisor.serve_control()
+        return 0
 
     ok, why = supervisor.start("initial")
     if not ok:

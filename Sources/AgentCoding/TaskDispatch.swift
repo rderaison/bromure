@@ -563,7 +563,10 @@ final class TaskDispatcher {
     /// `askID`: the ask the answer was written for — refused when the
     /// agent has asked again since (nil: whatever is asked now, for callers
     /// that don't say).
-    func answer(_ taskID: UUID, askID: UUID? = nil, text: String) async -> Bool {
+    /// `attachments`: files dropped on the answer sheet, landed in the
+    /// asker's inbox with it. An answer can be files alone.
+    func answer(_ taskID: UUID, askID: UUID? = nil, text: String,
+                attachments: [DroppedFile] = []) async -> Bool {
         guard let delegate, let task = delegate.codingTaskStore.task(taskID),
               task.pendingAskID != nil else { return false }
         guard let ask = Self.answerTarget(task, writtenFor: askID) else {
@@ -580,9 +583,15 @@ final class TaskDispatcher {
             return false
         }
         defer { answering.remove(ask) }
+        // What the card said when this try started: only that is this
+        // try's to clear once it succeeds.
+        let seen = delegate.codingTaskStore.task(taskID).map(AnswerErrorSnapshot.init)
         do {
+            let words = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !attachments.isEmpty
+                ? Self.filesOnlyAnswer : text
             try await delegate.delegationEngine.answer(
-                from: DelegationEngine.boardSessionID, askKey: ask.uuidString, text: text, by: .user)
+                from: DelegationEngine.boardSessionID, askKey: ask.uuidString, text: words, by: .user,
+                attachments: attachments)
         } catch {
             let why = (error as? DelegationRefusal)?.why ?? error.localizedDescription
             delegate.codingTaskStore.mutate(taskID) {
@@ -595,10 +604,20 @@ final class TaskDispatcher {
             Self.clearAnswered(&$0, ask: ask)
             // The answer went: a refusal of a resend meanwhile isn't news.
             if $0.lastError == Self.alreadyOnItsWay { $0.lastError = nil }
-            Self.clearAnswerError(&$0)
+            Self.clearAnswerError(&$0, seen: seen)
         }
         return true
     }
+
+    /// A task's answer-error fields at one moment.
+    struct AnswerErrorSnapshot: Equatable {
+        var lastError: String?
+        var refusal: String?
+        init(_ t: CodingTask) { lastError = t.lastError; refusal = t.answerRefusal }
+    }
+
+    /// What an answer of files alone says (the notice lists the files).
+    static let filesOnlyAnswer = "See the attached files."
 
     static let staleAnswerText = NSLocalizedString(
         "The agent asked a new question before your answer went. Read it and answer again.",
@@ -609,11 +628,19 @@ final class TaskDispatcher {
     /// saved with the task) is past, and the card would keep saying the
     /// answer didn't go. Any other error (the assignee's own trouble, or
     /// one that replaced the refusal since) stays.
-    static func clearAnswerError(_ task: inout CodingTask) {
-        if let e = task.lastError, e == staleAnswerText || e == task.answerRefusal {
+    ///
+    /// `seen`: the fields when this try started (nil: as they are now). A
+    /// refusal another try stored while this one was being delivered is
+    /// that try's news and stays on the card (Finding CWE-362, "A later
+    /// task-answer success clears a newer attempt's refusal": each Send runs
+    /// on its own, and an older answer finishing last erased the note that
+    /// a newer one was withheld).
+    static func clearAnswerError(_ task: inout CodingTask, seen: AnswerErrorSnapshot? = nil) {
+        let seen = seen ?? AnswerErrorSnapshot(task)
+        if let e = task.lastError, e == seen.lastError, e == staleAnswerText || e == seen.refusal {
             task.lastError = nil
         }
-        task.answerRefusal = nil
+        if task.answerRefusal == seen.refusal { task.answerRefusal = nil }
     }
 
     /// The ask an answer goes to: the one on the card, unless the answer was
