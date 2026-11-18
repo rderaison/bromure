@@ -2616,7 +2616,7 @@ final class RemoteHostController {
             || old.homeImageGB != new.homeImageGB
             || old.networkMode != new.networkMode
             || old.bridgedInterfaceID != new.bridgedInterfaceID
-            || old.folderPaths != new.folderPaths
+            || old.folderShareSignature != new.folderShareSignature
             || old.tool != new.tool
             || old.authMode != new.authMode
             || old.additionalTools != new.additionalTools

@@ -521,11 +521,16 @@ public final class SessionDisk {
     public struct SharedFolder: Sendable {
         public let url: URL
         public let mountName: String  // basename used for ~ubuntu/<name>
+        /// Shared read-only: the hypervisor refuses the guest's writes.
+        public var readOnly = false
     }
 
-    public var sharedFolders: [SharedFolder] { Self.sharedFolders(profile.folderPaths) }
+    public var sharedFolders: [SharedFolder] {
+        Self.sharedFolders(profile.folderPaths, readOnly: Set(profile.readOnlyFolderPaths.map(Profile.folderKey)))
+    }
 
-    public static func sharedFolders(_ folderPaths: [String]) -> [SharedFolder] {
+    /// `readOnly`: the read-only folders, as `Profile.folderKey`s.
+    public static func sharedFolders(_ folderPaths: [String], readOnly: Set<String> = []) -> [SharedFolder] {
         var seen: Set<String> = []
         var result: [SharedFolder] = []
         for path in folderPaths.prefix(8) {
@@ -541,7 +546,7 @@ public final class SessionDisk {
                 n += 1
             }
             seen.insert(unique)
-            result.append(SharedFolder(url: url, mountName: unique))
+            result.append(SharedFolder(url: url, mountName: unique, readOnly: readOnly.contains(Profile.folderKey(path))))
         }
         return result
     }
@@ -2853,7 +2858,7 @@ public final class SessionDisk {
         if !shares.isEmpty {
             s += "Mounted folders:\n"
             for share in shares {
-                s += "  ~/\(share.mountName) → \(share.url.path)\n"
+                s += "  ~/\(share.mountName) → \(share.url.path)\(share.readOnly ? " (read-only)" : "")\n"
             }
         }
         let usableCreds = profile.gitHTTPSCredentials.filter { $0.isUsable }

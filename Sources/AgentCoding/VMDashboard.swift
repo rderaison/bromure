@@ -671,7 +671,12 @@ struct VMDashboardView: View {
     }
     private var foldersText: String {
         profile.folderPaths.isEmpty ? NSLocalizedString("None", comment: "No shared folders")
-            : profile.folderPaths.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+            : profile.folderPaths.map { path in
+                let name = (path as NSString).lastPathComponent
+                return profile.isFolderReadOnly(path)
+                    ? String(format: NSLocalizedString("%@ (read-only)", comment: "dashboard: a shared folder the VM may only read"), name)
+                    : name
+            }.joined(separator: ", ")
     }
 
     private var uptimeText: String {

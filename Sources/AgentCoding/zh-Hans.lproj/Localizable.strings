@@ -4370,3 +4370,7 @@
 
 /* Models pane: Nous Portal is a sign-in that only Hermes Agent uses */
 "Powers Hermes Agent only." = "仅供 Hermes Agent 使用。";
+
+/* Shared folders: read-only */
+"%@ (read-only)" = "%@（只读）";
+"The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "工作区可以读取此文件夹，但不能更改它——由虚拟机监控程序强制执行，VM 中的任何程序都无法写入。下次启动时生效。";
