@@ -33,6 +33,7 @@ extension Profile.Tool {
         case .grok:   "bolt.fill"
         case .kimi:   "moon.stars.fill"
         case .omp:    "option"   // ⌥ — Oh My Pi's brand mark
+        case .hermes: "paperplane"   // the messenger
         }
     }
 }
@@ -721,6 +722,11 @@ struct ProfileEditorView: View {
     let kimiAccountSavedAt: (() -> Date?)?
     let onRegisterKimi: (() -> Void)?
     let onForgetKimi: (() -> Void)?
+    /// Nous Portal (Hermes Agent) counterparts.
+    let nousAccountSavedAt: (() -> Date?)?
+    let nousReauthRequiredAt: (() -> Date?)?
+    let onRegisterNous: (() -> Void)?
+    let onForgetNous: (() -> Void)?
     /// Fat client only: a `RemoteModelBackend` (macOS) routing the Local Models
     /// pane to the remote server (RAM gate, downloads, installed state). Stored
     /// type-erased because Swift forbids `#if` in an init parameter list and
@@ -761,6 +767,10 @@ struct ProfileEditorView: View {
         kimiAccountSavedAt: (() -> Date?)? = nil,
         onRegisterKimi: (() -> Void)? = nil,
         onForgetKimi: (() -> Void)? = nil,
+        nousAccountSavedAt: (() -> Date?)? = nil,
+        nousReauthRequiredAt: (() -> Date?)? = nil,
+        onRegisterNous: (() -> Void)? = nil,
+        onForgetNous: (() -> Void)? = nil,
         onFetchFusionModels: ((Profile.Tool, Profile.AuthMode, String?, @escaping ([String]) -> Void) -> Void)? = nil,
         localModelsRemoteAny: Any? = nil,
         modelsPane: ModelsPaneMode? = nil,
@@ -796,6 +806,10 @@ struct ProfileEditorView: View {
         self.kimiAccountSavedAt = kimiAccountSavedAt
         self.onRegisterKimi = onRegisterKimi
         self.onForgetKimi = onForgetKimi
+        self.nousAccountSavedAt = nousAccountSavedAt
+        self.nousReauthRequiredAt = nousReauthRequiredAt
+        self.onRegisterNous = onRegisterNous
+        self.onForgetNous = onForgetNous
         self.onFetchFusionModels = onFetchFusionModels
         self.localModelsRemoteAny = localModelsRemoteAny
         self.modelsPane = modelsPane
@@ -1355,6 +1369,7 @@ struct ProfileEditorView: View {
                 case .openai:    return codexAccountSavedAt?()
                 case .xai:       return grokAccountSavedAt?()
                 case .moonshot:  return kimiAccountSavedAt?()
+                case .nous:      return nousAccountSavedAt?()
                 case .zai, .bedrock, .openrouter, .custom: return nil
                 }
             },
@@ -1364,6 +1379,7 @@ struct ProfileEditorView: View {
                 case .openai:    onRegisterCodex?()
                 case .xai:       onRegisterGrok?()
                 case .moonshot:  onRegisterKimi?()
+                case .nous:      onRegisterNous?()
                 case .zai, .bedrock, .openrouter, .custom: break
                 }
             },
@@ -1373,6 +1389,7 @@ struct ProfileEditorView: View {
                 case .openai:    onForgetCodex?()
                 case .xai:       onForgetGrok?()
                 case .moonshot:  onForgetKimi?()
+                case .nous:      onForgetNous?()
                 case .zai, .bedrock, .openrouter, .custom: break
                 }
             },
@@ -1393,7 +1410,18 @@ struct ProfileEditorView: View {
                 case .openai:    return codexReauthRequiredAt?()
                 case .xai:       return grokReauthRequiredAt?()
                 case .moonshot:  return kimiReauthRequiredAt?()
+                case .nous:      return nousReauthRequiredAt?()
                 case .zai, .bedrock, .openrouter, .custom: return nil
+                }
+            },
+            canRegister: { provider in
+                switch provider {
+                case .anthropic: return onRegisterClaude != nil
+                case .openai:    return onRegisterCodex != nil
+                case .xai:       return onRegisterGrok != nil
+                case .moonshot:  return onRegisterKimi != nil
+                case .nous:      return onRegisterNous != nil
+                case .zai, .bedrock, .openrouter, .custom: return false
                 }
             },
             canForget: { provider in
@@ -1402,6 +1430,7 @@ struct ProfileEditorView: View {
                 case .openai:    return onForgetCodex != nil
                 case .xai:       return onForgetGrok != nil
                 case .moonshot:  return onForgetKimi != nil
+                case .nous:      return onForgetNous != nil
                 case .zai, .bedrock, .openrouter, .custom: return false
                 }
             },
@@ -1720,8 +1749,11 @@ struct ProfileEditorView: View {
                               onRegisterGrok, onForgetGrok)
         case .kimi:   return (kimiAccountSavedAt?(), kimiReauthRequiredAt?(),
                               onRegisterKimi, onForgetKimi)
+        // Hermes's subscription is Nous Portal's sign-in.
+        case .hermes: return (nousAccountSavedAt?(), nousReauthRequiredAt?(),
+                              onRegisterNous, onForgetNous)
         // omp is API-key only (no OAuth subscription) — nothing to register.
-        case .omp:    return (nil, nil, nil, nil)
+        case .omp: return (nil, nil, nil, nil)
         }
     }
 
@@ -1792,7 +1824,7 @@ struct ProfileEditorView: View {
         case .workspace(let global): settings = draft.modelOverride?.resolved(over: global) ?? global
         }
         let hooks = modelsSubscriptionHooks
-        let subscribed = Set([ModelProvider.anthropic, .openai, .xai, .moonshot]
+        let subscribed = Set([ModelProvider.anthropic, .openai, .xai, .moonshot, .nous]
             .filter { hooks.savedAt($0) != nil })
         return draft.overlaidWithGlobalModels(settings, subscribed: subscribed)
         #else
@@ -1828,7 +1860,7 @@ struct ProfileEditorView: View {
             Text("Models to fuse").font(.subheadline.weight(.medium))
             Text("Your Claude Code session is always one of the fused models; pick the others.")
                 .font(.caption).foregroundStyle(.secondary)
-            ForEach(Profile.Tool.allCases, id: \.self) { t in
+            ForEach(Profile.Tool.allCases.filter { $0 != .hermes }, id: \.self) { t in
                 let ok = usable.contains(t)
                 Toggle(isOn: Binding(
                     get: { draft.fusionLegs.contains(t) && ok },
@@ -1885,6 +1917,7 @@ struct ProfileEditorView: View {
         case .grok:   return NSLocalizedString("Grok (xAI)", comment: "Fusion cloud leg label")
         case .kimi:   return NSLocalizedString("Kimi Code (Moonshot AI)", comment: "Fusion cloud leg label")
         case .omp:    return NSLocalizedString("Oh My Pi", comment: "Fusion cloud leg label")
+        case .hermes: return NSLocalizedString("Hermes Agent", comment: "Fusion cloud leg label")
         }
     }
 
@@ -3402,6 +3435,22 @@ struct ProfileEditorView: View {
             }
             HStack {
                 Spacer()
+                // Ready-made keys for Hermes Agent's integrations: the name,
+                // variable and hosts filled in, only the key to paste. One
+                // already added isn't offered twice.
+                Menu {
+                    ForEach(ManualToken.hermesIntegrationPresets) { preset in
+                        Button(preset.name) { draft.manualTokens.append(preset.token) }
+                            .disabled(draft.manualTokens.contains { $0.envVarName == preset.envVarName })
+                    }
+                } label: {
+                    Label(NSLocalizedString("Hermes integration", comment: "menu of ready-made API keys for Hermes Agent's web search, image, voice… integrations"),
+                          systemImage: "paperplane")
+                }
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .help(NSLocalizedString("Add the API key of a service Hermes Agent's tools use (web search, cloud browser, images, voice, memory). Hermes only ever sees a stand-in.", comment: ""))
                 Button {
                     draft.manualTokens.append(ManualToken())
                 } label: {
@@ -3772,6 +3821,27 @@ struct ProfileEditorView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Toggle(isOn: Binding(get: { !draft.browserDisabled }, set: { draft.browserDisabled = !$0 })) {
+                        Label("Web browser", systemImage: "globe")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    InfoTip("The browser runs in its own VM, outside this workspace's network policy: an agent driving it can reach any website, whatever the policy allows. Turn it off for a sandboxed workspace whose agents must stay inside its allowed list — the browser pane stays empty and the agents' `browser` tools refuse. Takes effect at once; a running browser is closed.")
+                }
+                if draft.browserDisabled {
+                    Text("Off: no browser for the user or the agents.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if draft.effectiveStrictSandbox || draft.usesOpenShellPolicy {
+                    Text("This workspace is sandboxed, but the browser isn't: it can reach any website.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
                 Toggle(isOn: $draft.browserPersistent) {
                     Label("Stay signed in to websites", systemImage: "person.badge.key.fill")
                         .font(.subheadline.weight(.semibold))
@@ -3781,6 +3851,7 @@ struct ProfileEditorView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .disabled(draft.browserDisabled)
 
             Divider()
 
@@ -3809,6 +3880,7 @@ struct ProfileEditorView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .disabled(draft.browserDisabled)
 
             Divider()
 
@@ -4590,6 +4662,8 @@ struct ProfileEditorView: View {
                         Toggle("Allow per-request insecure bypass (X-bromure-insecure)",
                                isOn: $draft.guardrails.allowInsecureBypass)
                     }
+
+                    trustedCertificatesEditor
                 }
             }
             .padding(.bottom, 8)
@@ -4624,6 +4698,50 @@ struct ProfileEditorView: View {
 
             }
             .padding(.bottom, 8)
+        }
+    }
+
+    /// Guardrails → Trusted upstream certificates: user-pinned leaf
+    /// certificates for self-signed / private endpoints. Unlike the
+    /// `X-bromure-insecure` header, a pinned host keeps credential injection —
+    /// and only the user can add a pin here, never the guest (GitHub #65).
+    @ViewBuilder
+    private var trustedCertificatesEditor: some View {
+        settingRow(caption: "Trusts a self-signed server's exact certificate, so credentials still reach it.",
+                   info: "For an internal server with a self-signed or private-CA certificate that should still get real credentials. Enter its hostname and the SHA-256 fingerprint of the certificate it presents (`openssl s_client -connect host:443 </dev/null | openssl x509 -noout -fingerprint -sha256`, or the fingerprint a browser's certificate viewer shows). When that host presents exactly this certificate, Bromure trusts it like any valid one and swaps and injects credentials as usual. Any other certificate is checked normally. Check the fingerprint against the server itself before pinning it: only you can add a pin, never the agent. Applies live.") {
+            Text("Trusted upstream certificates")
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach($draft.guardrails.trustedCertificates) { $cert in
+                HStack(spacing: 6) {
+                    TextField("internal.example.com", text: $cert.host)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .frame(width: 180)
+                    TextField("SHA-256 fingerprint", text: $cert.sha256)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .font(.system(.caption, design: .monospaced))
+                    if cert.normalizedHost == nil
+                        || TrustedUpstreamCertificate.normalizeFingerprint(cert.sha256) == nil {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .help(Text("Needs a hostname and a 64-character SHA-256 fingerprint; ignored until then."))
+                    }
+                    Button {
+                        draft.guardrails.trustedCertificates.removeAll { $0.id == cert.id }
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            Button {
+                draft.guardrails.trustedCertificates.append(
+                    TrustedUpstreamCertificate(host: "", sha256: ""))
+            } label: {
+                Label("Add certificate", systemImage: "plus")
+            }
         }
     }
 
@@ -5637,11 +5755,17 @@ struct LocalModelsSettingsView: View {
                         Label(String(format: NSLocalizedString("Connected — %d model(s) available", comment: "custom engine probe ok"), n),
                               systemImage: "checkmark.circle.fill")
                             .font(.caption).foregroundStyle(.green)
-                    case .failed(let why):
-                        Label(why, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption).foregroundStyle(.red)
-                            .lineLimit(2)
+                    case .failed:
+                        EmptyView()
                     }
+                }
+                // Its own row, wrapped in full: the server's reason is the
+                // part that matters, and beside the button it was cut off.
+                if case .failed(let why) = engineProbe {
+                    Label(why, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
             }
         } footer: {
@@ -6691,7 +6815,8 @@ private struct ToolConfigCard: View {
         Picker(NSLocalizedString("Provider", comment: "omp upstream provider"),
                selection: Binding(get: { spec.effectiveOmpProvider },
                                   set: { spec.ompProvider = $0 })) {
-            ForEach(Profile.OmpProvider.allCases, id: \.self) { p in
+            ForEach(spec.tool == .hermes ? Profile.OmpProvider.allCases : Profile.OmpProvider.ompChoices,
+                    id: \.self) { p in
                 Text(p.displayName).tag(p)
             }
         }
@@ -6709,8 +6834,11 @@ private struct ToolConfigCard: View {
                                 set: { spec.ompModel = $0 }))
             .textFieldStyle(.roundedBorder)
             .disableAutocorrection(true)
-        Text(NSLocalizedString("omp works with 60+ providers. Pick one and paste its API key below — or choose **Local model** above to run on this Mac. Switch anytime.",
-                               comment: "omp provider help"))
+        Text(tool == .hermes
+             ? NSLocalizedString("Hermes Agent runs on the provider you pick here, with its API key below — or choose **Local model** above to run on this Mac. Switch anytime.",
+                                 comment: "Hermes Agent provider help")
+             : NSLocalizedString("omp works with 60+ providers. Pick one and paste its API key below — or choose **Local model** above to run on this Mac. Switch anytime.",
+                                 comment: "omp provider help"))
             .font(.caption).foregroundStyle(.secondary)
     }
 
@@ -6725,6 +6853,7 @@ private struct ToolConfigCard: View {
         // equivalent and is what the local-mode exports set.
         case .kimi:   return "KIMI_MODEL_BASE_URL"
         case .omp:    return "ANTHROPIC_BASE_URL"
+        case .hermes: return "OPENAI_BASE_URL"
         }
     }
 
@@ -6764,7 +6893,8 @@ private struct ToolConfigCard: View {
                         if m == .bedrock && tool != .claude {
                             EmptyView()
                         } else if m == .subscription && tool == .omp {
-                            // omp is API-key only (no OAuth subscription).
+                            // omp is API-key only (no OAuth subscription);
+                            // Hermes's subscription is its Nous Portal sign-in.
                             EmptyView()
                         } else {
                             let localDisabled = (m == .local && localModels.isEmpty
@@ -6818,7 +6948,7 @@ private struct ToolConfigCard: View {
 
                 switch spec.authMode {
                 case .token:
-                    if tool == .omp { ompProviderControls }
+                    if tool.switchesProvider { ompProviderControls }
                     SecureField(
                         envVarPlaceholder,
                         text: Binding(
@@ -6877,7 +7007,7 @@ private struct ToolConfigCard: View {
         case .kimi:   return "Moonshot API key"
         // Provider-agnostic; the adjacent provider selector clarifies which
         // key this is. Neutral placeholder avoids implying a specific vendor.
-        case .omp:    return "API key"
+        case .omp, .hermes: return "API key"
         }
     }
 }

@@ -931,7 +931,7 @@ final class CodingTaskStore {
 /// What ties a read to ONE conversation when the agent's store is keyed by
 /// folder (Kimi): the session id once known, else the earliest moment its
 /// journal may have been begun.
-struct TranscriptPin: Equatable, Sendable {
+struct TranscriptPin: Hashable, Sendable {
     /// Kimi's "session_<uuid>": read that session's journal, nothing else.
     var kimiSession: String? = nil
     /// Epoch seconds: a Kimi journal begun before this is another
@@ -949,6 +949,10 @@ struct TranscriptPin: Equatable, Sendable {
     /// omp's session (`~/.omp/agent/sessions/<cwd>/<ts>_<uuid>.jsonl`):
     /// that file only, never the folder's newest (another session's).
     var ompSession: String? = nil
+    /// Hermes's session (its hook's mirror, `<root>/<cwd>/<id>.jsonl`): that
+    /// file, in whichever folder — never the cwd folder's newest, which
+    /// after Hermes resumed a session begun elsewhere was another's, or none.
+    var hermesSession: String? = nil
     /// Grok / Codex conversations (lowercased uuids) other sessions on the
     /// machine own, for a session not pinned to its own yet: the folder's
     /// newest is then never one of those — Codex A's header took B's token
@@ -965,6 +969,7 @@ struct TranscriptPin: Equatable, Sendable {
         case "grok" where AgentSessionLocator.isConversationUUID(id): p.grokSession = id
         case "codex" where AgentSessionLocator.isConversationUUID(id): p.codexSession = id
         case "omp" where AgentSessionLocator.isConversationUUID(id): p.ompSession = id
+        case "hermes" where AgentSessionLocator.isHermesSessionID(id): p.hermesSession = id
         default: break
         }
         return p
@@ -1041,13 +1046,15 @@ enum AgentSessionLocator {
         case "kimi": cmd += kimiFragment(since: since, createdSince: kimiCreatedSince,
                                          exclude: kimiExclude, into: "f")
         case "omp": cmd += ompFragment(since: since, into: "f")
+        case "hermes": cmd += hermesFragment(since: since, into: "f")
         default:
             cmd += claudeFragment(path: path, since: since, into: "tc")
             cmd += codexFragment(since: since, into: "tx")
             cmd += grokFragment(path: path, since: since, into: "tg")
             cmd += kimiFragment(since: since, into: "tk")
             cmd += ompFragment(since: since, into: "to")
-            cmd += "set --; for c in \"$tc\" \"$tx\" \"$tg\" \"$tk\" \"$to\"; do "
+            cmd += hermesFragment(since: since, into: "th")
+            cmd += "set --; for c in \"$tc\" \"$tx\" \"$tg\" \"$tk\" \"$to\" \"$th\"; do "
                 + "[ -n \"$c\" ] && set -- \"$@\" \"$c\"; done; "
                 + "f=\"\"; [ $# -gt 0 ] && f=$(ls -t \"$@\" 2>/dev/null | head -1); "
         }
@@ -1076,6 +1083,23 @@ enum AgentSessionLocator {
             + "\(legacy) -maxdepth 1 -name '*.jsonl' -newermt @\(AgentSessionLocator.findEpoch(since)) "
             + "2>/dev/null | sort -u | xargs -r ls -t 2>/dev/null | head -1); "
     }
+
+    /// Hermes Agent: its conversations live in SQLite; the hook Bromure
+    /// installs (`Profile.hermesHookScript`) mirrors each session to
+    /// ~/.hermes/bromure-transcripts/<cwd, non-alphanumerics as '-'>/<id>.jsonl
+    /// in Claude Code's JSONL shape — Claude's folder rule, so the same
+    /// `$d`/`$r` encodings find it.
+    nonisolated static func hermesFragment(since: Int, into varName: String) -> String {
+        "h1=$(printf %s \"$d\" | tr -c 'a-zA-Z0-9' '-'); "
+            + "h2=$(printf %s \"$r\" | tr -c 'a-zA-Z0-9' '-'); "
+            + "\(varName)=$(find \"\(hermesTranscriptRoot)/$h1\" \"\(hermesTranscriptRoot)/$h2\" "
+            + "-maxdepth 1 -name '*.jsonl' -newermt @\(AgentSessionLocator.findEpoch(since)) "
+            + "2>/dev/null | sort -u | xargs -r ls -t 2>/dev/null | head -1); "
+    }
+
+    /// Where `Profile.hermesHookScript` mirrors Hermes's sessions (a shell
+    /// word, `$HOME`-relative).
+    nonisolated static let hermesTranscriptRoot = "$HOME/.hermes/bromure-transcripts"
 
     /// Codex CLI: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, date-keyed
     /// rather than cwd-keyed — but line 1 (session_meta) records the cwd,
@@ -1207,6 +1231,16 @@ enum AgentSessionLocator {
     /// A Kimi session id as its store names the session's folder
     /// ("session_<uuid>") — what `kimi -S` resumes and what pins a
     /// session's transcript.
+    /// A Hermes session id (`state.db`'s `sessions.id`, e.g. `local-<hex>`
+    /// or `20261117_140352_ab12cd`), as its hook names the mirrored
+    /// transcript: letters, digits, `_`, `.`, `-`, never leading `-` or
+    /// `.` — safe to splice into a glob, a path, and `hermes --resume`.
+    nonisolated static func isHermesSessionID(_ s: String) -> Bool {
+        guard (6...128).contains(s.count), let f = s.first, f.isASCII, f.isLetter || f.isNumber,
+              !s.contains("..") else { return false }
+        return s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "_.-".contains($0)) }
+    }
+
     nonisolated static func isKimiSessionID(_ s: String) -> Bool {
         s.hasPrefix("session_") && s.count == 44 && UUID(uuidString: String(s.dropFirst(8))) != nil
     }
@@ -1215,6 +1249,26 @@ enum AgentSessionLocator {
     /// its canonical 36-character form (safe to splice into a glob).
     nonisolated static func isConversationUUID(_ s: String) -> Bool {
         s.count == 36 && UUID(uuidString: s) != nil
+    }
+
+    /// `$varName` = Claude conversation `id`'s transcript, whatever project
+    /// folder it's under (Claude names the file after the conversation).
+    nonisolated static func claudePinnedFragment(id: String, into varName: String) -> String {
+        guard isConversationUUID(id) else { return "" }
+        return "\(varName)=$(ls -t \"$HOME\"/.claude/projects/*/\(id).jsonl 2>/dev/null | head -1); "
+    }
+
+    /// `$varName` = the transcript of conversation `id` for `tool` (a
+    /// `Profile.Tool` raw value), "" for a tool or id no file is named by.
+    nonisolated static func pinnedFragment(tool: String, id: String, into varName: String) -> String {
+        switch tool {
+        case "claude": return claudePinnedFragment(id: id, into: varName)
+        case "kimi": return kimiPinnedFragment(id: id, into: varName)
+        case "grok": return grokPinnedFragment(id: id, into: varName)
+        case "codex": return codexPinnedFragment(id: id, into: varName)
+        case "omp": return ompPinnedFragment(id: id, into: varName)
+        default: return ""
+        }
     }
 
     /// `$varName` = Grok session `id`'s transcript, whatever folder it's under.
@@ -1234,6 +1288,14 @@ enum AgentSessionLocator {
     nonisolated static func ompPinnedFragment(id: String, into varName: String) -> String {
         guard isConversationUUID(id) else { return "" }
         return "\(varName)=$(ls -t \"${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}\"/sessions/*/*_\(id).jsonl 2>/dev/null | head -1); "
+    }
+
+    /// `$varName` = Hermes session `id`'s mirrored transcript, whatever
+    /// folder its hook filed it under (the session's recorded cwd, which a
+    /// resumed session carries over from wherever it began).
+    nonisolated static func hermesPinnedFragment(id: String, into varName: String) -> String {
+        guard isHermesSessionID(id) else { return "" }
+        return "\(varName)=$(ls -t \"\(hermesTranscriptRoot)\"/*/\(id).jsonl 2>/dev/null | head -1); "
     }
 
     /// The Kimi session id in a journal's path, nil when it isn't one.
@@ -1351,6 +1413,46 @@ enum AgentSessionLocator {
         return (cwd, since, isKimiSessionID(ks) ? ks : nil, field(3) == "1", Int(field(4)) ?? since)
     }
 
+    /// The shell that resolves `$f` -- the transcript a tab's agent is
+    /// writing: the session's own conversation by id (`pin`), else the file
+    /// the window's agent named (`pinnedWindow`), else the folder's newest
+    /// (floored by `since`). A pin whose file isn't there yet sets `$pe` and
+    /// the read stays empty: never another session's conversation. One
+    /// copy for the macOS engine and the fat client.
+    nonisolated static func locatePrefix(
+        path: String, since: Int, agent: String?, pinnedWindow: Int?,
+        pin: TranscriptPin = TranscriptPin()) -> String {
+        var cmd = "f=\"\"; pe=\"\"; "
+        // Kimi records no per-window path, so the session's own id (pinned
+        // by the engine once this launch's journal appeared) names its file.
+        if agent == "kimi", let id = pin.kimiSession, isKimiSessionID(id) {
+            cmd += kimiPinnedFragment(id: id, into: "f")
+        } else if agent == "grok", let id = pin.grokSession, isConversationUUID(id) {
+            // The session's own conversation, or nothing yet (`pe`): never
+            // the folder's newest, which may be another session's.
+            cmd += grokPinnedFragment(id: id, into: "f") + "[ -z \"$f\" ] && pe=1; "
+        } else if agent == "codex", let id = pin.codexSession, isConversationUUID(id) {
+            cmd += codexPinnedFragment(id: id, into: "f") + "[ -z \"$f\" ] && pe=1; "
+        } else if agent == "omp", let id = pin.ompSession, isConversationUUID(id) {
+            cmd += ompPinnedFragment(id: id, into: "f") + "[ -z \"$f\" ] && pe=1; "
+        } else if agent == "hermes", let id = pin.hermesSession, isHermesSessionID(id) {
+            cmd += hermesPinnedFragment(id: id, into: "f") + "[ -z \"$f\" ] && pe=1; "
+        } else if let w = pinnedWindow {
+            // The transcript the tab's agent itself named (its hook records the
+            // path per window — see agent-status.sh) wins over "the newest file
+            // in the folder": two agents in one folder (a delegate beside its
+            // delegator) would otherwise take turns owning each other's view.
+            // Still floored: a file older than this process is another's.
+            cmd += pinnedPick(window: w, since: since)
+        }
+        cmd += "if [ -z \"$f\" ] && [ -z \"$pe\" ]; then "
+            + locateBlock(path: path, since: since, agent: agent,
+                                              kimiCreatedSince: pin.kimiCreatedSince,
+                                              kimiExclude: pin.kimiExclude)
+            + "fi; "
+        return cmd
+    }
+
     /// Sets `$varName` to the transcript the agent in tmux window `window`
     /// recorded for itself (agent-status.sh, per window index), or empty
     /// when that record isn't this tab's. The record's second line names
@@ -1412,7 +1514,7 @@ enum AgentPaneProbe {
     /// Agent names as they show in a process's arguments (path or
     /// interpreter script), whole words only — "omp" inside "compile" is no
     /// agent.
-    nonisolated static let agentNames = "claude|codex|kimi|grok|omp|aider|goose|opencode|gemini"
+    nonisolated static let agentNames = "claude|codex|kimi|grok|omp|hermes|aider|goose|opencode|gemini"
     nonisolated static let shellLines = "^-?([^ ]*/)?(bash|sh|zsh|dash|fish|login|tmux)( |$)"
 
     /// One line: `pane gone`, `pane none`, or `pane <agent>`.
@@ -1819,11 +1921,23 @@ enum PaneTypeGuard {
         case .agent:
             cmd = prelude(target) + menuFunction + confirmFunctions
                 + "if _bg; then if _bm; then echo \(heldMarker); "
-                + "else \(send) && _bsettle && "
+                + "else _bpre=$(_bcap); \(send) && _bsettle && \(pasteUnstick) && "
                 + "if _bg; then if _bm; then echo \(heldMarker); else \(confirmedEnter); fi; fi; fi; fi"
         }
         if let staged, isStagePath(staged) { cmd += "; rm -f \(quote(staged))" }
         return cmd
+    }
+
+    /// Hermes (prompt_toolkit) takes everything after a paste's start mark
+    /// as pasted until it sees the end mark — Bromure's Enter too — and
+    /// only gives up on a lost end mark when the NEXT byte comes in: the
+    /// message sat unseen until the user pressed a key in the tab, and
+    /// that key went into it. A paste that left Hermes's screen as it was
+    /// gets its end mark again (ESC[201~), closing it as sent. Never when
+    /// the text showed: a stray end mark would be typed.
+    nonisolated static var pasteUnstick: String {
+        "{ [ \"$_ba\" != hermes ] || [ \"$(_bcap)\" != \"$_bpre\" ] "
+            + "|| { tmux send-keys -H -t \"$_bt\" 1b 5b 32 30 31 7e && _bsettle; }; }"
     }
 
     /// What a guarded type prints when the text went in but its Enter never
@@ -3283,8 +3397,10 @@ final class CodingTaskEngine {
         // the new tab — the one task-resume opens under the same name —
         // instead of a stranger being minted, or the archived record
         // ending the new tab as "archived … is back".
+        // Never one whose workspace was deleted: that stays archived.
         if let sid = store.task(taskID)?.sessionID,
-           let s = delegate.agentSessionStore.session(sid), s.isArchived {
+           let s = delegate.agentSessionStore.session(sid), s.isArchived,
+           !delegate.agentSessionStore.workspaceGone(s.profileID) {
             delegate.agentSessionStore.unbind(sid)
             delegate.agentSessionStore.setArchived(sid, false)
         }
@@ -3802,33 +3918,8 @@ final class CodingTaskEngine {
     private nonisolated static func transcriptLocatePrefix(
         path: String, since: Int, agent: String?, pinnedWindow: Int?,
         pin: TranscriptPin = TranscriptPin()) -> String {
-        var cmd = "f=\"\"; pe=\"\"; "
-        // Kimi records no per-window path, so the session's own id (pinned
-        // by the engine once this launch's journal appeared) names its file.
-        if agent == "kimi", let id = pin.kimiSession, AgentSessionLocator.isKimiSessionID(id) {
-            cmd += AgentSessionLocator.kimiPinnedFragment(id: id, into: "f")
-        } else if agent == "grok", let id = pin.grokSession, AgentSessionLocator.isConversationUUID(id) {
-            // The session's own conversation, or nothing yet (`pe`): never
-            // the folder's newest, which may be another session's.
-            cmd += AgentSessionLocator.grokPinnedFragment(id: id, into: "f") + "[ -z \"$f\" ] && pe=1; "
-        } else if agent == "codex", let id = pin.codexSession, AgentSessionLocator.isConversationUUID(id) {
-            cmd += AgentSessionLocator.codexPinnedFragment(id: id, into: "f") + "[ -z \"$f\" ] && pe=1; "
-        } else if agent == "omp", let id = pin.ompSession, AgentSessionLocator.isConversationUUID(id) {
-            cmd += AgentSessionLocator.ompPinnedFragment(id: id, into: "f") + "[ -z \"$f\" ] && pe=1; "
-        } else if let w = pinnedWindow {
-            // The transcript the tab's agent itself named (its hook records the
-            // path per window — see agent-status.sh) wins over "the newest file
-            // in the folder": two agents in one folder (a delegate beside its
-            // delegator) would otherwise take turns owning each other's view.
-            // Still floored: a file older than this process is another's.
-            cmd += AgentSessionLocator.pinnedPick(window: w, since: since)
-        }
-        cmd += "if [ -z \"$f\" ] && [ -z \"$pe\" ]; then "
-            + AgentSessionLocator.locateBlock(path: path, since: since, agent: agent,
-                                              kimiCreatedSince: pin.kimiCreatedSince,
-                                              kimiExclude: pin.kimiExclude)
-            + "fi; "
-        return cmd
+        AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,
+                                         pinnedWindow: pinnedWindow, pin: pin)
     }
 
     /// The beautified view's transcript reader: one round-trip that resolves
@@ -3892,90 +3983,8 @@ final class CodingTaskEngine {
     ///   long Claude session).
     /// "Earlier" always makes progress: a line longer than the window comes
     /// back whole rather than as nothing (which stalled "load earlier").
-    nonisolated static let tailJumpFactor = 4
-    nonisolated static let transcriptReaderPython = #"""
-    import sys, os
-    f, known, off, want, mode = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
-    try:
-        size = os.path.getsize(f)
-    except OSError:
-        sys.exit(0)
-    want = max(want, 1)
-    BLK = 1 << 16
-    def line_start(fh, pos, limit):
-        # Start of the line holding byte `pos`; None when it begins more
-        # than `limit` bytes back (limit None: no bound).
-        p = pos
-        floor = 0 if limit is None else max(0, pos - limit)
-        while p > floor:
-            q = max(floor, p - BLK)
-            fh.seek(q)
-            b = fh.read(p - q)
-            j = b.rfind(b'\n')
-            if j >= 0:
-                return q + j + 1
-            p = q
-        return 0 if floor == 0 else None
-    def next_line(fh, pos, end):
-        # Offset just past the first newline in [pos, end); None if none.
-        p = pos
-        while p < end:
-            fh.seek(p)
-            b = fh.read(min(BLK, end - p))
-            if not b:
-                break
-            j = b.find(b'\n')
-            if j >= 0:
-                return p + j + 1
-            p += len(b)
-        return None
-    def whole_end(fh, start, end):
-        # Offset just past the last newline in [start, end); start if none.
-        p = end
-        while p > start:
-            q = max(start, p - BLK)
-            fh.seek(q)
-            b = fh.read(p - q)
-            j = b.rfind(b'\n')
-            if j >= 0:
-                return q + j + 1
-            p = q
-        return start
-    with open(f, 'rb') as fh:
-        if mode == 'earlier':
-            end = min(max(off, 0), size)
-            s0 = max(0, end - want)
-            start = 0
-            if s0 > 0:
-                nx = next_line(fh, s0, end)
-                start = nx if nx is not None and nx < end else line_start(fh, max(end - 1, 0), None)
-        else:
-            fresh = (f != known) or off < 0 or off > size or (size - off) > want * TAILJUMP
-            if fresh:
-                s0 = max(0, size - want)
-                start = 0
-                if s0 > 0:
-                    ls = line_start(fh, s0, want)
-                    if ls is not None:
-                        start = ls
-                    else:
-                        we = whole_end(fh, s0, size)
-                        nx = next_line(fh, s0, we)
-                        start = nx if nx is not None and nx < we else line_start(fh, s0, None)
-            else:
-                start = off
-            end = whole_end(fh, start, size)
-        sys.stdout.write('%d\n%d\n%d\n' % (size, start, end))
-        sys.stdout.flush()
-        fh.seek(start)
-        left = end - start
-        while left > 0:
-            b = fh.read(min(1 << 20, left))
-            if not b:
-                break
-            sys.stdout.buffer.write(b)
-            left -= len(b)
-    """#.replacingOccurrences(of: "TAILJUMP", with: String(tailJumpFactor))
+    nonisolated static var tailJumpFactor: Int { TranscriptChunkReader.tailJumpFactor }
+    nonisolated static var transcriptReaderPython: String { TranscriptChunkReader.python }
 
     /// The guest command that dumps a task session's FULL transcript —
     /// session store keyed by worktree slug where the tool allows it
@@ -3990,6 +3999,12 @@ final class CodingTaskEngine {
         transcriptCommand(branch: branch, agent: agent,
                           emit: "if [ -n \"$f\" ]; then head -c 25000000 \"$f\" "
                             + "| iconv -f UTF-8 -t UTF-8 -c; fi")
+    }
+
+    /// `taskTranscriptCommand`'s lookup alone: sets `$f`, prints nothing --
+    /// for a caller that reads the file its own way (the archive's chunks).
+    nonisolated static func taskTranscriptLocate(branch: String, agent: Profile.Tool = .claude) -> String? {
+        transcriptCommand(branch: branch, agent: agent, emit: "")
     }
 
     /// Locates the session's transcript as `taskTranscriptCommand` does (into
@@ -4104,6 +4119,22 @@ final class CodingTaskEngine {
             let newest: String = "[ -n \"$d\" ] && f=$(find \"$d\" -maxdepth 1 -name '*.jsonl' 2>/dev/null "
                 + "| xargs -r ls -t 2>/dev/null | head -1); "
             return markerCwd + byCwd + bySlug + newest + emit
+        case .hermes:
+            // The mirror its hook keeps (`hermesFragment`): the folder named
+            // after the tab's cwd while the tab exists, else the one named
+            // after the worktree (its basename is the slug, "-N" when
+            // deduped). Never the newest session anywhere.
+            let root = AgentSessionLocator.hermesTranscriptRoot
+            return markerCwd
+                + "d=\"\"; f=\"\"; if [ -n \"$cwd\" ]; then "
+                + "rc=$(readlink -f \"$cwd\" 2>/dev/null || printf %s \"$cwd\"); "
+                + "h1=$(printf %s \"$cwd\" | tr -c 'a-zA-Z0-9' '-'); "
+                + "h2=$(printf %s \"$rc\" | tr -c 'a-zA-Z0-9' '-'); "
+                + "d=$(ls -td \"\(root)/$h1\" \"\(root)/$h2\" 2>/dev/null | head -1); fi; "
+                + "[ -z \"$d\" ] && d=$(ls -td \"\(root)\"/*-\(slug) \"\(root)\"/*-\(slug)-[0-9]* 2>/dev/null | head -1); "
+                + "[ -n \"$d\" ] && f=$(find \"$d\" -maxdepth 1 -name '*.jsonl' 2>/dev/null "
+                + "| xargs -r ls -t 2>/dev/null | head -1); "
+                + emit
         }
     }
 
@@ -4134,7 +4165,7 @@ final class CodingTaskEngine {
               slug.allSatisfy({ $0.isLowercase || $0.isNumber || $0 == "-" })
         else { return nil }
         switch agent {
-        case .codex?, .grok?, .omp?:
+        case .codex?, .grok?, .omp?, .hermes?:
             return transcriptCommand(
                 branch: "wt/" + slug, agent: agent!,
                 emit: "if [ -n \"$f\" ]; then m=$(date -r \"$f\" +%s 2>/dev/null); "
@@ -4649,7 +4680,7 @@ final class CodingTaskEngine {
             // (same courtesy as the automation pull).
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             if !TaskTranscriptArchive.has(taskID),
-               let text = await delegate.fetchTaskTranscriptRaw(task), !text.isEmpty {
+               let text = await delegate.fetchTaskTranscriptRaw(task, forArchive: true), !text.isEmpty {
                 TaskTranscriptArchive.save(text, taskID: taskID)
                 BACDebug.log("tasks", "“\(task.title)”: transcript archived "
                     + "(\(text.utf8.count) bytes)")
@@ -5117,21 +5148,16 @@ enum CodingTaskEngine {
     /// question still surfaces.
     nonisolated static func planTranscriptCommand(guestCwd: String, since: Int,
                                                   agent: String? = nil,
-                                                  pinnedWindow: Int? = nil) -> String? {
+                                                  pinnedWindow: Int? = nil,
+                                                  pin: TranscriptPin = TranscriptPin()) -> String? {
         guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
         else { return nil }
-        var cmd = "f=\"\"; pe=\"\"; "
-        // The transcript the tab's agent itself named (its hook records the
-        // path per window — see agent-status.sh) wins over "the newest file
-        // in the folder": two agents in one folder (a delegate beside its
-        // delegator) would otherwise take turns owning each other's view.
-        // Still floored: a file older than this process is another's.
-        if let w = pinnedWindow {
-            cmd += AgentSessionLocator.pinnedPick(window: w, since: since)
-        }
-        cmd += "if [ -z \"$f\" ] && [ -z \"$pe\" ]; then "
-            + AgentSessionLocator.locateBlock(path: path, since: since, agent: agent)
-            + "fi; "
+        // Located as the macOS engine does: the session's own conversation
+        // (`pin`), else the file the window's agent named, else the folder's
+        // newest -- two sessions of one agent in one folder would otherwise
+        // read each other's.
+        var cmd = AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,
+                                                   pinnedWindow: pinnedWindow, pin: pin)
         cmd += "if [ -n \"$f\" ]; then tail -c 300000 \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi; "
         if agent == nil || agent == "claude" {
             // The pq dump is Claude's pending AskUserQuestion — no other
@@ -5146,6 +5172,40 @@ enum CodingTaskEngine {
                 + "if [ -n \"$q\" ] && [ -n \"$(find \"$q\" -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
                 + "then echo; tr -d '\\n' < \"$q\"; echo; fi"
         }
+        return cmd
+    }
+
+    /// The fat client's twin of the macOS engine's `transcriptChunkCommand`:
+    /// the same incremental reader (header lines, then whole JSONL lines from
+    /// `knownOffset`, or the window before it for "earlier"), so the phone
+    /// keeps the whole conversation instead of re-tailing a small window.
+    /// Located like `planTranscriptCommand` here, pq fallback included; the
+    /// pending question rides its own header line.
+    nonisolated static func transcriptChunkCommand(
+        guestCwd: String, since: Int, agent: String? = nil, pinnedWindow: Int? = nil,
+        pin: TranscriptPin = TranscriptPin(),
+        knownPath: String?, knownOffset: Int, bytes: Int, earlier: Bool) -> String? {
+        guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
+        else { return nil }
+        var cmd = AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,
+                                                   pinnedWindow: pinnedWindow, pin: pin)
+        cmd += "if [ -n \"$f\" ]; then printf '%s\\n' \"$f\"; "
+        if agent == nil || agent == "claude" {
+            let enc2 = path.replacingOccurrences(of: ".", with: "-")
+                .replacingOccurrences(of: "/", with: "-")
+            let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
+            cmd += "q=\(pq); "
+                + "if [ ! -f \"$q\" ]; then n=$(date +%s); "
+                + "q=$(find \"$HOME/.bromure\" -maxdepth 1 -name 'pq-*.json' "
+                + "-newermt @$((n-300)) 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); fi; "
+                + "if [ -n \"$q\" ] && [ -n \"$(find \"$q\" -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
+                + "then tr -d '\\n' < \"$q\"; fi; "
+        }
+        cmd += "echo; "
+        let known = "'" + (knownPath ?? "").replacingOccurrences(of: "'", with: "'\\''") + "'"
+        cmd += "python3 - \"$f\" \(known) \(knownOffset) \(bytes) "
+            + (earlier ? "earlier" : "tail")
+            + " <<'BROMURE_PY' | iconv -f UTF-8 -t UTF-8 -c\n" + TranscriptChunkReader.python + "\nBROMURE_PY\nfi"
         return cmd
     }
 
@@ -5283,4 +5343,93 @@ enum TaskDiffParser {
         close()
         return files
     }
+}
+
+/// The guest-side reader behind `transcriptChunkCommand` (macOS and the
+/// fat client both): see the macOS engine's notes on its bounds.
+enum TranscriptChunkReader {
+    nonisolated static let tailJumpFactor = 4
+    nonisolated static let python = #"""
+    import sys, os
+    f, known, off, want, mode = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+    try:
+        size = os.path.getsize(f)
+    except OSError:
+        sys.exit(0)
+    want = max(want, 1)
+    BLK = 1 << 16
+    def line_start(fh, pos, limit):
+        # Start of the line holding byte `pos`; None when it begins more
+        # than `limit` bytes back (limit None: no bound).
+        p = pos
+        floor = 0 if limit is None else max(0, pos - limit)
+        while p > floor:
+            q = max(floor, p - BLK)
+            fh.seek(q)
+            b = fh.read(p - q)
+            j = b.rfind(b'\n')
+            if j >= 0:
+                return q + j + 1
+            p = q
+        return 0 if floor == 0 else None
+    def next_line(fh, pos, end):
+        # Offset just past the first newline in [pos, end); None if none.
+        p = pos
+        while p < end:
+            fh.seek(p)
+            b = fh.read(min(BLK, end - p))
+            if not b:
+                break
+            j = b.find(b'\n')
+            if j >= 0:
+                return p + j + 1
+            p += len(b)
+        return None
+    def whole_end(fh, start, end):
+        # Offset just past the last newline in [start, end); start if none.
+        p = end
+        while p > start:
+            q = max(start, p - BLK)
+            fh.seek(q)
+            b = fh.read(p - q)
+            j = b.rfind(b'\n')
+            if j >= 0:
+                return q + j + 1
+            p = q
+        return start
+    with open(f, 'rb') as fh:
+        if mode == 'earlier':
+            end = min(max(off, 0), size)
+            s0 = max(0, end - want)
+            start = 0
+            if s0 > 0:
+                nx = next_line(fh, s0, end)
+                start = nx if nx is not None and nx < end else line_start(fh, max(end - 1, 0), None)
+        else:
+            fresh = (f != known) or off < 0 or off > size or (size - off) > want * TAILJUMP
+            if fresh:
+                s0 = max(0, size - want)
+                start = 0
+                if s0 > 0:
+                    ls = line_start(fh, s0, want)
+                    if ls is not None:
+                        start = ls
+                    else:
+                        we = whole_end(fh, s0, size)
+                        nx = next_line(fh, s0, we)
+                        start = nx if nx is not None and nx < we else line_start(fh, s0, None)
+            else:
+                start = off
+            end = whole_end(fh, start, size)
+        sys.stdout.write('%d\n%d\n%d\n' % (size, start, end))
+        sys.stdout.flush()
+        fh.seek(start)
+        left = end - start
+        while left > 0:
+            b = fh.read(min(1 << 20, left))
+            if not b:
+                break
+            sys.stdout.buffer.write(b)
+            left -= len(b)
+    """#.replacingOccurrences(of: "TAILJUMP", with: String(tailJumpFactor))
 }

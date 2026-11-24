@@ -313,6 +313,10 @@ struct AgentSession: Identifiable, Codable, Equatable, Sendable {
     /// resumed. Archiving ends the agent (a running one, or one found
     /// running later).
     var archivedAt: Date?
+    /// Screenshots only (`DemoMode.seed`): the state a fixture session
+    /// shows (a `SessionBucket` raw value), carried in the record so a
+    /// remote client's mirror shows it too. Never set otherwise.
+    var demoBucket: Int?
     /// The user deleted it. Hidden everywhere at once; the record itself
     /// stays until its tab is gone from the roster (killed now, or when
     /// the machine wakes), so the dying tab isn't adopted as a stranger.
@@ -810,6 +814,36 @@ final class AgentSessionStore {
         save()
     }
 
+    /// Whether a workspace is gone for good (deleted, by any path), for the
+    /// sessions it leaves behind: they stay archived — no resume, no
+    /// unarchive brings back a session there is no machine to run — and
+    /// out of every peer's reach. The app sets it (the loaded workspaces
+    /// and their directories); never gone until then.
+    @ObservationIgnored var workspaceGone: (UUID) -> Bool = { _ in false }
+
+    /// Archive the sessions of workspaces that are gone (deleted, by any
+    /// path): "Paused" says a message carries on, but there's no machine
+    /// left to wake, and peers shouldn't be offered them (the delegation
+    /// tools never reach an archived session). `gone` answers per
+    /// workspace id. Returns the sessions archived.
+    @discardableResult
+    func archiveSessions(ofGoneWorkspaces gone: (UUID) -> Bool, now: Date = Date()) -> [UUID] {
+        var verdict: [UUID: Bool] = [:]
+        var archived: [UUID] = []
+        for i in sessions.indices where !sessions[i].isArchived && !sessions[i].isDeleted {
+            let pid = sessions[i].profileID
+            let isGone = verdict[pid] ?? gone(pid)
+            verdict[pid] = isGone
+            guard isGone else { continue }
+            sessions[i].archivedAt = now
+            sessions[i].agentAlive = nil
+            deadSince[sessions[i].id] = nil
+            archived.append(sessions[i].id)
+        }
+        if !archived.isEmpty { save() }
+        return archived
+    }
+
     /// Sessions on machines that aren't attached (off, suspended): no
     /// verdict about their agents holds any more — the next probe, once the
     /// machine is back, decides again.
@@ -931,18 +965,6 @@ final class AgentSessionStore {
         }
     }
 
-    #if os(macOS)
-    /// The Codex conversations (rollout uuids) the sessions on `profileID`
-    /// other than `besides` own — never another session's to resume.
-    func codexConversationsClaimed(profileID: UUID, besides: UUID?) -> [String] {
-        conversationsClaimed(tool: .codex, profileID: profileID, besides: besides)
-    }
-
-    /// The same for Grok (its session folders' uuids).
-    func grokConversationsClaimed(profileID: UUID, besides: UUID?) -> [String] {
-        conversationsClaimed(tool: .grok, profileID: profileID, besides: besides)
-    }
-
     /// Which conversation a chat for `s` may read — one rule for the app's own
     /// chat and the fat client's: the session's own, never the folder's newest
     /// (an archived session's, a second session's live one).
@@ -967,9 +989,21 @@ final class AgentSessionStore {
     func conversationsClaimed(tool: Profile.Tool, profileID: UUID, besides: UUID?) -> [String] {
         sessions.compactMap { o in
             guard o.id != besides, o.profileID == profileID, o.tool == tool, !o.isDeleted,
-                  let id = o.agentTranscriptID, AgentSessionEngine.isTranscriptID(id) else { return nil }
+                  let id = o.agentTranscriptID, AgentSessionLocator.isConversationUUID(id) else { return nil }
             return id.lowercased()
         }
+    }
+
+    #if os(macOS)
+    /// The Codex conversations (rollout uuids) the sessions on `profileID`
+    /// other than `besides` own — never another session's to resume.
+    func codexConversationsClaimed(profileID: UUID, besides: UUID?) -> [String] {
+        conversationsClaimed(tool: .codex, profileID: profileID, besides: besides)
+    }
+
+    /// The same for Grok (its session folders' uuids).
+    func grokConversationsClaimed(profileID: UUID, besides: UUID?) -> [String] {
+        conversationsClaimed(tool: .grok, profileID: profileID, besides: besides)
     }
 
     /// The window a hook's status report belongs to: the one it was filed
@@ -2027,6 +2061,9 @@ enum SessionHome {
 
     @MainActor
     static func bucket(for s: AgentSession, in model: SessionListModel) -> SessionBucket {
+        // Manual / App Store screenshots: a fixture session's state, here
+        // and in a remote client's mirror.
+        if let raw = s.demoBucket, let demo = SessionBucket(rawValue: raw) { return demo }
         if isGone(s, in: model) { return .ended }
         #if os(macOS)
         if let demo = DemoMode.bucket(for: s.id) { return demo }   // manual screenshots
@@ -2214,7 +2251,7 @@ enum SessionHome {
         t = unstatused
         let lower = t.lowercased()
         guard !lower.isEmpty else { return nil }
-        let agentNames: Set<String> = [agent, "claude code", "codex", "kimi code", "oh my pi", "omp", "grok", "grok build", "bash", "shell", "tmux"]
+        let agentNames: Set<String> = [agent, "claude code", "codex", "kimi code", "oh my pi", "omp", "hermes agent", "hermes", "grok", "grok build", "bash", "shell", "tmux"]
         if agentNames.contains(lower) { return nil }
         // The agent's name tacked on ("… - grok", "codex · resume"): a
         // title of the conversation never carries the program's name.
@@ -2254,7 +2291,7 @@ enum SessionHome {
             return String(t.dropLast(sep.count)).trimmingCharacters(in: .whitespaces)
         }
         let own = agent.lowercased()
-        let others = ["claude code", "claude", "codex", "kimi code", "kimi", "oh my pi", "omp", "grok build", "grok"]
+        let others = ["claude code", "claude", "codex", "kimi code", "kimi", "oh my pi", "omp", "hermes agent", "hermes", "grok build", "grok"]
         for sep in [" - ", " – ", " — ", " | ", " · "] {
             guard let r = t.range(of: sep, options: .backwards) else { continue }
             let tail = t[r.upperBound...].trimmingCharacters(in: .whitespaces).lowercased()
@@ -3109,6 +3146,7 @@ struct AgentAvatar: View {
         case .grok:   return Color(hex: "#4B5563")
         case .kimi:   return Color(hex: "#4F46E5")
         case .omp:    return Color(hex: "#0E9F6E")
+        case .hermes: return Color(hex: "#7C5CFF")
         }
     }
 

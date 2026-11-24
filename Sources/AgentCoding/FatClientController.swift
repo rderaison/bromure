@@ -44,6 +44,13 @@ final class RemoteHostController {
     @ObservationIgnored var securityHistoryInFlight = 0
     @ObservationIgnored var securityHistoryFailures = 0
     @ObservationIgnored var securityHistoryRetryAt: Date?
+    /// The host sends a timeline head in `/state`: it syncs by deltas.
+    @ObservationIgnored var securityDeltaHost = false
+    /// The window asked for the host's history (kept while the host synced
+    /// by deltas, which needs none), and a history fetch is owed: the host
+    /// went back to mirroring after deltas.
+    @ObservationIgnored var securityHistoryRequested = false
+    @ObservationIgnored var securityHistoryOwed = false
     /// The reused source-list model (workspace rows + running entries).
     let listModel = SessionListModel()
     /// Mirror of the remote grid (StageLayout). Persisted to a per-host file so
@@ -69,6 +76,8 @@ final class RemoteHostController {
     /// without the link having gone quiet long enough to call it down): a
     /// calm indicator, content stays live.
     private(set) var linkSlow = false
+    /// The chat on screen reads first on the bulk lane (`BulkLanePriority`).
+    @ObservationIgnored let bulkPriority = BulkLanePriority()
     /// What the user sent that the host hasn't answered yet (an action, a
     /// typed prompt, a new session), since when — the window's "Sending…"
     /// cue. On a slow link (a train, a tunnel) they wait in the queue
@@ -212,6 +221,9 @@ final class RemoteHostController {
     /// (font/colors) change host-side, so the window can restyle its live
     /// surfaces — the remote analog of the local editor's live apply.
     var onAppearanceChanged: ((Profile) -> Void)?
+    /// A workspace's browser was turned off or on, or a setting it boots
+    /// with changed, on the host.
+    var onBrowserSettingsChanged: ((Profile.ID) -> Void)?
     /// Fired after every applied /state snapshot — the window controller
     /// re-attempts the browser-MCP relay dial here, because run-state
     /// transitions (off → booting) happen between selections and the relay
@@ -226,6 +238,9 @@ final class RemoteHostController {
     /// window opens a pop-out terminal; other platforms present their own.
     var onRegistrationTerminal: ((_ sessionID: UUID, _ provider: String) -> Void)?
     var onRegistrationTerminalClosed: (() -> Void)?
+    /// A sign-in page from the host just opened in this Mac's browser: the
+    /// "Starting a sign-in machine…" progress can go.
+    var onRegistrationPageOpened: (() -> Void)?
     /// Minimal mirrored profiles (id/name/color/tool) — the grid needs a
     /// `Profile` for appearance and the deleted-workspace check.
     private(set) var profilesByID: [Profile.ID: Profile] = [:]
@@ -328,6 +343,24 @@ final class RemoteHostController {
     private var registrationCallback: RegistrationCallbackTunnel?
     /// Sign-in URLs already opened, so a repeated poll doesn't reopen the page.
     private var openedRegistrationURLs: Set<String> = []
+    /// Sign-in URLs refused so far, only so the refusal is logged once: kept
+    /// apart from the opened ones, since the refusal may not last -- /state
+    /// can show this client's run before the host's reply binds it here
+    /// (Finding "Early state poll permanently suppresses this client's
+    /// device-code page").
+    private var refusedRegistrationURLs: Set<String> = []
+    /// The sign-in run this client started, as the host accepted it (its
+    /// run id from `/subscriptions/register`) with its provider: that run's
+    /// device page, code and all, opens here unasked; any other run's --
+    /// another client's, one the host refused this client -- asks first
+    /// (`GuestURLGate.disposition`; Finding CWE-345, "Remote sign-in opens
+    /// another client's prefilled device-code URL after a rejected request").
+    private(set) var ownRegistration: (id: String, provider: String)?
+    /// Sign-in requests sent, numbered, and the one whose accepted run is
+    /// `ownRegistration`: a reply only binds if it answers a later request
+    /// than the bound one, so a reply that comes late can't take over.
+    private var registrationRequestsSent = 0
+    private var boundRegistrationRequest = 0
     /// Sign-ins this client started, by the host's run id, each told how it
     /// ended (/state's `registrationEnded`): a refused or failed run
     /// otherwise just left /state, its reason shown only on the host.
@@ -420,21 +453,64 @@ final class RemoteHostController {
         var body: [String: Any] = ["provider": provider]
         if let profileID { body["profileId"] = profileID.uuidString }
         let host = self.host
+        registrationRequestsSent += 1
+        let request = registrationRequestsSent
         Task { @MainActor [weak self] in
             let resp = try? await Task.detached(priority: .userInitiated) {
                 try RemoteTransport.client(for: host).request("POST", "/subscriptions/register", body: body)
             }.value
             guard let self else { return }
+            self.adoptRegistrationReply(run: resp?.json["registration"] as? String, provider: provider, request: request)
             self.pollOnce()
             guard let ended else { return }
             if let run = resp?.json["registration"] as? String {
-                self.awaitRegistration(run, ended)
+                // A run this client gave up ends quietly: the user knows.
+                self.awaitRegistration(run) { [weak self] ok, message in
+                    if !ok, self?.cancelledRegistrations.remove(run) != nil { return }
+                    ended(ok, message)
+                }
             } else if resp.map({ $0.status >= 400 }) ?? true {
                 // The host's refusal says why (no proxy, one in flight).
                 let why = (resp?.json["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ended(false, why ?? NSLocalizedString("The sign-in didn't complete. You can try again.", comment: "sign-in"))
             }
         }
+    }
+
+    /// Give up the sign-in this client started: the host ends that run (its
+    /// machine, its credential wait), so the next sign-in -- this
+    /// workspace's or another's -- isn't refused as "already in progress".
+    /// Nothing when this client has no run in flight; a run that already
+    /// ended, or another client's, isn't touched (the host checks the id).
+    func cancelOwnRegistration() {
+        guard let own = ownRegistration else { return }
+        cancelledRegistrations.insert(own.id)
+        send("POST", "/subscriptions/cancel", body: ["registration": own.id])
+    }
+    /// Runs this client cancelled itself, until their end is heard.
+    private(set) var cancelledRegistrations: Set<String> = []
+
+    /// The host's answer to this client's sign-in request `request`: an
+    /// accepted run is this client's (by its id). A refused one binds
+    /// nothing -- and unbinds nothing: the host refuses a second request
+    /// while a run is in flight, which may be this client's own, still
+    /// waiting to publish its page (Finding "Refused retry clears an active
+    /// sign-in's run binding"); the binding ends with its run
+    /// (`applyRegistrationEnded`). Matching by run id, a binding kept never
+    /// opens another client's page. A reply to an earlier request than the
+    /// bound one, or for a run already over, comes late and changes nothing.
+    func adoptRegistrationReply(run: String?, provider: String, request: Int) {
+        guard let run, !run.isEmpty, request > boundRegistrationRequest,
+              registrationEnds[run] == nil else { return }
+        ownRegistration = (run, provider)
+        boundRegistrationRequest = request
+    }
+
+    /// The agent whose sign-in this client started, for the run `reg`
+    /// (/state's pending registration): only when it is that very run.
+    func signInFor(pendingRegistration reg: [String: Any]) -> String? {
+        guard let own = ownRegistration, (reg["id"] as? String) == own.id else { return nil }
+        return own.provider
     }
 
     /// Tell `ended` how the host's sign-in run `id` ends — at once if it
@@ -482,6 +558,7 @@ final class RemoteHostController {
         let success = d["success"] as? Bool ?? false
         let message = d["message"] as? String
         registrationEnds[id] = (success, message)
+        if ownRegistration?.id == id { ownRegistration = nil }
         if registrationEnds.count > 64, let any = registrationEnds.keys.first(where: { registrationWaiters[$0] == nil }) {
             registrationEnds.removeValue(forKey: any)
         }
@@ -511,6 +588,29 @@ final class RemoteHostController {
         if subscriptionStatus != out { subscriptionStatus = out }
     }
 
+    enum RegistrationPage: Equatable {
+        /// No URL, or one already opened.
+        case none
+        /// Not to open here (GuestURLGate) -- for now: a later snapshot,
+        /// once the host's reply has bound this client's run, may open it.
+        case refused
+        /// Open it now; it counts as opened from here on.
+        case open(URL)
+    }
+
+    /// What to do with the sign-in URL of the run `reg` (/state's pending
+    /// registration), given what this client has opened and its binding.
+    func registrationPage(_ reg: [String: Any]) -> RegistrationPage {
+        guard let s = reg["url"] as? String, let url = URL(string: s) else { return .none }
+        guard GuestURLGate.disposition(for: url, signInFor: signInFor(pendingRegistration: reg)) == .open else {
+            if refusedRegistrationURLs.insert(s).inserted {
+                FatClientLog.log("remote registration: refused a sign-in URL that isn't an agent sign-in page, or has a local/private host")
+            }
+            return .refused
+        }
+        return openedRegistrationURLs.insert(s).inserted ? .open(url) : .none
+    }
+
     /// React to the remote's in-flight registration: stand the callback tunnel
     /// up as soon as we know the VM + port, then open the sign-in page here.
     private func applyPendingRegistration(_ reg: [String: Any]?) {
@@ -519,6 +619,7 @@ final class RemoteHostController {
             registrationCallback?.stop()
             registrationCallback = nil
             openedRegistrationURLs.removeAll()
+            refusedRegistrationURLs.removeAll()
             if registrationTerminalID != nil {
                 registrationTerminalID = nil
                 onRegistrationTerminalClosed?()
@@ -543,10 +644,8 @@ final class RemoteHostController {
         // and no callback tunnel stands up for it. An older server published
         // such URLs, and Bromure Remote (iPhone, iPad, Vision Pro) opened them
         // unchecked. The VM's terminal (shown above) still has the URL.
-        if let s = reg["url"] as? String, let url = URL(string: s), GuestURLGate.disposition(for: url) != .open {
-            if openedRegistrationURLs.insert(s).inserted {
-                FatClientLog.log("remote registration: refused a sign-in URL that isn't an agent sign-in page, or has a local/private host")
-            }
+        let page = registrationPage(reg)
+        if page == .refused {
             registrationCallback?.stop()
             registrationCallback = nil
             return
@@ -568,20 +667,16 @@ final class RemoteHostController {
         // If a sign-in URL was published (Claude's flow), open it once — /state
         // repeats it every poll until sign-in lands. Codex has none; the user
         // reads its URL from the VM terminal shown above instead.
-        guard let urlString = reg["url"] as? String,
-              let url = URL(string: urlString),
-              !openedRegistrationURLs.contains(urlString) else { return }
-        openedRegistrationURLs.insert(urlString)
+        guard case .open(let url) = page else { return }
         let tunnel = registrationCallback.map { "callback 127.0.0.1:\($0.port) -> \($0.vmIP):\($0.port)" }
             ?? "device-code (no callback)"
         FatClientLog.log("remote registration: opening sign-in page locally — \(tunnel)")
-        // Checked above, before the tunnel.
-        guard GuestURLGate.disposition(for: url) == .open else { return }
 #if os(macOS)
         NSWorkspace.shared.open(url)
 #else
         UIApplication.shared.open(url)
 #endif
+        onRegistrationPageOpened?()
     }
 
     /// Shared-folder paths per running VM (feeds the remote file browser's
@@ -1093,7 +1188,31 @@ final class RemoteHostController {
         // firewall, guardrails, MiTM) run on the remote host, so the local
         // store is otherwise empty. Only rebuild when the key is present: a
         // partial/truncated snapshot must not wipe the last good timeline.
-        if let rows = snapshot["securityTimeline"] as? [[String: Any]] {
+        if let head = snapshot["securityTimelineHead"] as? [String: Any],
+           let mark = SecurityTimeline.SyncMark(head) {
+            // A host that syncs by deltas: its totals as it counts them, and
+            // the rows this copy hasn't got (the mirrored rows are ignored).
+            securityDeltaHost = true
+            SecurityTimeline.shared.noteMachine(securityMirrorKey, host: host)
+            if let totals = SecurityTimeline.Totals.byRange(wire: head["totals"] as? [String: Any]) {
+                SecurityTimeline.shared.applyRemoteTotals(totals, host: securityMirrorKey)
+            }
+            if SecurityTimeline.shared.needsDelta(host: securityMirrorKey, head: mark),
+               securityHistoryInFlight == 0,
+               securityHistoryRetryAt.map({ Date() >= $0 }) ?? true {
+                fetchSecurityDelta()
+            }
+        } else if let rows = snapshot["securityTimeline"] as? [[String: Any]] {
+            // A host that synced by deltas and now only mirrors (an older
+            // version on the same address): its totals and sync mark are
+            // that run's, and the history the window asked for is owed
+            // (Finding: "Older host fallback keeps stale delta totals and
+            // disables history fetching").
+            if securityDeltaHost {
+                securityDeltaHost = false
+                SecurityTimeline.shared.forgetDeltaSync(host: securityMirrorKey)
+                securityHistoryOwed = securityHistoryRequested
+            }
             // Who the bucket is: its label in the window.
             SecurityTimeline.shared.noteMachine(securityMirrorKey, host: host)
             let epoch = snapshot["securityTimelineEpoch"] as? String
@@ -1105,8 +1224,8 @@ final class RemoteHostController {
             // restarted) or didn't say -- its rows' numbers can't be compared
             // -- or the last one asked for never landed: fetch it (again).
             if Self.shouldFetchHistory(
-                requested: securityHistoryGeneration > 0,
-                outstanding: securityHistoryGeneration > securityHistoryApplied,
+                requested: securityHistoryRequested || securityHistoryGeneration > 0,
+                outstanding: securityHistoryOwed || securityHistoryGeneration > securityHistoryApplied,
                 stale: SecurityTimeline.shared.historyIsStale(host: securityMirrorKey, epoch: epoch),
                 inFlight: securityHistoryInFlight > 0, now: Date(), retryAt: securityHistoryRetryAt) {
                 fetchSecurityHistory(hours: securityHistoryHours)
@@ -1121,6 +1240,18 @@ final class RemoteHostController {
         // Upgrade to push once we learn the server supports it (idempotent).
         if snapshot["supportsPush"] as? Bool == true { startPushSubscription() }
         onSnapshotApplied?()
+    }
+
+    /// The workspace's browser settings from its `/state` row
+    /// (`ACAppDelegate.browserRowFields`). An older host that doesn't send
+    /// them: the defaults, as before.
+    static func applyBrowserFields(from w: [String: Any], to p: inout Profile) {
+        p.browserDisabled = w["browserDisabled"] as? Bool ?? false
+        p.browserPersistent = w["browserPersistent"] as? Bool ?? false
+        p.browserAllowUploads = w["browserAllowUploads"] as? Bool ?? true
+        p.browserAllowDownloads = w["browserAllowDownloads"] as? Bool ?? true
+        p.browserWebcam = w["browserWebcam"] as? Bool ?? false
+        p.browserMicrophone = w["browserMicrophone"] as? Bool ?? false
     }
 
     private func applyWorkspaces(_ workspaces: [[String: Any]], vms: [[String: Any]]) {
@@ -1177,6 +1308,7 @@ final class RemoteHostController {
             p.customFontSize = w["fontSize"] as? Int
             p.customBackgroundHex = w["backgroundHex"] as? String
             p.customForegroundHex = w["foregroundHex"] as? String
+            Self.applyBrowserFields(from: w, to: &p)
             newProfiles[id] = p
             if let gh = w["hasGitHubToken"] as? Bool {
                 newCredentials[id] = WorkspaceCredentials(
@@ -1197,7 +1329,15 @@ final class RemoteHostController {
                 onAppearanceChanged?(p)
             }
         }
+        // The browser turned off (or its boot settings changed) on the host:
+        // told once the mirror holds the new values, so the window closes or
+        // restarts this client's browser for it.
+        let browserMoved = newProfiles.compactMap { id, p -> Profile.ID? in
+            guard let old = profilesByID[id] else { return nil }
+            return old.browserDisabled != p.browserDisabled || old.browserBootSettingsDiffer(from: p) ? id : nil
+        }
         profilesByID = newProfiles
+        for id in browserMoved { onBrowserSettingsChanged?(id) }
         if credentialsByID != newCredentials { credentialsByID = newCredentials }
         let storageMoved = Self.storageChanged(rows: (listModel.profileRows, rows), specs: (specs, newSpecs))
         specs = newSpecs
@@ -1521,7 +1661,15 @@ final class RemoteHostController {
         if let auto = grid["autoFill"] as? Bool { gridStore.setAutoFill(auto) }
     }
 
+    /// The automations section as last applied: the same again changes
+    /// nothing, so it isn't decoded (each item re-encoded first) and pushed
+    /// to the stores -- with every snapshot, several a second.
+    private var lastAutomations: NSDictionary?
+
     private func applyAutomations(_ autos: [String: Any]) {
+        let raw = autos as NSDictionary
+        if let last = lastAutomations, last.isEqual(to: autos) { return }
+        lastAutomations = raw
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
         func decode<T: Decodable>(_ arr: [[String: Any]], _ type: T.Type) -> [T] {
             arr.compactMap { dict in
@@ -2894,12 +3042,20 @@ final class RemoteHostController {
     func fetchTaskTranscript(_ id: UUID) async -> Data? {
         let host = self.host
         let path = "/tasks/\(ControlClient.encodeSegment(id.uuidString))/transcript"
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path)
+        let result = await Task.detached(priority: .userInitiated) {
+            Result { try RemoteTransport.bulkClient(for: host).request("GET", path) }
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
-        return Data(base64Encoded: b64)
+        switch result {
+        case .failure(let error):
+            FatClientLog.log("task transcript \(id.uuidString.prefix(8)): request failed — \(error)")
+            return nil
+        case .success(let resp):
+            let b64 = resp.json["transcript"] as? String ?? ""
+            FatClientLog.log("task transcript \(id.uuidString.prefix(8)): status=\(resp.status) "
+                + "b64=\(b64.count) error=\(resp.json["error"] as? String ?? "-")")
+            guard resp.status == 200, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
+        }
     }
 
     func upsertAutomation(_ automation: ScheduledAutomation) {
@@ -3148,8 +3304,9 @@ final class RemoteTranscriptProvider: BeautifiedTranscriptProvider {
     private let sessionID: UUID?
 
     init(controller: RemoteHostController, workspaceID: Profile.ID, windowIndex: Int? = nil,
-         sessionID: UUID? = nil, accent: Color) {
+         sessionID: UUID? = nil, accent: Color, background: Bool = false) {
         self.controller = controller
+        self.background = background
         self.workspaceID = workspaceID
         self.windowIndex = windowIndex
         self.sessionID = sessionID
@@ -3184,8 +3341,27 @@ final class RemoteTranscriptProvider: BeautifiedTranscriptProvider {
         return tabs.activeTab
     }
 
+    /// Read for a chat nobody is looking at (a preload, a chat kept warm off
+    /// stage): it waits while the chat on screen reads (`BulkLanePriority`).
+    private(set) var background: Bool
+
+    func noteBackground(_ on: Bool) { background = on }
+
     func execGuest(_ command: String, timeout: Int) async -> String? {
-        try? await controller.guestExec(workspaceID, command: command, timeout: timeout)
+        let controller = controller, workspaceID = workspaceID
+        if background {
+            // Cancelled meanwhile (the chat reopened or gone): no read. The
+            // transport runs detached, so a request sent now would cross the
+            // lane whatever became of its reader.
+            guard (try? await controller.bulkPriority.waitForQuiet()) != nil else { return nil }
+            // Brought on stage while it waited: the user's read now.
+            if background {
+                return try? await controller.guestExec(workspaceID, command: command, timeout: timeout)
+            }
+        }
+        return await controller.bulkPriority.foreground {
+            try? await controller.guestExec(workspaceID, command: command, timeout: timeout)
+        }
     }
 
     func typeRemotely(_ target: PaneTarget, _ text: String) async -> RemoteTypeResult {
@@ -3195,7 +3371,10 @@ final class RemoteTranscriptProvider: BeautifiedTranscriptProvider {
     func guestFileOp(_ op: [String: Any]) async -> [String: Any]? {
         // Unpacking a dropped folder can take a while on a big one.
         let timeout = (op["op"] as? String) == "untar" ? 600 : 30
-        return try? await controller.guestFileOp(workspaceID, op: op, timeout: timeout)
+        let controller = controller, workspaceID = workspaceID
+        return await controller.bulkPriority.foreground {
+            try? await controller.guestFileOp(workspaceID, op: op, timeout: timeout)
+        }
     }
 
     /// Working — unless the server says the session is asking the user
@@ -3669,6 +3848,9 @@ final class RemoteHostWindow: NSWindow {
     /// its attach controller. Only one registration runs at a time.
     private var registrationTerminalWindow: NSWindow?
     private var registrationTerminalController: TerminalSessionController?
+    /// The flow, not the user, is closing the sign-in window (the run
+    /// ended): no cancel to send.
+    private var registrationTerminalClosedByFlow = false
 
     // Browser pane (fat-client): a local Chromium VM per remote workspace whose
     // page traffic is tunneled to the remote subnet via the SOCKS forwarder.
@@ -3803,6 +3985,9 @@ final class RemoteHostWindow: NSWindow {
             if self.shownWorkspace == id, self.controller.tabsModel(for: id)?.rosterLive != true {
                 self.showBootCue(for: id)
             }
+        }
+        controller.onBrowserSettingsChanged = { [weak self] id in
+            self?.browserSettingsChanged(for: id)
         }
         controller.onAppearanceChanged = { [weak self] profile in
             self?.termControllers[profile.id]?.applyProfile(profile)
@@ -4616,6 +4801,10 @@ final class RemoteHostWindow: NSWindow {
                 kimiAccountSavedAt: { [weak self] in self?.controller.subscriptionStatus["kimi"]?.registeredAt },
                 onRegisterKimi: { [weak self] in self?.beginRemoteRegistration(.kimi, id) },
                 onForgetKimi: { [weak self] in self?.controller.forgetRemoteSubscription(provider: "kimi", profileID: id) },
+                nousAccountSavedAt: { [weak self] in self?.controller.subscriptionStatus["hermes"]?.registeredAt },
+                nousReauthRequiredAt: { [weak self] in self?.controller.subscriptionStatus["hermes"]?.reauthRequiredAt },
+                onRegisterNous: { [weak self] in self?.beginRemoteRegistration(.nous, id) },
+                onForgetNous: { [weak self] in self?.controller.forgetRemoteSubscription(provider: "hermes", profileID: id) },
                 localModelsRemoteAny: modelBackend,
                 modelsPane: .workspace(global: remoteGlobalModels),
                 initialCategory: pane)
@@ -4647,9 +4836,18 @@ final class RemoteHostWindow: NSWindow {
         a.addButton(withTitle: NSLocalizedString("Continue", comment: ""))
         a.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
         guard a.runModal() == .alertFirstButtonReturn else { return }
+        // The page takes a while (the remote boots a sign-in machine and
+        // the agent's login starts in it -- ~30 s for Hermes): say so on the
+        // window the click came from, until the page opens or the run ends,
+        // rather than nothing at all.
+        let progress = RemoteSignInProgress.show(
+            provider: provider.displayName, host: controller.host.name,
+            on: NSApp.keyWindow ?? self)
+        controller.onRegistrationPageOpened = { progress.close() }
         // A run that ends without its credential says why here: the host's
         // own notice lands on a Mac nobody may be sitting at.
         controller.beginRemoteRegistration(provider: provider.rawValue, profileID: profileID) { [weak self] ok, message in
+            progress.close()
             guard !ok, let self else { return }
             let failed = NSAlert()
             failed.alertStyle = .warning
@@ -4850,6 +5048,7 @@ final class RemoteHostWindow: NSWindow {
         // Remote editors keep the "— host" suffix: with several mirrors open,
         // which machine the workspace lands on is the thing you can't guess.
         let hostName = controller.host.name
+        let c = controller
         win.title = "\(draft.name) — \(hostName)"
         win.center()
         win.isReleasedWhenClosed = false
@@ -4864,6 +5063,31 @@ final class RemoteHostWindow: NSWindow {
             },
             onCancel: { [weak self] in self?.closeNewWorkspaceWindow() },
             onTitleChange: { [weak win] title in win?.title = "\(title) — \(hostName)" },
+            // Sign-ins from a workspace not created yet: the host gives the
+            // new workspace its own id (never the draft's), so a login scoped
+            // to the draft would be stranded. They go to the remote's shared
+            // account -- what its new workspace uses -- as from the remote's
+            // Preferences.
+            claudeAccountSavedAt: { [weak c] in c?.subscriptionStatus["claude"]?.registeredAt },
+            claudeReauthRequiredAt: { [weak c] in c?.subscriptionStatus["claude"]?.reauthRequiredAt },
+            codexReauthRequiredAt: { [weak c] in c?.subscriptionStatus["codex"]?.reauthRequiredAt },
+            grokReauthRequiredAt: { [weak c] in c?.subscriptionStatus["grok"]?.reauthRequiredAt },
+            kimiReauthRequiredAt: { [weak c] in c?.subscriptionStatus["kimi"]?.reauthRequiredAt },
+            onRegisterClaude: { [weak self] in self?.beginRemoteRegistration(.claude, nil) },
+            onForgetClaude: { [weak c] in c?.forgetRemoteSubscription(provider: "claude", profileID: nil) },
+            codexAccountSavedAt: { [weak c] in c?.subscriptionStatus["codex"]?.registeredAt },
+            onRegisterCodex: { [weak self] in self?.beginRemoteRegistration(.codex, nil) },
+            onForgetCodex: { [weak c] in c?.forgetRemoteSubscription(provider: "codex", profileID: nil) },
+            grokAccountSavedAt: { [weak c] in c?.subscriptionStatus["grok"]?.registeredAt },
+            onRegisterGrok: { [weak self] in self?.beginRemoteRegistration(.grok, nil) },
+            onForgetGrok: { [weak c] in c?.forgetRemoteSubscription(provider: "grok", profileID: nil) },
+            kimiAccountSavedAt: { [weak c] in c?.subscriptionStatus["kimi"]?.registeredAt },
+            onRegisterKimi: { [weak self] in self?.beginRemoteRegistration(.kimi, nil) },
+            onForgetKimi: { [weak c] in c?.forgetRemoteSubscription(provider: "kimi", profileID: nil) },
+            nousAccountSavedAt: { [weak c] in c?.subscriptionStatus["hermes"]?.registeredAt },
+            nousReauthRequiredAt: { [weak c] in c?.subscriptionStatus["hermes"]?.reauthRequiredAt },
+            onRegisterNous: { [weak self] in self?.beginRemoteRegistration(.nous, nil) },
+            onForgetNous: { [weak c] in c?.forgetRemoteSubscription(provider: "hermes", profileID: nil) },
             localModelsRemoteAny: remoteModelBackend(),
             modelsPane: .workspace(global: remoteGlobalModels),
             newHomeDefaultGB: newHomeDefaultGB)
@@ -6097,6 +6321,9 @@ final class RemoteHostWindow: NSWindow {
             },
             onNewMachine: { [weak self] in self?.createWorkspace(withWizard: false) },
             listFolders: { pid, path in await c.listSessionFolders(profileID: pid, path: path) },
+            // What the host can start (its readyTools): an agent it can't --
+            // Hermes with no model -- is greyed out here too.
+            readyTools: { [weak c] p in Set((c?.readyToolSpecs(for: p) ?? p.allToolSpecs).map(\.tool)) },
             peerMentions: { [weak c] _ in
                 guard let c else { return [] }
                 return PeerMention.candidates(c.sessionStore.sessions, excluding: nil,
@@ -7193,10 +7420,17 @@ final class RemoteHostWindow: NSWindow {
     }
 
     /// Flow ended → close the window (triggers `reapRegistrationTerminal`).
-    private func closeRegistrationTerminal() { registrationTerminalWindow?.close() }
+    private func closeRegistrationTerminal() {
+        registrationTerminalClosedByFlow = true
+        registrationTerminalWindow?.close()
+    }
 
-    /// Window gone (user closed it, or the flow closed it) → clean up.
+    /// Window gone (user closed it, or the flow closed it) → clean up. The
+    /// user closing it gives the sign-in up, as closing a sign-in window
+    /// does on the host itself.
     private func reapRegistrationTerminal() {
+        if !registrationTerminalClosedByFlow { controller.cancelOwnRegistration() }
+        registrationTerminalClosedByFlow = false
         registrationTerminalController?.retireAll()
         registrationTerminalController = nil
         registrationTerminalWindow = nil
@@ -7248,12 +7482,18 @@ final class RemoteHostWindow: NSWindow {
 
     private func browserModel(for id: Profile.ID) -> BrowserPaneModel {
         if let m = browserModels[id] { return m }
-        let m = BrowserPaneModel(); browserModels[id] = m; return m
+        let m = BrowserPaneModel()
+        m.onRestart = { [weak self] in self?.rebootBrowser(for: id) }
+        browserModels[id] = m
+        return m
     }
 
     /// Lazily create the workspace's browser controller in remote-proxy mode.
     /// Nil until the remote subnet + SOCKS port are both known (first `/state`).
     private func browserController(for id: Profile.ID) -> WorkspaceBrowserController? {
+        // Turned off in the workspace's settings: no browser here either
+        // (the server refuses the agents' browser tools on its side).
+        guard !browserDisabled(id) else { return nil }
         if let c = browserControllers[id] { return c }
         guard let subnet = controller.vmnetSubnet, let port = controller.socks?.port else { return nil }
         let profile = controller.profile(for: id)
@@ -7304,8 +7544,22 @@ final class RemoteHostWindow: NSWindow {
         else { setBrowserOpen(id, true) }
     }
 
+    /// Whether closing `closing`'s browser collapses the shared pane: only
+    /// when it is the one shown, or none is (another workspace's browser on
+    /// screen stays).
+    nonisolated static func closeCollapsesPane(closing: Profile.ID, shown: Profile.ID?) -> Bool {
+        shown == nil || shown == closing
+    }
+
+    private func browserDisabled(_ id: Profile.ID) -> Bool {
+        controller.profile(for: id)?.browserDisabled == true
+    }
+
     private func setBrowserOpen(_ id: Profile.ID, _ open: Bool) {
         if open {
+            if browserDisabled(id) {
+                FatClientLog.log("browser: turned off for workspace \(id.uuidString.prefix(8))"); return
+            }
             if shownBrowser == id, browserWidthConstraint.constant > 0 { return }   // already shown
             guard let ctl = browserController(for: id) else {
                 FatClientLog.log("browser: tunnel not ready (no subnet/socks yet)"); return
@@ -7343,6 +7597,12 @@ final class RemoteHostWindow: NSWindow {
             // host so its VMs are reachable system-wide, not just from the pane.
             offerBrowserVPNIfNeeded()
         } else {
+            // Closing a browser that is only remembered open (another
+            // workspace's browser is on screen) forgets it and stops its
+            // VM, but must leave the shared pane — and the browser in it —
+            // alone. Finding: "Disabling a hidden workspace browser closes
+            // another workspace's visible pane".
+            let collapsePane = Self.closeCollapsesPane(closing: id, shown: shownBrowser)
             browserOpen.remove(id)
             browserOpenSessions = browserOpenSessions.filter { $0.value != id }
             if shownBrowser == id { shownBrowser = nil; controller.listModel.browserPaneOpen = false }
@@ -7353,6 +7613,10 @@ final class RemoteHostWindow: NSWindow {
             // keeps the VM resumable.) Without this the fat client's browser
             // lived forever once opened.
             browserControllers[id]?.setVisible(false, teardownWhenHidden: true)
+            guard collapsePane else {
+                controller.listModel.browserOpenWorkspaces = browserOpen
+                return
+            }
             // Detach the browser content so nothing inside it can resist the
             // width-0 close (a residual SwiftUI/framebuffer minimum was leaving
             // the pane "smaller but not gone"), then animate the collapse with a
@@ -7390,6 +7654,23 @@ final class RemoteHostWindow: NSWindow {
         }
     }
 
+    /// The host changed the workspace's browser settings. Turned off: the
+    /// pane closes and this client's browser VM and relay go now -- not at
+    /// the next open (finding "Remote browser ignores the workspace's Browser
+    /// off setting", CWE-863). Otherwise (turned back on, or a boot setting
+    /// changed): an open browser restarts with the new settings.
+    private func browserSettingsChanged(for id: Profile.ID) {
+        guard browserDisabled(id) else { rebootBrowser(for: id); return }
+        if browserOpen.contains(id) || shownBrowser == id { setBrowserOpen(id, false) }
+        browserOpenSessions = browserOpenSessions.filter { $0.value != id }
+        browserControllers[id]?.stop()
+        browserControllers[id] = nil
+        browserRelays[id]?.stop()
+        browserRelays[id] = nil
+        controller.listModel.browserOpenWorkspaces = browserOpen
+        FatClientLog.log("browser: turned off on the host for \(id.uuidString.prefix(8)) -- closed")
+    }
+
     /// Start the browser-MCP relay for a workspace so the remote agent's
     /// `browser_*` tools (Claude opening a page) are redirected to THIS rich
     /// client's pane instead of opening on the remote's own app. Dialing the
@@ -7399,12 +7680,13 @@ final class RemoteHostWindow: NSWindow {
     /// VM so we don't spin re-dialing an off workspace.
     private func ensureBrowserRelay(_ id: Profile.ID) {
         guard browserRelays[id] == nil, !controller.isAgentHost,
-              !controller.agentHostWorkspaces.contains(id) else { return }
+              !controller.agentHostWorkspaces.contains(id), !browserDisabled(id) else { return }
         let state = controller.runState(for: id)
         guard state == .running || state == .booting else { return }
         let relay = BrowserMCPRelayClient(
             host: controller.host, vm: id.uuidString,
             browser: { [weak self] in self?.browserControllers[id] },
+            disabled: { [weak self] in self?.browserDisabled(id) ?? true },
             ensureBrowser: { [weak self] in
                 // The remote agent needs a browser that isn't up yet — boot it
                 // here, surfacing the pane the way the local window does.
@@ -8486,6 +8768,12 @@ final class RemoteHostWindow: NSWindow {
     /// user is doing.
     private func preloadNextChat() {
         guard !preloading, controller.connected, !controller.linkSlow else { return }
+        // The chat on screen first: no preload while it reads or catches up,
+        // nor on a link too thin for one not to be in its way.
+        guard !controller.bulkPriority.foregroundBusy,
+              beautifiedModel.map({ !$0.loading && !$0.catchingUp }) ?? true,
+              BulkLanePriority.preloadAffordable(bytesPerSecond: controller.linkStats.snapshot().bytesPerSecond)
+        else { return }
         let warm = Set(warmChats.values.compactMap { $0.currentSession?()?.id })
         let running = Set(controller.listModel.profileRows.filter { $0.state == .running }.map(\.id))
         let list = controller.sessionStore.sessions.filter { running.contains($0.profileID) }
@@ -8494,7 +8782,7 @@ final class RemoteHostWindow: NSWindow {
               let w = s.windowIndex else { return }
         preloading = true
         let provider = RemoteTranscriptProvider(controller: controller, workspaceID: s.profileID, windowIndex: w,
-                                                sessionID: s.id, accent: .accentColor)
+                                                sessionID: s.id, accent: .accentColor, background: true)
         let activity = SessionHome.lastActivity(s)
         Task { [weak self] in
             await BeautifiedSessionModel.preloadHistory(provider: provider, agent: s.tool.rawValue, profileID: s.profileID)
@@ -8919,6 +9207,14 @@ extension RemoteHostController: RemoteDelegationLink {
     /// rows, so counts made from it fell short of the server's own. A host
     /// without the route (older) keeps the mirror.
     func fetchSecurityHistory(hours: Int) {
+        // Asked for: fetched if the host falls back to mirroring.
+        securityHistoryRequested = true
+        // A delta host's rows are all here already (it sends what it holds).
+        guard !securityDeltaHost else {
+            securityHistoryHours = max(0, hours)
+            return
+        }
+        securityHistoryOwed = false
         let host = self.host
         let key = securityMirrorKey
         // Each fetch stamped with its range (see `acceptsHistory`).
@@ -8946,6 +9242,8 @@ extension RemoteHostController: RemoteDelegationLink {
                     }
                     self.securityHistoryFailures = 0
                     self.securityHistoryRetryAt = nil
+                    // The host went to deltas meanwhile: they replace it.
+                    guard !self.securityDeltaHost else { return }
                     guard Self.acceptsHistory(generation: generation, hours: range,
                                               requestedHours: self.securityHistoryHours,
                                               applied: self.securityHistoryApplied) else { return }
@@ -8954,6 +9252,39 @@ extension RemoteHostController: RemoteDelegationLink {
                     // From the run it came from: if the host restarted since,
                     // the next snapshot finds it stale and fetches again.
                     SecurityTimeline.shared.applyHistory(rows, host: key, epoch: epoch)
+                }
+            }
+        }
+    }
+
+    /// Fetch the host's timeline rows this copy hasn't got (all it holds at
+    /// first, or after the host restarted). One at a time; a failed one is
+    /// tried again by a later snapshot, backing off.
+    func fetchSecurityDelta() {
+        let host = self.host
+        let key = securityMirrorKey
+        let q = SecurityTimeline.shared.deltaQuery(host: key)
+        var path = "/security-timeline?after=\(q.after.map(String.init) ?? "")"
+        if let epoch = q.epoch?.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) { path += "&epoch=\(epoch)" }
+        securityHistoryInFlight += 1
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let resp = try? RemoteTransport.client(for: host).request("GET", path, recvTimeoutSeconds: 30)
+            let body = resp.flatMap { $0.status == 200 && $0.json["rows"] != nil ? $0.json : nil }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.securityHistoryInFlight = max(0, self.securityHistoryInFlight - 1)
+                    guard let body else {
+                        self.securityHistoryFailures += 1
+                        self.securityHistoryRetryAt = Date().addingTimeInterval(
+                            Self.historyRetryDelay(failures: self.securityHistoryFailures))
+                        return
+                    }
+                    self.securityHistoryFailures = 0
+                    self.securityHistoryRetryAt = nil
+                    // The host went back to mirroring meanwhile.
+                    guard self.securityDeltaHost else { return }
+                    SecurityTimeline.shared.applyDelta(body, host: key, base: q.base)
                 }
             }
         }

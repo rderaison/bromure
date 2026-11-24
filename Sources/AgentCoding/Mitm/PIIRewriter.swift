@@ -94,6 +94,25 @@ enum PIIRewriter {
         "reasoning", "text", "generationConfig", "safetySettings", "toolConfig", "thinking",
     ]
 
+    /// Subtrees the API pairs with the session and reads back as they were
+    /// sent: auto mode's server-side classifier checks (`safeguards` with its
+    /// `anthropic-beta`, or Bedrock's `anthropic_beta` body field, in the
+    /// request; `safeguard_results` in the response). A gateway that edits
+    /// them -- a swapped or restored value inside -- keeps the checks from
+    /// reaching the session, and Claude Code bills its own classifier
+    /// requests instead (code.claude.com/docs/en/auto-mode-classifier-billing).
+    /// Never scanned or rewritten -- but only where the protocol puts them:
+    /// the same names anywhere else (a tool's `input`, a message's text) are
+    /// conversation data like the rest, scanned and swapped (Finding: "Nested
+    /// `safeguards` fields bypass PII protection in conversation data").
+    ///
+    /// The request's own fields: at its root.
+    static let opaqueRequestKeys: Set<String> = ["safeguards", "anthropic_beta"]
+    /// The response's: at the root of a reply or of a stream event, or of the
+    /// message a `message_start` event carries -- objects the API writes,
+    /// not the model.
+    static let opaqueResponseRoots: [[String]] = [["safeguard_results"], ["message", "safeguard_results"]]
+
     /// Keys whose string value is itself a JSON document (OpenAI tool-call
     /// arguments). Its inner strings are the unit of detection and swapping:
     /// read as plain text, an escape (`\n`) glues to the next word and a
@@ -121,7 +140,7 @@ enum PIIRewriter {
         let first = body.first { !($0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D) }
         guard method.uppercased() == "POST", body.count > 2, first == UInt8(ascii: "{") else { return false }
         let h = host.lowercased()
-        guard TraceLevel.aiHosts.contains(where: { h.contains($0) }),
+        guard TraceLevel.isAIHost(h),
               !h.contains("huggingface.co"),
               localEngineOffMac || h != InferenceService.localMitmHost else { return false }
         // A conversation: Anthropic `messages`, OpenAI `messages`/`input`,
@@ -167,6 +186,7 @@ enum PIIRewriter {
         func eligible(_ r: JSONStrings.Ref) -> Bool {
             if let k = r.key, skipKeys.contains(k) { return false }
             if let t = r.top, skipTopKeys.contains(t) { return false }
+            if let t = r.top, opaqueRequestKeys.contains(t) { return false }
             return r.range.count >= 5                    // "" plus 3 chars
         }
         var items: [Item] = []
@@ -654,9 +674,14 @@ enum JSONStrings {
         let key: String?
         /// The root object's key this value sits under ("messages", "tools"…).
         var top: String? = nil
+        /// Under one of the `opaqueRoots` the scan was given.
+        var opaque = false
     }
 
-    static func scan(_ b: [UInt8]) -> [Ref]? {
+    /// `opaqueRoots`: paths of object keys from the root, each object
+    /// directly in the one before (no array between); a value under one is
+    /// marked `opaque`.
+    static func scan(_ b: [UInt8], opaqueRoots: [[String]] = []) -> [Ref]? {
         enum Frame { case object(expectKey: Bool, key: String?), array(key: String?) }
         var stack: [Frame] = []
         var refs: [Ref] = []
@@ -693,7 +718,13 @@ enum JSONStrings {
                 } else {
                     var top: String? = nil
                     if case .object(_, let k)? = stack.first { top = k }
-                    refs.append(Ref(range: start..<i, key: contextKey(), top: top))
+                    let opaque = opaqueRoots.contains { path in
+                        stack.count >= path.count && path.indices.allSatisfy { i in
+                            if case .object(_, let k?) = stack[i] { return k == path[i] }
+                            return false
+                        }
+                    }
+                    refs.append(Ref(range: start..<i, key: contextKey(), top: top, opaque: opaque))
                 }
             default:
                 i += 1
@@ -731,6 +762,11 @@ final class PIIResponseRestorer {
     private var mode: Mode
     private var buffer = Data()
 
+    /// The most held unrestored: a JSON body read whole, or one SSE event
+    /// still without its blank line. Past it the reply passes through as it
+    /// comes, stand-ins left in place (nothing leaks; the agent reads them).
+    static let maxBuffered = 16 << 20
+
     /// A stream slot (one content block / output item / choice) with text
     /// held back, and the last event that carried it — the template for the
     /// event that releases the tail.
@@ -753,15 +789,30 @@ final class PIIResponseRestorer {
     func feed(_ chunk: Data) -> Data {
         switch mode {
         case .passthrough: return chunk
-        case .json: buffer.append(chunk); return Data()
+        case .json:
+            buffer.append(chunk)
+            guard buffer.count > Self.maxBuffered else { return Data() }
+            mode = .passthrough
+            defer { buffer.removeAll() }
+            return buffer
         case .sse:
+            // Only the new bytes are searched (and the 3 before them: a
+            // boundary may straddle two chunks), not the whole event again.
+            var from = max(0, buffer.count - 3)
             buffer.append(chunk)
             var out = Data()
-            while let r = Self.eventBoundary(in: buffer) {
+            while let r = Self.eventBoundary(in: buffer, from: from) {
                 let event = buffer.subdata(in: 0..<r.lowerBound)
                 let sep = buffer.subdata(in: r)
                 buffer.removeSubrange(0..<r.upperBound)
                 out.append(processEvent(event, separator: sep))
+                from = 0
+            }
+            if buffer.count > Self.maxBuffered {
+                out.append(flushAll())
+                out.append(buffer)
+                buffer.removeAll()
+                mode = .passthrough
             }
             return out
         }
@@ -772,10 +823,10 @@ final class PIIResponseRestorer {
         case .passthrough: return Data()
         case .json:
             let b = [UInt8](buffer)
-            guard let refs = JSONStrings.scan(b) else { return buffer }
+            guard let refs = JSONStrings.scan(b, opaqueRoots: PIIRewriter.opaqueResponseRoots) else { return buffer }
             var out = Data(capacity: b.count)
             var cursor = 0
-            for r in refs {
+            for r in refs where !r.opaque {
                 if let k = r.key, PIIRewriter.skipKeys.contains(k) { continue }
                 let s = JSONStrings.decode(b, r.range)
                 let restored = Self.restoreValue(s, key: r.key, vault: vault)
@@ -793,9 +844,9 @@ final class PIIResponseRestorer {
         }
     }
 
-    private static func eventBoundary(in d: Data) -> Range<Int>? {
-        let lf = d.range(of: Data("\n\n".utf8))
-        let crlf = d.range(of: Data("\r\n\r\n".utf8))
+    private static func eventBoundary(in d: Data, from: Int = 0) -> Range<Int>? {
+        let lf = d.range(of: Data("\n\n".utf8), in: from..<d.endIndex)
+        let crlf = d.range(of: Data("\r\n\r\n".utf8), in: from..<d.endIndex)
         switch (lf, crlf) {
         case let (a?, b?): return a.lowerBound < b.lowerBound ? a : b
         case let (a?, nil): return a
@@ -978,16 +1029,20 @@ final class PIIResponseRestorer {
     }
 
     /// Restore every string in a whole event (skipping signed/opaque keys).
-    /// Returns whether anything changed.
-    private static func restoreAll(_ o: Any, vault: PIIVault, key: String? = nil) -> Bool {
+    /// Returns whether anything changed. `path`: the object keys from the
+    /// event's root to `o`, while no array lies between (nil past one) --
+    /// where `opaqueResponseRoots` are matched.
+    private static func restoreAll(_ o: Any, vault: PIIVault, key: String? = nil, path: [String]? = []) -> Bool {
         var changed = false
         if let d = o as? NSMutableDictionary {
             for k in d.allKeys {
                 guard let ks = k as? String, !PIIRewriter.skipKeys.contains(ks) else { continue }
+                let here = path.map { $0 + [ks] }
+                if let here, PIIRewriter.opaqueResponseRoots.contains(here) { continue }
                 if let s = d[ks] as? String {
                     let r = restoreValue(s, key: ks, vault: vault)
                     if r != s { d[ks] = r; changed = true }
-                } else if let v = d[ks], restoreAll(v, vault: vault, key: ks) {
+                } else if let v = d[ks], restoreAll(v, vault: vault, key: ks, path: here) {
                     changed = true
                 }
             }
@@ -996,7 +1051,7 @@ final class PIIResponseRestorer {
                 if let s = a[i] as? String {
                     let r = vault.restore(s)
                     if r != s { a[i] = r; changed = true }
-                } else if restoreAll(a[i], vault: vault, key: key) {
+                } else if restoreAll(a[i], vault: vault, key: key, path: nil) {
                     changed = true
                 }
             }

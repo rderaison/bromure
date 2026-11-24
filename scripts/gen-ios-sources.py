@@ -25,6 +25,7 @@ SHARED = [
     # Transport + protocol
     "FatClient.swift",
     "FatClientTypes.swift",
+    "BulkLanePriority.swift",  # the chat on screen reads before background ones (bulk lane)
     "FatClientLinkHealth.swift",  # adaptive timeouts + reconnect hysteresis + link simulation
     "FatClientSSHDial.swift",
     "FatClientNIOSSH.swift",
@@ -36,6 +37,9 @@ SHARED = [
     "SessionModels.swift",
     "KubeCluster.swift",        # Kubernetes cluster records/status + mirror store
     "Profile.swift",
+    "HermesHook.swift",          # Hermes's status hook script + transcript mirror the .bashrc installs
+    "AgentConfigScan.swift",     # the config-import scan Profile.swift's Hermes import calls
+    "Mitm/SubscriptionFakeMint.swift",   # the stand-in tokens Profile.swift stages
     "CodingTasks.swift",
     "AgentScreen.swift",        # agent-screen shapes + per-agent wording (CodingTasks uses its menu regex)
     "ScheduledAutomations.swift",
@@ -54,6 +58,7 @@ SHARED = [
     "Mitm/ConsentCredentialID.swift",
     "FatForward.swift",
     "FDGuard.swift",  # env-gated fd auditor; kernel guard is macOS-only, no-op on iOS
+    "TestRun.swift",  # isTestRun / testRunDirectory (ProfileStore keeps a test run off the user's folder)
     "Terminal/GridLayoutStore.swift",
     "Terminal/TerminalImagePaste.swift",  # pure upload core (AppKit parts #if'd out)
     # Controller + connect flow (models; iOS provides the views)
@@ -90,6 +95,8 @@ SHARED = [
     "AutomationRunWindow.swift",
     "AutomationRunArchive.swift",
     "ClaudeTranscriptView.swift",
+    "TranscriptFeed.swift",      # the iOS readers' bounded incremental transcript feed
+    "TailFollowRule.swift",      # when an iOS chat lets go of its end, and takes it up again
     "TranscriptActivity.swift",
     "MermaidFence.swift",
     "DisplayCards.swift",  # display-MCP cards (show_media / show_chart); vega bundled via gen-ios-project.py  # ```mermaid fences; web view is #if AppKit/UIKit, iOS has no bundle → code-fence fallback

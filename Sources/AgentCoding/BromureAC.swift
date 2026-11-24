@@ -393,6 +393,17 @@ struct BromureAC: ParsableCommand {
                                                  storageContext: nil, onSave: { _, _ in }, onCancel: {})
                                   .frame(width: 900, height: 1080))
                 size = NSSize(width: 900, height: 1080)
+            case "browser-settings", "browser-off":
+                // The real workspace editor, opened on Browser: a sandboxed
+                // workspace with its browser on (the warning) or off.
+                setenv("BROMURE_EDITOR_CATEGORY", EditorCategory.browser.rawValue, 1)
+                var p = Profile(name: "Claude Dev", tool: .claude, authMode: .subscription)
+                p.strictSandbox = true
+                p.browserDisabled = which == "browser-off"
+                view = AnyView(ProfileEditorView(profile: p, isNew: false, terminalDefaults: .fallback,
+                                                 storageContext: nil, onSave: { _, _ in }, onCancel: {})
+                                  .frame(width: 900, height: 900))
+                size = NSSize(width: 900, height: 900)
             case "remote-access-off", "remote-access-on":
                 // Remote Access window, offline: stand-in status and account.
                 let on = which == "remote-access-on"
@@ -669,7 +680,7 @@ struct Init: ParsableCommand {
                 try await imageManager.createBaseImage(
                     progress: progress,
                     force: true,
-                    postinstallSteps: catalog.sortedSteps
+                    postinstallSteps: catalog.baseImageSteps()
                 )
             }
             do {
@@ -1083,6 +1094,12 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
     newWsFromConfigs.isAlternate = true
     newWsFromConfigs.target = delegate
     wsMenu.addItem(newWsFromConfigs)
+    wsMenu.addItem(NSMenuItem.separator())
+    let baseImageItem = NSMenuItem(title: L("Base Image…"),
+                                   action: #selector(ACAppDelegate.baseImageDetailsAction(_:)),
+                                   keyEquivalent: "")
+    baseImageItem.target = delegate
+    wsMenu.addItem(baseImageItem)
 
     // Infrastructure: the shared machines next to the workspaces — a
     // Kubernetes cluster of node VMs, a container registry.
@@ -1529,6 +1546,16 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // them (settings, AppleScript, the CLI): a card left on older
             // ones had its next Save write them back over the newer.
             unifiedWindow?.refreshVMDashboard()
+            // A deleted workspace's sessions are archived, not left Paused
+            // (nothing to wake; no peer may reach them). Also catches ones
+            // deleted before this ran. Gone = not loaded AND no directory:
+            // a load that came back short archives nothing.
+            let loaded = Set(profiles.map(\.id))
+            let gone: (UUID) -> Bool = { [store] id in !loaded.contains(id) && !store.hasDirectory(id) }
+            // Asked again by resume, unarchive and the delegation tools: a
+            // session archived here stays so, and unreachable.
+            agentSessionStore.workspaceGone = gone
+            agentSessionStore.archiveSessions(ofGoneWorkspaces: gone)
         }
     }
 
@@ -1577,6 +1604,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
     /// The "Connect to Remote Bromure" window (auth flow), if open.
     var remoteConnectWindow: NSWindow?
+    /// Workspaces › Base Image… (`showBaseImageDetails`).
+    var baseImageDetailsWindow: NSWindow?
+    var baseImageDetailsModel: BaseImageDetailsModel?
 
     /// Every `SessionPane` currently displayed somewhere — in `unifiedWindow`
     /// or a popped-out `profileWindows` entry. This is the dispatch target for
@@ -1940,6 +1970,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 if engine.kimiSubscriptionStore.hasProfileRecord(baseID) {
                     try? engine.kimiSubscriptionStore.alias(clone.id, to: baseID)
                 }
+                if engine.nousSubscriptionStore.hasProfileRecord(baseID) {
+                    try? engine.nousSubscriptionStore.alias(clone.id, to: baseID)
+                }
             }
             profiles = store.loadAll()
             refreshSidebar()
@@ -1984,10 +2017,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     try? engine.codexSubscriptionStore.forget(for: id)
                     try? engine.grokSubscriptionStore.forget(for: id)
                     try? engine.kimiSubscriptionStore.forget(for: id)
+                    try? engine.nousSubscriptionStore.forget(for: id)
                     engine.claudeSubscriptionStore.unregisterBogusKeys(for: id)
                     engine.codexSubscriptionStore.unregisterBogusKeys(for: id)
                     engine.grokSubscriptionStore.unregisterBogusKeys(for: id)
                     engine.kimiSubscriptionStore.unregisterBogusKeys(for: id)
+                    engine.nousSubscriptionStore.unregisterBogusKeys(for: id)
                 }
                 self.profiles = self.store.loadAll()
                 self.refreshSidebar()
@@ -2366,7 +2401,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     ///   - codex:  `[[hooks.*]]` + pre-seeded trust in ~/.codex/config.toml
     ///             (agentd `_seed_codex_hooks`)
     ///   - omp:    the --hook module ~/.omp/agent/hooks/agent-status.ts
-    static let hookDrivenAgents: Set<String> = ["claude", "kimi", "codex", "grok", "omp"]
+    ///   - hermes: shell hooks in ~/.hermes/config.yaml calling
+    ///             ~/.bromure/hermes-hook.py (Profile.hermesHookScript)
+    static let hookDrivenAgents: Set<String> = ["claude", "kimi", "codex", "grok", "omp", "hermes"]
 
     func noteAgentActivity(_ id: Profile.ID) {
         setNonClaudeAgentTabs(id, .working)
@@ -3081,6 +3118,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// otherwise the Task keeps pushing model updates after the window
     /// is gone and the autorelease pool over-releases on the next tick.
     private var installTask: Task<Void, Never>?
+    /// The launch's base-image check: its questions, an install the user
+    /// accepts, and the workspace chooser after it. The launch restore waits
+    /// for it, so no workspace is brought back on a base about to change.
+    private var launchImageCheck: Task<Void, Never>?
     private var ssoRefreshTasks: [UUID: Task<Void, Never>] = [:]
 
     /// Strong references to the dispatch sources catching abnormal-
@@ -3323,6 +3364,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if e.codexSubscriptionStore.hasCredential(for: profile.id)  { s.insert(.openai) }
         if e.grokSubscriptionStore.hasCredential(for: profile.id)   { s.insert(.xai) }
         if e.kimiSubscriptionStore.hasCredential(for: profile.id)   { s.insert(.moonshot) }
+        if e.nousSubscriptionStore.hasCredential(for: profile.id)   { s.insert(.nous) }
         return s
     }
 
@@ -3606,6 +3648,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                       databases: databases,
                                       egressPolicy: profile.resolvedEgressPolicy,
                                       allowInsecureBypass: g.allowInsecureBypass)
+        config.pinnedCertificates = g.pinnedCertificateFingerprints
         config.exfiltrationAlertsDisabled = profile.disableExfiltrationAlerts
         config.strictCredentials = profile.effectiveStrictCredentials
         return config
@@ -3651,8 +3694,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// forwarder itself); any other page -- a public name can resolve to the
     /// LAN, a public page can redirect there -- opens only once the user says
     /// so (`GuestURLGate.disposition`).
-    static func openGuestRelayedURL(_ url: URL, workspace: String? = nil) {
-        switch GuestURLGate.disposition(for: url) {
+    /// `signInFor`: the agent whose Bromure-started sign-in waits on this
+    /// page (see `GuestURLGate.disposition`).
+    static func openGuestRelayedURL(_ url: URL, workspace: String? = nil, signInFor: String? = nil) {
+        switch GuestURLGate.disposition(for: url, signInFor: signInFor) {
         case .refuse:
             FileHandle.standardError.write(Data(
                 "[ac] refused to open guest URL with local/private host: \(url.host ?? "?")\n".utf8))
@@ -3969,6 +4014,18 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         LayoutStats.startIfAsked()
         // Main-queue stalls delay every guest's vsock accepts: log them.
         MainThreadLagMonitor.shared.start()
+        // Host sleep stops the guests' clocks; set them right on wake.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                let n = UbuntuSandboxVM.resyncClocksAfterHostWake()
+                if n > 0 {
+                    FileHandle.standardError.write(Data(
+                        "[ac] Mac woke: resyncing the clock of \(n) VM(s)\n".utf8))
+                }
+            }
+        }
         // The chat reads a shared folder's mount (/mnt/bromure-share-N) as
         // the folder the user knows (~/<name>).
         GuestSharePaths.resolver = { [weak self] id in
@@ -4090,6 +4147,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // calls out through this observer.
         // Read here, on the main thread: the observer runs on the switch's.
         let egressEngine = mitmEngine
+        // Network lineage names a direct flow's address by what the guest's
+        // DNS answers called it (an agent's own fetch names a host).
+        NetworkLineage.shared.hostNames = { VMNetSwitch.shared.hostnames(forIP: $0) }
+        NetworkLineage.shared.queriedHostNames = { VMNetSwitch.shared.queriedHostnames(forIP: $0) }
         VMNetSwitch.shared.setEgressObserver { ev in
             let proto = ev.proto == 6 ? "tcp" : ev.proto == 17 ? "udp" : ev.proto == 41 ? "ipv6" : "ip\(ev.proto)"
             let host = ev.proto == 41 ? "(no IPv6 rules)"
@@ -4206,8 +4267,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // seconds in, once the switch + control plane are settled.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.kubeClusterEngine.startAutoStartClusters()
-            // What the last quit asked to bring back (its checkbox).
-            self?.restoreAtLaunch()
+            // What the last quit asked to bring back (its checkbox) — once
+            // the base-image check is over: a base the user chose to update
+            // must be in place, and each workspace's answer recorded, before
+            // anything is restored on it.
+            Task { @MainActor [weak self] in
+                await self?.launchImageCheck?.value
+                self?.restoreAtLaunch()
+            }
         }
         // Planning sessions that were in flight when the app last quit must
         // not spin forever — re-arm their watchdogs (which abort with a
@@ -4371,8 +4438,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     }
                 }
             }
-            VMNetSwitch.shared.identityGate = { pid, sport, dst, dport, hosts, policy in
-                BinaryIdentityService.shared.gate(profileID: pid, sport: sport, dstIP: dst, dport: dport,
+            VMNetSwitch.shared.identityGate = { pid, sport, dst, dport, isn, hosts, policy in
+                BinaryIdentityService.shared.gate(profileID: pid, sport: sport, dstIP: dst, dport: dport, isn: isn,
                                                   hostnames: hosts, policy: policy)
             }
             // Warm the trace ring from disk so `bromure-ac trace` shows recent
@@ -4409,7 +4476,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             //      image version → offer to download the new image.
             //   2. New postinstall steps published since this image was
             //      installed → ask consent, then amend base.img.
-            Task { @MainActor in
+            // Either install, once done, asks which workspaces move to the
+            // new base (`chooseWorkspacesForNewBase`).
+            launchImageCheck = Task { @MainActor in
                 // This Mac only, no image yet: nothing to maintain.
                 guard self.imageManager.hasBaseImage else { return }
                 self.imageManager.migrateLegacyImageStateIfNeeded()
@@ -4427,18 +4496,23 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     if let c = Int(cat), let i = Int(inst) { return c > i }
                     return cat != inst
                 }()
+                let before = self.readCurrentBaseVersion()
                 if self.imageManager.baseImageNeedsUpdate || catalogIsNewer {
                     // A full update re-applies every catalog step, so
                     // don't also nag about new steps underneath it.
-                    await self.promptBaseImageUpdate(
-                        catalogVersion: catalogIsNewer ? catalogMajor : nil)
-                    return
+                    guard await self.promptBaseImageUpdate(
+                        catalogVersion: catalogIsNewer ? catalogMajor : nil) else { return }
+                } else {
+                    let catalog = remote ?? ImageCatalogStore.shared.effective()
+                    let applied = self.imageManager.loadImageState()?.appliedStepUUIDs ?? []
+                    let pending = catalog.pendingBaseImageSteps(appliedUUIDs: applied)
+                    guard !pending.isEmpty, await self.promptNewPostinstallSteps(pending) else { return }
                 }
-                let catalog = remote ?? ImageCatalogStore.shared.effective()
-                let applied = self.imageManager.loadImageState()?.appliedStepUUIDs ?? []
-                let pending = catalog.pendingSteps(appliedUUIDs: applied)
-                if !pending.isEmpty {
-                    await self.promptNewPostinstallSteps(pending)
+                // The install runs on (its window shows it); the restore
+                // waits for it, then for the user's choice per workspace.
+                await self.installTask?.value
+                if let after = self.readCurrentBaseVersion(), after != before {
+                    await self.chooseWorkspacesForNewBase(after)
                 }
             }
         } else if ProcessInfo.processInfo.environment["BROMURE_FATCLIENT_OPEN"] != nil {
@@ -4524,12 +4598,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     /// Start the SSH front door iff `remoteAccess.enabled` (default OFF).
     ///
-    /// Never while the base image is absent or an install is in flight
-    /// (download or local bake): the remote menu exists to create and
-    /// launch workspaces, all of which need a settled base.img — a remote
-    /// session poking at profiles mid-install would race the image swap.
-    /// `startInit`/`startPostinstall` stop the server up front and call
-    /// this again from their completion path.
+    /// Never before a base image exists (the first install): the remote
+    /// side exists to create and run workspaces, which need one. A rebuild,
+    /// an update or new recommended packages keep the server up -- the old
+    /// image stays bootable until the new one is swapped in whole, a boot
+    /// mid-swap is refused where every boot is (`prepare()` needs
+    /// `hasBaseImage`), and a paused server cut every remote client off its
+    /// running workspaces for the whole build. `startInit`/`startPostinstall`
+    /// call this again from their completion path (a first install's start).
     @MainActor func startRemoteAccessIfNeeded() {
         guard UserDefaults.standard.bool(forKey: "remoteAccess.enabled") else { return }
         // A side-by-side test instance shares this Mac's device identity and
@@ -4538,7 +4614,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             SupplyChainLog.shared.record("[remote] disabled for this instance (BROMURE_AC_NO_REMOTE).")
             return
         }
-        guard imageManager.hasBaseImage, installTask == nil else {
+        guard imageManager.hasBaseImage else {
             SupplyChainLog.shared.record(
                 "[remote] SSH front door deferred until the base image is installed.")
             return
@@ -4681,12 +4757,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             guard cfg.passwordAuth || cfg.pubkeyAuth else {
                 return ["error": "Enable at least one of password / public-key auth."]
             }
-            // No SSH while the base image is being installed (or before
-            // one exists) — same invariant startRemoteAccessIfNeeded
-            // enforces at launch. Refuse instead of deferring silently so
-            // the CLI/Preferences caller knows nothing is listening.
-            if enabled, installTask != nil || !imageManager.hasBaseImage {
-                return ["error": "Base image install in progress (or no image yet) — enable remote access once it completes."]
+            // No SSH before a base image exists -- same invariant
+            // startRemoteAccessIfNeeded enforces at launch. Refuse instead of
+            // deferring silently so the CLI/Preferences caller knows nothing
+            // is listening. (A rebuild in flight is fine: the old image stays.)
+            if enabled, !imageManager.hasBaseImage {
+                return ["error": "No base image yet — enable remote access once it is installed."]
             }
             d.set(enabled, forKey: "remoteAccess.enabled")
             if enabled {
@@ -4701,9 +4777,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             }
         } else if d.bool(forKey: "remoteAccess.enabled") {
             // No enable/disable in this call but we're on → apply live.
-            // (Skipped mid-install — the server is paused then; the
-            // post-install resume picks the new config up.)
-            if installTask == nil {
+            // (Skipped before a first image: the server isn't up yet; the
+            // post-install start picks the new config up.)
+            if imageManager.hasBaseImage {
                 let cfg = remoteAccessConfig()
                 do { try RemoteAccessServer.shared.start(cfg) }
                 catch { return ["error": error.localizedDescription] }
@@ -6122,6 +6198,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                           let toolRaw = body["tool"] as? String,
                           let tool = Profile.Tool(rawValue: toolRaw)
                     else { return ["error": "profile and tool required"] }
+                    // Hermes with no model set up: refused, whichever client
+                    // asks (an older one doesn't grey it out).
+                    if tool.needsModelToStart,
+                       !self.readyToolSpecs(for: profile).contains(where: { $0.tool == tool }) {
+                        return ["error": NewSessionView.needsModelMessage(tool)]
+                    }
                     // Files dropped on a remote client's new-session screen,
                     // {name, data (base64), isImage} each — staged here once
                     // the machine is up, like a local drop.
@@ -6491,6 +6573,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         server.onSecurityHistory = { hours in
             MainActor.assumeIsolated { SecurityTimeline.shared.historyRows(hours: hours) }
         }
+        server.onSecurityTimelineHead = {
+            MainActor.assumeIsolated { SecurityTimeline.shared.head() }
+        }
+        server.onSecurityDelta = { after, epoch in
+            MainActor.assumeIsolated { SecurityTimeline.shared.deltaBody(after: after, epoch: epoch) }
+        }
         // Fat-client Local Models: the server owns the engine + the downloads,
         // so it reports its OWN unified memory (the RAM-fit gate), which models
         // are installed here, and any in-flight download state.
@@ -6822,6 +6910,16 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 return nil
             }
         }
+        // Only the run named: a cancel that comes late (the run already
+        // over, another started) ends nothing.
+        server.onCancelRegistration = { [weak self] run in
+            MainActor.assumeIsolated {
+                guard let self, RemoteRegistrationBroker.shared.pending?.id.uuidString == run,
+                      self.claudeRegistration != nil else { return false }
+                self.teardownClaudeRegistration(reason: .cancelled)
+                return true
+            }
+        }
         server.onForgetSubscription = { [weak self] provider, profileID in
             MainActor.assumeIsolated {
                 guard let self, let p = SubscriptionProvider(rawValue: provider) else { return false }
@@ -6877,6 +6975,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                  engine.kimiSubscriptionStore.reauthRequiredAt(for: pid),
                                  health: engine.kimiSubscriptionStore.health(for: pid),
                                  hasOwn: engine.kimiSubscriptionStore.hasProfileRecord) { out["kimi"] = e }
+                if let e = entry(engine.nousSubscriptionStore.record(for: pid)?.savedAt,
+                                 engine.nousSubscriptionStore.reauthRequiredAt(for: pid),
+                                 health: engine.nousSubscriptionStore.health(for: pid),
+                                 hasOwn: engine.nousSubscriptionStore.hasProfileRecord) { out["hermes"] = e }
                 // How each subscription agent authenticated at the workspace's
                 // last launch — "api_key_fallback" / "sign_in_needed" make a
                 // signed-out subscription visible instead of silently billed.
@@ -6916,6 +7018,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             try? s.forget(for: profileID.flatMap { s.hasProfileRecord($0) ? $0 : nil })
         case .kimi:
             let s = e.kimiSubscriptionStore
+            try? s.forget(for: profileID.flatMap { s.hasProfileRecord($0) ? $0 : nil })
+        case .nous:
+            let s = e.nousSubscriptionStore
             try? s.forget(for: profileID.flatMap { s.hasProfileRecord($0) ? $0 : nil })
         }
         FileHandle.standardError.write(Data(
@@ -7369,6 +7474,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return Int(f.size)
     }
 
+    /// A workspace's browser settings in its `/state` row
+    /// (`RemoteHostController.applyBrowserFields` reads them back).
+    nonisolated static func browserRowFields(_ p: Profile) -> [String: Any] {
+        ["browserDisabled": p.browserDisabled,
+         "browserPersistent": p.browserPersistent,
+         "browserAllowUploads": p.browserAllowUploads,
+         "browserAllowDownloads": p.browserAllowDownloads,
+         "browserWebcam": p.browserWebcam,
+         "browserMicrophone": p.browserMicrophone]
+    }
+
     @MainActor func automationWorkspaceList() -> [[String: Any]] {
         profiles.map { p in
             let state: String
@@ -7423,6 +7539,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // Its notes: the fat client's dashboard card and row tooltip.
                 "comments": p.comments,
             ]
+            // Its browser settings: a fat client runs the workspace's
+            // browser itself, so it needs them -- the off switch above all.
+            row.merge(Self.browserRowFields(p)) { _, new in new }
             if let sum = SquelchLedger.shared.summary(p.id) { row["squelchSummary"] = Self.codableToDict(sum) }
             // Wedged at boot on filesystem errors (the decision prompt rides
             // pendingPrompts; this lets clients badge the workspace row too).
@@ -9070,18 +9189,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // rebuilds and CLI-started installs.
         if !fromWizard { renderInitializing() }
 
-        // No SSH front door while the base image is being installed — a remote
-        // session could otherwise launch workspaces against a base that's
-        // absent or mid-swap. Resumed (when still enabled) by the defer.
-        if RemoteAccessServer.shared.isRunning {
-            SupplyChainLog.shared.record("[remote] SSH front door paused for base-image install.")
-            stopRemoteAccess()
-        }
-
+        // The SSH front door stays up through a rebuild or an update (see
+        // startRemoteAccessIfNeeded); a first install starts it once done.
         installTask = Task { @MainActor in
             defer {
                 self.installTask = nil
-                self.startRemoteAccessIfNeeded()
+                // Started only if it isn't up: a start restarts the server,
+                // dropping every remote client again.
+                if !RemoteAccessServer.shared.isRunning { self.startRemoteAccessIfNeeded() }
             }
             // High-level checkpoints: drive the status pill + weighted
             // progress bar + bookmark the console log with a leading
@@ -9194,7 +9309,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     ) async throws {
         var catalog = ImageCatalogStore.shared.remote()
         if catalog == nil { catalog = await ImageCatalogStore.shared.refresh() }
-        let steps = (catalog ?? ImageCatalogStore.shared.effective()).sortedSteps
+        let steps = (catalog ?? ImageCatalogStore.shared.effective()).baseImageSteps()
         try await imageManager.createBaseImage(
             progress: progress,
             output: output,
@@ -9217,16 +9332,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         )
         NSApp.activate(ignoringOtherApps: true)
 
-        // Same SSH pause as startInit — base.img is being amended + swapped.
-        if RemoteAccessServer.shared.isRunning {
-            SupplyChainLog.shared.record("[remote] SSH front door paused for base-image install.")
-            stopRemoteAccess()
-        }
-
+        // The SSH front door stays up, as in startInit: the image being
+        // amended is swapped in whole, and a boot mid-swap is refused.
         installTask = Task { @MainActor in
             defer {
                 self.installTask = nil
-                self.startRemoteAccessIfNeeded()
+                if !RemoteAccessServer.shared.isRunning { self.startRemoteAccessIfNeeded() }
             }
             do {
                 try await self.imageManager.applyPostinstallSteps(
@@ -10515,6 +10626,15 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 try? self?.mitmEngine?.kimiSubscriptionStore.forget(for: nil)
                 NotificationCenter.default.post(name: .bromureSubscriptionStoresChanged, object: nil)
             },
+            nousAccountSavedAt: { [weak self] in self?.mitmEngine?.nousSubscriptionStore.record(for: nil)?.savedAt },
+            nousReauthRequiredAt: { [weak self] in self?.mitmEngine?.nousSubscriptionStore.reauthRequiredAt(for: nil) },
+            onRegisterNous: { [weak self] in
+                self?.beginSubscriptionRegistration(provider: .nous, scope: .alwaysShared)
+            },
+            onForgetNous: { [weak self] in
+                try? self?.mitmEngine?.nousSubscriptionStore.forget(for: nil)
+                NotificationCenter.default.post(name: .bromureSubscriptionStoresChanged, object: nil)
+            },
             onFetchFusionModels: { provider, authMode, apiKey, completion in
                 Task {
                     let m = await Fusion.listModels(provider: provider, authMode: authMode,
@@ -10575,6 +10695,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             kimiAccountSavedAt: { [weak controller] in controller?.subscriptionStatus["kimi"]?.registeredAt },
             onRegisterKimi: { [weak window] in window?.beginRemoteRegistration(.kimi, nil) },
             onForgetKimi: { [weak controller] in controller?.forgetRemoteSubscription(provider: "kimi", profileID: nil) },
+            nousAccountSavedAt: { [weak controller] in controller?.subscriptionStatus["hermes"]?.registeredAt },
+            nousReauthRequiredAt: { [weak controller] in controller?.subscriptionStatus["hermes"]?.reauthRequiredAt },
+            onRegisterNous: { [weak window] in window?.beginRemoteRegistration(.nous, nil) },
+            onForgetNous: { [weak controller] in controller?.forgetRemoteSubscription(provider: "hermes", profileID: nil) },
             localModelsRemoteAny: controller?.modelBackend(),
             // The remote's Preferences → Models: edited as a draft here, PUT
             // back on Save (keys the user didn't retype stay redacted → kept).
@@ -10634,7 +10758,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// (`catalogVersion`). "Later" dismisses for this launch only — we'll
     /// ask again next time the app starts so the user keeps the option
     /// without being blocked from running stale images.
-    private func promptBaseImageUpdate(catalogVersion: String? = nil) async {
+    @discardableResult
+    private func promptBaseImageUpdate(catalogVersion: String? = nil) async -> Bool {
         let alert = NSAlert()
         let installed = imageManager.installedImageVersion ?? "?"
         let target = catalogVersion ?? UbuntuImageManager.imageVersion
@@ -10646,9 +10771,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             installed, target)
         alert.addButton(withTitle: NSLocalizedString("Update Now", comment: ""))
         alert.addButton(withTitle: NSLocalizedString("Later", comment: ""))
-        if await presentStartupPrompt(alert) == .alertFirstButtonReturn {
-            startInit(force: true)
-        }
+        guard await presentStartupPrompt(alert) == .alertFirstButtonReturn else { return false }
+        startInit(force: true)
+        return true
     }
 
     /// A prompt raised at startup, as a sheet on the home window and never a
@@ -10667,20 +10792,54 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Consent gate for postinstall steps published in img-catalog.json
     /// after this image was installed. They run as root inside the base
     /// image, so nothing executes until the user explicitly accepts.
-    /// "Later" asks again next launch.
-    private func promptNewPostinstallSteps(_ steps: [PostinstallStep]) async {
+    /// "Later" asks again next launch; "Skip Permanently" never asks about
+    /// these again (Workspaces › Base Image… still installs them).
+    private func promptNewPostinstallSteps(_ steps: [PostinstallStep]) async -> Bool {
         let alert = NSAlert()
         let list = steps.map { "• \($0.description)" }.joined(separator: "\n")
         alert.messageText = NSLocalizedString("New recommended packages", comment: "")
         alert.informativeText = String(
             format: NSLocalizedString(
-                "New packages are recommended to be installed:\n\n%@\n\nBromure installs them into the base image (a few minutes, in the background VM). Existing workspaces keep running; each one's drift prompt will offer a reset to pick them up.",
+                "New packages are recommended to be installed:\n\n%@\n\nBromure installs them into the base image (a few minutes, in the background VM). Then you choose which workspaces move to it, and which keep running as they are.",
                 comment: ""),
-            list)
+            list) + "\n\n" + NSLocalizedString(
+                "To install only some of them, or later, use Workspaces › Base Image…",
+                comment: "new packages prompt: where to pick steps")
         alert.addButton(withTitle: NSLocalizedString("Install", comment: ""))
         alert.addButton(withTitle: NSLocalizedString("Later", comment: ""))
-        if await presentStartupPrompt(alert) == .alertFirstButtonReturn {
+        alert.addButton(withTitle: NSLocalizedString("Skip Permanently", comment: "new packages prompt: never ask about these steps again"))
+        switch await presentStartupPrompt(alert) {
+        case .alertFirstButtonReturn:
             startPostinstall(steps)
+            return true
+        case .alertThirdButtonReturn:
+            PostinstallSkips().skip(steps.map(\.uuid))
+            AppLog.stamp("postinstall: skipped for good: \(steps.map(\.uuid).joined(separator: ","))")
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// Whether a base-image install or amendment is running.
+    var isInstallingBaseImage: Bool { installTask != nil }
+
+    /// The base image version on disk (its stamp), nil without one.
+    func currentBaseVersion() -> String? { readCurrentBaseVersion() }
+
+    /// Base Image details' "Install Selected": the steps go into the base
+    /// image, come off the skip list once the image has them, and then --
+    /// as after the startup prompt -- the user picks which workspaces move
+    /// to it. A failed or cancelled install leaves them skipped as they were.
+    @MainActor func installPostinstallStepsNow(_ steps: [PostinstallStep]) async {
+        guard installTask == nil, !steps.isEmpty, imageManager.hasBaseImage else { return }
+        let before = readCurrentBaseVersion()
+        startPostinstall(steps)
+        await installTask?.value
+        PostinstallSkips().unskip(PostinstallSkips.installed(
+            steps.map(\.uuid), applied: imageManager.loadImageState()?.appliedStepUUIDs ?? []))
+        if let after = readCurrentBaseVersion(), after != before {
+            await chooseWorkspacesForNewBase(after)
         }
     }
 
@@ -10949,7 +11108,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     @MainActor
     private func registerImportedAgentKeys(_ keys: [(tool: Profile.Tool, value: String)]) {
         let models = ModelSettingsStore.shared
-        for (tool, value) in keys where tool != .omp {
+        for (tool, value) in keys where !tool.switchesProvider {
             let provider = ModelProvider.native(for: tool)
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
@@ -11070,7 +11229,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let preference: [Profile.Tool] = [.claude, .codex, .grok, .kimi, .omp]
         if !ready.contains(p.tool), let pick = preference.first(where: ready.contains) {
             p.tool = pick
-            if p.tool == .omp, p.authMode == .subscription { p.authMode = .token }
+            if p.tool.switchesProvider, p.authMode == .subscription { p.authMode = .token }
         }
         do { try store.save(p) } catch {
             FileHandle.standardError.write(Data(
@@ -11259,6 +11418,26 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     // per-profile login if it has one, otherwise the shared/global
                     // one it was inheriting (so "Log out" is never a no-op).
                     let store = self?.mitmEngine?.kimiSubscriptionStore
+                    if store?.hasProfileRecord(p.id) == true { try? store?.forget(for: p.id) }
+                    else { try? store?.forget(for: nil) }
+                    NotificationCenter.default.post(name: .bromureSubscriptionStoresChanged, object: nil)
+                }
+            },
+            nousAccountSavedAt: (editing ?? initialDraft).map { p in
+                { [weak self] in
+                    self?.mitmEngine?.nousSubscriptionStore.record(for: p.id)?.savedAt
+                        ?? self?.mitmEngine?.nousSubscriptionStore.record(for: nil)?.savedAt
+                }
+            },
+            nousReauthRequiredAt: (editing ?? initialDraft).map { p in
+                { [weak self] in self?.mitmEngine?.nousSubscriptionStore.reauthRequiredAt(for: p.id) }
+            },
+            onRegisterNous: (editing ?? initialDraft).map { p in
+                { [weak self] in self?.beginSubscriptionRegistration(provider: .nous, scope: .askPerSession(p.id)) }
+            },
+            onForgetNous: (editing ?? initialDraft).map { p in
+                { [weak self] in
+                    let store = self?.mitmEngine?.nousSubscriptionStore
                     if store?.hasProfileRecord(p.id) == true { try? store?.forget(for: p.id) }
                     else { try? store?.forget(for: nil) }
                     NotificationCenter.default.post(name: .bromureSubscriptionStoresChanged, object: nil)
@@ -11681,7 +11860,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard profile.effectiveStrictSandbox || spec.isActive else { return }
         let secret = store.profileDirectory(for: profile).appendingPathComponent("attestor.secret")
         if !restoring { try? FileManager.default.removeItem(at: secret) }
-        BinaryIdentityService.shared.attach(profileID: profile.id, socketDevice: socketDevice, secretFile: secret)
+        BinaryIdentityService.shared.attach(profileID: profile.id, socketDevice: socketDevice, secretFile: secret,
+                                            restoring: restoring, strict: profile.effectiveStrictSandbox)
     }
 
     /// Connect the OpenShell policy advisor to the live workspaces: mode and
@@ -11874,9 +12054,21 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // immediately instead of on the next teardown. Runs after the
         // `profiles` refresh above so the new controller reads the saved
         // value.
-        if let original = editing, original.browserBootSettingsDiffer(from: profile) {
+        if let original = editing, original.browserDisabled != profile.browserDisabled {
+            // Turned off: the running browser goes and the agents' browser
+            // streams are dropped, so they reconnect to a server that
+            // refuses. Turned on: the pane and the tools come back.
+            unifiedWindow?.browserSettingChanged(for: profile.id)
+            browserMCPBridges[profile.id]?.browserSettingChanged()
+        } else if let original = editing, original.browserBootSettingsDiffer(from: profile) {
             unifiedWindow?.rebootBrowser(for: profile.id)
         }
+    }
+
+    /// The workspace's browser is turned off (`Profile.browserDisabled`).
+    /// An unknown workspace counts as off: the browser MCP server refuses.
+    func browserDisabled(_ id: Profile.ID) -> Bool {
+        profiles.first { $0.id == id }?.browserDisabled ?? true
     }
 
     // MARK: - Headless profile create / edit / export (control socket)
@@ -12693,6 +12885,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             seedCodexAuthFile(for: profile)
             seedGrokAuthFile(for: profile)
             seedKimiAuthFile(for: profile)
+            seedNousAuthFile(for: profile)
         }
 
         // Rewrite api_key.env / proxy.env / MCP configs into the stable
@@ -12719,6 +12912,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 seedCodexAuthFile(for: profile, homeRoot: files)
                 seedGrokAuthFile(for: profile, homeRoot: files)
                 seedKimiAuthFile(for: profile, homeRoot: files)
+                seedNousAuthFile(for: profile, homeRoot: files)
                 try store.finalizeHomeSeed(
                             for: profile, seedDir: seedDir,
                             anthropicEnvKey: plan.fakeForAnthropic()
@@ -12801,8 +12995,33 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
               let recorded = profile.baseImageVersionAtClone,
               let current, recorded != current else { return false }
         if profile.baseImageUpgradeDeclinedFor == current { return false }
+        if profile.baseImageUpgradeAcceptedFor == current { return false }
         if let until = profile.baseImageUpgradeRemindAfter, until > Date() { return false }
         return true
+    }
+
+    /// The user already chose to move this workspace to the base on disk (the
+    /// chooser after a base-image install), and its disk is still from an
+    /// older one: this boot resets it, without asking.
+    func acceptedBaseImageUpgradeDue(_ profile: Profile, current: String?) -> Bool {
+        // A disk with no record of its base counts as older: the chooser
+        // offers it, so its Update must reset it too.
+        guard let current, profile.baseImageUpgradeAcceptedFor == current,
+              profile.baseImageVersionAtClone != current,
+              FileManager.default.fileExists(atPath: store.diskURL(for: profile).path) else { return false }
+        return true
+    }
+
+    /// The chooser's answers, on the STORED record: "Update" (`accepted`)
+    /// resets the disk at the next boot; "Keep" is the drift prompt's "No"
+    /// for this base. Either one clears the other and any "Remind me later".
+    func recordBaseImageUpdateChoice(profileID: UUID, current: String, update: Bool) {
+        guard var p = store.loadAll().first(where: { $0.id == profileID }) else { return }
+        p.baseImageUpgradeAcceptedFor = update ? current : nil
+        p.baseImageUpgradeDeclinedFor = update ? nil : current
+        p.baseImageUpgradeRemindAfter = nil
+        try? store.save(p)
+        profiles = store.loadAll()
     }
 
     /// The upgrade offer's buttons, in order — shared by the local alert
@@ -13185,10 +13404,27 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
         var profile = profile
 
+        let currentBaseVersion = readCurrentBaseVersion()
+        // The user chose "Update" for this workspace after a base-image
+        // install: reset its disk onto the new base now, unasked — attended
+        // or not, it was the owner's answer. Another boot holding the disk
+        // owns the workspace: this launch stops, as after the drift prompt.
+        if acceptedBaseImageUpgradeDue(profile, current: currentBaseVersion),
+           let current = currentBaseVersion {
+            if case .diskInUse = applyBaseImageUpgradeAnswer(0, profile: &profile, current: current) {
+                return
+            }
+            profile.baseImageUpgradeAcceptedFor = nil
+            if var stored = store.loadAll().first(where: { $0.id == profile.id }) {
+                stored.baseImageUpgradeAcceptedFor = nil
+                try? store.save(stored)
+                profiles = store.loadAll()
+            }
+        }
+
         // Drift check: if the base image has been rebuilt since this
         // profile's disk was cloned, offer the upgrade — unless the user
         // already answered for this base or asked to be reminded later.
-        let currentBaseVersion = readCurrentBaseVersion()
         if !preflightResolved, baseImageUpgradeOfferDue(profile, current: currentBaseVersion),
            let recorded = profile.baseImageVersionAtClone,
            let current = currentBaseVersion {
@@ -13352,6 +13588,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             seedCodexAuthFile(for: profile)
             seedGrokAuthFile(for: profile)
             seedKimiAuthFile(for: profile)
+            seedNousAuthFile(for: profile)
         }
         if let engine = mitmEngine {
             // Tell the trace store what level + session id to record
@@ -13528,6 +13765,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         seedCodexAuthFile(for: profile, homeRoot: files)
                         seedGrokAuthFile(for: profile, homeRoot: files)
                         seedKimiAuthFile(for: profile, homeRoot: files)
+                        seedNousAuthFile(for: profile, homeRoot: files)
                         try store.finalizeHomeSeed(
                             for: profile, seedDir: seedDir,
                             anthropicEnvKey: plan.fakeForAnthropic()
@@ -13644,7 +13882,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 let pid = profile.id
                 let mcpServer = BrowserMCPServer(
                     browser: { [weak self] in self?.unifiedWindow?.existingBrowserController(for: pid) },
-                    ensureBrowser: { [weak self] in self?.unifiedWindow?.ensureBrowserForMCP(pid) })
+                    ensureBrowser: { [weak self] in self?.unifiedWindow?.ensureBrowserForMCP(pid) },
+                    disabled: { [weak self] in self?.browserDisabled(pid) ?? true })
                 self.browserMCPBridges[pid] =
                     BrowserMCPVsockBridge(socketDevice: dev, server: mcpServer)
                 // Coding-board MCP listener (vsock 5831): typed task tools
@@ -14500,14 +14739,163 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// A finished task's full session transcript: the host archive first
     /// (written when the card reached Done — survives even workspace
     /// deletion), then the guest (live vsock read), then the ext4 home
-    /// image (workspace off).
-    func fetchTaskTranscriptRaw(_ task: CodingTask) async -> String? {
-        if let archived = TaskTranscriptArchive.load(task.id) { return archived }
+    /// image (workspace off). Before the guest: the task's own session —
+    /// the `wt/` session its launch bound (`bindSession`) — whose transcript
+    /// the host keeps a copy of, so a task whose worktree was cleaned up
+    /// still reads after a restart drops the clients' caches. NOT a session
+    /// the task was handed to (`assignment`): that conversation is mostly
+    /// the session's other work; such a task reports through its delivery.
+    ///
+    /// `forArchive` (the Done archive, which every later read takes first):
+    /// the guest's full transcript before the session copy -- that copy is a
+    /// cache seeded from a tail plus a live tail, and can lack the start of
+    /// a long conversation; archived, the loss would be permanent. The
+    /// session copy is then only the fallback when no full read answers.
+    func fetchTaskTranscriptRaw(_ task: CodingTask, forArchive: Bool = false) async -> String? {
+        for source in TaskTranscriptArchive.readOrder(forArchive: forArchive) {
+            let text: String?
+            var pinned: String?
+            switch source {
+            case .archive: text = TaskTranscriptArchive.load(task.id)
+            case .session: text = await taskSessionTranscript(task)
+            case .guest:
+                let full = await fullTaskTranscript(task)
+                text = full?.text
+                pinned = full?.pinnedID
+            }
+            guard let text, !text.isEmpty else { continue }
+            // The full read stops at its cap (the file's first 25 MB): the
+            // archive re-reads the file whole, then joins the session copy's
+            // tail where the two share records. Over the whole read's
+            // ceiling (or unreadable so), sharing none: the head and that
+            // tail both -- the end is where the final report is -- never the
+            // head alone (Finding "Capped transcript head is archived when
+            // the session tail does not overlap") -- and only when the read
+            // was of the session's own conversation (Finding "Capped
+            // archive can append an unrelated session transcript").
+            if forArchive, source == .guest, TaskTranscriptArchive.mayBeCapped(text) {
+                let whole = await wholeGuestTranscript(task, head: text, pinnedID: pinned)
+                let tail = await taskSessionTranscript(task)
+                let same = TaskTranscriptArchive.sameConversation(
+                    pinnedID: pinned, tool: task.tool.rawValue, head: text, sessionTail: tail)
+                let kept = TaskTranscriptArchive.archiveJoin(
+                    whole: whole?.data ?? Data(text.utf8), complete: whole?.complete ?? false,
+                    sessionTail: tail.map { Data($0.utf8) }, sameConversation: same)
+                return String(decoding: kept, as: UTF8.self)
+            }
+            return text
+        }
+        return nil
+    }
+
+    /// The guest transcript a capped full read came from, re-read whole in
+    /// exact chunks up to `wholeReadCeiling`. `complete`: it reached the
+    /// file's end. nil when unreadable, or not the same file as `head`.
+    /// `pinnedID`: the conversation `head` was read by -- that file again,
+    /// not the worktree's newest.
+    private func wholeGuestTranscript(_ task: CodingTask, head: String,
+                                      pinnedID: String?) async -> (data: Data, complete: Bool)? {
+        let locate: String
+        if let pinnedID {
+            let pick = AgentSessionLocator.pinnedFragment(tool: task.tool.rawValue, id: pinnedID, into: "f")
+            guard !pick.isEmpty else { return nil }
+            locate = "f=\"\"; " + pick
+        } else {
+            guard let branch = task.branch ?? task.branchSlug.map({ "wt/" + $0 }),
+                  let byBranch = CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: task.tool)
+            else { return nil }
+            locate = byBranch
+        }
+        let chunk = TaskTranscriptArchive.wholeReadChunk
+        var data = Data()
+        while data.count < TaskTranscriptArchive.wholeReadCeiling {
+            let cmd = locate + TaskTranscriptArchive.chunkEmit(offset: data.count, bytes: chunk)
+            guard let out = try? await guestExec(profileID: task.profileID, command: cmd, timeout: 60),
+                  let d = Data(base64Encoded: out.trimmingCharacters(in: .whitespacesAndNewlines))
+            else {
+                // The workspace is off (the capped head came from the home
+                // image): the pinned file from there, past the cap (Finding
+                // "Pinned transcript head is truncated when the chunk reader
+                // selects a newer conversation").
+                guard data.isEmpty, let pinnedID else { return nil }
+                return await wholeImageTranscript(task, head: head, conversationID: pinnedID)
+            }
+            if data.isEmpty, !TaskTranscriptArchive.samePrefix(head, d) { return nil }
+            data.append(d)
+            if d.count < chunk { return (data, true) }
+        }
+        return (data, false)
+    }
+
+    /// `wholeGuestTranscript` with the workspace off: conversation `id`'s
+    /// file read from the home image (Claude only, as `fullTaskTranscript`'s
+    /// offline read), up to `wholeReadCeiling`. nil when unreadable, or not
+    /// the file `head` came from.
+    private func wholeImageTranscript(_ task: CodingTask, head: String,
+                                      conversationID id: String) async -> (data: Data, complete: Bool)? {
+        guard task.tool == .claude,
+              let profile = profiles.first(where: { $0.id == task.profileID }) else { return nil }
+        let img = store.homeImageURL(for: profile)
+        guard FileManager.default.fileExists(atPath: img.path) else { return nil }
+        let ceiling = TaskTranscriptArchive.wholeReadCeiling
+        guard let r = await Task.detached(priority: .userInitiated, operation: {
+            Self.ext4TranscriptData(imagePath: img.path, conversationID: id, limit: ceiling)
+        }).value, TaskTranscriptArchive.samePrefix(head, r.data) else { return nil }
+        return (r.data, r.size <= UInt64(r.data.count))
+    }
+
+    /// The host's copy of the task's own session (cache + live tail).
+    private func taskSessionTranscript(_ task: CodingTask) async -> String? {
+        guard let sid = task.sessionID, let s = agentSessionStore.session(sid),
+              let data = await agentSessionEngine.readableTranscript(s), !data.isEmpty
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The task's whole transcript file. Its own session's conversation by
+    /// id when that session learned one -- the guest's file, else (Claude,
+    /// workspace off) the home image's -- and never the worktree's newest
+    /// file then: another conversation started in the same worktree before
+    /// the Done archive ran would be saved as this task's, for good
+    /// (Finding "Archiving can save a newer conversation from the same
+    /// worktree"). Without an id: by branch, as before, but not a file that
+    /// is another session's conversation. `pinnedID`: the conversation id
+    /// the file was read by (nil for the by-branch lookups).
+    private func fullTaskTranscript(_ task: CodingTask) async -> (text: String, pinnedID: String?)? {
         guard let branch = task.branch ?? task.branchSlug.map({ "wt/" + $0 })
         else { return nil }
-        // Kimi: the session's own journal by id, when the task's session
-        // learned it — no folder/slug guessing (Kimi cuts bucket names).
-        if task.tool == .kimi {
+        let emit = "if [ -n \"$f\" ]; then head -c 25000000 \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi"
+        let own = task.sessionID.flatMap { agentSessionStore.session($0) }?.agentTranscriptID
+        if let id = own {
+            let pick = AgentSessionLocator.pinnedFragment(tool: task.tool.rawValue, id: id, into: "f")
+            if !pick.isEmpty {
+                if let out = try? await guestExec(profileID: task.profileID, command: "f=\"\"; " + pick + emit,
+                                                  timeout: 30),
+                   !out.isEmpty {
+                    return (out, id)
+                }
+                guard task.tool == .claude,
+                      let profile = profiles.first(where: { $0.id == task.profileID }) else { return nil }
+                let img = store.homeImageURL(for: profile)
+                guard FileManager.default.fileExists(atPath: img.path) else { return nil }
+                return await Task.detached(priority: .userInitiated) {
+                    Self.ext4Transcript(imagePath: img.path, conversationID: id)
+                }.value.map { ($0, id) }
+            }
+        }
+        let others = Set(agentSessionStore.sessions.compactMap { s -> String? in
+            guard s.id != task.sessionID, s.profileID == task.profileID else { return nil }
+            return s.agentTranscriptID?.lowercased()
+        })
+        func mine(_ text: String) -> (text: String, pinnedID: String?)? {
+            TaskTranscriptArchive.fallbackBelongs(text, tool: task.tool.rawValue, otherConversationIDs: others)
+                ? (text, nil) : nil
+        }
+        // Kimi, a task with no session of its own: the worktree session's
+        // journal by id — no folder/slug guessing (Kimi cuts bucket names).
+        // (A task's own session without an id yet: any other session here
+        // with one is another conversation.)
+        if task.tool == .kimi, task.sessionID == nil {
             let slug = String(branch.dropFirst(3))
             if let id = agentSessionStore.sessions.first(where: { s in
                 s.profileID == task.profileID
@@ -14518,7 +14906,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     + "if [ -n \"$f\" ]; then head -c 25000000 \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi"
                 if let out = try? await guestExec(profileID: task.profileID, command: cmd, timeout: 30),
                    !out.isEmpty {
-                    return out
+                    return (out, nil)
                 }
             }
         }
@@ -14527,7 +14915,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
            let out = try? await guestExec(profileID: task.profileID,
                                           command: cmd, timeout: 30),
            !out.isEmpty {
-            return out
+            return mine(out)
         }
         // Offline: read the image directly (read-only; safe even if a VM
         // has the disk attached — same tolerance as the ext4 browser).
@@ -14542,7 +14930,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let guestCwd = ScheduledAutomationEngine.guestPath(task.repoPath)
         return await Task.detached(priority: .userInitiated) {
             Self.ext4Transcript(imagePath: img.path, slug: slug, guestCwd: guestCwd)
-        }.value
+        }.value.flatMap(mine)
     }
 
     /// The folders inside `path` ("~", "~/proj", an absolute guest path)
@@ -14656,6 +15044,36 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// home.img: candidate project dirs are any `*-<slug>` (worktree
     /// sessions) plus the Claude-encoded cwd (plain-tab sessions); the
     /// newest `.jsonl` by inode mtime wins. Pure file IO — run detached.
+    /// Claude conversation `id`'s transcript in the home image, whichever
+    /// project folder holds it.
+    nonisolated static func ext4Transcript(imagePath: String, conversationID id: String) -> String? {
+        guard let r = ext4TranscriptData(imagePath: imagePath, conversationID: id,
+                                         limit: TaskTranscriptArchive.fullReadCap)
+        else { return nil }
+        return String(decoding: r.data, as: UTF8.self)
+    }
+
+    /// Claude conversation `id`'s transcript in the home image: its first
+    /// `limit` bytes, exact, and the file's whole size. nil when absent or
+    /// empty. (The capped archive read continues the pinned file past
+    /// `fullReadCap` this way when the workspace is off.)
+    nonisolated static func ext4TranscriptData(imagePath: String, conversationID id: String,
+                                               limit: Int) -> (data: Data, size: UInt64)? {
+        guard AgentSessionLocator.isConversationUUID(id),
+              let vol = try? Ext4Volume(path: imagePath),
+              let projIno = try? vol.resolve("/.claude/projects"),
+              let entries = try? vol.listDir(projIno) else { return nil }
+        for entry in entries where entry.name != "." && entry.name != ".." {
+            guard let dirInode = try? vol.inode(entry.ino), dirInode.isDir,
+                  let files = try? vol.listDir(entry.ino),
+                  let f = files.first(where: { $0.name == id + ".jsonl" }),
+                  let ino = try? vol.inode(f.ino), ino.isRegular,
+                  let data = try? vol.readData(ino, limit: limit), !data.isEmpty else { continue }
+            return (Data(data.prefix(limit)), ino.size)
+        }
+        return nil
+    }
+
     nonisolated static func ext4Transcript(imagePath: String, slug: String,
                                            guestCwd: String) -> String? {
         guard slug.allSatisfy({ $0.isLowercase || $0.isNumber || $0 == "-" }),
@@ -15095,7 +15513,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let nameField = NSTextField(frame: NSRect(x: 0, y: 68, width: 320, height: 24))
         nameField.placeholderString = NSLocalizedString("Task name (e.g. Website refactoring)", comment: "")
         let toolPopup = NSPopUpButton(frame: NSRect(x: 0, y: 36, width: 320, height: 24))
-        let tools = ["claude", "codex", "grok", "kimi", "omp"]
+        let tools = ["claude", "codex", "grok", "kimi", "omp", "hermes"]
         toolPopup.addItems(withTitles: tools)
         toolPopup.selectItem(withTitle: tools.contains(defaultTool) ? defaultTool : "claude")
         let promptField = NSTextField(frame: NSRect(x: 0, y: 4, width: 320, height: 24))
@@ -16071,7 +16489,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // re-opens. Nothing is added to the session allowlist.
                 window.setSuspendedTint(false)
                 if vm.state == .paused {
-                    do { try await vm.resume() }
+                    do { try await vm.resume(); sandbox.signalClockResync() }
                     catch {
                         FileHandle.standardError.write(Data(
                             "[ac] compromise: resume failed (\(error))\n".utf8))
@@ -16090,7 +16508,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                 "scope": .string("session"), "unmanaged": .bool(true)])
                 window.setSuspendedTint(false)
                 if vm.state == .paused {
-                    do { try await vm.resume() }
+                    do { try await vm.resume(); sandbox.signalClockResync() }
                     catch {
                         FileHandle.standardError.write(Data(
                             "[ac] compromise: resume failed (\(error))\n".utf8))
@@ -16113,7 +16531,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 }
                 window.setSuspendedTint(false)
                 if vm.state == .paused {
-                    do { try await vm.resume() }
+                    do { try await vm.resume(); sandbox.signalClockResync() }
                     catch {
                         FileHandle.standardError.write(Data(
                             "[ac] compromise: resume failed (\(error))\n".utf8))
@@ -16435,9 +16853,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             case 2:
                 sandbox.setNetworkQuarantined(false)
                 AgentWatchdog.shared.release(profileID: pid)
-                if let vm = sandbox.vm, vm.state == .paused { try? await vm.resume() }
+                if let vm = sandbox.vm, vm.state == .paused, (try? await vm.resume()) != nil { sandbox.signalClockResync() }
             case 1:
-                if let vm = sandbox.vm, vm.state == .paused { try? await vm.resume() }
+                if let vm = sandbox.vm, vm.state == .paused, (try? await vm.resume()) != nil { sandbox.signalClockResync() }
             default:
                 // A forced stop (the guest is paused and untrusted, so no clean
                 // poweroff) fires no delegate callback: finish the teardown here,
@@ -16563,7 +16981,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     signIn.onEvent?(.status(NSLocalizedString(
                         "Finish signing in in your browser…", comment: "sign-in")))
                 }
-                Self.openGuestRelayedURL(url, workspace: self.profile(for: pid)?.name)
+                // A sign-in card's own page: bound to its agent (a device
+                // page carrying a code opens unasked only then).
+                let waiting = self.proxySignIns[pid].flatMap { $0.finished ? nil : $0.provider.rawValue }
+                Self.openGuestRelayedURL(url, workspace: self.profile(for: pid)?.name, signInFor: waiting)
             }
         }
         sandbox.onTabList = { [weak self] tabs in
@@ -16807,6 +17228,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         mitmEngine?.codexSubscriptionStore.unregisterBogusKeys(for: profile.id)
         mitmEngine?.grokSubscriptionStore.unregisterBogusKeys(for: profile.id)
         mitmEngine?.kimiSubscriptionStore.unregisterBogusKeys(for: profile.id)
+        mitmEngine?.nousSubscriptionStore.unregisterBogusKeys(for: profile.id)
         shellBridges[profile.id]?.stop()
         shellBridges.removeValue(forKey: profile.id)
         BinaryIdentityService.shared.detach(profileID: profile.id, socketDevice: nil)
@@ -17661,6 +18083,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 self.seedCodexAuthFile(for: profile)
                 self.seedGrokAuthFile(for: profile)
                 self.seedKimiAuthFile(for: profile)
+                self.seedNousAuthFile(for: profile)
             }
             if let engine = self.mitmEngine, let scriptURL = self.bridgeScriptURL {
                 sessionDisk.mitmAssets = SessionDisk.MitmSessionAssets(
@@ -17691,6 +18114,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         self.seedCodexAuthFile(for: profile, homeRoot: files)
                         self.seedGrokAuthFile(for: profile, homeRoot: files)
                         self.seedKimiAuthFile(for: profile, homeRoot: files)
+                        self.seedNousAuthFile(for: profile, homeRoot: files)
                         try store.finalizeHomeSeed(
                             for: profile, seedDir: seedDir,
                             anthropicEnvKey: plan.fakeForAnthropic()
@@ -17752,7 +18176,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 self.browserMCPBridges[pid]?.stop()
                 let mcpServer = BrowserMCPServer(
                     browser: { [weak self] in self?.unifiedWindow?.existingBrowserController(for: pid) },
-                    ensureBrowser: { [weak self] in self?.unifiedWindow?.ensureBrowserForMCP(pid) })
+                    ensureBrowser: { [weak self] in self?.unifiedWindow?.ensureBrowserForMCP(pid) },
+                    disabled: { [weak self] in self?.browserDisabled(pid) ?? true })
                 self.browserMCPBridges[pid] =
                     BrowserMCPVsockBridge(socketDevice: dev, server: mcpServer)
                 // Coding-board MCP listener (vsock 5831): typed task tools
@@ -18546,6 +18971,59 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
+    /// Hermes on Nous Portal: the login, as stand-ins, for the guest's
+    /// `~/.hermes/auth.json` (`providers.nous`), so its Hermes runs without
+    /// signing in. The access stand-in is the invoke JWT re-minted with a
+    /// far-future `exp` (Hermes never refreshes); the proxy swaps it on the
+    /// Nous hosts and answers a refresh itself. Seeded as a sidecar
+    /// (`Profile.hermesNousSidecar`) the managed .bashrc merges into
+    /// auth.json — that file also holds the user's other Hermes logins, so
+    /// the seed (which overwrites what it manages) never owns it. A live
+    /// (virtiofs) home also gets the merge here, at once. Either way an
+    /// auth.json already holding a Bromure stand-in is left alone (it stays
+    /// good: the proxy knows the mark). `homeRoot`: see seedCodexAuthFile.
+    func seedNousAuthFile(for profile: Profile, homeRoot: URL? = nil) {
+        let home = homeRoot ?? store.homeDirectory(for: profile)
+        let dir = home.appendingPathComponent(".hermes", isDirectory: true)
+        let sidecar = home.appendingPathComponent(Profile.hermesNousSidecar)
+        guard let engine = mitmEngine, SessionDisk.hermesUsesNous(profile),
+              let real = engine.nousSubscriptionStore.record(for: profile.id) else {
+            // Off Nous (or signed out): no stand-ins left behind. (An ext4
+            // seed's manifest deletes it in the guest.)
+            if homeRoot == nil { try? FileManager.default.removeItem(at: sidecar) }
+            return
+        }
+        let fresh = NousStandIn.authFile(existing: nil, record: real, profileID: profile.id)
+        guard let nous = (fresh["providers"] as? [String: Any])?["nous"] as? [String: Any],
+              let access = nous["access_token"] as? String else { return }
+        engine.nousSubscriptionStore.registerBogusKey(access, for: profile.id)
+        func write(_ obj: [String: Any], to url: URL) {
+            guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
+            else { return }
+            try? data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: url.path)
+        }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: dir.path)
+        write(nous, to: sidecar)
+        guard homeRoot == nil else { return }
+        let url = dir.appendingPathComponent("auth.json")
+        var existing: [String: Any]? = nil
+        if let data = try? Data(contentsOf: url) {
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return   // a file we can't read: never written over
+            }
+            if let held = (obj["providers"] as? [String: Any])?["nous"] as? [String: Any],
+               let a = held["access_token"] as? String, NousStandIn.isAccess(a) {
+                return
+            }
+            existing = obj
+        }
+        write(NousStandIn.authFile(existing: existing, record: real, profileID: profile.id), to: url)
+    }
+
     func seedKimiAuthFile(for profile: Profile, homeRoot: URL? = nil) {
         guard let engine = mitmEngine,
               profile.allToolSpecs.contains(where: { $0.tool == .kimi && $0.authMode == .subscription }),
@@ -18626,19 +19104,80 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             guard !oauth.accessToken.isEmpty else { continue }
             if let exp = oauth.expiresAt, exp.timeIntervalSinceNow < 60,
                oauth.refreshToken != nil {
+                // The refresh's result crosses threads through a locked box
+                // (it used to be written into a captured `var` the waiter
+                // read after a timeout -- a data race). One that lands after
+                // the 10 s wait isn't used by this boot, but it has spent the
+                // stored refresh token on a rotating server, so it's kept.
+                let old = oauth
+                let profileID = profile.id, serverID = profile.mcpServers[i].id
+                let box = MCPRefreshBox()
                 let sem = DispatchSemaphore(value: 0)
-                Task.detached {
-                    do {
-                        let refreshed = try await MCPOAuthBroker.refresh(state: oauth)
-                        oauth = refreshed
-                    } catch { /* keep stale token */ }
+                Task.detached { [weak self] in
+                    let refreshed = try? await MCPOAuthBroker.refresh(state: old)
+                    let late = box.deliver(refreshed)
                     sem.signal()
+                    if late, let refreshed {
+                        await self?.keepRefreshedMCPOAuth(refreshed, from: old,
+                                                          serverID: serverID, profileID: profileID)
+                    }
                 }
                 _ = sem.wait(timeout: .now() + 10)
-                profile.mcpServers[i].oauthState = oauth
+                if let refreshed = box.collect() {   // nil: failed or still running: keep the stale token
+                    oauth = refreshed
+                    profile.mcpServers[i].oauthState = refreshed
+                    keepRefreshedMCPOAuth(refreshed, from: old, serverID: serverID, profileID: profileID)
+                }
             }
             profile.mcpServers[i].bearerToken = oauth.accessToken
         }
+    }
+
+    /// A refreshed MCP OAuth state kept: in the saved workspace (only that
+    /// server's state, re-read from disk -- `persistRefreshedMCPOAuth`) and
+    /// in the in-memory copies a later save writes back whole (`profiles`,
+    /// the running session), each only while it still holds the state the
+    /// refresh started from.
+    private func keepRefreshedMCPOAuth(_ refreshed: MCPOAuthState, from old: MCPOAuthState,
+                                       serverID: UUID, profileID: Profile.ID) {
+        do {
+            try store.persistRefreshedMCPOAuth(refreshed, from: old, serverID: serverID, profileID: profileID)
+        } catch {
+            NSLog("[bromure-ac] MCP OAuth: couldn't save the refreshed token: \(error)")
+        }
+        if let p = profiles.firstIndex(where: { $0.id == profileID }) {
+            var copy = profiles[p]
+            if ProfileStore.mergeRefreshedMCPOAuth(refreshed, from: old, serverID: serverID, into: &copy) {
+                profiles[p] = copy
+            }
+        }
+        if var copy = runningSessions[profileID]?.profile,
+           ProfileStore.mergeRefreshedMCPOAuth(refreshed, from: old, serverID: serverID, into: &copy) {
+            runningSessions[profileID]?.profile = copy
+        }
+    }
+}
+
+/// One MCP OAuth refresh's result, handed from the refreshing task to the
+/// thread waiting on it. `collect` (the waiter, after its wait) takes it if
+/// it's there; a `deliver` after that is late, and the task keeps it itself.
+final class MCPRefreshBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: MCPOAuthState?
+    private var collected = false
+
+    /// Returns true when the waiter already gave up (the result is late).
+    func deliver(_ r: MCPOAuthState?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if collected { return true }
+        result = r
+        return false
+    }
+
+    func collect() -> MCPOAuthState? {
+        lock.lock(); defer { lock.unlock() }
+        collected = true
+        return result
     }
 }
 
@@ -19016,6 +19555,7 @@ extension ModelProvider {
         case .openai:    return "codex"
         case .xai:       return "grok"
         case .moonshot:  return "kimi"
+        case .nous:      return "hermes"
         case .zai, .bedrock, .openrouter, .custom: return nil
         }
     }
@@ -19038,6 +19578,7 @@ extension ACAppDelegate {
         case .openai:    return e.codexSubscriptionStore.health(for: profileID)
         case .xai:       return e.grokSubscriptionStore.health(for: profileID)
         case .moonshot:  return e.kimiSubscriptionStore.health(for: profileID)
+        case .nous:      return e.nousSubscriptionStore.health(for: profileID)
         case .zai, .bedrock, .openrouter, .custom: return nil
         }
     }

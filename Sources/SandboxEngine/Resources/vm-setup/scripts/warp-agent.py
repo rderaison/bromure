@@ -44,17 +44,11 @@ HOST_CID = 2
 
 WARP_SVC = "/bin/warp-svc"
 WARP_CLI = "/bin/warp-cli"
-RESOLV_STUB = "/usr/lib/libresolv_stub.so"
 WARP_PORT = 40000
 WARP_FLAG = "/tmp/bromure/warp-active"
 
-# On the old musl (Alpine) image WARP was a foreign glibc binary and
-# needed the resolver stub preloaded; on the Ubuntu image the stub
-# doesn't exist and none is needed. Force C locale so warp-cli output
-# is always English.
+# Force C locale so warp-cli output is always English.
 WARP_ENV = dict(os.environ, LANG="C", LC_ALL="C", LANGUAGE="C")
-if os.path.exists(RESOLV_STUB):
-    WARP_ENV["LD_PRELOAD"] = RESOLV_STUB
 
 LOG_FILE = "/tmp/bromure/warp-agent.log"
 
@@ -112,8 +106,7 @@ def warp_installed():
     """Check whether warp-cli and warp-svc binaries exist."""
     svc = os.path.isfile(WARP_SVC)
     cli = os.path.isfile(WARP_CLI)
-    stub = os.path.isfile(RESOLV_STUB)
-    log(f"warp_installed: svc={svc} cli={cli} stub={stub}")
+    log(f"warp_installed: svc={svc} cli={cli}")
     return svc and cli
 
 
@@ -121,6 +114,34 @@ def warp_svc_running():
     """Check whether warp-svc process is running."""
     rc, out, _ = run("pgrep -f '[w]arp-svc'", quiet=True)
     return rc == 0
+
+
+# warp-svc keeps its own logs and stats files in /var/lib/cloudflare-warp
+# (~2.3 MB an hour in total). Point them at /dev/null before it starts: it
+# writes through the links and keeps them. config-agent.py does the same on
+# its boot-time spawn.
+WARP_LIB = "/var/lib/cloudflare-warp"
+WARP_LOG_FILES = (
+    "cfwarp_service_log.txt",
+    "cfwarp_service_connection_stats.txt",
+    "cfwarp_service_network_health_stats.txt",
+    "cfwarp_route_change_log.txt",
+    "cfwarp_service_dns_stats.txt",
+    "cfwarp_service_dynamic_log.txt",
+    "cfwarp_daemon_dns.txt",
+)
+
+
+def link_warp_logs_to_devnull():
+    os.makedirs(WARP_LIB, exist_ok=True)
+    for name in WARP_LOG_FILES:
+        path = os.path.join(WARP_LIB, name)
+        try:
+            if os.path.lexists(path):
+                os.unlink(path)
+            os.symlink("/dev/null", path)
+        except OSError as e:
+            log(f"warp log link {name}: {e}")
 
 
 def dbus_running():
@@ -216,13 +237,13 @@ def ensure_warp_svc():
     if not warp_svc_running():
         run("rm -f /run/cloudflare-warp/warp-svc.sock", quiet=True)
         log("starting warp-svc...")
-        svc_log_path = "/tmp/bromure/warp-svc.log"
-        svc_log = open(svc_log_path, "a")
+        link_warp_logs_to_devnull()
+        # warp-svc logs ~4 MB/hour to stdout; keep it off the disk.
         proc = subprocess.Popen(
             [WARP_SVC],
             env=WARP_ENV,
-            stdout=svc_log,
-            stderr=svc_log)
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
         log(f"warp-svc spawned (pid {proc.pid})")
 
         started = False
@@ -234,17 +255,9 @@ def ensure_warp_svc():
                 break
             ret = proc.poll()
             if ret is not None:
-                svc_log.close()
                 log(f"warp-svc exited immediately with code {ret}")
-                try:
-                    with open(svc_log_path) as f:
-                        tail = f.read()[-500:]
-                    log(f"warp-svc.log tail: {tail}")
-                except OSError:
-                    pass
                 return False, f"warp-svc exited with code {ret}"
 
-        svc_log.close()
         if not started:
             log("warp-svc did not appear after 9s")
             return False, "warp-svc failed to start (timeout)"

@@ -12,6 +12,30 @@ import SandboxEngine
 /// It carries the API key (api_key.env), the profile's SSH keys, and an
 /// init script the guest sources on login.
 public final class SessionDisk {
+    /// Claude Code 2.1.322+: lets bypass mode run dangerous rm commands
+    /// without a prompt. Exported from api_key.env (the process env every
+    /// guest launch sources; Claude Code won't take it from settings.json).
+    static let claudeYoloEnv = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"
+    /// Claude Code 2.1.281+: `0` keeps auto mode's classifier checks in
+    /// Claude Code (its own requests) instead of asking the API to run them
+    /// server-side, and the request carries no `safeguards` field
+    /// (code.claude.com/docs/en/auto-mode-classifier-billing).
+    static let claudeAutoModeServerEnv = "CLAUDE_CODE_AUTO_MODE_SERVER"
+    /// This session has had a Mac folder shared in (writable): set once
+    /// seen, so a live refresh that drops the folders (a change that needs a
+    /// restart -- the share stays mounted until then) doesn't bring back
+    /// `claudeYoloEnv` over it.
+    private var hadHostShares = false
+    /// Whether api_key.env exports `claudeYoloEnv`: only while nothing of
+    /// the Mac's is writable from the guest. A shared folder is the user's
+    /// real files, mounted read-write at ~/<name>: a dangerous rm there
+    /// isn't undone by discarding the VM, so Claude Code's last check stays
+    /// (Finding "Dangerous rm bypass can delete writable host shared
+    /// folders").
+    var exportsClaudeYoloEnv: Bool {
+        if !sharedFolders.isEmpty { hadHostShares = true }
+        return !hadHostShares
+    }
     /// The profile this session was launched with. Mutable so a live
     /// refresh (env-var / credential / guardrail edit on a running
     /// session) can swap in the edited profile and re-emit the meta
@@ -680,11 +704,21 @@ public final class SessionDisk {
                 value = tokenPlan?.fakeForKimi() ?? real
             case .omp:
                 value = tokenPlan?.fakeForOmp() ?? real
+            case .hermes:
+                // Under a variable of its own: the bashrc `hermes()` wrapper
+                // hands it to Hermes as its provider's variable at launch, so
+                // a sibling agent's export of that variable (a Claude
+                // subscription's ANTHROPIC_API_KEY stand-in, Codex's
+                // OPENAI_API_KEY) never becomes Hermes's key, nor Hermes's
+                // theirs.
+                let fake = tokenPlan?.fakeForHermes() ?? real
+                lines.append("export \(Self.hermesKeyVariable)=\(shellQuote(fake))")
+                continue
             }
             // omp is provider-agnostic: write the SELECTED provider's env var
             // (ANTHROPIC_API_KEY by default, OPENAI_API_KEY/XAI_API_KEY/… when
             // switched), not the tool's default.
-            let envVar = spec.tool == .omp
+            let envVar = spec.tool.switchesProvider
                 ? spec.effectiveOmpProvider.apiKeyEnvVar
                 : spec.tool.apiKeyEnvVar
             lines.append("export \(envVar)=\(shellQuote(value))")
@@ -761,6 +795,21 @@ public final class SessionDisk {
             }
         }
 
+        // Claude Code's bypass mode (--dangerously-skip-permissions: unattended
+        // runs, a session switched to it) still stops at a dangerous rm: it
+        // asks, waits 2 min, then denies, which stalls a run nobody watches.
+        // This VM is disposable, so that last check goes too -- unless a Mac
+        // folder is shared in, which isn't (`exportsClaudeYoloEnv`). Process
+        // env only: Claude Code ignores it from settings.json, and strips it
+        // from the commands it runs. No effect in auto mode, the interactive
+        // default.
+        if exportsClaudeYoloEnv { lines.append("export \(Self.claudeYoloEnv)=1") }
+        // PII swapping on: the MITM passes the server-side checks' fields
+        // through untouched (they must arrive as sent), so whatever Claude
+        // Code put in `safeguards` would reach the API unswapped. Its own
+        // classifier requests are ordinary model requests, swapped like the
+        // rest -- at the price of billed classifier tokens on an API key.
+        if profile.pii.isActive { lines.append("export \(Self.claudeAutoModeServerEnv)=0") }
         lines.append("export BROMURE_AC_TOOL=\(profile.tool.rawValue)")
         lines.append("export BROMURE_AC_AUTH=\(profile.authMode.rawValue)")
         if registrationMode { lines.append("export BROMURE_AC_REGISTER=1") }
@@ -850,6 +899,10 @@ public final class SessionDisk {
                 } else {
                     try? fm.removeItem(at: marker)
                 }
+                // attestd builds `sandbox_status` with this module: a strict
+                // workspace without a sandbox spec needs it too, or its state
+                // never reaches the host.
+                let statusModule = "bromure_sandbox_status.py"
                 // Package installs under the OpenShell engine (no root):
                 // `home-packages` makes pip default to the home folder;
                 // `pkg-bin/` puts the apt / apt-get / sudo shims ahead of the
@@ -901,7 +954,7 @@ public final class SessionDisk {
                 // kernel differs). Staged only with an active spec.
                 let setupDir = adURL.deletingLastPathComponent()
                 let guestFiles = ["bromure-sandboxd", "bromure-sentryd", "bromure_openshell.py",
-                                  "bromure_idmap.py", "bromure_sandbox_status.py"]
+                                  "bromure_idmap.py", statusModule]
                 let sentryDest = tmp.appendingPathComponent("sentry")
                 if spec.isActive {
                     for name in guestFiles {
@@ -935,8 +988,18 @@ public final class SessionDisk {
                     if (try? Data(contentsOf: specDest)) != data { try data.write(to: specDest, options: .atomic) }
                 } else {
                     try? fm.removeItem(at: specDest)
-                    for name in guestFiles { try? fm.removeItem(at: tmp.appendingPathComponent(name)) }
+                    for name in guestFiles where !(name == statusModule && profile.effectiveStrictSandbox) {
+                        try? fm.removeItem(at: tmp.appendingPathComponent(name))
+                    }
                     try? fm.removeItem(at: sentryDest)
+                    if profile.effectiveStrictSandbox {
+                        let src = setupDir.appendingPathComponent(statusModule)
+                        let dst = tmp.appendingPathComponent(statusModule)
+                        if let data = try? Data(contentsOf: src), (try? Data(contentsOf: dst)) != data {
+                            try data.write(to: dst, options: .atomic)
+                            try fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: dst.path)
+                        }
+                    }
                 }
             }
 
@@ -1221,10 +1284,10 @@ public final class SessionDisk {
             }
 
             // Claude Code format (browser + user servers).
-            try Self.claudeCodeMCPConfig(servers: enabledMCP, fakes: mcpFakes).writeIfChanged(to: mcpDir.appendingPathComponent("claude.json"))
+            try Self.claudeCodeMCPConfig(servers: enabledMCP, fakes: mcpFakes, browser: !profile.browserDisabled).writeIfChanged(to: mcpDir.appendingPathComponent("claude.json"))
 
             // Codex format.
-            try Self.codexMCPConfig(servers: enabledMCP, fakes: mcpFakes).writeIfChanged(to: mcpDir.appendingPathComponent("codex.toml"))
+            try Self.codexMCPConfig(servers: enabledMCP, fakes: mcpFakes, browser: !profile.browserDisabled).writeIfChanged(to: mcpDir.appendingPathComponent("codex.toml"))
 
             // Browser MCP server (runs in this workspace VM). Drives CDP-heavy
             // tools directly over VM↔VM TCP (host out of the CDP path — see the
@@ -1471,6 +1534,26 @@ public final class SessionDisk {
                 atomically: true, encoding: .utf8)
         }
 
+        // Hermes Agent: the provider/model it runs on (applied to
+        // ~/.hermes/config.yaml by the bashrc `hermes()` wrapper when it
+        // changes) and the key variables it must not see. Stale files go when
+        // the workspace no longer has Hermes.
+        let hermesSettingsURL = tmp.appendingPathComponent(Self.hermesSettingsMetaFile)
+        let hermesUnsetURL = tmp.appendingPathComponent(Self.hermesEnvUnsetMetaFile)
+        let hermesKeyVarURL = tmp.appendingPathComponent(Self.hermesKeyVarMetaFile)
+        if let settings = Self.hermesSettings(profile: profile),
+           let data = try? JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys]) {
+            try data.write(to: hermesSettingsURL, options: .atomic)
+            try Self.hermesHiddenKeyEnvVars(profile: profile).map { $0 + "\n" }.joined().write(
+                to: hermesUnsetURL, atomically: true, encoding: .utf8)
+            try ((settings["key_var"] as? String ?? "") + "\n").write(
+                to: hermesKeyVarURL, atomically: true, encoding: .utf8)
+        } else {
+            for url in [hermesSettingsURL, hermesUnsetURL, hermesKeyVarURL] {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
         // home.mode — tells the guest agent how /home/ubuntu arrives this
         // boot: "virtiofs" (legacy, agent does nothing), "ext4" (format if
         // blank + mount + seed), or "migrate" (copy the virtiofs home into
@@ -1620,6 +1703,12 @@ public final class SessionDisk {
                                   with: "import os, socket, subprocess, sys, threading, time")
             .replacingOccurrences(of: "HELLO = sys.argv[1] if len(sys.argv) > 1 else \"\"",
                                   with: delegationMCPHelloBlock)
+            // Hermes: the window is re-read at each dial, and a change
+            // (another tab took this Hermes home over) redials.
+            .replacingOccurrences(of: "        existing = current()\n        if existing is not None:\n            return existing\n",
+                                  with: "        existing = current()\n        if existing is not None:\n            return existing\n        refresh_hello()\n")
+            .replacingOccurrences(of: "        line = sys.stdin.buffer.readline()\n        if not line:\n            break\n",
+                                  with: "        line = sys.stdin.buffer.readline()\n        if not line:\n            break\n        redial_if_moved()\n")
     }
     /// The Switchboard's MCP (SwitchboardMCPServer): the delegation shim — same
     /// window announcement, since the host checks the caller is the
@@ -1642,10 +1731,22 @@ public final class SessionDisk {
         return String(decoding: data, as: UTF8.self)
     }
     static let delegationMCPHelloBlock = """
+    HERMES = len(sys.argv) > 1 and sys.argv[1] == "--hermes"
     def _hello():
         # Who am I: the tmux window this agent runs in (its pane is in the
         # environment), so the host binds the connection to the session
         # shown there. An explicit argv[1] wins (tests).
+        if HERMES:
+            # Hermes starts its MCP servers from a gateway that serves every
+            # Hermes home, never from the tab: each tab chats in a home of its
+            # own, and the bashrc wrapper writes there which window that is.
+            home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+            try:
+                with open(os.path.join(home, "bromure-window")) as f:
+                    v = f.read(16).strip()
+            except OSError:
+                return ""
+            return v if v.startswith("w") and v[1:].isdigit() else ""
         if len(sys.argv) > 1 and sys.argv[1]:
             return sys.argv[1]
         pane = os.environ.get("TMUX_PANE", "")
@@ -1658,6 +1759,28 @@ public final class SessionDisk {
             return ""
         return out if out.startswith("w") and out[1:].isdigit() else ""
     HELLO = _hello()
+    def refresh_hello():
+        # Hermes starts this as soon as a new home appears, a moment before
+        # the wrapper writes its window there: the first dial waits for it.
+        global HELLO
+        if HERMES:
+            HELLO = _hello()
+            waited = 0
+            while not HELLO and waited < 25:
+                time.sleep(0.2)
+                waited += 1
+                HELLO = _hello()
+    def redial_if_moved():
+        if HERMES and _hello() != HELLO:
+            s = current()
+            if s is not None:
+                # shutdown, not just close: it wakes the reader blocked in
+                # recv on it, which then moves to the new connection.
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                drop(s)
     """
     static var automationMCPClaudeEntry: [String: Any] {
         ["command": "python3", "args": [automationMCPShimGuestPath]]
@@ -1953,18 +2076,20 @@ public final class SessionDisk {
     /// `fakes` maps server name → (envVarName, fake token). When present
     /// the fake is set as an env var value so the real token never
     /// reaches the VM; the MITM proxy swaps it on the wire. The built-in
-    /// `browser` server is always included.
+    /// `browser` server is included unless the workspace's browser is
+    /// turned off (`browser: false`).
     static func claudeCodeMCPConfig(
         servers: [MCPServer],
-        fakes: [String: (envVar: String, fake: String)] = [:]
+        fakes: [String: (envVar: String, fake: String)] = [:],
+        browser: Bool = true
     ) -> String {
         var mcpServers: [String: Any] = [
-            "browser": browserMCPClaudeEntry,
             "automations": automationMCPClaudeEntry,
             "infrastructure": kubeMCPClaudeEntry,
             "delegation": delegationMCPClaudeEntry,
             "display": displayMCPClaudeEntry,
         ]
+        if browser { mcpServers["browser"] = browserMCPClaudeEntry }
         for server in servers {
             // Raw JSON mode: parse and use as-is (allows OAuth blocks,
             // custom fields, or any config shape the form can't express).
@@ -2226,6 +2351,110 @@ public final class SessionDisk {
     /// Meta-share file listing the env vars the omp() wrapper unsets.
     static let ompEnvUnsetMetaFile = "omp-env-unset"
 
+    /// Meta-share files for Hermes Agent: the settings the bashrc `hermes()`
+    /// wrapper applies to ~/.hermes/config.yaml, and the key variables it
+    /// unsets for Hermes alone.
+    static let hermesSettingsMetaFile = "hermes-settings.json"
+    static let hermesEnvUnsetMetaFile = "hermes-env-unset"
+    static let hermesKeyVarMetaFile = "hermes-key-var"
+    /// The variable carrying Hermes's (stand-in) provider key in the guest.
+    static let hermesKeyVariable = Profile.Tool.hermesKeyVariable
+
+    /// Hermes's own id for each provider it reaches natively.
+    static func hermesProviderID(_ p: Profile.OmpProvider) -> String {
+        switch p {
+        case .anthropic: return "anthropic"
+        case .openai:    return "openai-api"
+        case .xai:       return "xai"
+        case .zai:       return "zai"
+        case .custom:    return "custom"
+        case .nous:      return "nous"
+        }
+    }
+
+    /// Whether this workspace's Hermes runs on its Nous Portal sign-in: the
+    /// Models pane switched it to Nous, or the workspace picked Hermes's
+    /// subscription (Nous is its only one). Never in local mode.
+    static func hermesUsesNous(_ profile: Profile) -> Bool {
+        guard let spec = profile.allToolSpecs.first(where: { $0.tool == .hermes }) else { return false }
+        return hermesUsesNous(spec)
+    }
+
+    static func hermesUsesNous(_ spec: Profile.ToolSpec) -> Bool {
+        guard spec.tool == .hermes, spec.authMode != .local else { return false }
+        return spec.authMode == .subscription || spec.effectiveOmpProvider == .nous
+    }
+
+    /// The variable Hermes reads its provider key from ("" on Nous: a
+    /// sign-in, kept in auth.json — no key at all).
+    static func hermesKeyVar(_ spec: Profile.ToolSpec) -> String {
+        if hermesUsesNous(spec) { return "" }
+        return (spec.authMode == .local || spec.effectiveOmpProvider == .custom)
+            ? "OPENAI_API_KEY" : spec.effectiveOmpProvider.apiKeyEnvVar
+    }
+
+    /// What Hermes runs on in this workspace, as the `model.*` keys of its
+    /// config.yaml (`provider`, `default` when a model is chosen, and for a
+    /// custom endpoint or the local engine `base_url` + `key_env`), plus
+    /// `adopt_external_logins: false` -- left on, Hermes borrows Claude
+    /// Code's and Codex's logins in the VM (a subscription used outside its
+    /// own agent). nil: the workspace has no Hermes. Pure -- see
+    /// `HermesAgentTests`.
+    static func hermesSettings(profile: Profile) -> [String: Any]? {
+        guard let spec = profile.allToolSpecs.first(where: { $0.tool == .hermes }) else { return nil }
+        let chosen = spec.ompModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var model: [String: String] = [:]
+        if spec.authMode == .local {
+            model["provider"] = "custom"
+            model["base_url"] = "https://\(InferenceService.localMitmHost)/v1"
+            model["key_env"] = "OPENAI_API_KEY"
+            let local = chosen.isEmpty ? (profile.localAgentModelName ?? spec.localModelID ?? "") : chosen
+            if !local.isEmpty { model["default"] = local }
+        } else if hermesUsesNous(spec) {
+            // The Portal's own base URL comes with the login (auth.json).
+            model["provider"] = hermesProviderID(.nous)
+            if !chosen.isEmpty { model["default"] = chosen }
+        } else {
+            let prov = spec.effectiveOmpProvider
+            model["provider"] = hermesProviderID(prov)
+            if prov == .custom {
+                let base = spec.ompBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !base.isEmpty else { return nil }
+                model["base_url"] = base
+                model["key_env"] = "OPENAI_API_KEY"
+            }
+            if !chosen.isEmpty { model["default"] = chosen }
+        }
+        // The variable Hermes reads its provider's key from: the wrapper sets
+        // it from `hermesKeyVariable` for the launch.
+        // The status hook + transcript mirror (`Profile.hermesHookScript`),
+        // registered and approved by the bashrc's apply.
+        let hooks: [String: Any] = ["command": Profile.hermesHookGuestPath,
+                                    "events": Profile.hermesHookEvents]
+        return ["model": model, "adopt_external_logins": false, "key_var": hermesKeyVar(spec), "hooks": hooks]
+    }
+
+    /// Provider key variables in the shared guest env that Hermes must not
+    /// see: it reads every provider key it finds (and falls back across
+    /// them), so a sibling agent's key would let it run -- and bill -- on a
+    /// provider the workspace didn't give it. Everything but the variable
+    /// its own provider reads. Integration keys (web search, image
+    /// generation, …) stay. Pure -- see `HermesAgentTests`.
+    static func hermesHiddenKeyEnvVars(profile: Profile) -> [String] {
+        guard let spec = profile.allToolSpecs.first(where: { $0.tool == .hermes }) else { return [] }
+        let used = hermesKeyVar(spec)
+        var all: [String] = []
+        for v in Profile.Tool.allCases.map(\.apiKeyEnvVar)
+            + Profile.OmpProvider.allCases.map(\.apiKeyEnvVar)
+            + ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "MOONSHOT_API_KEY",
+               "KIMI_API_KEY", "OPENROUTER_API_KEY", "GLM_API_KEY", "Z_AI_API_KEY", "NOUS_API_KEY",
+               "AWS_BEARER_TOKEN_BEDROCK"]
+        where !v.isEmpty && !all.contains(v) && v != used {
+            all.append(v)
+        }
+        return all
+    }
+
     static let ompBuiltInProviders: [String] = [
         "abliteration", "aiand", "aimlapi", "alibaba-coding-plan", "alibaba-token-plan",
         "amazon-bedrock", "anthropic", "azure", "baseten", "bedrock-mantle", "cerebras",
@@ -2415,15 +2644,19 @@ public final class SessionDisk {
     /// Serialize MCP servers into Codex's ~/.codex/config.toml format.
     static func codexMCPConfig(
         servers: [MCPServer],
-        fakes: [String: (envVar: String, fake: String)] = [:]
+        fakes: [String: (envVar: String, fake: String)] = [:],
+        browser: Bool = true
     ) -> String {
-        var lines: [String] = [
-            "# Generated by Bromure AC; do not edit.",
-            "",
-            "[mcp_servers.browser]",
-            "command = \"python3\"",
-            "args = [\(tomlQuote(browserMCPShimGuestPath))]",
-            "",
+        var lines: [String] = ["# Generated by Bromure AC; do not edit.", ""]
+        if browser {
+            lines += [
+                "[mcp_servers.browser]",
+                "command = \"python3\"",
+                "args = [\(tomlQuote(browserMCPShimGuestPath))]",
+                "",
+            ]
+        }
+        lines += [
             "[mcp_servers.automations]",
             "command = \"python3\"",
             "args = [\(tomlQuote(automationMCPShimGuestPath))]",

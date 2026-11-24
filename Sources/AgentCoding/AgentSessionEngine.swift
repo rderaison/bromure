@@ -22,6 +22,7 @@ extension Profile.Tool {
         case .kimi:   return "-c"
         case .omp:    return "--continue"
         case .grok:   return "-c"
+        case .hermes: return "-c"
         }
     }
 }
@@ -229,7 +230,12 @@ final class AgentSessionEngine {
     /// else once the relaunch has it running.
     /// `remotely`: a fat client asked — see `start`.
     func resume(_ id: UUID, message: String? = nil, quietly: Bool = false, remotely: Bool = false) {
-        guard let s = store.session(id), let delegate else { return }
+        guard let s = store.session(id) else { return }
+        // Its workspace was deleted: nothing to wake. It stays archived
+        // (a resume used to clear that first, and a failed boot left it
+        // un-archived — back in every peer's list).
+        if refuseGoneWorkspace(s) { return }
+        guard let delegate else { return }
         if s.folderMissing == true {
             store.mutate(id) { $0.lastError = NSLocalizedString(
                 "The folder no longer exists on the machine.", comment: "session resume") }
@@ -602,8 +608,21 @@ final class AgentSessionEngine {
         store.setArchived(id, true)
     }
 
+    /// A session whose workspace is gone can't be brought back: kept (or
+    /// put) archived, with why. True when it refused.
+    @discardableResult
+    func refuseGoneWorkspace(_ s: AgentSession) -> Bool {
+        guard store.workspaceGone(s.profileID) else { return false }
+        BACDebug.log("sessions", "“\(s.title)”: its workspace was deleted — kept archived")
+        store.mutate(s.id) { $0.lastError = NSLocalizedString(
+            "Its workspace was deleted.", comment: "session resume") }
+        store.setArchived(s.id, true)
+        return true
+    }
+
     func unarchive(_ id: UUID) {
         guard let s = store.session(id) else { return }
+        if refuseGoneWorkspace(s) { return }
         BACDebug.log("sessions", "unarchive “\(s.title)”")
         store.setArchived(id, false)
         // Back from an archived room: the room comes back too (its other
@@ -1177,7 +1196,7 @@ final class AgentSessionEngine {
 
     /// The tty process probe, one window: is an agent in its foreground?
     /// nil when the guest can't be asked.
-    static let agentNames = "(claude|codex|kimi|grok|omp|aider|goose|amp|opencode|gemini|cursor)"
+    static let agentNames = "(claude|codex|kimi|grok|omp|hermes|aider|goose|amp|opencode|gemini|cursor)"
     private static let shellNames = "^-?(bash|sh|zsh|dash|login|tmux)( |$)"
     /// `shellNames` on a `pid args` line.
     private static let procShellNames = "^[0-9]+ -?(bash|sh|zsh|dash|login|tmux)( |$)"
@@ -1233,6 +1252,18 @@ final class AgentSessionEngine {
         let alive: Bool
         var transcriptID: String? = nil
         let title: String
+        /// The transcript's bare name as the probe printed it: Hermes's
+        /// session id (`local-<hex>`), which `transcriptID` (UUID-shaped
+        /// ids) doesn't take — read for a Hermes tab (`transcriptID(for:)`).
+        var rawTranscriptName: String = ""
+
+        /// The conversation id this line names for a session of `tool`.
+        func transcriptID(for tool: Profile.Tool) -> String? {
+            if tool == .hermes {
+                return AgentSessionLocator.isHermesSessionID(rawTranscriptName) ? rawTranscriptName : nil
+            }
+            return transcriptID
+        }
     }
     /// index → when the tab's agent process started (guest epoch seconds),
     /// from the probe's `proc` lines.
@@ -1321,7 +1352,8 @@ final class AgentSessionEngine {
             let tid = parts.count == 4 ? String(parts[2]) : ""
             let title = parts.count == 4 ? String(parts[3]) : (parts.count == 3 ? String(parts[2]) : "")
             return ProbeLine(index: idx, alive: parts[1] != "none",
-                             transcriptID: Self.transcriptID(fromFileName: tid), title: title)
+                             transcriptID: Self.transcriptID(fromFileName: tid), title: title,
+                             rawTranscriptName: tid)
         }
     }
 
@@ -1500,7 +1532,9 @@ final class AgentSessionEngine {
         case .omp:    return "--append-system-prompt \(path)"
         case .codex:  return "-c developer_instructions=" + tomlSpacelessString(text)
         case .kimi:   return resuming ? "" : "--agent-file \(path)"
-        case .grok:   return ""
+        // Hermes: no system-prompt flag -- like Grok, the instructions ride
+        // on the opening message.
+        case .grok, .hermes: return ""
         }
     }
 
@@ -1604,6 +1638,11 @@ final class AgentSessionEngine {
         if s.tool == .omp, let id = s.agentTranscriptID, isTranscriptID(id) {
             return "--resume \(id)"
         }
+        // Hermes: likewise — its `-c` takes the newest session in the whole
+        // Hermes home (outside a git repo), whichever tab or folder began it.
+        if s.tool == .hermes, let id = s.agentTranscriptID, AgentSessionLocator.isHermesSessionID(id) {
+            return "--resume \(id)"
+        }
         return sharedFolder ? "" : s.tool.resumeFlags
     }
 
@@ -1644,7 +1683,7 @@ final class AgentSessionEngine {
         if p.alive, let title = AgentSession.title(fromAgent: p.title, of: s) {
             store.setAgentTitle(s.id, title)
         }
-        if p.alive, let tid = p.transcriptID,
+        if p.alive, let tid = p.transcriptID(for: s.tool),
            Self.acceptsProbedConversation(tid, for: s, sessions: store.sessions) {
             store.setTranscriptID(s.id, tid)
             // An adoptee that turned out to be an unbound session's own tab

@@ -339,6 +339,42 @@ public struct ManualToken: Codable, Equatable, Sendable, Identifiable {
         !realValue.isEmpty
     }
 
+    /// A third-party service an agent's integrations call with an API key of
+    /// their own: offered as a ready-made credential (its variable and the
+    /// hosts the key goes to), so the guest only ever holds the stand-in.
+    public struct ServicePreset: Equatable, Sendable, Identifiable {
+        public var id: String { envVarName }
+        public let name: String
+        public let envVarName: String
+        /// Exact-or-subdomain scopes the stand-in is swapped on.
+        public let hosts: [String]
+        public var token: ManualToken {
+            ManualToken(name: name, envVarName: envVarName, hostFilters: hosts)
+        }
+    }
+
+    /// Hermes Agent's integrations that take their own API key (web search
+    /// and extraction, browser services, image generation, voice, memory),
+    /// as its docs name the variables, with the API hosts its clients call
+    /// (read from Hermes's source). Each key stays on the host: the agent
+    /// gets a stand-in, swapped back only on these hosts.
+    public static let hermesIntegrationPresets: [ServicePreset] = [
+        .init(name: "Firecrawl (web search & extract)", envVarName: "FIRECRAWL_API_KEY", hosts: ["firecrawl.dev"]),
+        .init(name: "Exa (web search)", envVarName: "EXA_API_KEY", hosts: ["exa.ai"]),
+        .init(name: "Tavily (web search)", envVarName: "TAVILY_API_KEY", hosts: ["tavily.com"]),
+        .init(name: "Parallel (web search)", envVarName: "PARALLEL_API_KEY", hosts: ["parallel.ai"]),
+        .init(name: "Perplexity (web search)", envVarName: "PERPLEXITY_API_KEY", hosts: ["perplexity.ai"]),
+        .init(name: "Brave Search", envVarName: "BRAVE_SEARCH_API_KEY", hosts: ["search.brave.com"]),
+        .init(name: "Browserbase (cloud browser)", envVarName: "BROWSERBASE_API_KEY", hosts: ["browserbase.com"]),
+        .init(name: "Browser Use (cloud browser)", envVarName: "BROWSER_USE_API_KEY", hosts: ["browser-use.com"]),
+        .init(name: "FAL (image generation)", envVarName: "FAL_KEY", hosts: ["fal.run", "fal.ai", "fal.media"]),
+        .init(name: "Krea (image generation)", envVarName: "KREA_API_KEY", hosts: ["krea.ai"]),
+        .init(name: "ElevenLabs (text to speech)", envVarName: "ELEVENLABS_API_KEY", hosts: ["elevenlabs.io"]),
+        .init(name: "Groq (speech to text)", envVarName: "GROQ_API_KEY", hosts: ["groq.com"]),
+        .init(name: "Honcho (memory)", envVarName: "HONCHO_API_KEY", hosts: ["honcho.dev"]),
+        .init(name: "Mem0 (memory)", envVarName: "MEM0_API_KEY", hosts: ["mem0.ai"]),
+    ]
+
     /// The scopes that produce a swap: the non-empty host filters, or a
     /// single "any host" (empty string) sentinel when none are set.
     public var effectiveHostScopes: [String] {
@@ -1060,6 +1096,10 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case grok
         case kimi
         case omp
+        /// Hermes Agent (Nous Research, the `hermes` CLI). Provider-
+        /// switchable like omp -- it reuses omp's provider fields
+        /// (`ompProvider`/`ompBaseURL`/`ompModel`) -- and API-key only.
+        case hermes
         public var displayName: String {
             switch self {
             case .claude: return "Claude Code"
@@ -1067,8 +1107,24 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             case .grok:   return "Grok Build"
             case .kimi:   return "Kimi Code"
             case .omp:    return "Oh My Pi"
+            case .hermes: return "Hermes Agent"
             }
         }
+
+        /// An agent that reaches any of `OmpProvider`'s providers natively,
+        /// switched by a setting (omp, Hermes) rather than tied to one.
+        public var switchesProvider: Bool { self == .omp || self == .hermes }
+
+        /// Hermes starts only on a model the workspace names (Models
+        /// settings, or the workspace's own pick): with none, its sessions
+        /// are saved without one and can't be reopened ("storage_unavailable").
+        /// Not startable until then; the workspace's settings still save.
+        public var needsModelToStart: Bool { self == .hermes }
+
+        /// The guest variable carrying Hermes's (stand-in) provider key: the
+        /// bashrc `hermes()` wrapper hands it to Hermes as its provider's
+        /// variable at launch.
+        public static let hermesKeyVariable = "BROMURE_HERMES_API_KEY"
         /// True when this tool reports run completion through its own
         /// per-tab hooks — a trustworthy "the agent is finished" signal the
         /// automation engine can stamp, chain, and tear down a clone on.
@@ -1090,6 +1146,12 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             // automation teardown/chaining — automation uses the worktree-exit
             // reporter fallback until the hook path is hardened.
             case .omp: return false
+            // Hermes reports through its shell hooks (hermes-hook.py), but
+            // they run in its shared gateway and find their tab through
+            // Hermes's session registry: like omp's, its "done" drives the
+            // dot, not yet automation teardown/chaining (the worktree-exit
+            // reporter does that).
+            case .hermes: return false
             }
         }
 
@@ -1107,6 +1169,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             case .grok:   return "XAI_API_KEY"
             case .kimi:   return "MOONSHOT_API_KEY"
             case .omp:    return "ANTHROPIC_API_KEY"
+            case .hermes: return "ANTHROPIC_API_KEY"
             }
         }
 
@@ -1195,6 +1258,13 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
                     ("OPENAI_API_KEY", key),
                     ("PI_STREAM_FIRST_EVENT_TIMEOUT_MS", "1800000"),
                 ]
+            case .hermes:
+                // Local Hermes runs on a `custom` endpoint (the engine via
+                // the MITM sentinel host), staged into ~/.hermes/config.yaml
+                // with `key_env: OPENAI_API_KEY`; the dummy key rides in
+                // Hermes's own variable (see SessionDisk.hermesKeyVariable).
+                _ = (model, base)
+                return [(Self.hermesKeyVariable, key)]
             }
         }
     }
@@ -1213,8 +1283,14 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case xai
         case zai
         case custom
+        /// Nous Portal (a subscription sign-in) — Hermes only: omp has no
+        /// such provider, and the omp picker leaves it out (`ompChoices`).
+        case nous
 
         public static let `default`: OmpProvider = .anthropic
+
+        /// The providers omp itself can be switched to.
+        public static var ompChoices: [OmpProvider] { allCases.filter { $0 != .nous } }
 
         public var displayName: String {
             switch self {
@@ -1223,6 +1299,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             case .xai:       return "xAI (Grok)"
             case .zai:       return "z.ai (GLM)"
             case .custom:    return "Custom (OpenAI-compatible)"
+            case .nous:      return "Nous Portal"
             }
         }
 
@@ -1233,6 +1310,8 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             case .openai, .custom:  return "OPENAI_API_KEY"
             case .xai:              return "XAI_API_KEY"
             case .zai:              return "ZAI_API_KEY"
+            // A sign-in, not a key: Hermes reads its login from auth.json.
+            case .nous:             return ""
             }
         }
 
@@ -1244,7 +1323,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             case .openai:    return "api.openai.com"
             case .xai:       return "api.x.ai"
             case .zai:       return "api.z.ai"
-            case .custom:    return ""
+            case .custom, .nous: return ""
             }
         }
 
@@ -1256,7 +1335,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             case .openai:    return "gpt-5.2"
             case .xai:       return "grok"
             case .zai:       return "glm-5.3-flash"
-            case .custom:    return nil
+            case .custom, .nous: return nil
             }
         }
 
@@ -1478,6 +1557,12 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     public var browserWebcam: Bool
     /// Whether the embedded browser may use the microphone. Default false.
     public var browserMicrophone: Bool
+    /// The workspace has no embedded browser: the pane stays empty and the
+    /// agents' `browser` MCP tools refuse. The browser runs in its own VM,
+    /// outside this workspace's network policy, so an agent driving it
+    /// could reach any site -- a strict workspace may want it off. Default
+    /// false (the browser is available).
+    public var browserDisabled: Bool
 
     /// True when a setting that only applies at browser boot differs from
     /// `other`; a live browser must be restarted to pick the change up.
@@ -1995,6 +2080,27 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     mutating func adoptAppEdits(from stored: Profile, opened: Profile) {
         if comments == opened.comments { comments = stored.comments }
         if squelch.enabled == opened.squelch.enabled { squelch.enabled = stored.squelch.enabled }
+        // An MCP server's OAuth state the launch refreshed while the editor
+        // was open (`keepRefreshedMCPOAuth`): the editor's copy still holds
+        // the refresh token a rotating server has spent. Left as opened, the
+        // app's wins; Authorize / Sign out in the editor changed it, and wins.
+        for i in mcpServers.indices {
+            let id = mcpServers[i].id
+            guard let was = opened.mcpServers.first(where: { $0.id == id }),
+                  was.oauthState == mcpServers[i].oauthState,
+                  let now = stored.mcpServers.first(where: { $0.id == id }) else { continue }
+            mcpServers[i].oauthState = now.oauthState
+        }
+    }
+
+    /// A new workspace made from this one (a duplicate, the template)
+    /// answers the base-image offer for itself: the source's Update would
+    /// reset the copy's cloned disk at its first boot, unasked; its "No"
+    /// or "Remind me later" would silence the copy's own question.
+    public mutating func forgetBaseImageAnswers() {
+        baseImageUpgradeAcceptedFor = nil
+        baseImageUpgradeDeclinedFor = nil
+        baseImageUpgradeRemindAfter = nil
     }
 
     public mutating func adoptRuntimeFields(from stored: Profile) {
@@ -2009,6 +2115,15 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         if stored.baseImageVersionAtClone != nil {
             baseImageVersionAtClone = stored.baseImageVersionAtClone
         }
+        // The answers to the base-image offer: only the app records them
+        // (the drift prompt, the chooser after a base-image install, the
+        // launch that applies an Update and clears it), never the editor.
+        // The stored ones win, nil included -- an editor opened before the
+        // chooser held no Update, and its save erased it (Finding "Saving
+        // an older workspace editor copy erases the Update choice").
+        baseImageUpgradeAcceptedFor = stored.baseImageUpgradeAcceptedFor
+        baseImageUpgradeDeclinedFor = stored.baseImageUpgradeDeclinedFor
+        baseImageUpgradeRemindAfter = stored.baseImageUpgradeRemindAfter
     }
 
     /// The base-image version stamp captured the moment this profile's
@@ -2021,6 +2136,10 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// "Remind me later": the offer stays quiet until this moment has
     /// passed — so the next boot after it, whichever comes last.
     public var baseImageUpgradeRemindAfter: Date?
+    /// The base version the user chose to move this workspace to (the
+    /// chooser after a base-image install): its next boot resets the disk
+    /// onto that base without asking.
+    public var baseImageUpgradeAcceptedFor: String?
     /// Which workspaces agents here may reach — delegate work into, ask a
     /// session of by @nickname. nil = every workspace (and remote hosts):
     /// what a new workspace starts with (`newProfileFromTemplate`). A list
@@ -2248,6 +2367,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         browserAllowDownloads: Bool = true,
         browserWebcam: Bool = false,
         browserMicrophone: Bool = false,
+        browserDisabled: Bool = false,
         fusionLegs: Set<Tool> = [],
         fusionJudgeProvider: Tool? = nil,
         fusionJudgeModel: String? = nil,
@@ -2333,6 +2453,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         self.browserAllowDownloads = browserAllowDownloads
         self.browserWebcam = browserWebcam
         self.browserMicrophone = browserMicrophone
+        self.browserDisabled = browserDisabled
         self.fusionLegs = fusionLegs
         self.fusionJudgeProvider = fusionJudgeProvider
         self.fusionJudgeModel = fusionJudgeModel
@@ -2405,7 +2526,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case folderPath  // legacy: single folder, migrated to folderPaths
         case folderPaths
         case createdAt, lastUsedAt, baseImageVersionAtClone, agentReach, color, comments
-        case baseImageUpgradeDeclinedFor, baseImageUpgradeRemindAfter
+        case baseImageUpgradeDeclinedFor, baseImageUpgradeRemindAfter, baseImageUpgradeAcceptedFor
         case memoryGB, nativeTerminal, gitUserName, gitUserEmail, importedConfigFiles
         case useTerminalAppDefaults, customFontFamily, customFontSize
         case customBackgroundHex, customForegroundHex, fontLigatures
@@ -2425,6 +2546,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case browserAllowDownloads
         case browserWebcam
         case browserMicrophone
+        case browserDisabled
         case fusionEnabled   // legacy; decoded for migration, never encoded
         case fusionLegs
         case fusionJudgeProvider
@@ -2506,6 +2628,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         baseImageVersionAtClone = try c.decodeIfPresent(String.self, forKey: .baseImageVersionAtClone)
         baseImageUpgradeDeclinedFor = try c.decodeIfPresent(String.self, forKey: .baseImageUpgradeDeclinedFor)
         baseImageUpgradeRemindAfter = try c.decodeIfPresent(Date.self, forKey: .baseImageUpgradeRemindAfter)
+        baseImageUpgradeAcceptedFor = try c.decodeIfPresent(String.self, forKey: .baseImageUpgradeAcceptedFor)
         agentReach      = try c.decodeIfPresent([UUID].self, forKey: .agentReach)
         color           = try c.decodeIfPresent(ProfileColor.self, forKey: .color) ?? .blue
         comments        = try c.decodeIfPresent(String.self, forKey: .comments) ?? ""
@@ -2555,6 +2678,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         browserAllowDownloads = try c.decodeIfPresent(Bool.self, forKey: .browserAllowDownloads) ?? true
         browserWebcam = try c.decodeIfPresent(Bool.self, forKey: .browserWebcam) ?? false
         browserMicrophone = try c.decodeIfPresent(Bool.self, forKey: .browserMicrophone) ?? false
+        browserDisabled = try c.decodeIfPresent(Bool.self, forKey: .browserDisabled) ?? false
         // Fusion config. New keys default to empty/nil. Legacy profiles that
         // had `fusionEnabled == true` migrate to fusing whatever providers they
         // had credentials for — resolved lazily by `fusionConfigurable`, so we
@@ -2644,6 +2768,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         try c.encodeIfPresent(baseImageVersionAtClone, forKey: .baseImageVersionAtClone)
         try c.encodeIfPresent(baseImageUpgradeDeclinedFor, forKey: .baseImageUpgradeDeclinedFor)
         try c.encodeIfPresent(baseImageUpgradeRemindAfter, forKey: .baseImageUpgradeRemindAfter)
+        try c.encodeIfPresent(baseImageUpgradeAcceptedFor, forKey: .baseImageUpgradeAcceptedFor)
         try c.encodeIfPresent(agentReach, forKey: .agentReach)
         try c.encode(color, forKey: .color)
         try c.encode(comments, forKey: .comments)
@@ -2696,6 +2821,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         if !browserAllowDownloads { try c.encode(browserAllowDownloads, forKey: .browserAllowDownloads) }
         if browserWebcam { try c.encode(browserWebcam, forKey: .browserWebcam) }
         if browserMicrophone { try c.encode(browserMicrophone, forKey: .browserMicrophone) }
+        if browserDisabled { try c.encode(browserDisabled, forKey: .browserDisabled) }
         // Only emit privateMode when true — keeps default-config JSON
         // small for the common (managed-mode-streaming) case.
         if privateMode {
@@ -2903,17 +3029,20 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// global Models store, the stored specs only hold legacy per-workspace
     /// credentials (which the overlay keeps for unregistered providers).
     public func hasUsableCredential(for tool: Tool) -> Bool {
+        // Hermes isn't a Fusion leg: its providers are the other agents'
+        // (and omp's), already fusable on their own.
+        if tool == .hermes { return false }
         guard let s = allToolSpecs.first(where: { $0.tool == tool }) else { return false }
         switch s.authMode {
         case .token:
             // omp: only on a provider Fusion can call (see fusionOmpProviders).
-            if tool == .omp, !Self.fusionOmpProviders.contains(s.effectiveOmpProvider) { return false }
+            if tool.switchesProvider, !Self.fusionOmpProviders.contains(s.effectiveOmpProvider) { return false }
             return !(s.apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .bedrock:
             return tool == .claude && awsCredentials.isUsable
         case .subscription:
             // omp is API-key only — it has no subscription to borrow.
-            return tool != .omp
+            return !tool.switchesProvider
         case .local:
             // A tool in local mode has no *cloud* identity, so it isn't a
             // cloud Fusion leg. The local Fusion leg/judge is a standalone
@@ -2970,7 +3099,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
                 // A local omp is configured against the bromure.llm sentinel
                 // (omp-models.yml `bromure` provider) and never calls its
                 // provider's real host; it claims none.
-                if spec.tool == .omp { continue }
+                if spec.tool.switchesProvider { continue }
                 local.formUnion(Self.providerHosts(spec))
             } else {
                 cloud.formUnion(Self.providerHosts(spec))
@@ -2986,12 +3115,13 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case .codex:  return ["openai.com", "chatgpt.com"]
         case .grok:   return ["x.ai", "grok.com"]
         case .kimi:   return ["moonshot.ai", "kimi.com", "kimi.ai"]
-        case .omp:
+        case .omp, .hermes:
             switch spec.effectiveOmpProvider {
             case .anthropic: return ["anthropic.com"]
             case .openai:    return ["openai.com", "chatgpt.com"]
             case .xai:       return ["x.ai", "grok.com"]
             case .zai:       return ["z.ai"]
+            case .nous:      return ["nousresearch.com"]
             case .custom:
                 if let h = spec.ompBaseURL.flatMap({ URL(string: $0)?.host }) { return [h.lowercased()] }
                 return []
@@ -3715,6 +3845,8 @@ public final class ProfileStore {
         self.reaper = reaper
         if let rootDir {
             self.rootDir = rootDir
+        } else if isTestRun() {
+            self.rootDir = testRunDirectory("profiles")
         } else {
             let appSupport = FileManager.default.urls(
                 for: .applicationSupportDirectory, in: .userDomainMask
@@ -3837,11 +3969,13 @@ public final class ProfileStore {
             p.authMode = authMode
         } else if p.tool == .omp, p.authMode == .subscription {
             // omp has no OAuth subscription — default it to API-key mode.
+            // (Hermes's subscription is its Nous Portal sign-in: kept.)
             p.authMode = .token
         }
         p.createdAt = Date()
         p.lastUsedAt = nil
         p.baseImageVersionAtClone = nil
+        p.forgetBaseImageAnswers()
         // A new workspace's agents reach every workspace (and the remote
         // hosts this Mac mirrors) until the user narrows it in General ›
         // Reach — whatever the template holds.
@@ -3854,6 +3988,15 @@ public final class ProfileStore {
 
     public func profileDirectory(for profile: Profile) -> URL {
         rootDir.appendingPathComponent(profile.id.uuidString, isDirectory: true)
+    }
+
+    /// Whether workspace `id` still has its directory: false only once it
+    /// was deleted (a load that failed, or skipped a corrupt profile.json,
+    /// leaves it there).
+    public func hasDirectory(_ id: UUID) -> Bool {
+        var dir: ObjCBool = false
+        return fm.fileExists(atPath: rootDir.appendingPathComponent(id.uuidString, isDirectory: true).path,
+                             isDirectory: &dir) && dir.boolValue
     }
 
     /// `vm run --rm`: a marker in the workspace's own directory, so the
@@ -4174,6 +4317,45 @@ public final class ProfileStore {
         return try save(profile)
     }
 
+    /// Keep an MCP server's refreshed OAuth state (`MCPOAuthBroker.refresh`)
+    /// in the saved workspace. A server that rotates refresh tokens (OAuth
+    /// 2.1 for public clients) spends the old one on each refresh: a launch
+    /// that refreshed only its in-memory copy left the spent token stored,
+    /// and the next launch's refresh failed (invalid_grant) -- the agent got
+    /// an expired bearer until the user authorized again.
+    ///
+    /// Read-modify-write of the stored copy (profile.json + secrets.enc, as
+    /// whoever saved last wrote them), touching only that server's
+    /// `oauthState`, so edits saved since the caller's copy was loaded stay.
+    /// Written only while the stored state is still the one refreshed from
+    /// (same client and refresh token): a re-authorization saved meanwhile
+    /// wins. Returns whether it wrote.
+    @discardableResult
+    public func persistRefreshedMCPOAuth(_ refreshed: MCPOAuthState, from old: MCPOAuthState,
+                                         serverID: UUID, profileID: UUID) throws -> Bool {
+        guard var stored = storedProfile(id: profileID) else { return false }
+        mergeSecrets(into: &stored, dir: profileDirectory(for: stored))
+        guard Self.mergeRefreshedMCPOAuth(refreshed, from: old, serverID: serverID, into: &stored)
+        else { return false }
+        try update(stored)
+        return true
+    }
+
+    /// `profile`'s server `serverID` takes `refreshed` while its OAuth state
+    /// is still `old` (same client, same refresh token). Returns whether it
+    /// changed anything.
+    static func mergeRefreshedMCPOAuth(_ refreshed: MCPOAuthState, from old: MCPOAuthState,
+                                       serverID: UUID, into profile: inout Profile) -> Bool {
+        guard let i = profile.mcpServers.firstIndex(where: { $0.id == serverID }),
+              let current = profile.mcpServers[i].oauthState,
+              current.clientID == old.clientID,
+              current.tokenEndpoint == old.tokenEndpoint,
+              current.refreshToken == old.refreshToken,
+              current != refreshed else { return false }
+        profile.mcpServers[i].oauthState = refreshed
+        return true
+    }
+
     /// Stamp a launch on a saved workspace; never recreates a deleted one.
     /// Returns what was written, minted credentials as stored.
     @discardableResult
@@ -4221,6 +4403,11 @@ public final class ProfileStore {
         // would file the copy under wherever the original sits in the
         // list, which is confusing.
         fresh.createdAt = Date()
+        // Its cloned disk is the source's: the source's pending Update
+        // (the chooser after a base-image install) would reset it at the
+        // copy's first boot, though nobody chose that for the copy
+        // (Finding "Duplicating a workspace copies its pending disk reset").
+        fresh.forgetBaseImageAnswers()
 
         // The clones cost nothing at first but grow as either copy is
         // written, like any new VM's disks: keep the same 1 GB floor.
@@ -5148,6 +5335,9 @@ public final class ProfileStore {
         for f in profile.importedConfigFiles
         where f.path != ".gitconfig" && f.path != ".npmrc" && !f.contents.isEmpty {
             guard ImportedConfigFile.isSafeRelativePath(f.path) else { continue }
+            // Imported before the scan learned to leave it (another Mac's
+            // Hermes install records, say): not seeded.
+            guard !AgentConfigScan.isDenied(homeRelativePath: f.path) else { continue }
             let dest = home.appendingPathComponent(f.path)
             // Seed, don't manage: these are the user's own settings, so an edit
             // made inside the VM has to survive the next launch. (In seedMode
@@ -5768,15 +5958,22 @@ public final class ProfileStore {
                 except Exception:
                     return b""
             # The agent: the first ancestor that is not the shell running the hook.
-            pid = int(os.environ.get("BROMURE_HOOK_PPID") or 0)
+            # The Hermes hook names its agent (the gateway running its tools).
+            pid = int(os.environ.get("BROMURE_HOOK_AGENT_PID") or os.environ.get("BROMURE_HOOK_PPID") or 0)
             for _ in range(6):
                 comm = proc(pid, "comm").decode(errors="replace").strip()
                 if pid <= 1 or comm not in ("sh", "bash", "dash", "zsh"):
                     break
                 stat = proc(pid, "stat").decode(errors="replace")
                 pid = int(stat.rsplit(")", 1)[-1].split()[1]) if ")" in stat else 0
-            argv = proc(pid, "cmdline").replace(b"\0", b" ").decode(errors="replace").lower()
-            agent = next((a for a in ("claude", "codex", "kimi", "grok", "omp") if a in argv), "")
+            raw = proc(pid, "cmdline").split(b"\0")
+            argv = b" ".join(raw).decode(errors="replace").lower()
+            names = ("claude", "codex", "kimi", "grok", "omp", "hermes")
+            # The program first (bun /usr/bin/omp …): anywhere in argv, the
+            # model of omp (--model anthropic/claude-…) read as Claude.
+            progs = [os.path.basename(w.decode(errors="replace").lower()) for w in raw[:2]]
+            agent = next((a for a in names if any(p == a or p.startswith(a + ".") for p in progs)), "") \
+                or next((a for a in names if a in argv), "")
             if not agent:
                 agent = "grok" if os.environ.get("GROK_HOOK_EVENT") else \
                     ("kimi" if str(e.get("client_type", "")).startswith("kimi") else "")
@@ -5931,6 +6128,18 @@ public final class ProfileStore {
                                   ofItemAtPath: ompHookURL.path)
         }
         do {
+            // Hermes's status hook + transcript mirror (see
+            // `Profile.hermesHookScript`), registered in ~/.hermes/config.yaml
+            // by the bashrc. Written for every profile, inert where Hermes
+            // never runs, like agent-status.sh beside it.
+            let bromureDir = home.appendingPathComponent(".bromure", isDirectory: true)
+            try? fm.createDirectory(at: bromureDir, withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: NSNumber(value: 0o755)])
+            let url = bromureDir.appendingPathComponent("hermes-hook.py")
+            try? Profile.hermesHookScript.write(to: url, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: url.path)
+        }
+        do {
             // Grok's turn-end hooks it has and Claude Code doesn't. A turn
             // the user cancels (Ctrl+C / Esc) fires `StopCancelled` INSTEAD
             // of `Stop` (Grok ≥ 1.0.46), so the tab read "working" until
@@ -6052,13 +6261,14 @@ public final class ProfileStore {
         ".aws/config", ".docker/config.json", ".config/gh/hosts.yml",
         ".config/glab-cli/config.yml", ".codex/auth.json", ".grok/auth.json",
         ".kimi-code/credentials/kimi-code.json", ".claude/.credentials.json",
+        Profile.hermesNousSidecar,
     ]
     /// Relpaths chmod 755 (scripts).
-    private static let seed755: Set<String> = [".bromure/agent-status.sh"]
+    private static let seed755: Set<String> = [".bromure/agent-status.sh", ".bromure/hermes-hook.py"]
     /// Directories created 0700 (everything else 0755).
     private static let seedDir700: Set<String> = [
         ".kube", ".aws", ".claude", ".docker", ".ssh", ".codex", ".grok",
-        ".kimi-code", ".kimi-code/credentials",
+        ".kimi-code", ".kimi-code/credentials", ".hermes",
     ]
 
     /// Stage the managed dotfiles into `<seedDir>/files`. Clears previous
@@ -6167,6 +6377,10 @@ public final class ProfileStore {
         }
         if !present.contains(".docker/config.json") {
             cleanupLines.append("j\t-\t.docker/config.json\t_bromureManaged")
+        }
+        // Hermes's Nous stand-ins, once Hermes is off Nous Portal.
+        if !present.contains(Profile.hermesNousSidecar) {
+            cleanupLines.append("d\t-\t\(Profile.hermesNousSidecar)")
         }
         // Claude's OAuth stand-in, when account features are off again.
         if !present.contains(".claude/.credentials.json") {
@@ -6694,6 +6908,55 @@ public final class ProfileStore {
     BROMURE_OMP_MODELS
     fi
 
+    # Hermes on Nous Portal: the host seeds the login's stand-ins (never the
+    # real tokens) as ~/\(Profile.hermesNousSidecar); they go into Hermes's
+    # own ~/.hermes/auth.json, next to whatever else it holds, unless that
+    # already has a Bromure Nous stand-in (an older one is still good: the
+    # proxy knows its mark). An auth.json it can't read is never written over.
+    if [ -r "$HOME/\(Profile.hermesNousSidecar)" ]; then
+        python3 - "$HOME/.hermes/auth.json" "$HOME/\(Profile.hermesNousSidecar)" <<'BROMURE_NOUS_AUTH' 2>/dev/null || true
+    import json, os, sys
+    dest, side = sys.argv[1], sys.argv[2]
+    try:
+        with open(side) as f:
+            nous = json.load(f)
+    except Exception:
+        sys.exit(0)
+    if not isinstance(nous, dict) or not nous.get("access_token"):
+        sys.exit(0)
+    try:
+        with open(dest) as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        doc = {"version": 1}
+    except Exception:
+        sys.exit(0)
+    if not isinstance(doc, dict):
+        sys.exit(0)
+    providers = doc.get("providers")
+    if not isinstance(providers, dict):
+        providers = {}
+    held = providers.get("nous")
+    cur = held.get("access_token") if isinstance(held, dict) else ""
+    cur = cur if isinstance(cur, str) else ""
+    if cur.startswith("nous-brm-") or cur.rsplit(".", 1)[-1].startswith("\(SubscriptionFakeMint.jwtSignatureMarker)"):
+        sys.exit(0)
+    providers["nous"] = nous
+    doc["providers"] = providers
+    if not doc.get("active_provider"):
+        doc["active_provider"] = "nous"
+    pool = doc.get("credential_pool")
+    if isinstance(pool, dict):
+        pool.pop("nous", None)
+    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+    tmp = dest + ".bromure.%d" % os.getpid()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(doc, f, indent=2)
+    os.replace(tmp, dest)
+    BROMURE_NOUS_AUTH
+    fi
+
     # Stay in $HOME (~ubuntu) on shell start. Shared folders are
     # available as ~/<basename> symlinks if you want them.
 
@@ -6768,6 +7031,26 @@ public final class ProfileStore {
                 echo "[bromure-ac] install failed (see /tmp/bromure-tool-install.log)"
                 return 1
                 ;;
+            hermes)
+                # Hermes Agent (Nous Research) for this user alone, when the
+                # image has none in /opt (an older image) or on `hermes
+                # update`: its code, Python and tools under ~/.hermes, the
+                # launcher in ~/.local/bin (first on PATH) -- on the
+                # workspace's home, so it stays, and `hermes update` works in
+                # place. No bundled Chromium (the workspace's browser is
+                # Bromure's) or computer-use driver.
+                echo "[bromure-ac] installing Hermes Agent (Nous Research) for this user; this takes a few minutes…"
+                if curl -fsSL https://hermes-agent.nousresearch.com/install.sh \\
+                        | bash -s -- --non-interactive --skip-browser --skip-computer-use \\
+                        >>/tmp/bromure-tool-install.log 2>&1 \\
+                        && [ -x "$HOME/.local/bin/hermes" ]; then
+                    hash -r 2>/dev/null || true
+                    echo "[bromure-ac] installed Hermes Agent"
+                    return 0
+                fi
+                echo "[bromure-ac] install failed (see /tmp/bromure-tool-install.log)"
+                return 1
+                ;;
             *)
                 return 1
                 ;;
@@ -6829,6 +7112,894 @@ public final class ProfileStore {
             ask|default) command grok --permission-mode default "$@" ;;
             *) command grok "$@" ;;
         esac
+    }
+
+    #  • hermes (Hermes Agent, Nous Research): from the image's /opt/hermes,
+    #    or installed on first use on older images (see
+    #    _bromure_install_tool), then every launch carries the workspace's
+    #    settings. Bromure's provider/model, MCP servers and
+    #    `auth.adopt_external_logins: false` (left on, Hermes borrows Claude
+    #    Code's and Codex's logins -- a subscription used outside its own
+    #    agent, whose single-use refresh tokens it would rotate) are applied to
+    #    ~/.hermes/config.yaml with Hermes's own `hermes config`. Skipped only
+    #    while neither the staged settings nor config.yaml / .env changed
+    #    since the last apply (an edit to either, by hand or by an agent,
+    #    re-applies them). Its provider key comes from BROMURE_HERMES_API_KEY
+    #    (a stand-in the proxy swaps), handed over as the variable its
+    #    provider reads; every other provider key in the shared env is unset
+    #    for Hermes alone -- and for the apply's `hermes config` runs -- so it
+    #    can't run, or bill, on a sibling agent's provider. Hermes's .env
+    #    overrides the environment: a stand-in for one of those keys left
+    #    there is dropped.
+    #    The Hermes home is $HERMES_HOME when set (a board task's own
+    #    profile, below), else ~/.hermes.
+    #    Hermes's own default model on Nous (printed; nothing when the
+    #    workspace isn't on Nous, or no catalog names one): the model
+    #    catalog's labeled default -- Hermes's silent pick -- from its cache,
+    #    else the checkout's copy. Hermes refreshes the catalog on its own,
+    #    so the stamp carries it: a default that rotates, or first shows up,
+    #    is applied again.
+    _bromure_hermes_catalog_default() {
+        local _h="${HERMES_HOME:-$HOME/.hermes}"
+        grep -Eq '"provider" *: *"nous"' "${BROMURE_META_DIR:-/mnt/bromure-meta}/hermes-settings.json" 2>/dev/null || return 0
+        python3 - "$_h" <<'BROMURE_HERMES_CATALOG' 2>/dev/null
+    import json, os, re, sys
+    home = sys.argv[1]
+    places = [os.path.join(home, "cache", "model_catalog.json")]
+    for root in ("/opt/hermes/hermes-agent", os.path.join(home, "hermes-agent"),
+                 os.path.expanduser("~/.hermes/hermes-agent")):
+        places.append(os.path.join(root, "website", "static", "api", "model-catalog.json"))
+    for place in places:
+        try:
+            block = json.load(open(place)).get("providers", {}).get("nous") or {}
+            for m in block.get("models", []):
+                mid = str(m.get("id") or "").strip() if isinstance(m, dict) else ""
+                if mid and m.get("default") is True and re.fullmatch(r"[A-Za-z0-9._/:@+-]+", mid):
+                    print(mid)
+                    sys.exit(0)
+        except Exception:
+            continue
+    BROMURE_HERMES_CATALOG
+    }
+    _bromure_hermes_stamp() {
+        local _h="${HERMES_HOME:-$HOME/.hermes}"
+        { cat /mnt/bromure-meta/hermes-settings.json /mnt/bromure-meta/mcp/claude.json \\
+              /mnt/bromure-meta/hermes-env-unset 2>/dev/null | sha256sum | cut -c1-32
+          printf '%s' "${BROMURE_HERMES_TASK:-}" | sha256sum | cut -c1-32
+          # The apply's own revision: a change to what it writes applies
+          # once to every workspace, settings unchanged.
+          printf 'apply-4 '
+          _bromure_hermes_catalog_default | sha256sum | cut -c1-32
+          cat "$_h/config.yaml" 2>/dev/null | sha256sum | cut -c1-32
+          cat "$_h/shell-hooks-allowlist.json" 2>/dev/null | sha256sum | cut -c1-32
+          cat "$_h/.env" 2>/dev/null | sha256sum | cut -c1-32; } | tr '\\n' ' '
+    }
+    _bromure_hermes_apply() {
+        [ -r /mnt/bromure-meta/hermes-settings.json ] || return 0
+        local _h="${HERMES_HOME:-$HOME/.hermes}"
+        [ "$(cat "$_h/.bromure-applied" 2>/dev/null)" = "$(_bromure_hermes_stamp)" ] && return 0
+        echo "[bromure-ac] applying this workspace's Hermes settings…" >&2
+        command env "$@" -u BROMURE_HERMES_API_KEY \\
+            BROMURE_HERMES_NOUS_DEFAULT="$(_bromure_hermes_catalog_default)" \\
+            python3 - <<'BROMURE_HERMES_APPLY' || return 0
+    import datetime, json, os, re, subprocess, sys, tempfile, textwrap
+    home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    os.makedirs(home, exist_ok=True)
+    meta = os.environ.get("BROMURE_META_DIR") or "/mnt/bromure-meta"
+    settings = json.load(open(os.path.join(meta, "hermes-settings.json")))
+    try:
+        servers = json.load(open(os.path.join(meta, "mcp", "claude.json"))).get("mcpServers", {}) or {}
+    except Exception:
+        servers = {}
+    try:
+        hidden = {l.strip() for l in open(os.path.join(meta, "hermes-env-unset")) if l.strip()}
+    except Exception:
+        hidden = set()
+    done_path = os.path.join(home, ".bromure-mcp.json")
+    try:
+        before = set(json.load(open(done_path)))
+    except Exception:
+        before = set()
+    ok = True
+    # Every `hermes config` run is a whole Hermes start (~1 s; an apply
+    # makes a dozen or more): they're queued, then run in ONE Hermes
+    # process -- Hermes's own `config_command`, as `hermes config` runs
+    # it, on the interpreter and imports its launcher sets up (the command
+    # it prints for --print-runtime-command, its last step swapped for
+    # this worker). A `hermes config` run each again if that can't start.
+    pending = []
+    BATCH_MARK = "@@BROMURE-HERMES-BATCH@@"
+    WORKER = '''
+    import argparse, contextlib, io, json, sys
+    from hermes_cli.config import config_command
+    out = []
+    for op in json.load(sys.stdin):
+        flags = op[2:] if op[0] == "get" else []
+        ns = argparse.Namespace(config_command=op[0], key=op[1], force=False,
+                                value=op[2] if op[0] == "set" else None,
+                                json="--json" in flags, raw="--raw" in flags)
+        o, e, rc = io.StringIO(), io.StringIO(), 0
+        try:
+            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+                config_command(ns)
+        except SystemExit as x:
+            rc = x.code if isinstance(x.code, int) else (0 if x.code is None else 1)
+        except RuntimeError as x:
+            e.write("Error: %s" % x)
+            rc = 1
+        except Exception as x:
+            e.write("%s: %s" % (type(x).__name__, x))
+            rc = 1
+        out.append([rc, o.getvalue(), e.getvalue()])
+    sys.__stdout__.write(BATCH_MARK + json.dumps(out) + chr(10))
+    sys.__stdout__.flush()
+    '''.replace("BATCH_MARK", repr(BATCH_MARK))
+    def in_hermes(ops):
+        worker = None
+        try:
+            r = subprocess.run(["hermes", "--print-runtime-command", "config", "get", "model"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=60)
+            argv = json.loads(r.stdout)
+            i = argv.index("-c")
+            tail = "runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)"
+            if not argv[i + 1].endswith(tail):
+                return None
+            fd, worker = tempfile.mkstemp(prefix="bromure-hermes-", suffix=".py")
+            with os.fdopen(fd, "w") as f:
+                f.write(textwrap.dedent(WORKER))
+            argv = argv[:i] + ["-c", argv[i + 1][:-len(tail)] + "runpy.run_path(sys.argv[1], run_name='__main__')", worker]
+            r = subprocess.run(argv, input=json.dumps(ops), stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, timeout=300)
+            if BATCH_MARK not in r.stdout:
+                return None
+            res = json.loads(r.stdout.rsplit(BATCH_MARK, 1)[1].splitlines()[0])
+            return res if isinstance(res, list) and len(res) == len(ops) else None
+        except Exception:
+            return None
+        finally:
+            if worker:
+                try:
+                    os.unlink(worker)
+                except OSError:
+                    pass
+    def one(args):
+        r = subprocess.run(["hermes", "config", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return [r.returncode, r.stdout, r.stderr]
+    def run(*args):
+        pending.append([str(a) for a in args])
+    def flush(*get):
+        # The queued runs (and a `config get`, last), in order; their results.
+        global ok
+        ops = pending[:] + ([list(get)] if get else [])
+        del pending[:]
+        if not ops:
+            return []
+        res = in_hermes(ops) or [one(o) for o in ops]
+        for args, (rc, _, err) in zip(ops, res):
+            # Unsetting a key that isn't there is Hermes's "Config key not
+            # set" (exit 1): already the state wanted.
+            if args[0] != "get" and rc != 0 and not (args[0] == "unset" and "not set" in err):
+                ok = False
+                sys.stderr.write("[bromure-ac] hermes config %s: %s\\n" % (" ".join(args[:2]), err.strip()[-300:]))
+        return res
+    # A Bromure stand-in for a key Hermes must not see, left in its .env
+    # (which overrides the environment): dropped. A key the user put
+    # there themselves is theirs.
+    env_path = os.path.join(home, ".env")
+    try:
+        lines = open(env_path).read().splitlines(True)
+    except OSError:
+        lines = None
+    if lines is not None:
+        standin = re.compile(r"(^|[^A-Za-z0-9])brm[-_]|-brm[A-Za-z]*-")
+        def stale(line):
+            m = re.match(r"\\s*(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*=(.*)", line)
+            return bool(m) and m.group(1) in hidden and bool(standin.search(m.group(2)))
+        kept = [l for l in lines if not stale(l)]
+        if len(kept) != len(lines):
+            tmp = env_path + ".bromure-tmp"
+            with open(tmp, "w") as f:
+                f.writelines(kept)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, env_path)
+    model = settings.get("model", {})
+    run("set", "model.provider", model.get("provider", "auto"))
+    # A literal `model.api_key` would win over the key handed over at
+    # launch: Bromure never sets one, so none stays.
+    for key in ("base_url", "key_env", "api_key"):
+        if model.get(key):
+            run("set", "model." + key, model[key])
+        else:
+            run("unset", "model." + key)
+    # No model chosen (cleared, or a provider picked without one): the
+    # provider's own default, not the last model set -- which the next
+    # provider may not serve at all. On Nous, that default is written out:
+    # Hermes runs a turn on it all the same, but its gateway saves a
+    # session begun with no model set as having none, then refuses to
+    # reopen it ("storage_unavailable", restore_policy's "invalid
+    # policy"). It is the model catalog's labeled default -- Hermes's own
+    # silent pick (`_bromure_hermes_catalog_default`, which the stamp
+    # carries, so a new default is applied again).
+    nous_default = os.environ.get("BROMURE_HERMES_NOUS_DEFAULT", "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._/:@+-]+", nous_default):
+        nous_default = ""
+    chosen = model.get("default") or (nous_default if model.get("provider") == "nous" else "")
+    if chosen:
+        run("set", "model.default", chosen)
+    else:
+        run("unset", "model.default")
+    run("set", "auth.adopt_external_logins", "false")
+    def esc(name):
+        return name.replace("\\\\", "\\\\\\\\").replace(".", "\\\\.")
+    names = []
+    for name, s in servers.items():
+        if not isinstance(s, dict) or not name:
+            continue
+        if s.get("url"):
+            v = {"url": s["url"]}
+            if s.get("headers"):
+                v["headers"] = s["headers"]
+            if s.get("type") == "sse":
+                v["transport"] = "sse"
+        elif s.get("command"):
+            v = {"command": s["command"], "args": s.get("args") or []}
+            if s.get("env"):
+                v["env"] = s["env"]
+            # The delegation tools know their tab from tmux, which Hermes's
+            # MCP servers never see (a gateway serving every home starts
+            # them): the shim reads it from the home the wrapper wrote it to.
+            if any(str(a).endswith("/bromure-delegation-mcp.py") for a in v["args"]):
+                v["args"] = [a for a in v["args"] if a != "--hermes"] + ["--hermes"]
+        else:
+            continue
+        run("set", "mcp_servers." + esc(name), json.dumps(v))
+        names.append(name)
+    # A board task's own Hermes home (BROMURE_HERMES_TASK = its branch): its
+    # board tools. Hermes has no per-project MCP, and its MCP servers live
+    # in the one gateway a Hermes home shares, so the task gets a home.
+    task = os.environ.get("BROMURE_HERMES_TASK") or ""
+    if re.match(r"^wt/[a-z0-9][a-z0-9-]*$", task) and os.path.exists(meta + "/bromure-task-mcp.py"):
+        run("set", "mcp_servers.bromure-board",
+            json.dumps({"command": "python3", "args": [meta + "/bromure-task-mcp.py", task]}))
+        names.append("bromure-board")
+    for name in sorted(before - set(names)):
+        run("unset", "mcp_servers." + esc(name))
+    json.dump(names, open(done_path, "w"))
+    # Bromure's status hook (hermes-hook.py) on each event it reports,
+    # after the hooks the user set there themselves; then approved in the
+    # home's shell-hooks-allowlist.json, the way Hermes records a hook the
+    # user accepted (exact command per event).
+    hooks = settings.get("hooks") or {}
+    hook, events = hooks.get("command") or "", hooks.get("events") or []
+    if hook:
+        rc, got, _ = flush("get", "hooks", "--json", "--raw")[-1]
+        try:
+            current = json.loads(got) if rc == 0 else {}
+        except ValueError:
+            current = {}
+        if not isinstance(current, dict):
+            current = {}
+        def ours(h):
+            return isinstance(h, dict) and str(h.get("command") or "").split(" ")[0] == hook
+        for ev in sorted(set(events) | {e for e, v in current.items() if isinstance(v, list) and any(ours(h) for h in v)}):
+            have = current.get(ev) if isinstance(current.get(ev), list) else []
+            want = [h for h in have if not ours(h)]
+            if ev in events:
+                want.append({"command": hook, "timeout": 20})
+            if have != want:
+                if want:
+                    run("set", "hooks." + ev, json.dumps(want))
+                else:
+                    run("unset", "hooks." + ev)
+        allow_path = os.path.join(home, "shell-hooks-allowlist.json")
+        try:
+            allow = json.load(open(allow_path))
+        except (OSError, ValueError):
+            allow = {}
+        if not isinstance(allow, dict) or not isinstance(allow.get("approvals"), list):
+            allow = {"approvals": []}
+        have = {(a.get("event"), a.get("command")) for a in allow["approvals"] if isinstance(a, dict)}
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        missing = [{"event": ev, "command": hook, "approved_at": now} for ev in events if (ev, hook) not in have]
+        if missing:
+            allow["approvals"] += missing
+            tmp = allow_path + ".bromure-tmp"
+            with open(tmp, "w") as f:
+                json.dump(allow, f, indent=2)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, allow_path)
+    flush()
+    sys.exit(0 if ok else 3)
+    BROMURE_HERMES_APPLY
+        # Stamped with config.yaml and .env as the apply left them.
+        _bromure_hermes_stamp > "$_h/.bromure-applied"
+    }
+    #    A board task (`--bromure-task=wt/<slug>`, from agentd): its own
+    #    Hermes profile, bt-<slug> (cloned from the user's on first use),
+    #    which carries the task's board tools.
+    _bromure_hermes_task_home() {
+        local _s="${1#wt/}" _p
+        _p="bt-$_s"
+        if [ ${#_p} -gt 64 ]; then
+            _p="bt-${_s:0:52}-$(printf '%s' "$_s" | sha256sum | cut -c1-8)"
+        fi
+        if [ ! -e "$HOME/.hermes/profiles/$_p" ]; then
+            shift
+            command env "$@" -u BROMURE_HERMES_API_KEY hermes profile create "$_p" --clone >/dev/null 2>&1 \\
+                || mkdir -p "$HOME/.hermes/profiles/$_p"
+        fi
+        printf '%s' "$HOME/.hermes/profiles/$_p"
+    }
+    #    A chat in a tab: its own Hermes profile, tab-<window> (cloned from
+    #    the user's on first use). Hermes starts MCP servers from a gateway
+    #    that serves every home, never from the tab, so the delegation
+    #    shim can't see its tab's tmux pane: it reads its window from the
+    #    home (bromure-window, written by the wrapper), and a home is one
+    #    window's at a time. A resumed session goes back to the home that
+    #    holds it, when no other window's chat is using that home. Prints
+    #    the home; fails outside tmux.
+    _bromure_hermes_tab_home() {
+        local _sid="$1" _w _p _h _r="$HOME/.hermes" _f _cloned=""
+        shift
+        [ -n "${TMUX_PANE:-}" ] || return 1
+        if [ -n "$_sid" ] && _h=$(_bromure_hermes_session_home "$_sid") && [ -n "$_h" ] \\
+                && _bromure_hermes_claim "$_h"; then
+            printf '%s' "$_h"
+            return 0
+        fi
+        _w=$(tmux display-message -p -t "$TMUX_PANE" '#{window_index}' 2>/dev/null)
+        case "$_w" in ''|*[!0-9]*) return 1 ;; esac
+        _p="tab-$_w"
+        _h="$_r/profiles/$_p"
+        if [ ! -e "$_h/config.yaml" ]; then
+            # The user's own settings applied first, so the clone has them
+            # (and, with the same files, the same stamp: no second apply).
+            _bromure_hermes_apply "$@" >/dev/null 2>&1
+            # A bare folder in its place -- Hermes's gateway reopens every
+            # home it ever served, a deleted one too, with a log, a lock, a
+            # stock SOUL.md -- is one `profile create` refuses. Moved aside
+            # (hidden: no gateway serves a dot-name; kept: Hermes never
+            # deletes one) so Hermes's own clone makes the profile. Never
+            # one with anything of the user's: its config, keys, login or
+            # conversations.
+            if [ -d "$_h" ] && [ ! -e "$_h/.env" ] && [ ! -e "$_h/auth.json" ] && [ ! -e "$_h/state.db" ]; then
+                mv "$_h" "$_r/profiles/.bromure-stale-$_p-$(date +%s)-$$" 2>/dev/null
+            fi
+            if command env "$@" -u BROMURE_HERMES_API_KEY hermes profile create "$_p" --clone >/dev/null 2>&1 \\
+                    && [ -e "$_h/config.yaml" ]; then
+                _cloned=1
+            else
+                mkdir -p "$_h"
+            fi
+            # Hermes starts the new home's MCP servers as it appears: its
+            # window now, not after the settings step (seconds later).
+            printf 'w%s\\n' "$_w" > "$_h/bromure-window"
+            # Bromure's own files the settings step reads back (the MCP
+            # servers it set, the hooks it approved, the catalog its Nous
+            # default comes from). Never the user's config.yaml or .env by
+            # hand: Hermes's clone strips their messaging channels (bot
+            # tokens, allowlists, platform sections) -- a raw copy would hand
+            # this tab's gateway the user's bots. A home Hermes didn't clone
+            # gets the settings step instead.
+            for _f in shell-hooks-allowlist.json .bromure-mcp.json cache/model_catalog.json; do
+                if [ -e "$_r/$_f" ] && [ ! -e "$_h/$_f" ]; then
+                    mkdir -p "$(dirname "$_h/$_f")" && cp -p "$_r/$_f" "$_h/$_f"
+                fi
+            done
+            # Hermes cloned the user's settings and they're applied (their
+            # stamp is current): so are the clone's -- stamped as such, no
+            # second settings step (a dozen seconds) in every new tab. Not
+            # when the user's step failed, nor for a home Hermes didn't
+            # clone: the tab's own step then runs.
+            if [ -n "$_cloned" ] && [ -s "$_r/.bromure-applied" ] \\
+                    && [ "$(cat "$_r/.bromure-applied")" = "$(HERMES_HOME= _bromure_hermes_stamp)" ]; then
+                HERMES_HOME="$_h" _bromure_hermes_stamp > "$_h/.bromure-applied"
+            fi
+        fi
+        _bromure_hermes_claim "$_h" || return 1
+        printf '%s' "$_h"
+    }
+    #    Whether this run is a chat (a tab's conversation), not a subcommand
+    #    (auth, config, model, sessions, ...: the user's own home) nor a
+    #    profile the user picked.
+    _bromure_hermes_is_chat() {
+        local _x
+        for _x in "$@"; do
+            case "$_x" in -p|--profile|--profile=*|-p?*) return 1 ;; esac
+        done
+        case "${1:-}" in ''|chat|-*) return 0 ;; esac
+        return 1
+    }
+    #    The session id a run resumes (`--resume <id>`, `-r <id>`,
+    #    `--resume=<id>`), printed; nothing for any other run.
+    _bromure_hermes_resume_id() {
+        local _id=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --resume|-r) _id="${2:-}"; break ;;
+                --resume=*) _id="${1#--resume=}"; break ;;
+            esac
+            shift
+        done
+        case "$_id" in [A-Za-z0-9]*) ;; *) return 0 ;; esac
+        case "$_id" in *[!A-Za-z0-9_.-]*|*..*) return 0 ;; esac
+        printf '%s' "$_id"
+    }
+    #    The Hermes home whose sessions include $1 (the user's, then each
+    #    profile's), printed; nothing when none does.
+    _bromure_hermes_session_home() {
+        python3 - "$1" <<'BROMURE_HERMES_SESSION_HOME' 2>/dev/null
+    import glob, os, sqlite3, sys, urllib.parse
+    sid, root = sys.argv[1], os.path.expanduser("~/.hermes")
+    for home in [root] + sorted(glob.glob(os.path.join(root, "profiles", "*"))):
+        db = os.path.join(home, "state.db")
+        if not os.path.isfile(db):
+            continue
+        try:
+            con = sqlite3.connect("file:" + urllib.parse.quote(db) + "?mode=ro", uri=True, timeout=2)
+            try:
+                if con.execute("SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (sid,)).fetchone():
+                    print(home)
+                    sys.exit(0)
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+    BROMURE_HERMES_SESSION_HOME
+    }
+    #    Hold home $1 until this chat ends: an exclusive flock(2) on
+    #    $1/.bromure-lease, kept on the shell's fd 197 (never passed on to
+    #    Hermes; `hermes()` lets go once its chat exits, the kernel when
+    #    the tab's shell dies). Every chat Bromure lets run holds it, so
+    #    one home is one chat at a time -- another pane of the same window
+    #    too: a chat let in beside the holder without a lease of its own
+    #    was unguarded once the holder exited, and another window could
+    #    take the home from under it.
+    _bromure_hermes_lease() {
+        [ -n "$1" ] || return 1
+        exec 197<>"$1/.bromure-lease" || return 1
+        if python3 -c 'import fcntl; fcntl.flock(197, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
+            _lease=1
+            return 0
+        fi
+        exec 197>&-
+        return 1
+    }
+    #    Make home $1 this tab window's: fails when a chat from another
+    #    window is using it (one home, one window: its delegation tools
+    #    speak for the window the home names).
+    _bromure_hermes_claim() {
+        [ -n "$1" ] || return 1
+        python3 - "$1" "${TMUX_PANE:-}" <<'BROMURE_HERMES_CLAIM' 2>/dev/null
+    import json, os, subprocess, sys
+    home = os.path.realpath(sys.argv[1])
+    pane = sys.argv[2]
+    root = os.path.realpath(os.path.expanduser("~/.hermes"))
+    me = (os.getpid(), os.getppid())
+    windows = {}
+
+    def window_of(p):
+        if not p:
+            return ""
+        if p not in windows:
+            try:
+                out = subprocess.run(["tmux", "display-message", "-p", "-t", p, "#{window_index}"],
+                                     capture_output=True, text=True, timeout=5).stdout.strip()
+            except Exception:
+                out = ""
+            windows[p] = out if out.isdigit() else ""
+        return windows[p]
+
+    def environ_of(pid):
+        try:
+            with open("/proc/%d/environ" % pid, "rb") as f:
+                raw = f.read()
+        except OSError:
+            return {}
+        env = {}
+        for kv in raw.split(b"\\0"):
+            k, sep, v = kv.partition(b"=")
+            if sep:
+                env[k.decode(errors="replace")] = v.decode(errors="replace")
+        return env
+
+    def home_of(words, env):
+        if "--profile" in words:
+            i = words.index("--profile")
+            name = words[i + 1] if i + 1 < len(words) else ""
+            if name and name != "default":
+                return os.path.join(root, "profiles", name)
+            if name == "default":
+                return root
+        h = env.get("HERMES_HOME") or ""
+        return os.path.realpath(h) if os.path.isabs(h) else root
+
+    mine = window_of(pane)
+    if not mine:
+        sys.exit(1)
+    # Hermes's own record of the chats on this home (the hook reads it too).
+    try:
+        with open(os.path.join(home, "runtime", "active_sessions.json")) as f:
+            entries = json.load(f).get("entries") or []
+    except (OSError, ValueError, AttributeError):
+        entries = []
+    for e in entries:
+        try:
+            pid = int(e.get("pid"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if pid in me or not os.path.exists("/proc/%d" % pid):
+            continue
+        if window_of(environ_of(pid).get("TMUX_PANE") or "") != mine:
+            sys.exit(1)
+    # And any chat process on it: the launcher (a script, or inline code),
+    # `-m hermes_cli.main`, the TUI's gateway child. A gateway is none of
+    # them: one serves every home.
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) in me:
+            continue
+        try:
+            with open("/proc/%s/cmdline" % d, "rb") as f:
+                words = [w.decode(errors="replace") for w in f.read().split(b"\\0") if w]
+            with open("/proc/%s/comm" % d, "rb") as f:
+                comm = f.read().decode(errors="replace").strip()
+        except OSError:
+            continue
+        if not comm.startswith("python") and comm != "hermes":
+            continue
+        if "hermes_cli.main" in words and "gateway" in words:
+            continue
+        cli = any(os.path.basename(w) == "hermes" for w in words[:3]) \\
+            or ("-c" in words[:3] and any("hermes_bootstrap" in w for w in words[:4])) \\
+            or "hermes_cli.main" in words or any("tui_gateway" in w for w in words)
+        if not cli or any("hermes-hook" in w for w in words):
+            continue
+        env = environ_of(int(d))
+        if home_of(words, env) == home and window_of(env.get("TMUX_PANE") or "") != mine:
+            sys.exit(1)
+    sys.exit(0)
+    BROMURE_HERMES_CLAIM
+    }
+    #    A profile signs in with the user's own login: Hermes keeps it in
+    #    each home's auth.json (a clone takes none), so a newer one of the
+    #    user's is copied in before each run.
+    _bromure_hermes_sync_auth() {
+        local _h="${HERMES_HOME:-}" _r="$HOME/.hermes"
+        [ -n "$_h" ] && [ "$_h" != "$_r" ] && [ -d "$_h" ] || return 0
+        if [ -s "$_r/auth.json" ] && { [ ! -e "$_h/auth.json" ] || [ "$_r/auth.json" -nt "$_h/auth.json" ]; }; then
+            install -m 600 "$_r/auth.json" "$_h/auth.json" 2>/dev/null || true
+        fi
+    }
+    #    The base image carries Hermes in /opt/hermes, installed as root
+    #    when the image was built. Its code and runtime are shared, but each
+    #    data root needs a dependency environment of its own, which Hermes's
+    #    first-launch sync refuses to build for a user who doesn't own the
+    #    checkout. `hermes pm repair` builds it from /opt's runtime instead,
+    #    its packages from the image's payload cache (/opt/hermes/uv-cache):
+    #    seconds, nothing downloaded but the index's answers, nothing written
+    #    under /opt but its install lock. Done once per data root, and again
+    #    when the image brings another Hermes.
+    _bromure_hermes_opt() {
+        case "$(readlink -f "$(type -P hermes)" 2>/dev/null)" in
+            /opt/hermes/*) return 0 ;;
+        esac
+        return 1
+    }
+    _bromure_hermes_opt_ready() {
+        _bromure_hermes_opt || return 0
+        local _h="${HERMES_HOME:-$HOME/.hermes}" _s
+        _s=$(cat /opt/hermes/hermes-agent/install-stamp.json /opt/hermes/hermes-agent/.hermes-bootstrap-complete 2>/dev/null | sha256sum | cut -c1-64)
+        [ "$(cat "$_h/.bromure-opt-repaired" 2>/dev/null)" = "$_s" ] && return 0
+        mkdir -p "$_h" || return 1
+        # The image's default config, so a fresh data root reads Hermes's
+        # defaults rather than nothing.
+        if [ ! -e "$_h/config.yaml" ] && [ -r /opt/hermes/config.yaml ]; then
+            install -m 600 /opt/hermes/config.yaml "$_h/config.yaml"
+        fi
+        echo "[bromure-ac] preparing Hermes Agent for this workspace…"
+        # Twice at most: it still asks the package index about versions (the
+        # packages themselves come from the image), and one network hiccup
+        # shouldn't leave the workspace without its agent.
+        if command hermes pm repair >>/tmp/bromure-tool-install.log 2>&1 \\
+            || { sleep 3; command hermes pm repair >>/tmp/bromure-tool-install.log 2>&1; }; then
+            printf '%s\\n' "$_s" > "$_h/.bromure-opt-repaired"
+            return 0
+        fi
+        echo "[bromure-ac] Hermes setup failed (see /tmp/bromure-tool-install.log)"
+        return 1
+    }
+    #    The `/model` that puts a resumed session on the workspace's model
+    #    (printed; fails when there's nothing to do): only for a bare resume
+    #    (`--resume <id>`, `-r <id>`, `-c`, `--continue`, with or without
+    #    --yolo) -- anything else on the line is the user's own.
+    _bromure_hermes_resume_model() {
+        local _r="" _v
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --resume|-r) [ $# -ge 2 ] || return 1; _r=1; shift ;;
+                --resume=*|-c|--continue) _r=1 ;;
+                --yolo) ;;
+                *) return 1 ;;
+            esac
+            shift
+        done
+        [ -n "$_r" ] && [ -r /mnt/bromure-meta/hermes-settings.json ] || return 1
+        _v=$(python3 -c '
+    import json, re
+    m = json.load(open("/mnt/bromure-meta/hermes-settings.json")).get("model") or {}
+    model, prov = str(m.get("default") or ""), str(m.get("provider") or "")
+    ok = re.compile("[A-Za-z0-9._/:@+-]+")
+    if model and prov not in ("", "auto") and ok.fullmatch(model) and ok.fullmatch(prov):
+        print("/model " + model + " --provider " + prov + " --session")
+    ' 2>/dev/null) && [ -n "$_v" ] || return 1
+        printf '%s' "$_v"
+    }
+    #    What Hermes's composer in tmux pane $1 holds (printed): its last
+    #    `❯ ` row, less the italic placeholder Hermes draws in an empty one.
+    #    Fails (2) with no composer on screen. With $2: whether the composer
+    #    holds exactly $2 (fails 1 if not) -- read across the rows Hermes
+    #    wraps it onto: it cuts long input at the pane's width, character by
+    #    character, and carries on at the next row's first column -- and
+    #    nothing typed after it: the cursor sits right after it. Fails 3 when
+    #    $2 ends a row exactly: then nothing on screen tells whether more
+    #    input follows (see below), and the caller must make it end elsewhere.
+    _bromure_hermes_composer() {
+        local _w
+        _w=$(tmux display-message -p -t "$1" '#{pane_width} #{cursor_x} #{cursor_y}' 2>/dev/null)
+        tmux capture-pane -p -e -t "$1" 2>/dev/null | python3 -c '
+    import re, sys, unicodedata
+    esc, glyph = chr(27), chr(0x276F) + " "
+    geo = (sys.argv[1] if len(sys.argv) > 1 else "").split()
+    width, cx, cy = (int(g) for g in geo) if len(geo) == 3 and all(g.isdigit() for g in geo) else (0, 0, 0)
+    want = sys.argv[2] if len(sys.argv) > 2 else None
+    lines = sys.stdin.read().split(chr(10))
+    at = [n for n, l in enumerate(lines) if glyph in l]
+    if not at:
+        sys.exit(2)
+    def visible(row):
+        italic, text = False, ""
+        for sgr, ch in re.findall(esc + "[[]([0-9;]*)m|([^" + esc + "])", row):
+            if ch:
+                text += "" if italic else ch
+                continue
+            codes, i = (sgr or "0").split(";"), 0
+            while i < len(codes):
+                if codes[i] in ("38", "48", "58"):
+                    i += 5 if codes[i + 1:i + 2] == ["2"] else 3
+                    continue
+                if codes[i] in ("", "0", "23"):
+                    italic = False
+                elif codes[i] == "3":
+                    italic = True
+                i += 1
+        return text
+    def cols(s):
+        return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+    head, first = lines[at[-1]].split(glyph, 1)
+    if want is None:
+        print(visible(first).strip())
+        sys.exit(0)
+    if width <= 0:
+        sys.exit(1)
+    # Lay $2 out as Hermes would after its prompt, then compare row by row
+    # (tmux drops the blanks that end a row).
+    rows, used = [""], cols(visible(head)) + 2
+    for c in want:
+        if used + cols(c) > width:
+            rows.append("")
+            used = 0
+        rows[-1] += c
+        used += cols(c)
+    shown = [visible(first)] + [visible(l) for l in lines[at[-1] + 1:at[-1] + len(rows) + 1]]
+    if [r.rstrip() for r in shown[:len(rows)]] != [r.rstrip() for r in rows]:
+        sys.exit(1)
+    # Nothing typed after it (the rows do not tell: tmux drops trailing
+    # blanks, and what follows a full row may be the next row of input or
+    # the row under the composer, whatever the skin draws there): the
+    # cursor sits right after the text. Not for a text ending a row
+    # exactly: Hermes then parks the cursor above the composer, and does
+    # the same with one or more full rows of input after it -- so no answer
+    # (3), rather than a yes nothing backs.
+    if used >= width:
+        sys.exit(3)
+    last = at[-1] + len(rows) - 1
+    sys.exit(0 if (cx, cy) == (used, last) else 1)
+    ' "$_w" ${2+"$2"}
+    }
+    #    Whether Hermes is what terminal $1 runs in the foreground: a
+    #    process of the terminal's foreground group (pgid = tpgid) that isn't
+    #    a shell. This probe runs on that terminal too, as a background job,
+    #    so its own ps and awk are never in that group; the bracket keeps
+    #    awk's pattern from matching its own command line all the same.
+    _bromure_hermes_foreground() {
+        ps -t "$1" -o pgid=,tpgid=,args= 2>/dev/null | awk '
+            $1 == $2 && $3 !~ "^-?(.*/)?(ba|da|z)?sh$" && /herm[e]s/ { found = 1 }
+            END { exit !found }'
+    }
+    #    Type $2 (the resume's `/model`) into the Hermes that is starting in
+    #    tmux pane $1, once its composer is up and empty, then send it. The
+    #    screen must have changed since the start (an earlier Hermes's last
+    #    frame shows a composer too) and a Hermes must run on the pane's
+    #    terminal. Never types over the user's own text; gives up after a
+    #    minute, and sends nothing it doesn't then see in the composer.
+    _bromure_hermes_type_model() {
+        local _p="$1" _m="$2" _i=0 _j _c _tty _first
+        _tty=$(tmux display-message -p -t "$_p" '#{pane_tty}' 2>/dev/null) || return 0
+        _tty="${_tty#/dev/}"
+        _first=$(tmux capture-pane -p -t "$_p" 2>/dev/null)
+        while [ "$_i" -lt 120 ]; do
+            sleep 0.5; _i=$((_i + 1))
+            [ "$(tmux capture-pane -p -t "$_p" 2>/dev/null)" != "$_first" ] || continue
+            _c=$(_bromure_hermes_composer "$_p") || continue
+            [ -z "$_c" ] || return 0
+            _bromure_hermes_foreground "$_tty" || continue
+            tmux send-keys -t "$_p" -l -- "$_m" || return 0
+            for _j in 1 2 3 4 5 6 7 8 9 10; do
+                sleep 0.2
+                _bromure_hermes_composer "$_p" "$_m"
+                case $? in
+                    0) tmux send-keys -t "$_p" Enter; return 0 ;;
+                    # It ends a row exactly, where the check can't see past
+                    # it: one more blank (Hermes strips it) ends it inside
+                    # the next row, where it can.
+                    3) tmux send-keys -t "$_p" -l -- " " || return 0; _m="$_m " ;;
+                esac
+            done
+            return 0
+        done
+    }
+    hermes() {
+        if ! type -P hermes >/dev/null 2>&1; then
+            _bromure_install_tool hermes || return 127
+        fi
+        case "${1:-}" in
+            update|upgrade)
+                # /opt's Hermes is root's, and its updater refuses anyone
+                # else: install this user's own copy, which takes over (its
+                # launcher is first on PATH) and updates itself from then on.
+                if _bromure_hermes_opt; then
+                    _bromure_install_tool hermes; return
+                fi ;;
+        esac
+        _bromure_hermes_opt_ready || return 1
+        case "${1:-}" in
+            uninstall|--version|-V|help|-h|--help) command hermes "$@"; return ;;
+        esac
+        local _u=() _v _k="" _a=() _t=""
+        if [ -r /mnt/bromure-meta/hermes-env-unset ]; then
+            while IFS= read -r _v; do
+                [ -n "$_v" ] && _u+=(-u "$_v")
+            done < /mnt/bromure-meta/hermes-env-unset
+        fi
+        for _v in "$@"; do
+            case "$_v" in
+                --bromure-task=wt/*) _t="${_v#--bromure-task=}" ;;
+                *) _a+=("$_v") ;;
+            esac
+        done
+        set -- "${_a[@]}"
+        case "$_t" in wt/[a-z0-9]*) ;; *) _t="" ;; esac
+        case "${_t#wt/}" in *[!a-z0-9-]*) _t="" ;; esac
+        # Only a home this tab just claimed gets its window: a chat's
+        # identity is never rewritten by a home another tab holds, nor by
+        # a command that isn't a chat (`hermes config`, `sessions`, …).
+        local _claimed=""
+        if [ -n "$_t" ]; then
+            local -x HERMES_HOME BROMURE_HERMES_TASK="$_t"
+            HERMES_HOME=$(_bromure_hermes_task_home "$_t" "${_u[@]}")
+            if [ -n "${TMUX_PANE:-}" ]; then
+                if ! _bromure_hermes_claim "$HERMES_HOME"; then
+                    echo "[bromure-ac] this task's Hermes is running in another tab; open it there." >&2
+                    return 1
+                fi
+                _claimed=1
+            fi
+        elif [ -n "${HERMES_HOME:-}" ] && [ "${BROMURE_AC_REGISTER:-}" != 1 ] \\
+                && [ -n "${TMUX_PANE:-}" ] && _bromure_hermes_is_chat "$@"; then
+            # A home the user chose: still one tab's at a time.
+            if ! _bromure_hermes_claim "$HERMES_HOME"; then
+                echo "[bromure-ac] the Hermes home $HERMES_HOME is in use by another tab's Hermes; quit it there first." >&2
+                return 1
+            fi
+            _claimed=1
+        elif [ -z "${HERMES_HOME:-}" ] && [ "${BROMURE_AC_REGISTER:-}" != 1 ] \\
+                && [ -n "${TMUX_PANE:-}" ] && _bromure_hermes_is_chat "$@"; then
+            # Never the shared home instead: its gateway would give this
+            # tab another tab's identity.
+            local _th
+            if ! _th=$(_bromure_hermes_tab_home "$(_bromure_hermes_resume_id "$@")" "${_u[@]}") \\
+                    || [ -z "$_th" ]; then
+                echo "[bromure-ac] couldn't give this tab its own Hermes home (another tab's Hermes is using it); try again in a moment." >&2
+                return 1
+            fi
+            local -x HERMES_HOME="$_th"
+            _claimed=1
+        fi
+        _bromure_hermes_sync_auth
+        # A sign-in machine only runs `hermes auth add nous`: the workspace
+        # settings (provider, MCP servers, hooks) are a dozen `hermes config`
+        # runs for nothing there, ahead of the sign-in page.
+        [ "${BROMURE_AC_REGISTER:-}" = 1 ] || _bromure_hermes_apply "${_u[@]}"
+        # The window this home's chat runs in, for its delegation tools
+        # (Hermes's MCP servers never see the tab's tmux pane) -- under the
+        # home's lease, held until the chat ends: the claim above only sees
+        # chats already running, and two tabs resuming one session at once
+        # both passed it. After the settings step, so nothing it starts
+        # inherits the lease.
+        local _lease=""
+        if [ -n "$_claimed" ] && [ -n "${HERMES_HOME:-}" ]; then
+            if ! _bromure_hermes_lease "$HERMES_HOME"; then
+                echo "[bromure-ac] the Hermes home $HERMES_HOME is in use by another Hermes chat (in another tab, or another pane of this one); quit it there first." >&2
+                return 1
+            fi
+            local _win
+            _win=$(tmux display-message -p -t "$TMUX_PANE" '#{window_index}' 2>/dev/null)
+            case "$_win" in
+                ''|*[!0-9]*) rm -f "$HERMES_HOME/bromure-window" ;;
+                *) printf 'w%s\\n' "$_win" > "$HERMES_HOME/bromure-window.tmp" \\
+                       && mv -f "$HERMES_HOME/bromure-window.tmp" "$HERMES_HOME/bromure-window" ;;
+            esac
+        fi
+        # A resumed session runs on the model it was stored with, not
+        # config.yaml's, and Hermes refuses --provider / -m on a resume. A
+        # session begun on another provider (a local model, before the
+        # workspace moved to Nous Portal) then wanted that provider's key,
+        # hidden from it: "No API key for the custom endpoint". Bromure's
+        # own resume (nothing but the resume and --yolo) moves it to the
+        # workspace's model with Hermes's session-only /model, typed into
+        # the composer once Hermes is up -- what Hermes itself says to do
+        # after a resume. Not `chat --query`: a seeded query goes in
+        # literally, as a turn on the old model.
+        local _rm
+        if [ -n "${TMUX_PANE:-}" ] && [ -t 0 ] \
+                && _rm=$(_bromure_hermes_resume_model "$@"); then
+            ( exec 197>&-; _bromure_hermes_type_model "$TMUX_PANE" "$_rm" </dev/null >/dev/null 2>&1 & )
+        fi
+        [ -r /mnt/bromure-meta/hermes-key-var ] && _k=$(head -1 /mnt/bromure-meta/hermes-key-var 2>/dev/null)
+        # Hermes never holds the lease (fd 197): the gateway it may start
+        # outlives the chat and would keep the home leased for good.
+        local _rc
+        if [ -n "$_k" ] && [ -n "${BROMURE_HERMES_API_KEY:-}" ]; then
+            command env "${_u[@]}" -u BROMURE_HERMES_API_KEY "$_k=$BROMURE_HERMES_API_KEY" hermes "$@" 197>&-
+        else
+            command env "${_u[@]}" -u BROMURE_HERMES_API_KEY hermes "$@" 197>&-
+        fi
+        _rc=$?
+        [ -z "$_lease" ] || exec 197>&-
+        return $_rc
+    }
+
+    #  • The Nous Portal sign-in (RegistrationLaunch.nousLoginCommand). The
+    #    shared copy Hermes keeps of its last Nous login goes first: with one
+    #    there, `auth add` stops to ask "Import these credentials? [Y/n]" --
+    #    nobody answers that in a hidden tab. In a throwaway sign-in machine
+    #    the home is a folder shared from the Mac, and Hermes's first run
+    #    from /opt writes its per-user runtime (~470 MB) into its data root:
+    #    over that share, a minute or more before the sign-in page. There it
+    #    gets a data root on the machine's own disk, and the login is copied
+    #    to ~/.hermes/auth.json, where the Mac picks it up, as it lands.
+    _bromure_nous_signin() {
+        rm -f ~/.hermes/shared/nous_auth.json
+        if [ "${BROMURE_AC_REGISTER:-}" != 1 ] || ! _bromure_hermes_opt; then
+            hermes auth add nous --type oauth; return
+        fi
+        local -x HERMES_HOME=/var/tmp/bromure-hermes-signin
+        local _rc _w
+        mkdir -p "$HERMES_HOME" ~/.hermes && chmod 700 "$HERMES_HOME" || return 1
+        rm -f "$HERMES_HOME/shared/nous_auth.json"
+        ( while sleep 1; do
+              if [ -s "$HERMES_HOME/auth.json" ] && [ "$HERMES_HOME/auth.json" -nt ~/.hermes/auth.json ]; then
+                  install -m 600 "$HERMES_HOME/auth.json" ~/.hermes/auth.json
+              fi
+          done ) &
+        _w=$!
+        hermes auth add nous --type oauth
+        _rc=$?
+        kill "$_w" 2>/dev/null; wait "$_w" 2>/dev/null
+        if [ -s "$HERMES_HOME/auth.json" ] && [ "$HERMES_HOME/auth.json" -nt ~/.hermes/auth.json ]; then
+            install -m 600 "$HERMES_HOME/auth.json" ~/.hermes/auth.json
+        fi
+        return $_rc
     }
 
     # Auto-launch the agent on the FIRST interactive shell of this VM
@@ -6978,6 +8149,16 @@ public final class ProfileStore {
                         "$_wt_tool" $_wt_flags -- "$_wt_prompt"
                     fi
                     _wt_rc=$?
+                elif [ "$_wt_tool" = "hermes" ]; then
+                    # Hermes takes its opening message as `chat --query`: on a
+                    # terminal it's sent as the first turn and the session
+                    # stays open. Its flags ($_wt_flags: --yolo, -c) go after
+                    # the subcommand, which takes them too: -c takes an
+                    # optional session name, and would read `chat` as one.
+                    # The `=` form keeps a prompt starting with "-" the
+                    # query's value.
+                    "$_wt_tool" chat --query="$_wt_prompt" $_wt_flags
+                    _wt_rc=$?
                 else
                     # "--" ends option parsing, so the prompt is unambiguously the
                     # positional argument. Without it a prompt whose first character
@@ -7047,6 +8228,8 @@ public final class ProfileStore {
                 codex)  codex login ;;
                 grok)   grok login ;;
                 kimi)   kimi login ;;
+                # Hermes signs in to Nous Portal (RegistrationLaunch.nousLoginCommand).
+                hermes) _bromure_nous_signin ;;
                 *)      "$BROMURE_AC_TOOL" ;;
             esac
         fi
@@ -7470,7 +8653,7 @@ public extension Profile {
             // host so the credential stays valid whichever the user picks.
             // The precise per-request swap host comes from SessionTokenPlan,
             // which has the ToolSpec.
-            case .omp:    return ["anthropic.com", "openai.com", "x.ai", "z.ai"]
+            case .omp, .hermes: return ["anthropic.com", "openai.com", "x.ai", "z.ai"]
             }
         }
         switch ref {
@@ -7515,4 +8698,13 @@ public enum KernelSentryMode: String, Codable, CaseIterable, Sendable {
         case .hard: return NSLocalizedString("Required", comment: "kernel sentry mode")
         }
     }
+}
+
+extension Profile {
+    /// Home-relative path of the Nous login's stand-ins the host seeds for a
+    /// Hermes on Nous Portal (`providers.nous`, never a real token). The
+    /// managed .bashrc merges it into Hermes's own `~/.hermes/auth.json`,
+    /// which also holds the user's other Hermes logins — so a seed (which
+    /// overwrites what it manages) never owns that file.
+    static let hermesNousSidecar = ".hermes/.bromure-nous.json"
 }

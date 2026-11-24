@@ -33,6 +33,9 @@ struct ModelsSubscriptionHooks {
                        @escaping ([String]) -> Void) -> Void)?
     /// When the provider REJECTED the saved sign-in (it must be redone), or nil.
     var reauthAt: (ModelProvider) -> Date? = { _ in nil }
+    /// Whether this host can sign the provider in here (a hook is wired):
+    /// "Sign in with …" shows only then, never as a button that does nothing.
+    var canRegister: (ModelProvider) -> Bool = { _ in true }
     /// Whether this host can log the provider out here (a hook is wired) —
     /// "Log out" is hidden rather than left as a button that does nothing.
     var canForget: (ModelProvider) -> Bool = { _ in true }
@@ -290,7 +293,7 @@ struct ModelsSettingsView: View {
                 // re-evaluated on SwiftUI state changes.
                 ProviderConfigPopover(
                     provider: provider,
-                    hasCapture: provider.supportsSubscription && subscription != nil,
+                    hasCapture: provider.supportsSubscription && (subscription?.canRegister(provider) ?? false),
                     savedAt: { subscription?.savedAt(provider) },
                     reauthAt: { subscription?.reauthAt(provider) },
                     health: { subscription?.health(provider) },
@@ -381,15 +384,20 @@ struct ModelsSettingsView: View {
                         .disabled(URL(string: resolved.localServer?.baseURL ?? "") == nil
                                   || localServerProbe == .probing)
                     switch localServerProbe {
-                    case .idle:    EmptyView()
+                    case .idle, .failed: EmptyView()
                     case .probing: ProgressView().controlSize(.small)
                     case .ok(let n):
                         Label(String(format: NSLocalizedString("%d model(s)", comment: "probe ok"), n),
                               systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
-                    case .failed(let why):
-                        Label(why, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption).foregroundStyle(.red).lineLimit(2)
                     }
+                }
+                // Its own row, wrapped in full: the server's reason is the
+                // part that matters, and beside the button it was cut off.
+                if case .failed(let why) = localServerProbe {
+                    Label(why, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
             }
         }
@@ -1176,11 +1184,17 @@ private struct ProviderConfigPopover: View {
                     .buttonStyle(.borderedProminent).controlSize(.regular)
                     Text("Interactive login in a temporary VM — no API key needed.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("or paste an API key").font(.caption2).foregroundStyle(.tertiary)
+                    if !provider.isSignInOnly {
+                        Text("or paste an API key").font(.caption2).foregroundStyle(.tertiary)
+                    }
                 }
             }
 
-            SecureField("API key", text: $apiKey).textFieldStyle(.roundedBorder)
+            if provider.isSignInOnly {
+                Text("Powers Hermes Agent only.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                SecureField("API key", text: $apiKey).textFieldStyle(.roundedBorder)
+            }
 
             if apiKey.isEmpty, saved == nil {
                 Text("Not configured yet.").font(.caption).foregroundStyle(.tertiary)
@@ -1344,6 +1358,8 @@ enum ProviderModels {
         case .xai:      return ["grok-4", "grok-4-fast", "grok-3"]
         case .zai:      return ["glm-5.3", "glm-5.3-flash", "glm-4.6"]
         case .moonshot: return ["kimi-k2.5", "kimi-k2", "kimi-k2-turbo-preview"]
+        // The Portal carries OpenRouter-style ids (Hermes's curated list).
+        case .nous:     return ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5", "openai/gpt-5.5"]
         // OpenRouter's catalog is fetched live (its /models endpoint); these
         // are the ids its API docs use as examples, so the picker is never empty.
         case .openrouter: return ["anthropic/claude-sonnet-4.6", "openai/gpt-5.2"]

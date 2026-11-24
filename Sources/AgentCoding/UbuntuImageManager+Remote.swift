@@ -94,7 +94,7 @@ extension UbuntuImageManager {
                     continue
                 }
                 if !fresh, let missing = Self.stockMissingSteps(
-                    stock: loadStockState(), imageUUID: image.uuid, steps: fetched.sortedSteps) {
+                    stock: loadStockState(), imageUUID: image.uuid, steps: fetched.baseImageSteps()) {
                     catalog = fetched
                     reusedStockMissing = missing
                     break
@@ -115,7 +115,7 @@ extension UbuntuImageManager {
                 }
             }
             guard let catalog, let image = catalog.image else { throw lastError }
-            let steps = catalog.sortedSteps
+            let steps = catalog.baseImageSteps()
 
             // 1b. The self-contained provisioner published with the image,
             //     so the postinstall boots below need nothing from the
@@ -186,10 +186,8 @@ extension UbuntuImageManager {
             //    offered a reset (same semantics as a local rebuild).
             let newStamp = Self.nextStamp(priorStamp: priorStamp,
                                           bundled: Self.majorVersion(of: image.version))
-            try? fm.removeItem(at: baseDiskURL)
-            try fm.moveItem(at: scratchDisk, to: baseDiskURL)
-            try? fm.removeItem(at: efiVarsURL)
-            try fm.moveItem(at: scratchEFI, to: efiVarsURL)
+            try ImagePromotion.promote([(scratchDisk, baseDiskURL), (scratchEFI, efiVarsURL)],
+                                       in: storageDir)
             try newStamp.write(to: versionStampURL, atomically: true, encoding: .utf8)
             writeImageState(BaseImageState(
                 imageUUID: image.uuid,
@@ -202,7 +200,7 @@ extension UbuntuImageManager {
             try? fm.removeItem(at: scratchStock)
             try? fm.removeItem(at: scratchDisk)
             try? fm.removeItem(at: scratchEFI)
-            if !hadCompletePriorImage {
+            if !hadCompletePriorImage, !ImagePromotion.isPending(in: storageDir) {
                 try? fm.removeItem(at: baseDiskURL)
                 try? fm.removeItem(at: efiVarsURL)
                 try? fm.removeItem(at: versionStampURL)
@@ -253,8 +251,7 @@ extension UbuntuImageManager {
             let priorStamp = installedImageVersion
             let bundledMajor = priorStamp.map(Self.majorVersion(of:)) ?? Self.imageVersion
             let newStamp = Self.nextStamp(priorStamp: priorStamp, bundled: bundledMajor)
-            try? fm.removeItem(at: baseDiskURL)
-            try fm.moveItem(at: scratchDisk, to: baseDiskURL)
+            try ImagePromotion.replace(scratchDisk, over: baseDiskURL)
             try newStamp.write(to: versionStampURL, atomically: true, encoding: .utf8)
 
             var state = loadImageState()
