@@ -241,6 +241,11 @@ enum StagedReplace {
     /// check of the name followed by its removal couldn't rule out
     /// (CWE-362). The mode a plain write would give it — 0666 and the umask
     /// and the folder's ACL (`newFileMode`), never a fixed 0644 (CWE-732).
+    /// And it lands only where nothing is yet (`renameNoReplace`): a file
+    /// another writer put there while this one copied is kept, and written
+    /// in place as the existing file it now is — its inode, metadata and
+    /// links stay, with the usual backup — as the exclusive create this
+    /// replaced did (CWE-362).
     static func createNew(_ staged: String, at dest: String) -> String? {
         let target = resolvedTarget(dest)
         let folder = (target as NSString).deletingLastPathComponent
@@ -254,13 +259,27 @@ enum StagedReplace {
             return failure
         }
         _ = chmod(tmp, newFileMode(in: folder))
-        guard Darwin.rename(tmp, target) == 0 else {
-            let failure = String(cString: strerror(errno))
+        guard renameNoReplace(tmp, target) == 0 else {
+            let e = errno
             unlink(tmp)
-            return failure
+            if e == EEXIST { return writeInPlace(staged, into: dest) }
+            return String(cString: strerror(e))
         }
         unlink(staged)
         return nil
+    }
+
+    /// Rename `src` to `dst` only if nothing is at `dst`, in one step: -1
+    /// with EEXIST otherwise, `src` left where it is. renamex_np's
+    /// RENAME_EXCL; where the volume lacks it, a hard link (which never
+    /// replaces either) and the removal of `src`.
+    static func renameNoReplace(_ src: String, _ dst: String) -> Int32 {
+        if renamex_np(src, dst, UInt32(RENAME_EXCL)) == 0 { return 0 }
+        let e = errno
+        guard e == ENOTSUP || e == EINVAL else { return -1 }
+        guard link(src, dst) == 0 else { return -1 }
+        unlink(src)
+        return 0
     }
 
     /// Where `path` leads: its symlinks followed (a dangling one's target

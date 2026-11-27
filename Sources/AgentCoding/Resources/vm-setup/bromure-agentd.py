@@ -1956,7 +1956,11 @@ def _create_new(staged, dest):
     A copy that fails removes only that file -- never the name `dest`, where
     another writer may have put a finished file of its own meanwhile, which
     a check of the name followed by its removal couldn't rule out (CWE-362).
-    The mode a plain write would give it (`_new_file_mode`)."""
+    The mode a plain write would give it (`_new_file_mode`). And it lands
+    only where nothing is yet (`_rename_noreplace`): a file another writer
+    put there while this one copied is kept, and written in place as the
+    existing file it now is -- its inode, metadata and links stay, with the
+    usual backup -- as the exclusive create this replaced did (CWE-362)."""
     target = os.path.realpath(dest)
     folder = os.path.dirname(target)
     tmp = os.path.join(folder, ".bromure-%s.part" % uuid.uuid4().hex)
@@ -1969,7 +1973,14 @@ def _create_new(staged, dest):
             out.flush()
             os.fsync(out.fileno())
         os.chmod(tmp, _new_file_mode(folder))
-        os.replace(tmp, target)
+        _rename_noreplace(tmp, target)
+    except FileExistsError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        _write_in_place(staged, dest)
+        return
     except BaseException:
         try:
             os.unlink(tmp)
@@ -1977,6 +1988,27 @@ def _create_new(staged, dest):
             pass
         raise
     os.unlink(staged)
+
+
+def _rename_noreplace(src, dst):
+    """Rename `src` to `dst` only if nothing is at `dst`, in one step:
+    FileExistsError otherwise, `src` left where it is. renameat2's
+    RENAME_NOREPLACE; where the filesystem or the C library lacks it, a hard
+    link (which never replaces either) and the removal of `src`."""
+    try:
+        import ctypes
+        renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+    except (ImportError, OSError, AttributeError):
+        renameat2 = None
+    if renameat2 is not None:
+        AT_FDCWD, RENAME_NOREPLACE = -100, 1
+        if renameat2(AT_FDCWD, os.fsencode(src), AT_FDCWD, os.fsencode(dst), RENAME_NOREPLACE) == 0:
+            return
+        e = ctypes.get_errno()
+        if e not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise OSError(e, os.strerror(e), dst)
+    os.link(src, dst)
+    os.unlink(src)
 
 
 def _copy_aside(dest, staged):

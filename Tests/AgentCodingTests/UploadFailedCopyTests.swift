@@ -252,6 +252,82 @@ struct UploadFailedCopyTests {
         #expect(!FileManager.default.fileExists(atPath: staged.path))
     }
 
+    // Regression (CWE-362): the fallback's finished new file was renamed onto
+    // its target unconditionally -- a file another writer had put there
+    // while the copy ran was replaced, its inode, metadata and links gone.
+    // It lands only where nothing is now; else it's written in place.
+    @Test("A new file that appears while the fallback copies is kept: written in place, not replaced",
+          .enabled(if: FileManager.default.isExecutableFile(atPath: python)))
+    func newFileAppearsDuringCopy() throws {
+        let d = try dir(); defer { try? FileManager.default.removeItem(at: d) }
+        let (status, err) = try agentd("""
+            dest = os.path.join(d, 'new')
+            staged = stage('.f.part', 'NEW DATA')
+            def copy(src, dst, length=0):
+                if getattr(src, 'name', None) == staged and not os.path.exists(dest):
+                    # Another writer's file lands while this one copies.
+                    open(dest, 'w').write('their file, longer than ours')
+                    os.chmod(dest, 0o640)
+                    os.link(dest, os.path.join(d, 'theirs-link'))
+                return real_copy(src, dst, length)
+            m.shutil.copyfileobj = copy
+            m._write_in_place(staged, dest, create=True)
+            m.shutil.copyfileobj = real_copy
+            st = os.stat(dest)
+            assert st.st_ino == os.stat(os.path.join(d, 'theirs-link')).st_ino, 'replaced'
+            assert st.st_mode & 0o777 == 0o640
+            assert open(dest).read() == 'NEW DATA'
+            assert not os.path.exists(staged) and leftovers() == [], leftovers()
+            """, in: d)
+        #expect(status == 0, Comment(rawValue: err))
+    }
+
+    @Test("bromure-agentd: a no-replace rename never replaces, and leaves its source",
+          .enabled(if: FileManager.default.isExecutableFile(atPath: python)))
+    func renameNoReplace() throws {
+        let d = try dir(); defer { try? FileManager.default.removeItem(at: d) }
+        let (status, err) = try agentd("""
+            a = stage('a', 'A'); b = stage('b', 'B')
+            try:
+                m._rename_noreplace(a, b)
+                assert False, 'replaced'
+            except FileExistsError:
+                pass
+            assert open(a).read() == 'A' and open(b).read() == 'B'
+            c = os.path.join(d, 'c')
+            m._rename_noreplace(a, c)
+            assert open(c).read() == 'A' and not os.path.exists(a) and os.stat(c).st_nlink == 1
+            """, in: d)
+        #expect(status == 0, Comment(rawValue: err))
+    }
+
+    @Test("Mac: a file that's there by the time the new file lands is kept, written in place")
+    func macCreateNewTargetAppeared() throws {
+        let d = try dir(); defer { try? FileManager.default.removeItem(at: d) }
+        let dest = d.appendingPathComponent("new").path
+        let staged = d.appendingPathComponent(".f.part")
+        try "NEW".write(to: staged, atomically: false, encoding: .utf8)
+        // Another writer's file, there after the fallback found the name free.
+        try "their file, longer".write(toFile: dest, atomically: false, encoding: .utf8)
+        #expect(chmod(dest, 0o640) == 0)
+        let other = d.appendingPathComponent("theirs-link").path
+        #expect(link(dest, other) == 0)
+        #expect(StagedReplace.createNew(staged.path, at: dest) == nil)
+        var a = stat(), b = stat()
+        #expect(stat(dest, &a) == 0 && stat(other, &b) == 0 && a.st_ino == b.st_ino)
+        #expect(a.st_mode & 0o777 == 0o640)
+        #expect((try? String(contentsOfFile: dest, encoding: .utf8)) == "NEW")
+        #expect(!FileManager.default.fileExists(atPath: staged.path))
+        let left = try FileManager.default.contentsOfDirectory(atPath: d.path).filter { $0.hasPrefix(".bromure-") }
+        #expect(left.isEmpty)
+        // The rename itself: never onto a file, the source left.
+        let x = d.appendingPathComponent("x").path, y = d.appendingPathComponent("y").path
+        try "X".write(toFile: x, atomically: false, encoding: .utf8)
+        #expect(StagedReplace.renameNoReplace(x, dest) == -1 && errno == EEXIST)
+        #expect(FileManager.default.fileExists(atPath: x))
+        #expect(StagedReplace.renameNoReplace(x, y) == 0 && !FileManager.default.fileExists(atPath: x))
+    }
+
     // Regression (CWE-459): a write the volume deferred (a full or remote
     // one) is only reported at the flush or the close; the copy's close
     // error was dropped and the target replaced by an incomplete file.
