@@ -6,13 +6,13 @@
       "uuid": "7c9f1a2e-3b4d-4e5f-8a6b-1c2d3e4f5a6b",
       "seq": 10,
       "description": "Claude Code (Anthropic)",
-      "command": "npm install -g --silent --before=\"$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\" @anthropic-ai/claude-code"
+      "command": "# npm warns about an empty or bad --before and installs the latest: no\n# cutoff, no install.\ncut=$(/usr/bin/date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\ncase \"$cut\" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) echo 'ERROR: no release-age cutoff' >&2; exit 1 ;; esac\nnpm install -g --silent --before=\"$cut\" @anthropic-ai/claude-code"
     },
     {
       "uuid": "2e8b4c6d-9f1a-4b3c-9d5e-6f7a8b9c0d1e",
       "seq": 20,
       "description": "Codex CLI (OpenAI)",
-      "command": "npm install -g --silent --before=\"$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\" @openai/codex"
+      "command": "# npm warns about an empty or bad --before and installs the latest: no\n# cutoff, no install.\ncut=$(/usr/bin/date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\ncase \"$cut\" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) echo 'ERROR: no release-age cutoff' >&2; exit 1 ;; esac\nnpm install -g --silent --before=\"$cut\" @openai/codex"
     },
     {
       "uuid": "5a1c3e5b-7d9f-4a2b-8c4d-0e1f2a3b4c5d",
@@ -24,13 +24,13 @@
       "uuid": "1a04a579-a8f6-43ab-a53a-25c2edbec2cf",
       "seq": 35,
       "description": "Kimi Code CLI (Moonshot AI)",
-      "command": "npm install -g --silent --before=\"$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\" @moonshot-ai/kimi-code\ncommand -v kimi >/dev/null 2>&1 || echo 'WARNING: kimi not on PATH after install'"
+      "command": "# npm warns about an empty or bad --before and installs the latest: no\n# cutoff, no install.\ncut=$(/usr/bin/date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\ncase \"$cut\" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) echo 'ERROR: no release-age cutoff' >&2; exit 1 ;; esac\nnpm install -g --silent --before=\"$cut\" @moonshot-ai/kimi-code\ncommand -v kimi >/dev/null 2>&1 || echo 'WARNING: kimi not on PATH after install'"
     },
     {
       "uuid": "8252d02e-bac1-4702-9d5f-7a9a3d01928a",
       "seq": 37,
       "description": "Oh My Pi CLI (omp) + bun runtime",
-      "command": "export BUN_INSTALL=/opt/bun\ncurl -fsSL https://bun.sh/install | bash\nif [ -x /opt/bun/bin/bun ]; then\n    chmod -R a+rX /opt/bun\n    ln -sf /opt/bun/bin/bun /usr/local/bin/bun\nfi\ncommand -v bun >/dev/null 2>&1 || echo 'WARNING: bun not on PATH after install (omp needs it)'\nnpm install -g --silent --before=\"$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\" @oh-my-pi/pi-coding-agent\ncommand -v omp >/dev/null 2>&1 || echo 'WARNING: omp not on PATH after install'"
+      "command": "export BUN_INSTALL=/opt/bun\ncurl -fsSL https://bun.sh/install | bash\nif [ -x /opt/bun/bin/bun ]; then\n    chmod -R a+rX /opt/bun\n    ln -sf /opt/bun/bin/bun /usr/local/bin/bun\nfi\ncommand -v bun >/dev/null 2>&1 || echo 'WARNING: bun not on PATH after install (omp needs it)'\n# npm warns about an empty or bad --before and installs the latest: no\n# cutoff, no install.\ncut=$(/usr/bin/date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\ncase \"$cut\" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) echo 'ERROR: no release-age cutoff' >&2; exit 1 ;; esac\nnpm install -g --silent --before=\"$cut\" @oh-my-pi/pi-coding-agent\ncommand -v omp >/dev/null 2>&1 || echo 'WARNING: omp not on PATH after install'"
     },
     {
       "uuid": "a1d9965e-6446-42ce-bf03-b8e107e7d4e8",

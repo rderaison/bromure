@@ -7042,6 +7042,17 @@ public final class ProfileStore {
 
     # If the tool isn't on PATH, try a one-shot install. Logs to
     # /tmp/bromure-tool-install.log so the user can dig if it fails.
+    # The cutoff for npm installs: releases at least 12 h old. Nothing
+    # when it can't be had -- npm warns about an empty or bad --before and
+    # installs the latest, so the callers don't install then.
+    _bromure_npm_cutoff() {
+        local cut
+        cut=$(/usr/bin/date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || return 1
+        case "$cut" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) printf '%s' "$cut" ;;
+            *) echo "[bromure-ac] no release-age cutoff — not installing" >&2; return 1 ;;
+        esac
+    }
     _bromure_install_tool() {
         local tool="$1"
         case "$tool" in
@@ -7049,7 +7060,7 @@ public final class ProfileStore {
                 # Claude Code ships only via npm: versions at least 12 h
                 # old only (npm's --before), per project policy.
                 echo "[bromure-ac] claude not found — installing @anthropic-ai/claude-code…"
-                if npm install -g --silent --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @anthropic-ai/claude-code \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @anthropic-ai/claude-code \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @anthropic-ai/claude-code"
                     return 0
@@ -7061,7 +7072,7 @@ public final class ProfileStore {
                 # Codex CLI ships via npm as @openai/codex: versions at
                 # least 12 h old only, per project policy.
                 echo "[bromure-ac] codex not found — installing @openai/codex…"
-                if npm install -g --silent --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @openai/codex \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @openai/codex \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @openai/codex"
                     return 0
@@ -7073,7 +7084,7 @@ public final class ProfileStore {
                 # Kimi Code ships via npm as @moonshot-ai/kimi-code:
                 # versions at least 12 h old only, per project policy.
                 echo "[bromure-ac] kimi not found — installing @moonshot-ai/kimi-code…"
-                if npm install -g --silent --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @moonshot-ai/kimi-code \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @moonshot-ai/kimi-code \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @moonshot-ai/kimi-code"
                     return 0
@@ -7090,7 +7101,7 @@ public final class ProfileStore {
                     curl -fsSL https://bun.sh/install | bash >>/tmp/bromure-tool-install.log 2>&1 || true
                     [ -d "$HOME/.bun/bin" ] && export PATH="$HOME/.bun/bin:$PATH"
                 fi
-                if npm install -g --silent --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @oh-my-pi/pi-coding-agent \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @oh-my-pi/pi-coding-agent \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @oh-my-pi/pi-coding-agent"
                     return 0
@@ -7163,7 +7174,7 @@ public final class ProfileStore {
     kimi() {
         case "$1" in
             update|upgrade)
-                npm install -g --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @moonshot-ai/kimi-code
+                cut=$(_bromure_npm_cutoff) && npm install -g --before="$cut" @moonshot-ai/kimi-code
                 hash -r 2>/dev/null || true ;;
             *) command kimi "$@" ;;
         esac
