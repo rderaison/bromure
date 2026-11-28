@@ -7046,10 +7046,10 @@ public final class ProfileStore {
         local tool="$1"
         case "$tool" in
             claude)
-                # Claude Code ships only via npm. Wrapped through
-                # socket.dev per project policy.
+                # Claude Code ships only via npm: versions at least 12 h
+                # old only (npm's --before), per project policy.
                 echo "[bromure-ac] claude not found — installing @anthropic-ai/claude-code…"
-                if npx --yes @socketsecurity/cli npm install -g --silent @anthropic-ai/claude-code \\
+                if npm install -g --silent --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @anthropic-ai/claude-code \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @anthropic-ai/claude-code"
                     return 0
@@ -7058,10 +7058,10 @@ public final class ProfileStore {
                 return 1
                 ;;
             codex)
-                # Codex CLI ships via npm as @openai/codex. Wrapped
-                # through socket.dev per project policy.
+                # Codex CLI ships via npm as @openai/codex: versions at
+                # least 12 h old only, per project policy.
                 echo "[bromure-ac] codex not found — installing @openai/codex…"
-                if npx --yes @socketsecurity/cli npm install -g --silent @openai/codex \\
+                if npm install -g --silent --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @openai/codex \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @openai/codex"
                     return 0
@@ -7070,10 +7070,10 @@ public final class ProfileStore {
                 return 1
                 ;;
             kimi)
-                # Kimi Code ships via npm as @moonshot-ai/kimi-code. Wrapped
-                # through socket.dev per project policy.
+                # Kimi Code ships via npm as @moonshot-ai/kimi-code:
+                # versions at least 12 h old only, per project policy.
                 echo "[bromure-ac] kimi not found — installing @moonshot-ai/kimi-code…"
-                if npx --yes @socketsecurity/cli npm install -g --silent @moonshot-ai/kimi-code \\
+                if npm install -g --silent --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @moonshot-ai/kimi-code \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @moonshot-ai/kimi-code"
                     return 0
@@ -7084,13 +7084,13 @@ public final class ProfileStore {
             omp)
                 # Oh My Pi ships via npm as @oh-my-pi/pi-coding-agent, but its
                 # CLI runs under `bun` (not node), so install bun first if it's
-                # missing. npm wrapped through socket.dev per project policy.
+                # missing. npm: versions at least 12 h old only, per project policy.
                 echo "[bromure-ac] omp not found — installing bun + @oh-my-pi/pi-coding-agent…"
                 if ! command -v bun >/dev/null 2>&1; then
                     curl -fsSL https://bun.sh/install | bash >>/tmp/bromure-tool-install.log 2>&1 || true
                     [ -d "$HOME/.bun/bin" ] && export PATH="$HOME/.bun/bin:$PATH"
                 fi
-                if npx --yes @socketsecurity/cli npm install -g --silent @oh-my-pi/pi-coding-agent \\
+                if npm install -g --silent --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @oh-my-pi/pi-coding-agent \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @oh-my-pi/pi-coding-agent"
                     return 0
@@ -7158,12 +7158,12 @@ public final class ProfileStore {
     }
     #  • kimi: `kimi update` refuses an npm layout ("unsupported package manager
     #    or layout") and tells you to npm-install — do exactly that, into the
-    #    user-owned ~/.npm-global (first on PATH) so it takes effect. Wrapped
-    #    through socket.dev per project policy. Other kimi calls pass through.
+    #    user-owned ~/.npm-global (first on PATH) so it takes effect: the
+    #    newest release at least 12 h old. Other kimi calls pass through.
     kimi() {
         case "$1" in
             update|upgrade)
-                npx --yes @socketsecurity/cli npm install -g @moonshot-ai/kimi-code@latest
+                npm install -g --before="$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)" @moonshot-ai/kimi-code
                 hash -r 2>/dev/null || true ;;
             *) command kimi "$@" ;;
         esac

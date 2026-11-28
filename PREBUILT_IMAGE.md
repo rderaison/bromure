@@ -102,7 +102,7 @@ random per build (long-cached — immutable per uuid).
   },
   "postinstall": [
     { "uuid": "7c9f…", "seq": 10, "description": "Claude Code (Anthropic)",
-      "command": "npx --yes @socketsecurity/cli npm install -g --silent @anthropic-ai/claude-code" }
+      "command": "npm install -g --silent --before=\"$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\" @anthropic-ai/claude-code" }
   ]
 }
 ```
