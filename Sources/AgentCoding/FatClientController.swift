@@ -7856,6 +7856,10 @@ final class RemoteHostWindow: NSWindow {
         if onStage, starting, !paneShown {
             if let s = liveSessionOnStage, s.profileID == id { browserOpenSessions[s.id] = id }
             setBrowserOpen(id, true)   // opens the pane AND boots (setVisible(true))
+            // …when it does: a pane that stays shut left the tool call
+            // waiting on a browser nobody started (the server's twin,
+            // UnifiedSessionWindow.ensureBrowserForMCP). Still idle: boot it.
+            if let c = browserController(for: id), c.state == .idle { c.ensureRunning() }
             return
         }
         browserController(for: id)?.ensureRunning()
