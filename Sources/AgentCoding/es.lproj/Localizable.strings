@@ -2193,11 +2193,6 @@
 "Restart Now…" = "Reiniciar ahora…";
 "Model still downloading" = "El modelo aún se está descargando";
 "“%@” is still downloading. Wait for it to finish, then launch “%@”." = "“%@” aún se está descargando. Espera a que termine y luego inicia “%@”.";
-"Network Issue" = "Problema de red";
-"The VM didn't get a network address. macOS's shared networking stack (vmnet) may be wedged." = "La VM no obtuvo una dirección de red. La red compartida de macOS (vmnet) puede estar bloqueada.";
-"Bromure can restart the macOS networking daemons. You'll be asked for your password." = "Bromure puede reiniciar los demonios de red de macOS. Se te pedirá tu contraseña.";
-"Repair Network" = "Reparar la red";
-"Continue Anyway" = "Continuar de todos modos";
 "The schedule and its run history are removed. Worktrees already created by past runs are kept." = "La programación y su historial de ejecuciones se eliminan. Los worktrees ya creados por ejecuciones pasadas se conservan.";
 "Runs the merge in a new tab in the destination's checkout. Uncommitted work on the branch is committed first by the coding agent, so nothing is left behind; conflicts start the agent right there to resolve them. The worktree isn't discarded — use “Discard worktree” once you're happy." = "Ejecuta la fusión en una pestaña nueva en la copia de trabajo del destino. El trabajo sin confirmar en la rama lo confirma primero el agente de programación, para que nada se quede atrás; los conflictos inician el agente allí mismo para resolverlos. El worktree no se descarta — usa “Descartar worktree” cuando estés conforme.";
 "This environment may have been compromised" = "Este entorno puede haberse visto comprometido";

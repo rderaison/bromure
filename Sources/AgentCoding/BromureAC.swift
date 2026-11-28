@@ -13911,13 +13911,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // and a restored snapshot already has that session with its windows
             // and last-active window intact. The roster repopulates the bar.
 
-            // NAT-only: watch for the in-guest IP reporter to land an
-            // address. If nothing arrives within the timeout, vmnet's
-            // shared NAT path is likely wedged — offer to repair via
-            // the same NetworkHealer the browser uses.
-            if profile.networkMode == .nat {
-                self.startNetworkHealerWatch(profile: profile, pane: win)
-            }
         }
     }
 
@@ -13972,87 +13965,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             }
             FileHandle.standardError.write(Data(
                 "[ac] '\(profile.name)' home migrated to ext4 image\n".utf8))
-        }
-    }
-
-    /// Per-session network-health watch. Polls the window's reported
-    /// IP for ~25s. If the guest hasn't gotten an address by then,
-    /// presents a Repair / Continue / Cancel dialog; on Repair runs
-    /// `NetworkHealer.shared.repair(.both)` and relaunches the
-    /// session against a fresh VM.
-    @MainActor
-    private func startNetworkHealerWatch(profile: Profile,
-                                         pane: SessionPane) {
-        Task { @MainActor [weak self, weak pane] in
-            // 25 polls × 1s = 25s window. xinitrc reports the address
-            // on a 5s loop, so we expect it well within this budget on
-            // a healthy install (typically 4-8s after boot).
-            for _ in 0..<25 {
-                try? await Task.sleep(for: .seconds(1))
-                if pane == nil { return }
-                if pane?.model.ipAddress?.isEmpty == false { return }
-            }
-            guard let self, let pane,
-                  pane.host?.paneHostWindow?.isVisible == true else { return }
-            // Re-check inside the @MainActor isolation in case the IP
-            // landed during the last sleep tick.
-            if pane.model.ipAddress?.isEmpty == false { return }
-            await self.presentNetworkHealerPrompt(profile: profile, pane: pane)
-        }
-    }
-
-    @MainActor
-    private func presentNetworkHealerPrompt(profile: Profile,
-                                            pane: SessionPane) async {
-        let alert = NSAlert()
-        alert.messageText = NSLocalizedString("Network Issue", comment: "")
-        alert.informativeText = NSLocalizedString(
-            "The VM didn't get a network address. macOS's shared networking stack (vmnet) may be wedged.",
-            comment: ""
-        ) + "\n\n" + NSLocalizedString(
-            "Bromure can restart the macOS networking daemons. You'll be asked for your password.",
-            comment: ""
-        )
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: NSLocalizedString("Repair Network", comment: ""))
-        alert.addButton(withTitle: NSLocalizedString("Continue Anyway", comment: ""))
-        alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
-
-        // A sheet on the session's window, NOT runModal: an app-modal alert
-        // parks the main thread, which freezes the control socket, the
-        // automation API, and every fat client until someone clicks — the
-        // whole app held hostage by one wedged boot.
-        guard let win = pane.host?.paneHostWindow else { return }
-        let response = await withCheckedContinuation { cont in
-            alert.beginSheetModal(for: win) { cont.resume(returning: $0) }
-        }
-        switch response {
-        case .alertFirstButtonReturn:
-            // Tear down the wedged session before kickstarting — the
-            // VM's NIC needs a fresh DHCP exchange after the daemon
-            // restart, easier from a clean boot than mid-session.
-            detachSession(profile.id)
-            let ok = await NetworkHealer.shared.repair(.both)
-            if !ok {
-                let failed = NSAlert()
-                failed.messageText = NSLocalizedString("Network Repair Cancelled", comment: "")
-                failed.informativeText = NSLocalizedString(
-                    "The repair was cancelled or failed. Try again from the menu.",
-                    comment: ""
-                )
-                failed.alertStyle = .warning
-                failed.addButton(withTitle: NSLocalizedString("OK", comment: ""))
-                failed.runModal()
-                return
-            }
-            // Fresh launch with kickstarted vmnet.
-            launch(profile)
-        case .alertSecondButtonReturn:
-            // Continue with the broken VM — user opted out of repair.
-            return
-        default:
-            // Cancel: just detach the wedged session (VM keeps running).
-            detachSession(profile.id)
         }
     }
 

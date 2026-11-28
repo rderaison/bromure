@@ -2194,11 +2194,6 @@
 "Restart Now…" = "現在重新啟動…";
 "Model still downloading" = "模型仍在下載";
 "“%@” is still downloading. Wait for it to finish, then launch “%@”." = "「%@」仍在下載。請等它完成，再啟動「%@」。";
-"Network Issue" = "網路問題";
-"The VM didn't get a network address. macOS's shared networking stack (vmnet) may be wedged." = "虛擬機器沒有取得網路位址。macOS 的共享網路堆疊 (vmnet) 可能卡住了。";
-"Bromure can restart the macOS networking daemons. You'll be asked for your password." = "Bromure 可以重新啟動 macOS 的網路守護程序。系統會要求你輸入密碼。";
-"Repair Network" = "修復網路";
-"Continue Anyway" = "仍然繼續";
 "The schedule and its run history are removed. Worktrees already created by past runs are kept." = "排程及其執行歷史將被移除。過去執行已建立的工作樹會保留。";
 "Runs the merge in a new tab in the destination's checkout. Uncommitted work on the branch is committed first by the coding agent, so nothing is left behind; conflicts start the agent right there to resolve them. The worktree isn't discarded — use “Discard worktree” once you're happy." = "在目標取出中的新分頁裡執行合併。分支上未提交的工作會先由編碼代理程式提交，不留下任何東西；有衝突時代理程式會就地啟動來解決。工作樹不會被捨棄 — 滿意後使用「捨棄工作樹」。";
 "This environment may have been compromised" = "此環境可能已遭入侵";
