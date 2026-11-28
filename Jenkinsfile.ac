@@ -161,14 +161,12 @@ pipeline {
                     sh '''
                         set -euo pipefail
 
-                        # Install the release-tool deps once per build. npm ci
-                        # only when a lock file is committed; fall back to install.
-                        # Wrapped through socket.dev per project policy.
-                        (cd tools && if [ -f package-lock.json ]; then \
-                                        npx --yes @socketsecurity/cli npm ci --silent; \
-                                     else \
-                                        npx --yes @socketsecurity/cli npm install --silent; \
-                                     fi)
+                        # Install the release-tool deps once per build:
+                        # npm ci from the lockfile, once tools/check-release-age.mjs has found
+                        # every pinned version at least 12 h old (npm ci ignores npm's own
+                        # min-release-age once a lockfile pins a version). No `npm install`
+                        # fallback: it would install versions nobody checked.
+                        (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
 
                         # --product bromure-ac selects the right Spaces
                         # prefix (releases-agentic-coding/) and appcast

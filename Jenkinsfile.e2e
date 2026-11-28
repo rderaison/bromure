@@ -75,8 +75,8 @@ pipeline {
         stage('Install Test Deps') {
             steps {
                 sh '''
-                    command -v socket > /dev/null 2>&1 || npm install -g @socketsecurity/cli
-                    cd Tests && socket npm ci
+                    cd Tests && node ../tools/check-release-age.mjs --min-hours 12 package-lock.json \
+                        && npm ci --no-audit --no-fund
                 '''
             }
         }

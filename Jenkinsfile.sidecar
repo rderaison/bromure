@@ -134,11 +134,7 @@ pipeline {
                 ]) {
                     sh '''
                         set -euo pipefail
-                        (cd tools && if [ -f package-lock.json ]; then \
-                                        npx --yes @socketsecurity/cli npm ci --silent; \
-                                     else \
-                                        npx --yes @socketsecurity/cli npm install --silent; \
-                                     fi)
+                        (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
                         node tools/release-upload.mjs \
                             --product bromure-sidecar \
                             --file "${WORKSPACE}/BromureSidecar-${SIDECAR_VERSION}.dmg" \

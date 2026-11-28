@@ -126,11 +126,11 @@ pipeline {
             steps {
                 sh '''
                     # Tests/ac-e2e.mjs uses only Node's standard library
-                    # (child_process, fetch), so socket npm ci is a no-op
+                    # (child_process, fetch), so npm ci is a no-op
                     # against the existing Tests/package-lock.json. Run it
                     # anyway so any future dep additions land deterministically.
-                    command -v socket > /dev/null 2>&1 || npm install -g @socketsecurity/cli
-                    cd Tests && socket npm ci
+                    cd Tests && node ../tools/check-release-age.mjs --min-hours 12 package-lock.json \
+                        && npm ci --no-audit --no-fund
                 '''
             }
         }

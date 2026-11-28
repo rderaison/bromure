@@ -1,6 +1,6 @@
 // Jenkinsfile.client-web — build the hosted Bromure Client (web-client/, served
 // at https://bromure.io/client/) and push its image `bromure-web-client`.
-// web-client/ci/web/Dockerfile: socket.dev-wrapped npm ci, unit tests, vite
+// web-client/ci/web/Dockerfile: age-gated npm ci, unit tests, vite
 // build with base /client/, then nginx-unprivileged on :8080 (CSP/COOP/nosniff
 // in ci/web/nginx.conf; Referrer-Policy and the /client route are the edge's).
 //
@@ -51,6 +51,7 @@ pipeline {
                         sha=$(git rev-parse --short=12 HEAD)
                         docker buildx build --platform linux/amd64 \
                             -f web-client/ci/web/Dockerfile \
+                            --build-context tools=tools \
                             -t "$image:${TAG:-latest}" -t "$image:$sha" \
                             --push web-client
                     '''

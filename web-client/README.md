@@ -31,7 +31,7 @@ how the port is organised and verified is in [PORTING.md](PORTING.md).
 ## Build
 
 ```bash
-npm ci        # through Socket: SOCKET_CLI_VIEW_ALL_RISKS=1 npx @socketsecurity/cli npm ci
+node ../tools/check-release-age.mjs --min-hours 12 package-lock.json && npm ci   # as CI does
 npm run build             # → dist/ (relative asset URLs: what Electron loads)
 npm run build:web         # → dist-web/ (absolute /client/ asset URLs: the hosted app)
 npm run build:hosted      # → bromure-client-web.tgz of dist-web/

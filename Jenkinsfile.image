@@ -74,22 +74,16 @@ pipeline {
 
         stage('Install release-tool deps') {
             steps {
-                // Same socket.dev-wrapped install as the release pipelines;
                 // tools/spaces-put.mjs needs @aws-sdk/client-s3 + lib-storage.
-                // `npm ci` hard-fails whenever package-lock.json lags a
-                // package.json edit — fall back to `npm install` so a lock
-                // refresh can never brick the weekly publish. (The install
-                // path also updates the lock in the workspace; committing a
-                // regenerated lock restores pure-ci.)
+                // The release pipelines' install: npm ci from the lockfile
+                // once tools/check-release-age.mjs has found every pinned
+                // version at least 12 h old. No `npm install` fallback: it
+                // would install versions nobody checked — a lock that lags
+                // package.json fails here, and the fix is committing a
+                // refreshed lock.
                 sh '''
                     set -euo pipefail
-                    (cd tools && if [ -f package-lock.json ]; then \
-                                    npx --yes @socketsecurity/cli npm ci --silent \
-                                        || { echo "npm ci failed (lock out of sync?) — falling back to npm install"; \
-                                             npx --yes @socketsecurity/cli npm install; }; \
-                                 else \
-                                    npx --yes @socketsecurity/cli npm install --silent; \
-                                 fi)
+                    (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
                 '''
             }
         }
