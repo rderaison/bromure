@@ -1167,6 +1167,13 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         if (liveSessionOnStage?.profileID ?? selectedID) == id, !browserPaneOpen, controller.state == .idle {
             // Opens the pane AND boots via showBrowser → setVisible(true).
             setBrowserPaneOpen(true, animated: true)
+            // …when it does. The pane can stay shut (a selected session
+            // that isn't on stage, its pane flag already set) or open only
+            // once the window is drawn, and the tool call then waited out
+            // its 90 s on a browser nobody started ("The browser didn't come
+            // up in time", E2E 28.1 on the headless CI Mac). Still idle:
+            // boot it here; the pane shows it whenever it opens.
+            if controller.state == .idle { controller.ensureRunning() }
             return
         }
         controller.ensureRunning()
