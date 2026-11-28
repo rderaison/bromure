@@ -6061,6 +6061,19 @@ public final class ProfileStore {
               fi
             fi
             if [ "$signal" != "start" ]; then
+              # One file per tab, and the host collects it about every half
+              # second: a report written before then replaces the last one
+              # unread. A turn's end or a question the host hasn't collected
+              # yet is let through first (bounded: Codex gives some hooks 3 s)
+              # -- the agent's next report (a PreToolUse `working`, a
+              # Notification) right after a `done` lost the done, and the
+              # task never left In Progress.
+              f="$d/agent-status-$idx.txt"
+              case "$(head -c 16 "$f" 2>/dev/null)" in
+                done*|needsInput*)
+                  n=0
+                  while [ -e "$f" ] && [ "$n" -lt 15 ]; do sleep 0.1; n=$((n + 1)); done ;;
+              esac
               { printf '%s\n%s' "$signal" "$sid"; [ -z "$ship" ] || printf '\n%s' "$ship"; } > "$d/.agent-status-$idx.tmp" 2>/dev/null \
                 && mv -f "$d/.agent-status-$idx.tmp" "$d/agent-status-$idx.txt" 2>/dev/null || true
             fi

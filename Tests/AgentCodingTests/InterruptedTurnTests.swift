@@ -55,12 +55,15 @@ struct InterruptedTurnTests {
         #expect(ac.contains("self.setTabAgentStatus(pid, index: w, status,\n                                       turnEnded: AgentStatus.endsTurn(signal: signal))"))
         let fn = try #require(ac.range(of: "func setTabAgentStatus(_ id: Profile.ID, index: Int, _ status: AgentStatus,\n                           turnEnded: Bool = true) {"))
         let body = String(ac[fn.upperBound...].prefix(4000))
-        // Every engine finish in the function sits behind `if turnEnded {`.
-        let finishes = body.components(separatedBy: "scheduledAutomationEngine.agentFinished(").count - 1
+        // Every engine finish in the function sits behind `if turnEnded {`:
+        // the engines are reached only through finishAgentTurn.
+        let finishes = body.components(separatedBy: "finishAgentTurn(id, index: index").count - 1
         let gated = body.components(separatedBy: "if turnEnded {\n").count - 1
         #expect(finishes == 2 && gated == 2)
-        for chunk in body.components(separatedBy: "scheduledAutomationEngine.agentFinished(").dropLast() {
+        for chunk in body.components(separatedBy: "finishAgentTurn(id, index: index").dropLast() {
             #expect(chunk.hasSuffix("if turnEnded {\n                    ") || chunk.hasSuffix("if turnEnded {\n            "))
         }
+        #expect(ac.components(separatedBy: "scheduledAutomationEngine.agentFinished(").count - 1 == 1)
+        #expect(ac.components(separatedBy: "codingTaskEngine.agentFinished(").count - 1 == 1)
     }
 }

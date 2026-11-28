@@ -2550,10 +2550,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // moves to Testing.
             if status == .done {
                 if turnEnded {
-                    scheduledAutomationEngine.agentFinished(
-                        profileID: id, worktreeBranch: tab.worktreeBranch)
-                    codingTaskEngine.agentFinished(
-                        profileID: id, worktreeBranch: tab.worktreeBranch)
+                    finishAgentTurn(id, index: index, branch: tab.worktreeBranch)
                 }
                 // A request or a reply held while this agent worked goes now.
                 delegationEngine.promptFreed(profileID: id, window: index)
@@ -2567,16 +2564,37 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // invisibly — the tab never closed and the card never moved.
         reportPushTransition(id, index: index, from: recorded ?? .done, to: status)
         headlessEntryCache[id]?.model.tabs.first(where: { $0.index == index })?.agentStatus = status
-        guard status == .done,
-              let tab = runningSessions[id]?.tabs.first(where: { $0.index == index })
-        else { return }
+        guard status == .done else { return }
+        // A tab neither roster lists yet (a turn that ended moments after
+        // the tab opened): still finished, its branch asked of the guest.
+        let tab = runningSessions[id]?.tabs.first(where: { $0.index == index })
         if turnEnded {
-            scheduledAutomationEngine.agentFinished(
-                profileID: id, worktreeBranch: tab.worktreeBranch)
-            codingTaskEngine.agentFinished(
-                profileID: id, worktreeBranch: tab.worktreeBranch)
+            finishAgentTurn(id, index: index, branch: tab?.worktreeBranch)
         }
-        delegationEngine.promptFreed(profileID: id, window: index)
+        if tab != nil { delegationEngine.promptFreed(profileID: id, window: index) }
+    }
+
+    /// A tab's turn ended: the automation run or coding task on its branch
+    /// finishes. A turn that ends moments after the tab opened can beat the
+    /// roster to it: the tab's branch isn't known here yet, and the finish
+    /// was dropped -- the task sat In Progress for good (E2E 26.2). Then the
+    /// window's own `@worktree` tag is asked of the guest's tmux.
+    private func finishAgentTurn(_ id: Profile.ID, index: Int, branch: String?) {
+        func finish(_ branch: String?) {
+            scheduledAutomationEngine.agentFinished(profileID: id, worktreeBranch: branch)
+            codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch)
+        }
+        guard branch == nil else { return finish(branch) }
+        Task { @MainActor [weak self] in
+            let out = try? await self?.guestExec(
+                profileID: id,
+                command: "tmux display-message -p -t bromure:\(index) '#{@worktree}' 2>/dev/null",
+                timeout: 8)
+            let tagged = out?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard self != nil, tagged.hasPrefix("wt/") else { return }
+            BACDebug.log("session", "turn ended in tab \(index) before the roster named its branch: \(tagged)")
+            finish(tagged)
+        }
     }
 
     /// Pop a VM out of the unified window into its own standalone window. The
