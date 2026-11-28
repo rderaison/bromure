@@ -9183,7 +9183,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 self.initProgress.error = error.localizedDescription
                 // The bake's NAT path can't be repaired mid-flight — we
                 // need to tear it down, kickstart vmnet, and start over.
-                // Same UX as the session-side network-healer prompt.
                 if case UbuntuImageError.noGuestNetwork = error {
                     await self.presentBakeNetworkHealerPrompt(force: force)
                 }
