@@ -1118,6 +1118,117 @@ struct HostNetworkInfoTests {
     }
 }
 
+// MARK: - LAN isolation rules (issue #17)
+
+@Suite("LANIsolationRules")
+struct LANIsolationRulesTests {
+    private static func ip(_ s: String) -> UInt32 { HostNetworkInfo.parseIPv4(s)! }
+
+    /// Home LAN 192.168.1.0/24 behind router .1, VMs on 192.168.65.0/24.
+    private static func rules(dns: [String] = ["192.168.1.1"],
+                              lanMask: UInt32 = 0xFFFF_FF00) -> LANIsolationRules {
+        LANIsolationRules(
+            vmnetGateway: ip("192.168.65.1"), vmnetSubnet: ip("192.168.65.0"), vmnetMask: 0xFFFF_FF00,
+            lanSubnet: ip("192.168.1.0") & lanMask, lanMask: lanMask,
+            hostGateway: ip("192.168.1.1"), dnsServers: Set(dns.map(ip)))
+    }
+
+    @Test("LAN hosts, peers and private ranges stay blocked; the internet does not")
+    func basics() {
+        let r = Self.rules()
+        #expect(r.allows(Self.ip("192.168.65.1"), dstPort: 53))
+        #expect(r.allows(Self.ip("192.168.1.1"), dstPort: 80))
+        #expect(!r.allows(Self.ip("192.168.1.20"), dstPort: 445))
+        #expect(!r.allows(Self.ip("192.168.65.7"), dstPort: 22))
+        #expect(!r.allows(Self.ip("10.0.0.5"), dstPort: 443))
+        #expect(r.allows(Self.ip("162.159.192.1"), dstPort: 2408))
+        #expect(r.allows(Self.ip("104.16.0.1"), dstPort: 443))
+    }
+
+    @Test("A public DNS server on the host is not limited to port 53 (WARP needs 1.1.1.1:443)")
+    func publicResolverUnrestricted() {
+        let r = Self.rules(dns: ["1.1.1.1", "1.0.0.1"])
+        #expect(r.allows(Self.ip("1.1.1.1"), dstPort: 53))
+        #expect(r.allows(Self.ip("1.1.1.1"), dstPort: 443))
+        #expect(r.allows(Self.ip("1.0.0.1"), dstPort: 853))
+    }
+
+    @Test("A LAN DNS server is reachable on port 53 only")
+    func lanResolverPort53Only() {
+        let r = Self.rules(dns: ["192.168.1.53", "10.1.2.3"])
+        #expect(r.allows(Self.ip("192.168.1.53"), dstPort: 53))
+        #expect(!r.allows(Self.ip("192.168.1.53"), dstPort: 80))
+        #expect(r.allows(Self.ip("10.1.2.3"), dstPort: 53))
+        #expect(!r.allows(Self.ip("10.1.2.3"), dstPort: 443))
+        #expect(r.denyReason(Self.ip("10.1.2.3"), dstPort: 443) == "DNS server, non-port-53")
+    }
+
+    @Test("A configured VPN endpoint on the LAN is let through, only on its port")
+    func vpnEndpointOnLAN() {
+        var r = Self.rules()
+        r.vpnEndpoints = [VPNEndpoint(ip: Self.ip("192.168.1.10"), port: 51820)]
+        #expect(r.allows(Self.ip("192.168.1.10"), dstPort: 51820))
+        #expect(r.allows(Self.ip("192.168.1.10"), dstPort: nil))   // ARP / ICMP
+        #expect(!r.allows(Self.ip("192.168.1.10"), dstPort: 22))
+        #expect(!r.allows(Self.ip("192.168.1.11"), dstPort: 51820))
+    }
+
+    @Test("An absurd detected-LAN mask doesn't block the whole internet")
+    func zeroMaskIgnored() {
+        let r = Self.rules(lanMask: 0)
+        #expect(r.allows(Self.ip("162.159.192.1"), dstPort: 2408))
+        #expect(!r.allows(Self.ip("192.168.1.20"), dstPort: 445))   // RFC 1918 still denied
+        #expect(LANIsolationRules.lanRuleApplies(mask: 0xFF00_0000))
+        #expect(!LANIsolationRules.lanRuleApplies(mask: 0xFE00_0000))
+    }
+}
+
+@Suite("VMPool.vpnEndpointAddresses")
+struct VPNEndpointAddressTests {
+    private static func ip(_ s: String) -> UInt32 { HostNetworkInfo.parseIPv4(s)! }
+
+    @Test("WireGuard literal IPv4 endpoint; hostnames and IPv6 skipped")
+    func wireGuard() {
+        var c = VMConfig()
+        c.vpnMode = .wireGuard
+        c.wireGuardConfig = """
+        [Peer]
+        Endpoint = 192.168.1.10:51820
+        [Peer]
+        Endpoint = vpn.example.com:51820
+        [Peer]
+        Endpoint = [fd00::1]:51820
+        """
+        #expect(VMPool.vpnEndpointAddresses(for: c) == [VPNEndpoint(ip: Self.ip("192.168.1.10"), port: 51820)])
+    }
+
+    @Test("OpenVPN remote with explicit, config-wide and default port")
+    func openVPN() {
+        var c = VMConfig()
+        c.vpnMode = .openVPN
+        c.openVPNConfig = "remote 10.0.0.1 1195 udp\nremote 10.0.0.2\nremote vpn.example.com 443\n"
+        #expect(VMPool.vpnEndpointAddresses(for: c) == [
+            VPNEndpoint(ip: Self.ip("10.0.0.1"), port: 1195),
+            VPNEndpoint(ip: Self.ip("10.0.0.2"), port: 1194),
+        ])
+        c.openVPNConfig = "port 443\nremote 10.0.0.2\n"
+        #expect(VMPool.vpnEndpointAddresses(for: c) == [VPNEndpoint(ip: Self.ip("10.0.0.2"), port: 443)])
+    }
+
+    @Test("IKEv2 literal server gets IKE + NAT-T; WARP gets nothing")
+    func ikev2AndWarp() {
+        var c = VMConfig()
+        c.vpnMode = .ikev2
+        c.ikev2Server = "172.16.5.5"
+        #expect(VMPool.vpnEndpointAddresses(for: c) == [
+            VPNEndpoint(ip: Self.ip("172.16.5.5"), port: 500),
+            VPNEndpoint(ip: Self.ip("172.16.5.5"), port: 4500),
+        ])
+        c.vpnMode = .cloudflareWarp
+        #expect(VMPool.vpnEndpointAddresses(for: c).isEmpty)
+    }
+}
+
 // MARK: - NetworkFilter Port Parsing Tests
 
 @Suite("NetworkFilter.parsePortRanges")
