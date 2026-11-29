@@ -30,18 +30,41 @@ struct UntilStopRulesTests {
         #expect(UntilStopRules.atLaunch("allow tcp a.com:443", heldElsewhere: false) == nil)
     }
 
-    @Test("at a boot, an until-stop rule still on ends, unless it was given for this boot")
+    @Test("at a boot, an until-stop rule still on ends, but one given for this boot")
     func atBoot() throws {
-        let ended = try #require(UntilStopRules.atBoot(Self.rules, grantedForThisBoot: false))
+        let ended = try #require(UntilStopRules.atBoot(Self.rules, keep: []))
         #expect(try !untilStopOn(ended))
-        #expect(UntilStopRules.atBoot(Self.rules, grantedForThisBoot: true) == nil)
+        #expect(UntilStopRules.atBoot(Self.rules, keep: ["allow tcp api.example.com:443"]) == nil)
+        // Only the rule given is kept: a leftover beside it ends.
+        let two = Self.rules + "\nallow tcp leftover.example.com:443 #@until=stop"
+        let kept = try #require(UntilStopRules.atBoot(two, keep: ["allow tcp api.example.com:443"]))
+        #expect(UntilStopRules.untilStopRules(kept) == ["allow tcp api.example.com:443"])
+    }
+
+    @Test("the next boot keeps only rules a commit turned on while no VM of the workspace ran anywhere")
+    func keptForNextBoot() {
+        let leftover = "allow tcp leftover.example.com:443 #@until=stop"
+        let given = leftover + "\nallow tcp new.example.com:443 #@until=stop"
+        // Given while idle: kept; the leftover already on before isn't.
+        #expect(UntilStopRules.keptForNextBoot([], previous: leftover, new: given, idle: true)
+            == ["allow tcp new.example.com:443"])
+        // While the other process has it open (or it runs here): nothing kept.
+        #expect(UntilStopRules.keptForNextBoot([], previous: leftover, new: given, idle: false).isEmpty)
+        // A sweep's rewrite that keeps the leftover on gives nothing.
+        #expect(UntilStopRules.keptForNextBoot([], previous: leftover, new: leftover + "\n", idle: true).isEmpty)
+        // A kept rule switched off (or removed) since isn't kept.
+        #expect(UntilStopRules.keptForNextBoot(["allow tcp new.example.com:443"], previous: given,
+                                               new: leftover, idle: true).isEmpty)
+        // An earlier grant stays through a later commit that keeps it on.
+        #expect(UntilStopRules.keptForNextBoot(["allow tcp new.example.com:443"], previous: given,
+                                               new: given, idle: false) == ["allow tcp new.example.com:443"])
     }
 
     @Test("an until-stop rule is noticed only when on")
-    func grants() {
-        #expect(UntilStopRules.grantsUntilStop(Self.rules))
-        #expect(!UntilStopRules.grantsUntilStop("allow tcp always.example.com:443"))
-        #expect(!UntilStopRules.grantsUntilStop("not a rule #@until=stop ((("))
+    func untilStopRules() {
+        #expect(UntilStopRules.untilStopRules(Self.rules) == ["allow tcp api.example.com:443"])
+        #expect(UntilStopRules.untilStopRules("allow tcp always.example.com:443").isEmpty)
+        #expect(UntilStopRules.untilStopRules("not a rule #@until=stop (((").isEmpty)
     }
 
     private func src(_ path: String) throws -> String {
@@ -77,5 +100,8 @@ struct UntilStopRulesTests {
         let fw = try src("Sources/AgentCoding/FirewallRuleActions.swift")
         #expect(!fw.contains("didLaunchSweep"))
         #expect(!fw.contains("runningSessions[p.id] == nil"))
+        // A grant counts for the next boot only when the other process
+        // doesn't have the workspace open.
+        #expect(fw.contains("&& !WorkspaceLease.heldElsewhere(profileID, dir: store.profileDirectory(for: p))"))
     }
 }

@@ -439,9 +439,10 @@ extension Notification.Name {
     /// off — and the connections it allowed are cut — at that instant, not
     /// up to a sweep interval later.
     static var expiryTimer: Timer?
-    /// Workspaces given an "until the workspace stops" rule by this process
-    /// while stopped: meant for their next boot, which keeps it.
-    static var untilStopForNextBoot: Set<UUID> = []
+    /// The "until the workspace stops" rules this process gave a workspace
+    /// while no VM of it ran anywhere, by rule: meant for its next boot,
+    /// which keeps those -- only those.
+    static var untilStopForNextBoot: [UUID: Set<String>] = [:]
 }
 
 /// When "until the workspace stops" rules end, besides the stop itself
@@ -461,16 +462,34 @@ enum UntilStopRules {
 
     /// At a boot, once it holds the workspace's lease: an until-stop rule
     /// still on belongs to a VM that's gone (a crash of either process
-    /// left it), unless it was given while the workspace was stopped, for
-    /// this boot. nil: nothing changes.
-    static func atBoot(_ rules: String, grantedForThisBoot: Bool, now: Date = Date()) -> String? {
-        grantedForThisBoot ? nil : EgressPolicy.sweeping(rules, now: now, workspaceStopped: true)
+    /// left it), but those in `keep`: given while the workspace was
+    /// stopped, for this boot. nil: nothing changes.
+    static func atBoot(_ rules: String, keep: Set<String>, now: Date = Date()) -> String? {
+        guard rules.contains("#@"), var p = try? EgressPolicy.parse(rules) else { return nil }
+        var changed = p.disableExpired(now: now)
+        for i in p.rules.indices where p.rules[i].untilStop && !keep.contains(p.rules[i].text) {
+            p.rules[i].enabled = false
+            p.rules[i].untilStop = false
+            changed = true
+        }
+        return changed ? p.serialize() : nil
     }
 
-    /// Whether `rules` have an until-stop rule on.
-    static func grantsUntilStop(_ rules: String) -> Bool {
-        guard rules.contains("#@until=stop"), let p = try? EgressPolicy.parse(rules) else { return false }
-        return p.rules.contains { $0.untilStop && $0.enabled }
+    /// The until-stop rules on in `rules`, by rule text.
+    static func untilStopRules(_ rules: String) -> Set<String> {
+        guard rules.contains("#@until=stop"), let p = try? EgressPolicy.parse(rules) else { return [] }
+        return Set(p.rules.filter { $0.untilStop && $0.enabled }.map(\.text))
+    }
+
+    /// What the next boot keeps after a commit from `previous` to `new`:
+    /// what it kept, and -- only when no VM of the workspace runs anywhere
+    /// (`idle`) -- the until-stop rules this commit turned on; never one
+    /// `new` no longer has on. A rule already on before (a crash leftover)
+    /// isn't given by this commit.
+    static func keptForNextBoot(_ kept: Set<String>, previous: String, new: String, idle: Bool) -> Set<String> {
+        let now = untilStopRules(new)
+        let given = idle ? now.subtracting(untilStopRules(previous)) : []
+        return kept.union(given).intersection(now)
     }
 }
 
@@ -540,14 +559,14 @@ extension ACAppDelegate {
         // into them rule by rule instead of dropping them.
         NotificationCenter.default.post(name: .bromureFirewallRulesChanged, object: profileID,
                                         userInfo: ["rules": text, "previous": previous])
-        // Given while stopped: an until-stop rule is for the next boot.
-        if session == nil && !diskInUse(profileID) {
-            if UntilStopRules.grantsUntilStop(text) {
-                FirewallSweep.untilStopForNextBoot.insert(profileID)
-            } else {
-                FirewallSweep.untilStopForNextBoot.remove(profileID)
-            }
-        }
+        // Given while no VM of it runs anywhere: an until-stop rule is for
+        // the next boot. Not while the other process has it open -- that
+        // VM's rule ends with it, or with the next boot if it crashed.
+        let idle = session == nil && !diskInUse(profileID)
+            && !WorkspaceLease.heldElsewhere(profileID, dir: store.profileDirectory(for: p))
+        let kept = UntilStopRules.keptForNextBoot(FirewallSweep.untilStopForNextBoot[profileID] ?? [],
+                                                  previous: previous, new: text, idle: idle)
+        FirewallSweep.untilStopForNextBoot[profileID] = kept.isEmpty ? nil : kept
         scheduleNextFirewallExpiry()
         return .changed
     }
@@ -638,12 +657,14 @@ extension ACAppDelegate {
     /// a VM that's gone ends, in the saved rules and in `profile` (what the
     /// boot applies) -- unless it was given for this boot.
     @MainActor func endStaleUntilStopRules(booting profile: inout Profile) {
-        let forThisBoot = FirewallSweep.untilStopForNextBoot.remove(profile.id) != nil
+        let keep = FirewallSweep.untilStopForNextBoot.removeValue(forKey: profile.id) ?? []
         if let saved = profiles.first(where: { $0.id == profile.id }),
-           let text = UntilStopRules.atBoot(saved.egressRules, grantedForThisBoot: forThisBoot) {
+           let text = UntilStopRules.atBoot(saved.egressRules, keep: keep) {
             commitFirewallRules(text, profileID: profile.id)
         }
-        if let text = UntilStopRules.atBoot(profile.egressRules, grantedForThisBoot: forThisBoot) {
+        // (That commit ran with the disk in use: it planted nothing.)
+        FirewallSweep.untilStopForNextBoot[profile.id] = nil
+        if let text = UntilStopRules.atBoot(profile.egressRules, keep: keep) {
             NSLog("[bromure-ac] firewall: '\(profile.name)' boots: until-stop rules a gone VM left on end")
             profile.egressRules = text
         }
@@ -651,7 +672,7 @@ extension ACAppDelegate {
 
     /// The workspace stopped: its "until the workspace stops" rules end.
     @MainActor func endUntilStopFirewallRules(for profileID: UUID) {
-        FirewallSweep.untilStopForNextBoot.remove(profileID)
+        FirewallSweep.untilStopForNextBoot[profileID] = nil
         guard let p = profiles.first(where: { $0.id == profileID }),
               let text = EgressPolicy.sweeping(p.egressRules, now: Date(), workspaceStopped: true)
         else { return }
