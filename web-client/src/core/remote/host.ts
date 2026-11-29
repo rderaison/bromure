@@ -34,6 +34,9 @@ export interface HostCallbacks {
   pin: (host: HostTarget, fingerprint: string) => void;
   clientKey: () => Promise<ClientKey>;
   publicKeyLine: () => Promise<string>;
+  /** The connection stopped: answer its prompts still waiting (no), so a
+   *  connect suspended on one fails instead of waiting forever. */
+  cancelPrompts?: () => void;
 }
 
 type Listener = () => void;
@@ -93,6 +96,7 @@ export class RemoteHost {
 
   stop() {
     this.stopped = true;
+    this.cb.cancelPrompts?.();
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.streamGen++;
     this.conn?.close();

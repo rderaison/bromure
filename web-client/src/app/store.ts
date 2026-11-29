@@ -54,10 +54,14 @@ export async function publicKeyLine() {
 export function connectionFor(target: HostTarget): RemoteHost {
   let h = live.get(target.id);
   if (h) return h;
+  // This connection's prompts are its own: stopped, it answers them
+  // (a later connection to the same host has its own).
+  const owner = {};
   h = new RemoteHost(target, {
-    confirmHostKey: (info, t) => hostTrust.confirm(info, t),
-    hostKeyChanged: (info, t) => hostTrust.changed(info, t),
-    askPassword: (t, attempt) => hostTrust.password(t, attempt),
+    confirmHostKey: (info, t) => hostTrust.confirm(info, t, owner),
+    hostKeyChanged: (info, t) => hostTrust.changed(info, t, owner),
+    askPassword: (t, attempt) => hostTrust.password(t, attempt, owner),
+    cancelPrompts: () => hostTrust.cancel(owner),
     pin: (t, fp) => {
       const s = savedHosts.all().find(x => x.id === t.id);
       if (s) savedHosts.upsert({ ...s, pinnedFingerprint: fp });

@@ -77,8 +77,10 @@ export function ConnectScreen() {
   const current = useRef<{ target: Target; release: () => void; displayName: string } | null>(null);
   const presetPassword = useRef<string | null>(null);
   const passwordAsked = useRef(false);
-  const prompt = useSyncExternalStore(hostTrust.subscribe, hostTrust.current);
-  const ours = prompt && current.current && prompt.host.id === current.current.target.id ? prompt : null;
+  // The connection being driven's own prompt, wherever it is in the queue
+  // (another host's may be ahead of it).
+  const pending = useSyncExternalStore(hostTrust.subscribe, hostTrust.pending);
+  const ours = (current.current && pending.find(x => x.host.id === current.current!.target.id)) || null;
 
   useEffect(() => account.watch(), []);
   useEffect(() => () => { current.current?.release(); }, []);

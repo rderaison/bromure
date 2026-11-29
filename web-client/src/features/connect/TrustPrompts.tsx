@@ -105,11 +105,14 @@ export function ClientKeySheet({ onClose }: { onClose: () => void }) {
 // ── sheets for unclaimed prompts ─────────────────────────────────────────
 
 export function TrustPrompts() {
-  const p = useSyncExternalStore(hostTrust.subscribe, hostTrust.current);
+  const pending = useSyncExternalStore(hostTrust.subscribe, hostTrust.pending);
   useSyncExternalStore(l => { claimListeners.add(l); return () => { claimListeners.delete(l); }; }, () => claimVersion);
   const [showKey, setShowKey] = useState(false);
   if (showKey) return <ClientKeySheet onClose={() => setShowKey(false)} />;
-  if (!p || claimed.has(p.host.id)) return null;
+  // The oldest prompt the connect window doesn't handle itself; the next
+  // one shows once it's answered.
+  const p = pending.find(x => !claimed.has(x.host.id));
+  if (!p) return null;
   const name = p.host.name;
   if (p.kind === 'password') {
     return (
