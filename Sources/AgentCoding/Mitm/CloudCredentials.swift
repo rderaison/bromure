@@ -803,14 +803,17 @@ public final class ExecCredentialPoller {
         // we let the proxy's runtime swap-map carry the latest value
         // by appending; old entries with the same fake get
         // overwritten by the lookup-by-fake nature of the swap.
-        var entries = swapper.entries(for: profileID)
         // The entry as the map has it (consent gate, header, paths), with the
         // new token. One the map no longer has (the kubeconfig was removed)
-        // isn't put back.
-        guard let prior = entries.first(where: { $0.fake == fake && $0.host == host }) else { return }
-        entries.removeAll { $0.fake == fake && $0.host == host }
-        entries.append(prior.withReal(real))
-        swapper.setMap(TokenMap(entries: entries), for: profileID)
+        // isn't put back. Atomic: a mint or a refresh landing meanwhile is
+        // kept (`updateMap`).
+        swapper.updateMap(for: profileID) { current in
+            var entries = current
+            guard let prior = entries.first(where: { $0.fake == fake && $0.host == host }) else { return nil }
+            entries.removeAll { $0.fake == fake && $0.host == host }
+            entries.append(prior.withReal(real))
+            return entries
+        }
     }
 }
 

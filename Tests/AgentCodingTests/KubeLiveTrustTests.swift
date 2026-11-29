@@ -394,7 +394,10 @@ struct LiveRefreshPlaceholderTests {
         let live = try #require(src.range(of: "func pushLiveCredentials("))
         let body = src[live.upperBound...].prefix(6000)
         #expect(body.contains("reusingExec: engine.kubeExecContexts(for: profile.id)"))
-        #expect(body.contains("TokenMap.liveMerge(fresh: fresh.entries"))
+        // Merged into the map as it is at that moment (atomically: a mint
+        // landing meanwhile is kept).
+        #expect(body.contains("engine.swapper.updateMap(for: profile.id) {"))
+        #expect(body.contains("TokenMap.liveMerge(fresh: freshEntries, current: $0)"))
         #expect(body.contains("refs: OnePasswordRefresher.refs(in: fresh.entries)"))
     }
 }
