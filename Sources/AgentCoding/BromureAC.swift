@@ -2523,7 +2523,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// (an interrupt, a session end, an idle notification -- see
     /// `AgentStatus.endsTurn`): the tab shows it, no run or task finishes.
     /// `reportedBranch`: the branch the hook read from its own pane as the
-    /// turn ended, for a tab no roster has named yet.
+    /// turn ended. It wins over the roster's: a tab closed since gave its
+    /// index to the next, which the roster already lists on its own branch.
     func setTabAgentStatus(_ id: Profile.ID, index: Int, _ status: AgentStatus,
                            turnEnded: Bool = true, reportedBranch: String? = nil) {
         // Always on the session too: a workspace the fat client drives has no
@@ -2552,7 +2553,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // moves to Testing.
             if status == .done {
                 if turnEnded {
-                    finishAgentTurn(id, index: index, branch: tab.worktreeBranch ?? reportedBranch)
+                    finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch)
                 }
                 // A request or a reply held while this agent worked goes now.
                 delegationEngine.promptFreed(profileID: id, window: index)
@@ -2571,18 +2572,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // the tab opened): still finished, on the branch the hook reported.
         let tab = runningSessions[id]?.tabs.first(where: { $0.index == index })
         if turnEnded {
-            finishAgentTurn(id, index: index, branch: tab?.worktreeBranch ?? reportedBranch)
+            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch)
         }
         if tab != nil { delegationEngine.promptFreed(profileID: id, window: index) }
     }
 
     /// A tab's turn ended: the automation run or coding task on its branch
-    /// finishes. A turn that ends moments after the tab opened can beat the
-    /// roster to it (E2E 26.2): then the branch is the one the hook read from
-    /// its own pane as the turn ended. Not asked of the guest afterwards by
-    /// window index -- a tab that closed meanwhile gives its index to the
-    /// next, and that tab's still-running run or task was finished (Finding
-    /// CWE-362). No branch: nothing finishes.
+    /// finishes. The branch is the one the hook read from its own pane as
+    /// the turn ended, else the roster's (an older hook). Never what sits at
+    /// the window index later: a tab that closed meanwhile gives its index
+    /// to the next, and that tab's still-running run or task was finished
+    /// (Finding CWE-362). No branch: nothing finishes.
     private func finishAgentTurn(_ id: Profile.ID, index: Int, branch: String?) {
         guard let branch else {
             BACDebug.log("session", "turn ended in tab \(index) with no branch known: nothing finished")

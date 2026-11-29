@@ -132,5 +132,8 @@ struct StatusHookQueueTests {
         #expect(!body.contains("guestExec"))
         #expect(!ac.contains("'#{@worktree}' 2>/dev/null\",\n                timeout: 8)"))
         #expect(ac.contains("reportedBranch: w == index ? AgentStatus.reportedWorktree(signal: signal) : nil"))
+        // The hook's branch wins over the roster's tab at that index.
+        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch)"))
+        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch)"))
     }
 }
