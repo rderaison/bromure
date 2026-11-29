@@ -68,10 +68,14 @@ make -s -j"$(nproc)" -C lib >"$WORK/make.log" 2>&1 || { tail -40 "$WORK/make.log
 
 SO=$(readlink -f lib/.libs/libcurl.so.4)
 [ -f "$SO" ] || die "no libcurl.so.4 built"
+# The dynamic symbols, read once: `objdump -T | grep -q` fails under pipefail
+# when grep stops at the first match and objdump, still writing, gets SIGPIPE
+# (exit 141: symbols that are there read as missing, about 1 build in 30).
+SYMS=$(objdump -T "$SO")
 # What Foundation imports: the CURL_OPENSSL_4 version.
-objdump -T "$SO" | grep -q 'CURL_OPENSSL_4' || die "libcurl.so.4 carries no CURL_OPENSSL_4 symbols"
+grep -q 'CURL_OPENSSL_4' <<<"$SYMS" || die "libcurl.so.4 carries no CURL_OPENSSL_4 symbols"
 # Runs on Ubuntu 24.04: no symbol from a newer glibc than 2.39.
-newest=$(objdump -T "$SO" | grep -o 'GLIBC_[0-9.]*' | sort -t. -k2,2n -k3,3n -u | tail -1)
+newest=$(grep -o 'GLIBC_[0-9.]*' <<<"$SYMS" | sort -t. -k2,2n -k3,3n -u | tail -1)
 [ "$(printf '%s\n' "$newest" GLIBC_2.39 | sort -t. -k2,2n -k3,3n | tail -1)" = GLIBC_2.39 ] \
     || die "libcurl needs $newest: newer than Ubuntu 24.04's glibc 2.39"
 # The library's own protocol list (curl_version_info), where it runs.

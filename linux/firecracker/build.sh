@@ -83,8 +83,11 @@ ln -sfn "/usr/include/$ARCH-linux-gnu/asm" "$INC/asm"
 # runtime library is enough.
 LIB=$SRC/build/bromure-lib
 mkdir -p "$LIB"
-if ! ldconfig -p | grep -q 'libseccomp\.so '; then
-    so=$(ldconfig -p | sed -n 's/.*libseccomp\.so\.2 .*=> //p' | head -1)
+# The cache read once: `ldconfig -p | grep -q` fails under pipefail when grep
+# stops early and ldconfig gets SIGPIPE.
+LDCACHE=$(ldconfig -p)
+if ! grep -q 'libseccomp\.so ' <<<"$LDCACHE"; then
+    so=$(sed -n 's/.*libseccomp\.so\.2 .*=> //p' <<<"$LDCACHE" | head -1)
     [ -n "$so" ] || die "libseccomp.so.2 not found"
     ln -sfn "$so" "$LIB/libseccomp.so"
 fi
