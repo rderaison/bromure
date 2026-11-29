@@ -168,7 +168,9 @@ step "resources"
 install -d -m 755 "$L/resources"
 tar -C "$ROOT/Sources/AgentCoding/Resources" -cf - . | tar -C "$L/resources" --no-same-owner -xf -
 [ -e "$L/resources/catalog.json" ] || die "the resources didn't copy"
-for f in bromure-agentd.py bromure-attestd.py bromure-strict.py bromure-sandboxd sentry-dist/src/bromure_sentry.c setup.sh; do
+# shell-agent.py: the meta share carries it, as macOS's (Daemon.stageShellAgent).
+install -m 755 "$ROOT/Sources/SandboxEngine/Resources/vm-setup/scripts/shell-agent.py" "$L/resources/vm-setup/shell-agent.py"
+for f in bromure-agentd.py shell-agent.py bromure-attestd.py bromure-strict.py bromure-sandboxd sentry-dist/src/bromure_sentry.c setup.sh; do
   [ -e "$L/resources/vm-setup/$f" ] || die "the guest scripts didn't copy ($f)"
 done
 

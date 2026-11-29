@@ -41,7 +41,7 @@ extension Daemon {
             await dropAbandonedEphemeral(saved.id)
             return r
         }
-        return ControlResponse(201, ["id": .string(id), "shortId": .string(String(id.prefix(8))),
+        return ControlResponse(201, ["id": .string(Self.wireID(id)), "shortId": .string(String(id.prefix(8))),
                                      "name": .string(saved.name), "tool": .string(saved.tool.rawValue),
                                      "detached": true])
     }

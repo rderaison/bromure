@@ -280,7 +280,8 @@ struct DaemonTests {
 
         #expect(try w.cli("vm", "run", "--name", "h1").0 == 0)
         let id = try #require(try w.vm("h1")?["id"]?.stringValue)
-        let dir = w.root + "/state/bromure-ac/vms/" + id
+        // The record keeps the id lowercase (its directory); /vms sends macOS's.
+        let dir = w.root + "/state/bromure-ac/vms/" + id.lowercased()
         var st = stat()
         #expect(stat(dir + "/home.img", &st) == 0 && st.st_size == 16 << 30 && st.st_blocks < 1024,
                 "a sparse 16 GiB home.img")
@@ -702,7 +703,7 @@ struct DaemonTests {
         #expect(FileManager.default.fileExists(atPath: w.root + "/state/bromure-ac/profiles/" + id + "/profile.json"),
                 "saved through ProfileStore in the state dir")
         #expect(try w.vm("p1")?["state"]?.stringValue == "stopped", "its VM is registered, not booted")
-        #expect(try w.vm("p1")?["id"]?.stringValue == id.lowercased(), "with the profile's id")
+        #expect(try w.vm("p1")?["id"]?.stringValue == id, "with the profile's id, as macOS spells it")
 
         let list = try await api.request("GET", "/profiles")
         guard case .array(let rows)? = list.body?["profiles"] else { Issue.record("no profiles array"); return }

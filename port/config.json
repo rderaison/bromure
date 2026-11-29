@@ -863,20 +863,8 @@
       "reason": "screen-only: renders macOS windows to PNG (a debug hook)"
     },
     {
-      "id": "ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (\"POST\", \"/debug/editor\"):",
-      "reason": "screen-only: drives macOS's profile editor window (a debug hook)"
-    },
-    {
       "id": "ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (\"POST\", \"/debug/fatclient\"):",
       "reason": "screen-only: drives macOS's fat-client windows (a debug hook)"
-    },
-    {
-      "id": "ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (\"POST\", \"/detect/prompt-injection\"):",
-      "reason": "debug-only (BROMURE_DEBUG_CLAUDE): runs the detectors on posted text; Linux's detectors run in the proxy and its tests"
-    },
-    {
-      "id": "ACAutomationServer.static runDetection(text: String, kind: String)",
-      "reason": "debug-only (BROMURE_DEBUG_CLAUDE): see /detect/prompt-injection"
     },
     {
       "id": "ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (\"POST\", \"/connector\"):",

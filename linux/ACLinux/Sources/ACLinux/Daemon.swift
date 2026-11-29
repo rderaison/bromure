@@ -751,9 +751,11 @@ public actor Daemon {
             return await agentSessionCommand(id, parts[1], req.body)
         case ("POST", "/debug/sign-in-sim"): return await signInSimulator(req.body)
         case ("POST", "/scripting"): return await scripting(req.body)
+        case ("POST", "/debug/editor"): return await debugEditor(req.body)
+        case ("POST", "/detect/prompt-injection"): return await detectPromptInjection(req.body)
         case ("GET", "/profiles"): return listProfiles()
         case ("POST", "/profiles"): return await createProfile(req.body)
-        case ("GET", "/vms"): return listVMs()
+        case ("GET", "/vms"): return await listVMs()
         case ("POST", "/vms"): return await createVMRoute(req.body)
         case (let m, let p) where p.hasPrefix("/vms/"): return await vmRoute(m, p, req.body)
         case ("GET", "/remote"): return await remoteStatus()
@@ -950,6 +952,9 @@ public actor Daemon {
     // @port ACAppDelegate.automationVMList() h=3ee9a916e8df7fdc @d3ebbda2
     func vmEntry(_ rec: VMRecord) -> JSONValue {
         guard case .object(var o) = rec.json else { return rec.json }
+        // macOS's id: the workspace's UUID as Foundation spells it
+        // (uppercase); a client matches it to /profiles' id as is.
+        o["id"] = .string(Self.wireID(rec.id))
         o["attached"] = false                         // no attached pane on Linux
         if rec.state == .running, let t = bootClock[rec.id] {
             let d = ContinuousClock.now - t
@@ -1096,16 +1101,7 @@ public actor Daemon {
         let all = records
         let workspaceRows = await workspaceRows(all.filter { !$0.managed })
         // Each tab's hook status, as macOS's automationVMList gives it.
-        let vms: [JSONValue] = all.filter { $0.state == .running || $0.state == .starting }.map { rec in
-            guard case .object(var o) = vmEntry(rec), case .array(let tabs)? = o["tabs"],
-                  let id = UUID(uuidString: rec.id) else { return vmEntry(rec) }
-            o["tabs"] = .array(tabs.map { tab in
-                guard case .object(var t) = tab, let i = tab["index"]?.numberValue.map({ Int($0) }) else { return tab }
-                t["agentStatus"] = .string(statuses[id]?[i] ?? AgentStatus.done.rawValue)
-                return .object(t)
-            })
-            return .object(o)
-        }
+        let vms: [JSONValue] = all.filter { $0.state == .running || $0.state == .starting }.map { vmEntry($0, statuses: statuses) }
         let body: [String: JSONValue] = [
             "version": 1, "hostKind": "linux",
             "build": .object(BuildInfo.dictionary.mapValues { .string($0) }),
@@ -1130,10 +1126,31 @@ public actor Daemon {
 
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", "/vms"): h=b80678b83121852e @f127f8ab
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListVMs h=66bfdf0f62a8d55c @d3ebbda2
-    func listVMs() -> ControlResponse {
+    func listVMs() async -> ControlResponse {
+        let statuses = await MainActor.run { LinuxSessionHost.shared?.tabStatuses() ?? [:] }
+        let mine = records.map { vmEntry($0, statuses: statuses) }
         let machines = JSONValue(foundation: MachineLinkHub.shared.stateAdditions().vms) ?? .array([])
-        guard case .array(let more) = machines else { return ControlResponse(200, ["vms": .array(records.map(vmEntry))]) }
-        return ControlResponse(200, ["vms": .array(records.map(vmEntry) + more)])
+        guard case .array(let more) = machines else { return ControlResponse(200, ["vms": .array(mine)]) }
+        return ControlResponse(200, ["vms": .array(mine + more)])
+    }
+
+    /// A VM's id as the control API sends it: macOS's, the workspace's UUID
+    /// as Foundation spells it (uppercase), whatever case the record keeps.
+    // @port-skip linux-only: VM records keep lowercase ids (paths); macOS's wire ids are Profile.ID.uuidString
+    static func wireID(_ id: String) -> String { UUID(uuidString: id)?.uuidString ?? id }
+
+    /// A VM's entry with each tab's hook status, as macOS's automationVMList
+    /// gives it (both /state's and /vms' tabs): done when none came in.
+    // @port-skip linux-only: see vmEntry (macOS: automationVMList's tab rows)
+    func vmEntry(_ rec: VMRecord, statuses: [UUID: [Int: String]]) -> JSONValue {
+        guard case .object(var o) = vmEntry(rec), case .array(let tabs)? = o["tabs"],
+              let id = UUID(uuidString: rec.id) else { return vmEntry(rec) }
+        o["tabs"] = .array(tabs.map { tab in
+            guard case .object(var t) = tab, let i = tab["index"]?.numberValue.map({ Int($0) }) else { return tab }
+            t["agentStatus"] = .string(statuses[id]?[i] ?? AgentStatus.done.rawValue)
+            return .object(t)
+        })
+        return .object(o)
     }
 
     /// Whether a new VM may not have `cid`: another record has it, or has
@@ -1234,7 +1251,7 @@ public actor Daemon {
         do {
             try registry.upsert(rec)
             if boot { try await launch(&rec) }
-            return ControlResponse(201, ["id": .string(id), "shortId": .string(rec.shortId),
+            return ControlResponse(201, ["id": .string(Self.wireID(id)), "shortId": .string(rec.shortId),
                                          "name": .string(name), "tool": .null, "detached": true])
         } catch {
             CIDAllocator.shared.release(cid)
@@ -1874,7 +1891,7 @@ public actor Daemon {
 
     // @port UbuntuSandboxVM.start() h=343c52a5aa429cc0 @132bb730
     // @port UbuntuSandboxVM.restore() h=fe3ded51f1b8091c @d7bd69f5
-    // partial: the meta share is restaged file by file each launch, not emptied first; the home is always ext4 (no virtiofs or migrate home); agentd alone (its five predecessors and the welcome text have no guest reader); no ssh/ copy (keys are signed through the SSH agent); no X11 markers
+    // partial: the meta share is restaged file by file each launch, not emptied first; the home is always ext4 (no virtiofs or migrate home); agentd and shell-agent.py (the other four predecessors and the welcome text have no guest reader); no ssh/ copy (keys are signed through the SSH agent); no X11 markers
     // @port SessionDisk.MitmSessionAssets.init(caCertificatePEM: String, bridgeScriptURL: URL, awsCredsHelperURL: URL?, claudeTokenAgentURL: URL?, codexTokenAgentURL: URL?, shellAgentURL: URL?, loopbackRelayAgentURL: URL?, agentdURL: URL?) h=0bbb00048673d166 @e81ff085
     // @port SessionDisk.prepareMetadataShare(forRestore: Bool) h=7b416687326c6cad @d7bd69f5
     // @port SessionDisk.var homeAttachMode h=896ac6c0ec07ab75 @e81ff085
@@ -1900,6 +1917,7 @@ public actor Daemon {
         // A cold boot: a snapshot left behind (a suspend cut short) is spent.
         if restoreFrom == nil { try? fm.removeItem(atPath: snapshotDir(rec.id)) }
         try Self.stageAgentd(config.agentdPath, into: dir + "/meta")
+        try Self.stageShellAgent(into: dir + "/meta")
         BootTrace.mark("bromure-" + rec.shortId, "agentd staged")
         try Self.writeTerminalGraphicsMarker(in: dir + "/meta", allowed: Self.terminalGraphicsAllowed())
         try Self.writeVirtiofsTagMarkers(["bromure-meta", "bromure-outbox"] + shareFolders(rec).indices.map({ "share-\($0 + 1)" }),

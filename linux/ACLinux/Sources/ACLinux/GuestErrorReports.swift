@@ -75,6 +75,24 @@ extension Daemon {
         guard chmod(dest, 0o755) == 0 else { throw MachineError.io("chmod \(dest)", errno) }
     }
 
+    /// shell-agent.py into the meta share, as macOS's prepareMetadataShare
+    /// copies MitmSessionAssets.shellAgentURL there (0755, every launch):
+    /// the package's resources/vm-setup copy, else the source tree's.
+    /// Skipped when neither is there (the share's other files still go).
+    // @port-skip linux-only: the shell-agent.py step of SessionDisk.prepareMetadataShare (see its claim on launchVM)
+    static func stageShellAgent(into meta: String) throws {
+        let source = URL(fileURLWithPath: #filePath)   // .../linux/ACLinux/Sources/ACLinux/GuestErrorReports.swift
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/SandboxEngine/Resources/vm-setup/scripts/shell-agent.py").path
+        let candidates = [acResourceBundle.bundlePath + "/vm-setup/shell-agent.py", source]
+        guard let src = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else { return }
+        let dest = meta + "/shell-agent.py"
+        let new = try Data(contentsOf: URL(fileURLWithPath: src))
+        if FileManager.default.contents(atPath: dest) != new { try new.write(to: URL(fileURLWithPath: dest), options: .atomic) }
+        guard chmod(dest, 0o755) == 0 else { throw MachineError.io("chmod \(dest)", errno) }
+    }
+
     /// The operator's opt-in to guest terminal graphics (`terminal.allowGraphics`,
     /// default off): agentd lets tmux pass kitty-graphics escapes through.
     // partial: this user's defaults on the server (the client's own ghostty config decides what it renders)
