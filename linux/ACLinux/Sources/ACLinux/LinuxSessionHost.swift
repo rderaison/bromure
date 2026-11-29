@@ -573,7 +573,14 @@ final class LinuxSessionHost: AgentSessionHost {
     /// Unknown here (macOS reads it from the attached pane's chat view).
     // partial: always nil (unknown) - no attached pane on a server
     // @port ACAppDelegate.chatIsWorking(profileID: Profile.ID, window: Int) h=f17e81e275853616 @8b218a94
-    func chatIsWorking(profileID: Profile.ID, window: Int) -> Bool? { nil }
+    // partial: the workspace's roster (tabs.txt) and its hook statuses (macOS: the session pane's live model)
+    // @port SessionPane.chatIsWorking(window: Int) h=1de400ff5bfd3445 @f2305a908
+    func chatIsWorking(profileID: Profile.ID, window: Int) -> Bool? {
+        // Nothing to go by before agentd's roster: a held message waits.
+        guard let model = tabsModel(for: profileID), model.rosterLive,
+              let tab = model.tabs.first(where: { $0.index == window }) else { return nil }
+        return tab.agentStatus == .working
+    }
 
     // partial: tmux kill-window in the guest instead of the pane close
     // @port ACAppDelegate.requestCloseTab(index: Int, profileID: Profile.ID) h=ea34b9ff2191933e @8b218a94
