@@ -4504,6 +4504,18 @@ for n, c in enumerate(calls, 1):
     }
     return lines;
   }
+  // On a failure that's about which tab a session is on: its record, the
+  // guest's tabs, and what the stub agent saw.
+  async function sessionDiag(vmID, sid) {
+    const r = await sessionRec(sid);
+    const pick = r && { windowIndex: r.windowIndex, launchDisplay: r.launchDisplay, title: r.title,
+                        launchBaselineIndex: r.launchBaselineIndex, agentAlive: r.agentAlive,
+                        agentTranscriptID: r.agentTranscriptID, launchingSince: r.launchingSince,
+                        lastError: r.lastError };
+    const tabs = await gx(vmID, "tmux list-windows -t bromure -F '#{window_index} #{@display} #{pane_current_command}' 2>/dev/null; true");
+    const log = (await stubLog(vmID)).slice(-15);
+    return `\n  record: ${JSON.stringify(pick)}\n  tmux windows:\n${tabs.trim()}\n  stub log (last 15):\n${log.join("\n")}`;
+  }
   const inWindow = (lines, w) => lines.filter((l) => l.startsWith(`start w${w} `) || l.startsWith(`line w${w} `));
 
   // Put a session on stage (sessions-first `selectSession`) — the ui-shot
@@ -4594,8 +4606,11 @@ for n, c in enumerate(calls, 1):
             assertEq(rec.cwd, F1, "session cwd is not the folder it was started in");
             assertEq(rec.tool, "claude");
             assert(rec.launchDisplay, "no launchDisplay recorded at launch");
-            assertEq(await tabDisplay(vm.id, rec.windowIndex), rec.launchDisplay,
-                     "the bound tab isn't the one launched for this session (@display mismatch)");
+            const shown = await tabDisplay(vm.id, rec.windowIndex);
+            if (shown !== rec.launchDisplay) {
+              throw new Error(`the bound tab isn't the one launched for this session (@display mismatch: ` +
+                              `tab ${rec.windowIndex} shows "${shown}")${await sessionDiag(vm.id, s1)}`);
+            }
             // A folder that didn't exist is created — as a git repository.
             await gx(vm.id, `test -d ${guestPath(F1)}/.git`);
             const live = await waitRec(s1, (x) => x.agentAlive === true && !!x.agentTranscriptID, 40);
@@ -4748,7 +4763,12 @@ for n, c in enumerate(calls, 1):
           assert(await waitRec(sb, (x) => !!x.agentTranscriptID, 40), "B's transcript never got pinned");
         });
 
-        if (sa && sb) {
+        if (sa && sb && REMOTE_SERVER) {
+          // 30.2–30.6 drive the SERVER's own beautified view (transcript-
+          // history, compose, card): a remote server has no windows.
+          console.log("  \x1b[33mSKIP\x1b[0m  30.2–30.6 the beautified view (remote-server mode: the server has no windows)");
+          skipped += 5;
+        } else if (sa && sb) {
           await test("30.2 the beautified view mounts on the session's OWN transcript", async () => {
             const st = await beautifiedOn(sa, FA, { minItems: 2 });
             assert(st && typeof st.path === "string" && st.path.includes(FA),
@@ -4911,7 +4931,9 @@ for n, c in enumerate(calls, 1):
           A = { id: a.id, w: ra.windowIndex };
           B = { id: b.id, w: rb.windowIndex };
           // Notices are typed only into a tab the probe has seen the agent in.
-          assert(await waitRec(A.id, (x) => x.agentAlive === true, 40), "A's agent never read as alive");
+          if (!(await waitRec(A.id, (x) => x.agentAlive === true, 40))) {
+            throw new Error(`A's agent never read as alive${await sessionDiag(vm.id, A.id)}`);
+          }
           assert(await waitRec(B.id, (x) => x.agentAlive === true, 40), "B's agent never read as alive");
           for (const [sid, nick] of [[A.id, NA], [B.id, NB]]) {
             const r = await dbg("nickname", { id: sid, nickname: nick });
@@ -5154,7 +5176,8 @@ for n, c in enumerate(calls, 1):
                        `session ${i} serves the wrong transcript`);
               }
               // The chat each one shows is its own folder's conversation.
-              for (let i = 0; i < 2; i++) {
+              // (The SERVER's beautified view: a remote server has no windows.)
+              for (let i = 0; i < 2 && !REMOTE_SERVER; i++) {
                 const st = await beautifiedOn(recs[i].id, specs[i].folder, { minItems: 2 });
                 assert(st && typeof st.path === "string" && st.path.includes(specs[i].folder)
                        && !st.path.includes(specs[1 - i].folder),
