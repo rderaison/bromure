@@ -777,7 +777,7 @@ struct TraceList: ParsableCommand {
     @Argument(help: "Filter to one VM/workspace (id or name).") var workspace: String?
     @Option(name: .long, help: "Max rows (default 50).") var limit: Int = 50
 
-    // @port TraceList.run() h=14cd745880b173bc @dd6d27ed
+    // @port TraceList.run() h=d84cd2158936ae1b @8157d1001
     func run() throws {
         let client = RemoteMenuClient()
         guard client.isAgentRunning() else { print("No bromure-ac agent running."); return }
@@ -801,7 +801,7 @@ struct TraceList: ParsableCommand {
                   + pad(String(r["status"] as? Int ?? 0), 7)
                   + pad(kb(r["requestBytes"] as? Int ?? 0), 8)
                   + pad(kb(r["responseBytes"] as? Int ?? 0), 8)
-                  + pad("\(r["latencyMs"] as? Int ?? Int(r["latencyMs"] as? Double ?? 0))ms", 8)
+                  + pad("\(r["latencyMs"] as? Int ?? (r["latencyMs"] as? Double).flatMap { Int(exactly: $0.rounded()) } ?? 0)ms", 8)
                   + flags.joined(separator: " "))
         }
         if recs.count > limit { print("… \(recs.count - limit) more (use --limit).") }

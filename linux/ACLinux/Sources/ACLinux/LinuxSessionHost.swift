@@ -265,7 +265,7 @@ final class LinuxSessionHost: AgentSessionHost {
     /// new turn means no dialog waits any more. `turnEnded` false: a done
     /// that is only the agent idle at its prompt (an interrupt, a session
     /// end, an idle notification): the tab shows it, no run or task finishes.
-    // @port ACAppDelegate.setTabAgentStatus(_: Profile.ID, index: Int, _: AgentStatus, turnEnded: Bool) h=122def8726c0a46e @5f46a841
+    // @port ACAppDelegate.setTabAgentStatus(_: Profile.ID, index: Int, _: AgentStatus, turnEnded: Bool) h=69222f0a750daeb8 @8157d1001
     func setTabAgentStatus(_ id: UUID, index: Int, _ status: AgentStatus, turnEnded: Bool = true) {
         guard let store = SessionStores.shared?.sessions else { return }
         let before = agentStatus[id]?[index]
@@ -276,18 +276,53 @@ final class LinuxSessionHost: AgentSessionHost {
         // The phone's needs-input push (macOS: the detached session's path,
         // from the recorded status).
         reportPushTransition(id, index: index, from: before ?? .done, to: status)
-        guard let tab = tabsModel(for: id)?.tabs.first(where: { $0.index == index }) else { return }
-        tab.agentStatus = status
+        let tab = tabsModel(for: id)?.tabs.first(where: { $0.index == index })
+        tab?.agentStatus = status
+        guard status == .done else { return }
         // A finished tab may be an automation run (its transcript is saved,
-        // its tab closed) or a coding task, which moves to Testing.
-        if status == .done, let stores = SessionStores.shared {
-            if turnEnded {
-                stores.automationEngine?.agentFinished(profileID: id, worktreeBranch: tab.worktreeBranch)
-                stores.codingTaskEngine?.agentFinished(profileID: id, worktreeBranch: tab.worktreeBranch)
-            }
-            // A request or a reply held while this agent worked goes now.
-            stores.delegationEngine?.promptFreed(profileID: id, window: index)
+        // its tab closed) or a coding task, which moves to Testing. A tab
+        // the roster doesn't list yet (a turn that ended moments after the
+        // tab opened) is still finished, its branch asked of the guest.
+        if turnEnded { finishAgentTurn(id, index: index, branch: tab?.worktreeBranch) }
+        // A request or a reply held while this agent worked goes now.
+        if tab != nil { SessionStores.shared?.delegationEngine?.promptFreed(profileID: id, window: index) }
+    }
+
+    /// A tab's turn ended: the automation run or coding task on its branch
+    /// finishes. A turn that ends before the roster names the tab's branch
+    /// had its finish dropped (the task sat In Progress for good): then the
+    /// window's own `@worktree` tag is asked of the guest's tmux.
+    // @port ACAppDelegate.finishAgentTurn(_: Profile.ID, index: Int, branch: String?) h=3ea3f7e641daaa27 @8157d1001
+    /// `askGuest`: runs a command in the workspace (tests stand in for the guest).
+    func finishAgentTurn(_ id: UUID, index: Int, branch: String?,
+                         askGuest: (@MainActor (String) async -> String?)? = nil) {
+        func finish(_ branch: String?) {
+            SessionStores.shared?.automationEngine?.agentFinished(profileID: id, worktreeBranch: branch)
+            SessionStores.shared?.codingTaskEngine?.agentFinished(profileID: id, worktreeBranch: branch)
         }
+        guard branch == nil else { return finish(branch) }
+        Task { @MainActor [weak self] in
+            let command = Self.worktreeTagCommand(index)
+            let out: String?
+            if let askGuest { out = await askGuest(command) }
+            else { out = try? await self?.guestExec(profileID: id, command: command, timeout: 8) }
+            guard self != nil, let tagged = Self.worktreeTag(out) else { return }
+            BACDebug.log("session", "turn ended in tab \(index) before the roster named its branch: \(tagged)")
+            finish(tagged)
+        }
+    }
+
+    /// The tmux window's `@worktree` tag, read in the guest.
+    // @port-skip linux-only: finishAgentTurn's guest command, split out for its test
+    nonisolated static func worktreeTagCommand(_ index: Int) -> String {
+        "tmux display-message -p -t bromure:\(index) '#{@worktree}' 2>/dev/null"
+    }
+
+    /// The branch that read names: a task's or a session's own (`wt/…`), or nil.
+    // @port-skip linux-only: finishAgentTurn's read of the tag, split out for its test
+    nonisolated static func worktreeTag(_ out: String?) -> String? {
+        let tagged = out?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return tagged.hasPrefix("wt/") ? tagged : nil
     }
 
     /// ACAppDelegate.isReply: a turn ended, or the agent started asking.

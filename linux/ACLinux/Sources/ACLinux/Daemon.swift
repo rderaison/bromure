@@ -1516,7 +1516,7 @@ public actor Daemon {
     // @port ACAppDelegate.whileHoldingDisk(_: Profile.ID, _: ()async->Void) h=66286a4f5ecf53b6 @d3ebbda2
     // partial: start, launch and launchVM. No model-download gate (MLX), no window/pane, no virtiofs home migration
     // partial: no base-image chooser on Linux, so a workspace's baseImageUpgradeAcceptedFor (set by macOS's chooser) isn't acted on here: the drift offer only skips it
-    // @port ACAppDelegate.launch(_: Profile, detached: Bool, freshBootFallback: Bool, remoteInitiated: Bool, preflightResolved: Bool, unattended: Bool, quiet: Bool, kimiProvisioned: Bool) h=90a907091a48be15 @d7bd69f51
+    // @port ACAppDelegate.launch(_: Profile, detached: Bool, freshBootFallback: Bool, remoteInitiated: Bool, preflightResolved: Bool, unattended: Bool, quiet: Bool, kimiProvisioned: Bool) h=700ae51c0d29d6fc @8157d1001
     // partial: the `starting` set (starting.insert) instead of BootsInFlight.begin
     // @port BootsInFlight.begin(_: UUID) h=2184acaea508c831 @22b7d4bb
     // partial: defer { starting.remove } in start
