@@ -4175,7 +4175,7 @@
 "This Mac and other Macs whose agents run natively — not sandboxed" = "Dieser Mac und andere Macs, deren Agenten nativ laufen – nicht abgeschottet";
 "New session on %@" = "Neue Sitzung auf %@";
 "Manage Agents…" = "Agenten verwalten …";
-"Turn Off This Mac…" = "„Dieser Mac“ ausschalten …";
+"Stop Using This Mac…" = "„Dieser Mac“ nicht mehr verwenden …";
 "Remove from Fleet…" = "Aus der Flotte entfernen …";
 "Install a coding agent…" = "Einen Coding-Agenten installieren …";
 "This build doesn't include Bromure Sidecar." = "Dieser Build enthält Bromure Sidecar nicht.";
@@ -4183,9 +4183,9 @@
 "This Mac isn’t ready yet" = "„Dieser Mac“ ist noch nicht bereit";
 "Turn on “Run agents directly on this Mac” in Settings › This Mac first." = "Schalten Sie zuerst „Agenten direkt auf diesem Mac ausführen“ unter Einstellungen › Dieser Mac ein.";
 "Bromure is still starting its agent host on this Mac. Try again in a moment." = "Bromure startet noch seinen Agenten-Host auf diesem Mac. Versuchen Sie es gleich noch einmal.";
-"Turn off This Mac?" = "„Dieser Mac“ ausschalten?";
+"Stop running agents on This Mac?" = "Keine Agenten mehr auf „Dieser Mac“ ausführen?";
 "This Mac leaves the sidebar and new sessions start only in VMs. Agents already running on this Mac keep running in the background; they come back here when you turn This Mac on again in Settings › This Mac." = "„Dieser Mac“ verschwindet aus der Seitenleiste, und neue Sitzungen starten nur noch in VMs. Bereits laufende Agenten auf diesem Mac laufen im Hintergrund weiter; sie erscheinen wieder, wenn Sie „Dieser Mac“ unter Einstellungen › Dieser Mac wieder einschalten.";
-"Turn Off" = "Ausschalten";
+"Stop Using" = "Nicht mehr verwenden";
 "Can't reach %@ right now." = "%@ ist gerade nicht erreichbar.";
 "%@ runs a Bromure Sidecar too old to manage its agents from here. Update it, or use its menu’s Manage Agents…." = "Auf %@ läuft ein Bromure Sidecar, das zu alt ist, um seine Agenten von hier aus zu verwalten. Aktualisieren Sie es oder verwenden Sie „Agenten verwalten …“ in seinem Menü.";
 "Coding Agents on %@" = "Coding-Agenten auf %@";

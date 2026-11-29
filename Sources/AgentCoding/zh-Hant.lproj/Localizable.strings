@@ -4178,7 +4178,7 @@
 "This Mac and other Macs whose agents run natively — not sandboxed" = "此 Mac 以及其他以原生方式執行代理程式的 Mac——沒有沙盒";
 "New session on %@" = "在 %@ 上新增工作階段";
 "Manage Agents…" = "管理代理程式…";
-"Turn Off This Mac…" = "關閉「此 Mac」…";
+"Stop Using This Mac…" = "停止使用「此 Mac」…";
 "Remove from Fleet…" = "從機群中移除…";
 "Install a coding agent…" = "安裝程式設計代理程式…";
 "This build doesn't include Bromure Sidecar." = "此版本不包含 Bromure Sidecar。";
@@ -4186,9 +4186,9 @@
 "This Mac isn’t ready yet" = "「此 Mac」尚未就緒";
 "Turn on “Run agents directly on this Mac” in Settings › This Mac first." = "請先在「設定 › 此 Mac」中開啟「直接在此 Mac 上執行代理程式」。";
 "Bromure is still starting its agent host on this Mac. Try again in a moment." = "Bromure 仍在此 Mac 上啟動其代理程式主機。請稍後再試。";
-"Turn off This Mac?" = "關閉「此 Mac」?";
+"Stop running agents on This Mac?" = "停止在「此 Mac」上執行代理程式?";
 "This Mac leaves the sidebar and new sessions start only in VMs. Agents already running on this Mac keep running in the background; they come back here when you turn This Mac on again in Settings › This Mac." = "「此 Mac」會從側邊欄移除,新的工作階段只會在 VM 中啟動。此 Mac 上已在執行的代理程式會在背景繼續執行;在「設定 › 此 Mac」中重新開啟後,它們會回到這裡。";
-"Turn Off" = "關閉";
+"Stop Using" = "停止使用";
 "Can't reach %@ right now." = "目前無法連線到 %@。";
 "%@ runs a Bromure Sidecar too old to manage its agents from here. Update it, or use its menu’s Manage Agents…." = "%@ 執行的 Bromure Sidecar 版本太舊,無法從這裡管理其代理程式。請更新它,或使用其選單中的「管理代理程式…」。";
 "Coding Agents on %@" = "%@ 上的程式設計代理程式";

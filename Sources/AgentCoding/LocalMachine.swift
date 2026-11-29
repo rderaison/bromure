@@ -302,12 +302,12 @@ extension ACAppDelegate {
                                  call: { [weak m] meth, p, b in await m?.control(meth, p, b, timeout: 30) })
     }
 
-    /// "Turn Off This Mac…": said plainly what stops and what doesn't.
+    /// "Stop Using This Mac…": said plainly what stops and what doesn't.
     func confirmTurnOffThisMac(on window: NSWindow?) {
         let alert = NSAlert()
-        alert.messageText = NSLocalizedString("Turn off This Mac?", comment: "This Mac")
+        alert.messageText = NSLocalizedString("Stop running agents on This Mac?", comment: "This Mac")
         alert.informativeText = NSLocalizedString("This Mac leaves the sidebar and new sessions start only in VMs. Agents already running on this Mac keep running in the background; they come back here when you turn This Mac on again in Settings › This Mac.", comment: "This Mac")
-        alert.addButton(withTitle: NSLocalizedString("Turn Off", comment: "This Mac"))
+        alert.addButton(withTitle: NSLocalizedString("Stop Using", comment: "This Mac"))
         alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
         let apply: (NSApplication.ModalResponse) -> Void = { resp in
             guard resp == .alertFirstButtonReturn else { return }

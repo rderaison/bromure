@@ -4175,7 +4175,7 @@
 "This Mac and other Macs whose agents run natively — not sandboxed" = "この Mac と、エージェントがネイティブに動作するほかの Mac(サンドボックスなし)";
 "New session on %@" = "%@ で新規セッション";
 "Manage Agents…" = "エージェントを管理…";
-"Turn Off This Mac…" = "「この Mac」をオフにする…";
+"Stop Using This Mac…" = "「この Mac」の使用をやめる…";
 "Remove from Fleet…" = "フリートから削除…";
 "Install a coding agent…" = "コーディングエージェントをインストール…";
 "This build doesn't include Bromure Sidecar." = "このビルドには Bromure Sidecar が含まれていません。";
@@ -4183,9 +4183,9 @@
 "This Mac isn’t ready yet" = "「この Mac」はまだ準備ができていません";
 "Turn on “Run agents directly on this Mac” in Settings › This Mac first." = "先に「設定 › この Mac」で「エージェントをこの Mac で直接実行」をオンにしてください。";
 "Bromure is still starting its agent host on this Mac. Try again in a moment." = "Bromure はこの Mac でエージェントホストを起動中です。しばらくしてからもう一度お試しください。";
-"Turn off This Mac?" = "「この Mac」をオフにしますか?";
+"Stop running agents on This Mac?" = "「この Mac」でエージェントを実行するのをやめますか?";
 "This Mac leaves the sidebar and new sessions start only in VMs. Agents already running on this Mac keep running in the background; they come back here when you turn This Mac on again in Settings › This Mac." = "「この Mac」はサイドバーから消え、新しいセッションは VM でのみ開始されます。この Mac で実行中のエージェントはバックグラウンドで動き続け、「設定 › この Mac」で再びオンにするとここに戻ります。";
-"Turn Off" = "オフにする";
+"Stop Using" = "使用をやめる";
 "Can't reach %@ right now." = "現在 %@ に接続できません。";
 "%@ runs a Bromure Sidecar too old to manage its agents from here. Update it, or use its menu’s Manage Agents…." = "%@ の Bromure Sidecar は古すぎるため、ここからエージェントを管理できません。アップデートするか、そのメニューの「エージェントを管理…」を使用してください。";
 "Coding Agents on %@" = "%@ のコーディングエージェント";

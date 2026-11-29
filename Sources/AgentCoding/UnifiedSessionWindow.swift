@@ -5486,7 +5486,7 @@ private struct NativeMachineSection: View {
                 Divider()
                 if isThisMac {
                     Button { onAction(.turnOff) } label: {
-                        Label(NSLocalizedString("Turn Off This Mac…", comment: "native machine"), systemImage: "power")
+                        Label(NSLocalizedString("Stop Using This Mac…", comment: "native machine"), systemImage: "minus.circle")
                     }
                 } else {
                     Button(role: .destructive, action: onRemove) {
@@ -5596,7 +5596,7 @@ private struct ThisMacPlaceholderRow: View {
                 Label(NSLocalizedString("Try Again", comment: "native machine"), systemImage: "arrow.clockwise")
             }
             Button { onAction(.turnOff) } label: {
-                Label(NSLocalizedString("Turn Off This Mac…", comment: "native machine"), systemImage: "power")
+                Label(NSLocalizedString("Stop Using This Mac…", comment: "native machine"), systemImage: "minus.circle")
             }
         }
     }

@@ -4177,7 +4177,7 @@
 "This Mac and other Macs whose agents run natively — not sandboxed" = "Este Mac y otros Mac cuyos agentes se ejecutan de forma nativa, sin aislamiento";
 "New session on %@" = "Nueva sesión en %@";
 "Manage Agents…" = "Gestionar agentes…";
-"Turn Off This Mac…" = "Desactivar Este Mac…";
+"Stop Using This Mac…" = "Dejar de usar Este Mac…";
 "Remove from Fleet…" = "Quitar de la flota…";
 "Install a coding agent…" = "Instalar un agente de programación…";
 "This build doesn't include Bromure Sidecar." = "Esta compilación no incluye Bromure Sidecar.";
@@ -4185,9 +4185,9 @@
 "This Mac isn’t ready yet" = "Este Mac aún no está listo";
 "Turn on “Run agents directly on this Mac” in Settings › This Mac first." = "Primero activa «Ejecutar agentes directamente en este Mac» en Ajustes › Este Mac.";
 "Bromure is still starting its agent host on this Mac. Try again in a moment." = "Bromure aún está iniciando su anfitrión de agentes en este Mac. Vuelve a intentarlo en un momento.";
-"Turn off This Mac?" = "¿Desactivar Este Mac?";
+"Stop running agents on This Mac?" = "¿Dejar de ejecutar agentes en Este Mac?";
 "This Mac leaves the sidebar and new sessions start only in VMs. Agents already running on this Mac keep running in the background; they come back here when you turn This Mac on again in Settings › This Mac." = "Este Mac sale de la barra lateral y las nuevas sesiones solo empiezan en VM. Los agentes que ya se ejecutan en este Mac siguen en segundo plano; vuelven aquí cuando actives de nuevo Este Mac en Ajustes › Este Mac.";
-"Turn Off" = "Desactivar";
+"Stop Using" = "Dejar de usar";
 "Can't reach %@ right now." = "No se puede contactar con %@ en este momento.";
 "%@ runs a Bromure Sidecar too old to manage its agents from here. Update it, or use its menu’s Manage Agents…." = "%@ ejecuta un Bromure Sidecar demasiado antiguo para gestionar sus agentes desde aquí. Actualízalo o usa «Gestionar agentes…» en su menú.";
 "Coding Agents on %@" = "Agentes de programación en %@";
