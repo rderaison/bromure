@@ -7,6 +7,10 @@ import { contextBridge, ipcRenderer } from 'electron';
 // script runs, so it precedes this document's own tcp calls.
 ipcRenderer.send('tcp:reset');
 
+// Baked in by electron/build.mjs (electron/buildInfo.mjs).
+declare const __BROMURE_VERSION__: string;
+declare const __BROMURE_BUILD_ID__: string;
+
 const tcpListeners: Array<(id: number, kind: string, data?: Uint8Array, message?: string) => void> = [];
 ipcRenderer.on('tcp:event', (_e, id, kind, data, message) => { for (const l of tcpListeners) l(id, kind, data, message); });
 const acceptListeners: Array<(listenerID: number, socketID: number) => void> = [];
@@ -14,7 +18,8 @@ ipcRenderer.on('tcp:accept', (_e, lid, id) => { for (const l of acceptListeners)
 
 contextBridge.exposeInMainWorld('bromureElectron', {
   platform: process.platform,
-  appVersion: process.env.npm_package_version ?? '',
+  appVersion: __BROMURE_VERSION__,
+  buildID: __BROMURE_BUILD_ID__,
   tcpOpen: (host: string, port: number) => ipcRenderer.invoke('tcp:open', host, port),
   tcpWrite: (id: number, data: Uint8Array) => ipcRenderer.send('tcp:write', id, data),
   tcpClose: (id: number) => ipcRenderer.send('tcp:close', id),
