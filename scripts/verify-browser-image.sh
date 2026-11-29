@@ -7,9 +7,9 @@
 #   boot      bromure verify-image: the disk must boot to the root serial
 #             prompt — proves kernel, initramfs, rootfs and systemd.
 #   browsers  bromure verify-browsers: apply the catalog postinstall (Google
-#             Chrome, WARP) exactly as end-user installs do — through the
-#             provisioner when <image-dir> carries one — then boot a
-#             Chromium session and a Chrome session through the real VMPool
+#             Chrome, Brave, WARP) exactly as end-user installs do — through
+#             the provisioner when <image-dir> carries one — then boot a
+#             Chromium, a Chrome and a Brave session through the real VMPool
 #             path and require each browser to come up. Gates the incident
 #             where a published image booted fine but Chrome wouldn't install
 #             and Chromium wouldn't start.

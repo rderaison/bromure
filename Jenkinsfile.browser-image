@@ -27,9 +27,9 @@
 //
 // The freshly built image is boot-checked on an APFS clone
 // (bromure verify-image) and then browser-checked on a disposable copy
-// (bromure verify-browsers: catalog postinstall → Google Chrome, then a
-// Chromium session and a Chrome session must each bring their browser
-// up) before anything is uploaded, and the newly published catalog +
+// (bromure verify-browsers: catalog postinstall → Google Chrome + Brave,
+// then a Chromium, a Chrome and a Brave session must each bring their
+// browser up) before anything is uploaded, and the newly published catalog +
 // artifacts are smoke-tested from the CDN before the previous build's
 // objects are deleted.
 pipeline {
@@ -172,9 +172,9 @@ pipeline {
         stage('Verify browsers') {
             steps {
                 // bromure verify-browsers on a disposable copy: apply the
-                // catalog postinstall (Google Chrome, WARP) exactly as
-                // end-user installs do, then boot a Chromium session and a
-                // Chrome session through the real VMPool path and require
+                // catalog postinstall (Google Chrome, Brave, WARP) exactly
+                // as end-user installs do, then boot a Chromium, a Chrome
+                // and a Brave session through the real VMPool path and require
                 // each browser to come up (DevTools answering from the
                 // expected binary, with a page open). We once shipped an
                 // image that passed the boot check while Chrome wouldn't

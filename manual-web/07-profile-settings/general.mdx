@@ -18,7 +18,7 @@ The **General** category ("Basic profile settings") holds a profile's identity a
 |---|---|
 | **Profile Name** | The name shown in the profile chip, the **File** menu, the window title (**Bromure — *name***) and the settings window's title. |
 | **Default Profile** | Preselects this profile in the **Start a Browser Session** window instead of the one you used last. Only one profile can be the default: turning it on here moves it from any other. It applies at once (no need to **Save**) and is the same setting as [Settings › General › Open New Windows With](../08-app-settings/general.mdx#open-new-windows-with) and the profile chip's **Open New Windows with “*name*”**. Default: off (the last-used profile is preselected). |
-| **Browser** | Which browser the session runs: **Chromium** (default) or **Google Chrome**. Locked once the profile has saved browsing data (see below). |
+| **Browser** | Which browser the session runs: **Chromium** (default), **Google Chrome** or **Brave**. Locked once the profile has saved browsing data (see below). |
 | **Retain Browsing Data** | Keeps bookmarks, history, cookies and passwords between sessions on a disk of the profile's own. Off: everything is erased when you close the window. Default: off for a profile with factory settings, but on for profiles you create with **File › New Profile…**; off for the built-in **Private Browsing** profile. |
 | **Delete Browsing Data…** | Permanently erases the profile's saved data. Shown only when **Retain Browsing Data** is on and the profile has saved data. |
 | **Window Color** | A colored border around the browser window, so you can tell profiles apart at a glance: **None**, **Blue**, **Red**, **Green**, **Orange**, **Purple**, **Pink**, **Teal** or **Gray**. The color also tints the profile chip and the dots in the profile menus. **File › New Profile…** suggests the first color no other profile uses. |
@@ -30,11 +30,13 @@ A change to the browser, **Retain Browsing Data**, home page or language applies
 
 ## Browser
 
-Both browsers are installed in the Bromure image; the profile decides which one a session launches. **Google Chrome** is required for Google Workspace management ([Enterprise](enterprise.mdx)).
+All three browsers are installed in the Bromure image; the profile decides which one a session launches. **Google Chrome** is required for Google Workspace management ([Enterprise](enterprise.mdx)).
+
+**Brave** runs with Brave Shields on, and with its Tor windows, crypto wallet, Brave Rewards, Brave VPN, Leo assistant and usage pings turned off: Tor windows would bypass the profile's proxy, VPN and DNS filtering, and the rest has no use in a disposable session.
 
 A profile's saved browsing data belongs to the browser that wrote it, so once a persistent profile has data the **Browser** menu is disabled with the note "This profile's saved browsing data was created by *Chromium*. Delete the profile data below to switch browsers." To switch, click **Delete Browsing Data…**, then reopen the settings window: the menu is enabled again.
 
-If you switch a profile to **Chromium** while it has a Google Workspace enrollment token, the app shows **Managed browsing requires Google Chrome**. See [Enterprise](enterprise.mdx#google-workspace-management).
+If you switch a profile to **Chromium** or **Brave** while it has a Google Workspace enrollment token, the app shows **Managed browsing requires Google Chrome**. See [Enterprise](enterprise.mdx#google-workspace-management).
 
 ## Retain Browsing Data
 

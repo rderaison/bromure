@@ -387,7 +387,7 @@ Values are text. Booleans accept `true`, `1` or `yes` for on; anything else is o
 | Area | Keys |
 |---|---|
 | Identity | `name`, `color` (a color name or `none`), `comments` |
-| General | `homePage`, `browser` (`chromium`, `chrome`), `persistent`, `locale` (a locale code, or `system`) |
+| General | `homePage`, `browser` (`chromium`, `chrome`, `brave`), `persistent`, `locale` (a locale code, or `system`) |
 | Performance | `gpu`, `webgl`, `zeroCopy`, `smoothScrolling` |
 | Media | `audio`, `audioVolume` (0–100), `webcam`, `microphone`, `webcamDeviceID`, `microphoneDeviceID`, `speakerDeviceID` |
 | File transfer | `canUpload`, `canDownload`, `virusTotalEnabled`, `virusTotalAPIKey`, `blockThreats`, `blockUnscannable` |
@@ -472,7 +472,7 @@ These are used to build and verify the images published on `dl.bromure.io`. You 
 |---|---|
 | `bromure init-foss-image --output DIR` | Builds the redistributable image and its boot files into `DIR`. |
 | `bromure verify-image --disk PATH --kernel PATH --initrd PATH [--timeout SECONDS]` | Boots an image copy and waits for it to reach a login prompt (default timeout 300 seconds). |
-| `bromure verify-browsers --dir DIR [--browser-timeout SECONDS] [--skip-postinstall] [--browsers chromium chrome]` | Installs Google Chrome on a copy of an image, then checks that Chromium and Chrome both start (default 180 seconds each). |
+| `bromure verify-browsers --dir DIR [--browser-timeout SECONDS] [--skip-postinstall] [--browsers chromium chrome brave]` | Installs Google Chrome and Brave on a copy of an image, then checks that Chromium, Chrome and Brave each start (default 180 seconds each). |
 | `bromure build-provisioner --output DIR` | Builds the tools used to customize images. Hidden from `--help`. |
 
 ## Related chapters

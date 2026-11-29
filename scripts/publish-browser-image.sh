@@ -36,8 +36,8 @@
 #      clones — the published artifacts stay pristine):
 #        boot      — bromure verify-image: reaches the root serial prompt.
 #        browsers  — bromure verify-browsers: catalog postinstall (Google
-#                    Chrome) applies, then a Chromium session and a Chrome
-#                    session each bring their browser up.
+#                    Chrome, Brave) applies, then a Chromium, a Chrome and a
+#                    Brave session each bring their browser up.
 #   3. Compress + upload the artifacts (disk, kernel, initrd, provisioner
 #      pair) under browser-images/<uuid>/.
 #   4. Download the previous img-catalog.json (for the retired uuid).

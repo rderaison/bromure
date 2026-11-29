@@ -65,7 +65,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 /// browser dropdown. There is no SF Symbol for either browser, so we
 /// draw the shared logo geometry (three 120° ring segments around a
 /// cored disc) with Canvas — blue shades for Chromium, red/green/yellow
-/// with the blue core for Chrome — and rasterize once via ImageRenderer
+/// with the blue core for Chrome, orange shades for Brave — and
+/// rasterize once via ImageRenderer
 /// so the images survive the NSMenu bridge.
 @MainActor
 enum BrowserGlyph {
@@ -86,6 +87,11 @@ enum BrowserGlyph {
                       Color(red: 0.10, green: 0.62, blue: 0.28),
                       Color(red: 0.98, green: 0.74, blue: 0.02)]
             core = Color(red: 0.26, green: 0.52, blue: 0.96)
+        case .brave:
+            colors = [Color(red: 0.98, green: 0.33, blue: 0.13),
+                      Color(red: 1.00, green: 0.50, blue: 0.18),
+                      Color(red: 0.84, green: 0.22, blue: 0.08)]
+            core = Color(red: 1.00, green: 0.62, blue: 0.30)
         }
         let renderer = ImageRenderer(content: glyph(segments: colors, core: core))
         renderer.scale = 2
@@ -213,7 +219,7 @@ struct ProfileSettingsView: View {
             }
         } message: {
             if profileDiskExists {
-                Text("Google Workspace can only manage the Google Chrome browser, and this profile\u{2019}s saved browsing data was created by Chromium. Delete the profile data in General settings first, then switch the browser to Google Chrome.")
+                Text("Google Workspace can only manage the Google Chrome browser, and this profile\u{2019}s saved browsing data was created by \(draft.settings.browser.displayName). Delete the profile data in General settings first, then switch the browser to Google Chrome.")
             } else {
                 Text("Google Workspace can only manage the Google Chrome browser. Switch this profile to Google Chrome to use the enrollment token.")
             }
@@ -431,7 +437,7 @@ struct ProfileSettingsView: View {
                 .frame(width: 220, alignment: .leading)
                 .disabled(profileDiskExists)
                 .onChange(of: draft.settings.browser) { _, newValue in
-                    if newValue == .chromium && !draft.settings.chromeEnrollmentToken.isEmpty {
+                    if newValue != .chrome && !draft.settings.chromeEnrollmentToken.isEmpty {
                         showEnrollmentBrowserAlert = true
                     }
                 }
@@ -1645,7 +1651,7 @@ struct ProfileSettingsView: View {
                 TextField("Enrollment token", text: $draft.settings.chromeEnrollmentToken)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: draft.settings.chromeEnrollmentToken) { old, new in
-                        if old.isEmpty && !new.isEmpty && draft.settings.browser == .chromium {
+                        if old.isEmpty && !new.isEmpty && draft.settings.browser != .chrome {
                             showEnrollmentBrowserAlert = true
                         }
                     }

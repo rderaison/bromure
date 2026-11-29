@@ -13,7 +13,7 @@ This chapter explains the moving parts behind a Bromure window: where the web pa
 Two computers are involved in every Bromure window:
 
 - The **host** is your Mac. It runs the Bromure app: the window frame, the native tab bar, the menus, the settings, the file drawer, and the services that connect the window to your Mac's clipboard, camera and keychain.
-- The **guest** is a small Linux virtual machine (Ubuntu 24.04) that Bromure runs with Apple's Virtualization framework. It runs the browser itself — Chromium or Google Chrome — full screen inside the window, with the page content, JavaScript, cookies, cache and downloads.
+- The **guest** is a small Linux virtual machine (Ubuntu 24.04) that Bromure runs with Apple's Virtualization framework. It runs the browser itself — Chromium, Google Chrome or Brave — full screen inside the window, with the page content, JavaScript, cookies, cache and downloads.
 
 What you see in a window is the guest's screen, drawn into a Mac window. Your keystrokes, clicks, trackpad gestures and scrolling are passed into the guest; the guest never gets direct access to your Mac.
 
