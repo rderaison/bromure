@@ -6271,7 +6271,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         server.onListDelegations = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return [] }
-                return self.encodedRows(self.delegationStore.delegations, "delegations")
+                return self.encodedRows(self.delegationStore.delegations.map(\.mirrored), "delegations")
+            }
+        }
+        server.onGetDelegation = { [weak self] id in
+            MainActor.assumeIsolated {
+                guard let d = self?.delegationStore.delegation(id) else { return nil }
+                return Self.codableToDict(d)
             }
         }
         // Security Timeline rows carry the workspace's name.

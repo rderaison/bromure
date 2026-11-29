@@ -55,6 +55,18 @@ export class RemoteHost {
   private stopped = false;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private streamGen = 0;
+  /** Where a start's time went until the first state (logged once, see `mark`). */
+  private timing: { t0: number; last: number; parts: string[] } | null =
+    { t0: performance.now(), last: performance.now(), parts: [] };
+  private mark(phase: string, done = false) {
+    const t = this.timing; if (!t) return;
+    const now = performance.now();
+    t.parts.push(`${phase} ${Math.round(now - t.last)} ms`); t.last = now;
+    if (done) {
+      console.info(`[bromure] ${this.target.name}: first state after ${Math.round(now - t.t0)} ms (${t.parts.join(', ')})`);
+      this.timing = null;
+    }
+  }
   private connecting: Promise<SSHConnection> | null = null;
   private backoff = 1000;
 
@@ -139,6 +151,7 @@ export class RemoteHost {
     this.connecting = (async () => {
       this.setStatus(this.connectedAt ? 'reconnecting' : 'connecting');
       const key = await this.cb.clientKey();
+      this.mark('key');
       let passwordAttempts = 0;
       const opts: ConnectOptions = {
         username: this.target.username,
@@ -158,7 +171,10 @@ export class RemoteHost {
         password: this.cb.askPassword ? () => this.cb.askPassword!(this.target, ++passwordAttempts) : undefined,
       };
       try {
-        const conn = await SSHConnection.connect(await this.target.dial(), opts);
+        const stream = await this.target.dial();
+        this.mark('dial');
+        const conn = await SSHConnection.connect(stream, opts);
+        this.mark('ssh');
         this.conn = conn;
         this.connectedAt = Date.now();
         this.backoff = 1000;
@@ -241,7 +257,8 @@ export class RemoteHost {
 
   // ── state feed ─────────────────────────────────────────────────────────
 
-  private applyState(s: RemoteState) {
+  private applyState(s: RemoteState, via = 'GET /state') {
+    if (this.timing) this.mark(via, true);
     this.state = s;
     this.emitState();
   }
@@ -315,7 +332,7 @@ export class RemoteHost {
                 } else base = obj;
                 changed = true;
               }
-              if (changed && gen === this.streamGen) this.applyState(base);
+              if (changed && gen === this.streamGen) this.applyState(base, 'subscribe');
             });
           };
           ch.onClose = () => { clearTimeout(idle); resolve(); };

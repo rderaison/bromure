@@ -160,6 +160,8 @@ final class ACAutomationServer {
     var onListAgentSessions: (() -> [[String: Any]])?
     /// Delegations between sessions, mirrored next to them.
     var onListDelegations: (() -> [[String: Any]])?
+    /// One delegation, whole (/state carries finished ones summarized).
+    var onGetDelegation: ((UUID) -> [String: Any]?)?
     /// Rooms of sessions, for the fat client's mirror.
     var onListAgentRooms: (() -> [[String: Any]])?
     /// Session instructions presets: listed in /state, replaced whole by
@@ -1372,6 +1374,18 @@ final class ACAutomationServer {
             }
             _ = sem.wait(timeout: .now() + 120)
             sendResponse(fd: fd, status: r["error"] == nil ? 200 : 400, body: r)
+
+        case ("GET", let p) where p.hasPrefix("/delegations/") && !p.dropFirst("/delegations/".count).contains("/"):
+            // The whole record: /state carries a finished one summarized.
+            guard debugEnabled || isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
+            let idStr = String(p.dropFirst("/delegations/".count)).split(separator: "?").first.map(String.init) ?? ""
+            guard let did = idStr.removingPercentEncoding.flatMap(UUID.init(uuidString:)) else {
+                sendResponse(fd: fd, status: 400, body: ["error": "Bad delegation id"]); return
+            }
+            var d: [String: Any]?
+            DispatchQueue.main.sync { d = self.onGetDelegation?(did) }
+            if let d { sendResponse(fd: fd, status: 200, body: d) }
+            else { sendResponse(fd: fd, status: 404, body: ["error": "No such delegation"]) }
 
         case ("POST", let p) where p.hasPrefix("/delegations/"):
             guard debugEnabled || isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }

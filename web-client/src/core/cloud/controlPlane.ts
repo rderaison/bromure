@@ -134,7 +134,9 @@ export class ControlPlane {
   /** Dial a server through the ws-relay: grant → `offer {note:"ws-relay"}` on
    *  the device channel → join `/v1/connections/:id/relay` as the dialer. */
   async dialRelay(bearer: string, deviceId: string): Promise<ByteStream> {
+    const t0 = performance.now();
     const grant = await this.requestConnection(bearer, deviceId);
+    const tGrant = performance.now();
     // Bearer (Electron): in the subprotocol, since a WebSocket can't carry
     // headers. Cookie (hosted): nothing — the cookie rides the same-origin upgrade.
     const ch = await WebSocketStream.open(`${this.wsBase()}/v1/device-channel`, bearer ? ['bromure.device.v1', `bearer.${bearer}`] : undefined);
@@ -150,6 +152,8 @@ export class ControlPlane {
       ch.close();
       throw e;
     }
+    const tEnd = performance.now();
+    console.info(`[bromure] relay dial ${Math.round(tEnd - t0)} ms (grant ${Math.round(tGrant - t0)} ms, signal + relay join ${Math.round(tEnd - tGrant)} ms)`);
     // The signaling socket is only needed to deliver the offer.
     setTimeout(() => ch.close(), 5000);
     return relay;
