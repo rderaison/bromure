@@ -136,7 +136,7 @@ struct TaskMergeFollowUpTests {
     func agentdKeepsIgnored() {
         let (root, wt) = repo()
         ignoring(root, wt, "'.env' '__pycache__/'")
-        let agentd = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let agentd = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py").path
         let py = { (setup: String) -> String in
@@ -149,7 +149,7 @@ struct TaskMergeFollowUpTests {
     @Test("the build-litter list is the same in the app and in bromure-agentd",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
     func disposableListsMatch() {
-        let agentd = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let agentd = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py").path
         let py = sh("/usr/bin/python3 -I -c \"import importlib.util, sys; s = importlib.util.spec_from_file_location('a', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); sys.stdout.write(m.IGNORED_DISPOSABLE.pattern)\" '\(agentd)'")
