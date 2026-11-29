@@ -1431,7 +1431,10 @@ async function main() {
             const sessions = acJSON("list ac sessions");
             if (sessions.some((s) => s.profileId === id)) return;
           }
-          throw new Error("Session window did not appear within 5s");
+          // Fat-client mode: say what the mirror held (its states, ids).
+          const why = FC ? ` — mirror: ${JSON.stringify((fcSync("get-mirror-state").workspaces || [])
+            .map((w) => ({ id: w.id, state: w.state })))} — want ${id}` : "";
+          throw new Error(`Session window did not appear within 5s${why}`);
         } finally {
           try {
             ac(`close ac session "${id}"`);
@@ -2673,6 +2676,17 @@ async function main() {
       const add = cli(["remote", "key", "add", PUBKEY], { allowFail: true });
       const fp = (add.match(/Added key:\s*(\S+)/) || [])[1];
       assert(fp, `add did not report a fingerprint: ${add}`);
+      if (FAT) {
+        // Over the tunnel the CLI signs in as the E2E test login, and a key
+        // it adds is that login's own: in memory, never the owner's
+        // authorized_keys (which `key ls` lists), gone with the login at
+        // teardown. Check exactly that on the server.
+        const st = await serverCtl("GET", "/remote");
+        assert((st.testLoginKeys || []).includes(fp), `the added key isn't the test login's: ${JSON.stringify(st.testLoginKeys)}`);
+        assert(!(st.authorizedKeys || []).some((k) => k.fingerprint === fp),
+               "a key added over the test login landed in the owner's authorized_keys");
+        return;
+      }
       try {
         assertIncludes(cli(["remote", "key", "ls"], { allowFail: true }), "ACE2E_remote_throwaway");
         const rm = cli(["remote", "key", "rm", fp], { allowFail: true });
@@ -3998,16 +4012,15 @@ echo "ISSUER=$ISSUER"; echo "POST443=$POST443"`,
     // first, else AC's own copy (WorkspaceBrowserController.resolveStorageDir).
     const sharedDir = `${HOME}/Library/Application Support/Bromure`;
     const acBrowserDir = `${HOME}/Library/Application Support/BromureAC/browser`;
-    // A remote server's browser image is on that server, not here: its
-    // absence surfaces as the tests' own failure, not a skip.
-    const imageDir = REMOTE_SERVER ? "(the remote server's)"
-      : dirHasImage(sharedDir) ? sharedDir
+    // In fat-client mode the browser VM is the CLIENT's (this Mac's), a
+    // remote server's included: these are its dirs.
+    const imageDir = dirHasImage(sharedDir) ? sharedDir
       : dirHasImage(acBrowserDir) ? acBrowserDir : null;
     // AC boots whatever image is in that dir (requireImageVersion:false) and
     // never rebuilds it, so an image predating cdp-lan-forwarder can't serve
     // these tests — it has no :9223 listener (Connection refused). Detect it by
     // grepping the raw image for a forwarder marker; skip rather than fail.
-    const imageHasForwarder = REMOTE_SERVER ? true : imageDir != null && (() => {
+    const imageHasForwarder = imageDir != null && (() => {
       try {
         execSync(`grep -aq 'def read_handshake' ${JSON.stringify(`${imageDir}/linux-base.img`)}`,
                  { stdio: "ignore", timeout: 120000 });
@@ -5261,6 +5274,14 @@ for n, c in enumerate(calls, 1):
                             `curl -sS --noproxy '*' http://127.0.0.1:${PORT}/ping`);
           });
 
+          // The relay's loopback listener is the SERVER's (loopback-sim binds
+          // 127.0.0.1:<port> there) and this harness fetch()es it on this Mac:
+          // only the same machine in a self-mirror. A remote server's callback
+          // port is the fat client's to listen on, which this hook doesn't drive.
+          if (REMOTE_SERVER) {
+            console.log("  \x1b[33mSKIP\x1b[0m  33.5–33.6 the OAuth callback relay (remote-server mode: the server's loopback isn't this Mac's)");
+            skipped += 2;
+          } else {
           await test(`33.5 the OAuth callback relay (splice and host-answered), ${ROUNDS} times`, async () => {
             for (let i = 0; i < ROUNDS; i++) await relayOnce(i, i % 2 === 1);
           });
@@ -5270,6 +5291,7 @@ for n, c in enumerate(calls, 1):
               await Promise.all([armAndExchange(`concurrent ${i}`), relayOnce(1000 + i, i % 2 === 0)]);
             }
           });
+          }
 
           await test("33.7 the app is still up", async () => {
             const h = await api("GET", "/health");
