@@ -465,8 +465,13 @@ extension EgressPolicy {
                 }
                 methods = try parseMethods(Array(toks[idx...]), line: ln)
             }
+            // A time limit that isn't a number, either way the safe one: an
+            // allow has run out, a deny stays.
+            let notANumber = ann.badExpiry.flatMap { Double($0) }?.isNaN == true
+            let expiresAt = ann.expiresAt
+                ?? (notANumber && action == .allow ? Date(timeIntervalSince1970: 0) : nil)
             rules.append(Rule(action: action, proto: proto, target: target, ports: ports, methods: methods,
-                              enabled: ann.enabled, expiresAt: ann.expiresAt, untilStop: ann.untilStop))
+                              enabled: ann.enabled, expiresAt: expiresAt, untilStop: ann.untilStop))
         }
         return EgressPolicy(defaultAction: def, rules: rules)
     }
@@ -535,8 +540,9 @@ extension EgressPolicy {
                     else {
                         badExpiry = String(v)
                         // A number out of range: clamped, not dropped -- a
-                        // huge one still ends, a negative one is past.
-                        if let secs = Double(v) {
+                        // huge one still ends, a negative one is past. Not a
+                        // number: no time at all (`parse` decides by action).
+                        if let secs = Double(v), !secs.isNaN {
                             expiresAt = Date(timeIntervalSince1970: TimeInterval(annotationSeconds(secs)))
                         }
                     }

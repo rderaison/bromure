@@ -37,6 +37,9 @@ struct EgressExpiryRangeTests {
         #expect(try expiry("inf") == EgressPolicy.maxExpiry)
         #expect(try expiry("-5") == 0)
         #expect(try expiry("nan") == 0)
+        // Not a number on a deny: it stays (the safe way for a deny).
+        let deny = try EgressPolicy.parse("deny tcp a.com:443 #@until=nan\ndefault allow")
+        #expect(deny.rules.first?.expiresAt == nil)
         #expect(try expiry("1760000000") == 1_760_000_000)
     }
 
