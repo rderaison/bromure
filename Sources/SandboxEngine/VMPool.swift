@@ -1040,6 +1040,11 @@ public final class VMPool {
 
         if config.isolateFromLAN {
             if let filter = warm.networkFilter {
+                // A VPN server the user pointed this profile at must stay
+                // reachable even when it sits on the LAN / a private range
+                // (a home WireGuard box, a corporate OpenVPN concentrator).
+                // Set before activating so the first packet already sees it.
+                filter.allowVPNEndpoints(Self.vpnEndpointAddresses(for: config))
                 filter.activateFiltering()
             }
         }
@@ -1089,6 +1094,57 @@ public final class VMPool {
             guard let conf = config.openVPNConfig, !conf.isEmpty else { return [1194] }
             let ports = parseOpenVPNRemotePorts(conf)
             return ports.isEmpty ? [1194] : ports
+        }
+    }
+
+    /// The configured VPN server(s) given as literal IPv4 addresses, with the
+    /// port the tunnel uses — what LAN isolation must let through. Hostnames
+    /// are skipped: they resolve to public addresses in practice, and those
+    /// are never blocked. Pure function — safe to call from any context.
+    nonisolated static func vpnEndpointAddresses(for config: VMConfig) -> [VPNEndpoint] {
+        switch config.vpnMode {
+        case .none, .cloudflareWarp:
+            // WARP's endpoints are Cloudflare's public anycast addresses.
+            return []
+        case .wireGuard:
+            guard let conf = config.wireGuardConfig else { return [] }
+            var out: [VPNEndpoint] = []
+            for line in conf.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard trimmed.lowercased().hasPrefix("endpoint"),
+                      let eq = trimmed.firstIndex(of: "=") else { continue }
+                let value = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+                guard let colon = value.lastIndex(of: ":"),
+                      let ip = HostNetworkInfo.parseIPv4(String(value[..<colon])),
+                      let port = UInt16(value[value.index(after: colon)...]) else { continue }
+                out.append(VPNEndpoint(ip: ip, port: port))
+            }
+            return out
+        case .ikev2:
+            guard let server = config.ikev2Server?.trimmingCharacters(in: .whitespaces),
+                  let ip = HostNetworkInfo.parseIPv4(server) else { return [] }
+            return [VPNEndpoint(ip: ip, port: 500), VPNEndpoint(ip: ip, port: 4500)]
+        case .openVPN:
+            guard let conf = config.openVPNConfig else { return [] }
+            let lines = conf.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            // A bare `remote host` uses the config-wide `port N` (default 1194).
+            var defaultPort: UInt16 = 1194
+            for line in lines {
+                let tokens = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                if tokens.count >= 2, tokens[0].lowercased() == "port", let p = UInt16(tokens[1]) {
+                    defaultPort = p
+                }
+            }
+            var out: [VPNEndpoint] = []
+            for line in lines {
+                let tokens = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                guard tokens.count >= 2, tokens[0].lowercased() == "remote",
+                      let ip = HostNetworkInfo.parseIPv4(String(tokens[1])) else { continue }
+                let port = tokens.count >= 3 ? (UInt16(tokens[2]) ?? defaultPort) : defaultPort
+                out.append(VPNEndpoint(ip: ip, port: port))
+            }
+            return out
         }
     }
 
