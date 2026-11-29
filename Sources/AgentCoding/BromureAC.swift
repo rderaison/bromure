@@ -4137,6 +4137,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         default: break
         }
         profiles = store.loadAll()
+        // "Until the workspace stops" firewall rules a crash or forced quit
+        // left on end now, before anything can boot (Finding CWE-693).
+        endPreviousRunUntilStopRules()
         // Checkpoints beyond the ladder (it went from 14 an image to 3, or
         // BROMURE_NO_REAPER=1 kept them all): unlinked off the main thread.
         store.settleCheckpointBacklog(profiles)
@@ -4223,8 +4226,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             VMNetSwitch.shared.setInterceptor(forwarder, ports: [80, 443])
         }
 
-        // Temporary firewall rules: switch off (and save) the expired ones,
-        // and end the previous run's "until the workspace stops" rules.
+        // Temporary firewall rules: switch off (and save) the expired ones.
         startFirewallExpirySweep()
         // A firewall cut on the proxy route resets the guest's socket too
         // (agentd's bridge), so the client sees a reset, not a clean end.
@@ -13666,6 +13668,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             return
         }
         leasePins.clear(profile.id)   // a reboot's pin: this boot holds it now
+        // No VM of it runs anywhere now: an until-stop rule still on was
+        // left by one that's gone (Finding CWE-693).
+        endStaleUntilStopRules(booting: &profile)
         // Again after the questions above: they wait on the user, and the
         // other process may have deleted it meanwhile. The stamp keeps the
         // minted credentials on disk, which this copy may predate (the other
@@ -18115,7 +18120,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     @MainActor
     private func relaunchVM(in win: SessionPane) {
         // As saved (see rebootMachine): the pane's copy can predate an edit.
-        let profile = currentProfile(win.profile.id) ?? win.profile
+        var profile = currentProfile(win.profile.id) ?? win.profile
         // Cancel the outgoing sandbox's outbox poller explicitly. A
         // dropped Task keeps running in Swift — without this the old
         // poller would keep racing the new one on the same shared
@@ -18146,6 +18151,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // its stale copy into the gap).
         let release = holdDiskForRelaunch(profile.id)
         unregisterSession(profile.id)
+        // The old VM stopped, and its "until the workspace stops" rules with
+        // it: not in the copy the fresh VM boots from either, taken before
+        // (Finding CWE-693).
+        endStaleUntilStopRules(booting: &profile)
         // The reboot killed any streamed planning driver with the guest;
         // without this the hub session stays un-ended forever (no terminal
         // event, the dead driver never reconnects), pinning the plan
@@ -18165,7 +18174,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         win.model.rosterLive = false
         win.model.tabs = [TabsModel.Tab(label: "shell")]
 
-        Task { @MainActor [self] in
+        Task { @MainActor [self, profile] in
             defer { release() }
             // A queued boot-failure remedy (native fsck / disk reset) runs
             // first, against the stopped VM's disk, with the pane's boot
