@@ -43,6 +43,15 @@ final class LinuxSessionHost: AgentSessionHost {
     func updateRoster(_ id: UUID, _ roster: [GuestTab]?) {
         guard let roster else { tabs[id] = nil; return }
         let model = tabs[id] ?? TabsModel()
+        // Booting: agentd hasn't written its roster yet. macOS's session
+        // model holds a placeholder shell pill then (window 0, not live), so
+        // a launch's tab baseline is 0, never -1: the workspace's own shell
+        // is never taken for the launch's tab (AgentSessionStore.launchTab).
+        guard !roster.isEmpty else {
+            if !model.rosterLive, model.tabs.isEmpty { model.tabs = [TabsModel.Tab(label: "shell")]; model.activeIndex = 0 }
+            tabs[id] = model
+            return
+        }
         // A tab keeps its id while its index lives (macOS's sessionEntries):
         // reconcile tells tabs apart by it.
         let ids = Dictionary(model.tabs.map { ($0.index, $0.id) }, uniquingKeysWith: { a, _ in a })
