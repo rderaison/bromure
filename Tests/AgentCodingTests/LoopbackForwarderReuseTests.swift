@@ -60,8 +60,8 @@ struct LoopbackForwarderReuseTests {
         let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
         let reg = try Self.src("Sources/AgentCoding/ClaudeRegistrationCoordinator.swift")
         // Every guest-page open asks first, and returns when refused.
-        for (name, text, open) in [("workspace", ac, "Self.openGuestRelayedURL(url)"),
-                                   ("registration", reg, "ACAppDelegate.openGuestRelayedURL(url)")] {
+        for (name, text, open) in [("workspace", ac, "Self.openGuestRelayedURL("),
+                                   ("registration", reg, "ACAppDelegate.openGuestRelayedURL(")] {
             let gate = try #require(text.range(of: "loopbackCallbackRefusal(for: url, device: sandbox?.socketDevice")
                                     ?? text.range(of: "loopbackCallbackRefusal(\n                    for: url, device: sandbox?.socketDevice"),
                                     "\(name) doesn't ask")

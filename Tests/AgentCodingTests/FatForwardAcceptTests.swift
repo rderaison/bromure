@@ -58,7 +58,7 @@ struct FatForwardAcceptTests {
         }
         let fwd = try src("FatClientForward.swift")
         #expect(!fwd.contains("if cfd < 0 { if errno == EINTR { continue }; break }"))
-        #expect(fwd.components(separatedBy: "acceptConnection(lfd").count - 1 == 3)
+        #expect(fwd.components(separatedBy: "acceptConnection(lfd").count - 1 == 4)   // socks ×2, forward, fatclient-proxy
         #expect(fwd.contains("setReadTimeout(cfd, seconds: 15)"))
         #expect(fwd.contains("setReadTimeout(cfd, seconds: 0)\n        splice(cfd, rfd)"))
         #expect(try src("BrowserPane.swift").contains("if let restart = model.onRestart {"))

@@ -39,7 +39,7 @@ struct HandOverLedgerTests {
         let fat = try read("Sources/AgentCoding/FatClientController.swift")
         let at = try #require(fat.range(of: "/session\","))
         #expect(fat[at.upperBound...].prefix(250).contains("\"handOver\": UUID().uuidString"))
-        let web = try read("web-client/src/features/boards/AutomationHub.tsx")
+        let web = try read("web-client/src/features/boards/CodeReview.tsx")
         #expect(web.contains("/session`, { session: s.id, confirmed, handOver: crypto.randomUUID() }"))
         let host = try read("Sources/AgentCoding/RepoWatchWiring.swift")
         #expect(host.contains("body[\"handOver\"]"))
