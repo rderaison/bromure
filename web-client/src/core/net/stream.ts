@@ -60,20 +60,32 @@ export interface ElectronNetBridge {
   tcpOpen(host: string, port: number): Promise<number>;
   tcpWrite(id: number, data: Uint8Array): void;
   tcpClose(id: number): void;
-  onTcpEvent(cb: (id: number, kind: 'data' | 'close' | 'error', data?: Uint8Array, message?: string) => void): void;
+  /** 'pause' / 'resume': an accepted connection's local side is full /
+   *  drained (stop / start feeding it). */
+  onTcpEvent(cb: (id: number, kind: 'data' | 'close' | 'error' | 'pause' | 'resume', data?: Uint8Array, message?: string) => void): void;
   /** Listen on 127.0.0.1:<port> (≥ 1024); connections arrive via onTcpAccept. */
   tcpListen?(port: number): Promise<number>;
   tcpUnlisten?(listenerID: number): void;
   /** Start delivering an accepted socket's data (once its stream is wired). */
   tcpResume?(socketID: number): void;
+  /** An accepted socket's data is consumed: main stops reading it with
+   *  ~1 MB unacked (see electron/acceptedFlow.ts). */
+  tcpAck?(socketID: number, bytes: number): void;
   onTcpAccept?(cb: (listenerID: number, socketID: number) => void): void;
 }
 
 type TcpEvent = [kind: string, data?: Uint8Array, message?: string];
 
 export class ElectronTcpStream implements ByteStream {
-  onData: (data: Uint8Array) => void = () => {};
-  onClose: (err?: Error) => void = () => {};
+  private dataHandler: (data: Uint8Array) => void = () => {};
+  private closeHandler: (err?: Error) => void = () => {};
+  /** Setting a handler claims a socket from `open` (see there). */
+  get onData() { return this.dataHandler; }
+  set onData(f: (data: Uint8Array) => void) { this.dataHandler = f; this.claim(); }
+  get onClose() { return this.closeHandler; }
+  set onClose(f: (err?: Error) => void) { this.closeHandler = f; this.claim(); }
+  /** An accepted connection's local side is full (true) or drained (false). */
+  onPause: (paused: boolean) => void = () => {};
   private static streams = new Map<number, ElectronTcpStream>();
   private static wired = false;
   private closed = false;
@@ -89,6 +101,9 @@ export class ElectronTcpStream implements ByteStream {
   }
   /** Begin delivering data once onData/onClose are set. */
   start(): void { this.bridge.tcpResume?.(this.id); }
+  /** An accepted connection: `n` bytes delivered by onData were consumed
+   *  (main reads on only while little is unacked). */
+  ack(n: number): void { if (!this.closed && n > 0) this.bridge.tcpAck?.(this.id, n); }
 
   private static wire(bridge: ElectronNetBridge) {
     if (!ElectronTcpStream.wired) {
@@ -104,6 +119,7 @@ export class ElectronTcpStream implements ByteStream {
   }
   private deliver([kind, data, message]: TcpEvent) {
     if (kind === 'data' && data) this.onData(data);
+    else if (kind === 'pause' || kind === 'resume') this.onPause(kind === 'pause');
     else if (kind === 'close') this.finish();
     else if (kind === 'error') this.finish(new Error(message || 'connection error'));
   }
@@ -113,10 +129,19 @@ export class ElectronTcpStream implements ByteStream {
     const id = await bridge.tcpOpen(host, port);
     const s = new ElectronTcpStream(bridge, id);
     ElectronTcpStream.streams.set(id, s);
-    // Main holds the socket until this: after the caller has set
-    // onData/onClose (it does so right after open returns).
-    setTimeout(() => { if (!s.closed) bridge.tcpResume?.(id); }, 0);
+    // Main holds the socket until tcp:resume, sent once the caller has set
+    // onData/onClose, however long that takes: a timer guessing "right after
+    // open returns" lost the SSH banner when the caller awaited something
+    // first (the tunnel's forward lane loaded its key in between).
+    s.unclaimed = true;
     return s;
+  }
+  private unclaimed = false;
+  private claim() {
+    if (!this.unclaimed) return;
+    this.unclaimed = false;
+    // A microtask: the caller sets onData and onClose together.
+    queueMicrotask(() => { if (!this.closed) this.bridge.tcpResume?.(this.id); });
   }
   write(data: Uint8Array): void { if (!this.closed) this.bridge.tcpWrite(this.id, data); }
   close(): void { if (!this.closed) { this.bridge.tcpClose(this.id); this.finish(); } }

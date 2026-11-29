@@ -493,19 +493,14 @@ step "apt-get install nodejs" \
 log "node $(node --version), npm $(npm --version)"
 
 # ---------------------------------------------------------------------------
-# socket.dev CLI (MIT) — pre-installed so the img-catalog postinstall
-# commands can wrap their npm installs for supply-chain scanning without
-# npx having to fetch the wrapper first.
-#
 # NOTE: the coding agents themselves (Claude Code, Codex, Grok CLI) and
 # gcloud are NOT installed here. This script builds the redistributable
 # free-software image published to dl.bromure.io — non-free software is
 # installed on the user's machine by the postinstall steps declared in
-# img-catalog.json (see Resources/img-catalog.json + postinstall.sh).
+# img-catalog.json (see Resources/img-catalog.json + postinstall.sh). Their
+# npm installs take only versions at least 12 hours old (npm's --before);
+# the socket.dev wrapper they used now needs an account token.
 # ---------------------------------------------------------------------------
-
-step "npm install -g @socketsecurity/cli" \
-    retry npm install -g --silent @socketsecurity/cli
 
 # ---------------------------------------------------------------------------
 # wezterm — latest GitHub release deb

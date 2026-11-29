@@ -12,7 +12,12 @@ WORKDIR /home/node/app
 COPY --chown=node:node package.json package-lock.json ./
 # The web bundle needs no Electron binary.
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
-RUN npx --yes @socketsecurity/cli npm ci --no-audit --no-fund
+# The lockfile's versions, each at least 12 h old (tools/check-release-age.mjs,
+# passed in as the `tools` build context: --build-context tools=tools), then
+# npm ci from the lockfile.
+COPY --from=tools --chown=node:node check-release-age.mjs /home/node/check-release-age.mjs
+RUN node /home/node/check-release-age.mjs --min-hours 12 package-lock.json \
+ && npm ci --no-audit --no-fund
 COPY --chown=node:node . .
 RUN npm test && npm run build:web && find dist-web -name '*.map' -delete
 

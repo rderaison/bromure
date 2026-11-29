@@ -31,7 +31,7 @@ how the port is organised and verified is in [PORTING.md](PORTING.md).
 ## Build
 
 ```bash
-npm ci        # through Socket: SOCKET_CLI_VIEW_ALL_RISKS=1 npx @socketsecurity/cli npm ci
+node ../tools/check-release-age.mjs --min-hours 12 package-lock.json && npm ci   # as CI does
 npm run build             # → dist/ (relative asset URLs: what Electron loads)
 npm run build:web         # → dist-web/ (absolute /client/ asset URLs: the hosted app)
 npm run build:hosted      # → bromure-client-web.tgz of dist-web/
@@ -88,7 +88,7 @@ under `/client/` (SPA fallback to index.html, `/client/assets/` immutable,
 `ci/web/security-headers.conf`). The edge routes `path_beg /client` here and
 owns `Referrer-Policy: no-referrer`. Locally:
 ```bash
-docker buildx build --load -t bwc -f ci/web/Dockerfile . && docker run --rm -p 8080:8080 bwc   # → http://localhost:8080/client/
+docker buildx build --load --build-context tools=../tools -t bwc -f ci/web/Dockerfile . && docker run --rm -p 8080:8080 bwc   # → http://localhost:8080/client/
 ```
 
 ## Linux packaging
@@ -118,7 +118,7 @@ docker buildx build --load -t bwc -f ci/web/Dockerfile . && docker run --rm -p 8
   Electron runs natively on Wayland in a Wayland session, X11 otherwise.
 
 CI: `Jenkinsfile.client-linux` (repo root) builds in Docker on kube-builder-a
-(`ci/linux/Dockerfile` + `build.sh`: npm ci via Socket, typecheck, tests,
+(`ci/linux/Dockerfile` + `build.sh`: npm ci once every pinned version is 12 h old, typecheck, tests,
 packages for x64 + arm64 from one container, checks each .deb/tarball), then
 apt-installs each .deb on clean `ubuntu:24.04` / `debian:12` containers and
 renders it under Xvfb (`ci/linux/smoke-host.sh`), arm64 there and amd64 on
@@ -136,7 +136,7 @@ sudo apt update && sudo apt install bromure-client
 ```
 Locally, the same as Jenkins:
 ```bash
-docker buildx build --load -t bcl-builder -f ci/linux/Dockerfile . && docker run --name bcl bcl-builder
+docker buildx build --load --build-context tools=../tools -t bcl-builder -f ci/linux/Dockerfile . && docker run --name bcl bcl-builder
 docker cp bcl:/home/node/artifacts ./ci-out && docker rm bcl
 sh ci/linux/smoke-host.sh ./ci-out ./ci-out/smoke      # the .deb for this machine's arch
 ```

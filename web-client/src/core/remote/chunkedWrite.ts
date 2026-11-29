@@ -113,10 +113,9 @@ const GUEST_ERROR_DUMP = /^commandFailed\(exitCode: -?\d+, stderr: "/;
  *  atomic step (`rename`) only once the whole source was read and written. A
  *  copy that fails part-way — the source became unreadable, a write was
  *  refused — leaves `dest` exactly as it was and removes the temp file.
- *  A guest too old for `rename` gets the direct write it always had
- *  (`open` is called again for that: a File can be read twice; a new file it
- *  fails to fill is removed again — writeLegacy), and so does a destination
- *  whose DIRECTORY we may not write — see below. */
+ *  A guest too old for `rename` is refused (GuestTooOld) with `dest` never
+ *  touched; a destination whose DIRECTORY we may not write gets a direct
+ *  write — see below. */
 export async function replaceGuestFile(open: () => ReadableStream<Uint8Array>, dest: string, chunk: number,
                                        fileOp: GuestFileOp, encode: (b: Uint8Array) => string,
                                        progress?: (sent: number) => void): Promise<number> {
@@ -164,46 +163,21 @@ export async function replaceGuestFile(open: () => ReadableStream<Uint8Array>, d
     await fileOp({ op: 'remove', path: tmp }).catch(() => {});
     if (!unknownOp(e)) throw e;
   }
-  // Straight onto `dest`, as such a guest always got it. A file that was
-  // there stays whatever happens (another drop of the same name may have
-  // finished there meanwhile: never this copy's to delete); one this copy
-  // created is removed again if it fails part-way (writeLegacy).
-  return writeLegacy(open, dest, chunk, fileOp, encode, progress);
+  throw new GuestTooOld(dest);
 }
 
-/** The size of guest file `path`; null when it can't be read — not there,
- *  or not this user's to read. A guest's `read` has said its size since
- *  long before `rename`. */
-async function guestSize(path: string, fileOp: GuestFileOp): Promise<number | null> {
-  try {
-    const r: any = await fileOp({ op: 'read', path, offset: 0, length: 1 });
-    return typeof r?.size === 'number' ? r.size : null;
-  } catch {
-    return null;
-  }
-}
-
-/** A guest without `rename`: written straight onto `dest`. If `dest` wasn't
- *  there and the copy fails part-way, the truncated file it left under the
- *  final name is removed (CWE-459) — but only while it is still that copy's:
- *  its size exactly the bytes this copy had written. A file that was there
- *  before, or one another drop has since written over (its size differs),
- *  stays: a guest this old has no remove tied to a file's identity, so its
- *  size stands in for it (CWE-362). Mirrors FolderUpload.writeLegacy. */
-export async function writeLegacy(open: () => ReadableStream<Uint8Array>, dest: string, chunk: number,
-                                  fileOp: GuestFileOp, encode: (b: Uint8Array) => string,
-                                  progress?: (sent: number) => void): Promise<number> {
-  const existed = (await guestSize(dest, fileOp)) !== null;
-  let written = 0;
-  try {
-    return await writeStreamChunked(open(), chunk, async (bytes, append) => {
-      await fileOp({ op: 'write', path: dest, data: encode(bytes), append }, 60);
-      written += bytes.length;
-    }, progress);
-  } catch (e) {
-    if (!existed && (await guestSize(dest, fileOp)) === written) {
-      await fileOp({ op: 'remove', path: dest }).catch(() => {});
-    }
-    throw e;
+/** A guest without `rename` (its agent predates it: a Bromure host older
+ *  than 2026-11-25 serves it): the upload is refused before anything is
+ *  written to `dest`. Such a guest can only write `dest` in place, and a copy
+ *  that failed part-way would leave a truncated file under the final name
+ *  that looks like a finished upload (CWE-459); its path-only `remove` can't
+ *  clean that up safely either, since another drop may have finished at the
+ *  same name meanwhile (CWE-362). So it is never written: the user is told to
+ *  update Bromure where the VM runs (its agent is re-staged at each start).
+ *  Mirrors FolderUpload.guestTooOld. */
+export class GuestTooOld extends Error {
+  constructor(dest: string) {
+    super(`Couldn't upload ${dest.slice(dest.lastIndexOf('/') + 1)}: the Bromure running this workspace is too old to replace files safely, so nothing was changed. Update Bromure on that Mac, restart the workspace's VM, and try again.`);
+    this.name = 'GuestTooOld';
   }
 }

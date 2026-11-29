@@ -2191,11 +2191,6 @@
 "Restart Now…" = "Redémarrer maintenant…";
 "Model still downloading" = "Modèle encore en téléchargement";
 "“%@” is still downloading. Wait for it to finish, then launch “%@”." = "« %@ » est encore en téléchargement. Attendez la fin, puis lancez « %@ ».";
-"Network Issue" = "Problème réseau";
-"The VM didn't get a network address. macOS's shared networking stack (vmnet) may be wedged." = "La VM n’a pas obtenu d’adresse réseau. La pile de partage de connexion de macOS (vmnet) est peut-être bloquée.";
-"Bromure can restart the macOS networking daemons. You'll be asked for your password." = "Bromure peut redémarrer les démons réseau de macOS. Votre mot de passe vous sera demandé.";
-"Repair Network" = "Réparer le réseau";
-"Continue Anyway" = "Continuer quand même";
 "The schedule and its run history are removed. Worktrees already created by past runs are kept." = "La planification et son historique d’exécutions sont supprimés. Les worktrees déjà créés par les exécutions passées sont conservés.";
 "Runs the merge in a new tab in the destination's checkout. Uncommitted work on the branch is committed first by the coding agent, so nothing is left behind; conflicts start the agent right there to resolve them. The worktree isn't discarded — use “Discard worktree” once you're happy." = "Exécute la fusion dans un nouvel onglet, dans la copie de travail de la destination. Le travail non validé sur la branche est d’abord validé par l’agent de programmation, pour ne rien laisser derrière ; en cas de conflits, l’agent démarre sur place pour les résoudre. Le worktree n’est pas abandonné — utilisez « Abandonner le worktree » une fois satisfait.";
 "This environment may have been compromised" = "Cet environnement est peut-être compromis";
@@ -4434,3 +4429,5 @@
 "The merge may not have started" = "La fusion n’a peut-être pas démarré";
 "The host didn't answer, even when asked twice. Look at the task's card: if it is still in Review and not landing, check the connection and merge it again." = "L’hôte n’a pas répondu, même à la seconde demande. Regardez la carte de la tâche : si elle est toujours en revue et pas en cours de fusion, vérifiez la connexion et fusionnez-la à nouveau.";
 "The host refused it (HTTP %d)." = "L’hôte l’a refusé (HTTP %d).";
+
+"Its checkout is being removed — try again in a moment." = "Son checkout est en cours de suppression — réessayez dans un instant.";

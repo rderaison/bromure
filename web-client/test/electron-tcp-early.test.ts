@@ -37,6 +37,23 @@ describe('ElectronTcpStream', () => {
     expect(got).toEqual([1, 2]);
   });
 
+  it('waits for the handlers however long the caller awaits first', async () => {
+    // The tunnel's forward lane loaded the device key (IndexedDB) between the
+    // dial and handing the stream to the SSH client: a resume on a timer let
+    // the server's banner through to the default no-op handler.
+    calls.length = 0; nextID = 905;
+    const s = await ElectronTcpStream.open(bridge, '127.0.0.1', 22);
+    await new Promise(r => setTimeout(r, 30));
+    expect(calls).toEqual([]);                       // nothing resumed while the caller awaited
+    const got: number[] = [];
+    s.onData = d => got.push(...d);
+    s.onClose = () => {};
+    await tick();
+    expect(calls).toEqual(['resume 905']);           // once, when the handlers came
+    emitter(905, 'data', new Uint8Array([83, 83, 72]));
+    expect(got).toEqual([83, 83, 72]);
+  });
+
   it('events for an id with no stream are dropped, never stored (CWE-401)', async () => {
     nextID = 904;
     const s = await ElectronTcpStream.open(bridge, '127.0.0.1', 22);

@@ -6,7 +6,7 @@
 // bind mounts: inputs go in via `docker build`, results out via `docker cp`,
 // as in Jenkinsfile.sentry):
 //   1. Build (web-client/ci/linux/Dockerfile, BuildKit): the network tunnel's
-//      Go program (vet, tests, both arches), then in node:22 socket.dev-wrapped
+//      Go program (vet, tests, both arches), then in node:22 age-gated
 //      npm ci, typecheck, unit tests, vite + esbuild builds, then
 //      scripts/package.mjs for every arch in ARCHES — both from one container
 //      on either host arch (packaging only swaps Electron's prebuilt binary).
@@ -108,7 +108,8 @@ pipeline {
                     c="bcl-build-$BUILD_NUMBER"
                     img="bromure-client-linux-builder:$BUILD_NUMBER"
                     docker rm -f "$c" 2>/dev/null || true
-                    docker buildx build --load --pull -t "$img" -f web-client/ci/linux/Dockerfile web-client
+                    docker buildx build --load --pull -t "$img" -f web-client/ci/linux/Dockerfile \
+                        --build-context tools=tools web-client
                     docker run --name "$c" -e ARCHES="${ARCHES:-x64,arm64}" "$img"
                     rm -rf client-linux && mkdir -p client-linux
                     docker cp "$c:/home/node/artifacts/." client-linux/
@@ -193,17 +194,18 @@ pipeline {
                         suite="${RELEASE_CHANNEL:-stable}"
                         ls client-linux/bromure-client_*.deb >/dev/null 2>&1 || { echo "no .deb to publish"; exit 1; }
                         # The publisher image (as Jenkinsfile.linux): node, the release
-                        # tools (socket.dev-wrapped install), gpg, dpkg-deb and apt
+                        # tools (npm ci once every pinned version is 12 h old), gpg, dpkg-deb and apt
                         # (Debian's), and this run's packages.
                         rm -rf client-linux/pub && mkdir -p client-linux/pub/tools client-linux/pub/debs
-                        cp tools/package.json tools/package-lock.json tools/apt-publish.mjs client-linux/pub/tools/
+                        cp tools/package.json tools/package-lock.json tools/apt-publish.mjs \
+                           tools/check-release-age.mjs client-linux/pub/tools/
                         cp client-linux/bromure-client_*.deb client-linux/pub/debs/
                         printf '%s\\n' \\
                             'FROM node:22-bookworm-slim' \\
                             'RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends gnupg curl ca-certificates && rm -rf /var/lib/apt/lists/*' \\
                             'WORKDIR /work' \\
-                            'COPY tools/package.json tools/package-lock.json tools/' \\
-                            'RUN cd tools && (npx --yes @socketsecurity/cli npm ci --silent || npx --yes @socketsecurity/cli npm install --silent)' \\
+                            'COPY tools/package.json tools/package-lock.json tools/check-release-age.mjs tools/' \\
+                            'RUN cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund' \\
                             'COPY . .' > client-linux/pub/Dockerfile
                         img="bromure-client-apt-publisher:$BUILD_NUMBER"
                         docker build -q -t "$img" client-linux/pub

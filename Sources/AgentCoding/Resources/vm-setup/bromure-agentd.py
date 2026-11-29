@@ -1878,6 +1878,10 @@ def _replace_across(staged, dest):
         os.chmod(staged, 0o600)
         with os.fdopen(fd, "wb") as out, open(staged, "rb") as src:
             shutil.copyfileobj(src, out, 1 << 20)
+            # A write the filesystem deferred (full, remote) fails here or
+            # at the close: the copy failed, `dest` stays (CWE-459).
+            out.flush()
+            os.fsync(out.fileno())
         # Same filesystem now; never across again.
         _replace_staged(tmp, dest, across=False)
     except BaseException:
@@ -1896,29 +1900,16 @@ def _write_in_place(staged, dest, create=False):
     `dest` (CWE-732): the staged file -- this user's own, which
     `_copy_file_metadata` may have given `dest`'s mode, a write-only 0200
     say -- is made readable first, and `dest` is opened write-only. And it
-    is never destructive (CWE-459): a new file that fails part-way is
-    removed again, an existing one gets its old bytes back from a copy taken
+    is never destructive (CWE-459): a new file is filled under a name of its
+    own and only then renamed into place (`_create_new`), an existing one
+    gets its old bytes back from a copy taken
     first (owner-only, beside `staged`; kept and named in the error if even
     that fails). A `dest` this user may not read can't be copied aside: it
     is written as a plain upload would, without."""
     os.chmod(staged, 0o600)
     if create and not os.path.exists(dest):
-        try:
-            out = open(dest, "xb")
-        except FileExistsError:
-            out = None
-        if out is not None:
-            try:
-                with out, open(staged, "rb") as src:
-                    shutil.copyfileobj(src, out, 1 << 20)
-            except BaseException:
-                try:
-                    os.unlink(dest)
-                except OSError:
-                    pass
-                raise
-            os.unlink(staged)
-            return
+        _create_new(staged, dest)
+        return
     with open(staged, "rb") as src:
         with os.fdopen(os.open(dest, os.O_WRONLY | os.O_CLOEXEC), "wb") as out:
             # Set-id bits and file capabilities a write strips: read now,
@@ -1929,6 +1920,9 @@ def _write_in_place(staged, dest, create=False):
                 shutil.copyfileobj(src, out, 1 << 20)
                 out.truncate()
                 out.flush()
+                # Deferred write errors surface here, while the backup can
+                # still put the old bytes back -- not at the close, after.
+                os.fsync(out.fileno())
             except BaseException as e:
                 if backup is None:
                     raise
@@ -1955,6 +1949,68 @@ def _write_in_place(staged, dest, create=False):
     os.unlink(staged)
 
 
+def _create_new(staged, dest):
+    """`dest` doesn't exist (or is a dangling symlink, into another
+    filesystem maybe): `staged`'s bytes go into a file of this upload's own,
+    beside where `dest` leads, and that is renamed into place once complete.
+    A copy that fails removes only that file -- never the name `dest`, where
+    another writer may have put a finished file of its own meanwhile, which
+    a check of the name followed by its removal couldn't rule out (CWE-362).
+    The mode a plain write would give it (`_new_file_mode`). And it lands
+    only where nothing is yet (`_rename_noreplace`): a file another writer
+    put there while this one copied is kept, and written in place as the
+    existing file it now is -- its inode, metadata and links stay, with the
+    usual backup -- as the exclusive create this replaced did (CWE-362)."""
+    target = os.path.realpath(dest)
+    folder = os.path.dirname(target)
+    tmp = os.path.join(folder, ".bromure-%s.part" % uuid.uuid4().hex)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out, open(staged, "rb") as src:
+            shutil.copyfileobj(src, out, 1 << 20)
+            # A write the filesystem deferred fails here or at the close.
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, _new_file_mode(folder))
+        _rename_noreplace(tmp, target)
+    except FileExistsError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        _write_in_place(staged, dest)
+        return
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.unlink(staged)
+
+
+def _rename_noreplace(src, dst):
+    """Rename `src` to `dst` only if nothing is at `dst`, in one step:
+    FileExistsError otherwise, `src` left where it is. renameat2's
+    RENAME_NOREPLACE; where the filesystem or the C library lacks it, a hard
+    link (which never replaces either) and the removal of `src`."""
+    try:
+        import ctypes
+        renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+    except (ImportError, OSError, AttributeError):
+        renameat2 = None
+    if renameat2 is not None:
+        AT_FDCWD, RENAME_NOREPLACE = -100, 1
+        if renameat2(AT_FDCWD, os.fsencode(src), AT_FDCWD, os.fsencode(dst), RENAME_NOREPLACE) == 0:
+            return
+        e = ctypes.get_errno()
+        if e not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise OSError(e, os.strerror(e), dst)
+    os.link(src, dst)
+    os.unlink(src)
+
+
 def _copy_aside(dest, staged):
     """A copy of `dest`'s bytes in an owner-only file beside `staged`, to put
     back if writing it fails; its path. None when `dest` may not be read
@@ -1971,6 +2027,9 @@ def _copy_aside(dest, staged):
         try:
             with os.fdopen(fd, "wb") as old:
                 shutil.copyfileobj(src, old, 1 << 20)
+                # A backup cut short would put the wrong bytes back.
+                old.flush()
+                os.fsync(old.fileno())
         except BaseException:
             os.unlink(backup)
             raise
@@ -6462,6 +6521,33 @@ def _worktree_remove(root, branch):
     _wt_registry_del(os.path.basename(root), branch)
 
 
+# Ignored entries a removal may take (CWE-459): regenerable build and tool
+# caches only. Mirrors TaskLitter.ignoredDisposable in TaskReviewWindow.swift.
+IGNORED_DISPOSABLE = re.compile(
+    r"(^|/)(\.build|\.build-ios|\.swiftpm|DerivedData|xcuserdata|node_modules|__pycache__"
+    r"|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|\.gradle|\.next|\.nuxt|\.turbo"
+    r"|\.parcel-cache|\.cache|target|dist|build|coverage)/$|(^|/)\.DS_Store$|\.py[co]$|\.o$")
+
+
+def _ignored_kept(wdir):
+    """Ignored files and folders in `wdir` a forced remove would delete that
+    aren't build litter (symlinks don't count: only the link goes). A listing
+    that fails counts as one: never delete on a doubtful signal."""
+    r = _ws_run(["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-C", wdir,
+                 "ls-files", "--others", "--ignored", "--exclude-standard", "--directory"],
+                capture_output=True, text=True)
+    if r.returncode != 0:
+        return ["(git ls-files failed)"]
+    listed = [p for p in r.stdout.splitlines() if p]
+    # A folder listed only because all it holds is ignored is judged by
+    # what it holds (`py/` over `py/__pycache__/`).
+    held = [p for p in listed
+            if not (p.endswith("/") and any(q != p and q.startswith(p) for q in listed))]
+    return [p for p in held
+            if not os.path.islink(os.path.join(wdir, p.rstrip("/")))
+            and not IGNORED_DISPOSABLE.search(p)]
+
+
 def _worktree_is_empty(root, branch, parent):
     """True only when an automation worktree produced nothing worth keeping: a
     clean working tree AND no commits beyond the branch it was cut from. Any
@@ -6474,6 +6560,10 @@ def _worktree_is_empty(root, branch, parent):
     st = _ws_run(["git", "-C", wdir, "status", "--porcelain"],
                         capture_output=True, text=True)
     if st.returncode != 0 or st.stdout.strip():
+        return False
+    # Ignored files `git status` doesn't show, which the forced remove takes
+    # all the same: anything beyond build litter (a .env, notes) keeps it.
+    if _ignored_kept(wdir):
         return False
     if not parent:
         return False

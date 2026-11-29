@@ -14,6 +14,7 @@ import { setupTunnel, stopTunnel } from './tunnel';
 import { setupBrowser, stopBrowser } from './browser';
 import { closeGracefully } from './sockClose';
 import { documents, heldEvents, resumeTable } from './tcpEvents';
+import { acceptedFlow, type AcceptedFlow } from './acceptedFlow';
 
 const DIST = process.env.BROMURE_DIST ? path.resolve(process.env.BROMURE_DIST) : path.join(__dirname, '..', 'dist');
 // Its own data folder — never "Bromure", which on macOS is the Bromure web
@@ -244,11 +245,17 @@ ipcMain.handle('tcp:open', async (e, host: string, port: number) => {
   });
 });
 const owned = (e: Electron.IpcMainEvent, id: number) => { const x = sockets.get(id); return x && x.owner === docs.of(e.sender.id) ? x.s : undefined; };
-ipcMain.on('tcp:write', (e, id: number, data: Uint8Array) => { owned(e, id)?.write(data); });
+ipcMain.on('tcp:write', (e, id: number, data: Uint8Array) => {
+  const s = owned(e, id);
+  if (!s) return;
+  // An accepted loopback connection writes through its flow control.
+  const f = flowsAccepted.get(id);
+  if (f) f.write(data); else s.write(data);
+});
 // Graceful: the renderer's last writes (sent just before) still reach the peer.
 ipcMain.on('tcp:close', (e, id: number) => {
   accepted.drop(id, docs.of(e.sender.id));     // never resumed: nothing to deliver now
-  const s = owned(e, id); if (s) { closeGracefully(s); sockets.delete(id); }
+  const s = owned(e, id); if (s) { closeGracefully(s); sockets.delete(id); flowsAccepted.delete(id); }
 });
 /** A document's sockets, listeners and pending resumes go with it, at a
  *  reload or renderer restart (tcp:reset) or with its window: nothing is
@@ -256,7 +263,7 @@ ipcMain.on('tcp:close', (e, id: number) => {
 function release(owner: number | undefined) {
   if (owner === undefined) return;
   accepted.dropOwner(owner);
-  for (const [id, x] of sockets) if (x.owner === owner) { x.s.destroy(); sockets.delete(id); }
+  for (const [id, x] of sockets) if (x.owner === owner) { x.s.destroy(); sockets.delete(id); flowsAccepted.delete(id); }
   for (const [lid, l] of listeners) if (l.owner === owner) { l.srv.close(); listeners.delete(lid); }
 }
 // The preload's first message in each document, before any page script.
@@ -290,20 +297,27 @@ ipcMain.handle('tcp:listen', async (e, port: number) => {
     if (wc.isDestroyed() || !docs.isCurrent(wc.id, owner)) { s.destroy(); return; }
     const id = nextSock++;
     // Held paused (no 'data' listener yet), and its close too, until the
-    // renderer has its stream (heldEvents).
+    // renderer has its stream (heldEvents). Then flow-controlled both ways
+    // (acceptedFlow.ts): any local process can connect, so neither direction
+    // may buffer without bound.
     const ev = heldEvents((kind, data, message) => { if (!wc.isDestroyed()) wc.send('tcp:event', id, kind, data, message); });
     sockets.set(id, { s, owner });
     ownSockets(wc);
+    const flow = acceptedFlow(s, fe => {
+      if (fe.kind === 'data') ev.emit('data', fe.data);
+      else if (!wc.isDestroyed()) wc.send('tcp:event', id, fe.kind);   // pause / resume: only once resumed
+    });
+    flowsAccepted.set(id, flow);
     accepted.hold(id, owner, () => {
       s.setNoDelay(true);
-      s.on('data', (d: Buffer) => ev.emit('data', new Uint8Array(d)));
+      flow.start();
       ev.resume();
     });
     s.on('error', () => {});
     // Closed before the renderer resumed it (the client gave up while the
     // forward was opening): the `accepted` entry stays, so the resume still
     // delivers this close and the renderer's stream ends (CWE-362).
-    s.on('close', () => { sockets.delete(id); ev.emit('close'); });
+    s.on('close', () => { sockets.delete(id); flowsAccepted.delete(id); ev.emit('close'); });
     wc.send('tcp:accept', lid, id);
   });
   await new Promise<void>((resolve, reject) => {
@@ -317,6 +331,9 @@ ipcMain.handle('tcp:listen', async (e, port: number) => {
   return lid;
 });
 const accepted = resumeTable();
+const flowsAccepted = new Map<number, AcceptedFlow>();
+// The renderer's channel took these bytes of an accepted connection.
+ipcMain.on('tcp:ack', (e, id: number, n: number) => { if (owned(e, id)) flowsAccepted.get(id)?.ack(+n); });
 // Not `owned`: a socket that already closed is no longer in `sockets`, and
 // its held close is exactly what this must deliver.
 ipcMain.on('tcp:resume', (e, id: number) => { accepted.claim(id, docs.of(e.sender.id)); });

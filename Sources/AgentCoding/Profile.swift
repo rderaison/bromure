@@ -6076,6 +6076,19 @@ public final class ProfileStore {
               fi
             fi
             if [ "$signal" != "start" ]; then
+              # One file per tab, and the host collects it about every half
+              # second: a report written before then replaces the last one
+              # unread. A turn's end or a question the host hasn't collected
+              # yet is let through first (bounded: Codex gives some hooks 3 s)
+              # -- the agent's next report (a PreToolUse `working`, a
+              # Notification) right after a `done` lost the done, and the
+              # task never left In Progress.
+              f="$d/agent-status-$idx.txt"
+              case "$(head -c 16 "$f" 2>/dev/null)" in
+                done*|needsInput*)
+                  n=0
+                  while [ -e "$f" ] && [ "$n" -lt 15 ]; do sleep 0.1; n=$((n + 1)); done ;;
+              esac
               { printf '%s\n%s' "$signal" "$sid"; [ -z "$ship" ] || printf '\n%s' "$ship"; } > "$d/.agent-status-$idx.tmp" 2>/dev/null \
                 && mv -f "$d/.agent-status-$idx.tmp" "$d/agent-status-$idx.txt" 2>/dev/null || true
             fi
@@ -7044,14 +7057,25 @@ public final class ProfileStore {
 
     # If the tool isn't on PATH, try a one-shot install. Logs to
     # /tmp/bromure-tool-install.log so the user can dig if it fails.
+    # The cutoff for npm installs: releases at least 12 h old. Nothing
+    # when it can't be had -- npm warns about an empty or bad --before and
+    # installs the latest, so the callers don't install then.
+    _bromure_npm_cutoff() {
+        local cut
+        cut=$(/usr/bin/date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || return 1
+        case "$cut" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) printf '%s' "$cut" ;;
+            *) echo "[bromure-ac] no release-age cutoff — not installing" >&2; return 1 ;;
+        esac
+    }
     _bromure_install_tool() {
         local tool="$1"
         case "$tool" in
             claude)
-                # Claude Code ships only via npm. Wrapped through
-                # socket.dev per project policy.
+                # Claude Code ships only via npm: versions at least 12 h
+                # old only (npm's --before), per project policy.
                 echo "[bromure-ac] claude not found — installing @anthropic-ai/claude-code…"
-                if npx --yes @socketsecurity/cli npm install -g --silent @anthropic-ai/claude-code \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @anthropic-ai/claude-code \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @anthropic-ai/claude-code"
                     return 0
@@ -7060,10 +7084,10 @@ public final class ProfileStore {
                 return 1
                 ;;
             codex)
-                # Codex CLI ships via npm as @openai/codex. Wrapped
-                # through socket.dev per project policy.
+                # Codex CLI ships via npm as @openai/codex: versions at
+                # least 12 h old only, per project policy.
                 echo "[bromure-ac] codex not found — installing @openai/codex…"
-                if npx --yes @socketsecurity/cli npm install -g --silent @openai/codex \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @openai/codex \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @openai/codex"
                     return 0
@@ -7072,10 +7096,10 @@ public final class ProfileStore {
                 return 1
                 ;;
             kimi)
-                # Kimi Code ships via npm as @moonshot-ai/kimi-code. Wrapped
-                # through socket.dev per project policy.
+                # Kimi Code ships via npm as @moonshot-ai/kimi-code:
+                # versions at least 12 h old only, per project policy.
                 echo "[bromure-ac] kimi not found — installing @moonshot-ai/kimi-code…"
-                if npx --yes @socketsecurity/cli npm install -g --silent @moonshot-ai/kimi-code \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @moonshot-ai/kimi-code \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @moonshot-ai/kimi-code"
                     return 0
@@ -7086,13 +7110,13 @@ public final class ProfileStore {
             omp)
                 # Oh My Pi ships via npm as @oh-my-pi/pi-coding-agent, but its
                 # CLI runs under `bun` (not node), so install bun first if it's
-                # missing. npm wrapped through socket.dev per project policy.
+                # missing. npm: versions at least 12 h old only, per project policy.
                 echo "[bromure-ac] omp not found — installing bun + @oh-my-pi/pi-coding-agent…"
                 if ! command -v bun >/dev/null 2>&1; then
                     curl -fsSL https://bun.sh/install | bash >>/tmp/bromure-tool-install.log 2>&1 || true
                     [ -d "$HOME/.bun/bin" ] && export PATH="$HOME/.bun/bin:$PATH"
                 fi
-                if npx --yes @socketsecurity/cli npm install -g --silent @oh-my-pi/pi-coding-agent \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @oh-my-pi/pi-coding-agent \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @oh-my-pi/pi-coding-agent"
                     return 0
@@ -7160,12 +7184,12 @@ public final class ProfileStore {
     }
     #  • kimi: `kimi update` refuses an npm layout ("unsupported package manager
     #    or layout") and tells you to npm-install — do exactly that, into the
-    #    user-owned ~/.npm-global (first on PATH) so it takes effect. Wrapped
-    #    through socket.dev per project policy. Other kimi calls pass through.
+    #    user-owned ~/.npm-global (first on PATH) so it takes effect: the
+    #    newest release at least 12 h old. Other kimi calls pass through.
     kimi() {
         case "$1" in
             update|upgrade)
-                npx --yes @socketsecurity/cli npm install -g @moonshot-ai/kimi-code@latest
+                cut=$(_bromure_npm_cutoff) && npm install -g --before="$cut" @moonshot-ai/kimi-code
                 hash -r 2>/dev/null || true ;;
             *) command kimi "$@" ;;
         esac

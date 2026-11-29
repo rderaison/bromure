@@ -81,15 +81,32 @@ enum StagedReplace {
         guard fd >= 0 else { return nil }
         makeReadable(staged)
         let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        let copied = copyAll(from: staged, to: out)
-        try? out.close()
-        if let copied { unlink(tmp); return Done(failure: copied) }
+        // A write the volume deferred (a full or remote one) fails at the
+        // flush or the close: the copy failed, and `dest` stays (CWE-459).
+        if let failed = copyAll(from: staged, to: out) ?? finish(out) {
+            try? out.close()
+            unlink(tmp)
+            return Done(failure: failed)
+        }
         if let failure = replace(tmp, onto: dest, across: false) {
             unlink(tmp)
             return Done(failure: failure)
         }
         unlink(staged)
         return Done(failure: nil)
+    }
+
+    /// Flush `out` to disk and close it; nil when both went. A write the
+    /// volume deferred (a full or remote one) is only reported here, so a
+    /// copy isn't complete until this says so.
+    static func finish(_ out: FileHandle) -> String? {
+        do {
+            try out.synchronize()
+            try out.close()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     /// `src`'s bytes, written from `out`'s offset on; nil when all went.
@@ -154,24 +171,16 @@ enum StagedReplace {
     /// metadata stay). It needs only what a plain upload needs, write access
     /// to `dest` (CWE-732): the staged file — this user's own — is made
     /// readable first, and `dest` is opened write-only. And it is never
-    /// destructive (CWE-459): a new file that fails part-way is removed
-    /// again, an existing one gets its old bytes back from a copy taken
+    /// destructive (CWE-459): a new file is filled under a name of its own
+    /// and only then renamed into place (`createNew`), an existing one gets its old bytes back from a copy taken
     /// first (owner-only, beside `staged`; kept and named in the error if
     /// even that fails). A `dest` this user may not read (write-only 0200)
     /// can't be copied aside: it is written as a plain upload would, without.
-    private static func writeInPlace(_ staged: String, into dest: String, create: Bool = false) -> String? {
+    static func writeInPlace(_ staged: String, into dest: String, create: Bool = false) -> String? {
         makeReadable(staged)
         if create {
-            let fd = open(dest, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
-            if fd >= 0 {
-                let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                let failure = copyAll(from: staged, to: out)
-                try? out.close()
-                if let failure { unlink(dest); return failure }
-                unlink(staged)
-                return nil
-            }
-            guard errno == EEXIST else { return String(cString: strerror(errno)) }
+            var st = stat()
+            if stat(dest, &st) != 0 { return createNew(staged, at: dest) }
         }
         let fd = open(dest, O_WRONLY | O_CLOEXEC)
         guard fd >= 0 else { return String(cString: strerror(errno)) }
@@ -188,9 +197,12 @@ enum StagedReplace {
             let bfd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard bfd >= 0 else { return String(cString: strerror(errno)) }
             let old = FileHandle(fileDescriptor: bfd, closeOnDealloc: true)
-            let copied = copyAll(from: dest, to: old)
-            try? old.close()
-            if let copied { unlink(path); return copied }
+            // A backup cut short would put the wrong bytes back.
+            if let copied = copyAll(from: dest, to: old) ?? finish(old) {
+                try? old.close()
+                unlink(path)
+                return copied
+            }
             backup = path
         } else if errno != EACCES && errno != EPERM {
             return String(cString: strerror(errno))
@@ -219,6 +231,70 @@ enum StagedReplace {
         if let failure = restoreSetID(fd, kept, path: dest) { return failure }
         unlink(staged)
         return nil
+    }
+
+    /// `dest` doesn't exist (or is a dangling symlink, into another volume
+    /// maybe): `staged`'s bytes go into a file of this upload's own, beside
+    /// where `dest` leads, renamed into place once complete. A copy that
+    /// fails removes only that file — never the name `dest`, where another
+    /// writer may have put a finished file of its own meanwhile, which a
+    /// check of the name followed by its removal couldn't rule out
+    /// (CWE-362). The mode a plain write would give it — 0666 and the umask
+    /// and the folder's ACL (`newFileMode`), never a fixed 0644 (CWE-732).
+    /// And it lands only where nothing is yet (`renameNoReplace`): a file
+    /// another writer put there while this one copied is kept, and written
+    /// in place as the existing file it now is — its inode, metadata and
+    /// links stay, with the usual backup — as the exclusive create this
+    /// replaced did (CWE-362).
+    static func createNew(_ staged: String, at dest: String) -> String? {
+        let target = resolvedTarget(dest)
+        let folder = (target as NSString).deletingLastPathComponent
+        let tmp = (folder as NSString).appendingPathComponent(".bromure-\(UUID().uuidString).part")
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return String(cString: strerror(errno)) }
+        let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        if let failure = copyAll(from: staged, to: out) ?? finish(out) {
+            try? out.close()
+            unlink(tmp)
+            return failure
+        }
+        _ = chmod(tmp, newFileMode(in: folder))
+        guard renameNoReplace(tmp, target) == 0 else {
+            let e = errno
+            unlink(tmp)
+            if e == EEXIST { return writeInPlace(staged, into: dest) }
+            return String(cString: strerror(e))
+        }
+        unlink(staged)
+        return nil
+    }
+
+    /// Rename `src` to `dst` only if nothing is at `dst`, in one step: -1
+    /// with EEXIST otherwise, `src` left where it is. renamex_np's
+    /// RENAME_EXCL; where the volume lacks it, a hard link (which never
+    /// replaces either) and the removal of `src`.
+    static func renameNoReplace(_ src: String, _ dst: String) -> Int32 {
+        if renamex_np(src, dst, UInt32(RENAME_EXCL)) == 0 { return 0 }
+        let e = errno
+        guard e == ENOTSUP || e == EINVAL else { return -1 }
+        guard link(src, dst) == 0 else { return -1 }
+        unlink(src)
+        return 0
+    }
+
+    /// Where `path` leads: its symlinks followed (a dangling one's target
+    /// too, which realpath(3) won't give), at most 32 deep.
+    static func resolvedTarget(_ path: String) -> String {
+        var p = path
+        for _ in 0..<32 {
+            var buf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+            let n = readlink(p, &buf, Int(PATH_MAX))
+            guard n > 0 else { return p }
+            let link = String(decoding: buf[..<n].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            p = link.hasPrefix("/") ? link
+                : ((p as NSString).deletingLastPathComponent as NSString).appendingPathComponent(link)
+        }
+        return p
     }
 
     /// The staged file is this user's own, but may carry `dest`'s mode and

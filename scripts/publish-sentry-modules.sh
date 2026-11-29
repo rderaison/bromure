@@ -46,6 +46,11 @@ SENTRY_CATALOG_PUBLIC_KEY="${SENTRY_CATALOG_PUBLIC_KEY:-G1ofi8zFFgNyE5Momw+eoWei
 # a planted link would be signed/published as a module, or written through.
 LINK=$(find "$OUT" -type l -print -quit)
 [ -z "$LINK" ] || { echo "ERROR: $LINK is a symlink — the out dir must hold real files only"; exit 1; }
+# No modules/ means none built here: a Jenkins stash (amd64's way to the
+# publishing agent) drops empty directories. Without it the catalog check
+# below failed on the missing folder, read as "the published catalog doesn't
+# verify", and the republish then died on the same folder.
+mkdir -p "$OUT/modules"
 
 json() { node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=process.argv[2].split(".").reduce((o,k)=>o?.[k],j);process.stdout.write(Array.isArray(v)?v.join(" "):String(v??""))' "$1" "$2"; }
 
@@ -88,7 +93,8 @@ if [ -z "$BUILT" ]; then
     # and apps then refuse the catalog): re-sign and republish it.
     if [ -f "$OUT/previous-catalog.json" ] && ! node tools/make-sentry-catalog.mjs --verify "$OUT/previous-catalog.json" \
             --source-hash "$HASH" --modules "$OUT/modules" --public-key "$SENTRY_CATALOG_PUBLIC_KEY" \
-            --arch "$ARCH" >/dev/null 2>&1; then
+            --arch "$ARCH" >/dev/null; then
+        # (Why is on stderr, just above.)
         echo "nothing new built, but the published catalog doesn't verify: republishing it."
     else
         echo "nothing new to publish."

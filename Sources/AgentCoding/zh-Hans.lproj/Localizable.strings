@@ -2191,11 +2191,6 @@
 "Restart Now…" = "现在重启…";
 "Model still downloading" = "模型仍在下载";
 "“%@” is still downloading. Wait for it to finish, then launch “%@”." = "“%@”仍在下载。请等它完成，再启动“%@”。";
-"Network Issue" = "网络问题";
-"The VM didn't get a network address. macOS's shared networking stack (vmnet) may be wedged." = "虚拟机没有获得网络地址。macOS 的共享网络栈 (vmnet) 可能卡住了。";
-"Bromure can restart the macOS networking daemons. You'll be asked for your password." = "Bromure 可以重启 macOS 的网络守护进程。系统会要求你输入密码。";
-"Repair Network" = "修复网络";
-"Continue Anyway" = "仍然继续";
 "The schedule and its run history are removed. Worktrees already created by past runs are kept." = "计划及其运行历史将被移除。过去运行已创建的工作树会保留。";
 "Runs the merge in a new tab in the destination's checkout. Uncommitted work on the branch is committed first by the coding agent, so nothing is left behind; conflicts start the agent right there to resolve them. The worktree isn't discarded — use “Discard worktree” once you're happy." = "在目标检出中的新标签页里运行合并。分支上未提交的工作会先由编码代理提交，不留下任何东西；有冲突时代理会就地启动来解决。工作树不会被丢弃 — 满意后使用“丢弃工作树”。";
 "This environment may have been compromised" = "此环境可能已被入侵";
@@ -4434,3 +4429,5 @@
 "The merge may not have started" = "合并可能未开始";
 "The host didn't answer, even when asked twice. Look at the task's card: if it is still in Review and not landing, check the connection and merge it again." = "主机两次都没有响应。请查看任务卡片：如果它仍在审阅中且未在合并，请检查连接后再次合并。";
 "The host refused it (HTTP %d)." = "主机拒绝了该请求（HTTP %d）。";
+
+"Its checkout is being removed — try again in a moment." = "正在删除其检出目录，请稍后再试。";

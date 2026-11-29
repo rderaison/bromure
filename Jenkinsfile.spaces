@@ -19,15 +19,13 @@ pipeline {
     stages {
         stage('Install release-tool deps') {
             steps {
-                // Same socket.dev-wrapped install as the release pipelines;
-                // tools/spaces-put.mjs needs @aws-sdk/client-s3.
+                // tools/spaces-put.mjs needs @aws-sdk/client-s3. The release
+                // pipelines' install: npm ci from the lockfile once
+                // tools/check-release-age.mjs has found every pinned version
+                // at least 12 h old; no `npm install` fallback.
                 sh '''
                     set -euo pipefail
-                    (cd tools && if [ -f package-lock.json ]; then \
-                                    npx --yes @socketsecurity/cli npm ci --silent; \
-                                 else \
-                                    npx --yes @socketsecurity/cli npm install --silent; \
-                                 fi)
+                    (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
                 '''
             }
         }

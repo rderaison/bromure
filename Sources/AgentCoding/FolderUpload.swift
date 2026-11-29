@@ -102,9 +102,9 @@ enum FolderUpload {
     /// hidden temp file beside it, which replaces `guestPath` in one atomic
     /// step (the guest's `rename`) only once all of it was read and written.
     /// A copy that fails part-way leaves a file already there untouched and
-    /// removes the temp file. A guest agent too old for `rename` gets the
-    /// direct write it always had, and so does a destination whose DIRECTORY
-    /// we may not write — see below.
+    /// removes the temp file. A guest agent too old for `rename` is refused
+    /// (GuestTooOld) without `guestPath` ever being written; a destination
+    /// whose DIRECTORY we may not write gets a direct write — see below.
     static func write(_ src: URL, to guestPath: String, label: String, op: FileOp,
                       progress: ((String) -> Void)?) async throws {
         let dir = (guestPath as NSString).deletingLastPathComponent
@@ -149,49 +149,25 @@ enum FolderUpload {
                 _ = try? await op(["op": "remove", "path": tmp])
                 guard ("\(error) " + error.localizedDescription).localizedCaseInsensitiveContains("unknown file op") else { throw error }
             }
-            try await writeLegacy(src, to: guestPath, label: label, op: op, progress: progress)
-            return
+            throw GuestTooOld(name: (guestPath as NSString).lastPathComponent)
         }
         try await writeChunks(src, to: guestPath, label: label, op: op, progress: progress)
     }
 
-    /// A guest without `rename`: written straight onto `guestPath`. If it
-    /// wasn't there and the copy fails part-way, the truncated file left
-    /// under the final name is removed (CWE-459) — but only while it is
-    /// still this copy's: its size exactly the bytes this copy had written.
-    /// A file that was there before, or one another drop has since written
-    /// over (its size differs), stays: a guest this old has no remove tied
-    /// to a file's identity, so its size stands in for it (CWE-362).
-    /// Mirrors writeLegacy in web-client/src/core/remote/chunkedWrite.ts.
-    private static func writeLegacy(_ src: URL, to guestPath: String, label: String, op: FileOp,
-                                    progress: ((String) -> Void)?) async throws {
-        let existed = await guestSize(guestPath, op: op) != nil
-        var written = 0
-        do {
-            try await writeChunks(src, to: guestPath, label: label, op: { spec in
-                let reply = try await op(spec)
-                if spec["op"] as? String == "write" {
-                    written += Data(base64Encoded: spec["data"] as? String ?? "")?.count ?? 0
-                }
-                return reply
-            }, progress: progress)
-        } catch {
-            if !existed, await guestSize(guestPath, op: op) == written {
-                _ = try? await op(["op": "remove", "path": guestPath])
-            }
-            throw error
+    /// A guest without `rename` (its agent predates it: a Bromure host older
+    /// than 2026-11-25 serves it): the upload is refused before anything is
+    /// written to the destination. Such a guest can only write it in place,
+    /// and a copy that failed part-way would leave a truncated file under the
+    /// final name that looks like a finished upload (CWE-459); its path-only
+    /// `remove` can't clean that up safely either, since another drop may have
+    /// finished at the same name meanwhile (CWE-362). The user is told to
+    /// update Bromure where the VM runs (its agent is re-staged at each
+    /// start). Mirrors GuestTooOld in web-client/src/core/remote/chunkedWrite.ts.
+    struct GuestTooOld: LocalizedError {
+        let name: String
+        var errorDescription: String? {
+            "Couldn't upload \(name): the Bromure running this workspace is too old to replace files safely, so nothing was changed. Update Bromure on that Mac, restart the workspace's VM, and try again."
         }
-    }
-
-    /// The size of guest file `path`; nil when it can't be read — not
-    /// there, or not this user's to read. A guest's `read` has said its
-    /// size since long before `rename`.
-    private static func guestSize(_ path: String, op: FileOp) async -> Int? {
-        guard let reply = try? await op(["op": "read", "path": path, "offset": 0, "length": 1]) else { return nil }
-        // As DisplayFileReader reads it: an agent's JSON number, or an Int
-        // from an in-process file service.
-        let size = reply["size"]
-        return (size as? Int) ?? (size as? Int64).map(Int.init) ?? (size as? Double).map(Int.init)
     }
 
     /// The filesystem refused: EPERM (1) or EACCES (13), read from the

@@ -2191,11 +2191,6 @@
 "Restart Now…" = "今すぐ再起動…";
 "Model still downloading" = "モデルはまだダウンロード中";
 "“%@” is still downloading. Wait for it to finish, then launch “%@”." = "「%@」はまだダウンロード中です。完了を待ってから「%@」を起動してください。";
-"Network Issue" = "ネットワークの問題";
-"The VM didn't get a network address. macOS's shared networking stack (vmnet) may be wedged." = "VM がネットワークアドレスを取得できませんでした。macOS の共有ネットワークスタック (vmnet) が詰まっている可能性があります。";
-"Bromure can restart the macOS networking daemons. You'll be asked for your password." = "Bromure は macOS のネットワークデーモンを再起動できます。パスワードの入力を求められます。";
-"Repair Network" = "ネットワークを修復";
-"Continue Anyway" = "そのまま続ける";
 "The schedule and its run history are removed. Worktrees already created by past runs are kept." = "スケジュールと実行履歴が削除されます。過去の実行で作成されたワークツリーは残ります。";
 "Runs the merge in a new tab in the destination's checkout. Uncommitted work on the branch is committed first by the coding agent, so nothing is left behind; conflicts start the agent right there to resolve them. The worktree isn't discarded — use “Discard worktree” once you're happy." = "マージ先のチェックアウト内の新しいタブでマージを実行します。ブランチの未コミットの作業は先にコーディングエージェントがコミットするので、取り残されるものはありません。競合があればその場でエージェントが起動して解決します。ワークツリーは破棄されません — 納得できたら「ワークツリーを破棄」を使ってください。";
 "This environment may have been compromised" = "この環境は侵害されている可能性があります";
@@ -4434,3 +4429,5 @@
 "The merge may not have started" = "マージが開始されていない可能性があります";
 "The host didn't answer, even when asked twice. Look at the task's card: if it is still in Review and not landing, check the connection and merge it again." = "2回送信してもホストから応答がありませんでした。タスクのカードを確認し、まだレビュー中でマージ中でなければ、接続を確認してもう一度マージしてください。";
 "The host refused it (HTTP %d)." = "ホストに拒否されました（HTTP %d）。";
+
+"Its checkout is being removed — try again in a moment." = "チェックアウトを削除中です。しばらくしてからもう一度お試しください。";
