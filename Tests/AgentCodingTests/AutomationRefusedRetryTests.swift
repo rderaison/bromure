@@ -11,7 +11,10 @@ import Testing
 /// back to before it.
 @Suite("Automations: a refused run's event fires again")
 struct AutomationRefusedRetryTests {
-    static let late = Date().addingTimeInterval(ScheduledAutomationEngine.tabAppearGrace + 1)
+    // Past the tab grace of a run created just before: computed per use. A
+    // `static let` was fixed at its first read, and a run created more than
+    // a second later (a loaded test run) was still inside the grace.
+    static var late: Date { Date().addingTimeInterval(ScheduledAutomationEngine.tabAppearGrace + 1) }
 
     @MainActor private func setup(_ trigger: ScheduledAutomation.TriggerKind)
         -> (ScheduledAutomationStore, ScheduledAutomationEngine, ScheduledAutomation, UUID) {
