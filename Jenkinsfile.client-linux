@@ -110,7 +110,7 @@ pipeline {
                     docker rm -f "$c" 2>/dev/null || true
                     docker buildx build --load --pull -t "$img" -f web-client/ci/linux/Dockerfile \
                         --build-context tools=tools web-client
-                    docker run --name "$c" -e ARCHES="${ARCHES:-x64,arm64}" "$img"
+                    docker run --name "$c" -e ARCHES="${ARCHES:-x64,arm64}" -e BUILD_NUMBER="$BUILD_NUMBER" "$img"
                     rm -rf client-linux && mkdir -p client-linux
                     docker cp "$c:/home/node/artifacts/." client-linux/
                     docker rm "$c"

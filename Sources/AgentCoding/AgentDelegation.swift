@@ -164,6 +164,10 @@ struct Delegation: Identifiable, Codable, Equatable, Sendable {
     /// (once per ending — the delegation stays open, a steer resumes it).
     var childEndedNotedAt: Date?
     var messages: [DelegationMessage]
+    /// Set on a finished delegation as /state carries it (`mirrored`): the
+    /// brief is shortened and the thread holds only what clients act on.
+    /// `GET /delegations/{id}` has the whole record.
+    var summarized: Bool?
 
     init(profileID: UUID, parentSessionID: UUID, childSessionID: UUID,
          title: String, brief: String, contract: String? = nil, scope: [String] = [],
@@ -211,6 +215,34 @@ struct Delegation: Identifiable, Codable, Equatable, Sendable {
     /// The delivery, once there is one.
     var delivery: DelegationMessage? {
         messages.last { $0.kind == .deliver && $0.isDelivered }
+    }
+}
+
+extension Delegation {
+    static let mirroredBriefLimit = 300
+
+    /// This record as /state carries it. An open one is whole. A finished
+    /// one (most of a long-lived host's history, each with its whole thread)
+    /// keeps what a client still reads: messages to the parent it hasn't
+    /// taken (a fat client lands their files and types their notices), the
+    /// last word (the panel's one-line summary), the first message when it
+    /// carries files (the list's `files`) — and a shortened brief.
+    var mirrored: Delegation {
+        guard !status.isOpen else { return self }
+        var d = self
+        let last = lastMessage?.id
+        let filesCarrier = messages.first.flatMap { ($0.files ?? []).isEmpty ? nil : $0.id }
+        d.messages = messages.filter { m in
+            m.id == last || (m.to == .parent && m.readAt == nil && m.isDelivered)
+        }
+        if let first = messages.first, first.id == filesCarrier, !d.messages.contains(where: { $0.id == first.id }) {
+            var m = first
+            if m.text.count > Self.mirroredBriefLimit { m.text = String(m.text.prefix(Self.mirroredBriefLimit)) + "…" }
+            d.messages.insert(m, at: 0)
+        }
+        if brief.count > Self.mirroredBriefLimit { d.brief = String(brief.prefix(Self.mirroredBriefLimit)) + "…" }
+        d.summarized = true
+        return d
     }
 }
 

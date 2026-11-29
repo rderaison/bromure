@@ -370,6 +370,16 @@ final class SessionListModel {
     /// and the ones the user blocked.
     var pendingMachines: [FleetMachine] = []
     var blockedMachines: [FleetMachine] = []
+    /// "This Mac" (LocalMachine.swift): the attached machine that is the
+    /// Mac this app runs on — its row gets the setup and on/off controls.
+    var thisMacID: UUID?
+    /// While This Mac is on but not attached yet (starting, or served by a
+    /// standalone Sidecar, or broken): what its placeholder row says. nil
+    /// when it's off or attached.
+    var thisMacPlaceholder: String?
+    /// The agents installed on This Mac (tool ids), once known: its row
+    /// offers setup while there are none.
+    var thisMacAgents: [String]?
     /// The entries backed by this app's own VMs.
     var localEntries: [VMEntry] { machineIDs.isEmpty ? entries : entries.filter { !machineIDs.contains($0.id) } }
 

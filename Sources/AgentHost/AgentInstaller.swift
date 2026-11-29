@@ -104,7 +104,7 @@ final class AgentInstaller: ObservableObject {
         let listed = knownMissing.contains(id)
         missingLock.unlock()
         guard listed else { return false }
-        guard AgentDetection.onDisk([id], dirs: searchDirs(), home: NSHomeDirectory())[id] != nil else { return true }
+        guard AgentDetection.onDisk([id], dirs: searchDirs(), home: AgentHostPaths.userHome)[id] != nil else { return true }
         missingLock.lock(); knownMissing.remove(id); missingLock.unlock()
         AgentHostLog.log("agents: \(id) found on disk after a scan missed it; rescanning")
         Task { @MainActor in AgentInstaller.shared.scan() }
@@ -162,11 +162,11 @@ final class AgentInstaller: ObservableObject {
     nonisolated static func detect(_ ids: [String]) -> (found: [String: (String, String)], missing: Set<String>, complete: Bool) {
         let r = HostProcess.run(executable: Tmux.userShell,
                                 args: ["-l", "-i", "-c", AgentDetection.script(ids, extraBins: extraBins)],
-                                env: ["HOME": NSHomeDirectory(), "USER": NSUserName(), "TERM": "dumb",
+                                env: ["HOME": AgentHostPaths.userHome, "USER": NSUserName(), "TERM": "dumb",
                                       "LANG": "en_US.UTF-8", "SHELL": Tmux.userShell],
                                 timeout: 60)
         let scan = AgentDetection.parse(r.stdout)
-        let disk = AgentDetection.onDisk(ids, dirs: searchDirs(), home: NSHomeDirectory())
+        let disk = AgentDetection.onDisk(ids, dirs: searchDirs(), home: AgentHostPaths.userHome)
         if !scan.complete {
             AgentHostLog.log("agents: the login shell's scan didn't finish (status \(r.status)"
                              + (r.timedOut ? ", timed out" : "") + "); nothing is called missing")
@@ -237,7 +237,7 @@ final class AgentInstaller: ObservableObject {
         env["NO_COLOR"] = "1"
         env["CI"] = "1"          // installers skip interactive prompts
         p.environment = env
-        p.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
+        p.currentDirectoryURL = URL(fileURLWithPath: AgentHostPaths.userHome)
         p.standardInput = FileHandle.nullDevice
         let pipe = Pipe()
         p.standardOutput = pipe

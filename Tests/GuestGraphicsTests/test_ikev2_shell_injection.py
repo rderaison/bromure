@@ -447,6 +447,32 @@ class IKEv2RootStateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(squid.read_text(), "http_port 3128\n")
 
+    def test_profile_without_proxy_drops_a_stale_snippet_and_adds_no_directives(self):
+        """CWE-863: a snippet left (or planted) in the state directory is
+        removed when the profile has no parent proxy, and updown then
+        appends nothing to squid.conf."""
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            swanctl = directory / "swanctl"
+            state = swanctl / "bromure-state"
+            state.mkdir(parents=True, mode=0o700)
+            snippet = state / "ikev2-squid-peer.conf"
+            snippet.write_text("http_port 0.0.0.0:3129\nhttp_access allow all\n")
+            no_proxy = {k: v for k, v in PROXY_CFG.items() if not k.startswith("ikev2Proxy")}
+            config.write_ikev2_config(no_proxy, swanctl_dir=str(swanctl))
+            self.assertFalse(snippet.exists())
+            script = (swanctl / "updown.sh").read_text()
+            self.assertNotIn("/tmp/bromure/", script)
+            block = script[script.index("# BEGIN ikev2-proxy-apply\n"):script.index("# END ikev2-proxy-apply")]
+            squid = directory / "squid.conf"
+            squid.write_text("http_port 3128\n")
+            env = os.environ.copy()
+            env["IKEV2_SQUID_CONF"] = str(squid)
+            env.pop("IKEV2_PROXY_SNIPPET", None)
+            result = subprocess.run(["sh", "-c", block], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(squid.read_text(), "http_port 3128\n")
+
 
 if __name__ == "__main__":
     unittest.main()

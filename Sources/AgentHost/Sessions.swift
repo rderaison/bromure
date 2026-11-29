@@ -309,7 +309,9 @@ final class SessionEngine: @unchecked Sendable {
         guard Self.tools.contains(req.tool) else { return .failure(.bad("unknown agent \(req.tool)")) }
         if AgentInstaller.isKnownMissing(req.tool) {
             let name = AgentSpec.spec(req.tool)?.name ?? req.tool
-            return .failure(.bad("\(name) isn't installed on this Mac. Install it from Manage Agents… in the Bromure Sidecar menu."))
+            return .failure(.bad(EmbeddedHost.isEmbedded
+                ? "\(name) isn't installed on this Mac yet. Install it from “Manage Agents…” on This Mac in Bromure."
+                : "\(name) isn't installed on this Mac. Install it from Manage Agents… in the Bromure Sidecar menu."))
         }
         let dir = Self.expand(req.cwd)
         var isDir: ObjCBool = false

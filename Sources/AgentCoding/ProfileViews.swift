@@ -103,6 +103,9 @@ enum EditorCategory: String, CaseIterable, Identifiable {
     case appearance  = "Appearance"
     case browser     = "Browser"
     case resources   = "Resources"
+    /// Agents run directly on this Mac, no VM (LocalMachine.swift).
+    /// Preferences on this Mac only, like Automation.
+    case thisMac     = "This Mac"
     /// App-wide automation toggles. Only shown when the editor is opened
     /// from "Bromure → Preferences" (i.e., `storageContext == nil`); the
     /// settings here are not per-profile.
@@ -121,7 +124,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .localModels, .fusion, .squelch: return .models
         case .folders, .environment, .resources, .browser, .mcp: return .machine
         case .credentials, .guardrails, .firewall, .supplyChain, .promptInjection, .pii, .tracing: return .security
-        case .automation: return .app
+        case .thisMac, .automation: return .app
         }
     }
 
@@ -145,6 +148,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .appearance:      return "theme terminal font opacity dark"
         case .browser:         return "chrome chromium web browser"
         case .resources:       return "cpu memory ram disk"
+        case .thisMac:         return "native local mac sandbox no vm sidecar agents install claude codex kimi grok omp unsandboxed"
         case .automation:      return "automation api control remote"
         }
     }
@@ -168,6 +172,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .appearance:  "paintpalette.fill"
         case .browser:     "globe"
         case .resources:   "memorychip.fill"
+        case .thisMac:     "desktopcomputer"
         case .automation:  "antenna.radiowaves.left.and.right"
         }
     }
@@ -191,6 +196,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .appearance:  .pink
         case .browser:     .blue
         case .resources:   .gray
+        case .thisMac:     .orange
         case .automation:  .cyan
         }
     }
@@ -899,11 +905,11 @@ struct ProfileEditorView: View {
     private var visibleCategories: [EditorCategory] {
         EditorCategory.allCases.filter { c in
             #if os(macOS)
-            return c != .automation || isLocalPreferences
+            return (c != .automation && c != .thisMac) || isLocalPreferences
             #else
             // iOS editor is always remote: this-machine Automation + Models panes
             // (MLX catalog / global store) don't apply.
-            return c != .automation && c != .localModels
+            return c != .automation && c != .localModels && c != .thisMac
             #endif
         }
     }
@@ -1283,8 +1289,21 @@ struct ProfileEditorView: View {
         case .appearance:  appearanceSection
         case .browser:     browserSection
         case .resources:   resourcesSection
+        case .thisMac:     thisMacSection
         case .automation:  automationSection
         }
+    }
+
+    /// This Mac (app-wide, Preferences only): agents without a VM.
+    @ViewBuilder
+    private var thisMacSection: some View {
+        #if os(macOS)
+        ThisMacSettingsView(openAgents: {
+            (NSApp.delegate as? ACAppDelegate)?.showMachineAgents(nil)
+        })
+        #else
+        EmptyView()
+        #endif
     }
 
     @ViewBuilder

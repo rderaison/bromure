@@ -17,6 +17,8 @@ sleep 1
 # The page is served by the fake cloud itself (same origin as /api, like
 # bromure.io/client), so the httpOnly-cookie device identity works for real.
 RES=$(node scripts/shot.mjs "$OUT" --web --url http://127.0.0.1:5190/client/index.html --query "devRelay=ws://127.0.0.1:5179" --delay 5000 --after 58000 --js "void (async()=>{
+  // The connect-timing lines ([bromure] …) go to the log like the E2E ones.
+  const info = console.info; console.info = (...a) => { info(...a); if (String(a[0]).startsWith('[bromure]')) console.error(...a); };
   const A = window.__bromure.account;
   sessionStorage.setItem('bromure.enroll.state', JSON.stringify({state:'S1', api:'http://127.0.0.1:5190/api'}));
   await A.complete('#enroll?code=X&api=https://evil.example&state=S1');
@@ -65,6 +67,7 @@ RES=$(node scripts/shot.mjs "$OUT" --web --url http://127.0.0.1:5190/client/inde
   console.error('E2E deeplink-cancels-attempt=' + (wasConnecting && !mirrored() && !location.hash.startsWith('#/peer/') && document.body.innerText.includes(\"isn't in your bromure.io account\")));
 })()" 2>&1)
 echo "$RES" | grep -o 'E2E [a-z-]*=[a-z]*'
+echo "$RES" | grep -o '\[bromure\].*' || true
 grep -q 'relay paired' "$LOG" && echo "E2E relay-paired=true" || echo "E2E relay-paired=false"
 grep -q 'cookie delivery' "$LOG" && echo "E2E cookie-delivery=true" || echo "E2E cookie-delivery=false"
 grep -q 'CSRF rejected' "$LOG" && echo "E2E csrf-ok=false" || echo "E2E csrf-ok=true"

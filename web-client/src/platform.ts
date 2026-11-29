@@ -23,6 +23,8 @@ export interface ElectronAPI extends ElectronNetBridge {
   saveFile(name: string, data: Uint8Array): Promise<boolean>;
   setTitle(t: string): void;
   appVersion: string;
+  /** The Jenkins build that made this app ('' for a local build). */
+  buildID?: string;
   /** The system-wide network tunnel (Linux desktop app only; absent on
    *  Windows and in the hosted app): the remote's workspace subnet routed
    *  from this machine, each flow carried over the window's SSH. */

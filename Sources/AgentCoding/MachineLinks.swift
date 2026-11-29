@@ -785,13 +785,22 @@ final class AttachedMachine {
         }
     }
 
+    /// The name this app's own windows show: "This Mac" for the Mac it runs
+    /// on (LocalMachine.swift), else the machine's name. Delegation and
+    /// remote devices keep `name` — to them it isn't "this" Mac.
+    var shownName: String {
+        LocalMachineHost.shared.isThisMac(id) ? LocalMachineHost.displayName : name
+    }
+
     /// A stand-in workspace for the local window's views (terminal colors,
     /// the new-session target list): the machine as its /state describes it.
     var profile: Profile {
-        var p = Profile(id: id, name: name,
+        var p = Profile(id: id, name: shownName,
                         tool: Profile.Tool(rawValue: workspace["tool"] as? String ?? "") ?? .claude,
                         authMode: .subscription)
-        p.color = ProfileColor(rawValue: workspace["color"] as? String ?? "") ?? .blue
+        // Orange, whatever the machine says: the unsandboxed cue's colour,
+        // so its chip never reads like a VM's.
+        p.color = .orange
         return p
     }
 

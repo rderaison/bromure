@@ -87,7 +87,7 @@ export function MenuBar() {
   };
   const edit = (cmd: string) => () => { try { document.execCommand(cmd); } catch {} };
   const about = () => showAlert('Bromure Client',
-    `The remote client for Bromure Agentic Coding${electron?.appVersion ? ` — version ${electron.appVersion}` : ''}.\n\nConnected to ${host.target.name}` +
+    `The remote client for Bromure Agentic Coding${electron?.appVersion ? ` — version ${electron.appVersion}${electron.buildID ? ` (build ${electron.buildID})` : ''}` : ''}.\n\nConnected to ${host.target.name}` +
     `${st?.build?.version ? ` (Bromure ${st.build.version}${st.build.commit ? ', ' + st.build.commit : ''})` : ''}.`,
     [{ label: 'OK', value: 'ok', default: true }]);
 

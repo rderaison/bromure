@@ -57,9 +57,12 @@ final class MachineLinker: @unchecked Sendable {
         attach(t)
     }
 
-    func attach(_ t: Target) {
+    /// `persist: false` (inside Bromure AC, as "This Mac"): attach without
+    /// touching the standalone app's saved choice — both share these
+    /// preferences.
+    func attach(_ t: Target, persist: Bool = true) {
         detach(forget: false)
-        if let data = try? JSONEncoder().encode(t) { UserDefaults.standard.set(data, forKey: Self.targetKey) }
+        if persist, let data = try? JSONEncoder().encode(t) { UserDefaults.standard.set(data, forKey: Self.targetKey) }
         lock.lock()
         generation += 1
         let gen = generation

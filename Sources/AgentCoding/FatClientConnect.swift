@@ -560,11 +560,16 @@ struct RemoteConnectView: View {
     @State private var selection: String?
     /// True while the add/edit details form is showing instead of the picker.
     @State private var showingForm: Bool
+    /// Client only (ClientOnlyMode): back to the setup wizard to run agents
+    /// on this Mac. nil hides the link.
+    var onSetUpLocal: (() -> Void)?
 
-    init(model: RemoteConnectModel, onClose: @escaping () -> Void, startInForm: Bool = false) {
+    init(model: RemoteConnectModel, onClose: @escaping () -> Void, startInForm: Bool = false,
+         onSetUpLocal: (() -> Void)? = nil) {
         self.model = model
         self.onClose = onClose
         self.startInForm = startInForm
+        self.onSetUpLocal = onSetUpLocal
         _showingForm = State(initialValue: startInForm)
     }
 
@@ -625,6 +630,12 @@ struct RemoteConnectView: View {
             }
 
             accountBar
+
+            if let onSetUpLocal {
+                Button("Set Up Agents on This Mac…", action: onSetUpLocal)
+                    .buttonStyle(.link).font(.callout)
+                    .help("Run agents here too — in sandboxed VMs, directly on this Mac, or both")
+            }
 
             HStack(spacing: 10) {
                 ControlGroup {
