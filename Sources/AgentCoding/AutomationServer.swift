@@ -123,6 +123,8 @@ final class ACAutomationServer {
     var onFatClientDebug: ((_ params: [String: Any]) -> [String: Any])?
     /// Fat-client board: dismiss a failed/blocked run from Needs Attention.
     var onAcknowledgeRun: ((_ runID: UUID) -> Bool)?
+    /// Fat-client board: "Run anyway" on a run the injection screen blocked.
+    var onRunAnywayRun: ((_ runID: UUID) -> Bool)?
     /// Coding board: list tasks / upsert a task doc.
     var onListTasks: (() -> [String: Any])?
     var onUpsertTask: ((_ doc: [String: Any]) -> Bool)?
@@ -1527,6 +1529,8 @@ final class ACAutomationServer {
         // Fat-client automation RUN actions (id is a run id, not an
         // automation id): POST /automation-runs/{id}/acknowledge dismisses a
         // failed/blocked run from the board's Needs Attention column;
+        // POST /automation-runs/{id}/run-anyway fires a blocked run's event
+        // without the injection screen (the user's choice, on the board);
         // GET /automation-runs/{id}/transcript returns the archived Claude
         // transcript (base64) so a fat client can render the native view.
         case (let m, let p) where p.hasPrefix("/automation-runs/"):
@@ -1541,6 +1545,9 @@ final class ACAutomationServer {
             switch (m, action) {
             case ("POST", "acknowledge"):
                 let ok = DispatchQueue.main.sync { self.onAcknowledgeRun?(runID) ?? false }
+                sendResponse(fd: fd, status: ok ? 200 : 404, body: ["ok": ok])
+            case ("POST", "run-anyway"):
+                let ok = DispatchQueue.main.sync { self.onRunAnywayRun?(runID) ?? false }
                 sendResponse(fd: fd, status: ok ? 200 : 404, body: ["ok": ok])
             case ("GET", "transcript"):
                 guard let data = try? Data(

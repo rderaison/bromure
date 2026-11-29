@@ -4512,3 +4512,13 @@
 "The host refused it (HTTP %d)." = "L’hôte l’a refusé (HTTP %d).";
 
 "Its checkout is being removed — try again in a moment." = "Son checkout est en cours de suppression — réessayez dans un instant.";
+
+"Run Anyway" = "Exécuter quand même";
+
+"Run Anyway…" = "Exécuter quand même…";
+
+"Run this item anyway?" = "Exécuter cet élément quand même ?";
+
+"Run the agent on this item without the prompt-injection screen" = "Lancer l’agent sur cet élément sans le filtre anti-injection de prompt";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "Le filtre anti-injection de prompt l’a bloqué (%@). Son texte vient de l’extérieur, et l’agent le lirait comme ses instructions. Ne l’exécutez que si vous lui faites confiance. Si le texte change avant l’exécution, il est filtré à nouveau.";

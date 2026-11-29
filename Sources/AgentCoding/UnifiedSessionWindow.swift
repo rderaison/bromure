@@ -3606,6 +3606,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                         openRun: { [weak self] run in self?.acDelegate?.openAutomationRun(run) },
                         acknowledge: { [weak self] id in
                             self?.acDelegate?.scheduledAutomationStore.acknowledge(id)
+                        },
+                        runAnyway: { [weak self] id in
+                            self?.acDelegate?.scheduledAutomationEngine.runAnyway(id)
                         }),
                     newAutomation: { [weak self] kind in self?.showAutomationEditor(nil, trigger: kind) },
                     saveWatch: { [weak self] w, scan in self?.acDelegate?.saveWatch(w, scanNow: scan) },

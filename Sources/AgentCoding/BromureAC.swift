@@ -6247,6 +6247,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 return true
             }
         }
+        server.onRunAnywayRun = { [weak self] runID in
+            MainActor.assumeIsolated { self?.scheduledAutomationEngine.runAnyway(runID) ?? false }
+        }
         server.onListTasks = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return ["tasks": []] }

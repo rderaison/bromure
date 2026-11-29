@@ -780,7 +780,8 @@ struct HubOverviewTab: View {
                                         automationName: automationStore.automation(run.automationID)?.name
                                             ?? NSLocalizedString("Deleted automation", comment: ""),
                                         onOpen: { actions.board.openRun(run) },
-                                        onDismiss: { actions.board.acknowledge(run.id) })
+                                        onDismiss: { actions.board.acknowledge(run.id) },
+                                        onRunAnyway: { actions.board.runAnyway(run.id) })
                         Divider()
                     }
                 }
@@ -1532,6 +1533,9 @@ private struct AttentionRunRow: View {
     let automationName: String
     var onOpen: () -> Void
     var onDismiss: () -> Void
+    var onRunAnyway: () -> Void
+
+    @State private var confirmRunAnyway = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1545,6 +1549,11 @@ private struct AttentionRunRow: View {
             Spacer(minLength: 8)
             Text(relative(run.firedAt))
                 .font(.system(size: 11)).foregroundStyle(.tertiary)
+            if run.canRunAnyway {
+                Button(NSLocalizedString("Run Anyway", comment: "kanban card")) { confirmRunAnyway = true }
+                    .controlSize(.small)
+                    .help(NSLocalizedString("Run the agent on this item without the prompt-injection screen", comment: ""))
+            }
             Button(NSLocalizedString("Dismiss", comment: ""), action: onDismiss)
                 .controlSize(.small)
         }
@@ -1552,6 +1561,7 @@ private struct AttentionRunRow: View {
         .contentShape(Rectangle())
         .hubRowHover()
         .onTapGesture(perform: onOpen)
+        .runAnywayConfirmation(run, isPresented: $confirmRunAnyway, perform: onRunAnyway)
     }
 }
 

@@ -4515,3 +4515,13 @@
 "The host refused it (HTTP %d)." = "主機拒絕了此請求（HTTP %d）。";
 
 "Its checkout is being removed — try again in a moment." = "正在移除其檢出目錄，請稍後再試。";
+
+"Run Anyway" = "仍要執行";
+
+"Run Anyway…" = "仍要執行…";
+
+"Run this item anyway?" = "仍要執行此項目嗎？";
+
+"Run the agent on this item without the prompt-injection screen" = "不經提示注入檢查，在此項目上執行代理";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "提示注入檢查攔截了它（%@）。其文字來自外部，代理會將其當作指令讀取。僅在您信任它時執行。若執行前文字有變更，將再次檢查。";

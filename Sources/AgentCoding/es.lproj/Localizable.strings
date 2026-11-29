@@ -4514,3 +4514,13 @@
 "The host refused it (HTTP %d)." = "El host lo rechazó (HTTP %d).";
 
 "Its checkout is being removed — try again in a moment." = "Se está eliminando su checkout; vuelve a intentarlo en un momento.";
+
+"Run Anyway" = "Ejecutar de todos modos";
+
+"Run Anyway…" = "Ejecutar de todos modos…";
+
+"Run this item anyway?" = "¿Ejecutar este elemento de todos modos?";
+
+"Run the agent on this item without the prompt-injection screen" = "Ejecutar el agente sobre este elemento sin el filtro de inyección de prompts";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "El filtro de inyección de prompts lo bloqueó (%@). Su texto viene de fuera, y el agente lo leería como sus instrucciones. Ejecútelo solo si confía en él. Si el texto cambia antes de la ejecución, se vuelve a filtrar.";

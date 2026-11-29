@@ -4512,3 +4512,13 @@
 "The host refused it (HTTP %d)." = "ホストに拒否されました（HTTP %d）。";
 
 "Its checkout is being removed — try again in a moment." = "チェックアウトを削除中です。しばらくしてからもう一度お試しください。";
+
+"Run Anyway" = "それでも実行";
+
+"Run Anyway…" = "それでも実行…";
+
+"Run this item anyway?" = "この項目をそれでも実行しますか？";
+
+"Run the agent on this item without the prompt-injection screen" = "プロンプトインジェクションの検査なしでこの項目にエージェントを実行します";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "プロンプトインジェクションの検査がブロックしました（%@）。このテキストは外部から来たもので、エージェントはそれを指示として読みます。信頼できる場合のみ実行してください。実行前にテキストが変わった場合は、再度検査されます。";

@@ -92,6 +92,7 @@ struct AutomationRefusedRetryTests {
         #expect(src.contains("$0 > 0 ? landed[$0 - 1].sha : next.tipSHA ?? walkBase"))
         #expect(src.contains("walkBase = walk.base"))
         #expect(src.contains("let processed = store.handledItemKeys(for: a.id)"))
-        #expect(src.components(separatedBy: "requeueRefused(run.automationID)").count == 3)
+        // The two refusal paths, and "Run anyway" on a blocked run.
+        #expect(src.components(separatedBy: "requeueRefused(run.automationID)").count == 4)
     }
 }
