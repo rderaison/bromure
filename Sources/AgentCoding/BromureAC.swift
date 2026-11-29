@@ -9074,6 +9074,19 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// VM running here and no scheduled automation that would need the app
     /// to fire it — otherwise it stays in the menu bar as before. Remote
     /// Access alone doesn't keep it up.
+    /// Whether closing the last window quits: never while something runs
+    /// here. This Mac counts: its agents run under the app's embedded
+    /// Sidecar, which the quit stops -- closing the last remote mirror quit
+    /// with local sessions live and cut them off (Finding: "Closing the last
+    /// remote mirror quits while This Mac is serving agents"). A client-only
+    /// install runs no VM or schedule, but can serve This Mac too.
+    nonisolated static func lastWindowCloseQuits(clientOnly: Bool, vmsRunning: Bool, browserVMsRunning: Bool,
+                                                 automationsEnabled: Bool, thisMacServing: Bool) -> Bool {
+        if thisMacServing { return false }
+        if clientOnly { return true }
+        return !vmsRunning && !browserVMsRunning && !automationsEnabled
+    }
+
     @MainActor private func quitIfNothingLeft(closing: NSWindow) {
         guard !headless else { return }
         let fromMirror = closing is RemoteHostWindow
@@ -9086,11 +9099,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     && $0.styleMask.contains(.titled) && !($0 is NSPanel)
             }
             guard !windowLeft else { return }
-            if !ClientOnlyMode.isOn {
-                guard self.runningSessions.isEmpty, !self.anyBrowserVMsRunning,
-                      !self.scheduledAutomationStore.automations.contains(where: \.enabled)
-                else { return }
-            }
+            guard Self.lastWindowCloseQuits(
+                clientOnly: ClientOnlyMode.isOn,
+                vmsRunning: !self.runningSessions.isEmpty,
+                browserVMsRunning: self.anyBrowserVMsRunning,
+                automationsEnabled: self.scheduledAutomationStore.automations.contains(where: \.enabled),
+                thisMacServing: LocalMachineHost.shared.servesFromThisApp)
+            else { return }
             AppLog.stamp("quit: last window closed with nothing running here")
             self.requestQuit(source: "last window closed")
         }
