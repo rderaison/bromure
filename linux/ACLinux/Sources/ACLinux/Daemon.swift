@@ -2223,6 +2223,18 @@ public actor Daemon {
     /// check only needs the overlay's path).
     // partial: Firecracker's serial log in the VM's run directory, rotated per boot
     // @port UbuntuSandboxVM.static openConsoleLog(name: String, id: String?) h=e7b379c04855bc0c @132bb730
+    /// A workspace boots with its Profile's RAM, as macOS's
+    /// UbuntuSandboxVM.prepare sizes it (`memoryMB` when set, ≥ 256, else
+    /// `memoryGB`): what the settings say, not what the VM record was made
+    /// with. A machine with no Profile (a cluster's, a sign-in's) keeps its
+    /// record's.
+    // @port-skip linux-only: see machineConfig (macOS: UbuntuSandboxVM.prepare's per-profile memorySize, claimed on launchVM)
+    static func bootMemoryMiB(_ rec: VMRecord, profile: Profile?) -> Int {
+        guard let profile else { return rec.memoryMiB }
+        if let mb = profile.memoryMB, mb >= 256 { return mb }
+        return max(1, profile.memoryGB) * 1024
+    }
+
     func machineConfig(_ rec: VMRecord, checked: Bool = true) throws -> MachineConfig {
         let dir = vmDir(rec.id), run = config.runtimeDir + "/vms/" + rec.shortId
         // The system disk: a sparse raw copy of the base (Firecracker has no qcow2).
@@ -2237,7 +2249,7 @@ public actor Daemon {
         var qc = MachineConfig(name: "bromure-\(rec.shortId)", kernel: kernel, initrd: image.initrd, cmdline: cmdline,
                                baseImage: image.baseImage, overlay: dir + "/disk.raw", vsockCID: rec.cid, runDirectory: run)
         qc.cpus = rec.cpus
-        qc.memoryMiB = rec.memoryMiB
+        qc.memoryMiB = Self.bootMemoryMiB(rec, profile: rec.registration == true ? nil : existingProfile(for: rec))
         qc.shares = [.init(tag: "bromure-meta", hostPath: dir + "/meta", readOnly: true),
                      .init(tag: "bromure-outbox", hostPath: dir + "/outbox")]
         // Host folders (a managed machine's, a workspace's shared folders):

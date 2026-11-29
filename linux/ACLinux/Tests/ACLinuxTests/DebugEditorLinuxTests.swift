@@ -40,3 +40,17 @@ extension DaemonGlobalSuites {
         }
     }
 }
+
+extension DaemonGlobalSuites.DebugEditorLinuxTests {
+    /// A workspace boots with its Profile's RAM (macOS: UbuntuSandboxVM.prepare),
+    /// not the 2 GB its VM record was made with.
+    @Test func aWorkspaceBootsWithItsProfilesMemory() {
+        let rec = RepairMarksTests.stopped()
+        var p = Profile(name: "m", tool: .claude, authMode: .token)
+        p.memoryGB = 8
+        #expect(Daemon.bootMemoryMiB(rec, profile: p) == 8192)
+        p.memoryMB = 768
+        #expect(Daemon.bootMemoryMiB(rec, profile: p) == 768)
+        #expect(Daemon.bootMemoryMiB(rec, profile: nil) == rec.memoryMiB)
+    }
+}

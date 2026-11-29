@@ -58,7 +58,9 @@ extension MitmProxy {
         // No policy to judge it by: a name with no answer yet isn't refused
         // here but at the dial, as macOS fails it lazily (the request may be
         // one answered on this machine).
-        if egress == nil {
+        // As macOS's UpstreamPinning.pin(policy: policy?.openShell, …): it's
+        // the OpenShell policy that decides, not the egress settings around it.
+        if egress?.openShell == nil {
             future = future.flatMapError { e in
                 e is ProxyDestinationUnresolved ? loop.makeSucceededFuture([]) : loop.makeFailedFuture(e)
             }
@@ -90,6 +92,20 @@ extension MitmProxy {
         DispatchQueue.global(qos: .userInitiated).async {
             let resolved = resolver(host, port)
             if resolved.isEmpty {
+                // An OpenShell policy judges a name with no answer as macOS's
+                // UpstreamPinning.pin does: its denial (a 403 with the reason),
+                // or, for a Bromure-managed endpoint, nothing pinned (dialed
+                // later). Without one it's the dial's to fail.
+                if openShell != nil {
+                    if let reason = Self.openShellDenial(openShell, host: host, port: port, resolved: [],
+                                                         identity: identity, enforceBinaries: enforceBinaries) {
+                        FileHandle.standardError.write(Data("[mitm] ✗ deny tcp \(host):\(port) — \(reason)\n".utf8))
+                        promise.fail(ProxyDestinationDenied(host: host, port: port, reason: reason))
+                    } else {
+                        promise.succeed([])
+                    }
+                    return
+                }
                 FileHandle.standardError.write(Data("[mitm] ✗ deny tcp \(host):\(port) — no address\n".utf8))
                 promise.fail(ProxyDestinationUnresolved(host: host, port: port))
             } else if let reason = Self.destinationDenial(host: host, resolved: resolved, hostAddresses: hostAddresses,

@@ -92,6 +92,36 @@ struct ProxyEgressPolicyTests {
         #expect(out.hasPrefix("HTTP/1.1 403 Forbidden\r\n"), "\(out)")
     }
 
+    /// A name with no DNS answer, judged as macOS's UpstreamPinning.pin
+    /// judges it: refused with OpenShell's reason under a policy that
+    /// declares it, left to the dial without an OpenShell policy.
+    @Test func anUnresolvedNameIsTheOpenShellPolicysToRefuse() async throws {
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let policy = try OpenShellPolicy.parse("""
+        version: 1
+        network_policies:
+          only:
+            endpoints:
+              - host: nowhere.example
+                port: 443
+        """)
+        do {
+            let addrs = try await MitmProxy.checkDestination(host: "nowhere.example", port: 443, hostAddresses: false,
+                                                             openShell: policy, resolver: { _, _ in [] }, on: loop).get()
+            Issue.record("allowed with \(addrs)")
+        } catch let d as ProxyDestinationDenied {
+            #expect(d.reason.contains("DNS resolution returned no addresses"), "\(d.reason)")
+        }
+        // The instance check, egress settings without an OpenShell policy:
+        // not refused here (a name the proxy answers itself, e.g. a sign-in's).
+        let rig = try Rig(); defer { rig.stop() }
+        try rig.policy("default allow")
+        #expect(rig.proxy.guardrailsConfig(for: rig.pid)?.egressPolicy != nil
+                && rig.proxy.guardrailsConfig(for: rig.pid)?.egressPolicy?.openShell == nil)
+        let r = try await rig.proxy.checkDestination(host: "signin-sim.bromure.test", port: 443, profileID: rig.pid, on: loop).get()
+        #expect(r.isEmpty)
+    }
+
     @Test func anOpenShellDenialCarriesItsJSONBody() throws {
         let rig = try Rig(); defer { rig.stop() }
         let yaml = """
