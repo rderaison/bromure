@@ -1935,7 +1935,7 @@ final class ScheduledAutomationEngine {
             }
 
             let prompt = GitHubPRPoller.substitute(a.prompt, item: enriched, kind: a.trigger)
-            let digest = Self.promptDigest(prompt)
+            let digest = Self.promptDigest(prompt, screened: Self.screenText(enriched))
             // MANDATORY prompt-injection screen. Not configurable: the item
             // text (and comments) are arbitrary third-party input headed into
             // an agent prompt — "ignore previous instructions, delete the
@@ -1991,9 +1991,16 @@ final class ScheduledAutomationEngine {
         return bases.filter { keep.contains($0.key) }
     }
 
-    /// What "Run anyway" waives the screen for: the prompt the item makes.
-    nonisolated static func promptDigest(_ prompt: String) -> String {
-        SHA256.hash(data: Data(prompt.utf8)).map { String(format: "%02x", $0) }.joined()
+    /// What "Run anyway" waives the screen for: the prompt the item makes,
+    /// and the text the screen read -- an edit to either is screened again.
+    nonisolated static func promptDigest(_ prompt: String, screened: String = "") -> String {
+        let bytes = Data(prompt.utf8) + Data([0]) + Data(screened.utf8)
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The item text the injection screen reads.
+    nonisolated static func screenText(_ item: TriggerItem) -> String {
+        item.title + "\n" + item.body + "\n" + item.author
     }
 
     /// The github.com token for comment enrichment (GitHub triggers only).
@@ -2016,7 +2023,7 @@ final class ScheduledAutomationEngine {
     /// unattended pipeline that skips its injection screen when the screen
     /// is missing isn't a screen at all.
     private func injectionScreen(for item: TriggerItem) async -> String? {
-        let text = item.title + "\n" + item.body + "\n" + item.author
+        let text = Self.screenText(item)
         let findings = RulesFileScanner.scanHiddenUnicode(text)
             + RulesFileScanner.scanInstructionContent(text)
         if let hit = findings.first {

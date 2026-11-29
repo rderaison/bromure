@@ -95,6 +95,11 @@ struct AutomationRunAnywayTests {
         #expect(store.screenWaivers(for: a.id).isEmpty)
         #expect(AutomationBoard.classify(runs: store.runs) { _ in false }.needsAttention.map(\.id) == [second.id])
         #expect(ScheduledAutomationEngine.promptDigest("v1") != ScheduledAutomationEngine.promptDigest("v2"))
+        // The screened text counts too, even where the prompt doesn't use it.
+        #expect(ScheduledAutomationEngine.promptDigest("p", screened: "a")
+            != ScheduledAutomationEngine.promptDigest("p", screened: "b"))
+        #expect(ScheduledAutomationEngine.promptDigest("pa", screened: "")
+            != ScheduledAutomationEngine.promptDigest("p", screened: "a"))
     }
 
     @Test("a commit watch walks back to before a blocked commit run anyway")
