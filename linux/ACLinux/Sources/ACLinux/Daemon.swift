@@ -2216,13 +2216,6 @@ public actor Daemon {
         }
     }
 
-    /// A VM's machine configuration (launch and re-adoption build the same one).
-    // @port-skip linux-only: Linux daemon VM layout
-    /// `checked`: from the image's checked files (a boot); else the image
-    /// dir as it is (a VM taken back already runs from it; the snapshot
-    /// check only needs the overlay's path).
-    // partial: Firecracker's serial log in the VM's run directory, rotated per boot
-    // @port UbuntuSandboxVM.static openConsoleLog(name: String, id: String?) h=e7b379c04855bc0c @132bb730
     /// A workspace boots with its Profile's RAM, as macOS's
     /// UbuntuSandboxVM.prepare sizes it (`memoryMB` when set, ≥ 256, else
     /// `memoryGB`): what the settings say, not what the VM record was made
@@ -2235,6 +2228,13 @@ public actor Daemon {
         return max(1, profile.memoryGB) * 1024
     }
 
+    /// A VM's machine configuration (launch and re-adoption build the same one).
+    // @port-skip linux-only: Linux daemon VM layout
+    /// `checked`: from the image's checked files (a boot); else the image
+    /// dir as it is (a VM taken back already runs from it; the snapshot
+    /// check only needs the overlay's path).
+    // partial: Firecracker's serial log in the VM's run directory, rotated per boot
+    // @port UbuntuSandboxVM.static openConsoleLog(name: String, id: String?) h=e7b379c04855bc0c @132bb730
     func machineConfig(_ rec: VMRecord, checked: Bool = true) throws -> MachineConfig {
         let dir = vmDir(rec.id), run = config.runtimeDir + "/vms/" + rec.shortId
         // The system disk: a sparse raw copy of the base (Firecracker has no qcow2).
