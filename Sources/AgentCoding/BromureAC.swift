@@ -8746,6 +8746,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             }
         }
         SquelchLedger.shared.flush()
+        SecurityTimeline.shared.flushForQuit()
         // This Mac's helper goes with us (it would on its own too); its
         // agents keep running in tmux for the next launch.
         LocalMachineHost.shared.stop()
