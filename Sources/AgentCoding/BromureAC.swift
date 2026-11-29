@@ -2522,11 +2522,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// `turnEnded` false: a `.done` that is only the agent idle at its prompt
     /// (an interrupt, a session end, an idle notification -- see
     /// `AgentStatus.endsTurn`): the tab shows it, no run or task finishes.
+    /// `routedTab`: for a report re-routed to this tab with no branch, the
+    /// tab's own stable identity, to ask the guest when no roster has it.
     /// `reportedBranch`: the branch the hook read from its own pane as the
     /// turn ended. It wins over the roster's: a tab closed since gave its
     /// index to the next, which the roster already lists on its own branch.
     func setTabAgentStatus(_ id: Profile.ID, index: Int, _ status: AgentStatus,
-                           turnEnded: Bool = true, reportedBranch: String? = nil) {
+                           turnEnded: Bool = true, reportedBranch: String? = nil,
+                           routedTab: TabIdentity? = nil) {
         // Always on the session too: a workspace the fat client drives has no
         // pane here, and dropping the report left every tab of it "Ready".
         let recorded = runningSessions[id]?.agentStatus[index]
@@ -2553,7 +2556,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // moves to Testing.
             if status == .done {
                 if turnEnded {
-                    finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch)
+                    finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch, routedTab: routedTab)
                 }
                 // A request or a reply held while this agent worked goes now.
                 delegationEngine.promptFreed(profileID: id, window: index)
@@ -2572,9 +2575,48 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // the tab opened): still finished, on the branch the hook reported.
         let tab = runningSessions[id]?.tabs.first(where: { $0.index == index })
         if turnEnded {
-            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch)
+            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch, routedTab: routedTab)
         }
         if tab != nil { delegationEngine.promptFreed(profileID: id, window: index) }
+    }
+
+    /// The branch a turn-end report names for the tab it is routed to. Not
+    /// re-routed: the one the hook read from its own pane. Re-routed (Codex's
+    /// shared server filed it under another tab): the hook's pane is that
+    /// other tab, so its branch is not this one's -- the session the
+    /// conversation picked has its own, set with its tab. That holds before
+    /// either roster lists the tab, where nil finished nothing.
+    nonisolated static func turnBranch(signal: String, filedUnder index: Int,
+                                       route: (window: Int, owner: AgentSession?)) -> String? {
+        if route.window == index { return AgentStatus.reportedWorktree(signal: signal) }
+        guard let b = route.owner?.worktreeBranch, b.hasPrefix("wt/") else { return nil }
+        return b
+    }
+
+    /// A tab as the liveness probe last saw it: its tmux window id ("@12"),
+    /// never reused while the tmux server lives, and the guest boot it was
+    /// seen in. Both came from the guest: kept only in their own shapes.
+    struct TabIdentity: Equatable, Sendable {
+        let windowID: String, bootID: String
+        init?(_ s: AgentSession) {
+            guard let w = s.windowID, let b = s.bootID?.lowercased(),
+                  w.range(of: #"^@[0-9]{1,9}$"#, options: .regularExpression) != nil,
+                  b.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#,
+                          options: .regularExpression) != nil else { return nil }
+            windowID = w; bootID = b
+        }
+        /// Prints "<index> <@worktree>" for that window, in that boot only.
+        var lookup: String {
+            "[ \"$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)\" = '\(bootID)' ] && "
+                + "tmux display-message -p -t '\(windowID)' '#{window_index} #{@worktree}' 2>/dev/null"
+        }
+        /// The branch in `lookup`'s answer, when the window is still at `index`.
+        static func branch(in answer: String, index: Int) -> String? {
+            let parts = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: " ", maxSplits: 1).map(String.init)
+            guard parts.count == 2, Int(parts[0]) == index else { return nil }
+            return AgentStatus.reportedWorktree(signal: "done\nworktree " + parts[1])
+        }
     }
 
     /// A tab's turn ended: the automation run or coding task on its branch
@@ -2582,14 +2624,30 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// the turn ended, else the roster's (an older hook). Never what sits at
     /// the window index later: a tab that closed meanwhile gives its index
     /// to the next, and that tab's still-running run or task was finished
-    /// (Finding CWE-362). No branch: nothing finishes.
-    private func finishAgentTurn(_ id: Profile.ID, index: Int, branch: String?) {
-        guard let branch else {
+    /// (Finding CWE-362). A report Codex's shared server filed under another
+    /// tab, routed here before any roster lists this one (just after a
+    /// relaunch: the bindings are saved, the rosters aren't), asks the guest
+    /// for the tab by its window id -- never reused -- and only while it
+    /// still sits at this index, in the same boot (Finding: "Rerouted Codex
+    /// turn end loses branch before roster catches up"). No branch: nothing
+    /// finishes.
+    private func finishAgentTurn(_ id: Profile.ID, index: Int, branch: String?,
+                                 routedTab: TabIdentity? = nil) {
+        func finish(_ branch: String) {
+            scheduledAutomationEngine.agentFinished(profileID: id, worktreeBranch: branch)
+            codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch)
+        }
+        if let branch { return finish(branch) }
+        guard let tab = routedTab else {
             BACDebug.log("session", "turn ended in tab \(index) with no branch known: nothing finished")
             return
         }
-        scheduledAutomationEngine.agentFinished(profileID: id, worktreeBranch: branch)
-        codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch)
+        Task { @MainActor [weak self] in
+            let out = try? await self?.guestExec(profileID: id, command: tab.lookup, timeout: 8)
+            guard self != nil, let b = TabIdentity.branch(in: out ?? "", index: index) else { return }
+            BACDebug.log("session", "routed turn end in tab \(index) (\(tab.windowID)): \(b)")
+            finish(b)
+        }
     }
 
     /// Pop a VM out of the unified window into its own standalone window. The
@@ -16998,14 +17056,15 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // shared server filed under another tab goes to its own.
                 let lines = signal.split(whereSeparator: \.isNewline)
                 let conversation = lines.count > 1 ? String(lines[1]).trimmingCharacters(in: .whitespaces) : nil
-                guard let w = AgentSessionStore.statusWindow(
+                guard let route = AgentSessionStore.statusRoute(
                     index: index, conversation: conversation, profileID: pid,
                     sessions: self.agentSessionStore.sessions) else { return }
+                let w = route.window
+                let branch = Self.turnBranch(signal: signal, filedUnder: index, route: route)
                 self.setTabAgentStatus(pid, index: w, status,
                                        turnEnded: AgentStatus.endsTurn(signal: signal),
-                                       // The hook's own pane's branch: not a
-                                       // tab's it was re-routed to.
-                                       reportedBranch: w == index ? AgentStatus.reportedWorktree(signal: signal) : nil)
+                                       reportedBranch: branch,
+                                       routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil)
                 // Line 3, at a turn's end: the tab's /ship watch, if any.
                 if case .some(let ref) = ClaudeShip.watch(inStatus: signal),
                    let s = self.agentSessionStore.session(profileID: pid, windowIndex: w) {

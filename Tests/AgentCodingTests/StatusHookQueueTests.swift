@@ -128,12 +128,74 @@ struct StatusHookQueueTests {
             .deletingLastPathComponent().deletingLastPathComponent()
         let ac = try String(contentsOf: root.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
         let fn = try #require(ac.range(of: "private func finishAgentTurn("))
-        let body = String(ac[fn.upperBound...].prefix(800))
-        #expect(!body.contains("guestExec"))
+        let body = String(ac[fn.upperBound...].prefix(2000))
+        // The only guest call left asks by window id (TabIdentity), never
+        // by `bromure:<index>`.
+        #expect(body.components(separatedBy: "guestExec(").count - 1 == 1)
+        #expect(body.contains("command: tab.lookup"))
+        #expect(!body.contains("bromure:"))
         #expect(!ac.contains("'#{@worktree}' 2>/dev/null\",\n                timeout: 8)"))
-        #expect(ac.contains("reportedBranch: w == index ? AgentStatus.reportedWorktree(signal: signal) : nil"))
+        #expect(ac.contains("let branch = Self.turnBranch(signal: signal, filedUnder: index, route: route)"))
+        #expect(ac.contains("routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil)"))
         // The hook's branch wins over the roster's tab at that index.
-        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch)"))
-        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch)"))
+        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch, routedTab: routedTab)"))
+        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch, routedTab: routedTab)"))
+    }
+
+    // Finding: "Rerouted Codex turn end loses branch before roster catches
+    // up". A report Codex's shared server filed under tab 1 for the session
+    // in tab 2: tab 1's pane branch is not tab 2's.
+    private static let ws = UUID()
+    private static let convA = "0199aaaa-0000-7000-8000-00000000000a"
+    private static let convB = "0199bbbb-0000-7000-8000-00000000000b"
+    private static let boot = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+
+    private static func sessions(fresh windowID: String? = "@7", boot: String? = boot,
+                                 branch: String? = nil) -> [AgentSession] {
+        var idle = AgentSession(profileID: ws, tool: .codex, title: "first", cwd: "~/a", windowIndex: 1)
+        idle.agentTranscriptID = convA
+        var fresh = AgentSession(profileID: ws, tool: .codex, title: "second", cwd: "~/b", windowIndex: 2)
+        fresh.windowID = windowID; fresh.bootID = boot; fresh.worktreeBranch = branch
+        return [idle, fresh]
+    }
+
+    @Test("a re-routed turn end never takes the pane's branch; it takes the routed session's")
+    func reroutedBranch() throws {
+        let signal = "done\n\(Self.convB)\nworktree wt/first-tab"
+        let route = try #require(AgentSessionStore.statusRoute(index: 1, conversation: Self.convB,
+                                                               profileID: Self.ws, sessions: Self.sessions()))
+        #expect(route.window == 2 && route.owner?.title == "second")
+        // No branch on the session yet: none (the guest is asked by id instead).
+        #expect(ACAppDelegate.turnBranch(signal: signal, filedUnder: 1, route: route) == nil)
+        let known = try #require(AgentSessionStore.statusRoute(index: 1, conversation: Self.convB, profileID: Self.ws,
+                                                               sessions: Self.sessions(branch: "wt/second-tab")))
+        #expect(ACAppDelegate.turnBranch(signal: signal, filedUnder: 1, route: known) == "wt/second-tab")
+        // Not re-routed: the hook's own pane's.
+        let own = try #require(AgentSessionStore.statusRoute(index: 1, conversation: Self.convA,
+                                                             profileID: Self.ws, sessions: Self.sessions()))
+        #expect(own.window == 1)
+        #expect(ACAppDelegate.turnBranch(signal: "done\n\(Self.convA)\nworktree wt/first-tab", filedUnder: 1,
+                                         route: own) == "wt/first-tab")
+        // statusWindow still answers as before.
+        #expect(AgentSessionStore.statusWindow(index: 1, conversation: Self.convB, profileID: Self.ws,
+                                               sessions: Self.sessions()) == 2)
+    }
+
+    @Test("the routed tab is asked for by window id, in its boot, and only while still at its index")
+    func routedLookup() throws {
+        let s = Self.sessions()[1]
+        let tab = try #require(ACAppDelegate.TabIdentity(s))
+        #expect(tab.lookup.contains("-t '@7'") && tab.lookup.contains("= '\(Self.boot)'"))
+        #expect(!tab.lookup.contains("bromure:"))
+        #expect(ACAppDelegate.TabIdentity.branch(in: "2 wt/second-tab\n", index: 2) == "wt/second-tab")
+        #expect(ACAppDelegate.TabIdentity.branch(in: "3 wt/second-tab", index: 2) == nil)   // moved
+        #expect(ACAppDelegate.TabIdentity.branch(in: "", index: 2) == nil)                  // gone, other boot
+        #expect(ACAppDelegate.TabIdentity.branch(in: "2 main", index: 2) == nil)
+        #expect(ACAppDelegate.TabIdentity.branch(in: "2 wt/$(x)", index: 2) == nil)
+        // Guest-sourced ids outside their shapes never reach a command.
+        for (w, b) in [("@7;x", Self.boot), ("7", Self.boot), ("@7", "x' ; rm"), ("@7", nil), (nil, Self.boot)] as [(String?, String?)] {
+            var bad = s; bad.windowID = w; bad.bootID = b
+            #expect(ACAppDelegate.TabIdentity(bad) == nil)
+        }
     }
 }

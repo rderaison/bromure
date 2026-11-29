@@ -53,7 +53,7 @@ struct InterruptedTurnTests {
     func hostGate() throws {
         let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
         #expect(ac.contains("self.setTabAgentStatus(pid, index: w, status,\n                                       turnEnded: AgentStatus.endsTurn(signal: signal),"))
-        let fn = try #require(ac.range(of: "func setTabAgentStatus(_ id: Profile.ID, index: Int, _ status: AgentStatus,\n                           turnEnded: Bool = true, reportedBranch: String? = nil) {"))
+        let fn = try #require(ac.range(of: "func setTabAgentStatus(_ id: Profile.ID, index: Int, _ status: AgentStatus,\n                           turnEnded: Bool = true,"))
         let body = String(ac[fn.upperBound...].prefix(4000))
         // Every engine finish in the function sits behind `if turnEnded {`:
         // the engines are reached only through finishAgentTurn.
