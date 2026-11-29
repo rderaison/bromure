@@ -172,6 +172,20 @@ enum AgentStatus: String, Sendable {
         firstLine(signal) != "idle"
     }
 
+    /// The branch the hook read from the reporting pane itself when the
+    /// turn ended (its `worktree wt/<slug>` line), if any.
+    static func reportedWorktree(signal: String) -> String? {
+        for line in signal.split(whereSeparator: \.isNewline).dropFirst() {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            guard l.hasPrefix("worktree ") else { continue }
+            let b = l.dropFirst("worktree ".count).trimmingCharacters(in: .whitespaces)
+            guard b.count > 3, b.count <= 200, b.hasPrefix("wt/"),
+                  b.range(of: #"^[A-Za-z0-9._/@+-]+$"#, options: .regularExpression) != nil else { return nil }
+            return b
+        }
+        return nil
+    }
+
     private static func firstLine(_ signal: String) -> String {
         (signal.split(whereSeparator: \.isNewline).first.map(String.init) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

@@ -6074,7 +6074,17 @@ public final class ProfileStore {
                   n=0
                   while [ -e "$f" ] && [ "$n" -lt 15 ]; do sleep 0.1; n=$((n + 1)); done ;;
               esac
-              { printf '%s\n%s' "$signal" "$sid"; [ -z "$ship" ] || printf '\n%s' "$ship"; } > "$d/.agent-status-$idx.tmp" 2>/dev/null \
+              # Last line, on a done: the branch of the tab it ended in, read
+              # from this pane now. The host finishes that branch's run or
+              # task; asking the guest later by window index could read
+              # another tab that took the index since (Finding CWE-362).
+              wt=""
+              if [ "$signal" = "done" ]; then
+                wt=$(tmux display-message -p -t "$pane" '#{@worktree}' 2>/dev/null)
+                case "$wt" in wt/*[!A-Za-z0-9._/@+-]*|wt/) wt="" ;; wt/*) ;; *) wt="" ;; esac
+              fi
+              { printf '%s\n%s' "$signal" "$sid"; [ -z "$ship" ] || printf '\n%s' "$ship"
+                [ -z "$wt" ] || printf '\nworktree %s' "$wt"; } > "$d/.agent-status-$idx.tmp" 2>/dev/null \
                 && mv -f "$d/.agent-status-$idx.tmp" "$d/agent-status-$idx.txt" 2>/dev/null || true
             fi
             # Remember the transcript per tab: the host then reads THIS

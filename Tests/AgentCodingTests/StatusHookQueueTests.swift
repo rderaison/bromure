@@ -11,7 +11,8 @@ struct StatusHookQueueTests {
     struct Hook {
         let root: URL, hook: URL, status: URL, env: [String: String]
 
-        init() throws {
+        /// `worktree`: the reporting window's `@worktree` tag, per the fake tmux.
+        init(worktree: String = "") throws {
             let fm = FileManager.default
             root = fm.temporaryDirectory.appendingPathComponent("hookq-\(UUID().uuidString)")
             let store = ProfileStore(rootDir: root)
@@ -28,7 +29,7 @@ struct StatusHookQueueTests {
                 .write(to: hook, atomically: true, encoding: .utf8)
             let bin = root.appendingPathComponent("bin")
             try fm.createDirectory(at: bin, withIntermediateDirectories: true)
-            try "#!/bin/sh\necho 3\n".write(to: bin.appendingPathComponent("tmux"), atomically: true, encoding: .utf8)
+            try "#!/bin/sh\ncase \"$*\" in *@worktree*) printf '%s\\n' '\(worktree)' ;; *) echo 3 ;; esac\n".write(to: bin.appendingPathComponent("tmux"), atomically: true, encoding: .utf8)
             chmod(bin.appendingPathComponent("tmux").path, 0o755)
             status = outbox.appendingPathComponent("agent/agent-status-3.txt")
             env = ["HOME": root.appendingPathComponent("home").path, "TMUX_PANE": "%1",
@@ -84,5 +85,52 @@ struct StatusHookQueueTests {
         let took = try h.run("working")
         #expect(h.read()?.hasPrefix("working") == true)
         #expect(took >= 1.2 && took < 3)
+    }
+
+    // Finding CWE-362: a done whose tab no roster listed yet was finished on
+    // the branch read later from `bromure:<index>` -- by then possibly
+    // another tab's. The hook now reads it from its own pane, at the turn end.
+    @Test("a done carries its own pane's branch; other reports don't")
+    func doneCarriesBranch() throws {
+        let h = try Hook(worktree: "wt/fix-it-2"); defer { try? FileManager.default.removeItem(at: h.root) }
+        _ = try h.run("done")
+        let done = try #require(h.read())
+        #expect(AgentStatus.reportedWorktree(signal: done) == "wt/fix-it-2")
+        try? FileManager.default.removeItem(at: h.status)
+        _ = try h.run("working")
+        #expect(AgentStatus.reportedWorktree(signal: h.read() ?? "") == nil)
+    }
+
+    @Test("a tag that isn't a wt/ branch is not reported")
+    func badTagDropped() throws {
+        for tag in ["", "main", "wt/", "wt/a b", "wt/x;rm"] {
+            let h = try Hook(worktree: tag); defer { try? FileManager.default.removeItem(at: h.root) }
+            _ = try h.run("done")
+            let done = try #require(h.read())
+            #expect(done.hasPrefix("done"))
+            #expect(!done.contains("worktree"), "\(tag)")
+        }
+    }
+
+    @Test("the host's parser takes only a well-formed worktree line")
+    func parser() {
+        #expect(AgentStatus.reportedWorktree(signal: "done\nsid\nship\nworktree wt/a-1") == "wt/a-1")
+        #expect(AgentStatus.reportedWorktree(signal: "done\n\nworktree wt/a-1") == "wt/a-1")
+        #expect(AgentStatus.reportedWorktree(signal: "done\nsid") == nil)
+        #expect(AgentStatus.reportedWorktree(signal: "done\nworktree main") == nil)
+        #expect(AgentStatus.reportedWorktree(signal: "done\nworktree wt/$(x)") == nil)
+        #expect(AgentStatus.reportedWorktree(signal: "worktree wt/a") == nil)
+    }
+
+    @Test("the host no longer asks the guest for a done's branch by window index")
+    func noLateLookup() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let ac = try String(contentsOf: root.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let fn = try #require(ac.range(of: "private func finishAgentTurn("))
+        let body = String(ac[fn.upperBound...].prefix(800))
+        #expect(!body.contains("guestExec"))
+        #expect(!ac.contains("'#{@worktree}' 2>/dev/null\",\n                timeout: 8)"))
+        #expect(ac.contains("reportedBranch: w == index ? AgentStatus.reportedWorktree(signal: signal) : nil"))
     }
 }
