@@ -61,7 +61,7 @@ enum Tmux {
         writeConfig()
         if run(["has-session", "-t", session]).status != 0 {
             let r = run(["new-session", "-d", "-s", session, "-n", "shell",
-                         "-c", NSHomeDirectory(), "-x", "200", "-y", "50"])
+                         "-c", AgentHostPaths.userHome, "-x", "200", "-y", "50"])
             AgentHostLog.log("tmux: started server (\(binary)) status=\(r.status)")
         }
         run(["source-file", AgentHostPaths.tmuxConf.path])

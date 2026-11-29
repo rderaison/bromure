@@ -102,7 +102,7 @@ enum HostEnvironment {
         DispatchQueue.global(qos: .utility).async {
             let r = HostProcess.run(executable: Tmux.userShell,
                                     args: ["-l", "-i", "-c", "printf '\\n@@PATH@@%s@@\\n' \"$PATH\""],
-                                    env: ["HOME": NSHomeDirectory(), "USER": NSUserName(),
+                                    env: ["HOME": AgentHostPaths.userHome, "USER": NSUserName(),
                                           "TERM": "dumb", "LANG": "en_US.UTF-8"],
                                     timeout: 15)
             guard let s = r.stdout.range(of: "@@PATH@@"),
@@ -120,7 +120,7 @@ enum HostEnvironment {
     static func forCommands() -> [String: String] {
         lock.lock(); let path = loginPath; lock.unlock()
         return [
-            "HOME": NSHomeDirectory(),
+            "HOME": AgentHostPaths.userHome,
             "USER": NSUserName(),
             "LOGNAME": NSUserName(),
             "SHELL": Tmux.userShell,

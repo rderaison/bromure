@@ -22,6 +22,17 @@ enum AgentHostPaths {
     static var dropsDir: URL {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".bromure/drops", isDirectory: true)
     }
+    /// The account's own home (from the user database): where the login
+    /// shell finds ~/.zprofile and ~/.zshrc, and installers put binaries
+    /// (~/.local/bin). Not NSHomeDirectory(), which a relocated app home
+    /// (CFFIXED_USER_HOME) moves away from the user's shell setup.
+    static let userHome: String = {
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            let s = String(cString: dir)
+            if !s.isEmpty { return s }
+        }
+        return NSHomeDirectory()
+    }()
     static var logFile: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs/BromureSidecar/bromure-sidecar.log")
