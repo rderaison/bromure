@@ -184,7 +184,18 @@ pipeline {
         }
 
         stage('Publish (APT)') {
-            when { expression { return params.PUSH_RELEASE } }
+            // beforeOptions: a build that doesn't publish never waits for the lock.
+            when {
+                beforeOptions true
+                expression { return params.PUSH_RELEASE }
+            }
+            // One publish to the APT repository at a time, across every job that
+            // writes it (Jenkinsfile.client-linux takes the same lock). Two
+            // publishes to one suite would each rewrite its indexes from what they
+            // read first; apt-publish.mjs stops a publish whose suite changed
+            // meanwhile, but not one racing it during its few-second index upload.
+            // Needs the Lockable Resources plugin.
+            options { lock(resource: 'bromure-apt-repo') }
             steps {
                 withCredentials([
                     string(credentialsId: 'DO_SPACES_KEY',    variable: 'DO_SPACES_KEY'),
