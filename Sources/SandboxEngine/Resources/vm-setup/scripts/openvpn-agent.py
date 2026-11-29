@@ -36,17 +36,22 @@ import os
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
+
+# Root-only state (see _private_dir): never /tmp/bromure.
+STATE_DIR = "/run/bromure-vpn"
 
 VSOCK_PORT = 5704
 HOST_CID = 2
 
 OVPN_CONFIG = "/etc/openvpn/bromure.conf"
 OVPN_PIDFILE = "/run/openvpn-bromure.pid"
-OVPN_LOG = "/tmp/bromure/openvpn-client.log"
+# Root parses the pushed DNS servers out of it: root-only state.
+OVPN_LOG = STATE_DIR + "/openvpn-client.log"
 TUN_INTERFACE = "tun0"
 
 BOOT_SETUP_MARKER = "/tmp/bromure/openvpn-boot-setup"
@@ -57,19 +62,49 @@ LOG_FILE = "/tmp/bromure/openvpn-agent.log"
 VPN_STATUS_FILE = "/tmp/bromure/vpn-status"
 
 DNSMASQ_UPSTREAM = "/etc/dnsmasq.d/upstream.conf"          # dnsmasq resolv-file
-DNSMASQ_UPSTREAM_BACKUP = "/tmp/bromure/upstream.conf.ovpn-backup"
+DNSMASQ_UPSTREAM_BACKUP = STATE_DIR + "/upstream.conf.ovpn-backup"
 RESOLV_CONF = "/etc/resolv.conf"
-RESOLV_CONF_BACKUP = "/tmp/bromure/resolv.conf.ovpn-backup"
+RESOLV_CONF_BACKUP = STATE_DIR + "/resolv.conf.ovpn-backup"
 
 # How long to wait for "Initialization Sequence Completed" after launch.
 CONNECT_TIMEOUT_S = 40
+
+
+def _private_dir(path):
+    """A root-only (0700) directory at ``path``, never a symlink: where
+    the DNS backups root restores over the system resolver live. Not
+    /tmp/bromure, which is mode 777 with no sticky bit: any guest uid
+    could plant a symlink root would write through, or its own resolver
+    for root to restore on disconnect."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError("refusing VPN state path that is not a directory: %s" % path)
+    if os.geteuid() == 0 and st.st_uid != 0:
+        raise OSError("refusing VPN state directory not owned by root: %s" % path)
+    os.chmod(path, 0o700)
+    return path
+
+
+def _write_private(path, text, mode=0o600):
+    """Write ``text`` to a fresh file at ``path``, replacing whatever is
+    there without following a symlink."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    os.fchmod(fd, mode)  # exactly ``mode``, whatever the umask
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
 
 
 def log(msg):
     line = f"openvpn-agent: {msg}"
     print(line, file=sys.stderr)
     try:
-        with open(LOG_FILE, "a") as f:
+        fd = os.open(LOG_FILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "a") as f:
             f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
     except OSError:
         pass
@@ -80,8 +115,7 @@ def write_vpn_status(ok, error=None):
     try:
         body = "ok\n" if ok else f"error\n{error or 'Unknown error'}\n"
         tmp = VPN_STATUS_FILE + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(body)
+        _write_private(tmp, body, 0o644)
         os.replace(tmp, VPN_STATUS_FILE)
     except OSError as e:
         log(f"write_vpn_status failed: {e}")
@@ -171,13 +205,20 @@ def apply_vpn_dns(dns_servers):
         log("no pushed DNS servers — leaving resolver unchanged")
         return
 
+    try:
+        _private_dir(STATE_DIR)
+    except OSError as e:
+        log(f"apply_vpn_dns: {e} — leaving resolver unchanged")
+        return
+
     dns_str = ", ".join(dns_servers)
 
     try:
         with open(RESOLV_CONF) as f:
             orig_resolv = f.read()
-        with open(RESOLV_CONF_BACKUP, "w") as f:
-            f.write(orig_resolv)
+        # 0644: restored over /etc/resolv.conf as is; the directory is
+        # what keeps it out of other uids' reach.
+        _write_private(RESOLV_CONF_BACKUP, orig_resolv, 0o644)
         with open(RESOLV_CONF, "w") as f:
             for srv in dns_servers:
                 f.write(f"nameserver {srv}\n")
@@ -190,8 +231,7 @@ def apply_vpn_dns(dns_servers):
         with open(DNSMASQ_UPSTREAM) as f:
             original = f.read()
         if not os.path.isfile(DNSMASQ_UPSTREAM_BACKUP):
-            with open(DNSMASQ_UPSTREAM_BACKUP, "w") as f:
-                f.write(original)
+            _write_private(DNSMASQ_UPSTREAM_BACKUP, original, 0o644)
         with open(DNSMASQ_UPSTREAM, "w") as f:
             f.write("# VPN DNS (openvpn-agent); pre-tunnel upstreams restored on disable\n")
             for srv in dns_servers:
@@ -262,9 +302,10 @@ def do_enable():
 
     # Truncate the log so we only parse this attempt's output.
     try:
-        open(OVPN_LOG, "w").close()
-    except OSError:
-        pass
+        _private_dir(STATE_DIR)
+        _write_private(OVPN_LOG, "")
+    except OSError as e:
+        return False, f"VPN state directory unavailable: {e}"
 
     # --script-security 1 after --config wins over the file: no user
     # script runs as root, whatever the config says (config-agent strips
