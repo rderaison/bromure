@@ -586,7 +586,7 @@ public actor ClaudeSubscriptionRefresher {
             throw ClaudeSubscriptionError.noCredential
         }
         FileHandle.standardError.write(Data(
-            "[claude-sub] refreshed (\(slot)); next expiry in \(Int(expiresIn))s\n".utf8))
+            "[claude-sub] refreshed (\(slot)); next expiry in \(Int(exactly: expiresIn.rounded()) ?? Int.max)s\n".utf8))
         // The refresh worked, so any earlier "sign-in expired" is stale (the
         // committed record carries no flag); tell the UI.
         if record.reauthRequiredAt != nil {

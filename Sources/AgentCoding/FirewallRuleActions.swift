@@ -373,7 +373,8 @@ extension Notification.Name {
 
     private func apply(_ text: String) {
         pending = nil
-        guard !finished, !saving, text != (applied ?? restore), (try? EgressPolicy.parse(text)) != nil else { return }
+        guard !finished, !saving, text != (applied ?? restore),
+              (try? EgressPolicy.parse(text, strict: true)) != nil else { return }
         // Marked first: the host may announce the change before returning.
         ownCommits.insert(text)
         if commit(text) { applied = text }

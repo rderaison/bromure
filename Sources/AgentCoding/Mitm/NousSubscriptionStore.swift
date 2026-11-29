@@ -575,7 +575,7 @@ public actor NousSubscriptionRefresher {
             throw NousSubscriptionError.noCredential
         }
         FileHandle.standardError.write(Data(
-            "[nous-sub] refreshed (\(slot)); next expiry in \(Int(updated.expiresAt.timeIntervalSinceNow))s\n".utf8))
+            "[nous-sub] refreshed (\(slot)); next expiry in \(Int(exactly: updated.expiresAt.timeIntervalSinceNow.rounded()) ?? Int.max)s\n".utf8))
         return (updated.accessToken, true)
     }
 }
