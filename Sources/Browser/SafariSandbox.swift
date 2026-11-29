@@ -6297,9 +6297,13 @@ struct VerifyBrowsers: ParsableCommand {
         // Guest-side probe, typed into the root shell on hvc0. One line so
         // the serial echo can't split it; `${M}` so the echoed input never
         // contains the literal marker; --noproxy so a proxy env can't
-        // divert the loopback fetch.
+        // divert the loopback fetch. The browser is the first process with
+        // the DevTools flag that isn't a shell: Brave's launcher script runs
+        // the browser as a child (`"$HERE/brave" "$@" || true`) instead of
+        // exec'ing it as Chrome's does, so a bash process with the same
+        // command line outlives the launch.
         let loops = max(1, Int(timeout))
-        let probe = #"M=BROMURE_VERIFY_BROWSER; for i in $(seq 1 \#(loops)); do J=$(curl -s -m 2 --noproxy '*' http://127.0.0.1:9222/json/version 2>/dev/null); if [ -n "$J" ]; then P=$(pgrep -o -f -- --remote-debugging-port=9222); N=$(curl -s -m 2 --noproxy '*' http://127.0.0.1:9222/json/list 2>/dev/null | grep -c '"type": *"page"'); echo "${M} exe=$(readlink -f /proc/$P/exe) pid=$P pages=$N product=$(printf '%s' "$J" | tr -d '\r\n' | sed -n 's/.*"Browser": *"\([^"]*\)".*/\1/p')"; break; fi; sleep 1; done; echo "${M}_END""# + "\n"
+        let probe = #"M=BROMURE_VERIFY_BROWSER; for i in $(seq 1 \#(loops)); do J=$(curl -s -m 2 --noproxy '*' http://127.0.0.1:9222/json/version 2>/dev/null); if [ -n "$J" ]; then P=; for Q in $(pgrep -f -- --remote-debugging-port=9222); do case "$(readlink -f /proc/$Q/exe)" in */bash|*/sh|*/dash) ;; *) P=$Q; break;; esac; done; N=$(curl -s -m 2 --noproxy '*' http://127.0.0.1:9222/json/list 2>/dev/null | grep -c '"type": *"page"'); echo "${M} exe=$(readlink -f /proc/$P/exe) pid=$P pages=$N product=$(printf '%s' "$J" | tr -d '\r\n' | sed -n 's/.*"Browser": *"\([^"]*\)".*/\1/p')"; break; fi; sleep 1; done; echo "${M}_END""# + "\n"
         warm.serialInput.fileHandleForWriting.write(Data(probe.utf8))
 
         // Wait for the guest's report — or its END sentinel, the host
