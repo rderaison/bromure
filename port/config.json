@@ -431,10 +431,6 @@
       "reason": "apple-gpu: host display and input bridges"
     },
     {
-      "path": "Sources/AgentCoding/ScriptCommands.swift",
-      "reason": "applescript"
-    },
-    {
       "path": "Sources/AgentCoding/StagedReplace.swift",
       "reason": "Bromure Sidecar's host file operations (Sources/AgentHost/HostExec.swift, which compiles this file too) are its only caller: a Linux server writes uploads through the guest's agentd"
     },
@@ -885,10 +881,6 @@
     {
       "id": "ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (\"POST\", \"/connector\"):",
       "reason": "test hooks driving macOS's connector window and its Slack/WhatsApp setup sheets (create, window, slack-setup, disconnect, wa-qr…): a Linux server has no such window"
-    },
-    {
-      "id": "ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (\"POST\", \"/scripting\"):",
-      "reason": "applescript: the AppleScript verbs (BromureAC.sdef, ScriptCommands) over the control socket; a Linux server has no scripting surface"
     },
     {
       "id": "ACAutomationServer.vmExec(profileID: String, command: String, timeoutSeconds: Int)",
@@ -3789,6 +3781,94 @@
     {
       "id": "ClientCertChallengeDelegate.urlSession(_: URLSession, didReceive: URLAuthenticationChallenge, completionHandler: @escaping(URLSession.AuthChallengeDisposition,URLCredential?)->Void)",
       "reason": "Apple-framework-only: URLSession's client-certificate challenge; on Linux the consent gate runs per request in MitmProxy.rewrite and the cert is presented by the endpoint's NIOSSL context (connectUpstream)"
+    },
+    {
+      "id": "onMain(_: @MainActor()->T)",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "acDelegate()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "ScriptCall.init(_: NSScriptCommand)",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACGetAppStateCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACListProfilesCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACCreateProfileCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACDeleteProfileCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACOpenProfileManagerCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACOpenProfileEditorCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACCloseProfileEditorCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACSelectEditorCategoryCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACGetEditorWindowIDCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACGetMainWindowIDCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACGetProfileJSONCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACSetProfileJSONCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACGetProfileSettingCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACSetProfileSettingCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACOpenSessionCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACCloseSessionCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACListSessionsCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACGetAppSettingCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "id": "BromureACSetAppSettingCommand.performDefaultImplementation()",
+      "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
     }
   ],
   "skipInheriting": [

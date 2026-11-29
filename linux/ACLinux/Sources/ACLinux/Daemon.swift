@@ -750,6 +750,7 @@ public actor Daemon {
             }
             return await agentSessionCommand(id, parts[1], req.body)
         case ("POST", "/debug/sign-in-sim"): return await signInSimulator(req.body)
+        case ("POST", "/scripting"): return await scripting(req.body)
         case ("GET", "/profiles"): return listProfiles()
         case ("POST", "/profiles"): return await createProfile(req.body)
         case ("GET", "/vms"): return listVMs()
@@ -792,7 +793,8 @@ public actor Daemon {
 
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", "/health"): h=ec3227f904b323b7 @f127f8ab
     func health() -> ControlResponse {
-        ControlResponse(200, ["status": "ok", "service": "bromure-ac-automation", "debugEnabled": false])
+        ControlResponse(200, ["status": "ok", "service": "bromure-ac-automation",
+                             "debugEnabled": .bool(ProcessInfo.processInfo.environment["BROMURE_DEBUG_CLAUDE"] != nil)])
     }
 
     /// `GET /security-timeline?hours=N` (default 24): this host's rows of the
