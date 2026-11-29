@@ -6,7 +6,7 @@ import Foundation
 /// Linux daemon is another. No UI types: a host answers in model terms (the
 /// tab roster is a TabsModel), so the engine builds without AppKit.
 @MainActor
-protocol AgentSessionHost: AnyObject {
+protocol AgentSessionHost: CheckoutRemovalHost {
     // The guest.
     func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String
     func guestFileOp(profileID: Profile.ID, op: [String: Any], timeout: Int) async throws -> [String: Any]

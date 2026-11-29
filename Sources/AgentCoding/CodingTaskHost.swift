@@ -3,8 +3,16 @@ import Foundation
 /// What the coding-task engine needs from the app that runs it (macOS:
 /// ACAppDelegate; the Linux daemon is another). Model terms only, no UI:
 /// the tab roster is a TabsModel, the task dispatcher is behind three calls.
+/// What a guarded checkout removal (`CodingTaskEngine.removeCheckoutGuarded`)
+/// needs: a landed task's host and a merged session's both are one.
 @MainActor
-protocol CodingTaskHost: AnyObject {
+protocol CheckoutRemovalHost: AnyObject {
+    func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String
+    func automationWorktreeCommand(profileNameOrID: String, action: String, args: [String]) -> Bool
+}
+
+@MainActor
+protocol CodingTaskHost: CheckoutRemovalHost {
     // The guest.
     func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String
     func automationWorktreeCommand(profileNameOrID: String, action: String, args: [String]) -> Bool

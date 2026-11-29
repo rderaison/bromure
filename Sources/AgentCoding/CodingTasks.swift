@@ -4632,7 +4632,7 @@ final class CodingTaskEngine {
     /// session's — so none deletes uncommitted work or ignored files.
     static func removeCheckoutGuarded(profileID: UUID, root: String, branch: String,
                                       label: String, title: String,
-                                      delegate: any CodingTaskHost) async -> Bool {
+                                      delegate: any CheckoutRemovalHost) async -> Bool {
         guard isSafeBranchName(branch) else { return false }
         let out = (try? await delegate.guestExec(
             profileID: profileID,
