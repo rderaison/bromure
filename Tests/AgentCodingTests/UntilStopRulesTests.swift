@@ -65,6 +65,8 @@ struct UntilStopRulesTests {
         #expect(UntilStopRules.untilStopRules(Self.rules) == ["allow tcp api.example.com:443"])
         #expect(UntilStopRules.untilStopRules("allow tcp always.example.com:443").isEmpty)
         #expect(UntilStopRules.untilStopRules("not a rule #@until=stop (((").isEmpty)
+        #expect(UntilStopRules.untilStopRules("allow tcp api.example.com:443 #@UNTIL=STOP")
+            == UntilStopRules.untilStopRules(Self.rules))
     }
 
     private func src(_ path: String) throws -> String {

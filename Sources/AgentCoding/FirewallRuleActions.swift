@@ -475,9 +475,14 @@ enum UntilStopRules {
         return changed ? p.serialize() : nil
     }
 
+    /// Worth parsing for an until-stop rule (the parser takes any case).
+    static func mayHaveUntilStop(_ rules: String) -> Bool {
+        rules.range(of: "#@until=stop", options: .caseInsensitive) != nil
+    }
+
     /// The until-stop rules on in `rules`, by rule text.
     static func untilStopRules(_ rules: String) -> Set<String> {
-        guard rules.contains("#@until=stop"), let p = try? EgressPolicy.parse(rules) else { return [] }
+        guard mayHaveUntilStop(rules), let p = try? EgressPolicy.parse(rules) else { return [] }
         return Set(p.rules.filter { $0.untilStop && $0.enabled }.map(\.text))
     }
 
@@ -645,7 +650,7 @@ extension ACAppDelegate {
     /// quit) end -- but a workspace's the other live Bromure process has
     /// open (`UntilStopRules.atLaunch`).
     @MainActor func endPreviousRunUntilStopRules() {
-        for p in profiles where p.egressRules.contains("#@until=stop") {
+        for p in profiles where UntilStopRules.mayHaveUntilStop(p.egressRules) {
             let elsewhere = WorkspaceLease.heldElsewhere(p.id, dir: store.profileDirectory(for: p))
             if let text = UntilStopRules.atLaunch(p.egressRules, heldElsewhere: elsewhere) {
                 commitFirewallRules(text, profileID: p.id)
@@ -662,7 +667,8 @@ extension ACAppDelegate {
            let text = UntilStopRules.atBoot(saved.egressRules, keep: keep) {
             commitFirewallRules(text, profileID: profile.id)
         }
-        // (That commit ran with the disk in use: it planted nothing.)
+        // (That commit gives nothing: the entry was taken, and it turns no
+        // until-stop rule on.)
         FirewallSweep.untilStopForNextBoot[profile.id] = nil
         if let text = UntilStopRules.atBoot(profile.egressRules, keep: keep) {
             NSLog("[bromure-ac] firewall: '\(profile.name)' boots: until-stop rules a gone VM left on end")
