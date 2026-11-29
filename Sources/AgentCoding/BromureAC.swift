@@ -65,11 +65,11 @@ struct BromureAC: ParsableCommand {
         // `__attach-window` (native terminal view pump) are app-internal;
         // bromure-cli exposes none of them and has no GUI default.
         let topLevel: [ParsableCommand.Type] =
-            asCLI ? [FatClientPost.self, FatClientAuthProbe.self, FatClientForward.self,
+            asCLI ? [FatClientPost.self, FatClientAuthProbe.self, FatClientForward.self, FatClientProxy.self,
                      FatClientSocks.self, FatClientDial.self, FatClientBrowserMCPProbe.self,
                      TunnelHelper.self]
                   : [Run.self, RemoteMenu.self, VMAttachWindow.self, FatClientPost.self,
-                     FatClientAuthProbe.self, FatClientForward.self, FatClientSocks.self,
+                     FatClientAuthProbe.self, FatClientForward.self, FatClientProxy.self, FatClientSocks.self,
                      FatClientDial.self, FatClientBrowserMCPProbe.self, TunnelHelper.self]
         let defaultCmd: ParsableCommand.Type? = asCLI ? nil : Run.self
         return CommandConfiguration(
@@ -113,6 +113,18 @@ struct BromureAC: ParsableCommand {
         // default. (Bug#4.)
         if filtered.isEmpty, invokedName == "bromure-cli" {
             filtered = ["help"]
+        }
+        // BROMURE_AC_REMOTE_HOST=<host id|name> (hosts.json): every CLI
+        // subcommand talks to that remote bromure-ac through the fat-client
+        // SSH tunnel instead of the local control socket — the fat-client E2E
+        // suite runs its CLI tests this way. Never for the app itself (`run`,
+        // or no subcommand) or its plumbing children (`__…`).
+        if let remote = ProcessInfo.processInfo.environment["BROMURE_AC_REMOTE_HOST"], !remote.isEmpty,
+           let sub = filtered.first, sub != "run", !sub.hasPrefix("__"), !sub.hasPrefix("-") {
+            guard RemoteTransport.installCLIRemote(remote) else {
+                FileHandle.standardError.write(Data("BROMURE_AC_REMOTE_HOST: no remote host \"\(remote)\" in remote-client/hosts.json\n".utf8))
+                Darwin.exit(2)
+            }
         }
         // Hidden verification hook: run the PII detector over files and print
         // what it finds and how long it took. Standalone, no servers or VMs.
@@ -2539,8 +2551,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// `turnEnded` false: a `.done` that is only the agent idle at its prompt
     /// (an interrupt, a session end, an idle notification -- see
     /// `AgentStatus.endsTurn`): the tab shows it, no run or task finishes.
+    /// `routedTab`: for a report re-routed to this tab with no branch, the
+    /// tab's own stable identity, to ask the guest when no roster has it.
+    /// `reportedBranch`: the branch the hook read from its own pane as the
+    /// turn ended. It wins over the roster's: a tab closed since gave its
+    /// index to the next, which the roster already lists on its own branch.
     func setTabAgentStatus(_ id: Profile.ID, index: Int, _ status: AgentStatus,
-                           turnEnded: Bool = true) {
+                           turnEnded: Bool = true, reportedBranch: String? = nil,
+                           routedTab: TabIdentity? = nil) {
         // Always on the session too: a workspace the fat client drives has no
         // pane here, and dropping the report left every tab of it "Ready".
         let recorded = runningSessions[id]?.agentStatus[index]
@@ -2567,10 +2585,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // moves to Testing.
             if status == .done {
                 if turnEnded {
-                    scheduledAutomationEngine.agentFinished(
-                        profileID: id, worktreeBranch: tab.worktreeBranch)
-                    codingTaskEngine.agentFinished(
-                        profileID: id, worktreeBranch: tab.worktreeBranch)
+                    finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch, routedTab: routedTab)
                 }
                 // A request or a reply held while this agent worked goes now.
                 delegationEngine.promptFreed(profileID: id, window: index)
@@ -2584,16 +2599,84 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // invisibly — the tab never closed and the card never moved.
         reportPushTransition(id, index: index, from: recorded ?? .done, to: status)
         headlessEntryCache[id]?.model.tabs.first(where: { $0.index == index })?.agentStatus = status
-        guard status == .done,
-              let tab = runningSessions[id]?.tabs.first(where: { $0.index == index })
-        else { return }
+        guard status == .done else { return }
+        // A tab neither roster lists yet (a turn that ended moments after
+        // the tab opened): still finished, on the branch the hook reported.
+        let tab = runningSessions[id]?.tabs.first(where: { $0.index == index })
         if turnEnded {
-            scheduledAutomationEngine.agentFinished(
-                profileID: id, worktreeBranch: tab.worktreeBranch)
-            codingTaskEngine.agentFinished(
-                profileID: id, worktreeBranch: tab.worktreeBranch)
+            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch, routedTab: routedTab)
         }
-        delegationEngine.promptFreed(profileID: id, window: index)
+        if tab != nil { delegationEngine.promptFreed(profileID: id, window: index) }
+    }
+
+    /// The branch a turn-end report names for the tab it is routed to. Not
+    /// re-routed: the one the hook read from its own pane. Re-routed (Codex's
+    /// shared server filed it under another tab): the hook's pane is that
+    /// other tab, so its branch is not this one's -- the session the
+    /// conversation picked has its own, set with its tab. That holds before
+    /// either roster lists the tab, where nil finished nothing.
+    nonisolated static func turnBranch(signal: String, filedUnder index: Int,
+                                       route: (window: Int, owner: AgentSession?)) -> String? {
+        if route.window == index { return AgentStatus.reportedWorktree(signal: signal) }
+        guard let b = route.owner?.worktreeBranch, b.hasPrefix("wt/") else { return nil }
+        return b
+    }
+
+    /// A tab as the liveness probe last saw it: its tmux window id ("@12"),
+    /// never reused while the tmux server lives, and the guest boot it was
+    /// seen in. Both came from the guest: kept only in their own shapes.
+    struct TabIdentity: Equatable, Sendable {
+        let windowID: String, bootID: String
+        init?(_ s: AgentSession) {
+            guard let w = s.windowID, let b = s.bootID?.lowercased(),
+                  w.range(of: #"^@[0-9]{1,9}$"#, options: .regularExpression) != nil,
+                  b.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#,
+                          options: .regularExpression) != nil else { return nil }
+            windowID = w; bootID = b
+        }
+        /// Prints "<index> <@worktree>" for that window, in that boot only.
+        var lookup: String {
+            "[ \"$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)\" = '\(bootID)' ] && "
+                + "tmux display-message -p -t '\(windowID)' '#{window_index} #{@worktree}' 2>/dev/null"
+        }
+        /// The branch in `lookup`'s answer, when the window is still at `index`.
+        static func branch(in answer: String, index: Int) -> String? {
+            let parts = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: " ", maxSplits: 1).map(String.init)
+            guard parts.count == 2, Int(parts[0]) == index else { return nil }
+            return AgentStatus.reportedWorktree(signal: "done\nworktree " + parts[1])
+        }
+    }
+
+    /// A tab's turn ended: the automation run or coding task on its branch
+    /// finishes. The branch is the one the hook read from its own pane as
+    /// the turn ended, else the roster's (an older hook). Never what sits at
+    /// the window index later: a tab that closed meanwhile gives its index
+    /// to the next, and that tab's still-running run or task was finished
+    /// (Finding CWE-362). A report Codex's shared server filed under another
+    /// tab, routed here before any roster lists this one (just after a
+    /// relaunch: the bindings are saved, the rosters aren't), asks the guest
+    /// for the tab by its window id -- never reused -- and only while it
+    /// still sits at this index, in the same boot (Finding: "Rerouted Codex
+    /// turn end loses branch before roster catches up"). No branch: nothing
+    /// finishes.
+    private func finishAgentTurn(_ id: Profile.ID, index: Int, branch: String?,
+                                 routedTab: TabIdentity? = nil) {
+        func finish(_ branch: String) {
+            scheduledAutomationEngine.agentFinished(profileID: id, worktreeBranch: branch)
+            codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch)
+        }
+        if let branch { return finish(branch) }
+        guard let tab = routedTab else {
+            BACDebug.log("session", "turn ended in tab \(index) with no branch known: nothing finished")
+            return
+        }
+        Task { @MainActor [weak self] in
+            let out = try? await self?.guestExec(profileID: id, command: tab.lookup, timeout: 8)
+            guard self != nil, let b = TabIdentity.branch(in: out ?? "", index: index) else { return }
+            BACDebug.log("session", "routed turn end in tab \(index) (\(tab.windowID)): \(b)")
+            finish(b)
+        }
     }
 
     /// Pop a VM out of the unified window into its own standalone window. The
@@ -4014,6 +4097,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         LayoutStats.startIfAsked()
         // Main-queue stalls delay every guest's vsock accepts: log them.
         MainThreadLagMonitor.shared.start()
+        // Claude Code's /ship watches: the Mac stays awake while one runs.
+        // Reported ones from before a restart are old by now (stale) or
+        // heard from again at their next wake-up.
+        ShipWatchAwake.shared.provider = { [weak self] in
+            self?.agentSessionStore.liveShipWatches() ?? 0
+        }
+        ShipWatchAwake.shared.refresh()
         // Host sleep stops the guests' clocks; set them right on wake.
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -4823,6 +4913,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             "connect": "ssh -p \(cfg.port) \(user)@\(host)",
             "authorizedKeys": keys,
             "authorizedKeysProblem": server.authorizedKeysProblem ?? "",
+            // The fat-client E2E's app-generated login, by name only (its
+            // password is only ever in POST /remote/test-login's reply).
+            "testLoginUser": RemoteTestLogin.shared.current?.user ?? "",
+            "testLoginKeys": RemoteTestLogin.shared.keyFingerprints,
         ]
     }
 
@@ -5654,6 +5748,19 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     }
                     return ["ok": true, "count": samples.count]
 
+                case "seed-hub-demo":
+                    // Screenshot/QA fixture for the Automations hub (Code
+                    // Review): the same watches, runs and findings the
+                    // offscreen `__shot-ui hub-*` preview renders, into the
+                    // live stores — so a remote client shows them too.
+                    guard self.profiles.count >= 1 else { return ["error": "no workspace"] }
+                    let ws1 = self.profiles[0].id
+                    let ws2 = self.profiles.count > 1 ? self.profiles[1].id : ws1
+                    AutomationHubPreview.populate(autoStore: self.scheduledAutomationStore,
+                                                  findingStore: self.findingStore,
+                                                  taskStore: self.codingTaskStore, ws1: ws1, ws2: ws2)
+                    return ["ok": true, "findings": self.findingStore.findings.count]
+
                 case "seed-board-demo":
                     // Screenshot/demo fixture: populate BOTH kanban boards
                     // with representative cards. Everything is tagged with a
@@ -5862,6 +5969,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         || $0.address == key
                 }) ?? hosts.first
                 guard let host else { return ["error": "no remote host configured"] }
+                if (params["action"] as? String) == "close-mirror" {
+                    // E2E teardown: close this host's mirror window (if open)
+                    // without opening one — its poller stops with it.
+                    let wasOpen = self.remoteHostWindows[host.id] != nil
+                    self.remoteHostWindows[host.id]?.close()
+                    return ["ok": true, "wasOpen": wasOpen]
+                }
                 if self.remoteHostWindows[host.id] == nil { self.openRemoteHost(host) }
                 guard let win = self.remoteHostWindows[host.id] else {
                     return ["error": "mirror window not open"]
@@ -6030,6 +6144,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         server.onExportTemplate = { [weak self] in self?.automationTemplateExport() }
         server.onExportModelSettings = { [weak self] in self?.automationModelSettingsExport() }
+        server.onProbeEngine = { [weak self] base, key, scope in
+            await self?.automationProbeEngine(base: base, apiKey: key, scope: scope) ?? ["ok": false, "error": "unavailable"]
+        }
         server.onUpdateModelSettings = { [weak self] doc in
             self?.automationUpdateModelSettings(doc) ?? ["ok": false, "error": "unavailable"]
         }
@@ -6672,6 +6789,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 case "merge", "land":
                     // {mode: merge|squash|pr, target?, keepBranch?, push?}; the
                     // legacy merge body ({squash, cleanup}) still works.
+                    // One it won't start says why: the client tells the user
+                    // (it showed nothing at all).
+                    if let why = self.codingTaskEngine.landRefusal(id) { return ["ok": false, "error": why] }
                     let mode = (body["mode"] as? String).flatMap(TaskLanding.Mode.init(rawValue:))
                         ?? ((body["squash"] as? Bool ?? false) ? .squash : .merge)
                     let keep = body["keepBranch"] as? Bool ?? !(body["cleanup"] as? Bool ?? true)
@@ -6681,6 +6801,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     // {with: [ids], push?, keepBranch?}: this task and those,
                     // one batch (CodingTaskEngine.landBatch).
                     let others = ((body["with"] as? [String]) ?? []).compactMap(UUID.init(uuidString:))
+                    if let why = self.codingTaskEngine.landRefusal([id] + others) { return ["ok": false, "error": why] }
                     self.codingTaskEngine.landBatch([id] + others, keepBranch: body["keepBranch"] as? Bool ?? false,
                                                     push: body["push"] as? Bool ?? false)
                 case "open-pr":
@@ -9273,7 +9394,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 self.initProgress.error = error.localizedDescription
                 // The bake's NAT path can't be repaired mid-flight — we
                 // need to tear it down, kickstart vmnet, and start over.
-                // Same UX as the session-side network-healer prompt.
                 if case UbuntuImageError.noGuestNetwork = error {
                     await self.presentBakeNetworkHealerPrompt(force: force)
                 }
@@ -12403,6 +12523,79 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return dict
     }
 
+    /// A fat client's "Test Connection" for a custom inference server, run
+    /// from this host. The client's copy of a stored key is redacted, so a
+    /// blank or redacted key means "the key stored for this server" in the
+    /// configuration being edited (`scope`), and only for that exact server,
+    /// so a client can't send a stored key anywhere else.
+    @MainActor
+    func automationProbeEngine(base raw: String, apiKey: String?,
+                               scope: EngineProbeScope = .unspecified) async -> [String: Any] {
+        guard let base = Profile.normalizedEngineBase(raw),
+              ["http", "https"].contains(base.scheme?.lowercased() ?? "") else {
+            return ["ok": false, "error": NSLocalizedString("That isn't a valid server URL.", comment: "engine probe")]
+        }
+        let key = ModelSettings.isRedactedSecret(apiKey) ? storedEngineKey(for: base, scope: scope) : apiKey
+        do {
+            let models = try await ExternalEngine.listModels(base: base, apiKey: key)
+            return ["ok": true, "models": models]
+        } catch {
+            return ["ok": false, "error": error.localizedDescription]
+        }
+    }
+
+    /// The API key stored for the custom server at `base` in `scope`'s
+    /// configuration (normalized URLs compared), or nil.
+    @MainActor
+    private func storedEngineKey(for base: URL, scope: EngineProbeScope) -> String? {
+        let candidates = Self.engineKeyCandidates(scope: scope,
+                                                  global: ModelSettingsStore.shared.settings.localServer,
+                                                  profiles: profiles, template: store.loadTemplate())
+        return Self.engineKey(for: base, among: candidates)
+    }
+
+    /// Where a probe's redacted key is looked up, in order (tested):
+    /// - global settings: the global custom server only;
+    /// - a workspace: its own custom server (its Models override, then its
+    ///   Local Models engine), then the global one if it inherits it (no
+    ///   override, or a layered one that doesn't exclude it). A workspace not
+    ///   saved yet is the template's copy.
+    /// - unspecified (a client older than the scope): every configuration,
+    ///   global first, as before.
+    /// Two configurations on one server with different keys (tenant keys)
+    /// each test their own.
+    nonisolated static func engineKeyCandidates(scope: EngineProbeScope, global: LocalServer?,
+                                                profiles: [Profile], template: Profile) -> [(url: String?, key: String?)] {
+        func own(_ p: Profile) -> [(url: String?, key: String?)] {
+            var c: [(url: String?, key: String?)] = []
+            if let ls = p.modelOverride?.settings.localServer { c.append((ls.baseURL, ls.apiKey)) }
+            c.append((p.localEngineURL, p.localEngineAPIKey))
+            return c
+        }
+        let inherited: [(url: String?, key: String?)] = global.map { [($0.baseURL, $0.apiKey)] } ?? []
+        switch scope {
+        case .global:
+            return inherited
+        case .workspace(let id):
+            let p = id.flatMap { id in profiles.first { $0.id == id } } ?? template
+            let inherits = p.modelOverride.map { $0.inheritsGlobal && !$0.excludedProviders.contains(.custom) } ?? true
+            return own(p) + (inherits ? inherited : [])
+        case .unspecified:
+            return inherited + (profiles + [template]).flatMap(own)
+        }
+    }
+
+    /// Pure lookup (tested): the first non-blank key whose server URL
+    /// normalizes to `base`.
+    nonisolated static func engineKey(for base: URL, among candidates: [(url: String?, key: String?)]) -> String? {
+        for c in candidates {
+            guard let k = c.key, !ModelSettings.isRedactedSecret(k),
+                  Profile.normalizedEngineBase(c.url)?.absoluteString == base.absoluteString else { continue }
+            return k
+        }
+        return nil
+    }
+
     /// Replace the global model settings from a document round-tripped
     /// through `automationModelSettingsExport`: a blank or redacted key keeps
     /// the stored one, a typed key replaces it.
@@ -13958,13 +14151,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // and a restored snapshot already has that session with its windows
             // and last-active window intact. The roster repopulates the bar.
 
-            // NAT-only: watch for the in-guest IP reporter to land an
-            // address. If nothing arrives within the timeout, vmnet's
-            // shared NAT path is likely wedged — offer to repair via
-            // the same NetworkHealer the browser uses.
-            if profile.networkMode == .nat {
-                self.startNetworkHealerWatch(profile: profile, pane: win)
-            }
         }
     }
 
@@ -14019,87 +14205,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             }
             FileHandle.standardError.write(Data(
                 "[ac] '\(profile.name)' home migrated to ext4 image\n".utf8))
-        }
-    }
-
-    /// Per-session network-health watch. Polls the window's reported
-    /// IP for ~25s. If the guest hasn't gotten an address by then,
-    /// presents a Repair / Continue / Cancel dialog; on Repair runs
-    /// `NetworkHealer.shared.repair(.both)` and relaunches the
-    /// session against a fresh VM.
-    @MainActor
-    private func startNetworkHealerWatch(profile: Profile,
-                                         pane: SessionPane) {
-        Task { @MainActor [weak self, weak pane] in
-            // 25 polls × 1s = 25s window. xinitrc reports the address
-            // on a 5s loop, so we expect it well within this budget on
-            // a healthy install (typically 4-8s after boot).
-            for _ in 0..<25 {
-                try? await Task.sleep(for: .seconds(1))
-                if pane == nil { return }
-                if pane?.model.ipAddress?.isEmpty == false { return }
-            }
-            guard let self, let pane,
-                  pane.host?.paneHostWindow?.isVisible == true else { return }
-            // Re-check inside the @MainActor isolation in case the IP
-            // landed during the last sleep tick.
-            if pane.model.ipAddress?.isEmpty == false { return }
-            await self.presentNetworkHealerPrompt(profile: profile, pane: pane)
-        }
-    }
-
-    @MainActor
-    private func presentNetworkHealerPrompt(profile: Profile,
-                                            pane: SessionPane) async {
-        let alert = NSAlert()
-        alert.messageText = NSLocalizedString("Network Issue", comment: "")
-        alert.informativeText = NSLocalizedString(
-            "The VM didn't get a network address. macOS's shared networking stack (vmnet) may be wedged.",
-            comment: ""
-        ) + "\n\n" + NSLocalizedString(
-            "Bromure can restart the macOS networking daemons. You'll be asked for your password.",
-            comment: ""
-        )
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: NSLocalizedString("Repair Network", comment: ""))
-        alert.addButton(withTitle: NSLocalizedString("Continue Anyway", comment: ""))
-        alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
-
-        // A sheet on the session's window, NOT runModal: an app-modal alert
-        // parks the main thread, which freezes the control socket, the
-        // automation API, and every fat client until someone clicks — the
-        // whole app held hostage by one wedged boot.
-        guard let win = pane.host?.paneHostWindow else { return }
-        let response = await withCheckedContinuation { cont in
-            alert.beginSheetModal(for: win) { cont.resume(returning: $0) }
-        }
-        switch response {
-        case .alertFirstButtonReturn:
-            // Tear down the wedged session before kickstarting — the
-            // VM's NIC needs a fresh DHCP exchange after the daemon
-            // restart, easier from a clean boot than mid-session.
-            detachSession(profile.id)
-            let ok = await NetworkHealer.shared.repair(.both)
-            if !ok {
-                let failed = NSAlert()
-                failed.messageText = NSLocalizedString("Network Repair Cancelled", comment: "")
-                failed.informativeText = NSLocalizedString(
-                    "The repair was cancelled or failed. Try again from the menu.",
-                    comment: ""
-                )
-                failed.alertStyle = .warning
-                failed.addButton(withTitle: NSLocalizedString("OK", comment: ""))
-                failed.runModal()
-                return
-            }
-            // Fresh launch with kickstarted vmnet.
-            launch(profile)
-        case .alertSecondButtonReturn:
-            // Continue with the broken VM — user opted out of repair.
-            return
-        default:
-            // Cancel: just detach the wedged session (VM keeps running).
-            detachSession(profile.id)
         }
     }
 
@@ -15974,6 +16079,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         do {
             return try await guestFileOp(profileID: id, op: op, timeout: timeout)
+        } catch let e as GuestExecError {
+            // The guest's own message (commandFailed's stderr), not the enum
+            // dump: clients read the refusal from its start (`[Errno 13] …`,
+            // FolderUpload.refusedByFilesystem / permissionDenied in the web
+            // client), so it must arrive as the guest said it.
+            return ["error": e.errorDescription ?? String(describing: e)]
         } catch {
             return ["error": String(describing: error)]
         }
@@ -17173,11 +17284,21 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // shared server filed under another tab goes to its own.
                 let lines = signal.split(whereSeparator: \.isNewline)
                 let conversation = lines.count > 1 ? String(lines[1]).trimmingCharacters(in: .whitespaces) : nil
-                guard let w = AgentSessionStore.statusWindow(
+                guard let route = AgentSessionStore.statusRoute(
                     index: index, conversation: conversation, profileID: pid,
                     sessions: self.agentSessionStore.sessions) else { return }
+                let w = route.window
+                let branch = Self.turnBranch(signal: signal, filedUnder: index, route: route)
                 self.setTabAgentStatus(pid, index: w, status,
-                                       turnEnded: AgentStatus.endsTurn(signal: signal))
+                                       turnEnded: AgentStatus.endsTurn(signal: signal),
+                                       reportedBranch: branch,
+                                       routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil)
+                // Line 3, at a turn's end: the tab's /ship watch, if any.
+                if case .some(let ref) = ClaudeShip.watch(inStatus: signal),
+                   let s = self.agentSessionStore.session(profileID: pid, windowIndex: w) {
+                    self.agentSessionStore.setShipWatch(s.id, ref)
+                    ShipWatchAwake.shared.refresh()
+                }
             }
         }
         sandbox.onDockerBinfmt = { [weak self] arches in
@@ -17236,6 +17357,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         GuestSandboxStatusStore.shared.reset(profileID: profile.id)
         OpenShellAdvisor.shared.reset(profileID: profile.id)
         AgentWatchdog.shared.reset(profileID: profile.id)
+        agentSessionStore.clearShipWatches(profileID: profile.id)
+        ShipWatchAwake.shared.refresh()
         UnmanagedCredentialGuard.shared.reset(profileID: profile.id)
         PolicySteering.shared.reset(profileID: profile.id)
         browserMCPBridges[profile.id]?.stop()

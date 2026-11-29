@@ -61,6 +61,11 @@ public final class NetworkFilter: @unchecked Sendable {
     private let gatewayIP: UInt32
     private let dnsServers: Set<UInt32>
 
+    /// The LAN-isolation decision (pure, see ``LANIsolationRules``). Locked
+    /// because ``allowVPNEndpoints(_:)`` updates it from the claim path while
+    /// the read loop consults it.
+    private let lanRules: OSAllocatedUnfairLock<LANIsolationRules>
+
     // vmnet subnet for this interface. Defaults to Apple's shared
     // 192.168.64.0/24 network; a per-app custom subnet (shared mode only)
     // overrides it so this process's NAT/DHCP is isolated from other Bromure
@@ -84,14 +89,6 @@ public final class NetworkFilter: @unchecked Sendable {
 
     /// Interface name for bridged mode (e.g. "en0"). nil = shared/NAT mode.
     private let bridgedInterface: String?
-
-    // Well-known private ranges (for blocking all private IPs, not just the detected LAN)
-    private static let privateRanges: [(UInt32, UInt32)] = [
-        (0x0A00_0000, 0xFF00_0000),  // 10.0.0.0/8
-        (0xAC10_0000, 0xFFF0_0000),  // 172.16.0.0/12
-        (0xC0A8_0000, 0xFFFF_0000),  // 192.168.0.0/16
-        (0xA9FE_0000, 0xFFFF_0000),  // 169.254.0.0/16 (link-local)
-    ]
 
     /// Create a network filter.
     ///
@@ -138,6 +135,7 @@ public final class NetworkFilter: @unchecked Sendable {
         self.dnsOverrideServers = dnsOverrideServers
         self.bridgedInterface = switchPort == nil ? bridgedInterface : nil
 
+        let vGateway: UInt32, vSubnet: UInt32, vMask: UInt32
         if let switchPort {
             // Switch-backed NAT: no vmnet interface of our own — egress goes to
             // the shared VMNetSwitch (one interface for the whole app, its own
@@ -151,9 +149,9 @@ public final class NetworkFilter: @unchecked Sendable {
             // the switch forwards (the socket buffers above are already 1 MB).
             self.maxPacketSize = 65536
             let s = VMNetSwitch.shared.subnet
-            self.vmnetGateway = s?.gateway ?? 0xC0A8_4001
-            self.vmnetSubnet  = s?.network ?? 0xC0A8_4000
-            self.vmnetMask    = s?.mask    ?? 0xFFFF_FF00
+            vGateway = s?.gateway ?? 0xC0A8_4001
+            vSubnet  = s?.network ?? 0xC0A8_4000
+            vMask    = s?.mask    ?? 0xFFFF_FF00
         } else {
             self.uplink = .vmnet
             self.switchHandle = nil
@@ -161,10 +159,17 @@ public final class NetworkFilter: @unchecked Sendable {
             // on the host's physical LAN, so there's no vmnet subnet to choose.
             let activeSubnet = (bridgedInterface == nil) ? subnet : nil
             self.requestedSubnet = activeSubnet
-            self.vmnetGateway = activeSubnet?.gateway ?? 0xC0A8_4001   // 192.168.64.1
-            self.vmnetSubnet  = activeSubnet?.network ?? 0xC0A8_4000   // 192.168.64.0
-            self.vmnetMask    = activeSubnet?.mask    ?? 0xFFFF_FF00   // /24
+            vGateway = activeSubnet?.gateway ?? 0xC0A8_4001   // 192.168.64.1
+            vSubnet  = activeSubnet?.network ?? 0xC0A8_4000   // 192.168.64.0
+            vMask    = activeSubnet?.mask    ?? 0xFFFF_FF00   // /24
         }
+        self.vmnetGateway = vGateway
+        self.vmnetSubnet = vSubnet
+        self.vmnetMask = vMask
+        self.lanRules = OSAllocatedUnfairLock(initialState: LANIsolationRules(
+            vmnetGateway: vGateway, vmnetSubnet: vSubnet, vmnetMask: vMask,
+            lanSubnet: networkInfo.subnet, lanMask: networkInfo.subnetMask,
+            hostGateway: networkInfo.gateway, dnsServers: Set(networkInfo.dnsServers)))
 
         if dnsDebug {
             if dnsOverrideServers.isEmpty {
@@ -203,11 +208,16 @@ public final class NetworkFilter: @unchecked Sendable {
             print("[NetworkFilter]   ALLOW vmnet gateway \(HostNetworkInfo.formatIPv4(vmnetGateway))")
             print("[NetworkFilter]   ALLOW host gateway  \(HostNetworkInfo.formatIPv4(gatewayIP))")
             for dns in dnsServers {
-                print("[NetworkFilter]   ALLOW DNS \(HostNetworkInfo.formatIPv4(dns)) port 53 only")
+                let scope = LANIsolationRules.isPrivate(dns) ? "port 53 only" : "public resolver, not restricted"
+                print("[NetworkFilter]   ALLOW DNS \(HostNetworkInfo.formatIPv4(dns)) \(scope)")
             }
             print("[NetworkFilter]   DENY  vmnet subnet  \(HostNetworkInfo.formatIPv4(vmnetSubnet))/\(Self.maskBits(vmnetMask))")
-            print("[NetworkFilter]   DENY  detected LAN  \(HostNetworkInfo.formatIPv4(lanSubnet))/\(Self.maskBits(lanMask))")
-            for (subnet, mask) in Self.privateRanges {
+            if LANIsolationRules.lanRuleApplies(mask: lanMask) {
+                print("[NetworkFilter]   DENY  detected LAN  \(HostNetworkInfo.formatIPv4(lanSubnet))/\(Self.maskBits(lanMask))")
+            } else {
+                print("[NetworkFilter]   SKIP  detected LAN  /\(Self.maskBits(lanMask)) (implausibly wide mask)")
+            }
+            for (subnet, mask) in LANIsolationRules.privateRanges {
                 print("[NetworkFilter]   DENY  private range \(HostNetworkInfo.formatIPv4(subnet))/\(Self.maskBits(mask))")
             }
             print("[NetworkFilter]   ALLOW everything else (internet)")
@@ -527,31 +537,21 @@ public final class NetworkFilter: @unchecked Sendable {
 
     /// Determine if a destination IP is allowed.
     private func isAllowedDestination(_ ip: UInt32, dstPort: UInt16?) -> Bool {
-        // Always allow vmnet gateway (needed for NAT routing)
-        if ip == vmnetGateway { return true }
+        lanRules.withLock { $0.allows(ip, dstPort: dstPort) }
+    }
 
-        // Always allow the host's default gateway
-        if ip == gatewayIP { return true }
-
-        // Allow DNS servers but only on port 53
-        if dnsServers.contains(ip) {
-            return dstPort == 53
+    /// Let the session's configured VPN server through LAN isolation — the
+    /// user explicitly asked the browser to tunnel to it, so a WireGuard /
+    /// OpenVPN / IKEv2 server that sits on the LAN (or a private range) must
+    /// stay reachable. Exact address + port only; the rest of the LAN stays
+    /// blocked.
+    public func allowVPNEndpoints(_ endpoints: [VPNEndpoint]) {
+        lanRules.withLock { $0.vpnEndpoints = Set(endpoints) }
+        if fwDebug {
+            for e in endpoints {
+                print("[NetworkFilter]   ALLOW VPN endpoint \(HostNetworkInfo.formatIPv4(e.ip)):\(e.port)")
+            }
         }
-
-        // Deny anything in the vmnet subnet (inter-VM isolation)
-        if (ip & vmnetMask) == vmnetSubnet { return false }
-
-        // Deny the detected LAN subnet (covers public IP LANs too)
-        if (ip & lanMask) == lanSubnet { return false }
-
-        // Deny all RFC 1918 private addresses + link-local
-        // This ensures LAN isolation even if the host switches networks
-        for (subnet, mask) in Self.privateRanges {
-            if (ip & mask) == subnet { return false }
-        }
-
-        // Allow everything else (internet)
-        return true
     }
 
     // MARK: - DHCP DNS rewriting
@@ -737,13 +737,8 @@ public final class NetworkFilter: @unchecked Sendable {
     private func blockReason(_ ip: UInt32, dstPort: UInt16?, proto: UInt8) -> String {
         // Check IP-level reasons first
         if filteringActive {
-            if dnsServers.contains(ip) && dstPort != 53 { return "DNS server, non-port-53" }
-            if (ip & vmnetMask) == vmnetSubnet { return "vmnet subnet" }
-            if (ip & lanMask) == lanSubnet { return "detected LAN \(HostNetworkInfo.formatIPv4(lanSubnet))/\(Self.maskBits(lanMask))" }
-            for (subnet, mask) in Self.privateRanges {
-                if (ip & mask) == subnet {
-                    return "private range \(HostNetworkInfo.formatIPv4(subnet))/\(Self.maskBits(mask))"
-                }
+            if let reason = lanRules.withLock({ $0.denyReason(ip, dstPort: dstPort) }) {
+                return reason
             }
         }
         // Check port-level reason
@@ -755,7 +750,7 @@ public final class NetworkFilter: @unchecked Sendable {
         return "unknown"
     }
 
-    private static func maskBits(_ mask: UInt32) -> Int {
+    fileprivate static func maskBits(_ mask: UInt32) -> Int {
         var m = mask
         var bits = 0
         while m & 0x8000_0000 != 0 {
@@ -763,5 +758,98 @@ public final class NetworkFilter: @unchecked Sendable {
             m <<= 1
         }
         return bits
+    }
+}
+
+/// A VPN server the session tunnels to: IPv4 address + port (host byte order).
+public struct VPNEndpoint: Hashable, Sendable {
+    public let ip: UInt32
+    public let port: UInt16
+    public init(ip: UInt32, port: UInt16) {
+        self.ip = ip
+        self.port = port
+    }
+}
+
+/// The "Isolate from Local Network" decision for one outbound IPv4 packet,
+/// kept free of vmnet/socket state so it can be unit-tested. All addresses in
+/// host byte order. `dstPort` is nil for ARP and non-TCP/UDP packets.
+struct LANIsolationRules: Sendable {
+    /// Well-known private ranges (blocked even if the host switches networks).
+    static let privateRanges: [(UInt32, UInt32)] = [
+        (0x0A00_0000, 0xFF00_0000),  // 10.0.0.0/8
+        (0xAC10_0000, 0xFFF0_0000),  // 172.16.0.0/12
+        (0xC0A8_0000, 0xFFFF_0000),  // 192.168.0.0/16
+        (0xA9FE_0000, 0xFFFF_0000),  // 169.254.0.0/16 (link-local)
+    ]
+
+    var vmnetGateway: UInt32
+    var vmnetSubnet: UInt32
+    var vmnetMask: UInt32
+    var lanSubnet: UInt32
+    var lanMask: UInt32
+    var hostGateway: UInt32
+    var dnsServers: Set<UInt32>
+    var vpnEndpoints: Set<VPNEndpoint> = []
+
+    static func isPrivate(_ ip: UInt32) -> Bool {
+        privateRanges.contains { (ip & $0.1) == $0.0 }
+    }
+
+    /// The detected-LAN rule only makes sense for a real LAN-sized mask. A
+    /// primary interface that reports a 0.0.0.0 (or otherwise absurdly wide)
+    /// netmask — a VPN utun, a misreported link — would otherwise turn
+    /// "deny the LAN" into "deny the internet". Private LANs wider than /8 are
+    /// still covered by `privateRanges`.
+    static func lanRuleApplies(mask: UInt32) -> Bool {
+        NetworkFilter.maskBits(mask) >= 8
+    }
+
+    func allows(_ ip: UInt32, dstPort: UInt16?) -> Bool {
+        denyReason(ip, dstPort: dstPort) == nil
+    }
+
+    /// Why `ip` is blocked, or nil when it is allowed.
+    func denyReason(_ ip: UInt32, dstPort: UInt16?) -> String? {
+        // Always allow vmnet gateway (needed for NAT routing, and the guest's
+        // DNS in NAT mode).
+        if ip == vmnetGateway { return nil }
+
+        // Always allow the host's default gateway.
+        if ip == hostGateway { return nil }
+
+        // The VPN server the user configured for this profile: let its exact
+        // address/port through even when it lives on the LAN. A nil port is
+        // ARP (bridged mode) or ICMP (path-MTU) to that same server.
+        if !vpnEndpoints.isEmpty,
+           vpnEndpoints.contains(where: { $0.ip == ip && (dstPort == nil || $0.port == dstPort) }) {
+            return nil
+        }
+
+        // The host's DNS servers: always reachable on port 53. A LAN resolver
+        // (the router, a corporate DNS) is reachable ONLY on 53 — the rules
+        // below deny the rest. A public resolver (1.1.1.1, 8.8.8.8, …) is just
+        // an internet host: restricting it to 53 broke DoH and, with it,
+        // Cloudflare WARP, whose daemon talks to 1.1.1.1:443 (issue #17).
+        if dnsServers.contains(ip), dstPort == 53 { return nil }
+
+        // Deny anything in the vmnet subnet (inter-VM isolation).
+        if (ip & vmnetMask) == vmnetSubnet { return "vmnet subnet" }
+
+        // Deny the detected LAN subnet (covers public IP LANs too).
+        if Self.lanRuleApplies(mask: lanMask), (ip & lanMask) == lanSubnet {
+            if dnsServers.contains(ip) { return "DNS server, non-port-53" }
+            return "detected LAN \(HostNetworkInfo.formatIPv4(lanSubnet))/\(NetworkFilter.maskBits(lanMask))"
+        }
+
+        // Deny all RFC 1918 private addresses + link-local. This keeps LAN
+        // isolation even if the host switches networks.
+        for (subnet, mask) in Self.privateRanges where (ip & mask) == subnet {
+            if dnsServers.contains(ip) { return "DNS server, non-port-53" }
+            return "private range \(HostNetworkInfo.formatIPv4(subnet))/\(NetworkFilter.maskBits(mask))"
+        }
+
+        // Everything else is the internet.
+        return nil
     }
 }

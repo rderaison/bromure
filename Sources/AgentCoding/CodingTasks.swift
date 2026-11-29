@@ -135,6 +135,11 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     var pendingAskID: UUID?
     /// What the assignee said when it delivered.
     var deliverySummary: String?
+    /// After a merge: whether the task's branch and its checkout were
+    /// removed (true), or kept (false: asked to, not verified in git, still
+    /// holding changes, or git refused). nil: not looked at (older tasks, a
+    /// pull request, or still on its way).
+    var checkoutRemoved: Bool?
     /// Where the user put it in the Backlog (dragged): its place, between its
     /// neighbours' ranks. nil: where its creation put it (`backlogRank`).
     var queueRank: Double?
@@ -569,12 +574,13 @@ enum TaskLandingText {
             let into = target.isEmpty
                 ? NSLocalizedString("Merged", comment: "task card: done")
                 : String(format: NSLocalizedString("Merged into %@", comment: "task card: done"), target)
-            if verified { return into }
+            if verified { return into + Self.checkoutSuffix(t) }
             if by == "user" {
                 return into + " · " + NSLocalizedString("marked by you", comment: "task card: done")
             }
             return into + " · " + String(format: NSLocalizedString("reported by %@, not verified", comment: "task card: done"),
                                          by ?? NSLocalizedString("the agent", comment: "task card: done"))
+                + Self.checkoutSuffix(t)
         case .prOpened(let url)?:
             if let url, let n = URL(string: url)?.lastPathComponent, Int(n) != nil {
                 return String(format: NSLocalizedString("PR #%@ opened", comment: "task card: done"), n)
@@ -585,6 +591,15 @@ enum TaskLandingText {
                           : NSLocalizedString("All its phases are done", comment: "task card: done")
         case .closedWithoutMerge?, nil:
             return NSLocalizedString("Closed without merging", comment: "task card: done")
+        }
+    }
+
+    /// What became of a merged task's branch and checkout (`checkoutRemoved`).
+    static func checkoutSuffix(_ t: CodingTask) -> String {
+        switch t.checkoutRemoved {
+        case true?: return " · " + NSLocalizedString("branch and checkout removed", comment: "task card: done")
+        case false?: return " · " + NSLocalizedString("branch and checkout kept", comment: "task card: done")
+        case nil: return ""
         }
     }
 }
@@ -2152,6 +2167,10 @@ final class CodingTaskEngine {
     /// for a grace period, so the agent's own `board_report_landing` lands
     /// as a no-op success instead of "isn't bound to a board task".
     var landingGrace: Set<UUID> = []
+    /// A Done card's pending checkout removal (archiveTranscriptThenCleanup):
+    /// its token, and whether the removal is running. A Resume calls a
+    /// pending one off, and waits out a running one (CWE-362).
+    var checkoutCleanups: [UUID: AgentSessionEngine.CheckoutCleanup] = [:]
     /// Grace periods the agent ended early (it reported, or its turn ended).
     var landingGraceEnded: Set<UUID> = []
     /// The agent's last pane line when the landing brief went in — the
@@ -3734,8 +3753,18 @@ final class CodingTaskEngine {
     func resumeSession(_ taskID: UUID) {
         guard let task = store.task(taskID),
               task.stage == .inProgress || task.stage == .testing || task.stage == .done,
-              let branch = task.branch ?? task.branchSlug.map({ "wt/" + $0 }),
-              delegate != nil else { return }
+              let branch = task.branch ?? task.branchSlug.map({ "wt/" + $0 }) else { return }
+        // Done, its checkout about to go: that's called off — or, once the
+        // removal is running, the resume waits for it (CWE-362).
+        if let c = checkoutCleanups[taskID] {
+            if c.removing {
+                store.mutate(taskID) { $0.lastError = AgentSessionEngine.checkoutBeingRemoved }
+                return
+            }
+            checkoutCleanups[taskID] = nil
+            BACDebug.log("tasks", "“\(task.title)”: checkout cleanup called off — resumed")
+        }
+        guard delegate != nil else { return }
         let unsent = task.comments.filter { $0.sentAt == nil }
         let ids = Set(unsent.map(\.id))
         store.mutate(taskID) { $0.lastError = nil; $0.restartNeeded = nil }
@@ -4674,8 +4703,18 @@ final class CodingTaskEngine {
         let branch = task.branch
         let root = task.rootRepo
         let profileID = task.profileID
+        // This cleanup's alone — unless one is already removing, which this
+        // one then leaves be (it would only drop the running one's guard).
+        let mayRemove = removeWorktree || removeIfEmpty
+        let token = UUID()
+        if mayRemove, checkoutCleanups[taskID]?.removing != true {
+            checkoutCleanups[taskID] = AgentSessionEngine.CheckoutCleanup(token: token)
+        }
         Task { [weak self] in
-            guard let self, let delegate = self.delegate else { return }
+            guard let self else { return }
+            let ours = { @MainActor in self.checkoutCleanups[taskID]?.token == token }
+            defer { if ours() { self.checkoutCleanups[taskID] = nil } }
+            guard let delegate = self.delegate else { return }
             // A beat for the Stop hook's final transcript lines to land
             // (same courtesy as the automation pull).
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -4696,23 +4735,96 @@ final class CodingTaskEngine {
                out.contains("EMPTY") {
                 remove = true
             }
+            // The archive and the probe took a while: a card resumed or
+            // started over since (back to work, or on another branch) keeps
+            // the checkout. From here a Resume is refused until it's done.
+            if remove, !ours() || self.store.task(taskID).map({ $0.stage != .done || $0.branch != branch }) == true {
+                BACDebug.log("tasks", "“\(task.title)”: cleanup dropped — the card moved on")
+                remove = false
+            }
             if remove, let branch, let root, !root.isEmpty {
-                _ = delegate.automationWorktreeCommand(
-                    profileNameOrID: profileID.uuidString,
-                    action: "remove", args: [root, branch])
-                BACDebug.log("tasks", "“\(task.title)”: worktree removed (\(branch))")
+                self.checkoutCleanups[taskID]?.removing = true
+                let removed = await self.removeCheckout(task, branch: branch, root: root, delegate: delegate)
+                self.store.mutate(taskID) { $0.checkoutRemoved = removed }
+                BACDebug.log("tasks", "“\(task.title)”: worktree \(removed ? "removed" : "kept") (\(branch))")
             }
         }
     }
 
+    /// Remove a landed task's checkout and branch, where it is (a VM
+    /// workspace, or an attached Mac — a delegated session's), with the
+    /// guards first: never the main checkout, never one with uncommitted
+    /// work (`removeCheckoutCommand`). The workspace agent's own remove is
+    /// a forced one with no such look, so it only follows, on a VM, to
+    /// forget the worktree it reopens at boot. True once git no longer has
+    /// the branch.
+    private func removeCheckout(_ task: CodingTask, branch: String, root: String,
+                                delegate: ACAppDelegate) async -> Bool {
+        await Self.removeCheckoutGuarded(profileID: task.profileID, root: root, branch: branch,
+                                         label: "tasks", title: task.title, delegate: delegate)
+    }
+
+    /// `removeCheckoutCommand` run where the checkout is, then the agent's
+    /// own remove to drop its registry entry (the checkout is gone by then).
+    /// The way every automatic removal goes — a landed task's, a merged
+    /// session's — so none deletes uncommitted work or ignored files.
+    static func removeCheckoutGuarded(profileID: UUID, root: String, branch: String,
+                                      label: String, title: String,
+                                      delegate: ACAppDelegate) async -> Bool {
+        guard isSafeBranchName(branch) else { return false }
+        let out = (try? await delegate.guestExec(
+            profileID: profileID,
+            command: removeCheckoutCommand(root: root, branch: branch), timeout: 180)) ?? ""
+        guard out.contains("REMOVED") else {
+            BACDebug.log(label, "“\(title)”: checkout kept: "
+                + (out.isEmpty ? "couldn't run the removal" : out.trimmingCharacters(in: .whitespacesAndNewlines)))
+            return false
+        }
+        _ = delegate.automationWorktreeCommand(profileNameOrID: profileID.uuidString,
+                                               action: "remove", args: [root, branch])
+        return true
+    }
+
+    /// Remove `branch`'s checkout (wherever `git worktree list` says it is —
+    /// never the repository's main one) and the branch itself, as the
+    /// workspace agent's `worktree-remove` does. Only a checkout with
+    /// nothing uncommitted besides build litter (`TaskLitter`) goes: work
+    /// written after the landing was verified stays. Prints REMOVED, or why
+    /// not: KEPT-MAIN (checked out in the main checkout), KEPT-DIRTY,
+    /// KEPT-IGNORED (ignored files that aren't build litter — `ignoredKept`),
+    /// KEPT-FAILED (git refused), KEPT-BRANCH (the branch is still there).
+    nonisolated static func removeCheckoutCommand(root: String, branch: String) -> String {
+        let git = pinnedGit("\"$r\"")
+        return "r=\(shellQuote(root)); b=\(shellQuote(branch)); "
+            + "d=$(\(git) worktree list --porcelain 2>/dev/null | awk -v ref=\(shellQuote("branch refs/heads/" + branch)) "
+            + "'index($0, \"worktree \") == 1 { w = substr($0, 10) } $0 == ref { print w; exit }'); "
+            + "if [ -n \"$d\" ]; then "
+            // The list's first entry is the main checkout.
+            + "m=$(\(git) worktree list --porcelain 2>/dev/null | awk 'index($0, \"worktree \") == 1 { print substr($0, 10); exit }'); "
+            + "if [ \"$d\" = \"$m\" ] || [ \"$d\" = \"$r\" ]; then echo KEPT-MAIN; exit 0; fi; "
+            + "s=$(\(TaskLitter.status("\"$d\""))); if [ -n \"$s\" ]; then echo KEPT-DIRTY; exit 0; fi; "
+            // `git status` doesn't show ignored files, which the forced
+            // remove deletes all the same: a `.env`, local notes (CWE-459).
+            + "s=$(\(TaskLitter.ignoredKept("\"$d\""))); if [ -n \"$s\" ]; then echo KEPT-IGNORED; exit 0; fi; "
+            + "\(git) worktree unlock \"$d\" >/dev/null 2>&1; "
+            + "\(git) worktree remove --force \"$d\" >/dev/null 2>&1 || { echo KEPT-FAILED; exit 0; }; "
+            + "fi; "
+            + "\(git) branch -D \"$b\" >/dev/null 2>&1; "
+            + "\(git) worktree prune >/dev/null 2>&1; "
+            + "if \(git) rev-parse -q --verify \"refs/heads/$b\" >/dev/null 2>&1; then echo KEPT-BRANCH; else echo REMOVED; fi"
+    }
+
     /// Prints EMPTY when `branch` adds no commit to `parent` and its
-    /// checkout has nothing uncommitted (ignored files and build/cache
-    /// litter don't count — `TaskLitter`).
+    /// checkout has nothing uncommitted, nor ignored files beyond build and
+    /// cache litter (`TaskLitter`).
     nonisolated static func emptyBranchCommand(root: String, branch: String, parent: String,
                                                worktreeDir: String?) -> String {
         var cmd = "[ \"$(git -C \(shellQuote(root)) rev-list --count \(shellQuote(parent + ".." + branch)) 2>/dev/null)\" = 0 ] || exit 0; "
         if let wt = worktreeDir, !wt.isEmpty {
             cmd += "[ -z \"$(\(TaskLitter.status(shellQuote(wt))))\" ] || exit 0; "
+            // Nor ignored files beyond build litter: the remove that follows
+            // is forced, and takes them (CWE-459).
+            cmd += "[ -z \"$(\(TaskLitter.ignoredKept(shellQuote(wt))))\" ] || exit 0; "
         }
         return cmd + "echo EMPTY"
     }

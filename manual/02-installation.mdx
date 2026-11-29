@@ -180,11 +180,11 @@ The published image must be legally redistributable, so it contains only free so
 
 | Order | Step | How it installs |
 |---|---|---|
-| 10 | Claude Code (Anthropic) | npm, wrapped in the Socket.dev supply-chain scanner (`npx --yes @socketsecurity/cli npm install -g --silent @anthropic-ai/claude-code`) |
-| 20 | Codex CLI (OpenAI) | npm, Socket.dev-wrapped |
+| 10 | Claude Code (Anthropic) | npm, only versions published at least 12 hours ago (`npm install -g --before=<now − 12 h> @anthropic-ai/claude-code`) |
+| 20 | Codex CLI (OpenAI) | npm, versions at least 12 hours old |
 | 30 | Grok CLI (x.ai) | The vendor's install script |
-| 35 | Kimi Code CLI (Moonshot AI) | npm, Socket.dev-wrapped |
-| 37 | Oh My Pi CLI (omp) + bun runtime | bun's install script, then omp through npm, Socket.dev-wrapped |
+| 35 | Kimi Code CLI (Moonshot AI) | npm, versions at least 12 hours old |
+| 37 | Oh My Pi CLI (omp) + bun runtime | bun's install script, then omp through npm, versions at least 12 hours old |
 | 40 | Google Cloud SDK (gcloud) | `gcloud`, `gsutil`, `bq` |
 
 On a new installation, all bundled steps run without an extra prompt: starting setup from the wizard (or running `bromure-ac init`) *is* your consent. Steps published later need your explicit approval through the **New recommended packages** prompt described under [Base-image updates](#base-image-updates). Because the catalog signature covers every step's command, a tampered download server cannot change what runs as root in your image.
@@ -216,7 +216,7 @@ For firewall and proxy administrators, installation talks to:
 | Endpoint | Purpose |
 |---|---|
 | `https://dl.bromure.io` | The image catalog (`images/201/img-catalog.json`), image downloads, and the image tools |
-| Package mirrors and vendor sites | Ubuntu packages, the npm registry, Socket.dev, and vendor install scripts, fetched through the app's host-side proxy |
+| Package mirrors and vendor sites | Ubuntu packages, the npm registry, and vendor install scripts, fetched through the app's host-side proxy |
 | `https://bromure.io/api/v1/release-agentic-coding` | App update checks (not part of image setup) |
 
 Installation itself opens no listening network ports; the host-side package proxy used during builds listens only on a temporary localhost port.

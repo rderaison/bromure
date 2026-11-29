@@ -686,7 +686,10 @@ struct PolicyNoteDeliveryTests {
         let claims = home.appendingPathComponent(".bromure/policy-claims")
         let status = outbox.appendingPathComponent("agent-status-3.txt")
 
+        // Each run starts with the last report collected, as the host's poll
+        // does (a pending done or needsInput holds the hook ~1.5 s).
         func stop(_ arg: String = "stop") throws -> String {
+            try? fm.removeItem(at: status)
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/sh")
             proc.arguments = [script.path, arg]
@@ -736,6 +739,7 @@ struct PolicyNoteDeliveryTests {
         // …and stays so: the idle_prompt a minute later, Grok's
         // StopCancelled, a typed done — none reports done over the note.
         func hook(_ arg: String, _ json: String) throws {
+            try? fm.removeItem(at: status)
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/sh")
             proc.arguments = [script.path, arg]

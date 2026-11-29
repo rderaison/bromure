@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // MARK: - Control-plane REST DTOs (exact bromure-infra contract)
 
@@ -198,6 +199,48 @@ struct ControlPlaneEndpoint: Equatable {
 struct ControlPlaneClient {
     let endpoint: ControlPlaneEndpoint
     let session: URLSession
+
+    /// Sent on every control-plane request and the device-channel upgrade:
+    /// how bromure.io learns which release a server runs (the admin app's
+    /// Connect button needs 5.6.0+). `bromure-ac/5.6.0 (macOS 26.1)` — always
+    /// a three-part version (bromure.io's parser requires one; URLSession's
+    /// default agent carries the build number instead). Bromure Sidecar
+    /// compiles this file too (AGENT_HOST) and says `bromure-sidecar/…`; the
+    /// iPhone/iPad/Vision clients say `bromure-remote/…`: they serve nothing.
+    /// Display only on the other side — never an authorization input.
+    static let userAgent: String = {
+        let version = userAgentVersion(appShortVersion)
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let os = "\(v.majorVersion).\(v.minorVersion)"
+        #if AGENT_HOST
+        return "bromure-sidecar/\(version) (macOS \(os))"
+        #elseif os(macOS)
+        return "bromure-ac/\(version) (macOS \(os))"
+        #elseif os(Linux)
+        return "bromure-ac/\(version) (linux \(os))"   // the Linux server; \(os) is its kernel's
+        #else
+        return "bromure-remote/\(version) (\(os))"
+        #endif
+    }()
+
+    /// This build's release. The apps read it from their Info.plist; the
+    /// Linux server is a plain binary with none, and pins the same number in
+    /// LinuxAppVersion (its tests hold it to Info.plist's).
+    static var appShortVersion: String {
+        #if BROMURE_LINUX
+        return LinuxAppVersion.short
+        #else
+        return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        #endif
+    }
+
+    /// "5.6" → "5.6.0", "5" → "5.0.0", "5.6.0.1" → "5.6.0"; non-numeric → "0.0.0".
+    static func userAgentVersion(_ raw: String) -> String {
+        let parts = raw.split(separator: ".").map { Int($0) }
+        guard !parts.isEmpty, parts.allSatisfy({ $0 != nil }) else { return "0.0.0" }
+        let n = parts.compactMap { $0 } + [0, 0, 0]
+        return "\(n[0]).\(n[1]).\(n[2])"
+    }
 
     init(endpoint: ControlPlaneEndpoint, session: URLSession = .shared) {
         self.endpoint = endpoint
@@ -404,6 +447,7 @@ struct ControlPlaneClient {
             req.httpBody = body
         }
         if let bearer { req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 20
         return req
     }
@@ -416,6 +460,10 @@ struct ControlPlaneClient {
             throw ControlPlaneError.transport((error as NSError).localizedDescription)
         }
         guard let http = resp as? HTTPURLResponse else { throw ControlPlaneError.decode }
+        if (200..<300).contains(http.statusCode),
+           let auth = req.value(forHTTPHeaderField: "Authorization"), auth.hasPrefix("Bearer ") {
+            AcceptedCredential.note(String(auth.dropFirst("Bearer ".count)))
+        }
         guard (200..<300).contains(http.statusCode) else {
             // The server's error body is `{ "error": "<code>" }`.
             let code = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String
@@ -441,5 +489,55 @@ enum ISO8601 {
     static func date(from s: String?) -> Date? {
         guard let s else { return nil }
         return fractional.date(from: s) ?? plain.date(from: s)
+    }
+}
+
+/// Whether bromure.io has accepted a device credential at least once: some
+/// call with it as the bearer answered 2xx. Until then a 401 doesn't prove
+/// the device is revoked -- right after enrollment the credential may not have
+/// propagated yet (see `RemoteConnectModel.loadDirectory`). After it, a 401 is
+/// the server refusing a credential it knew: dead, revoked or merely expired
+/// (bromure.io doesn't say which). Kept across launches,
+/// as a hash of the last accepted bearer (never the bearer itself).
+enum AcceptedCredential {
+    static let defaultsKey = "p2p.acceptedCredential"
+
+    static func fingerprint(_ bearer: String) -> String {
+        SHA256.hash(data: Data(bearer.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func note(_ bearer: String, defaults: UserDefaults = .standard) {
+        let f = fingerprint(bearer)
+        if defaults.string(forKey: defaultsKey) != f { defaults.set(f, forKey: defaultsKey) }
+    }
+
+    static func wasAccepted(_ bearer: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.string(forKey: defaultsKey) == fingerprint(bearer)
+    }
+
+    static func forget(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: defaultsKey)
+    }
+
+    /// Enrollment propagates in seconds; past this, a credential bromure.io
+    /// refuses isn't one it hasn't caught up with.
+    static let propagationWindow: TimeInterval = 10 * 60
+
+    /// Whether a 401 for `bearer` can only mean the credential is dead
+    /// (revoked or lapsed): bromure.io accepted it before, it has expired, or
+    /// it's older than propagation could explain -- including a record saved
+    /// by a build before `DeviceRecord.enrolledAt`, which enrolled before
+    /// that upgrade and may never be accepted again (revoked meanwhile).
+    /// Otherwise the 401 may be propagation lag right after enrollment.
+    /// Final is NOT proof the device was revoked: an expired token gets the
+    /// same 401 while the device and its SSH key stay live (CWE-613), so
+    /// sign-out treats it as `.refused`, never as a confirmed revoke.
+    static func refusalIsFinal(bearer: String, record: DeviceRecord?, now: Date = Date(),
+                               defaults: UserDefaults = .standard) -> Bool {
+        if wasAccepted(bearer, defaults: defaults) { return true }
+        guard let record, record.deviceToken == bearer else { return false }
+        if let expires = record.deviceTokenExpiresAt, expires <= now { return true }
+        guard let enrolled = record.enrolledAt else { return true }
+        return now.timeIntervalSince(enrolled) > propagationWindow
     }
 }

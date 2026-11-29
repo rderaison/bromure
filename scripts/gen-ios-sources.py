@@ -88,6 +88,8 @@ SHARED = [
     "BACDebug.swift",
     "TerminalAppDefaults.swift",
     "FileExplorer.swift",
+    "FolderUpload.swift",
+    "ClaudeShip.swift",  # /ship & /steward model, used by shared Profile/AgentSessions (IOKit guarded)  # write(): atomic temp + rename upload (tar half is macOS-only)
     "FileExplorerViews.swift",
     "AutomationKanbanView.swift",
     "CodingKanbanView.swift",
@@ -115,6 +117,7 @@ SHARED = [
     "P2P/DeviceChannel.swift",
     "P2P/DeviceIdentity.swift",
     "P2P/P2PBroker.swift",
+    "P2P/WSRelay.swift",
     "P2P/P2PCandidate.swift",
     "P2P/P2PEnroll.swift",
     "P2P/P2PEnrollmentCoordinator.swift",

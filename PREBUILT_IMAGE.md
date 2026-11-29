@@ -102,7 +102,7 @@ random per build (long-cached — immutable per uuid).
   },
   "postinstall": [
     { "uuid": "7c9f…", "seq": 10, "description": "Claude Code (Anthropic)",
-      "command": "npx --yes @socketsecurity/cli npm install -g --silent @anthropic-ai/claude-code" }
+      "command": "# npm warns about an empty or bad --before and installs the latest: no\n# cutoff, no install.\ncut=$(/usr/bin/date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)\ncase \"$cut\" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) echo 'ERROR: no release-age cutoff' >&2; exit 1 ;; esac\nnpm install -g --silent --before=\"$cut\" @anthropic-ai/claude-code" }
   ]
 }
 ```

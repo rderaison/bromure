@@ -35,6 +35,9 @@ With isolation on, the VM can still reach the internet, its gateway and its DNS 
 
 Use it for profiles that open untrusted links, so a malicious page can't probe your router, printers or internal services.
 
+- A DNS server on your local network is reachable only for DNS (port 53). A public DNS server such as `1.1.1.1` is treated like any other internet host.
+- If the profile uses a WireGuard, OpenVPN or IKEv2 server given as a private IP address (for example a VPN box on your home network), that server's address and port stay reachable so the tunnel can connect. The rest of the local network stays blocked.
+
 ## Restrict Outgoing Ports
 
 With the restriction on, the VM can open TCP and UDP connections only to the listed ports. DNS (port 53) is always allowed. The default list, `80,443`, allows ordinary web browsing and nothing else.

@@ -1999,6 +1999,21 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// Squelch — noise cut from the command output the agent sends its
     /// model (passing tests, progress, download chatter). Enforced in the MITM.
     public var squelch = SquelchPolicy()
+    /// Claude Code's `/ship` and `/steward` turned off for this workspace
+    /// (hidden through `skillOverrides`): no commit, push or pull request
+    /// from them, and no watch. Default: allowed (ClaudeShip).
+    public var claudeShipDisabled = false
+    /// The switch was off under a build that kept no record of the
+    /// `skillOverrides` entries it wrote, so this workspace's home may hold
+    /// that build's "off" entries, which can't be told from the user's own.
+    /// Known from a profile saved without this key while off. Only asks: the
+    /// editor offers, when the switch goes back on, to remove them
+    /// (`claudeShipReclaimToken`); cleared once the user answers.
+    public var claudeShipLegacyOff = false
+    /// The user's answer to that offer: remove the "off" entries for /ship
+    /// and /steward, once. A fresh token per answer; the home records the one
+    /// it applied, so a later "off" of the user's is never taken back.
+    public var claudeShipReclaimToken: String?
 
     /// DigitalOcean Personal Access Token. Injected as
     /// DIGITALOCEAN_ACCESS_TOKEN env + ~/.config/doctl/config.yaml in
@@ -2580,6 +2595,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case promptInjection
         case pii
         case squelch
+        case claudeShipDisabled
+        case claudeShipLegacyOff
+        case claudeShipReclaimToken
         case digitalOceanToken
         case linearToken
         case twilioCredential
@@ -2723,6 +2741,11 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         promptInjection = try c.decodeIfPresent(PromptInjectionPolicy.self, forKey: .promptInjection) ?? PromptInjectionPolicy()
         pii = try c.decodeIfPresent(PIIPolicy.self, forKey: .pii) ?? PIIPolicy()
         squelch = try c.decodeIfPresent(SquelchPolicy.self, forKey: .squelch) ?? SquelchPolicy()
+        claudeShipDisabled = try c.decodeIfPresent(Bool.self, forKey: .claudeShipDisabled) ?? false
+        // Saved off by a build before the record: that build wrote the "off"
+        // entries. A later build always saves the key while off.
+        claudeShipLegacyOff = try c.decodeIfPresent(Bool.self, forKey: .claudeShipLegacyOff) ?? claudeShipDisabled
+        claudeShipReclaimToken = try c.decodeIfPresent(String.self, forKey: .claudeShipReclaimToken)
         digitalOceanToken = try c.decodeIfPresent(String.self, forKey: .digitalOceanToken) ?? ""
         linearToken = try c.decodeIfPresent(String.self, forKey: .linearToken) ?? ""
         twilioCredential = try c.decodeIfPresent(TwilioCredential.self, forKey: .twilioCredential) ?? TwilioCredential()
@@ -2922,6 +2945,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         try c.encode(promptInjection, forKey: .promptInjection)
         if pii != PIIPolicy() { try c.encode(pii, forKey: .pii) }
         if squelch != SquelchPolicy() { try c.encode(squelch, forKey: .squelch) }
+        if claudeShipDisabled { try c.encode(true, forKey: .claudeShipDisabled) }
+        if claudeShipDisabled || claudeShipLegacyOff { try c.encode(claudeShipLegacyOff, forKey: .claudeShipLegacyOff) }
+        try c.encodeIfPresent(claudeShipReclaimToken, forKey: .claudeShipReclaimToken)
         if !digitalOceanToken.isEmpty {
             try c.encode(digitalOceanToken, forKey: .digitalOceanToken)
         }
@@ -5581,6 +5607,22 @@ public final class ProfileStore {
             var plugins = settings["enabledPlugins"] as? [String: Any] ?? [:]
             plugins[Self.claudeDiffPlugin] = false
             settings["enabledPlugins"] = plugins
+            // /ship and /steward: off when the workspace says so, the user's
+            // other skill overrides kept, and a skill the user turned off left
+            // off (bromure-agentd's twin does the same).
+            // The user's re-enable (see claudeShipReclaimToken), once.
+            let applied = ClaudeShip.reclaimed(in: claudeDir)
+            let reclaim = profile.claudeShipDisabled ? nil
+                : profile.claudeShipReclaimToken.flatMap { $0 == applied ? nil : $0 }
+            let ship = ClaudeShip.skillOverrides(settings["skillOverrides"],
+                                                 allowed: !profile.claudeShipDisabled,
+                                                 owned: ClaudeShip.readOwnedOverrides(in: claudeDir),
+                                                 reclaim: reclaim != nil)
+            if let o = ship.overrides {
+                settings["skillOverrides"] = o
+            } else {
+                settings.removeValue(forKey: "skillOverrides")
+            }
             // Managed status hooks — report working/done/needsInput to the host
             // for the sidebar status dot.
             let hookScript = "/home/ubuntu/.bromure/agent-status.sh"
@@ -5640,6 +5682,8 @@ public final class ProfileStore {
             try data.write(to: claudeSettingsURL, options: .atomic)
             try? fm.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
                                   ofItemAtPath: claudeSettingsURL.path)
+            // Recorded once settings.json holds what it describes.
+            ClaudeShip.writeOwnedOverrides(ship.owned, reclaimed: reclaim ?? applied, in: claudeDir)
 
             // Pre-approve the session's ANTHROPIC_API_KEY in ~/.claude.json
             // (customApiKeyResponses stores the key's last-20 suffix) so the
@@ -6005,8 +6049,42 @@ public final class ProfileStore {
             if [ -n "$hook_json" ]; then
               sid=$(printf '%s' "$hook_json" | sed -n 's/.*"session_\{0,1\}[iI]d"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z_-]*\)".*/\1/p' 2>/dev/null | head -1)
             fi
+            # Line 3, on a turn's end: the /ship watch the transcript shows
+            # running ("ship #41", "ship <branch>"), or none ("ship") -- the
+            # host keeps the Mac awake and the tab says so (ClaudeShip).
+            ship=""
+            if [ -n "${stop_read:-}" ] && [ -n "$hook_json" ] && [ -r "$HOME/.bromure/ship-watch.py" ]; then
+              stp=$(printf '%s' "$hook_json" | sed -n 's/.*"transcript_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' 2>/dev/null | head -1)
+              if [ -n "$stp" ] && [ -r "$stp" ]; then
+                ship=$(python3 -I "$HOME/.bromure/ship-watch.py" "$stp" 2>/dev/null | head -1)
+                ship="ship${ship:+ $ship}"
+              fi
+            fi
             if [ "$signal" != "start" ]; then
-              printf '%s\n%s' "$signal" "$sid" > "$d/.agent-status-$idx.tmp" 2>/dev/null \
+              # One file per tab, and the host collects it about every half
+              # second: a report written before then replaces the last one
+              # unread. A turn's end or a question the host hasn't collected
+              # yet is let through first (bounded: Codex gives some hooks 3 s)
+              # -- the agent's next report (a PreToolUse `working`, a
+              # Notification) right after a `done` lost the done, and the
+              # task never left In Progress.
+              f="$d/agent-status-$idx.txt"
+              case "$(head -c 16 "$f" 2>/dev/null)" in
+                done*|needsInput*)
+                  n=0
+                  while [ -e "$f" ] && [ "$n" -lt 15 ]; do sleep 0.1; n=$((n + 1)); done ;;
+              esac
+              # Last line, on a done: the branch of the tab it ended in, read
+              # from this pane now. The host finishes that branch's run or
+              # task; asking the guest later by window index could read
+              # another tab that took the index since (Finding CWE-362).
+              wt=""
+              if [ "$signal" = "done" ]; then
+                wt=$(tmux display-message -p -t "$pane" '#{@worktree}' 2>/dev/null)
+                case "$wt" in wt/*[!A-Za-z0-9._/@+-]*|wt/) wt="" ;; wt/*) ;; *) wt="" ;; esac
+              fi
+              { printf '%s\n%s' "$signal" "$sid"; [ -z "$ship" ] || printf '\n%s' "$ship"
+                [ -z "$wt" ] || printf '\nworktree %s' "$wt"; } > "$d/.agent-status-$idx.tmp" 2>/dev/null \
                 && mv -f "$d/.agent-status-$idx.tmp" "$d/agent-status-$idx.txt" 2>/dev/null || true
             fi
             # Remember the transcript per tab: the host then reads THIS
@@ -6031,6 +6109,12 @@ public final class ProfileStore {
             try? statusScript.write(to: scriptURL, atomically: true, encoding: .utf8)
             try? fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)],
                                   ofItemAtPath: scriptURL.path)
+            // What it runs at a turn's end: the /ship watch the transcript
+            // shows (ClaudeShip.scannerScript).
+            let shipURL = bromureDir.appendingPathComponent("ship-watch.py")
+            try? ClaudeShip.scannerScript.write(to: shipURL, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)],
+                                  ofItemAtPath: shipURL.path)
         }
         do {
             // omp (Oh My Pi) turn-status hook. omp is provider-agnostic, so the
@@ -6264,7 +6348,8 @@ public final class ProfileStore {
         Profile.hermesNousSidecar,
     ]
     /// Relpaths chmod 755 (scripts).
-    private static let seed755: Set<String> = [".bromure/agent-status.sh", ".bromure/hermes-hook.py"]
+    private static let seed755: Set<String> = [".bromure/agent-status.sh", ".bromure/hermes-hook.py",
+                                                     ".bromure/ship-watch.py"]
     /// Directories created 0700 (everything else 0755).
     private static let seedDir700: Set<String> = [
         ".kube", ".aws", ".claude", ".docker", ".ssh", ".codex", ".grok",
@@ -6411,6 +6496,11 @@ public final class ProfileStore {
         // What auto mode's classifier should know about this VM (and the
         // user's own environment): merged into autoMode.environment.
         spec["autoModeEnvironment"] = ClaudeAutoMode.environment(userText: ClaudeAutoMode.userText)
+        // /ship and /steward allowed (skillOverrides; see ClaudeShip).
+        spec["claudeShip"] = !profile.claudeShipDisabled
+        if !profile.claudeShipDisabled, let token = profile.claudeShipReclaimToken {
+            spec["claudeShipReclaim"] = token
+        }
         if profile.bedrockEnabled {
             var env: [String: String] = ["CLAUDE_CODE_USE_BEDROCK": "1"]
             if let bedrockBearerFake { env["AWS_BEARER_TOKEN_BEDROCK"] = bedrockBearerFake }
@@ -6962,14 +7052,25 @@ public final class ProfileStore {
 
     # If the tool isn't on PATH, try a one-shot install. Logs to
     # /tmp/bromure-tool-install.log so the user can dig if it fails.
+    # The cutoff for npm installs: releases at least 12 h old. Nothing
+    # when it can't be had -- npm warns about an empty or bad --before and
+    # installs the latest, so the callers don't install then.
+    _bromure_npm_cutoff() {
+        local cut
+        cut=$(/usr/bin/date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || return 1
+        case "$cut" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) printf '%s' "$cut" ;;
+            *) echo "[bromure-ac] no release-age cutoff — not installing" >&2; return 1 ;;
+        esac
+    }
     _bromure_install_tool() {
         local tool="$1"
         case "$tool" in
             claude)
-                # Claude Code ships only via npm. Wrapped through
-                # socket.dev per project policy.
+                # Claude Code ships only via npm: versions at least 12 h
+                # old only (npm's --before), per project policy.
                 echo "[bromure-ac] claude not found — installing @anthropic-ai/claude-code…"
-                if npx --yes @socketsecurity/cli npm install -g --silent @anthropic-ai/claude-code \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @anthropic-ai/claude-code \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @anthropic-ai/claude-code"
                     return 0
@@ -6978,10 +7079,10 @@ public final class ProfileStore {
                 return 1
                 ;;
             codex)
-                # Codex CLI ships via npm as @openai/codex. Wrapped
-                # through socket.dev per project policy.
+                # Codex CLI ships via npm as @openai/codex: versions at
+                # least 12 h old only, per project policy.
                 echo "[bromure-ac] codex not found — installing @openai/codex…"
-                if npx --yes @socketsecurity/cli npm install -g --silent @openai/codex \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @openai/codex \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @openai/codex"
                     return 0
@@ -6990,10 +7091,10 @@ public final class ProfileStore {
                 return 1
                 ;;
             kimi)
-                # Kimi Code ships via npm as @moonshot-ai/kimi-code. Wrapped
-                # through socket.dev per project policy.
+                # Kimi Code ships via npm as @moonshot-ai/kimi-code:
+                # versions at least 12 h old only, per project policy.
                 echo "[bromure-ac] kimi not found — installing @moonshot-ai/kimi-code…"
-                if npx --yes @socketsecurity/cli npm install -g --silent @moonshot-ai/kimi-code \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @moonshot-ai/kimi-code \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @moonshot-ai/kimi-code"
                     return 0
@@ -7004,13 +7105,13 @@ public final class ProfileStore {
             omp)
                 # Oh My Pi ships via npm as @oh-my-pi/pi-coding-agent, but its
                 # CLI runs under `bun` (not node), so install bun first if it's
-                # missing. npm wrapped through socket.dev per project policy.
+                # missing. npm: versions at least 12 h old only, per project policy.
                 echo "[bromure-ac] omp not found — installing bun + @oh-my-pi/pi-coding-agent…"
                 if ! command -v bun >/dev/null 2>&1; then
                     curl -fsSL https://bun.sh/install | bash >>/tmp/bromure-tool-install.log 2>&1 || true
                     [ -d "$HOME/.bun/bin" ] && export PATH="$HOME/.bun/bin:$PATH"
                 fi
-                if npx --yes @socketsecurity/cli npm install -g --silent @oh-my-pi/pi-coding-agent \\
+                if cut=$(_bromure_npm_cutoff) && npm install -g --silent --before="$cut" @oh-my-pi/pi-coding-agent \\
                         >>/tmp/bromure-tool-install.log 2>&1; then
                     echo "[bromure-ac] installed @oh-my-pi/pi-coding-agent"
                     return 0
@@ -7078,12 +7179,12 @@ public final class ProfileStore {
     }
     #  • kimi: `kimi update` refuses an npm layout ("unsupported package manager
     #    or layout") and tells you to npm-install — do exactly that, into the
-    #    user-owned ~/.npm-global (first on PATH) so it takes effect. Wrapped
-    #    through socket.dev per project policy. Other kimi calls pass through.
+    #    user-owned ~/.npm-global (first on PATH) so it takes effect: the
+    #    newest release at least 12 h old. Other kimi calls pass through.
     kimi() {
         case "$1" in
             update|upgrade)
-                npx --yes @socketsecurity/cli npm install -g @moonshot-ai/kimi-code@latest
+                cut=$(_bromure_npm_cutoff) && npm install -g --before="$cut" @moonshot-ai/kimi-code
                 hash -r 2>/dev/null || true ;;
             *) command kimi "$@" ;;
         esac
@@ -8302,7 +8403,10 @@ public final class ProfileStore {
             sudo -n tee /etc/systemd/system/bromure-agentd.service >/dev/null <<'UNIT'
     [Unit]
     Description=Bromure guest agent daemon
-    After=mnt-bromure\x2dmeta.mount network.target
+    DefaultDependencies=no
+    After=mnt-bromure\x2dmeta.mount local-fs.target systemd-tmpfiles-setup.service systemd-journald.socket
+    Conflicts=shutdown.target
+    Before=shutdown.target
     StartLimitIntervalSec=0
     ConditionPathExists=/mnt/bromure-meta/bromure-agentd.py
     [Service]

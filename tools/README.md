@@ -3,7 +3,7 @@
 ## Setup (once per build host)
 
 ```bash
-cd tools && npm install
+cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci
 ```
 
 ## One-time: generate the Sparkle signing key

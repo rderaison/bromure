@@ -79,9 +79,10 @@ pipeline {
                     sh '''
                         set -euo pipefail
 
-                        # Install the release-tool deps once per build. npm ci
-                        # only when a lock file is committed; fall back to install.
-                        (cd tools && if [ -f package-lock.json ]; then npm ci --silent; else npm install --silent; fi)
+                        # Install the release-tool deps once per build: npm ci from
+                        # the lockfile, once every pinned version is at least 12 h
+                        # old (tools/check-release-age.mjs); no npm install fallback.
+                        (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
 
                         node tools/release-upload.mjs \
                             --product bromure \

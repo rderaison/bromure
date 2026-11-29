@@ -12,14 +12,16 @@ Bromure is a macOS app that runs ephemeral Chromium browser sessions inside disp
 # Build (creates app bundle at .build/arm64-apple-macosx/release/Bromure.app)
 ./build.sh
 
-# Run tests (Swift Testing framework, not XCTest)
-swift test
+# Run tests (Swift Testing framework, not XCTest). Use the script, not a
+# bare `swift test`: it caps how many tests run at once (about 2/3 of the
+# cores), and without it timing-sensitive tests fail at random.
+./scripts/test.sh
 
 # Run a single test suite
-swift test --filter VMConfigTests
+./scripts/test.sh --filter VMConfigTests
 
 # Run a single test
-swift test --filter "VMConfigTests/Default initializer uses sensible defaults"
+./scripts/test.sh --filter "VMConfigTests/Default initializer uses sensible defaults"
 
 # Debug build only (no app bundle)
 swift build

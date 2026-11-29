@@ -2191,11 +2191,6 @@
 "Restart Now…" = "Jetzt neu starten…";
 "Model still downloading" = "Modell wird noch geladen";
 "“%@” is still downloading. Wait for it to finish, then launch “%@”." = "„%@“ wird noch heruntergeladen. Warten Sie, bis es fertig ist, und starten Sie dann „%@“.";
-"Network Issue" = "Netzwerkproblem";
-"The VM didn't get a network address. macOS's shared networking stack (vmnet) may be wedged." = "Die VM hat keine Netzwerkadresse bekommen. Die geteilte Netzwerkumgebung von macOS (vmnet) hängt womöglich.";
-"Bromure can restart the macOS networking daemons. You'll be asked for your password." = "Bromure kann die Netzwerk-Daemons von macOS neu starten. Sie werden nach Ihrem Passwort gefragt.";
-"Repair Network" = "Netzwerk reparieren";
-"Continue Anyway" = "Trotzdem fortfahren";
 "The schedule and its run history are removed. Worktrees already created by past runs are kept." = "Der Zeitplan und sein Laufverlauf werden entfernt. Worktrees, die frühere Läufe angelegt haben, bleiben erhalten.";
 "Runs the merge in a new tab in the destination's checkout. Uncommitted work on the branch is committed first by the coding agent, so nothing is left behind; conflicts start the agent right there to resolve them. The worktree isn't discarded — use “Discard worktree” once you're happy." = "Führt das Zusammenführen in einem neuen Tab im Checkout des Ziels aus. Nicht committete Arbeit auf dem Branch wird zuerst vom Coding-Agenten committet, damit nichts zurückbleibt; bei Konflikten wird der Agent direkt dort gestartet, um sie zu lösen. Der Worktree wird nicht verworfen — verwenden Sie „Worktree verwerfen“, sobald Sie zufrieden sind.";
 "This environment may have been compromised" = "Diese Umgebung könnte kompromittiert sein";
@@ -4492,3 +4487,28 @@
 "SHA-256 fingerprint" = "SHA-256-Fingerabdruck";
 "Add certificate" = "Zertifikat hinzufügen";
 "Needs a hostname and a 64-character SHA-256 fingerprint; ignored until then." = "Benötigt einen Hostnamen und einen 64-stelligen SHA-256-Fingerabdruck; bis dahin ignoriert.";
+
+/* Claude Code's /ship (ClaudeShip) */
+"PR %@" = "PR %@";
+"Watching" = "Überwacht";
+"Watching %@" = "Überwacht %@";
+"Stop Watching Pull Request" = "Überwachung des Pull Requests beenden";
+"Allow /ship and /steward" = "/ship und /steward erlauben";
+"Turn /ship and /steward back on in Claude Code too?" = "/ship und /steward auch in Claude Code wieder einschalten?";
+"Turn Them Back On" = "Wieder einschalten";
+"Leave Claude Code's Settings" = "Claude-Code-Einstellungen belassen";
+"An earlier version of Bromure turned them off in this workspace's Claude Code settings, the same way you can turn a skill off yourself, so Bromure can't tell which it was. Turn them back on only if you didn't turn them off yourself." = "Eine frühere Bromure-Version hat sie in den Claude-Code-Einstellungen dieses Workspace ausgeschaltet – genauso, wie Sie einen Skill selbst ausschalten können. Bromure kann daher nicht erkennen, wer es war. Schalten Sie sie nur wieder ein, wenn Sie sie nicht selbst ausgeschaltet haben.";
+"Claude Code commits, pushes, opens a pull request and keeps fixing it until you merge." = "Claude Code committet, pusht, öffnet einen Pull Request und korrigiert ihn, bis Sie ihn mergen.";
+"Claude Code's /ship commits your work, pushes it, opens a pull request on GitHub and reviews it, then watches it: it fixes failing checks, conflicts and review comments and pushes again until you merge. /steward starts the watch on a pull request already open. It pushes with this workspace's GitHub token, under your name. While a watch runs, the session says “Watching PR #…” and your Mac stays awake; right-click the session to stop it. Turn this off and both commands are gone from Claude Code here. Takes effect the next time this workspace starts." = "/ship von Claude Code committet Ihre Arbeit, pusht sie, öffnet einen Pull Request auf GitHub und prüft ihn, dann überwacht es ihn: Es behebt fehlschlagende Checks, Konflikte und Review-Kommentare und pusht erneut, bis Sie mergen. /steward startet die Überwachung eines bereits offenen Pull Requests. Gepusht wird mit dem GitHub-Token dieses Arbeitsbereichs, unter Ihrem Namen. Während einer Überwachung zeigt die Sitzung „Überwacht PR #…“ und Ihr Mac bleibt wach; klicken Sie mit der rechten Maustaste auf die Sitzung, um sie zu beenden. Schalten Sie dies aus, und beide Befehle verschwinden hier aus Claude Code. Wirkt beim nächsten Start dieses Arbeitsbereichs.";
+
+/* Coding tasks: merge from a client, checkout cleanup */
+"branch and checkout removed" = "Branch und Checkout entfernt";
+"branch and checkout kept" = "Branch und Checkout behalten";
+"This task is no longer on the board." = "Diese Aufgabe ist nicht mehr auf dem Board.";
+"This task isn't in Review any more, so there is nothing to merge." = "Diese Aufgabe ist nicht mehr in Prüfung, es gibt also nichts zu mergen.";
+"The merge didn't start" = "Der Merge wurde nicht gestartet";
+"The merge may not have started" = "Der Merge wurde möglicherweise nicht gestartet";
+"The host didn't answer, even when asked twice. Look at the task's card: if it is still in Review and not landing, check the connection and merge it again." = "Der Host hat auch auf die zweite Anfrage nicht geantwortet. Sieh dir die Karte der Aufgabe an: Ist sie noch in Prüfung und wird nicht gemergt, prüfe die Verbindung und merge sie erneut.";
+"The host refused it (HTTP %d)." = "Der Host hat es abgelehnt (HTTP %d).";
+
+"Its checkout is being removed — try again in a moment." = "Sein Checkout wird gerade entfernt – versuchen Sie es gleich noch einmal.";
