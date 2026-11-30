@@ -6100,7 +6100,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             MainActor.assumeIsolated {
                 guard let self, let uuid = UUID(uuidString: id),
                       self.profiles.contains(where: { $0.id == uuid }),
-                      (try? EgressPolicy.parse(rules)) != nil else { return nil }
+                      (try? EgressPolicy.parse(rules, strict: true)) != nil else { return nil }
                 return self.commitFirewallRulesResult(rules, profileID: uuid)
             }
         }

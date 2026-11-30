@@ -413,7 +413,13 @@ extension EgressPolicy {
     /// Parse the pf-style text into a structured policy. Unknown/blank lines and
     /// `#` comments are skipped; the first `ParseError` aborts (callers surface
     /// `line`/`message` in the editor). Absent `default` ⇒ `.allow`.
-    public static func parse(_ text: String) throws -> EgressPolicy {
+    ///
+    /// `strict`: an `#@until=` that's neither `stop` nor a Unix time in
+    /// range is an error -- what the editor and an incoming edit check.
+    /// Enforcement reads saved rules leniently (an unparseable ruleset
+    /// would fall back to allowing everything): such a time is clamped
+    /// into range, and a word there is ignored, as before.
+    public static func parse(_ text: String, strict: Bool = false) throws -> EgressPolicy {
         var rules: [Rule] = []
         var def: DefaultAction = .allow
         for (i, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
@@ -422,6 +428,9 @@ extension EgressPolicy {
             let toks = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
             if toks.isEmpty { continue }
             let ln = i + 1
+            if strict, let bad = ann.badExpiry {
+                throw ParseError(line: ln, message: "bad time limit '#@until=\(bad)' (a Unix time, or 'stop')")
+            }
 
             if toks[0].lowercased() == "default" {
                 // Only rules can be switched off; a `#@off default …` is just
@@ -456,8 +465,13 @@ extension EgressPolicy {
                 }
                 methods = try parseMethods(Array(toks[idx...]), line: ln)
             }
+            // A time limit that isn't a number, either way the safe one: an
+            // allow has run out, a deny stays.
+            let notANumber = ann.badExpiry.flatMap { Double($0) }?.isNaN == true
+            let expiresAt = ann.expiresAt
+                ?? (notANumber && action == .allow ? Date(timeIntervalSince1970: 0) : nil)
             rules.append(Rule(action: action, proto: proto, target: target, ports: ports, methods: methods,
-                              enabled: ann.enabled, expiresAt: ann.expiresAt, untilStop: ann.untilStop))
+                              enabled: ann.enabled, expiresAt: expiresAt, untilStop: ann.untilStop))
         }
         return EgressPolicy(defaultAction: def, rules: rules)
     }
@@ -477,8 +491,30 @@ extension EgressPolicy {
     // (`#@off allow …`) is a comment there, i.e. still off; an expiry
     // (`allow … #@until=1760000000`, `#@until=stop`) is an ignored comment.
 
+    /// The latest expiry a rule can carry (9999-12-31T23:59:59Z): past it a
+    /// time is clamped. Far inside `Int`, so writing one never traps.
+    public static let maxExpiry: TimeInterval = 253_402_300_799
+
+    /// A Unix time from an `#@until=` value, or nil when it isn't one in
+    /// range (0 ... `maxExpiry`, finite).
+    static func expiry(fromAnnotation v: Substring) -> TimeInterval? {
+        guard let secs = Double(v), secs.isFinite, secs >= 0, secs <= maxExpiry else { return nil }
+        return secs
+    }
+
+    /// `t` as whole seconds within 0 ... `maxExpiry`: a time outside it
+    /// (or not a number) can't trap the conversion to `Int`. Not a number
+    /// reads as long past -- an expired rule, the safe side.
+    static func annotationSeconds(_ t: TimeInterval) -> Int {
+        guard !t.isNaN else { return 0 }
+        return Int(min(max(t, 0), maxExpiry).rounded(.down))
+    }
+
     /// Split a raw line into its rule text and the Bromure annotations.
-    static func annotations(of raw: String) -> (body: String, enabled: Bool, expiresAt: Date?, untilStop: Bool) {
+    /// `badExpiry`: an `#@until=` value that isn't `stop` or a Unix time in
+    /// range (a number outside it is clamped into `expiresAt`).
+    static func annotations(of raw: String) -> (body: String, enabled: Bool, expiresAt: Date?, untilStop: Bool,
+                                                 badExpiry: String?) {
         var body = raw
         var enabled = true
         let lead = raw.drop(while: { $0 == " " || $0 == "\t" })
@@ -491,6 +527,7 @@ extension EgressPolicy {
         }
         var expiresAt: Date?
         var untilStop = false
+        var badExpiry: String?
         if let hash = body.firstIndex(of: "#") {
             let comment = body[body.index(after: hash)...]
             if comment.hasPrefix("@") {
@@ -499,11 +536,20 @@ extension EgressPolicy {
                     guard t.hasPrefix("until=") else { continue }   // unknown: forward-compatible
                     let v = t.dropFirst(6)
                     if v == "stop" { untilStop = true }
-                    else if let secs = Double(v) { expiresAt = Date(timeIntervalSince1970: secs) }
+                    else if let secs = expiry(fromAnnotation: v) { expiresAt = Date(timeIntervalSince1970: secs) }
+                    else {
+                        badExpiry = String(v)
+                        // A number out of range: clamped, not dropped -- a
+                        // huge one still ends, a negative one is past. Not a
+                        // number: no time at all (`parse` decides by action).
+                        if let secs = Double(v), !secs.isNaN {
+                            expiresAt = Date(timeIntervalSince1970: TimeInterval(annotationSeconds(secs)))
+                        }
+                    }
                 }
             }
         }
-        return (body, enabled, expiresAt, untilStop)
+        return (body, enabled, expiresAt, untilStop, badExpiry)
     }
 
     /// A rule line (`code`, no comment) with its on/off state and expiry.
@@ -512,7 +558,7 @@ extension EgressPolicy {
         if untilStop {
             line += " #@until=stop"
         } else if let expiresAt {
-            line += " #@until=\(Int(expiresAt.timeIntervalSince1970.rounded(.down)))"
+            line += " #@until=\(annotationSeconds(expiresAt.timeIntervalSince1970))"
         }
         return enabled ? line : "#@off " + line
     }

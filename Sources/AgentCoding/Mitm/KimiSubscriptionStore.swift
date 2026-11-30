@@ -629,7 +629,7 @@ public actor KimiSubscriptionRefresher {
             throw KimiSubscriptionError.noCredential
         }
         FileHandle.standardError.write(Data(
-            "[kimi-sub] refreshed (\(slot)); next expiry in \(Int(updated.expiresAt.timeIntervalSinceNow))s\n".utf8))
+            "[kimi-sub] refreshed (\(slot)); next expiry in \(Int(exactly: updated.expiresAt.timeIntervalSinceNow.rounded()) ?? Int.max)s\n".utf8))
         return (updated.accessToken, true)
     }
 }

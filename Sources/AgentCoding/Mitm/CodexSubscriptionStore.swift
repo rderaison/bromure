@@ -547,7 +547,7 @@ public actor CodexSubscriptionRefresher {
             throw CodexSubscriptionError.noCredential
         }
         FileHandle.standardError.write(Data(
-            "[codex-sub] refreshed (\(slot)); next expiry in \(Int(updated.expiresAt.timeIntervalSinceNow))s\n".utf8))
+            "[codex-sub] refreshed (\(slot)); next expiry in \(Int(exactly: updated.expiresAt.timeIntervalSinceNow.rounded()) ?? Int.max)s\n".utf8))
         return (updated.accessToken, true)
     }
 }
