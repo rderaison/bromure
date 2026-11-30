@@ -512,30 +512,79 @@ public final class SecurityTimeline {
         }
     }
 
+    /// The journal goes only once every line of it is in its day's log --
+    /// appended durably now, or found there whole. A line that couldn't be
+    /// (a full disk, a log that won't open) keeps the journal for the next
+    /// launch; it used to be deleted regardless, and those security events
+    /// were gone from the log for good (Finding CWE-778, "Recovery deletes
+    /// buffered repeat journal after a failed log write").
     private nonisolated static func recoverJournal(at url: URL, in directory: URL) {
         guard let data = try? Data(contentsOf: url) else { return }
-        var days: [String: Data] = [:]
+        var logged: [String: Set<String>] = [:]   // by day log: the batches in it
+        var allIn = true
         for raw in data.split(separator: 0x0A) {
             let line = Data(raw)
             guard let d = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let t = d["t"] as? Double, let batch = d["b"] as? String, UUID(uuidString: batch) != nil else { continue }
             let file = directory.appendingPathComponent(dayFormatter.string(from: Date(timeIntervalSince1970: t)) + ".jsonl")
-            let day = days[file.path] ?? (try? Data(contentsOf: file)) ?? Data()
-            days[file.path] = day
-            if day.range(of: Data(batch.utf8)) != nil { continue }
+            let present = logged[file.path] ?? loggedBatches(in: file)
+            logged[file.path] = present
+            if present.contains(batch) { continue }
             var out = line
             out.append(0x0A)
-            if !FileManager.default.fileExists(atPath: file.path) {
-                FileManager.default.createFile(atPath: file.path, contents: nil)
-            }
-            if let h = try? FileHandle(forWritingTo: file) {
-                _ = try? h.seekToEnd()
-                try? h.write(contentsOf: out)
-                try? h.close()
-                days[file.path] = day + out
+            if appendLines(out, to: file, durable: true) {
+                logged[file.path]?.insert(batch)
+            } else {
+                allIn = false
             }
         }
-        try? FileManager.default.removeItem(at: url)
+        if allIn { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// The batches whose lines are WHOLE in a day's log: a torn line (a write
+    /// cut short) naming a batch is not that batch logged.
+    nonisolated static func loggedBatches(in file: URL) -> Set<String> {
+        guard let data = try? Data(contentsOf: file) else { return [] }
+        var out: Set<String> = []
+        var start = data.startIndex
+        while let end = data[start...].firstIndex(of: 0x0A) {
+            if let d = try? JSONSerialization.jsonObject(with: data[start..<end]) as? [String: Any],
+               let b = d["b"] as? String { out.insert(b) }
+            start = end + 1
+        }
+        return out
+    }
+
+    /// Append whole lines to a day's log: true only when all of `data` is
+    /// there (and, `durable`, synced). O_APPEND: the app and the login agent
+    /// share these logs, and each write lands at the end as it is then, never
+    /// over the other's line. A write that fails is left as it is -- never
+    /// cut back, which could cut the other process's line written since --
+    /// and a log ending mid-line gets a newline first, so the next line
+    /// doesn't run into the torn one (`loggedBatches` doesn't count it).
+    nonisolated static func appendLines(_ data: Data, to file: URL, durable: Bool) -> Bool {
+        let fd = open(file.path, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        let end = lseek(fd, 0, SEEK_END)
+        guard end >= 0 else { return false }
+        var out = data
+        if end > 0 {
+            var last: UInt8 = 0
+            guard pread(fd, &last, 1, end - 1) == 1 else { return false }
+            if last != 0x0A { out.insert(0x0A, at: out.startIndex) }
+        }
+        let ok = out.withUnsafeBytes { buf -> Bool in
+            var written = 0
+            while written < buf.count {
+                let n = write(fd, buf.baseAddress! + written, buf.count - written)
+                if n < 0 { if errno == EINTR { continue }; return false }
+                if n == 0 { return false }
+                written += n
+            }
+            return true
+        }
+        return ok && (!durable || fsync(fd) == 0)
     }
 
     /// At quit: the held repeats on disk before the app goes.
@@ -690,15 +739,10 @@ public final class SecurityTimeline {
         let file = directory.appendingPathComponent(Self.dayFormatter.string(from: e.time) + ".jsonl")
         let (j, io, url) = (journal, io, directory.appendingPathComponent(Self.journalName))
         io.async {
-            if !FileManager.default.fileExists(atPath: file.path) {
-                FileManager.default.createFile(atPath: file.path, contents: nil)
-            }
             // Not written: a repeats batch stays in the journal (the next
-            // launch logs it).
-            guard let h = try? FileHandle(forWritingTo: file) else { return }
-            _ = try? h.seekToEnd()
-            let wrote = (try? h.write(contentsOf: data)) != nil
-            try? h.close()
+            // launch logs it). Whole or not at all, and a batch synced
+            // before it leaves the journal (`appendLines`).
+            let wrote = Self.appendLines(data, to: file, durable: batch != nil)
             trace?(batch == nil ? "log" : "log-repeats")
             if let batch, wrote { Self.logged(batch, j, url: url, io: io, trace: trace) }
         }
