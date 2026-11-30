@@ -105,17 +105,41 @@ struct DisplayFileReader {
         return n.flatMap { $0 >= 0 ? $0 : nil }
     }
 
+    /// Where a download lands: a free name in a folder, picked when it
+    /// completes ("report.zip", else "report 2.zip", …), or exactly the URL
+    /// the user chose in a save panel (which asked before overwriting).
+    enum Destination {
+        case unique(folder: URL, name: String)
+        case exact(URL)
+    }
+
     /// Stream a file off the machine into `dest`, a chunk at a time — any
-    /// size, never whole in memory — reporting (done, total). Written next
-    /// to `dest` and moved in place at the end, so a cancelled or failed
-    /// download leaves nothing half-written under the real name.
-    func download(_ path: String, to dest: URL,
-                  progress: @escaping @MainActor (Int64, Int64) -> Void) async throws {
+    /// size, never whole in memory — reporting (done, total); returns where
+    /// it landed. Written to a temporary file of its own, created exclusively
+    /// next to the destination, and moved in place at the end, so a cancelled
+    /// or failed download leaves nothing half-written under the real name.
+    ///
+    /// Two downloads of one file at once (the same name sent twice, both
+    /// cards' Download clicked) used to share `.<name>.bromure-download` and
+    /// the same "free" name, picked before either existed: their chunks
+    /// interleaved, one removed the other's partial file, or replaced the file
+    /// a card already said was downloaded (Finding CWE-362, "Concurrent
+    /// downloads of repeated send_file calls collide on one temporary file").
+    @discardableResult
+    func download(_ path: String, to dest: Destination,
+                  progress: @escaping @MainActor (Int64, Int64) -> Void) async throws -> URL {
         guard let op else { throw DownloadError.unavailable }
-        let partial = dest.deletingLastPathComponent()
-            .appendingPathComponent("." + dest.lastPathComponent + ".bromure-download")
-        FileManager.default.createFile(atPath: partial.path, contents: nil)
-        guard let out = try? FileHandle(forWritingTo: partial) else { throw DownloadError.cantWrite }
+        let (folder, name): (URL, String) = {
+            switch dest {
+            case .unique(let folder, let name): return (folder, name)
+            case .exact(let url): return (url.deletingLastPathComponent(), url.lastPathComponent)
+            }
+        }()
+        let partial = folder.appendingPathComponent(
+            "." + name + "." + UUID().uuidString.prefix(8) + ".bromure-download")
+        let fd = open(partial.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
+        guard fd >= 0 else { throw DownloadError.cantWrite }
+        let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var done: Int64 = 0
         do {
             while true {
@@ -132,12 +156,30 @@ struct DisplayFileReader {
                 if (r["eof"] as? Bool) ?? true || data.isEmpty { break }
             }
             try out.close()
-            if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
-            try FileManager.default.moveItem(at: partial, to: dest)
+            return try Self.place(partial, at: dest)
         } catch {
             try? out.close()
             try? FileManager.default.removeItem(at: partial)
             throw error
+        }
+    }
+
+    /// Move a finished download into place. `.unique` claims the first free
+    /// name with an exclusive rename, so it never replaces a file — another
+    /// download's included — that took the name meanwhile; `.exact` replaces
+    /// what's there in one rename, never leaving the name empty.
+    static func place(_ partial: URL, at dest: Destination) throws -> URL {
+        switch dest {
+        case .exact(let url):
+            guard rename(partial.path, url.path) == 0 else { throw DownloadError.cantWrite }
+            return url
+        case .unique(let folder, let name):
+            for n in 1...10_000 {
+                let url = folder.appendingPathComponent(DisplayDownloads.candidate(name, n))
+                if renamex_np(partial.path, url.path, UInt32(RENAME_EXCL)) == 0 { return url }
+                guard errno == EEXIST else { throw DownloadError.cantWrite }
+            }
+            throw DownloadError.cantWrite
         }
     }
 
@@ -406,17 +448,17 @@ final class DisplayDownloads: ObservableObject {
         sizes[key] = found.size
     }
 
-    func start(_ key: String, path: String, to dest: URL, reader: DisplayFileReader) {
+    func start(_ key: String, path: String, to dest: DisplayFileReader.Destination, reader: DisplayFileReader) {
         guard tasks[key] == nil else { return }
         states[key] = .running(done: 0, total: sizes[key] ?? 0)
         tasks[key] = Task { [weak self] in
             do {
                 // The original, else the copy the machine kept when it was sent.
                 let source = await reader.resolve(path)?.path ?? path
-                try await reader.download(source, to: dest) { done, total in
+                let landed = try await reader.download(source, to: dest) { done, total in
                     self?.states[key] = .running(done: done, total: total)
                 }
-                self?.states[key] = .done(dest)
+                self?.states[key] = .done(landed)
             } catch is CancellationError {
                 self?.states[key] = .idle
             } catch {
@@ -428,17 +470,12 @@ final class DisplayDownloads: ObservableObject {
 
     func cancel(_ key: String) { tasks[key]?.cancel() }
 
-    /// A free name in `folder`: "report.zip", then "report 2.zip", …
-    nonisolated static func uniqueURL(in folder: URL, name: String) -> URL {
+    /// The `n`th name to try for `name`: "report.zip", then "report 2.zip", …
+    nonisolated static func candidate(_ name: String, _ n: Int) -> String {
+        guard n > 1 else { return name }
         let ext = (name as NSString).pathExtension
         let stem = (name as NSString).deletingPathExtension
-        var url = folder.appendingPathComponent(name)
-        var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = folder.appendingPathComponent(ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
-            n += 1
-        }
-        return url
+        return ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
     }
 }
 
@@ -584,7 +621,9 @@ struct FileDownloadCard: View {
             .appendingPathComponent("Bromure Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         #endif
-        downloads.start(key, path: path, to: DisplayDownloads.uniqueURL(in: folder, name: name), reader: reader)
+        // The name is claimed when the download completes, not now: another
+        // download of the same name may be running.
+        downloads.start(key, path: path, to: .unique(folder: folder, name: name), reader: reader)
     }
 
     #if os(macOS)
@@ -594,7 +633,7 @@ struct FileDownloadCard: View {
         panel.canCreateDirectories = true
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        downloads.start(key, path: path, to: url, reader: reader)
+        downloads.start(key, path: path, to: .exact(url), reader: reader)
     }
     #endif
 
