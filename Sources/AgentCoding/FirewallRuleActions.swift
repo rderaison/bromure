@@ -456,6 +456,37 @@ enum NextBootGrants {
     private static let inProcess = NSLock()
     nonisolated(unsafe) private static var held: [String: Int] = [:]
 
+    /// The grants couldn't be consumed (`write([])` failed): a boot taking
+    /// them would leave them on disk for a later launch or boot to honor
+    /// again -- after a crash, a stale allow (Finding CWE-703, "Failed grant
+    /// write still saves an until-stop allow for the next boot").
+    struct ConsumeFailed: LocalizedError {
+        let path: String
+        var errorDescription: String? {
+            String(format: NSLocalizedString("Couldn't update the workspace's firewall grants (%@).", comment: "firewall grants"),
+                   path)
+        }
+    }
+
+    /// Record the grants an edit leaves (`kept`, were `before`) ahead of its
+    /// rules; false: don't save the rules. A grant the edit gives must be on
+    /// disk first -- saved without it, the rule reads as a crash's leftover
+    /// and the next launch or boot switches it off (Finding CWE-703, "Failed
+    /// grant write still saves an until-stop allow for the next boot"). One
+    /// it only drops failing to go is logged, not fatal: the rule it named
+    /// is off or gone, and a boot that can't consume what's left is refused.
+    static func record(_ kept: Set<String>, was before: Set<String>, _ dir: URL) -> Bool {
+        guard kept != before, !write(kept, dir) else { return true }
+        guard kept.isSubset(of: before) else { return false }
+        NSLog("[bromure-ac] firewall: couldn't drop ended next-boot grants in \(dir.lastPathComponent)")
+        return true
+    }
+
+    /// A boot takes the grants: off disk, or `ConsumeFailed`.
+    static func consume(_ dir: URL) throws {
+        guard write([], dir) else { throw ConsumeFailed(path: dir.appendingPathComponent(fileName).path) }
+    }
+
     static func read(_ dir: URL) -> Set<String> {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent(fileName)),
               let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
@@ -620,10 +651,17 @@ extension ACAppDelegate {
                 && !WorkspaceLease.heldElsewhere(profileID, dir: dir)
             let before = NextBootGrants.read(dir)
             let kept = UntilStopRules.keptForNextBoot(before, previous: previous, new: text, idle: idle)
-            if kept != before { NextBootGrants.write(kept, dir) }
+            // A grant this edit gives is on disk before its rule, or the
+            // rule isn't saved (`NextBootGrants.record`).
+            guard NextBootGrants.record(kept, was: before, dir) else {
+                NSLog("[bromure-ac] firewall: rules for \(p.name) not saved: couldn't record their next-boot grant")
+                return false
+            }
             do { try store.update(p) } catch {
                 NSLog("[bromure-ac] firewall: couldn't save rules for \(p.name): \(error)")
-                if kept != before { NextBootGrants.write(before, dir) }
+                if kept != before, !NextBootGrants.write(before, dir) {
+                    NSLog("[bromure-ac] firewall: couldn't restore \(p.name)'s next-boot grants")
+                }
                 return false
             }
             return true
@@ -750,18 +788,22 @@ extension ACAppDelegate {
     /// A boot holding the workspace's lease: an until-stop rule left on by
     /// a VM that's gone ends, in the saved rules and in `profile` (what the
     /// boot applies) -- unless it was given for this boot.
-    @MainActor func endStaleUntilStopRules(booting profile: inout Profile) {
+    ///
+    /// Throws `ConsumeFailed`, changing nothing, when the grants can't be
+    /// taken off disk: kept for this boot and left there, they'd be honored
+    /// again by a launch or boot after a crash -- the boot is refused.
+    @MainActor func endStaleUntilStopRules(booting profile: inout Profile) throws {
         let dir = store.profileDirectory(for: profile)
         let id = profile.id
-        let keep: Set<String> = NextBootGrants.locked(dir) {
+        let keep: Set<String> = try NextBootGrants.locked(dir) {
             let keep = NextBootGrants.read(dir)
+            // This boot takes them, first: one that can't, doesn't boot.
+            try NextBootGrants.consume(dir)
+            // (That commit gives nothing -- it turns no until-stop rule on.)
             if let saved = profiles.first(where: { $0.id == id }),
                let text = UntilStopRules.atBoot(saved.egressRules, keep: keep) {
                 commitFirewallRules(text, profileID: id)
             }
-            // This boot takes them: (that commit gives nothing -- it turns
-            // no until-stop rule on).
-            NextBootGrants.write([], dir)
             return keep
         }
         if let text = UntilStopRules.atBoot(profile.egressRules, keep: keep) {
@@ -775,7 +817,11 @@ extension ACAppDelegate {
         guard let p = profiles.first(where: { $0.id == profileID }) else { return }
         let dir = store.profileDirectory(for: p)
         NextBootGrants.locked(dir) {
-            NextBootGrants.write([], dir)
+            // Left on disk, they name rules this sweep ends; a boot that
+            // can't consume them is refused (`endStaleUntilStopRules`).
+            if !NextBootGrants.write([], dir) {
+                NSLog("[bromure-ac] firewall: couldn't drop \(p.name)'s next-boot grants at its stop")
+            }
             if let text = EgressPolicy.sweeping(p.egressRules, now: Date(), workspaceStopped: true) {
                 commitFirewallRules(text, profileID: profileID)
             }
