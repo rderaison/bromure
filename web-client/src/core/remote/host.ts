@@ -34,6 +34,9 @@ export interface HostCallbacks {
   pin: (host: HostTarget, fingerprint: string) => void;
   clientKey: () => Promise<ClientKey>;
   publicKeyLine: () => Promise<string>;
+  /** The connection stopped: answer its prompts still waiting (no), so a
+   *  connect suspended on one fails instead of waiting forever. */
+  cancelPrompts?: () => void;
 }
 
 type Listener = () => void;
@@ -93,6 +96,7 @@ export class RemoteHost {
 
   stop() {
     this.stopped = true;
+    this.cb.cancelPrompts?.();
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.streamGen++;
     this.conn?.close();
@@ -157,6 +161,9 @@ export class RemoteHost {
         username: this.target.username,
         key,
         verifyHostKey: async info => {
+          // Stopped mid-handshake (before any prompt was up to cancel): no
+          // prompt now, and no key trusted.
+          if (this.stopped) return false;
           const pin = this.target.pinnedFingerprint;
           if (pin) {
             if (pin === info.fingerprint) return true;
@@ -168,13 +175,17 @@ export class RemoteHost {
           if (ok) { this.target.pinnedFingerprint = info.fingerprint; this.cb.pin(this.target, info.fingerprint); }
           return ok;
         },
-        password: this.cb.askPassword ? () => this.cb.askPassword!(this.target, ++passwordAttempts) : undefined,
+        password: this.cb.askPassword
+          ? async () => this.stopped ? null : this.cb.askPassword!(this.target, ++passwordAttempts)
+          : undefined,
       };
       try {
         const stream = await this.target.dial();
         this.mark('dial');
         const conn = await SSHConnection.connect(stream, opts);
         this.mark('ssh');
+        // Stopped while it connected: it's closed, not kept.
+        if (this.stopped) { conn.close(); throw new Error('disconnected'); }
         this.conn = conn;
         this.connectedAt = Date.now();
         this.backoff = 1000;
