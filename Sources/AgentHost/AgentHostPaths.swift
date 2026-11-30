@@ -9,6 +9,8 @@ enum AgentHostPaths {
     }()
     /// The control API (owner-only); fat clients reach it over SSH.
     static var controlSocket: URL { support.appendingPathComponent("control.sock") }
+    /// Held (flock) by the one Sidecar serving this Mac, for its whole life.
+    static var instanceLock: URL { support.appendingPathComponent("instance.lock") }
     static var sessionsFile: URL { support.appendingPathComponent("sessions.json") }
     static var hostIDFile: URL { support.appendingPathComponent("host-id") }
     static var tmuxConf: URL { support.appendingPathComponent("tmux.conf") }
@@ -139,5 +141,26 @@ enum AgentHostLog {
                 try? h.close()
             }
         }
+    }
+}
+
+/// One Sidecar per Mac: the embedded one (Bromure AC's This Mac) and the
+/// standalone app share the tmux server, the sessions file and the sockets.
+/// See SocketOwnership for the race this closes.
+enum SidecarInstance {
+    nonisolated(unsafe) private static var lockFD: Int32 = -1
+
+    /// Become this Mac's Sidecar, before anything is started or bound; false
+    /// when another one already is. Held until this process ends.
+    static func claim() -> Bool {
+        if lockFD >= 0 { return true }
+        guard let fd = SocketOwnership.claim(lockPath: AgentHostPaths.instanceLock.path) else { return false }
+        // A Sidecar from before the lock shows only as a live socket.
+        if SocketOwnership.isLive(AgentHostPaths.controlSocket.path) {
+            close(fd)
+            return false
+        }
+        lockFD = fd
+        return true
     }
 }

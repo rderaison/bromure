@@ -36,9 +36,9 @@ final class EmbeddedHost: NSObject, NSApplicationDelegate {
         isEmbedded = true
         AgentHostPaths.ensure()
         // One Sidecar per Mac: the tmux server, sessions file and control
-        // socket are shared. A live socket means the standalone app runs.
-        if let fd = MachineLinker.connectUnix(AgentHostPaths.controlSocket.path) {
-            close(fd)
+        // socket are shared. Held from here until exit, so a standalone app
+        // launching at the same moment can't start beside this one.
+        if !SidecarInstance.claim() {
             AgentHostLog.log("embedded: another Bromure Sidecar serves this Mac; leaving it be")
             exit(exitAnotherInstance)
         }
