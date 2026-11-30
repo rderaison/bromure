@@ -729,14 +729,20 @@ public final class SecurityTimeline {
         for name in files {
             if let clearedDay, String(name.dropLast(6)) < clearedDay { break }
             guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)) else { continue }
+            // Folded as parsed while the day is in time order (the usual
+            // case: no day's lines held twice); from scratch, sorted, once a
+            // line is older than the one before it (`chronological`).
             var rows: [Event] = []
-            var start = data.startIndex
-            while start < data.endIndex {
-                let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
-                if end > start, let e = event(fromLine: data[start..<end]), e.time.timeIntervalSince1970 > after {
-                    coalesce(e, into: &rows, keepFirst: true)
-                }
-                start = end + (end < data.endIndex ? 1 : 0)
+            var last: Date?
+            let inOrder = eachEvent(in: data, after: after) { e in
+                if let last, e.time < last { return false }
+                last = e.time
+                coalesce(e, into: &rows, keepFirst: true)
+                return true
+            }
+            if !inOrder {
+                rows = []
+                for e in chronological(data, after: after) { coalesce(e, into: &rows, keepFirst: true) }
             }
             guard !rows.isEmpty else { continue }
             for e in newer { coalesce(e, into: &rows, keepFirst: true) }
@@ -744,6 +750,37 @@ public final class SecurityTimeline {
             if newer.count >= limit { break }
         }
         return Array(newer.suffix(limit))
+    }
+
+    /// A day log's events newer than `after`, in time order -- not file
+    /// order. The app and the login agent share these logs, and a dead run's
+    /// journal is replayed by the next launch (`recoverJournal`): its older
+    /// repeats land after the other process's newer lines. Folded in file
+    /// order, the older row showed after the newer one, and its look-back
+    /// (`coalesce`) could merge rows further apart than its window -- a wrong
+    /// count, a distinct decision hidden (Finding: "Journal replay appends
+    /// old repeat batches after newer shared-log events"). Equal times keep
+    /// their file order.
+    nonisolated static func chronological(_ data: Data, after: TimeInterval) -> [Event] {
+        var out: [Event] = []
+        _ = eachEvent(in: data, after: after) { out.append($0); return true }
+        return out.enumerated().sorted { a, b in
+            a.element.time != b.element.time ? a.element.time < b.element.time : a.offset < b.offset
+        }.map(\.element)
+    }
+
+    /// A day log's events newer than `after`, in file order, to `body` --
+    /// until it returns false (then false).
+    nonisolated static func eachEvent(in data: Data, after: TimeInterval, _ body: (Event) -> Bool) -> Bool {
+        var start = data.startIndex
+        while start < data.endIndex {
+            let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
+            if end > start, let e = event(fromLine: data[start..<end]), e.time.timeIntervalSince1970 > after {
+                guard body(e) else { return false }
+            }
+            start = end + (end < data.endIndex ? 1 : 0)
+        }
+        return true
     }
 
     /// Drop daily logs past the retention window.
