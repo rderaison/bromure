@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding CWE-778: "Buffered security timeline repeats disappear on an
 /// unclean exit". A folded repeat waits up to five seconds in memory to go

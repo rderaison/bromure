@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding CWE-400: "Long session sends can outlast the control client's
 /// response timeout". POST /agent-sessions/{id}/send waited for the whole
@@ -71,7 +75,7 @@ struct SwitchboardSendBudgetTests {
     }
 
     private func src(_ path: String) throws -> String {
-        try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        try String(contentsOf: URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(path), encoding: .utf8)
     }
 

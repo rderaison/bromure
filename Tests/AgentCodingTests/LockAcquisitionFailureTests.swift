@@ -45,7 +45,7 @@ struct LockAcquisitionFailureTests {
 
     @Test("each caller fails closed: the edit fails, the launch sweep waits, a boot is refused")
     func callers() throws {
-        let fw = try src("Sources/AgentCoding/FirewallRuleActions.swift")
+        let fw = (try src("Sources/AgentCoding/FirewallRuleActions.swift") + src("Sources/AgentCoding/FirewallRuleActions+App.swift"))
         #expect(!fw.contains("if fd >= 0 { while flock(fd, LOCK_EX)"), "the unlocked fallback is back")
         #expect(fw.contains("return .failed(\"couldn't lock the workspace's firewall rules\")"))
         // The boot's check throws, changing nothing (a fail-closed copy kept
