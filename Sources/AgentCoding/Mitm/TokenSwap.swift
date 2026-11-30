@@ -157,6 +157,11 @@ public final class TokenSwapper: @unchecked Sendable {
     /// headers AND body on every request and don't want to do
     /// `entries.count` substring searches per call.
     private var scanners: [UUID: AhoCorasick] = [:]
+    /// Which write a profile's map is (a fresh number from `writes` on
+    /// every setMap / clearMap / updateMap): `updateMap` commits only over
+    /// the map it read.
+    private var mapWrite: [UUID: UInt64] = [:]
+    private var writes: UInt64 = 0
     /// Hosts the user explicitly authorized as extra swap destinations for a
     /// session, via the "Allow" button on the compromise alert. When a fake
     /// token is seen heading to one of these, it's no longer flagged as a
@@ -186,6 +191,41 @@ public final class TokenSwapper: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         maps[profileID] = map
         scanners[profileID] = scanner
+        writes += 1
+        mapWrite[profileID] = writes
+    }
+
+    /// Change a profile's map from what it is now, atomically: `transform`
+    /// gets the current entries (none: no map yet) and returns the new ones,
+    /// or nil to leave the map as it is. Two read-then-`setMap`s racing each
+    /// other kept only the second: two credential responses minting at once
+    /// each added their bearer to the same old map, and one fake reached its
+    /// guest with no real token behind it (Finding CWE-362, "Concurrent
+    /// credential responses can drop a minted bearer token mapping"). The
+    /// scanner is still built outside the lock; a map changed meanwhile is
+    /// read again and `transform` runs again on it, so it must not have side
+    /// effects. Returns whether the map changed.
+    @discardableResult
+    public func updateMap(for profileID: UUID, _ transform: ([TokenMap.Entry]) -> [TokenMap.Entry]?) -> Bool {
+        while true {
+            lock.lock()
+            let current = maps[profileID]?.entries ?? []
+            let seen = mapWrite[profileID]
+            lock.unlock()
+            guard let next = transform(current) else { return false }
+            let map = TokenMap(entries: next)
+            let scanner = AhoCorasick(patterns: map.entries.map { Array($0.fake.utf8) })
+            lock.lock()
+            if mapWrite[profileID] == seen {
+                maps[profileID] = map
+                scanners[profileID] = scanner
+                writes += 1
+                mapWrite[profileID] = writes
+                lock.unlock()
+                return true
+            }
+            lock.unlock()
+        }
     }
 
     public func clearMap(for profileID: UUID) {
@@ -193,6 +233,8 @@ public final class TokenSwapper: @unchecked Sendable {
         maps.removeValue(forKey: profileID)
         scanners.removeValue(forKey: profileID)
         sessionAllowedHosts.removeValue(forKey: profileID)
+        writes += 1
+        mapWrite[profileID] = writes
     }
 
     /// Authorize `hosts` as extra swap destinations for this session (the
@@ -220,9 +262,7 @@ public final class TokenSwapper: @unchecked Sendable {
     /// rotation rewriter — both stream new fake↔real pairs into the
     /// map after the initial session-prep call to `setMap`.
     public func appendEntries(_ entries: [TokenMap.Entry], for profileID: UUID) {
-        let existing = (snapshotMap(for: profileID)?.entries) ?? []
-        let merged = TokenMap(entries: existing + entries)
-        setMap(merged, for: profileID)
+        updateMap(for: profileID) { $0 + entries }
     }
 
     /// Install the host-side compromise handler. Called by ACAppDelegate

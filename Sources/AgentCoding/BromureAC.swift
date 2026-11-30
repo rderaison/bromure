@@ -13090,9 +13090,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // additive pattern the subscription / OAuth coordinators use.
             // A placeholder (an exec token not fetched yet, a 1Password
             // reference) keeps the real value already resolved for its fake.
-            engine.swapper.setMap(TokenMap.liveMerge(fresh: fresh.entries,
-                                                     current: engine.swapper.entries(for: profile.id)),
-                                  for: profile.id)
+            // Atomic: a credential minted or refreshed meanwhile is kept.
+            let freshEntries = fresh.entries
+            engine.swapper.updateMap(for: profile.id) {
+                TokenMap.liveMerge(fresh: freshEntries, current: $0).entries
+            }
             // The 1Password loop follows the new references: one that
             // changed is resolved now; one already resolved keeps its secret.
             engine.opRefresher.start(
