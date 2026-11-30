@@ -68,6 +68,36 @@ struct SecurityTimelineRecoveryWriteFailureTests {
         #expect(!FileManager.default.fileExists(atPath: j.url.path))
     }
 
+    /// Finding CWE-682: "Recovery counts a newline-truncated batch twice".
+    @Test("a whole record whose newline didn't make it is logged: recovery doesn't add it again")
+    func newlineTruncated() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date()
+        let batch = UUID()
+        let j = try deadJournal(in: dir, at: now, batch: batch)
+        // The record went in whole; only its newline didn't.
+        try j.line.dropLast().write(to: j.day)
+        #expect(SecurityTimeline.loggedBatches(in: j.day) == [batch.uuidString])
+        SecurityTimeline.recoverJournal(in: dir)
+        #expect(!FileManager.default.fileExists(atPath: j.url.path))
+        let rows = SecurityTimeline.load(from: dir, limit: 100, after: 0)
+        #expect(rows.count == 1 && rows.first?.count == 4, "the batch was counted twice")
+    }
+
+    @Test("only what the loader shows counts as logged: a line it can't read is replayed")
+    func loaderConsistent() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date()
+        let batch = UUID()
+        let j = try deadJournal(in: dir, at: now, batch: batch)
+        // JSON naming the batch, newline and all, but no event the loader keeps.
+        try Data("{\"b\":\"\(batch.uuidString)\"}\n".utf8).write(to: j.day)
+        #expect(SecurityTimeline.loggedBatches(in: j.day).isEmpty)
+        SecurityTimeline.recoverJournal(in: dir)
+        let rows = SecurityTimeline.load(from: dir, limit: 100, after: 0)
+        #expect(rows.count == 1 && rows.first?.count == 4, "the batch never reached the timeline")
+    }
+
     @Test("appendLines: whole lines only, a newline after a torn one, false when it can't write")
     func appendLines() throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
@@ -91,10 +121,14 @@ struct SecurityTimelineRecoveryWriteFailureTests {
     func concurrentAppends() throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let log = dir.appendingPathComponent("2026-01-02.jsonl")
+        let e = SecurityTimeline.Event(time: Date(), engine: "Firewall", condition: "x:443",
+                                       decision: "allowed", kind: .allowed, profileID: UUID())
+        let batches = (0..<200).map { _ in UUID() }
+        let lines = batches.map { SecurityTimeline.line(e, batch: $0)! }
         DispatchQueue.concurrentPerform(iterations: 200) { i in
-            _ = SecurityTimeline.appendLines(Data("{\"b\":\"\(i)\"}\n".utf8), to: log, durable: i % 10 == 0)
+            _ = SecurityTimeline.appendLines(lines[i], to: log, durable: i % 10 == 0)
         }
-        #expect(SecurityTimeline.loggedBatches(in: log) == Set((0..<200).map(String.init)))
+        #expect(SecurityTimeline.loggedBatches(in: log) == Set(batches.map(\.uuidString)))
     }
 
     private func src(_ path: String) throws -> String {

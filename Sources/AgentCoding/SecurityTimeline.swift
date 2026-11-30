@@ -543,16 +543,24 @@ public final class SecurityTimeline {
         if allIn { try? FileManager.default.removeItem(at: url) }
     }
 
-    /// The batches whose lines are WHOLE in a day's log: a torn line (a write
-    /// cut short) naming a batch is not that batch logged.
+    /// The batches a day's log holds as `load` reads it: a record that
+    /// parses as an event (`event(fromLine:)`, as the loader requires), the
+    /// last one too, newline or not. A torn line (a write cut short) naming a
+    /// batch is not that batch logged; a whole record whose newline didn't
+    /// make it is -- the loader shows it, and replaying it counted the batch
+    /// twice (Finding CWE-682, "Recovery counts a newline-truncated batch
+    /// twice"). The next append adds the missing newline (`appendLines`).
     nonisolated static func loggedBatches(in file: URL) -> Set<String> {
         guard let data = try? Data(contentsOf: file) else { return [] }
         var out: Set<String> = []
         var start = data.startIndex
-        while let end = data[start...].firstIndex(of: 0x0A) {
-            if let d = try? JSONSerialization.jsonObject(with: data[start..<end]) as? [String: Any],
+        while start < data.endIndex {
+            let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
+            let record = data[start..<end]
+            if end > start, event(fromLine: record) != nil,
+               let d = try? JSONSerialization.jsonObject(with: record) as? [String: Any],
                let b = d["b"] as? String { out.insert(b) }
-            start = end + 1
+            start = end + (end < data.endIndex ? 1 : 0)
         }
         return out
     }
@@ -563,7 +571,7 @@ public final class SecurityTimeline {
     /// over the other's line. A write that fails is left as it is -- never
     /// cut back, which could cut the other process's line written since --
     /// and a log ending mid-line gets a newline first, so the next line
-    /// doesn't run into the torn one (`loggedBatches` doesn't count it).
+    /// doesn't run into the torn one (`loggedBatches` counts a tail only when it's a whole event).
     nonisolated static func appendLines(_ data: Data, to file: URL, durable: Bool) -> Bool {
         let fd = open(file.path, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
         guard fd >= 0 else { return false }
