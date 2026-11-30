@@ -243,6 +243,8 @@ enum DisplayMediaKind {
 
 struct DisplayCard: View {
     let request: DisplayRequest
+    /// The tool call behind it: `FileDownloadCard`'s identity.
+    var sendID: String? = nil
     @Environment(\.displayFileReader) private var reader
     #if os(iOS) || os(visionOS)
     @State private var poppedOut = false
@@ -250,7 +252,7 @@ struct DisplayCard: View {
 
     var body: some View {
         if case .file(let path, let note) = request {
-            FileDownloadCard(path: path, note: note)
+            FileDownloadCard(path: path, note: note, sendID: sendID)
         } else {
             visualCard
         }
@@ -348,7 +350,7 @@ struct DisplayCard: View {
         case .media(let path, _, _):
             MediaView(path: path, expanded: expanded)
         case .file(let path, let note):
-            FileDownloadCard(path: path, note: note)
+            FileDownloadCard(path: path, note: note, sendID: sendID)
         }
     }
 
@@ -375,8 +377,8 @@ enum DisplayKeep {
 // MARK: Sent files (send_file)
 
 /// One download's progress, held outside the view so it survives the chat's
-/// lazy list recycling the row (and a second card for the same file shows the
-/// same state).
+/// lazy list recycling the row. By send (`key`): the same file sent again is
+/// another download.
 @MainActor
 final class DisplayDownloads: ObservableObject {
     static let shared = DisplayDownloads()
@@ -393,14 +395,20 @@ final class DisplayDownloads: ObservableObject {
 
     func state(_ key: String) -> State { states[key] ?? .idle }
 
-    func loadSize(_ path: String, reader: DisplayFileReader) async {
-        guard sizes[path] == nil, let found = await reader.resolve(path) else { return }
-        sizes[path] = found.size
+    /// One download's identity: the chat, the path, and the call that sent it.
+    nonisolated static func key(scope: String, path: String, sendID: String?) -> String {
+        [scope, path, sendID ?? ""].joined(separator: "\u{1}")
+    }
+
+    /// By download (`key`): a file sent again is likely another size.
+    func loadSize(_ key: String, path: String, reader: DisplayFileReader) async {
+        guard sizes[key] == nil, let found = await reader.resolve(path) else { return }
+        sizes[key] = found.size
     }
 
     func start(_ key: String, path: String, to dest: URL, reader: DisplayFileReader) {
         guard tasks[key] == nil else { return }
-        states[key] = .running(done: 0, total: sizes[path] ?? 0)
+        states[key] = .running(done: 0, total: sizes[key] ?? 0)
         tasks[key] = Task { [weak self] in
             do {
                 // The original, else the copy the machine kept when it was sent.
@@ -439,11 +447,17 @@ final class DisplayDownloads: ObservableObject {
 struct FileDownloadCard: View {
     let path: String
     let note: String?
+    /// The `send_file` call this card is (its transcript item).
+    var sendID: String? = nil
     @Environment(\.displayFileReader) private var reader
     @ObservedObject private var downloads = DisplayDownloads.shared
 
     private var name: String { (path as NSString).lastPathComponent }
-    private var key: String { path }
+    /// Each send its own download: keyed by the path alone, an agent sending
+    /// TEST.json again after an edit got a card already "Downloaded" -- the
+    /// first one's state -- with no way to fetch the new file. And per chat
+    /// (`scope`): two machines' TEST.json are two files.
+    private var key: String { DisplayDownloads.key(scope: reader?.scope ?? "", path: path, sendID: sendID) }
     private var state: DisplayDownloads.State { downloads.state(key) }
     private var isArchive: Bool {
         let low = name.lowercased()
@@ -486,13 +500,13 @@ struct FileDownloadCard: View {
         }
         .padding(12)
         .transcriptCard()
-        .task(id: path) {
-            if let reader { await downloads.loadSize(path, reader: reader) }
+        .task(id: key) {
+            if let reader { await downloads.loadSize(key, path: path, reader: reader) }
         }
     }
 
     private var subtitle: String {
-        let size = downloads.sizes[path].map(Self.bytes)
+        let size = downloads.sizes[key].map(Self.bytes)
         switch state {
         case .idle:
             if reader?.op == nil {
