@@ -503,21 +503,42 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var lastPumpWrite: EventLoopFuture<Void>?
 
     /// Forward one pumped chunk and remember its completion; on fd EOF the
-    /// teardown chains behind the last write instead of racing it.
+    /// teardown chains behind the last write instead of racing it (ioQueue).
+    ///
+    /// Backpressure: stop reading the fd while the channel can't take more
+    /// (the client's window is full, or the connection's socket is backed
+    /// up). Without it a 30 MB transcript was read off the control socket
+    /// at once and queued in the connection ahead of everything else, so
+    /// the next `/state` reply on another channel waited behind all of it —
+    /// on a slow WAN link, long enough for the client to call it a drop.
+    /// Paused, every channel's pump resumes together when the socket
+    /// drains, so their replies interleave a chunk at a time.
+    ///
+    /// Two bounds, both decided here on ioQueue from what the loop reports:
+    /// the bytes written and not yet completed (`maxPumpInFlight`), and the
+    /// channel's writability as the loop saw it after each write. A check of
+    /// `isWritable` here, right after `writeAndFlush` handed the write to the
+    /// loop, saw the state from before it -- a fast fd sent its whole output
+    /// while the loop was busy -- and only a writable change was handled,
+    /// never a non-writable one (Finding: "SSH read pump can outrun the new
+    /// backpressure check").
     private func pumpWrite(_ channel: Channel, _ bb: ByteBuffer) {
+        let n = bb.readableBytes
         let p = channel.eventLoop.makePromise(of: Void.self)
         lastPumpWrite = p.futureResult
+        pumpInFlight += n
         channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(bb)),
                               promise: p)
-        // Backpressure: stop reading the fd while the channel can't take more
-        // (the client's window is full, or the connection's socket is backed
-        // up). Without it a 30 MB transcript was read off the control socket
-        // at once and queued in the connection ahead of everything else, so
-        // the next `/state` reply on another channel waited behind all of it —
-        // on a slow WAN link, long enough for the client to call it a drop.
-        // Paused, every channel's pump resumes together when the socket
-        // drains, so their replies interleave a chunk at a time.
-        if !channel.isWritable { pauseReadPump(channel) }
+        p.futureResult.whenComplete { [weak self] _ in
+            self?.ioQueue.async { self?.pumpInFlight -= n; self?.updateReadPump() }
+        }
+        // On the loop after the write (a task submitted after it runs after
+        // it): its writability now, the write counted.
+        channel.eventLoop.execute { [weak self] in
+            let writable = channel.isWritable
+            self?.ioQueue.async { self?.channelWritable = writable; self?.updateReadPump() }
+        }
+        updateReadPump()
     }
 
     /// The pumped fd hit EOF and the drain-then-finish is under way
@@ -529,22 +550,29 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     /// The read pump is suspended for backpressure (ioQueue only).
     private var pumpPaused = false
+    /// Pumped bytes handed to the channel and not yet written (ioQueue only).
+    private var pumpInFlight = 0
+    /// The channel's writability, as the loop last reported it, in the
+    /// loop's order (ioQueue only).
+    private var channelWritable = true
+    /// How many pumped bytes may wait in the channel: a few chunks, so the
+    /// pipe stays full without one channel's reply crowding out the rest.
+    static let maxPumpInFlight = 256 << 10
+    /// Tests: the pumped bytes not yet written, and whether the pump waits.
+    func pumpStateForTesting() -> (inFlight: Int, paused: Bool) { ioQueue.sync { (pumpInFlight, pumpPaused) } }
 
-    private func pauseReadPump(_ channel: Channel) {
-        guard !pumpPaused, !terminated, let src = readSource else { return }
-        pumpPaused = true
-        src.suspend()
-        // Writability may have come back between the check and the suspend
-        // (its event only fires on a change): look again from the loop.
-        channel.eventLoop.execute { [weak self] in
-            if channel.isWritable { self?.ioQueue.async { self?.resumeReadPump() } }
+    /// Suspend or resume the read pump for what's in flight and the
+    /// channel's writability (ioQueue only).
+    private func updateReadPump() {
+        guard !terminated, let src = readSource else { return }
+        let wait = !channelWritable || pumpInFlight >= Self.maxPumpInFlight
+        if wait, !pumpPaused {
+            pumpPaused = true
+            src.suspend()
+        } else if !wait, pumpPaused {
+            pumpPaused = false
+            src.resume()
         }
-    }
-
-    private func resumeReadPump() {
-        guard pumpPaused else { return }
-        pumpPaused = false
-        readSource?.resume()
     }
 
     /// A suspended source must be resumed before it's cancelled/released
@@ -556,9 +584,10 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {
-        if context.channel.isWritable {
-            ioQueue.async { [weak self] in self?.resumeReadPump() }
-        }
+        // Both ways: a non-writable channel pauses the pump, a writable one
+        // lets it go (if what's in flight allows).
+        let writable = context.channel.isWritable
+        ioQueue.async { [weak self] in self?.channelWritable = writable; self?.updateReadPump() }
         context.fireChannelWritabilityChanged()
     }
 
