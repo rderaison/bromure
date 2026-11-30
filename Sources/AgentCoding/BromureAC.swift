@@ -6321,17 +6321,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // or why not; never "ok" for a send that didn't happen.
             guard let self, let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
             guard let text = body["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
-            do {
-                switch try await self.switchboardEngine.send(s, text, settle: SwitchboardEngine.endpointSendSettle) {
-                case .typed: return ["ok": true, "delivery": "typed"]
-                case .queued: return ["ok": true, "delivery": "queued"]
-                case .resumed: return ["ok": true, "delivery": "resumed"]
-                }
-            } catch SwitchboardEngine.ActError.refused(let why) {
-                return ["error": why]
-            } catch {
-                return ["error": error.localizedDescription]
-            }
+            // Within the clients' receive timeout, whatever the send waits on
+            // (an inbox write, the typing): past it, "pending" and the id
+            // `send-status` answers for -- never a timeout to retry on.
+            let (op, status) = await self.switchboardEngine.send(s, text, within: SwitchboardEngine.endpointSendBudget)
+            return SwitchboardEngine.endpointReply(status, op: op)
         }
         server.onAgentSessionCommand = { [weak self] id, action, body in
             MainActor.assumeIsolated {
@@ -6386,6 +6380,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 case (_?, "send"):
                     // Answered by onAgentSessionSend (it waits for the typing).
                     return ["error": "send is async"]
+                case (_?, "send-status"):
+                    // {op}: a send answered "pending" -- where it is now.
+                    guard let op = (body["op"] as? String).flatMap(UUID.init(uuidString:)),
+                          let status = self.switchboardEngine.sendStatus(op)
+                    else { return ["error": "unknown send"] }
+                    return SwitchboardEngine.endpointReply(status, op: op)
                 case (let sid?, "keys"):
                     // {keys: [...]}: named keys only (SwitchboardEngine.allowedKeys).
                     guard let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
