@@ -61,6 +61,16 @@ final class LocalMachineHost {
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var retry: DispatchWorkItem?
 
+    /// The app's embedded Sidecar is up (or coming up) serving This Mac:
+    /// quitting the app stops it, and This Mac's sessions with it. A
+    /// standalone Sidecar (`external`) carries on without the app.
+    var servesFromThisApp: Bool {
+        switch state {
+        case .starting, .running: return true
+        case .off, .external, .unavailable: return false
+        }
+    }
+
     var enabled: Bool {
         get { UserDefaults.standard.bool(forKey: Self.enabledKey) }
         set {
