@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same SHA256 API off Apple platforms
+#endif
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking   // URLSession for the GitHub / Linear pollers off Apple platforms
