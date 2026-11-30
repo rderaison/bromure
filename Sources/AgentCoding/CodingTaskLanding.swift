@@ -695,10 +695,12 @@ extension CodingTaskEngine {
             if verdict == .checkoutUnreadable { continue }
             if seen == true {
                 finishLanding(id, verified: true, by: nil)
-            } else if seen == nil, reportedMerged, t.delegationID != nil, t.landing?.pushes != true {
+            } else if seen == nil, reportedMerged, t.delegationID != nil, now.landing?.pushes != true {
                 // On the agent's word only when nothing had to be pushed: a
                 // push nobody could check isn't Done.
                 finishLanding(id, verified: false, by: Self.landingAgentName(t))
+            } else if seen == nil, reportedMerged, now.landing?.pushes == true {
+                needsYou(id, Self.pushUncheckedText(remote: now.landing?.remote))
             } else {
                 needsYou(id, why(t))
             }
@@ -1080,6 +1082,13 @@ extension CodingTaskEngine {
         return (!now.keepBranch, now.phase == observed.phase && now.phase != .needsYou)
     }
 
+    /// Why a pushing landing waits: nobody could check the push.
+    nonisolated static func pushUncheckedText(remote: String?) -> String {
+        String(format: NSLocalizedString(
+            "Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry.",
+            comment: "task landing: a pushing landing whose machine couldn't be asked"), remote ?? "the remote")
+    }
+
     /// The verify command's word for a checkout whose status can't be read.
     nonisolated static let treeUnknownWord = "TREEUNKNOWN"
 
@@ -1433,9 +1442,7 @@ extension CodingTaskEngine {
             return (true, "Recorded, but Bromure couldn't fetch '\(remote)' to check the push — the user will look. Stop here.")
         case .pushUnchecked:
             let remote = l.remote ?? "the remote"
-            needsYou(taskID, String(format: NSLocalizedString(
-                "Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry.",
-                comment: "task landing: a pushing landing whose machine couldn't be asked"), remote))
+            needsYou(taskID, Self.pushUncheckedText(remote: l.remote))
             return (true, "Recorded, but Bromure couldn't look at the repository to check the push to '\(remote)' — the user will look. Stop here.")
         case .checkoutUnreadable:
             return (true, "Recorded, but git can't read the task's checkout, so Bromure can't tell whether it's all in '\(l.target)' — the user will look. Stop here.")
