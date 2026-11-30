@@ -63,7 +63,8 @@ struct SwitchboardSendBudgetTests {
         let op = UUID()
         #expect(SwitchboardEngine.endpointReply(.done(.typed), op: op)["delivery"] as? String == "typed")
         let pending = SwitchboardEngine.endpointReply(.pending, op: op)
-        #expect(pending["ok"] as? Bool == true)
+        // Not "ok": a pending send can still fail (see SessionSendFollowTests).
+        #expect(pending["ok"] as? Bool == false)
         #expect(pending["delivery"] as? String == "pending")
         #expect(pending["op"] as? String == op.uuidString)
         #expect(SwitchboardEngine.endpointReply(.failed("tab gone"), op: op)["error"] as? String == "tab gone")

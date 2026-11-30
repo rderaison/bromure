@@ -859,15 +859,26 @@ final class SwitchboardEngine {
 
     /// The control endpoint's reply for a send: typed, queued for a busy
     /// prompt, resumed, pending (with its `op`), or why not -- never "ok"
-    /// for one that didn't happen.
+    /// for one that didn't happen. Pending is not "ok" either: the send may
+    /// still fail, and a client that took `ok` for delivered cleared its
+    /// draft for a message that never went in (Finding: "Pending session
+    /// sends are discarded before their final outcome is checked"). It is
+    /// answered 202 (`httpStatus`), its outcome is `send-status`'s.
     nonisolated static func endpointReply(_ status: SendStatus, op: UUID) -> [String: Any] {
         switch status {
         case .done(.typed): return ["ok": true, "delivery": "typed"]
         case .done(.queued): return ["ok": true, "delivery": "queued"]
         case .done(.resumed): return ["ok": true, "delivery": "resumed"]
-        case .pending: return ["ok": true, "delivery": "pending", "op": op.uuidString]
+        case .pending: return ["ok": false, "delivery": "pending", "op": op.uuidString]
         case .failed(let why): return ["error": why]
         }
+    }
+
+    /// The HTTP status for a session command's reply: 202 for a send still
+    /// pending (accepted, not done), 400 for an error, else 200.
+    nonisolated static func httpStatus(_ reply: [String: Any]) -> Int {
+        if reply["error"] != nil { return 400 }
+        return reply["delivery"] as? String == "pending" ? 202 : 200
     }
 
     private func recordSendOp(_ op: UUID, _ status: SendStatus) {
