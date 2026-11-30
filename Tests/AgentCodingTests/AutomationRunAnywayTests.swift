@@ -129,4 +129,32 @@ struct AutomationRunAnywayTests {
             underWay: [], firing: "commit:0000004", limit: 1)
         #expect(Set(kept.keys) == ["commit:0000001", "commit:0000003", "commit:0000004"])
     }
+
+    /// Finding CWE-670: "An older waiver overrides a newer Run Anyway
+    /// approval for the same item". Run anyway, the item edited, blocked
+    /// again, run anyway again: the second approval's digest is the one the
+    /// next poll goes by. The older one won (the last visited, newest
+    /// first), and the edited item was blocked again however often approved.
+    @Test("the same item run anyway twice, edited in between: the latest approval's digest counts")
+    @MainActor func latestWaiverWins() {
+        let (store, _, a) = setup()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = blocked(a, "issue:7", prompt: "fix #7", at: t0)
+        store.record(first)
+        #expect(store.waiveScreen(first.id, at: t0.addingTimeInterval(10)))
+        // Edited before the retry: screened again, blocked again -- a second card.
+        let second = blocked(a, "issue:7", prompt: "fix #7, edited", at: t0.addingTimeInterval(60))
+        store.record(second)
+        #expect(store.screenWaivers(for: a.id).isEmpty)   // the new card holds the key
+        #expect(store.waiveScreen(second.id, at: t0.addingTimeInterval(70)))
+        #expect(store.screenWaivers(for: a.id)
+            == ["issue:7": ScheduledAutomationEngine.promptDigest("fix #7, edited")])
+        // The newest card's approval, whatever the clock said: a step back
+        // between approvals mustn't bring the older digest back.
+        let third = blocked(a, "issue:7", prompt: "fix #7, again", at: t0.addingTimeInterval(120))
+        store.record(third)
+        #expect(store.waiveScreen(third.id, at: t0.addingTimeInterval(5)))   // the clock went back
+        #expect(store.screenWaivers(for: a.id)
+            == ["issue:7": ScheduledAutomationEngine.promptDigest("fix #7, again")])
+    }
 }
