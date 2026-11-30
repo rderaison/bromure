@@ -87,16 +87,20 @@ struct UntilStopRulesTests {
         #expect(app.contains("""
                 leasePins.clear(profile.id)   // a reboot's pin: this boot holds it now
                 // No VM of it runs anywhere now: an until-stop rule still on was
-                // left by one that's gone (Finding CWE-693).
-                endStaleUntilStopRules(booting: &profile)
+                // left by one that's gone (Finding CWE-693). Its grants' lock out of
+                // reach: no boot, rather than one with rules nobody could check
+                // (Finding CWE-362, "Next-boot grant updates run without a lock when
+                // lock acquisition fails").
+                do { try endStaleUntilStopRules(booting: &profile) } catch {
         """))
         // A reboot: after the old VM's stop, in the copy the new one boots from.
         #expect(app.contains("""
                 unregisterSession(profile.id)
                 // The old VM stopped, and its "until the workspace stops" rules with
                 // it: not in the copy the fresh VM boots from either, taken before
-                // (Finding CWE-693).
-                endStaleUntilStopRules(booting: &profile)
+                // (Finding CWE-693). No lock on its grants: no fresh VM (below).
+                var firewallUnlocked: Error?
+                do { try endStaleUntilStopRules(booting: &profile) } catch { firewallUnlocked = error }
         """))
         // The periodic sweep no longer decides from what runs now.
         let fw = try src("Sources/AgentCoding/FirewallRuleActions.swift")

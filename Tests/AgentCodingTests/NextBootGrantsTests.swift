@@ -101,7 +101,7 @@ struct NextBootGrantsTests {
         #expect(!fw.contains("untilStopForNextBoot"), "a grant kept in one process's memory")
         let commit = try #require(fw.range(of: "func commitFirewallRulesResult"))
         let tail = fw[commit.lowerBound...]
-        let grant = try #require(tail.range(of: "NextBootGrants.write(kept, dir)"))
+        let grant = try #require(tail.range(of: "guard NextBootGrants.record(kept, was: before, dir) else {"))
         let save = try #require(tail.range(of: "try store.update(p)"))
         #expect(grant.lowerBound < save.lowerBound, "the rules are saved before their grant")
         for f in ["func endPreviousRunUntilStopRules", "func endStaleUntilStopRules", "func endUntilStopFirewallRules"] {
