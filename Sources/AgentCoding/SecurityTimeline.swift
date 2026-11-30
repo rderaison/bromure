@@ -542,6 +542,7 @@ public final class SecurityTimeline {
     public func flushForQuit() {
         flushRepeats()
         io.sync {}
+        io.sync {}   // and the journal rewrite each logged batch queued: none left behind
     }
 
     /// What's queued for the disk, written (tests).
