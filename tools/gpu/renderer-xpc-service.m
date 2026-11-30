@@ -20,10 +20,17 @@ static void renderer_log(enum virgl_log_level_flags level, const char *message, 
     if (level >= VIRGL_LOG_LEVEL_WARNING) os_log_error(OS_LOG_DEFAULT, "VirGL: %{public}.512s", message);
 }
 
+// How long one renderer request may stall before the worker is given up for
+// dead. Below the app's per-request limit (MacOS27RendererClient). Counted in
+// uptime, which stops while the Mac sleeps: on CLOCK_MONOTONIC a request in
+// flight when a laptop slept was past its deadline on wake, so the broker
+// killed the worker and the window stayed on its last frame.
+enum { RENDERER_STALL_SECONDS = 40 };
+
 static double monotonic_time(void)
 {
     struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
+    clock_gettime(CLOCK_UPTIME_RAW, &now);
     return now.tv_sec + now.tv_nsec / 1e9;
 }
 static int transfer(int fd, uint8_t *bytes, size_t count, int writing, double deadline)
@@ -70,7 +77,7 @@ int renderer_worker_publish_surface(void)
     message.surface.disposition = MACH_MSG_TYPE_MOVE_SEND;
     message.surface.type = MACH_MSG_PORT_DESCRIPTOR;
     kern_return_t status = mach_msg(&message.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-                                   sizeof(message), 0, MACH_PORT_NULL, 6000, MACH_PORT_NULL);
+                                   sizeof(message), 0, MACH_PORT_NULL, RENDERER_STALL_SECONDS * 1000, MACH_PORT_NULL);
     if (status != KERN_SUCCESS && port) mach_port_deallocate(mach_task_self(), port);
     return status == KERN_SUCCESS ? 1 : -1;
 }
@@ -168,7 +175,7 @@ int renderer_worker_publish_surface(void)
     dispatch_async(self.transportQueue, ^{
         if (self.stopped) { reply(nil, nil, [NSError errorWithDomain:@"BromureRenderer" code:2 userInfo:nil]); return; }
         uint32_t length = (uint32_t)snapshot.length;
-        double deadline = monotonic_time() + 6;
+        double deadline = monotonic_time() + RENDERER_STALL_SECONDS;
         if (!transfer(self.inputFD, (uint8_t *)&length, 4, 1, deadline) ||
             !transfer(self.inputFD, (uint8_t *)snapshot.bytes, snapshot.length, 1, deadline) ||
             !transfer(self.outputFD, (uint8_t *)&length, 4, 0, deadline)) {
@@ -186,7 +193,7 @@ int renderer_worker_publish_surface(void)
         if (!hasSurface) { reply(response, nil, nil); return; }
         struct { SurfaceMessage message; mach_msg_max_trailer_t trailer; } incoming = {0};
         kern_return_t status = mach_msg(&incoming.message.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
-            0, sizeof(incoming), self.surfacePort, 6000, MACH_PORT_NULL);
+            0, sizeof(incoming), self.surfacePort, RENDERER_STALL_SECONDS * 1000, MACH_PORT_NULL);
         SurfaceMessage *m = &incoming.message;
         if (status != KERN_SUCCESS || m->header.msgh_id != 0x42524750 ||
             m->header.msgh_size != sizeof(*m) || !(m->header.msgh_bits & MACH_MSGH_BITS_COMPLEX) ||

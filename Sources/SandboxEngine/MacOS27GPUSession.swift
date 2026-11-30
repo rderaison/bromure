@@ -375,7 +375,9 @@ public final class MacOS27GPUSession: NSObject, HostGraphicsSession,
                     } catch {
                         response = Self.errorReply(snapshot)
                         state.lock(); let active = !stopped && generation == epoch; state.unlock()
-                        if active { print("[GPU] Request failed: \(error)") }
+                        // Once the renderer stopped (logged once by the client),
+                        // every later command fails the same way.
+                        if active && client.isRunning { print("[GPU] Request failed: \(error)") }
                     }
                     deviceQueue.async { [self] in
                         guard !stopped, generation == epoch, pending[token] != nil else { return }

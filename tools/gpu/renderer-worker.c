@@ -23,15 +23,18 @@ void renderer_worker_fence(uint32_t fence) { retired_fence = fence; }
 static int wait_for_gpu(uint32_t token, uint32_t context)
 {
     if (virgl_renderer_create_fence((int)token, context)) return 0;
+    // Uptime, not CLOCK_MONOTONIC: a fence pending when the Mac sleeps must
+    // not count the sleep. A failed wait ends the worker, so allow a GPU
+    // slow to come back after wake, within the broker's request limit.
     struct timespec start, now, interval = {0, 50000};
-    clock_gettime(CLOCK_MONOTONIC, &start);
+    clock_gettime(CLOCK_UPTIME_RAW, &start);
     for (;;) {
         virgl_renderer_poll();
         if (retired_fence == token) return 1;
-        clock_gettime(CLOCK_MONOTONIC, &now);
+        clock_gettime(CLOCK_UPTIME_RAW, &now);
         int64_t elapsed = (int64_t)(now.tv_sec - start.tv_sec) * 1000000000 +
                           now.tv_nsec - start.tv_nsec;
-        if (elapsed >= 5000000000LL) return 0;
+        if (elapsed >= 30000000000LL) return 0;
         // Most Metal fences complete well below a millisecond. A fixed 1ms
         // sleep serializes that delay into every fenced guest command. Poll
         // briefly at lower latency, then back off for genuinely long work.
