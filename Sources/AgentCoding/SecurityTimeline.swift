@@ -402,11 +402,28 @@ public final class SecurityTimeline {
     func flushRepeats() {
         guard !heldRepeats.isEmpty else { return }
         let held = heldRepeats.values.sorted { $0.last.time < $1.last.time }
-        // Their lines are queued before the journal is emptied (one serial
-        // queue): a crash in between leaves journal entries already logged,
+        // The journal keeps them until their lines are on disk. A journal
+        // write already queued would run before those lines and see them
+        // gone, so the barrier holds it off; the write queued behind the
+        // lines (one serial queue) brings the journal up to date. A crash
+        // after the lines and before that leaves entries already logged,
         // which recovery recognizes by batch id.
+        let j = journal
+        if directory != nil { j.lock.lock(); j.barriers += 1; j.lock.unlock() }
         for h in held { persist(Self.repeatLine(h.last, first: h.first, count: h.count), batch: h.batch) }
         heldRepeats.removeAll()
+        guard let directory else { return }
+        let url = directory.appendingPathComponent(Self.journalName)
+        let trace = diskTrace
+        io.async {
+            j.lock.lock()
+            j.barriers -= 1
+            let last = j.barriers == 0
+            let now = j.lines
+            j.lock.unlock()
+            // Another flush's lines are still queued: its own write follows them.
+            if last { Self.writeJournal(now, to: url, trace: trace) }
+        }
     }
 
     // The repeats held for those few seconds are journaled as they come, so
@@ -422,6 +439,9 @@ public final class SecurityTimeline {
         let lock = NSLock()
         var lines = Data()
         var queued = false
+        /// Flushes whose lines aren't written yet: no journal write but
+        /// theirs until then.
+        var barriers = 0
     }
     private let journal = Journal()
 
@@ -441,13 +461,20 @@ public final class SecurityTimeline {
         j.lock.unlock()
         guard enqueue else { return }
         let url = directory.appendingPathComponent(Self.journalName)
+        let trace = diskTrace
         io.async {
             j.lock.lock()
             let now = j.lines
+            let held = j.barriers > 0
             j.queued = false
             j.lock.unlock()
-            if now.isEmpty { try? FileManager.default.removeItem(at: url) } else { try? now.write(to: url, options: .atomic) }
+            if !held { Self.writeJournal(now, to: url, trace: trace) }
         }
+    }
+
+    private nonisolated static func writeJournal(_ lines: Data, to url: URL, trace: (@Sendable (String) -> Void)?) {
+        if lines.isEmpty { try? FileManager.default.removeItem(at: url) } else { try? lines.write(to: url, options: .atomic) }
+        trace?(lines.isEmpty ? "journal-removed" : "journal")
     }
 
     /// At launch, before the log is read: the journals left by runs that
@@ -456,6 +483,13 @@ public final class SecurityTimeline {
     /// its day's log unless that log already has its batch (a crash after
     /// the write).
     nonisolated static func recoverJournal(in directory: URL) {
+        // One recovery at a time: the app and a headless agent launching
+        // together would both log a dead run's journal.
+        let lockFD = open(directory.appendingPathComponent("repeats.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        if lockFD >= 0 {
+            while flock(lockFD, LOCK_EX) != 0 && errno == EINTR {}
+        }
+        defer { if lockFD >= 0 { close(lockFD) } }
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
             .filter { $0.hasPrefix(journalPrefix) }
         for name in names {
@@ -499,6 +533,11 @@ public final class SecurityTimeline {
 
     /// What's queued for the disk, written (tests).
     func waitForDisk() { io.sync {} }
+    /// Tests: hold the disk queue, to see the order its writes go in.
+    func pauseDisk() { io.suspend() }
+    func resumeDisk() { io.resume() }
+    /// Tests: each disk write, as it's done ("log", "journal", "journal-removed").
+    var diskTrace: (@Sendable (String) -> Void)?
 
     /// The line for `count` repeats of a row, the last being `last`.
     nonisolated static func repeatLine(_ last: Event, first: Date, count: Int) -> Event {
@@ -633,6 +672,7 @@ public final class SecurityTimeline {
 
     private func persist(_ e: Event, batch: UUID? = nil) {
         guard let directory, let data = Self.line(e, batch: batch) else { return }
+        let trace = diskTrace
         let file = directory.appendingPathComponent(Self.dayFormatter.string(from: e.time) + ".jsonl")
         io.async {
             if !FileManager.default.fileExists(atPath: file.path) {
@@ -642,6 +682,7 @@ public final class SecurityTimeline {
             defer { try? h.close() }
             _ = try? h.seekToEnd()
             try? h.write(contentsOf: data)
+            trace?(batch == nil ? "log" : "log-repeats")
         }
     }
 

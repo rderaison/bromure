@@ -100,4 +100,46 @@ struct SecurityTimelineRepeatJournalTests {
         #expect(tl.events.isEmpty)
         #expect(FileManager.default.fileExists(atPath: other.path))
     }
+
+    @Test("a flush while a journal write is queued: the journal goes only after the repeats are in the log")
+    func flushBehindQueuedJournal() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let tl = SecurityTimeline(directory: dir)
+        final class Trace: @unchecked Sendable { let lock = NSLock(); var ops: [String] = [] }
+        let trace = Trace()
+        tl.diskTrace = { op in trace.lock.lock(); trace.ops.append(op); trace.lock.unlock() }
+        let now = Date()
+        tl.pauseDisk()
+        tl.append(event(now.addingTimeInterval(-60), "a:443", key: "a"))
+        tl.append(event(now.addingTimeInterval(-50), "a:443", key: "a"))   // held: a journal write queued
+        tl.append(event(now.addingTimeInterval(-40), "denied b"))          // flushes the held repeat
+        tl.resumeDisk()
+        tl.waitForDisk()
+        let ops = trace.ops
+        let logged = try #require(ops.firstIndex(of: "log-repeats"), "\(ops)")
+        // Before the fix the queued journal write ran first, saw nothing held,
+        // and removed the journal: a crash there lost the repeat.
+        #expect(!ops[..<logged].contains("journal-removed"), "\(ops)")
+        #expect(ops.last == "log" || ops.contains("journal-removed"), "\(ops)")
+        #expect(!FileManager.default.fileExists(atPath: journal(dir).path))
+    }
+
+    @Test("two launches recovering the same dead run's journal log it once")
+    func concurrentRecovery() async throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        // A dead run: a pid that no process has (and one past the usual range).
+        let dead = dir.appendingPathComponent(SecurityTimeline.journalPrefix + "99999")
+        #expect(kill(99999, 0) != 0)
+        let now = Date()
+        var e = SecurityTimeline.repeatLine(event(now, "x:443", key: "k"), first: now.addingTimeInterval(-5), count: 3)
+        e.rowID = UUID()
+        try SecurityTimeline.line(e, batch: UUID())!.write(to: dead)
+        await withTaskGroup(of: Void.self) { g in
+            for _ in 0..<4 { g.addTask { SecurityTimeline.recoverJournal(in: dir) } }
+        }
+        let rows = SecurityTimeline.load(from: dir, limit: 5000, after: 0)
+        #expect(rows.count == 1)
+        #expect(rows.first?.count == 3)
+        #expect(!FileManager.default.fileExists(atPath: dead.path))
+    }
 }
