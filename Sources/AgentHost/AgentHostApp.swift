@@ -25,9 +25,9 @@ final class AgentHostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AgentHostPaths.ensure()
         // Bromure AC runs this same engine as "This Mac": two would fight
-        // over one tmux server and one sessions file.
-        if let fd = MachineLinker.connectUnix(AgentHostPaths.controlSocket.path) {
-            close(fd)
+        // over one tmux server and one sessions file. Claimed before either
+        // looks further, and held for life (see SidecarInstance).
+        if !SidecarInstance.claim() {
             let alert = NSAlert()
             alert.messageText = "Bromure already runs this Mac’s agents"
             alert.informativeText = "Bromure Agentic Coding hosts agents on this Mac itself (This Mac, in its sidebar). Turn This Mac off in Bromure’s Settings to use Bromure Sidecar instead."

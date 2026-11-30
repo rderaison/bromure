@@ -19,7 +19,12 @@ final class ControlServer: @unchecked Sendable {
 
     func start() throws {
         let path = AgentHostPaths.controlSocket.path
-        unlink(path)
+        // A previous run's socket, never a live one: only this Mac's one
+        // Sidecar (SidecarInstance) gets here, and a live listener is
+        // another's -- unlinking it took its pathname away.
+        guard SocketOwnership.clearStale(path) else {
+            throw HostError.failed("\(path) is served by another process")
+        }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw HostError.failed("socket: \(String(cString: strerror(errno)))") }
         var addr = sockaddr_un()
