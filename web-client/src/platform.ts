@@ -21,6 +21,14 @@ export interface ElectronAPI extends ElectronNetBridge {
   windowControl(action: 'close' | 'minimize' | 'maximize'): void;
   onWindowState(cb: (s: { maximized: boolean; focused: boolean }) => void): void;
   saveFile(name: string, data: Uint8Array): Promise<boolean>;
+  /** A save written chunk by chunk (electron/saveStreams.ts); open → null
+   *  when the user cancels the dialog. */
+  saveStream?: {
+    open(name: string): Promise<number | null>;
+    write(id: number, data: Uint8Array): Promise<void>;
+    close(id: number): Promise<void>;
+    abort(id: number): Promise<void>;
+  };
   setTitle(t: string): void;
   appVersion: string;
   /** The Jenkins build that made this app ('' for a local build). */
@@ -116,6 +124,81 @@ export async function saveFile(name: string, data: Uint8Array | string, mime = '
   a.href = url; a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
   return true;
+}
+
+/** Where a download is written as it arrives, so a large file is never
+ *  whole in memory (CWE-400). `write` / `close` / `abort` as a stream's. */
+export interface SaveSink {
+  write(chunk: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+  abort(): Promise<void>;
+}
+
+/** A browser without a streaming save (no File System Access) holds the file
+ *  until it's complete: past this it refuses rather than exhaust the tab. */
+export const MAX_BUFFERED_SAVE = 512 * 1024 * 1024;
+
+export class SaveTooLarge extends Error {
+  constructor(name: string) {
+    super(`${name} is too large to save from this browser (over ${MAX_BUFFERED_SAVE / (1024 * 1024)} MB). Use Chrome or Edge, or the Bromure Client desktop app.`);
+    this.name = 'SaveTooLarge';
+  }
+}
+
+/** Hold the chunks (as Blob parts, never joined into one array) and hand
+ *  them over as one download at the end. */
+export function bufferedSink(name: string, deliver: (blob: Blob) => void, mime = 'application/octet-stream',
+                             cap = MAX_BUFFERED_SAVE): SaveSink {
+  let parts: Uint8Array[] | null = [];
+  let size = 0;
+  return {
+    async write(chunk) {
+      if (!parts) throw new Error('save closed');
+      size += chunk.length;
+      if (size > cap) { parts = null; throw new SaveTooLarge(name); }
+      parts.push(chunk);
+    },
+    async close() {
+      if (!parts) throw new Error('save closed');
+      const blob = new Blob(parts as BlobPart[], { type: mime });
+      parts = null;
+      deliver(blob);
+    },
+    async abort() { parts = null; },
+  };
+}
+
+/** Ask where to save `name` and stream it there; null when the user cancels.
+ *  Call it from the user's click (the browser's picker needs the gesture). */
+export async function openSaveSink(name: string, mime = 'application/octet-stream'): Promise<SaveSink | null> {
+  const bridge = electron?.saveStream;
+  if (bridge) {
+    const id = await bridge.open(name);
+    if (id == null) return null;
+    return {
+      write: chunk => bridge.write(id, chunk),
+      close: () => bridge.close(id),
+      abort: () => bridge.abort(id),
+    };
+  }
+  const picker = (globalThis as any).showSaveFilePicker as undefined | ((o: any) => Promise<any>);
+  if (!electron && typeof picker === 'function') {
+    let handle: any;
+    try { handle = await picker({ suggestedName: name }); }
+    catch (e: any) { if (e?.name === 'AbortError') return null; throw e; }
+    const w = await handle.createWritable();   // a swap file: committed on close only
+    return {
+      write: chunk => w.write(chunk),
+      close: () => w.close(),
+      abort: () => w.abort(),
+    };
+  }
+  return bufferedSink(name, blob => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }, mime);
 }
 
 export const isMac = electron ? electron.platform === 'darwin' : (navigator.platform || '').toLowerCase().includes('mac');
