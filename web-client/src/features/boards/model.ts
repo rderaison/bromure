@@ -231,6 +231,8 @@ export interface Automation {
 export interface Run {
   id: string; automationID: string; firedAt: string; completedAt?: string; acknowledgedAt?: string;
   outcome: 'launched' | 'skipped' | 'failed' | 'blocked'; detail: string; branchSlug?: string; runProfileID?: string; itemKey?: string; tool?: string; isBacklogSeed?: boolean;
+  /** A blocked run: digest of the prompt the injection screen refused (set when it blocked); runAnywayAt: when the user waived it. */
+  screenedDigest?: string; runAnywayAt?: string;
   [k: string]: unknown;
 }
 export const automationsOf = (s?: RemoteState | null): Automation[] => (s?.automations?.automations ?? []) as Automation[];

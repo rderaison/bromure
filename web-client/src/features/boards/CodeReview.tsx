@@ -13,6 +13,7 @@ import { type Run, automationsOf, runsOf, classify, liveRunTab, outcomeGlyph, ou
 import { MiniSpinner, confirm } from './kanban';
 import { Markdown } from './Markdown';
 import { requestResending } from './resend';
+import { canRunAnyway, RUN_ANYWAY_HELP } from './runAnyway';
 import { isArchived, isDeleted, isSwitchboard } from '../sidebar/model';
 
 // ── Vocabulary (RepoFinding.Severity / .Status) ──────────────────────────
@@ -266,10 +267,10 @@ function FindingRow({ f, fa, onOpen }: { f: any; fa: FindingActions; onOpen: () 
   );
 }
 
-export function CodeReviewOverview({ st, watches, fa, repo, setRepo, showFindings, showRepositories, showRuns, openRun, acknowledge }: {
+export function CodeReviewOverview({ st, watches, fa, repo, setRepo, showFindings, showRepositories, showRuns, openRun, acknowledge, runAnyway }: {
   st: RemoteState; watches: any[]; fa: FindingActions; repo: string | null; setRepo: (r: string | null) => void;
   showFindings: (q: Partial<FindingsQuery>, repo?: string | null) => void; showRepositories: () => void; showRuns: () => void;
-  openRun: (r: Run) => void; acknowledge: (id: string) => void;
+  openRun: (r: Run) => void; acknowledge: (id: string) => void; runAnyway: (r: Run) => void;
 }) {
   const findings = (st.automations?.findings ?? []) as any[];
   const autos = automationsOf(st), runs = runsOf(st);
@@ -314,6 +315,7 @@ export function CodeReviewOverview({ st, watches, fa, repo, setRepo, showFinding
                   </span>
                   <span className="spacer" style={{ minWidth: 8 }} />
                   <span className="bx-cr-when">{relNamed(r.firedAt)}</span>
+                  {canRunAnyway(r) && <Button size="small" title={RUN_ANYWAY_HELP} onClick={e => { e.stopPropagation(); runAnyway(r); }}>Run Anyway</Button>}
                   <Button size="small" onClick={e => { e.stopPropagation(); acknowledge(r.id); }}>Dismiss</Button>
                 </div>
               ))}
