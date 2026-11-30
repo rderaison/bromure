@@ -402,79 +402,88 @@ public final class SecurityTimeline {
     func flushRepeats() {
         guard !heldRepeats.isEmpty else { return }
         let held = heldRepeats.values.sorted { $0.last.time < $1.last.time }
-        // The journal keeps them until their lines are on disk. A journal
-        // write already queued would run before those lines and see them
-        // gone, so the barrier holds it off; the write queued behind the
-        // lines (one serial queue) brings the journal up to date. A crash
-        // after the lines and before that leaves entries already logged,
-        // which recovery recognizes by batch id.
-        let j = journal
-        if directory != nil { j.lock.lock(); j.barriers += 1; j.lock.unlock() }
+        // In flight until their lines are on disk: the journal keeps them
+        // meanwhile (see `Journal`), however many flushes overlap.
+        if directory != nil {
+            let lines = held.compactMap { h in
+                Self.line(Self.repeatLine(h.last, first: h.first, count: h.count), batch: h.batch).map { (h.batch, $0) }
+            }
+            journal.lock.lock()
+            journal.inFlight.append(contentsOf: lines)
+            journal.lock.unlock()
+        }
         for h in held { persist(Self.repeatLine(h.last, first: h.first, count: h.count), batch: h.batch) }
         heldRepeats.removeAll()
-        guard let directory else { return }
-        let url = directory.appendingPathComponent(Self.journalName)
-        let trace = diskTrace
-        io.async {
-            j.lock.lock()
-            j.barriers -= 1
-            let last = j.barriers == 0
-            let now = j.lines
-            j.lock.unlock()
-            // Another flush's lines are still queued: its own write follows them.
-            if last { Self.writeJournal(now, to: url, trace: trace) }
-        }
     }
 
     // The repeats held for those few seconds are journaled as they come, so
     // a crash, a force quit or a power cut doesn't lose them: only a normal
     // quit ran the flush (Finding CWE-778, "Buffered security timeline
-    // repeats disappear on an unclean exit"). The journal is the held lines,
-    // rewritten whole; the next launch logs whatever of it the log lacks.
+    // repeats disappear on an unclean exit"). The journal is rewritten whole;
+    // the next launch logs whatever of it the log lacks.
     // One per process (`repeats.pending.<pid>`): a headless agent and the
     // app can share this folder, and one's journal is never the other's.
     nonisolated static let journalPrefix = "repeats.pending."
     nonisolated static var journalName: String { journalPrefix + String(getpid()) }
+    /// What the journal must hold: every batch flushed whose line isn't
+    /// written yet, then every batch held. A batch leaves `inFlight` only
+    /// once its line is in the log, so no rewrite -- whenever it runs --
+    /// drops one the log doesn't have.
     private final class Journal: @unchecked Sendable {
         let lock = NSLock()
-        var lines = Data()
+        var inFlight: [(batch: UUID, line: Data)] = []
+        var held = Data()
         var queued = false
-        /// Flushes whose lines aren't written yet: no journal write but
-        /// theirs until then.
-        var barriers = 0
     }
     private let journal = Journal()
 
-    /// Rewrite the journal with what's held now: once per turn of the io
-    /// queue, however many repeats came in meanwhile (it writes the latest).
+    /// The held batches, into the journal.
     private func journalHeld() {
-        guard let directory else { return }
+        guard directory != nil else { return }
         var lines = Data()
         for h in heldRepeats.values.sorted(by: { $0.last.time < $1.last.time }) {
             if let l = Self.line(Self.repeatLine(h.last, first: h.first, count: h.count), batch: h.batch) { lines.append(l) }
         }
-        let j = journal
+        journal.lock.lock()
+        journal.held = lines
+        journal.lock.unlock()
+        scheduleJournalWrite()
+    }
+
+    /// Rewrite the journal: once per turn of the io queue, however many
+    /// changes came in meanwhile (it writes the latest).
+    private func scheduleJournalWrite() {
+        guard let directory else { return }
+        Self.scheduleJournalWrite(journal, to: directory.appendingPathComponent(Self.journalName),
+                                  on: io, trace: diskTrace)
+    }
+
+    private nonisolated static func scheduleJournalWrite(_ j: Journal, to url: URL, on io: DispatchQueue,
+                                                         trace: (@Sendable (String) -> Void)?) {
         j.lock.lock()
-        j.lines = lines
         let enqueue = !j.queued
         j.queued = true
         j.lock.unlock()
         guard enqueue else { return }
-        let url = directory.appendingPathComponent(Self.journalName)
-        let trace = diskTrace
         io.async {
             j.lock.lock()
-            let now = j.lines
-            let held = j.barriers > 0
+            var now = Data()
+            for f in j.inFlight { now.append(f.line) }
+            now.append(j.held)
             j.queued = false
             j.lock.unlock()
-            if !held { Self.writeJournal(now, to: url, trace: trace) }
+            if now.isEmpty { try? FileManager.default.removeItem(at: url) } else { try? now.write(to: url, options: .atomic) }
+            trace?(now.isEmpty ? "journal-removed" : "journal")
         }
     }
 
-    private nonisolated static func writeJournal(_ lines: Data, to url: URL, trace: (@Sendable (String) -> Void)?) {
-        if lines.isEmpty { try? FileManager.default.removeItem(at: url) } else { try? lines.write(to: url, options: .atomic) }
-        trace?(lines.isEmpty ? "journal-removed" : "journal")
+    /// A flushed batch's line is in the log: it can leave the journal.
+    private nonisolated static func logged(_ batch: UUID, _ j: Journal, url: URL, io: DispatchQueue,
+                                           trace: (@Sendable (String) -> Void)?) {
+        j.lock.lock()
+        j.inFlight.removeAll { $0.batch == batch }
+        j.lock.unlock()
+        scheduleJournalWrite(j, to: url, on: io, trace: trace)
     }
 
     /// At launch, before the log is read: the journals left by runs that
@@ -674,15 +683,19 @@ public final class SecurityTimeline {
         guard let directory, let data = Self.line(e, batch: batch) else { return }
         let trace = diskTrace
         let file = directory.appendingPathComponent(Self.dayFormatter.string(from: e.time) + ".jsonl")
+        let (j, io, url) = (journal, io, directory.appendingPathComponent(Self.journalName))
         io.async {
             if !FileManager.default.fileExists(atPath: file.path) {
                 FileManager.default.createFile(atPath: file.path, contents: nil)
             }
+            // Not written: a repeats batch stays in the journal (the next
+            // launch logs it).
             guard let h = try? FileHandle(forWritingTo: file) else { return }
-            defer { try? h.close() }
             _ = try? h.seekToEnd()
-            try? h.write(contentsOf: data)
+            let wrote = (try? h.write(contentsOf: data)) != nil
+            try? h.close()
             trace?(batch == nil ? "log" : "log-repeats")
+            if let batch, wrote { Self.logged(batch, j, url: url, io: io, trace: trace) }
         }
     }
 
