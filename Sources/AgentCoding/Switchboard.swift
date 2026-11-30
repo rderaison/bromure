@@ -829,8 +829,12 @@ final class SwitchboardEngine {
         case resumed
     }
 
-    /// How long `send` waits to tell typed from queued.
+    /// How long `send` waits to tell typed from queued: the Switchboard's
+    /// own tool can wait; the control endpoint answers within its clients'
+    /// receive timeout (12 s), and a fire-and-forget one (the iOS room
+    /// composer, on its serial poll queue) isn't held long.
     nonisolated static let sendSettle: TimeInterval = 15
+    nonisolated static let endpointSendSettle: TimeInterval = 3
 
     /// Say `text` to a session: typed when it's live, through a resume when
     /// it's asleep or ended. Anything beyond one short line goes to a file in
@@ -843,7 +847,8 @@ final class SwitchboardEngine {
     /// refused or timed-out one was reported as delivered (Finding CWE-362
     /// sibling: "Failed session handoffs are recorded as sent").
     @discardableResult
-    func send(_ s: AgentSession, _ text: String) async throws -> SendOutcome {
+    func send(_ s: AgentSession, _ text: String,
+              settle: TimeInterval = SwitchboardEngine.sendSettle) async throws -> SendOutcome {
         guard let delegate else { throw ActError.refused("No host.") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ActError.refused("Nothing to send.") }
@@ -867,7 +872,7 @@ final class SwitchboardEngine {
                 guard let self else { return "" }
                 return try await self.exec(s, cmd, timeout: 20)
             }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line) }
-            switch await Self.result(of: typing, within: Self.sendSettle) {
+            switch await Self.result(of: typing, within: settle) {
             case .typed?:
                 return .typed
             case .refused(let why)?:

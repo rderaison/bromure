@@ -44,10 +44,12 @@ struct SwitchboardSendOutcomeTests {
     func wired() throws {
         let sb = try src("Sources/AgentCoding/Switchboard.swift")
         #expect(!sb.contains("Task { _ = await CodingTaskEngine.typeWhenFreeResult"))
-        #expect(sb.contains("switch await Self.result(of: typing, within: Self.sendSettle) {"))
+        #expect(sb.contains("switch await Self.result(of: typing, within: settle) {"))
+        // The endpoint answers well inside its clients' 12 s receive timeout.
+        #expect(SwitchboardEngine.endpointSendSettle < 12)
         let app = try src("Sources/AgentCoding/BromureAC.swift")
         #expect(!app.contains("Task { try? await engine.send(s, text) }"))
-        #expect(app.contains("switch try await self.switchboardEngine.send(s, text) {"))
+        #expect(app.contains("switch try await self.switchboardEngine.send(s, text, settle: SwitchboardEngine.endpointSendSettle) {"))
         let mcp = try src("Sources/AgentCoding/SwitchboardMCPServer.swift")
         #expect(mcp.contains("switch try await engine.send(s, text) {"))
         #expect(mcp.contains("case .queued:"))

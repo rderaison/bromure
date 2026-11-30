@@ -6317,7 +6317,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             guard let self, let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
             guard let text = body["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
             do {
-                switch try await self.switchboardEngine.send(s, text) {
+                switch try await self.switchboardEngine.send(s, text, settle: SwitchboardEngine.endpointSendSettle) {
                 case .typed: return ["ok": true, "delivery": "typed"]
                 case .queued: return ["ok": true, "delivery": "queued"]
                 case .resumed: return ["ok": true, "delivery": "resumed"]
