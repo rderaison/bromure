@@ -8829,6 +8829,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             self.installTask = nil
             initProgress.stop()
             initProgress.isRunning = false
+            // Client only's "Set Up Agents on This Mac…" cancelled: still client
+            // only, which has no home here -- the window just closes, and
+            // windowWillClose turns off the This Mac it may have turned on.
+            if ClientOnlyMode.isOn, onboarding != nil { return true }
             if imageManager.hasBaseImage {
                 // The previous base image is still usable — drop the installer
                 // window and return to the unified home.

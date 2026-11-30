@@ -43,6 +43,9 @@ struct ClientOnlyThisMacTests {
                         LocalMachineHost.shared.endForClientOnly()
                     }
         """))
+        // Its set-up cancelled mid-install: the window closes (and goes
+        // through that same path), never the unified home.
+        #expect(app.contains("if ClientOnlyMode.isOn, onboarding != nil { return true }"))
         // Settings offers no This Mac switch in client only.
         #expect(try src("Sources/AgentCoding/ProfileViews.swift")
             .contains("if c == .thisMac && ClientOnlyMode.isOn { return false }"))
