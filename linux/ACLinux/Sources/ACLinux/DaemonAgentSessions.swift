@@ -197,11 +197,16 @@ extension Daemon {
     }
 
     /// `POST /agent-sessions/start` and `POST /agent-sessions/<id>/<action>`.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=e9f46815d56751bf @1d74379cb
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=25776f7d765bab78 @a6207770d
     // partial: the "read" action, incl. attached-machine branch
     // @port ACAppDelegate.markSessionRead(_: UUID, upTo: Int?) h=faf9f887be5a3588 @d3ebbda2
     func agentSessionCommand(_ id: UUID?, _ action: String, _ body: JSONValue) async -> ControlResponse {
         let doc = (body.foundationObject as? [String: Any]) ?? [:]
+        // "send" waits for the typing (in, refused, or queued for a busy prompt).
+        if let sid = id, action == "send" {
+            let r = await agentSessionSend(sid, doc)
+            return ControlResponse(r["error"] == nil ? 200 : 400, JSONValue(foundation: r) ?? .object([:]))
+        }
         // Hermes with no model set up: refused, whichever client asks (an
         // older one doesn't grey it out).
         if id == nil, action == "start", let key = doc["profile"] as? String,
@@ -246,14 +251,9 @@ extension Daemon {
                       let cid = sb.ensureSwitchboard(preferred: preferred, remotely: true)
                 else { return ["error": "no workspace to run the Switchboard in"] }
                 return ["ok": true, "id": cid.uuidString]
-            case (let sid?, "send"):
-                // {text}: typed into the live prompt (long text lands in
-                // the session's inbox with a pointer), or a resume with it.
-                guard let s = store.session(sid) else { return ["error": "unknown session"] }
-                guard let text = doc["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
-                guard let sb = stores.switchboardEngine else { return ["error": "no session host"] }
-                Task { try? await sb.send(s, text) }
-                return ["ok": true]
+            case (_?, "send"):
+                // Answered by agentSessionSend (it waits for the typing).
+                return ["error": "send is async"]
             case (let sid?, "keys"):
                 // {keys: [...]}: named keys only (SwitchboardEngine.allowedKeys).
                 guard let s = store.session(sid) else { return ["error": "unknown session"] }
@@ -392,6 +392,32 @@ extension Daemon {
             }
         }
         return ControlResponse(r["error"] == nil ? 200 : 400, JSONValue(foundation: r) ?? .object([:]))
+    }
+
+    /// `POST /agent-sessions/<id>/send {text}`: typed into the live prompt
+    /// (long text lands in the session's inbox with a pointer), or a resume
+    /// with it. The reply says which -- typed, queued for a busy prompt,
+    /// resumed -- or why not; never "ok" for a send that didn't happen.
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionSend h=132a1595a603e1cc @a6207770d
+    func agentSessionSend(_ sid: UUID, _ body: [String: Any]) async -> [String: Any] {
+        guard let text = body["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
+        let found: (AgentSession, SwitchboardEngine)?? = await MainActor.run {
+            guard let stores = SessionStores.shared, let s = stores.sessions.session(sid) else { return nil }
+            return stores.switchboardEngine.map { (s, $0) }
+        }
+        guard let found else { return ["error": "unknown session"] }
+        guard let (s, sb) = found else { return ["error": "no session host"] }
+        do {
+            switch try await sb.send(s, text, settle: SwitchboardEngine.endpointSendSettle) {
+            case .typed: return ["ok": true, "delivery": "typed"]
+            case .queued: return ["ok": true, "delivery": "queued"]
+            case .resumed: return ["ok": true, "delivery": "resumed"]
+            }
+        } catch SwitchboardEngine.ActError.refused(let why) {
+            return ["error": why]
+        } catch {
+            return ["error": error.localizedDescription]
+        }
     }
 
     /// `GET /agent-sessions/<id>/transcript`: the readable transcript

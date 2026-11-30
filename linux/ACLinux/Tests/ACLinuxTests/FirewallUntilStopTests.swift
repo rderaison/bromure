@@ -5,7 +5,8 @@ import Testing
 extension DaemonGlobalSuites {
     /// A workspace's temporary firewall rules on the daemon (macOS:
     /// FirewallRuleActions+App.swift): "until the workspace stops" rules end
-    /// with the workspace, and at launch for one that isn't running.
+    /// with the workspace, at launch for one that isn't running, and at a
+    /// boot but for those given for it.
     @Suite("Firewall until-stop rules", .serialized)
     struct FirewallUntilStopTests {
         @Test func aStopAndTheLaunchSweepEndUntilStopRules() async throws {
@@ -25,20 +26,34 @@ extension DaemonGlobalSuites {
             #expect(rules().contains("allow tcp kept.example") && !rules().contains("#@off allow tcp kept.example"), "the others stay")
             #expect(!rules().contains("until=stop"))
 
-            // The launch sweep: a stopped workspace's until-stop rules end too;
-            // a sweep that isn't the launch's leaves them.
+            // At launch, a workspace not running: its until-stop rules end; a
+            // later sweep leaves them.
             p.egressRules = "allow tcp temp.example #@until=stop\ndefault deny"
             _ = try ProfileStore().update(p)
-            await d.sweepFirewallRules(launch: false)
+            await d.sweepFirewallRules()
             #expect(rules().contains("#@until=stop"), "not at a later sweep")
-            await d.sweepFirewallRules(launch: true)
+            await d.endPreviousRunUntilStopRules()
             #expect(rules().contains("#@off allow tcp temp.example"))
+
+            // A boot: an until-stop rule a gone VM left on ends (Finding
+            // CWE-693, the crash that skipped the stop)…
+            p.egressRules = "allow tcp temp.example #@until=stop\ndefault deny"
+            _ = try ProfileStore().update(p)
+            await d.endStaleUntilStopRules(booting: id)
+            #expect(rules().contains("#@off allow tcp temp.example"), "\(rules())")
+            // …but one given while it wasn't running is for this boot: kept.
+            await d.commitFirewallRules("allow tcp temp.example #@until=stop\ndefault deny", profileID: id)
+            await d.endStaleUntilStopRules(booting: id)
+            #expect(rules().contains("allow tcp temp.example #@until=stop") && !rules().contains("#@off"), "\(rules())")
+            // Only for that boot: the next ends it.
+            await d.endStaleUntilStopRules(booting: id)
+            #expect(rules().contains("#@off allow tcp temp.example"), "\(rules())")
 
             // An expired timed rule is switched off at any sweep.
             let past = Int(Date().timeIntervalSince1970) - 60
             p.egressRules = "allow tcp temp.example #@until=\(past)\ndefault deny"
             _ = try ProfileStore().update(p)
-            await d.sweepFirewallRules(launch: false)
+            await d.sweepFirewallRules()
             #expect(rules().contains("#@off allow tcp temp.example"), "\(rules())")
         }
 

@@ -318,6 +318,10 @@ public actor Daemon {
     var pauseHolds: [String: Int] = [:] { didSet { publishSentryRunState() } }
     /// The one-shot wake at the soonest timed firewall rule's expiry (DaemonFirewall.swift).
     var firewallExpiryTask: Task<Void, Never>?
+    /// The "until the workspace stops" rules given a workspace while it
+    /// wasn't running, by rule: meant for its next boot, which keeps those
+    /// -- only those (macOS: FirewallSweep.untilStopForNextBoot).
+    var untilStopForNextBoot: [UUID: Set<String>] = [:]
     /// VMs whose watchdog Release waits for the other questions holding them.
     var releaseWhenFree: Set<String> = []
     /// VMs whose watchdog question is up.
@@ -401,7 +405,7 @@ public actor Daemon {
     }
 
     // partial: server-side launch is spread over Daemon.start/startSessionEngine. Legacy migrations (Bedrock/omp/local engine, ModelSettings seedIfEmpty) absent (macOS-legacy data)
-    // @port ACAppDelegate.applicationDidFinishLaunching(_: Notification) h=f1f1a5bc9f29d4c8 @419a8ef59
+    // @port ACAppDelegate.applicationDidFinishLaunching(_: Notification) h=138d76020eb95fdb @a6207770d
     public static func start(_ config: DaemonConfig) async throws -> Daemon {
         raiseFDLimit()
         // A state dir with no registry and no workspaces yet: a new user's
@@ -678,7 +682,7 @@ public actor Daemon {
 
     /// The control socket's router: the subset of macOS's routes the Linux
     /// daemon has, same paths and JSON; anything else is 404 with a JSON error.
-    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) h=276b92b54821b6ab @419a8ef59
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) h=de6cf2776ef224ed @a6207770d
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", let p) where p.hasPrefix("/prompts/") && p.hasSuffix("/answer"): h=5085e35fd033de06 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", "/remote"): h=b6276f976a98e550 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/remote"): h=d60f95389e82ca48 @f127f8ab
@@ -691,10 +695,10 @@ public actor Daemon {
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/agent-sessions/worktree-open"), ("POST", "/agent-sessions/worktree-discard"): h=3df772160cb4d8e1 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/agent-sessions/switchboard"): h=79ec264d6a0b2a2e @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/agent-sessions/start"): h=36622910b9e35c75 @f127f8ab
-    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", let p) where p.hasPrefix("/agent-sessions/"): h=9957be93026cb9f1 @f127f8ab
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", let p) where p.hasPrefix("/agent-sessions/"): h=e5f56afde0f1a875 @a6207770d
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / default: h=be4becd88b5244ad @f127f8ab
     // partial: router calls daemon functions directly; none of the debug UI command's fixtures (seed-board-demo, seed-hub-demo…) or window actions
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) h=2246a8b4cb46b417 @419a8ef59
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) h=219806c1d3839428 @a6207770d
     public func handle(_ req: ControlRequest) async -> ControlResponse {
         // A mutating request moves /state's generation on as it starts and
         // as its response goes out (macOS: route's noteMutation pair).
@@ -1535,7 +1539,7 @@ public actor Daemon {
     // @port ACAppDelegate.whileHoldingDisk(_: Profile.ID, _: ()async->Void) h=66286a4f5ecf53b6 @d3ebbda2
     // partial: start, launch and launchVM. No model-download gate (MLX), no window/pane, no virtiofs home migration
     // partial: no base-image chooser on Linux, so a workspace's baseImageUpgradeAcceptedFor (set by macOS's chooser) isn't acted on here: the drift offer only skips it
-    // @port ACAppDelegate.launch(_: Profile, detached: Bool, freshBootFallback: Bool, remoteInitiated: Bool, preflightResolved: Bool, unattended: Bool, quiet: Bool, kimiProvisioned: Bool) h=700ae51c0d29d6fc @8157d1001
+    // @port ACAppDelegate.launch(_: Profile, detached: Bool, freshBootFallback: Bool, remoteInitiated: Bool, preflightResolved: Bool, unattended: Bool, quiet: Bool, kimiProvisioned: Bool) h=e3c4bc21b159df70 @a6207770d
     // partial: the `starting` set (starting.insert) instead of BootsInFlight.begin
     // @port BootsInFlight.begin(_: UUID) h=2184acaea508c831 @22b7d4bb
     // partial: defer { starting.remove } in start
@@ -1964,6 +1968,11 @@ public actor Daemon {
         // profile-independent subset.
         // The workspace as it is stored, for the live refresh to tell what a
         // later edit changed (macOS: the session's captured profile).
+        // No VM of it runs now: an until-stop rule still on was left by one
+        // that's gone (Finding CWE-693), but those given for this boot.
+        if rec.registration != true, rec.kube == nil, !rec.managed, let pid = UUID(uuidString: rec.id) {
+            endStaleUntilStopRules(booting: pid)
+        }
         let raw = rec.managed ? nil : existingProfile(for: rec)
         let staged = await launchProfile(for: rec, mcpTokens: true)
         BootTrace.mark("bromure-" + rec.shortId, "profile staged")
@@ -2860,8 +2869,8 @@ public actor Daemon {
 
     /// Ends every VM (each workspace by its close action, then a stop, then
     /// a kill: see drainRunningVMs) and passt.
-    // partial: Squelch flush, ssh-agents, RemoteAccess stop; no LaunchRestorePlan (skipped file); ephemeral --rm sweep done at the next start instead
-    // @port ACAppDelegate.applicationWillTerminate(_: Notification) h=2e9c307cfdd4d82a @d3ebbda2
+    // partial: Squelch and timeline flush, ssh-agents, RemoteAccess stop; no LaunchRestorePlan (skipped file); ephemeral --rm sweep done at the next start instead
+    // @port ACAppDelegate.applicationWillTerminate(_: Notification) h=85f05340abc03e51 @a6207770d
     public func shutdown() async {
         // A stopping daemon leaves nothing for a next one to take back (each
         // VM's teardown drops its fd store entries).
@@ -2891,6 +2900,9 @@ public actor Daemon {
         mitm?.terminateAllSSHAgents()
         sw.stop()
         await passt.close()
+        // The Security Timeline's held repeats on disk before the daemon
+        // goes (macOS: quit's flushForQuit), past every VM's last event.
+        await MainActor.run { SecurityTimeline.shared.flushForQuit() }
     }
 }
 

@@ -12,6 +12,8 @@ extension Daemon {
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/delegations/request"): h=ecb28373c18671f3 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", let p) where p.hasPrefix("/delegations/") && p.contains("/file"): h=ebb2cde6d2c87e52 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", let p) where p.hasPrefix("/delegations/"): h=37e41e4a18a87385 @f127f8ab
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onGetDelegation h=663c3afac9a80f06 @a6207770d
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", let p) where p.hasPrefix("/delegations/") && !p.dropFirst("/delegations/".count).contains("/"): h=6bad41d5fc0b89e6 @a6207770d
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/instruction-presets"): h=d3f32e671d72af0b @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", let p) where p.hasPrefix("/agent-rooms/"): h=a0235d32728bcdb1 @f127f8ab
     // partial: always {cells: []} (no window)
@@ -44,6 +46,17 @@ extension Daemon {
                 return .error(400, "Bad delegation id or path")
             }
             return reply(await delegationFile(did, file, Int64(q["offset"] ?? "0") ?? 0, Int(q["length"] ?? "4194304") ?? 4_194_304))
+        case ("GET", let p) where p.hasPrefix("/delegations/") && !p.dropFirst("/delegations/".count).contains("/"):
+            // The whole record: /state carries a finished one summarized.
+            let idStr = String(p.dropFirst("/delegations/".count))
+            guard let did = idStr.removingPercentEncoding.flatMap(UUID.init(uuidString:)) else {
+                return .error(400, "Bad delegation id")
+            }
+            let d: JSONValue? = await MainActor.run {
+                SessionStores.shared?.delegations.delegation(did).flatMap { JSONValue.encoding($0) }
+            }
+            guard let d else { return .error(404, "No such delegation") }
+            return ControlResponse(200, d)
         case ("POST", let p) where p.hasPrefix("/delegations/"):
             let parts = String(p.dropFirst("/delegations/".count)).split(separator: "/", maxSplits: 1).map(String.init)
             guard let did = parts.first.flatMap({ $0.removingPercentEncoding }).flatMap(UUID.init(uuidString:)),

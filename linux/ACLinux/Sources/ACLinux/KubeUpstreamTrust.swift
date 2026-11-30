@@ -210,8 +210,14 @@ extension MitmProxy {
                     consentCredentialID: swap.consentCredentialID,
                     consentDisplayName: swap.consentDisplayName))
             }
-            swapper.setMap(live ? TokenMap.liveMerge(fresh: map.entries, current: swapper.entries(for: profileID)) : map,
-                           for: profileID)
+            if live {
+                // Atomic: a credential minted or refreshed meanwhile is kept
+                // (macOS: pushLiveCredentials' updateMap).
+                let fresh = map.entries
+                swapper.updateMap(for: profileID) { TokenMap.liveMerge(fresh: fresh, current: $0).entries }
+            } else {
+                swapper.setMap(map, for: profileID)
+            }
             Self.debugLogMap(profileID, swapper.entries(for: profileID), live: live)
             // 1Password: a credential whose value is an `op://` reference keeps
             // the plan's stable fake; the real secret is resolved on the host,

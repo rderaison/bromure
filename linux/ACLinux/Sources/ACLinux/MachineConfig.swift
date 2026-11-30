@@ -3,6 +3,8 @@ import Foundation
 // @port-skip linux-only: errors of the VM backend
 public enum MachineError: Error, CustomStringConvertible, Equatable {
     case socketPathTooLong(String)
+    /// Something already answers on the socket (another daemon's).
+    case socketInUse(String)
     case invalidConfig(String)
     case toolFailed(String, Int32, String)
     case io(String, Int32)
@@ -18,6 +20,7 @@ public enum MachineError: Error, CustomStringConvertible, Equatable {
     public var description: String {
         switch self {
         case .socketPathTooLong(let p): return "unix socket path over 107 bytes: \(p)"
+        case .socketInUse(let p): return "another process is serving \(p)"
         case .invalidConfig(let m): return "invalid VM config: \(m)"
         case .toolFailed(let t, let s, let o): return "\(t) exited \(s): \(o)"
         case .io(let what, let e): return "\(what): \(String(cString: strerror(e)))"

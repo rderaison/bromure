@@ -61,7 +61,7 @@ final class SessionStores {
 
     /// The /state keys macOS adds on a server with the sessions-first home.
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListAgentSessions h=98721b804428bec6 @b41d9876
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListDelegations h=392fda274198fde9 @d3ebbda2
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListDelegations h=d8599e6fa0ebd2fd @a6207770d
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListAgentRooms h=5be9e5a9c56a8a1a @d3ebbda2
     func stateEntries() -> [String: JSONValue] {
         [
@@ -72,7 +72,7 @@ final class SessionStores {
                 if let tid = s.agentTranscriptID { s.squelch = SquelchLedger.shared.conversation(s.profileID, tid) }
                 return s
             }, "agentSessions")),
-            "delegations": .array(encodedRows(delegations.delegations, "delegations")),
+            "delegations": .array(encodedRows(delegations.delegations.map(\.mirrored), "delegations")),
             "agentRooms": .array(encodedRows(rooms.rooms, "agentRooms")),
         ].merging(registrationEntries()) { a, _ in a }.merging(instructionPresetEntries()) { a, _ in a }
     }

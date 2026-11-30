@@ -16,17 +16,18 @@ extension Daemon {
 
     /// The same, saying how it went: changed, already so, or why it failed.
     // partial: no open editor to tell (no windows on a server)
-    // @port ACAppDelegate.commitFirewallRulesResult(_: String, profileID: UUID) h=f3258e46b059b44e @f127f8ab
+    // @port ACAppDelegate.commitFirewallRulesResult(_: String, profileID: UUID) h=e6345a2294bec9b1 @a6207770d
     // partial: inline mitm.applyWorkspacePolicies + sw.egress.update when the VM is live
     // @port ACAppDelegate.applyLiveFirewall(for: Profile, sandbox: UbuntuSandboxVM?) h=74be56fc525a94b7 @f127f8ab
     @discardableResult
     func commitFirewallRulesResult(_ text: String, profileID: UUID) -> FirewallCommitResult {
-        var changed = false, name = ""
+        var changed = false, name = "", previous = ""
         let p: Profile
         do {
             guard let saved = try ProfileWrites.edit(profileID, store: ProfileStore(), { p in
                 name = p.name
                 guard p.egressRules != text else { return false }
+                previous = p.egressRules
                 p.egressRules = text
                 changed = true
                 return true
@@ -37,10 +38,15 @@ extension Daemon {
             return .failed("couldn't save the workspace's firewall rules")
         }
         guard changed else { return .unchanged }
-        if live.keys.contains(where: { UUID(uuidString: $0) == profileID }) {
+        let running = isRunning(profileID)
+        if running {
             mitm?.applyWorkspacePolicies(p)
             sw.egress.update(.init(p))
         }
+        // Given while it doesn't run: an until-stop rule is for the next boot.
+        let kept = UntilStopRules.keptForNextBoot(untilStopForNextBoot[profileID] ?? [],
+                                                  previous: previous, new: text, idle: !running)
+        untilStopForNextBoot[profileID] = kept.isEmpty ? nil : kept
         scheduleNextFirewallExpiry()
         return .changed
     }
@@ -75,10 +81,10 @@ extension Daemon {
 
     /// `POST /profiles/<id>/firewall {rules}`: the whole ruleset, committed
     /// (400 when it doesn't parse or the workspace is unknown).
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onCommitFirewall h=686bf7cbe90e15bb @d3ebbda2
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onCommitFirewall h=1d888c747e515708 @a6207770d
     func firewallRoute(_ key: String, _ body: JSONValue) -> ControlResponse {
         guard let rules = body["rules"]?.stringValue else { return .error(400, "rules required") }
-        guard let p = Self.workspace(key), (try? EgressPolicy.parse(rules)) != nil else {
+        guard let p = Self.workspace(key), (try? EgressPolicy.parse(rules, strict: true)) != nil else {
             return ControlResponse(400, ["ok": false, "error": "unknown workspace or invalid rules"])
         }
         return Self.firewallResponse(commitFirewallRulesResult(rules, profileID: p.id))
@@ -96,9 +102,49 @@ extension Daemon {
         return Self.firewallResponse(applyFirewallEditResult(edit, profileID: p.id))
     }
 
+    /// Whether a VM of the workspace runs on this server.
+    // @port-skip linux-only: the daemon's live table (macOS: runningSessions, diskInUse, the lease)
+    func isRunning(_ profileID: UUID) -> Bool {
+        live.keys.contains(where: { UUID(uuidString: $0) == profileID })
+    }
+
+    /// At launch, before anything boots: the "until the workspace stops"
+    /// rules the last run left on (a crash, a kill) end -- but a running
+    /// workspace's this daemon took back (its VM's rule; its stop ends it).
+    // partial: a VM this daemon took back stands in for one the other process holds
+    // @port ACAppDelegate.endPreviousRunUntilStopRules() h=7df8af18514b5a20 @a6207770d
+    func endPreviousRunUntilStopRules() {
+        ProfileWrites.locked {
+            for p in ProfileStore().loadAll() where UntilStopRules.mayHaveUntilStop(p.egressRules) {
+                if let text = UntilStopRules.atLaunch(p.egressRules, heldElsewhere: isRunning(p.id)) {
+                    commitFirewallRules(text, profileID: p.id)
+                }
+            }
+        }
+    }
+
+    /// A boot: an until-stop rule left on by a VM that's gone ends in the
+    /// saved rules (what the boot then reads and applies) -- unless it was
+    /// given for this boot.
+    // partial: the boot reads the saved rules after this (no inout copy)
+    // @port ACAppDelegate.endStaleUntilStopRules(booting: inoutProfile) h=8a694ccb02a7f6f9 @a6207770d
+    func endStaleUntilStopRules(booting profileID: UUID) {
+        let keep = untilStopForNextBoot.removeValue(forKey: profileID) ?? []
+        ProfileWrites.locked {
+            guard let p = ProfileStore().loadAll().first(where: { $0.id == profileID }),
+                  let text = UntilStopRules.atBoot(p.egressRules, keep: keep) else { return }
+            FileHandle.standardError.write(Data("bromure-ac daemon: firewall: '\(p.name)' boots: until-stop rules a gone VM left on end\n".utf8))
+            commitFirewallRules(text, profileID: profileID)
+        }
+        // (That commit gives nothing: the entry was taken, and it turns no
+        // until-stop rule on.)
+        untilStopForNextBoot[profileID] = nil
+    }
+
     /// The workspace stopped: its "until the workspace stops" rules end.
-    // @port ACAppDelegate.endUntilStopFirewallRules(for: UUID) h=313e7a206f2ca535 @d48dfc6f
+    // @port ACAppDelegate.endUntilStopFirewallRules(for: UUID) h=8d5b3ebc86724a19 @a6207770d
     func endUntilStopFirewallRules(for profileID: UUID) {
+        untilStopForNextBoot[profileID] = nil
         ProfileWrites.locked {
             guard let p = ProfileStore().loadAll().first(where: { $0.id == profileID }),
                   let text = EgressPolicy.sweeping(p.egressRules, now: Date(), workspaceStopped: true)
@@ -107,15 +153,14 @@ extension Daemon {
         }
     }
 
-    /// Every workspace's temporary rules swept: expired ones switched off,
-    /// and at launch a stopped workspace's until-stop ones too (the previous
-    /// run's "until the workspace stops" ended with it).
-    // @port ACAppDelegate.sweepFirewallRules(now: Date) h=3cd736ebd61f06ec @d48dfc6f
-    func sweepFirewallRules(now: Date = Date(), launch: Bool) {
+    /// Every workspace's temporary rules swept: expired ones switched off.
+    /// (The previous run's "until the workspace stops" rules end at launch
+    /// and at each boot: `UntilStopRules`.)
+    // @port ACAppDelegate.sweepFirewallRules(now: Date) h=c1c9c05e8310395b @a6207770d
+    func sweepFirewallRules(now: Date = Date()) {
         ProfileWrites.locked {
             for p in ProfileStore().loadAll() where p.egressRules.contains("#@") {
-                let stopped = launch && !live.keys.contains(where: { UUID(uuidString: $0) == p.id })
-                if let text = EgressPolicy.sweeping(p.egressRules, now: now, workspaceStopped: stopped) {
+                if let text = EgressPolicy.sweeping(p.egressRules, now: now, workspaceStopped: false) {
                     commitFirewallRules(text, profileID: p.id)
                 }
             }
@@ -140,7 +185,7 @@ extension Daemon {
         firewallExpiryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1e9))
             guard !Task.isCancelled else { return }
-            await self?.sweepFirewallRules(launch: false)
+            await self?.sweepFirewallRules()
         }
     }
 
@@ -152,11 +197,12 @@ extension Daemon {
     // @port ACAppDelegate.startFirewallExpirySweep() h=55632e1734dfb938 @d48dfc6f
     func startFirewallExpirySweep() {
         Task { [weak self] in
-            await self?.sweepFirewallRules(launch: true)
+            await self?.endPreviousRunUntilStopRules()
+            await self?.sweepFirewallRules()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard let self else { return }
-                await self.sweepFirewallRules(launch: false)
+                await self.sweepFirewallRules()
             }
         }
     }

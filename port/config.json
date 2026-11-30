@@ -3857,6 +3857,38 @@
     {
       "id": "BromureACSetAppSettingCommand.performDefaultImplementation()",
       "reason": "applescript: the NSScriptCommand shells and AppKit helpers (macOS's sdef); a Linux server runs the verbs themselves (ScriptCall.run) only over POST /scripting"
+    },
+    {
+      "path": "Sources/AgentCoding/LocalMachine.swift",
+      "reason": "This Mac (the Mac's own agents beside its VMs, through the bundled Sidecar): not on the server until the user decides"
+    },
+    {
+      "path": "Sources/AgentCoding/ClientOnlyMode.swift",
+      "reason": "client-only mode is the Mac app's (a fat client without local VMs)"
+    },
+    {
+      "id": "ACAppDelegate.static lastWindowCloseQuits(clientOnly: Bool, vmsRunning: Bool, browserVMsRunning: Bool, automationsEnabled: Bool, thisMacServing: Bool)",
+      "reason": "ui: the app quitting when its last window closes"
+    },
+    {
+      "id": "ACAppDelegate.quitIfNothingLeft(closing: NSWindow)",
+      "reason": "ui: the app quitting when its last window closes"
+    },
+    {
+      "id": "ACAppDelegate.enterClientOnlyMode()",
+      "reason": "client-only mode is the Mac app's (a fat client without local VMs)"
+    },
+    {
+      "id": "ACAppDelegate.static wizardModeName(_: OnboardingWizardModel.Mode?)",
+      "reason": "ui: the first-run wizard"
+    },
+    {
+      "id": "ACAppDelegate.refreshClientOnlyMenu()",
+      "reason": "ui: client-only mode's menu"
+    },
+    {
+      "id": "ACAppDelegate.setUpLocalAgentsAction(_: Any?)",
+      "reason": "ui: client-only mode's menu (This Mac set-up)"
     }
   ],
   "skipInheriting": [

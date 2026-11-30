@@ -13,7 +13,8 @@ extension Daemon {
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/tasks"): h=8bf6fcc99c5cc833 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", let p) where p.hasPrefix("/tasks/") && p.hasSuffix("/transcript"): h=3f4c3f73c062b4c0 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/tasks/"): h=246559f981c3fb35 @f127f8ab
-    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/automation-runs/"): h=27a2b964225dc883 @f127f8ab
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/automation-runs/"): h=35e13a4ebf88588d @a6207770d
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onRunAnywayRun h=b038cf6d0898b730 @a6207770d
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p == "/watches" || p.hasPrefix("/watches/")                 || p.hasPrefix("/findings/"): h=569897f14eb6e2f1 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/automations/"): h=df3d8972eac1ad9c @f127f8ab
     // partial: inline stores.automations.remove(id)
@@ -70,6 +71,10 @@ extension Daemon {
             switch (m, parts.count > 1 ? parts[1] : "") {
             case ("POST", "acknowledge"):
                 let ok = await MainActor.run { SessionStores.shared?.acknowledgeRun(runID) ?? false }
+                return ControlResponse(ok ? 200 : 404, ["ok": .bool(ok)])
+            case ("POST", "run-anyway"):
+                // A run the injection screen blocked, run anyway (the user's waiver).
+                let ok = await MainActor.run { SessionStores.shared?.automationEngine?.runAnyway(runID) ?? false }
                 return ControlResponse(ok ? 200 : 404, ["ok": .bool(ok)])
             case ("GET", "transcript"):
                 guard let data = try? Data(contentsOf: AutomationRunArchive.transcriptURL(for: runID)) else {

@@ -103,3 +103,15 @@ final class TranscriptSearchIndex {
     // @port-skip linux-only: stand-in (nothing is saved on Linux)
     func forget(_ id: UUID) {}
 }
+
+/// No "This Mac" on a server (macOS: LocalMachine.swift, the Mac's own
+/// agents beside its VMs): every attached machine shows its own name.
+// @port-skip linux-only: stand-in for LocalMachineHost (no unsandboxed local machine on the server)
+@MainActor
+final class LocalMachineHost {
+    static let shared = LocalMachineHost()
+    // @port-skip linux-only: see LocalMachineHost
+    static var displayName: String { NSLocalizedString("This Mac", comment: "the local Mac as a machine") }
+    // @port-skip linux-only: see LocalMachineHost
+    func isThisMac(_ id: UUID) -> Bool { false }
+}

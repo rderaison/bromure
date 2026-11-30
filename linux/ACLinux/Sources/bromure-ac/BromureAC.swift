@@ -86,7 +86,7 @@ struct Daemon: AsyncParsableCommand {
 
     // partial: the systemd user service (not an NSApplication): the control socket (inherited from systemd) and SIGTERM/SIGINT through DispatchSource to Daemon.shutdown
     // @port Run.run() h=9e6fb971a835c20c @d3ebbda2
-    // @port ACAppDelegate.startControlSocket() h=28ec5dbb75f3adb6 @d3ebbda2
+    // @port ACAppDelegate.startControlSocket() h=20105dbaabcdf0eb @a6207770d
     // @port ACAppDelegate.installCleanupSignalHandlers() h=7476028d960792d2 @d3ebbda2
     func run() async throws {
         // Before anything spawns threads that inherit the mask.
@@ -103,6 +103,12 @@ struct Daemon: AsyncParsableCommand {
         // every write to a socket whose peer is gone would SIGPIPE (macOS
         // sets SO_NOSIGPIPE per socket; Linux has no such option).
         signal(SIGPIPE, SIG_IGN)
+        // One daemon per user: taken before it adopts a VM or binds a socket
+        // (Finding CWE-362: a second one replaced the first's control socket).
+        guard try SocketOwnership.claimDaemon(runtimeDir: config.runtimeDir, controlSocket: config.controlSocketPath,
+                                              inherited: inherited != nil) else {
+            throw CLIError("another bromure-ac daemon is already running for this user (\(config.runtimeDir))")
+        }
         let daemon = try await ACLinux.Daemon.start(config)
         let server = try await ControlServer.start(path: config.controlSocketPath, inherited: inherited,
                                                    peers: config.controlPeers) { req in await daemon.handle(req) }

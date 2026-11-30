@@ -69,7 +69,8 @@ public final class ControlServer: Sendable {
             let dir = (path as NSString).deletingLastPathComponent
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            unlink(path)
+            // A previous run's socket goes; a live one (another daemon's) never.
+            guard SocketOwnership.clearStale(path) else { throw MachineError.socketInUse(path) }
         }
         let me = peers
         let bootstrap = ServerBootstrap(group: group)

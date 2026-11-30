@@ -139,7 +139,7 @@ extension Daemon {
     /// The credential half: the policies, the plan and swap map, and the
     /// guest's files, as the launch stages them, with the map merged.
     // partial: no PII model download, fusion, or 1Password error prompt (not on Linux yet)
-    // @port ACAppDelegate.pushLiveCredentials(for: Profile, terminalDefaults: TerminalAppDefaults, sandbox: UbuntuSandboxVM?) h=ee4f0331d681e11d @d7bd69f51
+    // @port ACAppDelegate.pushLiveCredentials(for: Profile, terminalDefaults: TerminalAppDefaults, sandbox: UbuntuSandboxVM?) h=8a577941c2a48ad7 @a6207770d
     // @port SessionDisk.refreshMetadataShare(profile: Profile, tokenPlan: SessionTokenPlan?) h=5b64b7f1093111b6 @e81ff085
     // @port UbuntuSandboxVM.applyEgressPolicy(_: EgressPolicy?) h=871ee8ef54b551a8 @132bb730
     @discardableResult
