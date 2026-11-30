@@ -38,6 +38,12 @@ contextBridge.exposeInMainWorld('bromureElectron', {
   windowControl: (a: string) => ipcRenderer.send('win', a),
   onWindowState: (cb: any) => ipcRenderer.on('win:state', (_e, s) => cb(s)),
   saveFile: (name: string, data: Uint8Array) => ipcRenderer.invoke('save-file', name, data),
+  saveStream: {
+    open: (name: string) => ipcRenderer.invoke('save:open', name),
+    write: (id: number, data: Uint8Array) => ipcRenderer.invoke('save:write', id, data),
+    close: (id: number) => ipcRenderer.invoke('save:close', id),
+    abort: (id: number) => ipcRenderer.invoke('save:abort', id),
+  },
   setTitle: (t: string) => ipcRenderer.send('set-title', t),
   // The network tunnel: Linux only (the helper and forwarder are Linux
   // programs); the renderer hides the toggle when this is absent.
