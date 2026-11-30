@@ -498,11 +498,13 @@ public final class SecurityTimeline {
     nonisolated static func recoverJournal(in directory: URL) {
         // One recovery at a time: the app and a headless agent launching
         // together would both log a dead run's journal.
+        // Not without it: the journals stay for the next launch.
         let lockFD = open(directory.appendingPathComponent("repeats.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        if lockFD >= 0 {
-            while flock(lockFD, LOCK_EX) != 0 && errno == EINTR {}
+        guard lockFD >= 0 else { return }
+        defer { close(lockFD) }
+        while flock(lockFD, LOCK_EX) != 0 {
+            guard errno == EINTR else { return }
         }
-        defer { if lockFD >= 0 { close(lockFD) } }
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
             .filter { $0.hasPrefix(journalPrefix) }
         for name in names {
