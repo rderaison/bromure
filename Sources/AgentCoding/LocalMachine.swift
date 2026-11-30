@@ -66,6 +66,9 @@ final class LocalMachineHost {
         set {
             UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
             if newValue { start() } else { stop() }
+            // Which attached machine is This Mac follows it (`isThisMac`),
+            // whether or not the state changed.
+            onChange?()
         }
     }
 
@@ -120,7 +123,20 @@ final class LocalMachineHost {
             .flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
-    func isThisMac(_ id: UUID) -> Bool { machineID == id }
+    /// Whether the attached machine `id` is This Mac -- the feature's own
+    /// row and actions. Only while the feature is on: the host-id is shared
+    /// with a standalone Bromure Sidecar, and with This Mac off one that
+    /// attached took This Mac's row -- Manage Agents asked to turn This Mac
+    /// on instead of opening its agents, and Turn Off only wrote the off
+    /// preference, leaving it attached (Finding: "Standalone Sidecar is
+    /// treated as disabled This Mac"). Off, it's another attached machine,
+    /// managed through its own connection. On, a standalone one serving the
+    /// Mac (`external`) is This Mac, as designed.
+    func isThisMac(_ id: UUID) -> Bool { Self.isThisMac(id, machineID: machineID, enabled: enabled) }
+
+    nonisolated static func isThisMac(_ id: UUID, machineID: UUID?, enabled: Bool) -> Bool {
+        enabled && machineID == id
+    }
 
     // MARK: Lifecycle
 
