@@ -132,7 +132,7 @@ struct StatusHookQueueTests {
 
     @Test("the host no longer asks the guest for a done's branch by window index")
     func noLateLookup() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let ac = try String(contentsOf: root.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
         let fn = try #require(ac.range(of: "private func finishAgentTurn("))
