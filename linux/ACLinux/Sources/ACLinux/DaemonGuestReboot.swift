@@ -38,7 +38,7 @@ extension Daemon {
     /// as a reboot (a `--rm` workspace survives it) until the boot is done.
     // @port ACAppDelegate.relaunchAfterGuestReboot(_: Profile.ID) h=a54abd48d1aae658 @4bd8405e
     // partial: a cold start() after the stop's teardown (plan bridges, browser VM, ports); no pane, overlay or native terminals
-    // @port ACAppDelegate.relaunchVM(in: SessionPane) h=2bd20bee077c23b3 @a6207770d
+    // @port ACAppDelegate.relaunchVM(in: SessionPane) h=7b5f7e5c1a45638e @70394ddf0
     func relaunchAfterGuestReboot(_ id: String) async {
         defer { rebooting.remove(id); stopsDuringReboot.remove(id) }
         for _ in 0..<200 where live[id] != nil || stopping[id] != nil {

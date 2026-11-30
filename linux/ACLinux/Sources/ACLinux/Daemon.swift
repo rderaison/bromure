@@ -318,10 +318,6 @@ public actor Daemon {
     var pauseHolds: [String: Int] = [:] { didSet { publishSentryRunState() } }
     /// The one-shot wake at the soonest timed firewall rule's expiry (DaemonFirewall.swift).
     var firewallExpiryTask: Task<Void, Never>?
-    /// The "until the workspace stops" rules given a workspace while it
-    /// wasn't running, by rule: meant for its next boot, which keeps those
-    /// -- only those (macOS: FirewallSweep.untilStopForNextBoot).
-    var untilStopForNextBoot: [UUID: Set<String>] = [:]
     /// VMs whose watchdog Release waits for the other questions holding them.
     var releaseWhenFree: Set<String> = []
     /// VMs whose watchdog question is up.
@@ -695,7 +691,7 @@ public actor Daemon {
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/agent-sessions/worktree-open"), ("POST", "/agent-sessions/worktree-discard"): h=3df772160cb4d8e1 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/agent-sessions/switchboard"): h=79ec264d6a0b2a2e @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/agent-sessions/start"): h=36622910b9e35c75 @f127f8ab
-    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", let p) where p.hasPrefix("/agent-sessions/"): h=e5f56afde0f1a875 @a6207770d
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", let p) where p.hasPrefix("/agent-sessions/"): h=6e93bc54d13b28c6 @70394ddf0
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / default: h=be4becd88b5244ad @f127f8ab
     // partial: router calls daemon functions directly; none of the debug UI command's fixtures (seed-board-demo, seed-hub-demo…) or window actions
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) h=219806c1d3839428 @a6207770d
@@ -1539,7 +1535,7 @@ public actor Daemon {
     // @port ACAppDelegate.whileHoldingDisk(_: Profile.ID, _: ()async->Void) h=66286a4f5ecf53b6 @d3ebbda2
     // partial: start, launch and launchVM. No model-download gate (MLX), no window/pane, no virtiofs home migration
     // partial: no base-image chooser on Linux, so a workspace's baseImageUpgradeAcceptedFor (set by macOS's chooser) isn't acted on here: the drift offer only skips it
-    // @port ACAppDelegate.launch(_: Profile, detached: Bool, freshBootFallback: Bool, remoteInitiated: Bool, preflightResolved: Bool, unattended: Bool, quiet: Bool, kimiProvisioned: Bool) h=e3c4bc21b159df70 @a6207770d
+    // @port ACAppDelegate.launch(_: Profile, detached: Bool, freshBootFallback: Bool, remoteInitiated: Bool, preflightResolved: Bool, unattended: Bool, quiet: Bool, kimiProvisioned: Bool) h=167de0670a06bc2f @70394ddf0
     // partial: the `starting` set (starting.insert) instead of BootsInFlight.begin
     // @port BootsInFlight.begin(_: UUID) h=2184acaea508c831 @22b7d4bb
     // partial: defer { starting.remove } in start
@@ -1971,7 +1967,11 @@ public actor Daemon {
         // No VM of it runs now: an until-stop rule still on was left by one
         // that's gone (Finding CWE-693), but those given for this boot.
         if rec.registration != true, rec.kube == nil, !rec.managed, let pid = UUID(uuidString: rec.id) {
-            endStaleUntilStopRules(booting: pid)
+            // Its grants' lock out of reach, or the grants stuck on disk: no
+            // boot, rather than one with rules nobody could check (Finding
+            // CWE-362, "Next-boot grant updates run without a lock when lock
+            // acquisition fails").
+            try endStaleUntilStopRules(booting: pid)
         }
         let raw = rec.managed ? nil : existingProfile(for: rec)
         let staged = await launchProfile(for: rec, mcpTokens: true)

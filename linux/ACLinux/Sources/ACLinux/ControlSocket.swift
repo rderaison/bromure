@@ -121,11 +121,12 @@ public final class ControlServer: Sendable {
 
     /// Reason phrases. Differs from macOS on purpose for 409, which macOS
     /// sends as "OK" (it has no case for it).
-    // @port ACAutomationServer.httpStatusText(_: Int) h=52b402e5982ff7be @7dd92fdf
+    // @port ACAutomationServer.httpStatusText(_: Int) h=dfa6bceb315533bf @70394ddf0
     static func httpStatusText(_ status: Int) -> String {
         switch status {
         case 200: return "OK"
         case 201: return "Created"
+        case 202: return "Accepted"
         case 400: return "Bad Request"
         case 403: return "Forbidden"
         case 404: return "Not Found"

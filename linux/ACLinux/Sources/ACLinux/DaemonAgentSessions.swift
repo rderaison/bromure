@@ -197,7 +197,7 @@ extension Daemon {
     }
 
     /// `POST /agent-sessions/start` and `POST /agent-sessions/<id>/<action>`.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=25776f7d765bab78 @a6207770d
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=98d63e5f8e65e8e0 @70394ddf0
     // partial: the "read" action, incl. attached-machine branch
     // @port ACAppDelegate.markSessionRead(_: UUID, upTo: Int?) h=faf9f887be5a3588 @d3ebbda2
     func agentSessionCommand(_ id: UUID?, _ action: String, _ body: JSONValue) async -> ControlResponse {
@@ -205,7 +205,7 @@ extension Daemon {
         // "send" waits for the typing (in, refused, or queued for a busy prompt).
         if let sid = id, action == "send" {
             let r = await agentSessionSend(sid, doc)
-            return ControlResponse(r["error"] == nil ? 200 : 400, JSONValue(foundation: r) ?? .object([:]))
+            return ControlResponse(SwitchboardEngine.httpStatus(r), JSONValue(foundation: r) ?? .object([:]))
         }
         // Hermes with no model set up: refused, whichever client asks (an
         // older one doesn't grey it out).
@@ -254,6 +254,12 @@ extension Daemon {
             case (_?, "send"):
                 // Answered by agentSessionSend (it waits for the typing).
                 return ["error": "send is async"]
+            case (_?, "send-status"):
+                // {op}: a send answered "pending" -- where it is now.
+                guard let op = (doc["op"] as? String).flatMap(UUID.init(uuidString:)),
+                      let status = stores.switchboardEngine?.sendStatus(op)
+                else { return ["error": "unknown send"] }
+                return SwitchboardEngine.endpointReply(status, op: op)
             case (let sid?, "keys"):
                 // {keys: [...]}: named keys only (SwitchboardEngine.allowedKeys).
                 guard let s = store.session(sid) else { return ["error": "unknown session"] }
@@ -391,14 +397,15 @@ extension Daemon {
                 return ["error": "unknown action \(action)"]
             }
         }
-        return ControlResponse(r["error"] == nil ? 200 : 400, JSONValue(foundation: r) ?? .object([:]))
+        // (`send-status` for a send still pending: 202, as the send was.)
+        return ControlResponse(SwitchboardEngine.httpStatus(r), JSONValue(foundation: r) ?? .object([:]))
     }
 
     /// `POST /agent-sessions/<id>/send {text}`: typed into the live prompt
     /// (long text lands in the session's inbox with a pointer), or a resume
     /// with it. The reply says which -- typed, queued for a busy prompt,
     /// resumed -- or why not; never "ok" for a send that didn't happen.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionSend h=132a1595a603e1cc @a6207770d
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionSend h=d5f6936888b78740 @70394ddf0
     func agentSessionSend(_ sid: UUID, _ body: [String: Any]) async -> [String: Any] {
         guard let text = body["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
         let found: (AgentSession, SwitchboardEngine)?? = await MainActor.run {
@@ -407,17 +414,11 @@ extension Daemon {
         }
         guard let found else { return ["error": "unknown session"] }
         guard let (s, sb) = found else { return ["error": "no session host"] }
-        do {
-            switch try await sb.send(s, text, settle: SwitchboardEngine.endpointSendSettle) {
-            case .typed: return ["ok": true, "delivery": "typed"]
-            case .queued: return ["ok": true, "delivery": "queued"]
-            case .resumed: return ["ok": true, "delivery": "resumed"]
-            }
-        } catch SwitchboardEngine.ActError.refused(let why) {
-            return ["error": why]
-        } catch {
-            return ["error": error.localizedDescription]
-        }
+        // Within the clients' receive timeout, whatever the send waits on
+        // (an inbox write, the typing): past it, "pending" and the id
+        // `send-status` answers for -- never a timeout to retry on.
+        let (op, status) = await sb.send(s, text, within: SwitchboardEngine.endpointSendBudget)
+        return SwitchboardEngine.endpointReply(status, op: op)
     }
 
     /// `GET /agent-sessions/<id>/transcript`: the readable transcript

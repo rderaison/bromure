@@ -589,6 +589,8 @@ final class LinuxSessionHost: AgentSessionHost {
     /// (unattendedLaunchRefusal) until the next attempt.
     // partial: records launchRefusals[id] + stderr when a boot fails
     // @port ACAppDelegate.refuseUnattendedLaunch(_: Profile, _: String) h=56323227c6445fc0 @d3ebbda2
+    // partial: no alert on a server, attended or not: every failed boot is recorded and logged
+    // @port ACAppDelegate.reportLaunchFailure(_: Profile, _: Error, unattended: Bool) h=de870a6e6d922dea @70394ddf0
     func boot(_ id: UUID, unattended: Bool = false) {
         launchRefusals[id] = nil
         Task { @MainActor [weak self, weak daemon] in
