@@ -905,6 +905,9 @@ struct ProfileEditorView: View {
     private var visibleCategories: [EditorCategory] {
         EditorCategory.allCases.filter { c in
             #if os(macOS)
+            // Client only runs no agent here: This Mac's switch isn't offered
+            // (the client-only menu's "Set Up Agents on This Mac…" leaves it).
+            if c == .thisMac && ClientOnlyMode.isOn { return false }
             return (c != .automation && c != .thisMac) || isLocalPreferences
             #else
             // iOS editor is always remote: this-machine Automation + Models panes

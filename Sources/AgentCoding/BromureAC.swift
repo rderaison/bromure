@@ -8843,6 +8843,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             self.installTask = nil
             initProgress.stop()
             initProgress.isRunning = false
+            // Client only's "Set Up Agents on This Mac…" cancelled: still client
+            // only, which has no home here -- the window just closes, and
+            // windowWillClose turns off the This Mac it may have turned on.
+            if ClientOnlyMode.isOn, onboarding != nil { return true }
             if imageManager.hasBaseImage {
                 // The previous base image is still usable — drop the installer
                 // window and return to the unified home.
@@ -9138,6 +9142,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         if win === mainWindow {
             mainWindow = nil
+            // Client only's "Set Up Agents on This Mac…" left unfinished: still
+            // client only (only finishing leaves it), so This Mac, which the
+            // wizard may have turned on, goes off again.
+            if ClientOnlyMode.isOn, onboarding != nil {
+                onboarding?.agentsModel?.stopPolling()
+                onboarding = nil
+                LocalMachineHost.shared.endForClientOnly()
+            }
             updateActivationPolicy()
             quitIfNothingLeft(closing: win)
             return
@@ -14615,6 +14627,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     @MainActor func enterClientOnlyMode() {
         AppLog.stamp("client only: chosen in the wizard")
         ClientOnlyMode.isOn = true
+        // Nothing runs here in client only -- This Mac neither. The wizard
+        // turns it on when "Directly on this Mac" is chosen; going Back and
+        // choosing client only left its Sidecar up, and the flag started it
+        // again at every launch (Finding CWE-693, "Client-only transition
+        // leaves This Mac Sidecar running").
+        LocalMachineHost.shared.endForClientOnly()
         if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
