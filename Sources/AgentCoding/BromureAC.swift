@@ -6309,6 +6309,25 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             guard let self, let s = self.agentSessionStore.session(id) else { return nil }
             return await self.agentSessionEngine.gitState(profileID: s.profileID, cwd: s.cwd)
         }
+        server.onAgentSessionSend = { [weak self] sid, body in
+            // {text}: typed into the live prompt (long text lands in the
+            // session's inbox with a pointer), or a resume with it. The
+            // reply says which -- typed, queued for a busy prompt, resumed --
+            // or why not; never "ok" for a send that didn't happen.
+            guard let self, let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
+            guard let text = body["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
+            do {
+                switch try await self.switchboardEngine.send(s, text, settle: SwitchboardEngine.endpointSendSettle) {
+                case .typed: return ["ok": true, "delivery": "typed"]
+                case .queued: return ["ok": true, "delivery": "queued"]
+                case .resumed: return ["ok": true, "delivery": "resumed"]
+                }
+            } catch SwitchboardEngine.ActError.refused(let why) {
+                return ["error": why]
+            } catch {
+                return ["error": error.localizedDescription]
+            }
+        }
         server.onAgentSessionCommand = { [weak self] id, action, body in
             MainActor.assumeIsolated {
                 guard let self else { return ["error": "no app"] }
@@ -6359,14 +6378,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     guard let cid = self.switchboardEngine.ensureSwitchboard(preferred: preferred, remotely: true)
                     else { return ["error": "no workspace to run the Switchboard in"] }
                     return ["ok": true, "id": cid.uuidString]
-                case (let sid?, "send"):
-                    // {text}: typed into the live prompt (long text lands in
-                    // the session's inbox with a pointer), or a resume with it.
-                    guard let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
-                    guard let text = body["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
-                    let engine = self.switchboardEngine
-                    Task { try? await engine.send(s, text) }
-                    return ["ok": true]
+                case (_?, "send"):
+                    // Answered by onAgentSessionSend (it waits for the typing).
+                    return ["error": "send is async"]
                 case (let sid?, "keys"):
                     // {keys: [...]}: named keys only (SwitchboardEngine.allowedKeys).
                     guard let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }

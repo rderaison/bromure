@@ -171,6 +171,9 @@ final class ACAutomationServer {
     /// POST /agent-rooms/{action} (id nil) or /agent-rooms/{id}/{action}.
     var onAgentRoomCommand: ((_ id: UUID?, _ action: String, _ body: [String: Any]) -> [String: Any])?
     var onAgentSessionCommand: ((_ id: UUID?, _ action: String, _ body: [String: Any]) -> [String: Any])?
+    /// POST /agent-sessions/{id}/send, answered once the message was typed,
+    /// queued for a busy prompt, or refused.
+    var onAgentSessionSend: ((_ sessionID: UUID, _ body: [String: Any]) async -> [String: Any])?
     var onAgentSessionTranscript: ((_ id: UUID) async -> Data?)?
     /// GET /agent-sessions/{id}/pending → what the session waits on.
     var onAgentSessionPending: ((_ id: UUID) async -> [String: Any]?)?
@@ -1518,6 +1521,21 @@ final class ACAutomationServer {
             guard let sid = parts.first.flatMap({ $0.removingPercentEncoding })
                 .flatMap(UUID.init(uuidString:)), parts.count > 1 else {
                 sendResponse(fd: fd, status: 400, body: ["error": "Bad session id or action"]); return
+            }
+            // "send" waits for the typing (whether it went in, was refused,
+            // or waits for a busy prompt): async, the reply once it's known.
+            if parts[1] == "send", let send = onAgentSessionSend {
+                let semaphore = DispatchSemaphore(value: 0)
+                var r: [String: Any] = ["error": "not handled"]
+                DispatchQueue.main.async {
+                    Task { @MainActor in
+                        r = await send(sid, bodyJSON)
+                        semaphore.signal()
+                    }
+                }
+                semaphore.wait()
+                sendResponse(fd: fd, status: r["error"] == nil ? 200 : 400, body: r)
+                return
             }
             let r = DispatchQueue.main.sync {
                 self.onAgentSessionCommand?(sid, parts[1], bodyJSON) ?? ["error": "no handler"]
