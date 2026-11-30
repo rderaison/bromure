@@ -685,12 +685,20 @@ final class ScheduledAutomationStore {
     }
 
     /// The events the user chose to run anyway, not fired since: key → the
-    /// digest of the prompt the screen refused.
+    /// digest of the prompt the screen refused, the LATEST approval's. An
+    /// item edited after a Run Anyway is screened (and blocked) again, and
+    /// run anyway again: both waivers are in the history, newest first, and
+    /// the last one visited used to win -- the older text's digest, so the
+    /// edited item was blocked again however often it was approved (Finding
+    /// CWE-670, "An older waiver overrides a newer Run Anyway approval for
+    /// the same item"). The newest record's, then: an item's next card only
+    /// comes once its last was run anyway (a blocked one holds its key), so
+    /// the newest waived run is the latest approval -- with no clock to ask.
     func screenWaivers(for automationID: UUID) -> [String: String] {
         let handled = handledItemKeys(for: automationID)
         var out: [String: String] = [:]
-        for r in runs(for: automationID) where r.runAnywayAt != nil {
-            guard let k = r.itemKey, let d = r.screenedDigest, !handled.contains(k) else { continue }
+        for r in runs(for: automationID) where r.runAnywayAt != nil {   // newest first
+            guard let k = r.itemKey, let d = r.screenedDigest, !handled.contains(k), out[k] == nil else { continue }
             out[k] = d
         }
         return out
