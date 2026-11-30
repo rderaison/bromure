@@ -1,16 +1,20 @@
 """CWE-59: what the root OpenVPN and WireGuard agents restore over the
 system resolver never sits in world-writable /tmp/bromure, and a planted
-symlink is neither written through nor read.
+symlink is neither written through nor read. CWE-668: those backups live
+on the /run tmpfs, so restoring them over /etc must not rely on a rename
+across filesystems.
 
 Run: python3 -B -m unittest discover -s Tests/GuestGraphicsTests -p "test_vpn_agent_state*" -v
 """
 
+import errno
 import importlib.util
 import os
 from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +93,37 @@ class VPNAgentStateTests(unittest.TestCase):
                 # Restored files stay readable by dnsmasq and resolver users.
                 self.assertEqual(stat.S_IMODE(box.resolv.stat().st_mode), 0o644)
                 self.assertEqual(stat.S_IMODE(box.upstream.stat().st_mode), 0o644)
+
+    def test_restore_works_when_backups_are_on_another_filesystem(self):
+        # In the guest STATE_DIR is on the /run tmpfs and /etc on the root
+        # disk: a rename between them fails with EXDEV. Model that by
+        # refusing any rename that changes directory.
+        real_replace, real_rename = os.replace, os.rename
+
+        def same_dir_only(real):
+            def move(src, dst, *args, **kwargs):
+                if os.path.dirname(os.path.abspath(src)) != os.path.dirname(os.path.abspath(dst)):
+                    raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), src)
+                return real(src, dst, *args, **kwargs)
+            return move
+
+        for name, agent in AGENTS.items():
+            with self.subTest(agent=name), tempfile.TemporaryDirectory() as directory, \
+                    Sandbox(agent, directory) as box, \
+                    mock.patch("os.replace", same_dir_only(real_replace)), \
+                    mock.patch("os.rename", same_dir_only(real_rename)):
+                agent.apply_vpn_dns(["10.8.0.1"])
+                self.assertIn("10.8.0.1", box.resolv.read_text())
+                agent.restore_dns()
+                self.assertEqual(box.resolv.read_text(), "nameserver 10.0.2.3\n")
+                self.assertEqual(box.upstream.read_text(), "nameserver 10.0.2.3\n")
+                self.assertEqual(stat.S_IMODE(box.resolv.stat().st_mode), 0o644)
+                self.assertEqual(stat.S_IMODE(box.upstream.stat().st_mode), 0o644)
+                # Backups are consumed and no temporary file is left in /etc.
+                self.assertFalse(Path(agent.RESOLV_CONF_BACKUP).exists())
+                self.assertFalse(Path(agent.DNSMASQ_UPSTREAM_BACKUP).exists())
+                self.assertEqual(sorted(p.name for p in box.resolv.parent.iterdir()),
+                                 ["resolv.conf", "upstream.conf"])
 
     def test_planted_backup_symlink_is_replaced_not_followed(self):
         for name, agent in AGENTS.items():

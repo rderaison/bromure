@@ -38,6 +38,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -96,6 +97,33 @@ def _write_private(path, text, mode=0o600):
     os.fchmod(fd, mode)  # exactly ``mode``, whatever the umask
     with os.fdopen(fd, "w") as f:
         f.write(text)
+
+
+def _restore_file(backup, dest, mode=0o644):
+    """Put ``backup`` back at ``dest``. The backup sits in STATE_DIR on
+    the /run tmpfs and ``dest`` on the root disk, so renaming it over
+    would fail with EXDEV: copy it into a private temporary file beside
+    ``dest``, rename that over ``dest``, and drop the backup only once
+    it is in place."""
+    fd = os.open(backup, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        data = f.read()
+    tfd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest),
+                                prefix="." + os.path.basename(dest) + ".")
+    try:
+        with os.fdopen(tfd, "wb") as f:  # 0600 until complete
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            os.fchmod(f.fileno(), mode)
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.unlink(backup)
 
 
 def log(msg):
@@ -252,14 +280,14 @@ def restore_dns():
     """Restore original DNS config after VPN teardown."""
     if os.path.isfile(RESOLV_CONF_BACKUP):
         try:
-            os.replace(RESOLV_CONF_BACKUP, RESOLV_CONF)
+            _restore_file(RESOLV_CONF_BACKUP, RESOLV_CONF)
             log("resolv.conf restored")
         except OSError as e:
             log(f"restore_dns: resolv.conf restore failed: {e}")
 
     if os.path.isfile(DNSMASQ_UPSTREAM_BACKUP):
         try:
-            os.replace(DNSMASQ_UPSTREAM_BACKUP, DNSMASQ_UPSTREAM)
+            _restore_file(DNSMASQ_UPSTREAM_BACKUP, DNSMASQ_UPSTREAM)
             run("pkill -HUP -x dnsmasq", quiet=True)
             log("dnsmasq upstream restored")
         except OSError as e:
