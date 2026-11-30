@@ -1,0 +1,103 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+/// Finding CWE-778: "Buffered security timeline repeats disappear on an
+/// unclean exit". A folded repeat waits up to five seconds in memory to go
+/// down as one line, and only a normal quit flushed it: a crash, a force
+/// quit or a power cut lost those repeats from the audit log. Now the held
+/// repeats are journaled as they come, and the next launch logs what of the
+/// journal the log lacks.
+@Suite("Security Timeline: held repeats survive an unclean exit")
+@MainActor
+struct SecurityTimelineRepeatJournalTests {
+    let pid = UUID()
+
+    private func tempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-jrn-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func event(_ t: Date, _ condition: String, key: String? = nil) -> SecurityTimeline.Event {
+        var e = SecurityTimeline.Event(time: t, engine: "Firewall", condition: condition, decision: "allowed",
+                                       kind: .allowed, profileID: pid)
+        e.coalesceKey = key
+        return e
+    }
+
+    private func journal(_ dir: URL) -> URL { dir.appendingPathComponent(SecurityTimeline.journalName) }
+
+    /// A row and `n` repeats of it, the repeats left held (no flush, no quit).
+    private func busy(_ tl: SecurityTimeline, repeats n: Int, at now: Date) {
+        tl.append(event(now.addingTimeInterval(-100), "api.example.com:443", key: "egress_allow|x"))
+        for i in 0..<n { tl.append(event(now.addingTimeInterval(-99 + Double(i)), "api.example.com:443", key: "egress_allow|x")) }
+        tl.waitForDisk()
+    }
+
+    @Test("repeats held when the app dies come back at the next launch, counted")
+    func crashKeepsRepeats() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let tl = SecurityTimeline(directory: dir)
+        busy(tl, repeats: 40, at: Date())
+        #expect(FileManager.default.fileExists(atPath: journal(dir).path), "the held repeats weren't journaled")
+        // Without the journal the log has only the first line: the 40 are gone.
+        #expect(SecurityTimeline.load(from: dir, limit: 5000, after: 0).first?.count == nil)
+
+        // The app dies here: no flush. The next launch (this pid's journal is
+        // a previous run's to it) logs them.
+        let next = SecurityTimeline(directory: dir)
+        #expect(next.events.count == 1)
+        #expect(next.events.first?.count == 41)
+        #expect(!FileManager.default.fileExists(atPath: journal(dir).path))
+        // In the log now, not just in memory: a third launch finds them too.
+        #expect(SecurityTimeline.load(from: dir, limit: 5000, after: 0).first?.count == 41)
+    }
+
+    @Test("a crash after the repeats were written but before the journal went counts them once")
+    func crashAfterWrite() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let tl = SecurityTimeline(directory: dir)
+        busy(tl, repeats: 7, at: Date())
+        let left = try Data(contentsOf: journal(dir))
+        tl.flushForQuit()
+        #expect(!FileManager.default.fileExists(atPath: journal(dir).path), "a normal write leaves no journal")
+        try left.write(to: journal(dir))            // as if it died before removing it
+        let next = SecurityTimeline(directory: dir)
+        #expect(next.events.first?.count == 8)
+        #expect(!FileManager.default.fileExists(atPath: journal(dir).path))
+    }
+
+    @Test("the journal follows the count, and empties when they're written")
+    func journalFollows() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let tl = SecurityTimeline(directory: dir)
+        let now = Date()
+        busy(tl, repeats: 3, at: now)
+        func journaledCount() throws -> Int? {
+            let line = try Data(contentsOf: journal(dir)).split(separator: 0x0A).first.map { Data($0) }
+            return line.flatMap(SecurityTimeline.event(fromLine:))?.count
+        }
+        #expect(try journaledCount() == 3)
+        tl.append(event(now.addingTimeInterval(-50), "api.example.com:443", key: "egress_allow|x"))
+        tl.waitForDisk()
+        #expect(try journaledCount() == 4)
+        // A new row writes the held repeats first; the journal goes with them.
+        tl.append(event(now.addingTimeInterval(-40), "denied b"))
+        tl.waitForDisk()
+        #expect(!FileManager.default.fileExists(atPath: journal(dir).path))
+    }
+
+    @Test("another running process's journal is its own: left alone")
+    func liveProcessJournal() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        // launchd's pid: alive, and not ours.
+        let other = dir.appendingPathComponent(SecurityTimeline.journalPrefix + "1")
+        var e = SecurityTimeline.repeatLine(event(Date(), "x:443", key: "k"), first: Date().addingTimeInterval(-5), count: 3)
+        e.rowID = UUID()
+        try SecurityTimeline.line(e, batch: UUID())!.write(to: other)
+        let tl = SecurityTimeline(directory: dir)
+        #expect(tl.events.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: other.path))
+    }
+}
