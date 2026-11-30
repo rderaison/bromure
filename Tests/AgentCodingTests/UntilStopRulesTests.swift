@@ -104,6 +104,6 @@ struct UntilStopRulesTests {
         #expect(!fw.contains("runningSessions[p.id] == nil"))
         // A grant counts for the next boot only when the other process
         // doesn't have the workspace open.
-        #expect(fw.contains("&& !WorkspaceLease.heldElsewhere(profileID, dir: store.profileDirectory(for: p))"))
+        #expect(fw.contains("&& !WorkspaceLease.heldElsewhere(profileID, dir: dir)"))
     }
 }
