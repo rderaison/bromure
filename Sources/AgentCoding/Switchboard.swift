@@ -822,6 +822,109 @@ final class SwitchboardEngine {
     /// composer, on its serial poll queue) isn't held long.
     nonisolated static let sendSettle: TimeInterval = 15
     nonisolated static let endpointSendSettle: TimeInterval = 3
+    /// The control endpoint's whole answer, inbox write and all, inside its
+    /// clients' 12 s: the write alone may take 20 s over a slow link, and a
+    /// client that took its timeout for a failure sent it again -- and it went
+    /// in twice (Finding CWE-400, "Long session sends can outlast the control
+    /// client's response timeout"). Past it the send goes on; the reply is its
+    /// id, to look up (`sendStatus`) instead of sending again.
+    nonisolated static let endpointSendBudget: TimeInterval = 8
+
+    /// Where a `send(_:_:within:)` stands.
+    enum SendStatus: Equatable {
+        case pending
+        case done(SendOutcome)
+        case failed(String)
+    }
+    /// The sends the endpoint answered before they finished, by id (the
+    /// latest `maxSendOps`).
+    private var sendOps: [UUID: SendStatus] = [:]
+    private var sendOpOrder: [UUID] = []
+    nonisolated static let maxSendOps = 200
+
+    func sendStatus(_ op: UUID) -> SendStatus? { sendOps[op] }
+
+    /// The control endpoint's reply for a send: typed, queued for a busy
+    /// prompt, resumed, pending (with its `op`), or why not -- never "ok"
+    /// for one that didn't happen. Pending is not "ok" either: the send may
+    /// still fail, and a client that took `ok` for delivered cleared its
+    /// draft for a message that never went in (Finding: "Pending session
+    /// sends are discarded before their final outcome is checked"). It is
+    /// answered 202 (`httpStatus`), its outcome is `send-status`'s.
+    nonisolated static func endpointReply(_ status: SendStatus, op: UUID) -> [String: Any] {
+        switch status {
+        case .done(.typed): return ["ok": true, "delivery": "typed"]
+        case .done(.queued): return ["ok": true, "delivery": "queued"]
+        case .done(.resumed): return ["ok": true, "delivery": "resumed"]
+        case .pending: return ["ok": false, "delivery": "pending", "op": op.uuidString]
+        case .failed(let why): return ["error": why]
+        }
+    }
+
+    /// The HTTP status for a session command's reply: 202 for a send still
+    /// pending (accepted, not done), 400 for an error, else 200.
+    nonisolated static func httpStatus(_ reply: [String: Any]) -> Int {
+        if reply["error"] != nil { return 400 }
+        return reply["delivery"] as? String == "pending" ? 202 : 200
+    }
+
+    private func recordSendOp(_ op: UUID, _ status: SendStatus) {
+        if sendOps.updateValue(status, forKey: op) == nil {
+            sendOpOrder.append(op)
+            if sendOpOrder.count > Self.maxSendOps { sendOps[sendOpOrder.removeFirst()] = nil }
+        }
+    }
+
+    /// `send`, answered within `budget` whatever it waits on: its status, or
+    /// `.pending` with the id it can be looked up by while it goes on. A send
+    /// that then fails says so on the Switchboard (`send_failed`), as a typing
+    /// that never went in does.
+    func send(_ s: AgentSession, _ text: String, within budget: TimeInterval,
+              settle: TimeInterval = SwitchboardEngine.endpointSendSettle) async -> (op: UUID, status: SendStatus) {
+        let op = UUID()
+        let status = await Self.bounded(within: budget, work: { [weak self] () -> SendStatus in
+            guard let self else { return .failed("No host.") }
+            do {
+                return .done(try await self.send(s, text, settle: settle))
+            } catch ActError.refused(let why) {
+                return .failed(why)
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+        }, late: { [weak self] status in
+            // Answered "pending": from here its outcome is looked up.
+            guard let self else { return }
+            self.recordSendOp(op, status)
+            if case .failed(let why) = status {
+                self.append(.sendFailed, s, "A message for \(self.label(s)) wasn't sent: \(why)", notable: true)
+            }
+        })
+        guard let status else {
+            // (Never over the outcome, should `late` have recorded it already.)
+            if sendStatus(op) == nil { recordSendOp(op, .pending) }
+            return (op, .pending)
+        }
+        return (op, status)
+    }
+
+    /// `work`'s result if it ends within `seconds`; else nil, and `late`
+    /// gets it when it does. On the main actor, both: the work's ending and
+    /// the "still going?" can't interleave, so a result is either returned
+    /// or given to `late`, never neither.
+    static func bounded<T: Sendable>(within seconds: TimeInterval,
+                                     work: @escaping @MainActor () async -> T,
+                                     late: @escaping @MainActor (T) -> Void) async -> T? {
+        let box = BoundedBox<T>()
+        let task = Task { @MainActor () -> T in
+            let v = await work()
+            box.final = v
+            if box.answered { late(v) }
+            return v
+        }
+        if let v = await result(of: task, within: seconds) ?? box.final { return v }
+        box.answered = true
+        return nil
+    }
 
     /// Say `text` to a session: typed when it's live, through a resume when
     /// it's asleep or ended. Anything beyond one short line goes to a file in
@@ -893,6 +996,9 @@ final class SwitchboardEngine {
             }
         }
     }
+
+    /// `bounded`'s state, touched only on the main actor.
+    private final class BoundedBox<T>: @unchecked Sendable { var answered = false; var final: T? }
 
     /// The first `take()` wins; every later one is false.
     private final class ResumeOnce: @unchecked Sendable {

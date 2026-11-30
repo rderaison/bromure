@@ -36,6 +36,7 @@ struct SandboxControlPeerTests {
             m.peer_cgroup_path = lambda pid: cgroups.get(pid)
             m.unit_cgroup = lambda unit: AGENTD if unit == 'bromure-agentd.service' else None
             dead = set()
+            real_pidfd_alive = m.pidfd_alive
             m.pidfd_alive = lambda fd: fd not in dead
             sup = m.Supervisor.__new__(m.Supervisor)
             sup.plan = types.SimpleNamespace(owner_uid=1000, sandbox_cgroup=SANDBOX)
@@ -98,7 +99,7 @@ struct SandboxControlPeerTests {
         #expect(out.contains("NOUNIT True True True"), Comment(rawValue: out))
     }
 
-    @Test("SO_PEERPIDFD: ESRCH is a peer that's gone, no support is unknown",
+    @Test("SO_PEERPIDFD: only ENOPROTOOPT is an old kernel; any other error is a peer that can't be pinned",
           .enabled(if: SandboxControlPeerTests.runnable))
     func peerPidfd() throws {
         let out = try run("""
@@ -110,8 +111,64 @@ struct SandboxControlPeerTests {
             print('PIDFD', m.peer_pidfd(Conn(7)) == 7,
                   m.peer_pidfd(Conn(OSError(errno.ESRCH, 'gone'))) == m.PEER_GONE,
                   m.peer_pidfd(Conn(OSError(errno.ENOPROTOOPT, 'old kernel'))) is None)
+            # Linux 6.8 on a connector that exited and was reaped: EINVAL, not
+            # ESRCH. It used to read as "old kernel" and skip the pidfd check.
+            print('REAPED', m.peer_pidfd(Conn(OSError(errno.EINVAL, 'reaped'))) == m.PEER_GONE,
+                  m.peer_pidfd(Conn(OSError(errno.EBADF, 'other'))) == m.PEER_GONE,
+                  m.peer_pidfd(Conn(-1)) == m.PEER_GONE)
             """)
         #expect(out.contains("PIDFD True True True"), Comment(rawValue: out))
+        #expect(out.contains("REAPED True True True"), Comment(rawValue: out))
+    }
+
+    @Test("a reaped connector whose pid was recycled into agentd's cgroup is refused",
+          .enabled(if: SandboxControlPeerTests.runnable))
+    func reapedRecycledPeer() throws {
+        let out = try run("""
+            installs = []
+            m.apt_install = lambda *a, **k: installs.append(a) or (0, '')
+            m.peer_credentials = lambda conn: (4242, 1000, 1000)
+            cgroups[4242] = AGENTD                 # the pid is a newcomer's now
+            class Conn:
+                sent = b''
+                def settimeout(self, t): pass
+                def getsockopt(self, *a): raise OSError(errno.EINVAL, 'reaped')
+                def sendall(self, b): Conn.sent += b
+                def recv(self, *a): raise AssertionError('read a request from a refused peer')
+            def never(*a): raise AssertionError('read a request from a refused peer')
+            m.socket.recv_fds = never
+            sup.handle_control(Conn())
+            reply = json.loads(Conn.sent.decode())
+            print('RECYCLED', reply['ok'] is False, installs == [], 'pinned' in reply['reason'])
+            """)
+        #expect(out.contains("RECYCLED True True True"), Comment(rawValue: out))
+    }
+
+    @Test("pidfd_alive fails closed: an error is not proof of life",
+          .enabled(if: SandboxControlPeerTests.runnable))
+    func pidfdAliveFailsClosed() throws {
+        let out = try run("""
+            import signal
+            def raises(e):
+                def f(*a): raise e
+                return f
+            had = getattr(signal, 'pidfd_send_signal', None)
+            signal.pidfd_send_signal = raises(ProcessLookupError())
+            gone = real_pidfd_alive(5)
+            signal.pidfd_send_signal = raises(OSError(errno.EPERM, 'odd'))
+            odd = real_pidfd_alive(5)
+            signal.pidfd_send_signal = lambda fd, sig: None
+            live = real_pidfd_alive(5)
+            # No pidfd_send_signal: poll the fd, readable once the process exited.
+            del signal.pidfd_send_signal
+            r, w = os.pipe()
+            quiet = real_pidfd_alive(r)
+            os.write(w, b'x')
+            ready = real_pidfd_alive(r)
+            if had: signal.pidfd_send_signal = had
+            print('ALIVE', gone is False, odd is False, live is True, quiet is True, ready is False)
+            """)
+        #expect(out.contains("ALIVE True True True True True"), Comment(rawValue: out))
     }
 
     @Test("a handed-on connection asking for apt_install is refused before it's read",

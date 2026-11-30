@@ -1146,7 +1146,7 @@ struct TranscriptItemView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         case .toolUse(let name, let summary, let detail):
-            ToolCallCard(name: name, summary: summary, detail: detail)
+            ToolCallCard(name: name, summary: summary, detail: detail, callID: String(item.id))
         case .todo(let title, let rows):
             TodoListView(title: title, rows: rows)
         case .agentError(let e):
@@ -1358,6 +1358,9 @@ struct ToolCallCard: View {
     let name: String
     let summary: String
     let detail: String
+    /// Which call this is (its transcript item): a file sent twice under one
+    /// name is two downloads.
+    var callID: String? = nil
 
     private var input: [String: Any] {
         guard let d = detail.data(using: .utf8),
@@ -1370,7 +1373,7 @@ struct ToolCallCard: View {
         let n = name.lowercased()
         if let display = DisplayRequest.parse(name: name, detail: detail) {
             // The display MCP: show it, not the call.
-            DisplayCard(request: display)
+            DisplayCard(request: display, sendID: callID)
         } else if isTodo(n) {
             TodoCard(input: input, intent: summary)
         } else if let (content, path) = writeParts(n) {

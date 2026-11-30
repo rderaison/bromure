@@ -34,6 +34,14 @@ final class EmbeddedHost: NSObject, NSApplicationDelegate {
     /// Run until the parent quits.
     nonisolated static func run(parent: pid_t) -> Never {
         isEmbedded = true
+        // The same long-lived sockets as the menu-bar app, whose raw writes
+        // count on SIGPIPE being ignored -- but main.swift ignores it only
+        // after the subcommands, and this is one: a client closing between
+        // its request and the reply ended This Mac with the write (Finding
+        // CWE-248, "Embedded Sidecar exits on a closed socket because SIGPIPE
+        // remains enabled"). Before anything listens or dials. (A terminal
+        // this spawns gets the default back: `PTYSpawn`.)
+        signal(SIGPIPE, SIG_IGN)
         AgentHostPaths.ensure()
         // One Sidecar per Mac: the tmux server, sessions file and control
         // socket are shared. Held from here until exit, so a standalone app

@@ -139,10 +139,6 @@ import SandboxEngine
     /// off — and the connections it allowed are cut — at that instant, not
     /// up to a sweep interval later.
     static var expiryTimer: Timer?
-    /// The "until the workspace stops" rules this process gave a workspace
-    /// while no VM of it ran anywhere, by rule: meant for its next boot,
-    /// which keeps those -- only those.
-    static var untilStopForNextBoot: [UUID: Set<String>] = [:]
 }
 
 extension ACAppDelegate {
@@ -191,10 +187,39 @@ extension ACAppDelegate {
         guard p.egressRules != text else { return .unchanged }
         let previous = p.egressRules
         p.egressRules = text
-        do { try store.update(p) } catch {
-            NSLog("[bromure-ac] firewall: couldn't save rules for \(p.name): \(error)")
-            return .failed("couldn't save the workspace's firewall rules")
+        // Given while no VM of it runs anywhere: an until-stop rule is for
+        // the next boot. Not while the other process has it open -- that
+        // VM's rule ends with it, or with the next boot if it crashed. On
+        // disk BEFORE the rules (under the grants' lock): the other
+        // process's launch reading these rules finds their grant.
+        let dir = store.profileDirectory(for: p)
+        let saved: Bool
+        // No lock, no edit: the other process may be reading and replacing
+        // these very files.
+        do { saved = try NextBootGrants.locked(dir) {
+            let idle = runningSessions[profileID] == nil && !diskInUse(profileID)
+                && !WorkspaceLease.heldElsewhere(profileID, dir: dir)
+            let before = NextBootGrants.read(dir)
+            let kept = UntilStopRules.keptForNextBoot(before, previous: previous, new: text, idle: idle)
+            // A grant this edit gives is on disk before its rule, or the
+            // rule isn't saved (`NextBootGrants.record`).
+            guard NextBootGrants.record(kept, was: before, dir) else {
+                NSLog("[bromure-ac] firewall: rules for \(p.name) not saved: couldn't record their next-boot grant")
+                return false
+            }
+            do { try store.update(p) } catch {
+                NSLog("[bromure-ac] firewall: couldn't save rules for \(p.name): \(error)")
+                if kept != before, !NextBootGrants.write(before, dir) {
+                    NSLog("[bromure-ac] firewall: couldn't restore \(p.name)'s next-boot grants")
+                }
+                return false
+            }
+            return true
+        } } catch {
+            NSLog("[bromure-ac] firewall: rules for \(p.name) not saved: \(error)")
+            return .failed("couldn't lock the workspace's firewall rules")
         }
+        guard saved else { return .failed("couldn't save the workspace's firewall rules") }
         if let i = profiles.firstIndex(where: { $0.id == profileID }) { profiles[i] = p }
         // Running: switch port + MiTM now. Only the rules are patched into the
         // session's and pane's copies (those are launch-time, model-overlaid
@@ -211,14 +236,6 @@ extension ACAppDelegate {
         // into them rule by rule instead of dropping them.
         NotificationCenter.default.post(name: .bromureFirewallRulesChanged, object: profileID,
                                         userInfo: ["rules": text, "previous": previous])
-        // Given while no VM of it runs anywhere: an until-stop rule is for
-        // the next boot. Not while the other process has it open -- that
-        // VM's rule ends with it, or with the next boot if it crashed.
-        let idle = session == nil && !diskInUse(profileID)
-            && !WorkspaceLease.heldElsewhere(profileID, dir: store.profileDirectory(for: p))
-        let kept = UntilStopRules.keptForNextBoot(FirewallSweep.untilStopForNextBoot[profileID] ?? [],
-                                                  previous: previous, new: text, idle: idle)
-        FirewallSweep.untilStopForNextBoot[profileID] = kept.isEmpty ? nil : kept
         scheduleNextFirewallExpiry()
         return .changed
     }
@@ -296,11 +313,31 @@ extension ACAppDelegate {
     /// the workspace stops" rules the last run left on (a crash, a forced
     /// quit) end -- but a workspace's the other live Bromure process has
     /// open (`UntilStopRules.atLaunch`).
+    /// A rule given while the workspace was stopped, for its next boot,
+    /// stays: the grant is on disk (`NextBootGrants`), whichever process gave it.
     @MainActor func endPreviousRunUntilStopRules() {
-        for p in profiles where UntilStopRules.mayHaveUntilStop(p.egressRules) {
-            let elsewhere = WorkspaceLease.heldElsewhere(p.id, dir: store.profileDirectory(for: p))
-            if let text = UntilStopRules.atLaunch(p.egressRules, heldElsewhere: elsewhere) {
-                commitFirewallRules(text, profileID: p.id)
+        for p in profiles {
+            let dir = store.profileDirectory(for: p)
+            // No lock: this workspace's sweep waits for its boot, which
+            // ends what's left on regardless (`endStaleUntilStopRules`).
+            do { try NextBootGrants.locked(dir) {
+                // The rules as saved now, not as loaded a moment ago: a grant
+                // the other process saved since is in them, and the commit
+                // below must not write the copy without it back.
+                var rules = p.egressRules
+                if let fresh = UntilStopRules.savedRules(dir), fresh != rules,
+                   let i = profiles.firstIndex(where: { $0.id == p.id }) {
+                    profiles[i].egressRules = fresh
+                    rules = fresh
+                }
+                guard UntilStopRules.mayHaveUntilStop(rules) else { return }
+                let elsewhere = WorkspaceLease.heldElsewhere(p.id, dir: dir)
+                if let text = UntilStopRules.atLaunch(rules, heldElsewhere: elsewhere,
+                                                      keep: NextBootGrants.read(dir)) {
+                    commitFirewallRules(text, profileID: p.id)
+                }
+            } } catch {
+                NSLog("[bromure-ac] firewall: launch sweep of \(p.name) deferred to its boot: \(error)")
             }
         }
     }
@@ -308,15 +345,27 @@ extension ACAppDelegate {
     /// A boot holding the workspace's lease: an until-stop rule left on by
     /// a VM that's gone ends, in the saved rules and in `profile` (what the
     /// boot applies) -- unless it was given for this boot.
-    @MainActor func endStaleUntilStopRules(booting profile: inout Profile) {
-        let keep = FirewallSweep.untilStopForNextBoot.removeValue(forKey: profile.id) ?? []
-        if let saved = profiles.first(where: { $0.id == profile.id }),
-           let text = UntilStopRules.atBoot(saved.egressRules, keep: keep) {
-            commitFirewallRules(text, profileID: profile.id)
+    ///
+    /// Throws, changing nothing, and the boot is refused: `LockFailed` when
+    /// the grants' lock can't be taken (which rules this boot may keep can't
+    /// be known then, nor the outcome saved without racing the other
+    /// process); `ConsumeFailed` when the grants can't be taken off disk
+    /// (kept for this boot and left there, they'd be honored again by a
+    /// launch or boot after a crash).
+    @MainActor func endStaleUntilStopRules(booting profile: inout Profile) throws {
+        let dir = store.profileDirectory(for: profile)
+        let id = profile.id
+        let keep: Set<String> = try NextBootGrants.locked(dir) {
+            let keep = NextBootGrants.read(dir)
+            // This boot takes them, first: one that can't, doesn't boot.
+            try NextBootGrants.consume(dir)
+            // (That commit gives nothing -- it turns no until-stop rule on.)
+            if let saved = profiles.first(where: { $0.id == id }),
+               let text = UntilStopRules.atBoot(saved.egressRules, keep: keep) {
+                commitFirewallRules(text, profileID: id)
+            }
+            return keep
         }
-        // (That commit gives nothing: the entry was taken, and it turns no
-        // until-stop rule on.)
-        FirewallSweep.untilStopForNextBoot[profile.id] = nil
         if let text = UntilStopRules.atBoot(profile.egressRules, keep: keep) {
             NSLog("[bromure-ac] firewall: '\(profile.name)' boots: until-stop rules a gone VM left on end")
             profile.egressRules = text
@@ -325,11 +374,22 @@ extension ACAppDelegate {
 
     /// The workspace stopped: its "until the workspace stops" rules end.
     @MainActor func endUntilStopFirewallRules(for profileID: UUID) {
-        FirewallSweep.untilStopForNextBoot[profileID] = nil
-        guard let p = profiles.first(where: { $0.id == profileID }),
-              let text = EgressPolicy.sweeping(p.egressRules, now: Date(), workspaceStopped: true)
-        else { return }
-        commitFirewallRules(text, profileID: profileID)
+        guard let p = profiles.first(where: { $0.id == profileID }) else { return }
+        let dir = store.profileDirectory(for: p)
+        do { try NextBootGrants.locked(dir) {
+            // Left on disk, they name rules this sweep ends; a boot that
+            // can't consume them is refused (`endStaleUntilStopRules`).
+            if !NextBootGrants.write([], dir) {
+                NSLog("[bromure-ac] firewall: couldn't drop \(p.name)'s next-boot grants at its stop")
+            }
+            if let text = EgressPolicy.sweeping(p.egressRules, now: Date(), workspaceStopped: true) {
+                commitFirewallRules(text, profileID: profileID)
+            }
+        } } catch {
+            // Left on in the saved rules, but no VM runs them: its next boot
+            // (or launch) ends them.
+            NSLog("[bromure-ac] firewall: until-stop rules of \(p.name) end at its next boot: \(error)")
+        }
     }
 }
 

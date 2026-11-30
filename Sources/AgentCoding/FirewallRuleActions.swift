@@ -362,6 +362,114 @@ extension FirewallRuleActions.Edit {
     }
 }
 
+/// The "until the workspace stops" rules given to a workspace while no VM
+/// of it ran anywhere, by rule text: meant for its next boot, which keeps
+/// those -- only those. On disk in the workspace's directory, under a lock:
+/// this process's memory was the only record, so the other Bromure process
+/// (the app and its login agent share the profiles) launching before the
+/// boot took the grant for a crash's leftover and switched it off (Finding
+/// CWE-362, "A second Bromure process clears a valid until-stop grant for
+/// the next boot").
+enum NextBootGrants {
+    static let fileName = "firewall-next-boot.json"
+    static let lockName = "firewall-next-boot.lock"
+    private static let inProcess = NSLock()
+    nonisolated(unsafe) private static var held: [String: Int] = [:]
+
+    /// The grants couldn't be consumed (`write([])` failed): a boot taking
+    /// them would leave them on disk for a later launch or boot to honor
+    /// again -- after a crash, a stale allow (Finding CWE-703, "Failed grant
+    /// write still saves an until-stop allow for the next boot").
+    struct ConsumeFailed: LocalizedError {
+        let path: String
+        var errorDescription: String? {
+            String(format: NSLocalizedString("Couldn't update the workspace's firewall grants (%@).", comment: "firewall grants"),
+                   path)
+        }
+    }
+
+    /// Record the grants an edit leaves (`kept`, were `before`) ahead of its
+    /// rules; false: don't save the rules. A grant the edit gives must be on
+    /// disk first -- saved without it, the rule reads as a crash's leftover
+    /// and the next launch or boot switches it off (Finding CWE-703, "Failed
+    /// grant write still saves an until-stop allow for the next boot"). One
+    /// it only drops failing to go is logged, not fatal: the rule it named
+    /// is off or gone, and a boot that can't consume what's left is refused.
+    static func record(_ kept: Set<String>, was before: Set<String>, _ dir: URL) -> Bool {
+        guard kept != before, !write(kept, dir) else { return true }
+        guard kept.isSubset(of: before) else { return false }
+        NSLog("[bromure-ac] firewall: couldn't drop ended next-boot grants in \(dir.lastPathComponent)")
+        return true
+    }
+
+    /// A boot takes the grants: off disk, or `ConsumeFailed`.
+    static func consume(_ dir: URL) throws {
+        guard write([], dir) else { throw ConsumeFailed(path: dir.appendingPathComponent(fileName).path) }
+    }
+
+    static func read(_ dir: URL) -> Set<String> {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(fileName)),
+              let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return Set(list)
+    }
+
+    /// Replace the grants (none: the file goes). False when it couldn't be written.
+    @discardableResult
+    static func write(_ grants: Set<String>, _ dir: URL) -> Bool {
+        let url = dir.appendingPathComponent(fileName)
+        guard !grants.isEmpty else {
+            try? FileManager.default.removeItem(at: url)
+            return !FileManager.default.fileExists(atPath: url.path)
+        }
+        guard let data = try? JSONEncoder().encode(grants.sorted()) else { return false }
+        return (try? data.write(to: url, options: .atomic)) != nil
+    }
+
+    /// The grants' lock couldn't be taken: `body` didn't run.
+    struct LockFailed: LocalizedError, CustomStringConvertible {
+        let path: String
+        let code: Int32
+        var description: String { "couldn't lock \(path): \(String(cString: strerror(code)))" }
+        var errorDescription: String? {
+            String(format: NSLocalizedString("Couldn't lock the workspace's firewall rules (%@).", comment: "firewall lock"),
+                   String(cString: strerror(code)))
+        }
+    }
+
+    /// `body` holding the grants' lock: one process at a time reads, decides
+    /// and writes them (re-entrant within a process). Only ever under it: a
+    /// lock file that can't be opened or locked throws `LockFailed`, and
+    /// `body` doesn't run. It used to run anyway, unlocked, and the app's and
+    /// the login agent's read-modify-writes of the grants and the rules could
+    /// interleave -- a launch sweep clearing a grant just saved, an update
+    /// lost (Finding CWE-362, "Next-boot grant updates run without a lock
+    /// when lock acquisition fails").
+    static func locked<T>(_ dir: URL, _ body: () throws -> T) throws -> T {
+        let key = dir.standardizedFileURL.path
+        inProcess.lock()
+        let mine = held[key, default: 0] > 0
+        if mine { held[key, default: 0] += 1 }
+        inProcess.unlock()
+        if mine {
+            defer { inProcess.lock(); held[key, default: 0] -= 1; inProcess.unlock() }
+            return try body()
+        }
+        let path = dir.appendingPathComponent(lockName).path
+        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw LockFailed(path: path, code: errno) }
+        while flock(fd, LOCK_EX) != 0 {
+            let e = errno
+            guard e == EINTR else { close(fd); throw LockFailed(path: path, code: e) }
+        }
+        inProcess.lock(); held[key, default: 0] += 1; inProcess.unlock()
+        defer {
+            inProcess.lock(); held[key, default: 0] -= 1; inProcess.unlock()
+            close(fd)
+        }
+        return try body()
+    }
+}
+
 /// When "until the workspace stops" rules end, besides the stop itself
 /// (`unregisterSession`). A crash or a forced quit skips that stop: the
 /// rule stayed on in the saved rules, and the first sweep after a relaunch
@@ -373,8 +481,11 @@ enum UntilStopRules {
     /// At launch, before anything can boot: the rules the last run left
     /// end, but for a workspace the other live Bromure process has open
     /// (its VM's rule; that process ends it). nil: nothing changes.
-    static func atLaunch(_ rules: String, heldElsewhere: Bool, now: Date = Date()) -> String? {
-        heldElsewhere ? nil : EgressPolicy.sweeping(rules, now: now, workspaceStopped: true)
+    /// `keep`: given while it was stopped, for its next boot (`NextBootGrants`).
+    static func atLaunch(_ rules: String, heldElsewhere: Bool, keep: Set<String> = [], now: Date = Date()) -> String? {
+        if heldElsewhere { return nil }
+        return keep.isEmpty ? EgressPolicy.sweeping(rules, now: now, workspaceStopped: true)
+            : atBoot(rules, keep: keep, now: now)
     }
 
     /// At a boot, once it holds the workspace's lease: an until-stop rule
@@ -390,6 +501,16 @@ enum UntilStopRules {
             changed = true
         }
         return changed ? p.serialize() : nil
+    }
+
+    /// A workspace's firewall rules as its profile.json has them now.
+    static func savedRules(_ dir: URL) -> String? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("profile.json")),
+              mayHaveUntilStop(String(decoding: data, as: UTF8.self)),   // else nothing to sweep: skip the decode
+              let p = try? { () -> JSONDecoder in
+                  let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d   // as ProfileStore saves it
+              }().decode(Profile.self, from: data) else { return nil }
+        return p.egressRules
     }
 
     /// Worth parsing for an until-stop rule (the parser takes any case).

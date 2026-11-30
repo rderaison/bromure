@@ -4,6 +4,18 @@ import AppKit
 import Foundation
 import SwiftUI
 
+/// `racing`'s first `take()` wins; every later one is false.
+private final class SendRaceOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+    func take() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if taken { return false }
+        taken = true
+        return true
+    }
+}
+
 // MARK: - Fat-client mirror controller
 
 /// Drives the fat-client mirror of ONE remote bromure-ac host. It owns the same
@@ -2072,6 +2084,123 @@ final class RemoteHostController {
     /// POST /sessions/{id}/{resume|close|rename|forget|archive|unarchive|delete}.
     func sessionCommand(_ id: UUID, _ action: String, body: [String: Any]? = nil) {
         send("POST", "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/\(action)", body: body)
+    }
+
+    /// Where a message sent to a session ended up.
+    enum SessionSendResult: Equatable {
+        /// In: typed, queued for a busy prompt, resumed (an older host's
+        /// plain "ok" too, which only answered once it had sent it).
+        case delivered(String)
+        /// It didn't go in, and why: the message is still the user's.
+        case failed(String)
+        /// The host couldn't say (unreachable, still going, forgot it): not
+        /// delivered as far as anyone knows, and maybe not failed either.
+        case unknown(String)
+    }
+
+    /// POST /agent-sessions/{id}/send, followed to its outcome. Not
+    /// `sessionCommand`, which drops the reply: a send the host answers
+    /// "pending" (a slow inbox write) can still fail, and a composer that
+    /// took the 200 for delivered had cleared its draft for a message that
+    /// never went in (Finding: "Pending session sends are discarded before
+    /// their final outcome is checked").
+    func sendToSession(_ id: UUID, text: String) async -> SessionSendResult {
+        let host = self.host
+        let token = beginOutgoing()
+        defer { endOutgoing(token); pollOnce() }
+        let base = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/"
+        return await Self.followSessionSend(text: text, request: { action, body, within in
+            // No longer than the time left: the client's receive timeout is
+            // per read (and adapts to the link), and the dial comes on top.
+            // Past it the request runs on, unwaited.
+            let reply = await Self.racing(within) { () -> SendReply? in
+                let r = try? RemoteTransport.client(for: host).request(
+                    "POST", base + action, body: body,
+                    recvTimeoutSeconds: max(1, min(12, Int(within.rounded(.up)))))
+                return r.map { SendReply(status: $0.status, json: $0.json) }
+            }
+            return reply.map { ($0.status, $0.json) }
+        }, wait: { seconds in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+        }, now: { ProcessInfo.processInfo.systemUptime })
+    }
+
+    /// A reply crossing from the request's task (its JSON is plain values).
+    private struct SendReply: @unchecked Sendable { let status: Int; let json: [String: Any] }
+
+    /// `work`'s result if it ends within `seconds`, else nil -- the work runs
+    /// on, its result dropped. A race: a task group would wait for it.
+    nonisolated static func racing<T: Sendable>(_ seconds: TimeInterval,
+                                                _ work: @escaping @Sendable () async -> T?) async -> T? {
+        guard seconds > 0 else { return nil }
+        return await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
+            let once = SendRaceOnce()
+            Task.detached(priority: .userInitiated) {
+                let v = await work()
+                if once.take() { cont.resume(returning: v) }
+            }
+            Task.detached {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if once.take() { cont.resume(returning: nil) }
+            }
+        }
+    }
+
+    /// `send`, then -- answered "pending" -- `send-status` every `interval`
+    /// until it says how it ended, or `deadline` passes. Pending is never
+    /// taken for delivered.
+    ///
+    /// The deadline is wall-clock, on `now` (monotonic), from the first
+    /// status check: each wait and each request gets only the time left
+    /// (`request`'s third argument). It used to count only the waits, so a
+    /// host that took the send and then let every status check run out its
+    /// 12 s kept the composer "sending" for some 14 minutes (Finding
+    /// CWE-400, "Session send follow-up can block the composer far past its
+    /// 120-second deadline").
+    nonisolated static func followSessionSend(
+        text: String,
+        request: (_ action: String, _ body: [String: Any], _ within: TimeInterval) async -> (status: Int, json: [String: Any])?,
+        wait: (TimeInterval) async -> Void,
+        now: () -> TimeInterval,
+        deadline: TimeInterval = 120, interval: TimeInterval = 2, sendBudget: TimeInterval = 30
+    ) async -> SessionSendResult {
+        guard let first = await request("send", ["text": text], sendBudget) else {
+            return .unknown(NSLocalizedString("Couldn't reach the host: the message may not have been sent.", comment: "session send"))
+        }
+        if let ended = sendOutcome(first, statusCheck: false) { return ended }
+        guard let op = first.json["op"] as? String else {
+            return .unknown(NSLocalizedString("The host didn't say whether the message went in.", comment: "session send"))
+        }
+        let end = now() + deadline
+        while true {
+            let left = end - now()
+            guard left > interval else { break }   // no time for a wait and a check
+            await wait(interval)
+            // Unanswered (or not in time): a blip on the link -- ask again.
+            guard let r = await request("send-status", ["op": op], end - now()) else { continue }
+            if let ended = sendOutcome(r, statusCheck: true) { return ended }
+        }
+        return .unknown(NSLocalizedString("The message is still being delivered: check the session before sending it again.", comment: "session send"))
+    }
+
+    /// A send's (or `send-status`'s) reply as an outcome; nil while pending.
+    nonisolated static func sendOutcome(_ r: (status: Int, json: [String: Any]), statusCheck: Bool) -> SessionSendResult? {
+        if let why = r.json["error"] as? String {
+            // The host forgot it (restarted, or 200 sends since): no word either way.
+            if statusCheck, why == "unknown send" {
+                return .unknown(NSLocalizedString("The host lost track of the message: check the session before sending it again.", comment: "session send"))
+            }
+            return .failed(why)
+        }
+        switch r.json["delivery"] as? String {
+        case "pending"?: return nil
+        case let d? where ["typed", "queued", "resumed"].contains(d): return .delivered(d)
+        case nil where r.status == 200 && r.json["ok"] as? Bool == true: return .delivered("sent")
+        default:
+            return r.status == 200 || r.status == 202
+                ? .unknown(NSLocalizedString("The host didn't say whether the message went in.", comment: "session send"))
+                : .failed(String(format: NSLocalizedString("The host answered %d.", comment: "session send"), r.status))
+        }
     }
 
     /// A session action whose reply matters (a machine's sign-in state).

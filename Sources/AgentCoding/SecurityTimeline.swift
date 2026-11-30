@@ -321,6 +321,7 @@ public final class SecurityTimeline {
         guard let directory else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let clearedAt = UserDefaults.standard.double(forKey: Self.clearedAtKey)
+        Self.recoverJournal(in: directory)
         events = Self.load(from: directory, limit: Self.cap, after: clearedAt)
         for i in events.indices { events[i].seq = nextSeq; nextSeq += 1 }
         let dir = directory
@@ -379,9 +380,11 @@ public final class SecurityTimeline {
     }
 
     /// Repeats folded since the last write, by row: the latest, the
-    /// first's time, and how many.
-    private struct HeldRepeats { var last: Event; var first: Date; var count: Int }
-    private var heldRepeats: [String: HeldRepeats] = [:]
+    /// first's time, how many, and the batch's id (its line carries it).
+    private struct HeldRepeats { var last: Event; var first: Date; var count: Int; var batch = UUID() }
+    private var heldRepeats: [String: HeldRepeats] = [:] {
+        didSet { journalHeld() }
+    }
     private var repeatFlushScheduled = false
     /// How long a repeat may wait to be written.
     nonisolated static let repeatFlushDelay: TimeInterval = 5
@@ -408,15 +411,211 @@ public final class SecurityTimeline {
     func flushRepeats() {
         guard !heldRepeats.isEmpty else { return }
         let held = heldRepeats.values.sorted { $0.last.time < $1.last.time }
+        // In flight until their lines are on disk: the journal keeps them
+        // meanwhile (see `Journal`), however many flushes overlap.
+        if directory != nil {
+            let lines = held.compactMap { h in
+                Self.line(Self.repeatLine(h.last, first: h.first, count: h.count), batch: h.batch).map { (h.batch, $0) }
+            }
+            journal.lock.lock()
+            journal.inFlight.append(contentsOf: lines)
+            journal.lock.unlock()
+        }
+        for h in held { persist(Self.repeatLine(h.last, first: h.first, count: h.count), batch: h.batch) }
         heldRepeats.removeAll()
-        for h in held { persist(Self.repeatLine(h.last, first: h.first, count: h.count)) }
+    }
+
+    // The repeats held for those few seconds are journaled as they come, so
+    // a crash, a force quit or a power cut doesn't lose them: only a normal
+    // quit ran the flush (Finding CWE-778, "Buffered security timeline
+    // repeats disappear on an unclean exit"). The journal is rewritten whole;
+    // the next launch logs whatever of it the log lacks.
+    // One per process (`repeats.pending.<pid>`): a headless agent and the
+    // app can share this folder, and one's journal is never the other's.
+    nonisolated static let journalPrefix = "repeats.pending."
+    nonisolated static var journalName: String { journalPrefix + String(getpid()) }
+    /// What the journal must hold: every batch flushed whose line isn't
+    /// written yet, then every batch held. A batch leaves `inFlight` only
+    /// once its line is in the log, so no rewrite -- whenever it runs --
+    /// drops one the log doesn't have.
+    private final class Journal: @unchecked Sendable {
+        let lock = NSLock()
+        var inFlight: [(batch: UUID, line: Data)] = []
+        var held = Data()
+        var queued = false
+    }
+    private let journal = Journal()
+
+    /// The held batches, into the journal.
+    private func journalHeld() {
+        guard directory != nil else { return }
+        var lines = Data()
+        for h in heldRepeats.values.sorted(by: { $0.last.time < $1.last.time }) {
+            if let l = Self.line(Self.repeatLine(h.last, first: h.first, count: h.count), batch: h.batch) { lines.append(l) }
+        }
+        journal.lock.lock()
+        journal.held = lines
+        journal.lock.unlock()
+        scheduleJournalWrite()
+    }
+
+    /// Rewrite the journal: once per turn of the io queue, however many
+    /// changes came in meanwhile (it writes the latest).
+    private func scheduleJournalWrite() {
+        guard let directory else { return }
+        Self.scheduleJournalWrite(journal, to: directory.appendingPathComponent(Self.journalName),
+                                  on: io, trace: diskTrace)
+    }
+
+    private nonisolated static func scheduleJournalWrite(_ j: Journal, to url: URL, on io: DispatchQueue,
+                                                         trace: (@Sendable (String) -> Void)?) {
+        j.lock.lock()
+        let enqueue = !j.queued
+        j.queued = true
+        j.lock.unlock()
+        guard enqueue else { return }
+        io.async {
+            j.lock.lock()
+            var now = Data()
+            for f in j.inFlight { now.append(f.line) }
+            now.append(j.held)
+            j.queued = false
+            j.lock.unlock()
+            if now.isEmpty { try? FileManager.default.removeItem(at: url) } else { try? now.write(to: url, options: .atomic) }
+            trace?(now.isEmpty ? "journal-removed" : "journal")
+        }
+    }
+
+    /// A flushed batch's line is in the log: it can leave the journal.
+    private nonisolated static func logged(_ batch: UUID, _ j: Journal, url: URL, io: DispatchQueue,
+                                           trace: (@Sendable (String) -> Void)?) {
+        j.lock.lock()
+        j.inFlight.removeAll { $0.batch == batch }
+        j.lock.unlock()
+        scheduleJournalWrite(j, to: url, on: io, trace: trace)
+    }
+
+    /// At launch, before the log is read: the journals left by runs that
+    /// didn't get to write their repeats (a process that is gone; this pid's
+    /// is a previous one's -- this one hasn't written yet). Each line goes to
+    /// its day's log unless that log already has its batch (a crash after
+    /// the write).
+    nonisolated static func recoverJournal(in directory: URL) {
+        // One recovery at a time: the app and a headless agent launching
+        // together would both log a dead run's journal.
+        // Not without it: the journals stay for the next launch.
+        let lockFD = open(directory.appendingPathComponent("repeats.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard lockFD >= 0 else { return }
+        defer { close(lockFD) }
+        while flock(lockFD, LOCK_EX) != 0 {
+            guard errno == EINTR else { return }
+        }
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { $0.hasPrefix(journalPrefix) }
+        for name in names {
+            guard let pid = Int32(name.dropFirst(journalPrefix.count)) else { continue }
+            if pid != getpid(), kill(pid, 0) == 0 || errno != ESRCH { continue }   // still running
+            recoverJournal(at: directory.appendingPathComponent(name), in: directory)
+        }
+    }
+
+    /// The journal goes only once every line of it is in its day's log --
+    /// appended durably now, or found there whole. A line that couldn't be
+    /// (a full disk, a log that won't open) keeps the journal for the next
+    /// launch; it used to be deleted regardless, and those security events
+    /// were gone from the log for good (Finding CWE-778, "Recovery deletes
+    /// buffered repeat journal after a failed log write").
+    private nonisolated static func recoverJournal(at url: URL, in directory: URL) {
+        guard let data = try? Data(contentsOf: url) else { return }
+        var logged: [String: Set<String>] = [:]   // by day log: the batches in it
+        var allIn = true
+        for raw in data.split(separator: 0x0A) {
+            let line = Data(raw)
+            guard let d = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let t = d["t"] as? Double, let batch = d["b"] as? String, UUID(uuidString: batch) != nil else { continue }
+            let file = directory.appendingPathComponent(dayFormatter.string(from: Date(timeIntervalSince1970: t)) + ".jsonl")
+            let present = logged[file.path] ?? loggedBatches(in: file)
+            logged[file.path] = present
+            if present.contains(batch) { continue }
+            var out = line
+            out.append(0x0A)
+            if appendLines(out, to: file, durable: true) {
+                logged[file.path]?.insert(batch)
+            } else {
+                allIn = false
+            }
+        }
+        if allIn { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// The batches a day's log holds as `load` reads it: a record that
+    /// parses as an event (`event(fromLine:)`, as the loader requires), the
+    /// last one too, newline or not. A torn line (a write cut short) naming a
+    /// batch is not that batch logged; a whole record whose newline didn't
+    /// make it is -- the loader shows it, and replaying it counted the batch
+    /// twice (Finding CWE-682, "Recovery counts a newline-truncated batch
+    /// twice"). The next append adds the missing newline (`appendLines`).
+    nonisolated static func loggedBatches(in file: URL) -> Set<String> {
+        guard let data = try? Data(contentsOf: file) else { return [] }
+        var out: Set<String> = []
+        var start = data.startIndex
+        while start < data.endIndex {
+            let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
+            let record = data[start..<end]
+            if end > start, event(fromLine: record) != nil,
+               let d = try? JSONSerialization.jsonObject(with: record) as? [String: Any],
+               let b = d["b"] as? String { out.insert(b) }
+            start = end + (end < data.endIndex ? 1 : 0)
+        }
+        return out
+    }
+
+    /// Append whole lines to a day's log: true only when all of `data` is
+    /// there (and, `durable`, synced). O_APPEND: the app and the login agent
+    /// share these logs, and each write lands at the end as it is then, never
+    /// over the other's line. A write that fails is left as it is -- never
+    /// cut back, which could cut the other process's line written since --
+    /// and a log ending mid-line gets a newline first, so the next line
+    /// doesn't run into the torn one (`loggedBatches` counts a tail only when it's a whole event).
+    nonisolated static func appendLines(_ data: Data, to file: URL, durable: Bool) -> Bool {
+        let fd = open(file.path, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        let end = lseek(fd, 0, SEEK_END)
+        guard end >= 0 else { return false }
+        var out = data
+        if end > 0 {
+            var last: UInt8 = 0
+            guard pread(fd, &last, 1, end - 1) == 1 else { return false }
+            if last != 0x0A { out.insert(0x0A, at: out.startIndex) }
+        }
+        let ok = out.withUnsafeBytes { buf -> Bool in
+            var written = 0
+            while written < buf.count {
+                let n = write(fd, buf.baseAddress! + written, buf.count - written)
+                if n < 0 { if errno == EINTR { continue }; return false }
+                if n == 0 { return false }
+                written += n
+            }
+            return true
+        }
+        return ok && (!durable || fsync(fd) == 0)
     }
 
     /// At quit: the held repeats on disk before the app goes.
     public func flushForQuit() {
         flushRepeats()
         io.sync {}
+        io.sync {}   // and the journal rewrite each logged batch queued: none left behind
     }
+
+    /// What's queued for the disk, written (tests).
+    func waitForDisk() { io.sync {} }
+    /// Tests: hold the disk queue, to see the order its writes go in.
+    func pauseDisk() { io.suspend() }
+    func resumeDisk() { io.resume() }
+    /// Tests: each disk write, as it's done ("log", "journal", "journal-removed").
+    var diskTrace: (@Sendable (String) -> Void)?
 
     /// The line for `count` repeats of a row, the last being `last`.
     nonisolated static func repeatLine(_ last: Event, first: Date, count: Int) -> Event {
@@ -459,7 +658,9 @@ public final class SecurityTimeline {
         return f
     }()
 
-    nonisolated static func line(_ e: Event) -> Data? {
+    /// `batch`: a held repeats' line, so a journal entry (see `recoverJournal`)
+    /// knows it reached the log.
+    nonisolated static func line(_ e: Event, batch: UUID? = nil) -> Data? {
         var d: [String: Any] = ["t": e.time.timeIntervalSince1970, "e": e.engine, "c": e.condition,
                                 "d": e.decision, "k": e.kind.wire, "p": e.profileID.uuidString]
         if let w = e.workspace { d["w"] = w }
@@ -471,6 +672,7 @@ public final class SecurityTimeline {
         if let fw = e.firewall { d["fw"] = fw.wire }
         if let pk = e.package { d["pk"] = pk.allowlistEntry }
         d["rid"] = e.stableID.uuidString
+        if let batch { d["b"] = batch.uuidString }
         guard var data = try? JSONSerialization.data(withJSONObject: d) else { return nil }
         data.append(0x0A)
         return data
@@ -546,17 +748,18 @@ public final class SecurityTimeline {
         }
     }
 
-    private func persist(_ e: Event) {
-        guard let directory, let data = Self.line(e) else { return }
+    private func persist(_ e: Event, batch: UUID? = nil) {
+        guard let directory, let data = Self.line(e, batch: batch) else { return }
+        let trace = diskTrace
         let file = directory.appendingPathComponent(Self.dayFormatter.string(from: e.time) + ".jsonl")
+        let (j, io, url) = (journal, io, directory.appendingPathComponent(Self.journalName))
         io.async {
-            if !FileManager.default.fileExists(atPath: file.path) {
-                FileManager.default.createFile(atPath: file.path, contents: nil)
-            }
-            guard let h = try? FileHandle(forWritingTo: file) else { return }
-            defer { try? h.close() }
-            _ = try? h.seekToEnd()
-            try? h.write(contentsOf: data)
+            // Not written: a repeats batch stays in the journal (the next
+            // launch logs it). Whole or not at all, and a batch synced
+            // before it leaves the journal (`appendLines`).
+            let wrote = Self.appendLines(data, to: file, durable: batch != nil)
+            trace?(batch == nil ? "log" : "log-repeats")
+            if let batch, wrote { Self.logged(batch, j, url: url, io: io, trace: trace) }
         }
     }
 
@@ -585,14 +788,20 @@ public final class SecurityTimeline {
         for name in files {
             if let clearedDay, String(name.dropLast(6)) < clearedDay { break }
             guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)) else { continue }
+            // Folded as parsed while the day is in time order (the usual
+            // case: no day's lines held twice); from scratch, sorted, once a
+            // line is older than the one before it (`chronological`).
             var rows: [Event] = []
-            var start = data.startIndex
-            while start < data.endIndex {
-                let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
-                if end > start, let e = event(fromLine: data[start..<end]), e.time.timeIntervalSince1970 > after {
-                    coalesce(e, into: &rows, keepFirst: true)
-                }
-                start = end + (end < data.endIndex ? 1 : 0)
+            var last: Date?
+            let inOrder = eachEvent(in: data, after: after) { e in
+                if let last, e.time < last { return false }
+                last = e.time
+                coalesce(e, into: &rows, keepFirst: true)
+                return true
+            }
+            if !inOrder {
+                rows = []
+                for e in chronological(data, after: after) { coalesce(e, into: &rows, keepFirst: true) }
             }
             guard !rows.isEmpty else { continue }
             for e in newer { coalesce(e, into: &rows, keepFirst: true) }
@@ -600,6 +809,37 @@ public final class SecurityTimeline {
             if newer.count >= limit { break }
         }
         return Array(newer.suffix(limit))
+    }
+
+    /// A day log's events newer than `after`, in time order -- not file
+    /// order. The app and the login agent share these logs, and a dead run's
+    /// journal is replayed by the next launch (`recoverJournal`): its older
+    /// repeats land after the other process's newer lines. Folded in file
+    /// order, the older row showed after the newer one, and its look-back
+    /// (`coalesce`) could merge rows further apart than its window -- a wrong
+    /// count, a distinct decision hidden (Finding: "Journal replay appends
+    /// old repeat batches after newer shared-log events"). Equal times keep
+    /// their file order.
+    nonisolated static func chronological(_ data: Data, after: TimeInterval) -> [Event] {
+        var out: [Event] = []
+        _ = eachEvent(in: data, after: after) { out.append($0); return true }
+        return out.enumerated().sorted { a, b in
+            a.element.time != b.element.time ? a.element.time < b.element.time : a.offset < b.offset
+        }.map(\.element)
+    }
+
+    /// A day log's events newer than `after`, in file order, to `body` --
+    /// until it returns false (then false).
+    nonisolated static func eachEvent(in data: Data, after: TimeInterval, _ body: (Event) -> Bool) -> Bool {
+        var start = data.startIndex
+        while start < data.endIndex {
+            let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
+            if end > start, let e = event(fromLine: data[start..<end]), e.time.timeIntervalSince1970 > after {
+                guard body(e) else { return false }
+            }
+            start = end + (end < data.endIndex ? 1 : 0)
+        }
+        return true
     }
 
     /// Drop daily logs past the retention window.

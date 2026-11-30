@@ -91,7 +91,8 @@ if args.count >= 2 {
         }
         exit(0)
     case "__embedded":
-        // Inside Bromure AC, as "This Mac" (see EmbeddedHost).
+        // Inside Bromure AC, as "This Mac" (see EmbeddedHost). The menu-bar
+        // app's services, so SIGPIPE is ignored there too (EmbeddedHost.run).
         EmbeddedHost.run(parent: args.count > 2 ? pid_t(args[2]) ?? getppid() : getppid())
     case "claude":
         exit(Launcher.runClaude(args: Array(args.dropFirst(2))))

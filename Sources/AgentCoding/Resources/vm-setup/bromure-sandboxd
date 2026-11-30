@@ -1765,31 +1765,47 @@ def peer_credentials(conn):
 # else's. SO_PEERPIDFD (Linux 6.5) is a pidfd for that same connecting
 # process: read its cgroup from /proc, THEN check the pidfd is still alive, and
 # the pid cannot have changed hands in between.
+#
+# Only ENOPROTOOPT means "this kernel has no SO_PEERPIDFD". Every other error
+# comes from a kernel that has it and could not pin the connector -- 6.8 says
+# EINVAL, not ESRCH, once the connector has exited and been reaped -- so the
+# peer is unverified and refused: its pid may already be a newcomer's in
+# agentd's cgroup (Finding CWE-863, "Exited peer can evade the pidfd check
+# when its PID is recycled").
 SO_PEERPIDFD = getattr(socket, "SO_PEERPIDFD", 77)
 PEER_GONE = "gone"
 
 
 def peer_pidfd(conn):
-    """A pidfd for the process that connected; None where the kernel can't
-    give one (before 6.5); PEER_GONE when that process has already exited."""
+    """A pidfd for the process that connected; None only where the kernel has
+    no SO_PEERPIDFD (before 6.5); PEER_GONE when it has one but can't pin the
+    connector (exited, reaped, or any other failure)."""
     try:
         fd = conn.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD)
     except OSError as exc:
-        if exc.errno == errno.ESRCH:
-            return PEER_GONE
-        return None
-    return fd if fd >= 0 else None
+        if exc.errno == errno.ENOPROTOOPT:
+            return None
+        return PEER_GONE
+    return fd if fd >= 0 else PEER_GONE
 
 
 def pidfd_alive(fd):
-    """The process behind `fd` has not exited. Unknown counts as alive: the
-    caller's own checks (a readable cgroup) still stand."""
+    """The process behind `fd` has not exited. Fails closed: an error other
+    than "no such process" is not proof of life either (as root, signal 0
+    has no other reason to fail)."""
     try:
         signal.pidfd_send_signal(fd, 0)
-    except ProcessLookupError:
+    except AttributeError:
+        # No pidfd_send_signal (Python < 3.9): a pidfd polls readable once its
+        # process has exited.
+        try:
+            p = select.poll()
+            p.register(fd, select.POLLIN)
+            return not p.poll(0)
+        except (OSError, ValueError):
+            return False
+    except OSError:
         return False
-    except (OSError, AttributeError):
-        pass
     return True
 
 
@@ -2685,7 +2701,8 @@ class Supervisor(object):
         if uid != self.plan.owner_uid:
             return "peer uid %d is not the workspace user" % uid
         if pidfd == PEER_GONE:
-            return "peer pid %d has exited (its connection was handed on)" % pid
+            return ("peer pid %d has exited or can't be pinned (its connection "
+                    "may have been handed on)" % pid)
         if self.plan.sandbox_cgroup:
             # A sandboxed process shares the uid, so uid alone proves nothing.
             # Its cgroup does: only root can move a process out of it.

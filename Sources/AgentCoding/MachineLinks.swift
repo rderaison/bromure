@@ -218,6 +218,18 @@ final class MachineLinkHub: @unchecked Sendable {
         return true
     }
 
+    /// Lift a block on `id`, leaving an allowed machine's answer as it is.
+    /// True when there was one.
+    @discardableResult
+    func unblock(id: UUID) -> Bool {
+        cond.lock()
+        let blocked = admissions[id].map { !$0.allowed } ?? false
+        if blocked { admissions[id] = nil; saveLocked() }
+        cond.unlock()
+        if blocked { Self.noteAdmissions() }
+        return blocked
+    }
+
     /// Forget a blocked machine's answer: it asks again when it next dials.
     func forget(id: UUID) {
         cond.lock()

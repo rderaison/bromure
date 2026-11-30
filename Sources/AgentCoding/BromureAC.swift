@@ -1939,6 +1939,22 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             "[ac] unattended start of '\(profile.name)' refused: \(reason)\n".utf8))
     }
 
+    /// A launch that failed: an unattended one records why (its caller reads
+    /// it) and logs it; only an attended one gets the alert. Both used to
+    /// alert -- in a local GUI process, a modal no automation could dismiss,
+    /// holding the scheduled start and the main thread until someone did
+    /// (Finding: "Failed grant consumption opens a modal during unattended
+    /// VM start").
+    func reportLaunchFailure(_ profile: Profile, _ error: Error, unattended: Bool) {
+        if unattended {
+            refuseUnattendedLaunch(profile, String(
+                format: NSLocalizedString("Couldn't start the VM: %@", comment: "unattended start refused"),
+                error.localizedDescription))
+        } else {
+            showError(error, message: "Couldn't start the VM for “\(profile.name)”.")
+        }
+    }
+
     /// Duplicate a workspace for a clone-first automation run: settings,
     /// credentials, and the home (ext4 home.img / legacy home dir) travel as
     /// an APFS CoW copy — same store.duplicate the sidebar's Duplicate uses.
@@ -6180,17 +6196,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // or why not; never "ok" for a send that didn't happen.
             guard let self, let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
             guard let text = body["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
-            do {
-                switch try await self.switchboardEngine.send(s, text, settle: SwitchboardEngine.endpointSendSettle) {
-                case .typed: return ["ok": true, "delivery": "typed"]
-                case .queued: return ["ok": true, "delivery": "queued"]
-                case .resumed: return ["ok": true, "delivery": "resumed"]
-                }
-            } catch SwitchboardEngine.ActError.refused(let why) {
-                return ["error": why]
-            } catch {
-                return ["error": error.localizedDescription]
-            }
+            // Within the clients' receive timeout, whatever the send waits on
+            // (an inbox write, the typing): past it, "pending" and the id
+            // `send-status` answers for -- never a timeout to retry on.
+            let (op, status) = await self.switchboardEngine.send(s, text, within: SwitchboardEngine.endpointSendBudget)
+            return SwitchboardEngine.endpointReply(status, op: op)
         }
         server.onAgentSessionCommand = { [weak self] id, action, body in
             MainActor.assumeIsolated {
@@ -6245,6 +6255,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 case (_?, "send"):
                     // Answered by onAgentSessionSend (it waits for the typing).
                     return ["error": "send is async"]
+                case (_?, "send-status"):
+                    // {op}: a send answered "pending" -- where it is now.
+                    guard let op = (body["op"] as? String).flatMap(UUID.init(uuidString:)),
+                          let status = self.switchboardEngine.sendStatus(op)
+                    else { return ["error": "unknown send"] }
+                    return SwitchboardEngine.endpointReply(status, op: op)
                 case (let sid?, "keys"):
                     // {keys: [...]}: named keys only (SwitchboardEngine.allowedKeys).
                     guard let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
@@ -13155,8 +13171,15 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         leasePins.clear(profile.id)   // a reboot's pin: this boot holds it now
         // No VM of it runs anywhere now: an until-stop rule still on was
-        // left by one that's gone (Finding CWE-693).
-        endStaleUntilStopRules(booting: &profile)
+        // left by one that's gone (Finding CWE-693). Its grants' lock out of
+        // reach: no boot, rather than one with rules nobody could check
+        // (Finding CWE-362, "Next-boot grant updates run without a lock when
+        // lock acquisition fails").
+        do { try endStaleUntilStopRules(booting: &profile) } catch {
+            releaseLeaseIfIdle(profile.id)
+            reportLaunchFailure(profile, error, unattended: unattended)
+            return
+        }
         // Again after the questions above: they wait on the user, and the
         // other process may have deleted it meanwhile. The stamp keeps the
         // minted credentials on disk, which this copy may predate (the other
@@ -13526,12 +13549,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     try await sandbox.start()
                 }
             } catch {
-                if unattended {
-                    self.unattendedLaunchRefusals[profile.id] = String(
-                        format: NSLocalizedString("Couldn't start the VM: %@", comment: "unattended start refused"),
-                        error.localizedDescription)
-                }
-                self.showError(error, message: "Couldn't start the VM for “\(profile.name)”.")
+                self.reportLaunchFailure(profile, error, unattended: unattended)
                 self.unifiedWindow?.removePane(profile.id)
                 self.unregisterPane(profile.id, ifMatches: win)
                 return
@@ -17439,8 +17457,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         unregisterSession(profile.id)
         // The old VM stopped, and its "until the workspace stops" rules with
         // it: not in the copy the fresh VM boots from either, taken before
-        // (Finding CWE-693).
-        endStaleUntilStopRules(booting: &profile)
+        // (Finding CWE-693). No lock on its grants: no fresh VM (below).
+        var firewallUnlocked: Error?
+        do { try endStaleUntilStopRules(booting: &profile) } catch { firewallUnlocked = error }
         // The reboot killed any streamed planning driver with the guest;
         // without this the hub session stays un-ended forever (no terminal
         // event, the dead driver never reconnects), pinning the plan
@@ -17459,6 +17478,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // window 0 and the roster repopulates the bar.
         win.model.rosterLive = false
         win.model.tabs = [TabsModel.Tab(label: "shell")]
+        if let firewallUnlocked {
+            release()
+            showError(firewallUnlocked, message: "Couldn't restart the VM for “\(profile.name)”.")
+            win.host?.paneRequestsClose(win)
+            return
+        }
 
         Task { @MainActor [self, profile] in
             defer { release() }

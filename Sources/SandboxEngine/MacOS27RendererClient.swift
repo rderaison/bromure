@@ -18,6 +18,11 @@ public final class MacOS27RendererClient {
 
     private let connection: NSXPCConnection
     private let queue = DispatchQueue(label: "io.bromure.renderer.client")
+    /// A request outstanding this long stops the renderer for good, so it
+    /// is generous: a slow GPU around sleep and wake must not end it. Above
+    /// the service's own 40 s limit, which reports a stalled worker first.
+    /// Dispatch time stops while the Mac sleeps.
+    static let requestTimeout: TimeInterval = 45
     private var pending: [UUID: (Result<Reply, Error>) -> Void] = [:]
     private var pendingBytes = 0
     private var stopped = false
@@ -71,8 +76,18 @@ public final class MacOS27RendererClient {
             guard let renderer = proxy as? RendererServiceProtocol else {
                 finish(.failure(Self.failure("Renderer XPC interface unavailable"))); return
             }
-            renderer.processCommand(snapshot) { response, surface, error in
-                if let error { finish(.failure(error)); return }
+            renderer.processCommand(snapshot) { [weak self] response, surface, error in
+                if let error {
+                    finish(.failure(error))
+                    // Codes 2-4: the service stopped its worker (it gave up on
+                    // a stalled request). Every later request would fail too,
+                    // while the window kept showing a running renderer.
+                    let nsError = error as NSError
+                    if nsError.domain == "BromureRenderer", (2...4).contains(nsError.code) {
+                        self?.stop(reason: "GPU renderer worker stopped (code \(nsError.code))")
+                    }
+                    return
+                }
                 guard let response, response.count >= 24, response.count <= 65536,
                       Self.validReply(response, request: snapshot), Self.validSurface(surface),
                       surface == nil || [UInt32(0x103), 0x104, 0xffff0003, 0xffff0023].contains(Self.word(snapshot, 0)) else {
@@ -80,7 +95,7 @@ public final class MacOS27RendererClient {
                 }
                 finish(.success(Reply(command: response, surface: surface)))
             }
-            queue.asyncAfter(deadline: .now() + 8) { [weak self] in
+            queue.asyncAfter(deadline: .now() + Self.requestTimeout) { [weak self] in
                 guard let self, self.pending[token] != nil else { return }
                 self.failAll(Self.failure("GPU renderer timed out"))
                 self.connection.invalidate()

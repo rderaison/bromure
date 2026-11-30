@@ -95,7 +95,8 @@ final class RendererCommandProcessor {
                 box.lock.unlock()
                 ready.signal()
             }
-            guard ready.wait(timeout: .now() + 9) == .success else {
+            // After the client's own timeout, which fails the request first.
+            guard ready.wait(timeout: .now() + MacOS27RendererClient.requestTimeout + 5) == .success else {
                 client.stop()
                 throw NSError(domain: "BromureRenderer", code: 1,
                               userInfo: [NSLocalizedDescriptionKey: "Renderer completion timed out"])

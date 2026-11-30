@@ -148,6 +148,20 @@ final class LocalMachineHost {
         enabled && machineID == id
     }
 
+    /// This Mac starting: a fleet block on its machine id goes. The id is
+    /// the standalone Bromure Sidecar's too, and with This Mac off that one
+    /// is an ordinary row: "Remove from Fleet" on it blocked the shared id,
+    /// and the embedded helper's links were then refused -- it answered
+    /// /health, but its machine and sessions never attached, until the user
+    /// found the fleet entry and unblocked it (Finding CWE-670, "Removing
+    /// the standalone Sidecar blocks This Mac from attaching later").
+    /// Turning This Mac on is asking for this Mac's agents; a standalone
+    /// Sidecar serving the Mac then is This Mac as designed (`isThisMac`).
+    nonisolated static func liftFleetBlock(_ id: UUID?, hub: MachineLinkHub = .shared) {
+        guard let id, hub.unblock(id: id) else { return }
+        AppLog.stamp("This Mac: lifted a fleet block on its machine id (a removed standalone Sidecar's)")
+    }
+
     // MARK: Lifecycle
 
     /// At launch: start when on. Not for a pure fat client, a headless agent
@@ -188,6 +202,7 @@ final class LocalMachineHost {
         }
         stopping = false
         state = .starting
+        Self.liftFleetBlock(machineID ?? Self.readMachineID())
         let p = Process()
         p.executableURL = exe
         p.arguments = ["__embedded", String(getpid())]

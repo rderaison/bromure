@@ -180,7 +180,10 @@ credentials rather than the peer asserting them: the uid must be the workspace
 user's **and** the peer must be agentd: alive (`SO_PEERPIDFD`), with a readable
 cgroup that is agentd's unit's and not the sandbox's. Uid alone would not do —
 every sandboxed process has the same uid — and a connection handed on by a
-sandboxed process that then exited is refused, not waved through. Starts are rate-limited (5 per
+sandboxed process that then exited is refused, not waved through. Where the
+kernel has `SO_PEERPIDFD` but can't return a pidfd (Linux 6.8 says `EINVAL`
+once the connector is reaped), the peer is unverified and refused; only
+`ENOPROTOOPT` (a kernel before 6.5) falls back to the cgroup checks alone. Starts are rate-limited (5 per
 60s), and `server_restarts` in the status counts supervisor-performed starts
 after the first, so the host can treat a burst as a watchdog signal.
 
