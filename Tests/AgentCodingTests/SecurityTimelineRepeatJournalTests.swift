@@ -85,6 +85,7 @@ struct SecurityTimelineRepeatJournalTests {
         // A new row writes the held repeats first; the journal goes with them.
         tl.append(event(now.addingTimeInterval(-40), "denied b"))
         tl.waitForDisk()
+        tl.waitForDisk()   // the journal rewrite the logged batch queued
         #expect(!FileManager.default.fileExists(atPath: journal(dir).path))
     }
 
@@ -115,6 +116,7 @@ struct SecurityTimelineRepeatJournalTests {
         tl.append(event(now.addingTimeInterval(-40), "denied b"))          // flushes the held repeat
         tl.resumeDisk()
         tl.waitForDisk()
+        tl.waitForDisk()   // the journal rewrite the logged batch queued
         let ops = trace.ops
         let logged = try #require(ops.firstIndex(of: "log-repeats"), "\(ops)")
         // Before the fix the queued journal write ran first, saw nothing held,
