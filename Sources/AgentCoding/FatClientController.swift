@@ -4,6 +4,18 @@ import AppKit
 import Foundation
 import SwiftUI
 
+/// `racing`'s first `take()` wins; every later one is false.
+private final class SendRaceOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+    func take() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if taken { return false }
+        taken = true
+        return true
+    }
+}
+
 // MARK: - Fat-client mirror controller
 
 /// Drives the fat-client mirror of ONE remote bromure-ac host. It owns the same
@@ -2001,38 +2013,75 @@ final class RemoteHostController {
         let token = beginOutgoing()
         defer { endOutgoing(token); pollOnce() }
         let base = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/"
-        return await Self.followSessionSend(text: text, request: { action, body in
-            let resp = try? await Task.detached(priority: .userInitiated) {
-                try RemoteTransport.client(for: host).request("POST", base + action, body: body)
-            }.value
-            return resp.map { ($0.status, $0.json) }
+        return await Self.followSessionSend(text: text, request: { action, body, within in
+            // No longer than the time left: the client's receive timeout is
+            // per read (and adapts to the link), and the dial comes on top.
+            // Past it the request runs on, unwaited.
+            let reply = await Self.racing(within) { () -> SendReply? in
+                let r = try? RemoteTransport.client(for: host).request(
+                    "POST", base + action, body: body,
+                    recvTimeoutSeconds: max(1, min(12, Int(within.rounded(.up)))))
+                return r.map { SendReply(status: $0.status, json: $0.json) }
+            }
+            return reply.map { ($0.status, $0.json) }
         }, wait: { seconds in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-        })
+            try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+        }, now: { ProcessInfo.processInfo.systemUptime })
+    }
+
+    /// A reply crossing from the request's task (its JSON is plain values).
+    private struct SendReply: @unchecked Sendable { let status: Int; let json: [String: Any] }
+
+    /// `work`'s result if it ends within `seconds`, else nil -- the work runs
+    /// on, its result dropped. A race: a task group would wait for it.
+    nonisolated static func racing<T: Sendable>(_ seconds: TimeInterval,
+                                                _ work: @escaping @Sendable () async -> T?) async -> T? {
+        guard seconds > 0 else { return nil }
+        return await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
+            let once = SendRaceOnce()
+            Task.detached(priority: .userInitiated) {
+                let v = await work()
+                if once.take() { cont.resume(returning: v) }
+            }
+            Task.detached {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if once.take() { cont.resume(returning: nil) }
+            }
+        }
     }
 
     /// `send`, then -- answered "pending" -- `send-status` every `interval`
     /// until it says how it ended, or `deadline` passes. Pending is never
     /// taken for delivered.
+    ///
+    /// The deadline is wall-clock, on `now` (monotonic), from the first
+    /// status check: each wait and each request gets only the time left
+    /// (`request`'s third argument). It used to count only the waits, so a
+    /// host that took the send and then let every status check run out its
+    /// 12 s kept the composer "sending" for some 14 minutes (Finding
+    /// CWE-400, "Session send follow-up can block the composer far past its
+    /// 120-second deadline").
     nonisolated static func followSessionSend(
         text: String,
-        request: (_ action: String, _ body: [String: Any]) async -> (status: Int, json: [String: Any])?,
+        request: (_ action: String, _ body: [String: Any], _ within: TimeInterval) async -> (status: Int, json: [String: Any])?,
         wait: (TimeInterval) async -> Void,
-        deadline: TimeInterval = 120, interval: TimeInterval = 2
+        now: () -> TimeInterval,
+        deadline: TimeInterval = 120, interval: TimeInterval = 2, sendBudget: TimeInterval = 30
     ) async -> SessionSendResult {
-        guard let first = await request("send", ["text": text]) else {
+        guard let first = await request("send", ["text": text], sendBudget) else {
             return .unknown(NSLocalizedString("Couldn't reach the host: the message may not have been sent.", comment: "session send"))
         }
         if let ended = sendOutcome(first, statusCheck: false) { return ended }
         guard let op = first.json["op"] as? String else {
             return .unknown(NSLocalizedString("The host didn't say whether the message went in.", comment: "session send"))
         }
-        var waited: TimeInterval = 0
-        while waited < deadline {
+        let end = now() + deadline
+        while true {
+            let left = end - now()
+            guard left > interval else { break }   // no time for a wait and a check
             await wait(interval)
-            waited += interval
-            // Unanswered: a blip on the link -- ask again.
-            guard let r = await request("send-status", ["op": op]) else { continue }
+            // Unanswered (or not in time): a blip on the link -- ask again.
+            guard let r = await request("send-status", ["op": op], end - now()) else { continue }
             if let ended = sendOutcome(r, statusCheck: true) { return ended }
         }
         return .unknown(NSLocalizedString("The message is still being delivered: check the session before sending it again.", comment: "session send"))
