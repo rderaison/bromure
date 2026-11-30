@@ -91,6 +91,12 @@ enum LandingReportOutcome: Equatable, Sendable {
     /// be checked — the user looks (the branch is kept), never Done on
     /// the agent's word.
     case remoteUnchecked
+    /// A pushing landing on a machine that couldn't be asked (no answer, a
+    /// timeout): the push can't be checked either — the user looks, the
+    /// branch is kept. Done on the agent's word is only for a landing that
+    /// doesn't push (Finding: "Failed remote verification can mark an
+    /// unpushed task Done").
+    case pushUnchecked
     /// In the target, its checkout unreadable: the user looks (the branch
     /// and checkout are kept).
     case checkoutUnreadable
@@ -101,13 +107,15 @@ enum LandingReportOutcome: Equatable, Sendable {
     /// `verified`: true = in the target, false = looked and not there,
     /// nil = couldn't look.
     static func decide(status: String, summary: String, prURL: String?,
-                       verified: Bool?) -> LandingReportOutcome {
+                       verified: Bool?, pushes: Bool = false) -> LandingReportOutcome {
         decide(status: status, summary: summary, prURL: prURL,
-               verification: verified.map { $0 ? .landed : .pending } ?? .unknown)
+               verification: verified.map { $0 ? .landed : .pending } ?? .unknown, pushes: pushes)
     }
 
+    /// `pushes`: the landing pushes its target (Merge & Push) — done only
+    /// once Bromure saw it on the remote.
     static func decide(status: String, summary: String, prURL: String?,
-                       verification: LandingVerification) -> LandingReportOutcome {
+                       verification: LandingVerification, pushes: Bool = false) -> LandingReportOutcome {
         switch status {
         case "merged":
             switch verification {
@@ -115,7 +123,7 @@ enum LandingReportOutcome: Equatable, Sendable {
             case .pending: return .notYet
             case .remoteUnreachable: return .remoteUnchecked
             case .checkoutUnreadable: return .checkoutUnreadable
-            case .unknown: return .finishUnverified
+            case .unknown: return pushes ? .pushUnchecked : .finishUnverified
             }
         case "pr_opened":
             return .prOpened(prURL ?? CodingTask.pullRequestURL(in: summary))
@@ -687,8 +695,12 @@ extension CodingTaskEngine {
             if verdict == .checkoutUnreadable { continue }
             if seen == true {
                 finishLanding(id, verified: true, by: nil)
-            } else if seen == nil, reportedMerged, t.delegationID != nil {
+            } else if seen == nil, reportedMerged, t.delegationID != nil, now.landing?.pushes != true {
+                // On the agent's word only when nothing had to be pushed: a
+                // push nobody could check isn't Done.
                 finishLanding(id, verified: false, by: Self.landingAgentName(t))
+            } else if seen == nil, reportedMerged, now.landing?.pushes == true {
+                needsYou(id, Self.pushUncheckedText(remote: now.landing?.remote))
             } else {
                 needsYou(id, why(t))
             }
@@ -1070,6 +1082,13 @@ extension CodingTaskEngine {
         return (!now.keepBranch, now.phase == observed.phase && now.phase != .needsYou)
     }
 
+    /// Why a pushing landing waits: nobody could check the push.
+    nonisolated static func pushUncheckedText(remote: String?) -> String {
+        String(format: NSLocalizedString(
+            "Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry.",
+            comment: "task landing: a pushing landing whose machine couldn't be asked"), remote ?? "the remote")
+    }
+
     /// The verify command's word for a checkout whose status can't be read.
     nonisolated static let treeUnknownWord = "TREEUNKNOWN"
 
@@ -1408,7 +1427,7 @@ extension CodingTaskEngine {
         guard let fresh = store.task(taskID), let l = fresh.landing else { return (false, "no landing") }
         let verification: LandingVerification = status == "merged" ? await landingVerification(fresh) : .unknown
         switch LandingReportOutcome.decide(status: status, summary: summary, prURL: prURL,
-                                           verification: verification) {
+                                           verification: verification, pushes: l.pushes) {
         case .finishVerified:
             finishLanding(taskID, verified: true, by: nil)
             return (true, "Recorded: verified in '\(l.target)'. The task is Done.")
@@ -1421,6 +1440,10 @@ extension CodingTaskEngine {
                 "Couldn't reach %@ to check the push — the branch is kept. Check it's pushed, then mark it done or retry.",
                 comment: "task landing: the remote couldn't be fetched to verify a push"), remote))
             return (true, "Recorded, but Bromure couldn't fetch '\(remote)' to check the push — the user will look. Stop here.")
+        case .pushUnchecked:
+            let remote = l.remote ?? "the remote"
+            needsYou(taskID, Self.pushUncheckedText(remote: l.remote))
+            return (true, "Recorded, but Bromure couldn't look at the repository to check the push to '\(remote)' — the user will look. Stop here.")
         case .checkoutUnreadable:
             return (true, "Recorded, but git can't read the task's checkout, so Bromure can't tell whether it's all in '\(l.target)' — the user will look. Stop here.")
         case .notYet:
