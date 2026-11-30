@@ -49,7 +49,7 @@ struct SwitchboardSendOutcomeTests {
         #expect(SwitchboardEngine.endpointSendSettle < 12)
         let app = try src("Sources/AgentCoding/BromureAC.swift")
         #expect(!app.contains("Task { try? await engine.send(s, text) }"))
-        #expect(app.contains("switch try await self.switchboardEngine.send(s, text, settle: SwitchboardEngine.endpointSendSettle) {"))
+        #expect(app.contains("let (op, status) = await self.switchboardEngine.send(s, text, within: SwitchboardEngine.endpointSendBudget)"))
         let mcp = try src("Sources/AgentCoding/SwitchboardMCPServer.swift")
         #expect(mcp.contains("switch try await engine.send(s, text) {"))
         #expect(mcp.contains("case .queued:"))
