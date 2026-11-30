@@ -3860,7 +3860,7 @@
     },
     {
       "path": "Sources/AgentCoding/LocalMachine.swift",
-      "reason": "This Mac (the Mac's own agents beside its VMs, through the bundled Sidecar): not on the server until the user decides"
+      "reason": "This Mac (the Mac's own agents beside its VMs, through the bundled Sidecar): the Mac app's; not wanted on a server (user, 2026-11-30)"
     },
     {
       "path": "Sources/AgentCoding/ClientOnlyMode.swift",
