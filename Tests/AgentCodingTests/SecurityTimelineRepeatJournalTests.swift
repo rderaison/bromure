@@ -124,6 +124,51 @@ struct SecurityTimelineRepeatJournalTests {
         #expect(!FileManager.default.fileExists(atPath: journal(dir).path))
     }
 
+    @Test("flushes overlapping on the disk queue: every batch is in the log or the journal at each write")
+    func overlappingFlushes() throws {
+        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let tl = SecurityTimeline(directory: dir)
+        let journalURL = journal(dir)
+        /// The repeat batches on disk, journal and logs together.
+        @Sendable func batches() -> (journal: Set<String>, logs: Set<String>) {
+            func ids(_ data: Data?) -> Set<String> {
+                Set((data ?? Data()).split(separator: 0x0A).compactMap {
+                    (try? JSONSerialization.jsonObject(with: Data($0)) as? [String: Any])?["b"] as? String
+                })
+            }
+            let logs = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+                .filter { $0.hasSuffix(".jsonl") }
+                .reduce(into: Set<String>()) { $0.formUnion(ids(try? Data(contentsOf: dir.appendingPathComponent($1)))) }
+            return (ids(try? Data(contentsOf: journalURL)), logs)
+        }
+        final class Seen: @unchecked Sendable { let lock = NSLock(); var ops: [String] = []; var bad: [String] = [] }
+        let seen = Seen()
+        tl.diskTrace = { op in
+            let b = batches()
+            seen.lock.lock(); defer { seen.lock.unlock() }
+            seen.ops.append(op)
+            // From the first write that concerns them, both batches must be
+            // somewhere a crash leaves them: the log, or the journal.
+            if seen.ops.contains(where: { $0 != "log" }), b.journal.union(b.logs).count < 2 {
+                seen.bad.append("\(op): journal \(b.journal.count), logs \(b.logs.count)")
+            }
+        }
+        let now = Date()
+        tl.pauseDisk()
+        tl.append(event(now.addingTimeInterval(-90), "a:443", key: "a"))
+        tl.append(event(now.addingTimeInterval(-80), "a:443", key: "a"))   // held A
+        tl.append(event(now.addingTimeInterval(-70), "denied x"))          // flush A
+        tl.append(event(now.addingTimeInterval(-60), "c:443", key: "c"))
+        tl.append(event(now.addingTimeInterval(-50), "c:443", key: "c"))   // held C
+        tl.append(event(now.addingTimeInterval(-40), "denied y"))          // flush C, A's lines still queued
+        tl.resumeDisk()
+        tl.waitForDisk()
+        tl.waitForDisk()   // the journal rewrite each logged batch queues
+        #expect(seen.bad.isEmpty, "\(seen.bad) in \(seen.ops)")
+        #expect(batches().logs.count == 2)
+        #expect(!FileManager.default.fileExists(atPath: journalURL.path))
+    }
+
     @Test("two launches recovering the same dead run's journal log it once")
     func concurrentRecovery() async throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
