@@ -38,6 +38,15 @@ extension DaemonGlobalSuites {
             #expect(Daemon.wireID(lower) == "2F9B863C-4516-4FE4-BECA-757EF0946512")
             #expect(Daemon.wireID("not-a-uuid") == "not-a-uuid")
         }
+
+        /// A workspace row's id is its VM's, spelled the same: the web client
+        /// finds the workspace's VM (and so its tabs) with `===` -- the
+        /// rows' lowercase ids against `vms`' uppercase ones showed no tabs.
+        @Test func aWorkspaceRowAndItsVMShareOneID() {
+            let rec = RepairMarksTests.stopped()
+            #expect(rec.id == rec.id.lowercased(), "records keep lowercase ids")
+            #expect(rec.workspaceJSON["id"]?.stringValue == Daemon.wireID(rec.id))
+        }
     }
 }
 

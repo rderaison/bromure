@@ -70,7 +70,9 @@ public struct VMRecord: Codable, Sendable, Equatable {
         case .suspended: s = "suspended"
         default: s = "off"
         }
-        return ["id": .string(id), "name": .string(name), "state": .string(s),
+        // macOS's id, as /state's `vms` sends it (Daemon.wireID): a client
+        // finds a workspace's VM, and its tabs, by comparing them as is.
+        return ["id": .string(UUID(uuidString: id)?.uuidString ?? id), "name": .string(name), "state": .string(s),
                 "memoryGB": .number(Double(memoryMiB) / 1024), "cpuCount": .number(Double(cpus))]
     }
 
