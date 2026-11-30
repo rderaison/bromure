@@ -50,10 +50,9 @@ struct DisplayCardTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         FileManager.default.createFile(atPath: dir.appendingPathComponent("out.zip").path, contents: Data())
-        let dest = DisplayDownloads.uniqueURL(in: dir, name: "out.zip")
-        #expect(dest.lastPathComponent == "out 2.zip")
         reads = 0
-        try await reader.download("/x", to: dest) { _, _ in }
+        let dest = try await reader.download("/x", to: .unique(folder: dir, name: "out.zip")) { _, _ in }
+        #expect(dest.lastPathComponent == "out 2.zip")
         #expect(reads == 3)
         #expect(try Data(contentsOf: dest) == blob)
         // Nothing half-written is left behind.
