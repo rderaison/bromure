@@ -1939,6 +1939,22 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             "[ac] unattended start of '\(profile.name)' refused: \(reason)\n".utf8))
     }
 
+    /// A launch that failed: an unattended one records why (its caller reads
+    /// it) and logs it; only an attended one gets the alert. Both used to
+    /// alert -- in a local GUI process, a modal no automation could dismiss,
+    /// holding the scheduled start and the main thread until someone did
+    /// (Finding: "Failed grant consumption opens a modal during unattended
+    /// VM start").
+    func reportLaunchFailure(_ profile: Profile, _ error: Error, unattended: Bool) {
+        if unattended {
+            refuseUnattendedLaunch(profile, String(
+                format: NSLocalizedString("Couldn't start the VM: %@", comment: "unattended start refused"),
+                error.localizedDescription))
+        } else {
+            showError(error, message: "Couldn't start the VM for “\(profile.name)”.")
+        }
+    }
+
     /// Duplicate a workspace for a clone-first automation run: settings,
     /// credentials, and the home (ext4 home.img / legacy home dir) travel as
     /// an APFS CoW copy — same store.duplicate the sidebar's Duplicate uses.
@@ -13722,12 +13738,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // lock acquisition fails").
         do { try endStaleUntilStopRules(booting: &profile) } catch {
             releaseLeaseIfIdle(profile.id)
-            if unattended {
-                unattendedLaunchRefusals[profile.id] = String(
-                    format: NSLocalizedString("Couldn't start the VM: %@", comment: "unattended start refused"),
-                    error.localizedDescription)
-            }
-            showError(error, message: "Couldn't start the VM for “\(profile.name)”.")
+            reportLaunchFailure(profile, error, unattended: unattended)
             return
         }
         // Again after the questions above: they wait on the user, and the
@@ -14099,12 +14110,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     try await sandbox.start()
                 }
             } catch {
-                if unattended {
-                    self.unattendedLaunchRefusals[profile.id] = String(
-                        format: NSLocalizedString("Couldn't start the VM: %@", comment: "unattended start refused"),
-                        error.localizedDescription)
-                }
-                self.showError(error, message: "Couldn't start the VM for “\(profile.name)”.")
+                self.reportLaunchFailure(profile, error, unattended: unattended)
                 self.unifiedWindow?.removePane(profile.id)
                 self.unregisterPane(profile.id, ifMatches: win)
                 return
