@@ -45,6 +45,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, openSync } from "fs
 import http from "http";
 import { createHash } from "crypto";
 import os from "os";
+import { resolveBrowserImageDir } from "./browser-image-dir.mjs";
 
 const APP_NAME = "Bromure Agentic Coding";
 const API = process.env.BROMURE_AC_API_URL || "http://127.0.0.1:9223";
@@ -4000,22 +4001,15 @@ echo "ISSUER=$ISSUER"; echo "POST443=$POST443"`,
 
     // The browser VM boots from a SEPARATE base image (LinuxImageManager's
     // linux-base.img), not the code image `bromure-ac init` installs. Resolve
-    // it the same way WorkspaceBrowserController does: Bromure's shared dir
-    // first, then AC's own copy. Absent (e.g. a node that never ran the browser
-    // e2e) → skip, don't fail.
+    // it the same way WorkspaceBrowserController.resolveStorageDir does
+    // (Tests/browser-image-dir.mjs): a fat client prefers AC's own copy; else
+    // Bromure's shared dir unless AC's copy is newer. Absent (e.g. a node that
+    // never ran the browser e2e) → skip, don't fail.
     // The app's home: an isolated instance (CFFIXED_USER_HOME) boots the
-    // browser from ITS support dir, never the real one.
+    // browser from ITS support dir, never the real one. In fat-client mode the
+    // browser VM is the CLIENT's (this Mac's), a remote server's included.
     const HOME = process.env.CFFIXED_USER_HOME || process.env.HOME || "";
-    const bootFiles = ["linux-base.img", "vmlinuz", "initrd"];
-    const dirHasImage = (d) => bootFiles.every((f) => existsSync(`${d}/${f}`));
-    // Resolve the dir the browser VM actually boots from — shared Bromure dir
-    // first, else AC's own copy (WorkspaceBrowserController.resolveStorageDir).
-    const sharedDir = `${HOME}/Library/Application Support/Bromure`;
-    const acBrowserDir = `${HOME}/Library/Application Support/BromureAC/browser`;
-    // In fat-client mode the browser VM is the CLIENT's (this Mac's), a
-    // remote server's included: these are its dirs.
-    const imageDir = dirHasImage(sharedDir) ? sharedDir
-      : dirHasImage(acBrowserDir) ? acBrowserDir : null;
+    const imageDir = resolveBrowserImageDir({ home: HOME, fatClient: FAT });
     // AC boots whatever image is in that dir (requireImageVersion:false) and
     // never rebuilds it, so an image predating cdp-lan-forwarder can't serve
     // these tests — it has no :9223 listener (Connection refused). Detect it by
