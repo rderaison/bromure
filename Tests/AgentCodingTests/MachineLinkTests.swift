@@ -455,4 +455,54 @@ struct MachineLinkTests {
         #expect(comments[0].file == "a.txt" && comments[0].line == 2 && comments[0].sentAt != nil)
         #expect(comments[1].file == nil && comments[1].sentAt == nil)
     }
+
+    /// Finding CWE-670: "Removing the standalone Sidecar blocks This Mac from
+    /// attaching later". With This Mac off, a standalone Sidecar on this Mac
+    /// is an ordinary row, and Remove from Fleet blocks its id -- the host-id
+    /// the embedded helper uses too. Turning This Mac on then started a helper
+    /// whose links were all refused. This Mac's start lifts that block.
+    @Test("Remove from Fleet on the standalone Sidecar doesn't keep This Mac out once it's on")
+    func removedStandaloneDoesntBlockThisMac() {
+        let hub = MachineLinkHub.shared
+        let id = UUID()   // the shared host-id
+        var fds: [Int32] = [0, 0]
+        socketpair(AF_UNIX, SOCK_STREAM, 0, &fds)
+        defer { close(fds[1]); _ = hub.detach(id: id, owner: nil); hub.forget(id: id) }
+        // The standalone Sidecar attached through this Mac's control socket, then removed.
+        #expect(hub.park(fd: fds[0], id: id, name: "Sidecar", owner: nil))
+        #expect(hub.decide(id: id, allow: false))
+        #expect(hub.admit(id: id, owner: nil, reserved: []) == .refused("This server blocked that machine"))
+        // This Mac turned on: its start lifts the block, and the helper's links get in.
+        LocalMachineHost.liftFleetBlock(id, hub: hub)
+        #expect(hub.admit(id: id, owner: nil, reserved: []) == .allowed)
+        #expect(!hub.admissionState().blocked.contains { $0["id"] as? String == id.uuidString })
+    }
+
+    @Test("lifting a block leaves an allowed machine's answer, and its owner, alone")
+    func unblockOnlyBlocks() {
+        let hub = MachineLinkHub.shared
+        let id = UUID()
+        var fds: [Int32] = [0, 0]
+        socketpair(AF_UNIX, SOCK_STREAM, 0, &fds)
+        defer { close(fds[1]); _ = hub.detach(id: id, owner: "device:one"); hub.forget(id: id) }
+        #expect(hub.park(fd: fds[0], id: id, name: "M", owner: "device:one"))
+        #expect(hub.decide(id: id, allow: true))
+        #expect(!hub.unblock(id: id))
+        // Still bound to the device that attached it.
+        #expect(hub.admit(id: id, owner: "device:two", reserved: []) == .refused("That machine is attached by another device"))
+        #expect(!hub.unblock(id: UUID()))
+        LocalMachineHost.liftFleetBlock(nil, hub: hub)   // no host-id yet: nothing to do
+    }
+
+    @Test("This Mac lifts the block before it starts its helper")
+    func liftWired() throws {
+        let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/AgentCoding/LocalMachine.swift"), encoding: .utf8)
+        let start = try #require(src.range(of: "    func start() {"))
+        let body = src[start.upperBound...]
+        let lift = try #require(body.range(of: "Self.liftFleetBlock(machineID ?? Self.readMachineID())"))
+        let run = try #require(body.range(of: "try p.run()"))
+        #expect(lift.lowerBound < run.lowerBound)
+    }
 }
