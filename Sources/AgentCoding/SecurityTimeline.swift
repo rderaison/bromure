@@ -183,8 +183,11 @@ public final class SecurityTimeline {
     /// same `coalesceKey` (same profile) replaces it — moved to the end, time
     /// bumped, count incremented — instead of adding a row. True when it
     /// folded.
+    /// `keepFirst`: the merged row keeps the first occurrence's time as its
+    /// `firstTime`, so folding it again (`load`, a day at a time) measures
+    /// from there, as folding its raw lines would.
     @discardableResult
-    nonisolated static func coalesce(_ e: Event, into events: inout [Event]) -> Bool {
+    nonisolated static func coalesce(_ e: Event, into events: inout [Event], keepFirst: Bool = false) -> Bool {
         if let key = e.coalesceKey {
             // Look back a bounded number of rows; routine repeats are recent.
             let lowerBound = max(0, events.count - 500)
@@ -204,6 +207,7 @@ public final class SecurityTimeline {
                     merged.package = e.package ?? old.package
                     merged.eventType = e.eventType ?? old.eventType
                     merged.detail = e.detail ?? old.detail
+                    if keepFirst { merged.firstTime = old.firstTime ?? old.time }
                     events.remove(at: i)
                     events.append(merged)
                     return true
@@ -557,29 +561,40 @@ public final class SecurityTimeline {
     /// and the distinct decisions before them didn't come back (Finding:
     /// "Deduplicated allowed connections evict distinct timeline events on
     /// restart").
+    ///
+    /// A day at a time, each line parsed once: a day's lines fold into its
+    /// rows as they are read, and those rows fold in before the newer days'
+    /// (bounded: fewer than `limit` of them, or the loading is done). It used
+    /// to keep every raw line of every day read and refold them all after
+    /// each day -- with logs written before repeats were batched, thousands
+    /// of one row's lines a day over 90 days of retention, at launch, on the
+    /// main thread (Finding: "Timeline startup replays unbounded historical
+    /// repeat logs"). Rows keep their first occurrence's time while folding
+    /// (`keepFirst`), so a row a day's first lines continue folds as before.
     nonisolated static func load(from directory: URL, limit: Int, after: TimeInterval) -> [Event] {
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
             .filter { $0.hasSuffix(".jsonl") }.sorted(by: >)
-        func fold(_ raw: [Event]) -> [Event] {
-            var folded: [Event] = []
-            folded.reserveCapacity(raw.count)
-            for e in raw { coalesce(e, into: &folded) }
-            return folded
-        }
-        var out: [Event] = []
-        var folded: [Event]?
+        // A day before the window was cleared has nothing to show.
+        let clearedDay = after > 0 ? dayFormatter.string(from: Date(timeIntervalSince1970: after)) : nil
+        var newer: [Event] = []   // the rows of the days read so far, oldest first
         for name in files {
+            if let clearedDay, String(name.dropLast(6)) < clearedDay { break }
             guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)) else { continue }
-            let day = data.split(separator: 0x0A).compactMap { event(fromLine: Data($0)) }
-                .filter { $0.time.timeIntervalSince1970 > after }
-            out = day + out
-            folded = nil
-            // Fewer lines than the limit can't make as many rows.
-            guard out.count >= limit else { continue }
-            folded = fold(out)
-            if folded!.count >= limit { break }
+            var rows: [Event] = []
+            var start = data.startIndex
+            while start < data.endIndex {
+                let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
+                if end > start, let e = event(fromLine: data[start..<end]), e.time.timeIntervalSince1970 > after {
+                    coalesce(e, into: &rows, keepFirst: true)
+                }
+                start = end + (end < data.endIndex ? 1 : 0)
+            }
+            guard !rows.isEmpty else { continue }
+            for e in newer { coalesce(e, into: &rows, keepFirst: true) }
+            newer = rows
+            if newer.count >= limit { break }
         }
-        return Array((folded ?? fold(out)).suffix(limit))
+        return Array(newer.suffix(limit))
     }
 
     /// Drop daily logs past the retention window.
