@@ -118,7 +118,10 @@ struct RoomFocusTests {
         #expect(stage.contains(".onAppear { controller.onShownChanged?() }"))
         #expect(stage.contains("_switchboardTab = State(initialValue: controller.target == .switchboard)"))
         let ios = try String(contentsOf: top.appendingPathComponent("ios/BromureRemote/Sources/BromureRemote/RoomScreens.swift"), encoding: .utf8)
-        #expect(ios.contains("if dockOpen, zoomedID == nil, let sb = switchboard, MobileRooms.isLive(sb, controller) { shown.append(sb) }"))
+        // iOS: the Switchboard is on screen on its own tab only (no sessions
+        // behind it), never while a cell is zoomed, and only when live.
+        #expect(ios.contains("private var toSwitchboard: Bool { page == Self.switchboardPage && zoomedID == nil }"))
+        #expect(ios.contains("} else if toSwitchboard {\n            shown = switchboard.map { [$0] } ?? []\n        } else {"))
         #expect(ios.contains("for s in onScreen where s.isUnread { controller.markRead(s.id) }"))
     }
 
@@ -181,7 +184,7 @@ struct RoomFocusTests {
 
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let ios = try String(contentsOf: top.appendingPathComponent("ios/BromureRemote/Sources/BromureRemote/RoomScreens.swift"), encoding: .utf8)
-        #expect(ios.contains("shown = shown.filter { MobileRooms.isLive($0, controller) && zoomMoving != $0.id }"))
+        #expect(ios.contains("return shown.filter { MobileRooms.isLive($0, controller) && zoomMoving != $0.id }"))
     }
 
     /// Finding (CWE-670): "A room page that gains a session is not marked

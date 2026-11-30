@@ -274,7 +274,7 @@
 
 - [ ] App registered as web browser (http/https schemes)
 - [ ] Click a link in another macOS app → opens in Bromure
-- [ ] URL passed to `chromium-browser` CLI in guest
+- [ ] URL passed to the session's browser (chrome-env `BROWSER_BIN`, with its `--user-data-dir`) in guest
 - [ ] If a session is already running for the active profile, opens new tab (not new window)
 
 ---

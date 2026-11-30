@@ -25,6 +25,8 @@ struct SwitchboardEvent {
         case apiRefused = "api_refused"
         case sessionJoinedRoom = "session_joined_room"
         case sessionLeftRoom = "session_left_room"
+        /// A message `send` queued for a busy prompt never got typed.
+        case sendFailed = "send_failed"
     }
     let seq: Int
     let at: Date
@@ -803,11 +805,37 @@ final class SwitchboardEngine {
 
     enum ActError: Error { case refused(String) }
 
+    /// What became of a `send`.
+    enum SendOutcome: Equatable {
+        /// Typed into its live prompt.
+        case typed
+        /// Its prompt was busy (a menu open, someone's text in the box): it
+        /// goes in once free; a `send_failed` event says if it never does.
+        case queued
+        /// Asleep or ended: resumed with it.
+        case resumed
+    }
+
+    /// How long `send` waits to tell typed from queued: the Switchboard's
+    /// own tool can wait; the control endpoint answers within its clients'
+    /// receive timeout (12 s), and a fire-and-forget one (the iOS room
+    /// composer, on its serial poll queue) isn't held long.
+    nonisolated static let sendSettle: TimeInterval = 15
+    nonisolated static let endpointSendSettle: TimeInterval = 3
+
     /// Say `text` to a session: typed when it's live, through a resume when
     /// it's asleep or ended. Anything beyond one short line goes to a file in
     /// its inbox, with a one-line pointer typed (a newline would submit the
     /// prompt half-way).
-    func send(_ s: AgentSession, _ text: String) async throws {
+    ///
+    /// The typing is waited on: a refusal (another window there now, a shell
+    /// in the foreground) throws, and a prompt still busy after `sendSettle`
+    /// is `.queued`, never "sent". The typing used to run unobserved, so a
+    /// refused or timed-out one was reported as delivered (Finding CWE-362
+    /// sibling: "Failed session handoffs are recorded as sent").
+    @discardableResult
+    func send(_ s: AgentSession, _ text: String,
+              settle: TimeInterval = SwitchboardEngine.sendSettle) async throws -> SendOutcome {
         guard let delegate else { throw ActError.refused("No host.") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ActError.refused("Nothing to send.") }
@@ -824,12 +852,75 @@ final class SwitchboardEngine {
         if live, let w = s.windowIndex {
             // Guarded (an Enter into an open menu or dialog would answer it),
             // through the session's own machine — its VM or an attached Mac.
-            Task { _ = await CodingTaskEngine.typeWhenFreeResult(exec: { [weak self] cmd in
+            // One typing, its whole patience: waited on for a moment, then
+            // followed to its end (a second try would lose what it knows of
+            // its own text in the box).
+            let typing = Task { await CodingTaskEngine.typeWhenFreeResult(exec: { [weak self] cmd in
                 guard let self else { return "" }
                 return try await self.exec(s, cmd, timeout: 20)
             }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line) }
+            switch await Self.result(of: typing, within: settle) {
+            case .typed?:
+                return .typed
+            case .refused(let why)?:
+                throw ActError.refused(Self.refusalText(why, label(s)))
+            case .menuOpen?, .draftInBox?, nil:
+                Task { [weak self] in
+                    let final = await typing.value
+                    guard let self, final != .typed else { return }
+                    self.append(.sendFailed, s, "A message for \(self.label(s)) was never typed: \(Self.typeFailureText(final))",
+                                notable: true)
+                }
+                return .queued
+            }
         } else {
             resume(s, message: line)
+            return .resumed
+        }
+    }
+
+    /// `task`'s result if it ends within `seconds`, else nil (it runs on).
+    /// A race, not a task group: a group waits for every child before it
+    /// returns, and one waiting on `task.value` doesn't stop when cancelled
+    /// -- the "bounded" wait lasted the whole typing.
+    nonisolated static func result<T: Sendable>(of task: Task<T, Never>, within seconds: TimeInterval) async -> T? {
+        await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
+            let once = ResumeOnce()
+            Task { let v = await task.value; if once.take() { cont.resume(returning: v) } }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                if once.take() { cont.resume(returning: nil) }
+            }
+        }
+    }
+
+    /// The first `take()` wins; every later one is false.
+    private final class ResumeOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var taken = false
+        func take() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if taken { return false }
+            taken = true
+            return true
+        }
+    }
+
+    nonisolated static func refusalText(_ r: PaneRefusal, _ who: String) -> String {
+        switch r {
+        case .gone: return "\(who)'s tab is gone — nothing was typed."
+        case .identity: return "\(who)'s tab is another session's now — nothing was typed."
+        case .shell: return "A shell, not \(who)'s agent, holds its tab — nothing was typed."
+        case .agent: return "Another agent holds \(who)'s tab — nothing was typed."
+        }
+    }
+
+    nonisolated static func typeFailureText(_ r: CodingTaskEngine.TypeResult) -> String {
+        switch r {
+        case .typed: return "typed"
+        case .menuOpen: return "a menu or dialog stayed open"
+        case .draftInBox: return "someone else's text sat in its input box"
+        case .refused(let why): return "the tab refused it (\(why.rawValue))"
         }
     }
 

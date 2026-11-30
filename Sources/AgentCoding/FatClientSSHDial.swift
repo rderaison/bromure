@@ -618,6 +618,7 @@ final class SSHConnection: @unchecked Sendable {
 
         do {
             channel = try bootstrap.connect(host: host.address, port: host.port).wait()
+            outcome.attach(channel)
         } catch {
             throw SSHDialError.unreachable(Self.firstLine("\(error)"))
         }
@@ -884,8 +885,28 @@ private final class HandshakeOutcome: @unchecked Sendable {
     enum Kind { case authRejected, hostKeyChanged }
     private let lock = NSLock()
     private var kind: Kind?
-    func flag(_ k: Kind) { lock.lock(); if kind == nil { kind = k }; lock.unlock() }
+    // Weak: the delegates holding this live in the channel's own pipeline.
+    private weak var channel: Channel?
+    /// A verdict closes the connection at once: swift-nio-ssh doesn't when
+    /// auth is exhausted or the host key is refused, so the handshake sat
+    /// silent until the 20 s stall watchdog cut it -- every refused key
+    /// (a probe of a login not enrolled yet) cost 20 s.
+    func flag(_ k: Kind) {
+        lock.lock()
+        if kind == nil { kind = k }
+        let ch = channel
+        lock.unlock()
+        ch?.close(promise: nil)
+    }
     func get() -> Kind? { lock.lock(); defer { lock.unlock() }; return kind }
+    /// The connection, once TCP is up; closed now if a verdict came first.
+    func attach(_ ch: Channel) {
+        lock.lock()
+        channel = ch
+        let flagged = kind != nil
+        lock.unlock()
+        if flagged { ch.close(promise: nil) }
+    }
 }
 
 /// Offers the client's ed25519 key exactly once; a second ask means the server

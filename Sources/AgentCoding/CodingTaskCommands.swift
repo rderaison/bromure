@@ -90,7 +90,9 @@ extension CodingTaskEngine {
             + "echo 'the folder exists and is not a git repository' >&2; exit 3; "
             + "else " + proxyReadyFragment + "mkdir -p \"$(dirname \(quotedPath))\" && "
             + "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes' "
-            + "git clone --quiet \(quotedURL) \(quotedPath) 2>&1 | tail -5 >&2; "
+            // `--`: a URL that starts with "-" is a URL, never an option
+            // (`--upload-pack=<program>`, `-c core.sshCommand=…`).
+            + "git clone --quiet -- \(quotedURL) \(quotedPath) 2>&1 | tail -5 >&2; "
             + "test \"${PIPESTATUS[0]}\" -eq 0; fi"
     }
     /// A branch name safe to hand git — Bromure's commands and an agent's

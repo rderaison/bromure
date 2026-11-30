@@ -705,7 +705,7 @@ STUB
     common="$common BROMURE_STRICT_DONE=$WORK/run/strict.done BROMURE_HOST_CID=1"
     # attestd is started by the root script as a systemd unit; without the CID
     # in _OVERRIDE_ENV it would dial CID 2 and never reach this fake host.
-    common="$common BROMURE_SANDBOXD_NO_POWEROFF=1 BROMURE_AGENTD_PID=$$"
+    common="$common BROMURE_SANDBOXD_NO_POWEROFF=1 BROMURE_AGENTD_PID=$$ BROMURE_AGENTD_UNIT="
     # A throwaway /etc/hosts for the advisor task. Never the real one: agentd
     # rewrites it, and a test that edits /etc/hosts can stop this machine
     # resolving its own name.

@@ -4144,6 +4144,87 @@
 "Push %1$@ to %2$@" = "Hacer push de %1$@ a %2$@";
 "Done once %1$@/%2$@ has it. If %1$@ moved on, %3$@ pulls, resolves conflicts and pushes." = "Listo cuando %1$@/%2$@ lo tenga. Si %1$@ avanzó, %3$@ hace pull, resuelve los conflictos y hace push.";
 
+/* This Mac: agents without a sandbox (LocalMachine.swift) */
+"Couldn’t check" = "No se pudo comprobar";
+"The check didn’t finish: the login shell took too long. Choose Look Again to retry." = "La comprobación no terminó: el shell de inicio de sesión tardó demasiado. Elige Buscar de nuevo para reintentarlo.";
+"Only as a client" = "Solo como cliente";
+"Nothing runs here" = "Aquí no se ejecuta nada";
+"Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows." = "Usa desde este Mac el Bromure de otro Mac: sus sesiones, espacios de trabajo y tableros. Sin descargas ni icono en la barra de menús; la app se cierra al cerrar sus ventanas.";
+"Tick VMs, This Mac, or both. You can change this later: add a VM from the sidebar, or turn This Mac on or off in Settings." = "Marca VM, Este Mac o ambos. Puedes cambiarlo más tarde: añade una VM desde la barra lateral o activa o desactiva Este Mac en Ajustes.";
+"Set Up Agents on This Mac…" = "Configurar agentes en este Mac…";
+"Run agents here too — in sandboxed VMs, directly on this Mac, or both" = "Ejecutar agentes también aquí: en VM aisladas, directamente en este Mac o ambos";
+"Coding agents and approvals" = "Agentes de código y aprobaciones";
+"Run agents without a sandbox?" = "¿Ejecutar agentes sin aislamiento?";
+"Agents on This Mac run as you, with no VM around them. They can read, change or delete anything your account can: your files, SSH keys, cloud credentials, browser sessions and signed-in apps. None of Bromure’s protections apply to them — no credential swapping, guardrails, firewall, supply-chain, prompt-injection or PII scanning.\n\nIt also weakens your VMs. An agent in a sandboxed VM that may reach This Mac — by delegating to it or asking one of its sessions — can have an agent here do what its own sandbox prevents. A compromised or prompt-injected VM agent could use This Mac to escape. Workspaces set to reach “Every workspace” include This Mac; limit them in each workspace’s settings › General › Reach." = "Los agentes en Este Mac se ejecutan como tú, sin una VM alrededor. Pueden leer, cambiar o borrar todo lo que tu cuenta puede: tus archivos, claves SSH, credenciales de la nube, sesiones del navegador y apps con sesión iniciada. Ninguna de las protecciones de Bromure se les aplica: ni sustitución de credenciales, ni barreras, ni cortafuegos, ni análisis de la cadena de suministro, de inyección de prompts o de datos personales.\n\nTambién debilita tus VM. Un agente en una VM aislada que pueda alcanzar Este Mac —delegándole trabajo o consultando una de sus sesiones— puede hacer que un agente de aquí haga lo que su propio aislamiento le impide. Un agente de VM comprometido o víctima de una inyección de prompts podría usar Este Mac para escapar. Los espacios de trabajo con el alcance «Todos los espacios de trabajo» incluyen Este Mac; limítalos en los ajustes de cada espacio de trabajo › General › Alcance.";
+"Turn On Without a Sandbox" = "Activar sin aislamiento";
+"Served by Bromure Sidecar" = "Servido por Bromure Sidecar";
+"Where should your coding agents run?" = "¿Dónde quieres que se ejecuten tus agentes de programación?";
+"In sandboxed VMs" = "En VM aisladas";
+"Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Needs a one-time image download." = "Cada agente trabaja en una VM Linux desechable. Tus archivos, claves y cuentas quedan fuera de su alcance, y las credenciales solo le llegan como sustitutos que el proxy vuelve a cambiar. Requiere descargar una imagen una sola vez.";
+"Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Your base image is ready." = "Cada agente trabaja en una VM Linux desechable. Tus archivos, claves y cuentas quedan fuera de su alcance, y las credenciales solo le llegan como sustitutos que el proxy vuelve a cambiar. Tu imagen base está lista.";
+"Directly on this Mac" = "Directamente en este Mac";
+"No VM and no download: agents run as you, in your own folders, with your own tools and logins. Bromure orchestrates them — sessions, rooms, delegation, the board — but can’t contain them." = "Sin VM y sin descargas: los agentes se ejecutan como tú, en tus propias carpetas, con tus herramientas e inicios de sesión. Bromure los orquesta —sesiones, salas, delegación, el tablero— pero no puede contenerlos.";
+"Pick your agents" = "Elige tus agentes";
+"Each one installs from its maker, into your account on this Mac. You can add more later from This Mac in the sidebar." = "Cada uno se instala desde su creador, en tu cuenta de este Mac. Puedes añadir más después desde Este Mac en la barra lateral.";
+"This Mac is ready — start a session and pick an agent. Want isolation for some work? Add a VM from the sidebar any time." = "Este Mac está listo: inicia una sesión y elige un agente. ¿Quieres aislamiento para algún trabajo? Añade una VM desde la barra lateral cuando quieras.";
+"Install & Continue" = "Instalar y continuar";
+"Install %d & Continue" = "Instalar %d y continuar";
+"Runs directly on %@ — not sandboxed. The agent can reach your files, keys and signed-in accounts." = "Se ejecuta directamente en %@, sin aislamiento. El agente puede acceder a tus archivos, claves y cuentas con sesión iniciada.";
+"Installs when you start" = "Se instala al empezar";
+"Couldn’t start %@ on %@" = "No se pudo iniciar %@ en %@";
+"%@ didn’t answer. Try again in a moment." = "%@ no respondió. Vuelve a intentarlo en un momento.";
+"Install %@" = "Instalar %@";
+"This Mac and other Macs whose agents run natively — not sandboxed" = "Este Mac y otros Mac cuyos agentes se ejecutan de forma nativa, sin aislamiento";
+"New session on %@" = "Nueva sesión en %@";
+"Manage Agents…" = "Gestionar agentes…";
+"Stop Using This Mac…" = "Dejar de usar Este Mac…";
+"Remove from Fleet…" = "Quitar de la flota…";
+"Install a coding agent…" = "Instalar un agente de programación…";
+"This build doesn't include Bromure Sidecar." = "Esta compilación no incluye Bromure Sidecar.";
+"Bromure Sidecar stopped unexpectedly (status %d)." = "Bromure Sidecar se detuvo inesperadamente (estado %d).";
+"This Mac isn’t ready yet" = "Este Mac aún no está listo";
+"Turn on “Run agents directly on this Mac” in Settings › This Mac first." = "Primero activa «Ejecutar agentes directamente en este Mac» en Ajustes › Este Mac.";
+"Bromure is still starting its agent host on this Mac. Try again in a moment." = "Bromure aún está iniciando su anfitrión de agentes en este Mac. Vuelve a intentarlo en un momento.";
+"Stop running agents on This Mac?" = "¿Dejar de ejecutar agentes en Este Mac?";
+"This Mac leaves the sidebar and new sessions start only in VMs. Agents already running on this Mac keep running in the background; they come back here when you turn This Mac on again in Settings › This Mac." = "Este Mac sale de la barra lateral y las nuevas sesiones solo empiezan en VM. Los agentes que ya se ejecutan en este Mac siguen en segundo plano; vuelven aquí cuando actives de nuevo Este Mac en Ajustes › Este Mac.";
+"Stop Using" = "Dejar de usar";
+"Can't reach %@ right now." = "No se puede contactar con %@ en este momento.";
+"%@ runs a Bromure Sidecar too old to manage its agents from here. Update it, or use its menu’s Manage Agents…." = "%@ ejecuta un Bromure Sidecar demasiado antiguo para gestionar sus agentes desde aquí. Actualízalo o usa «Gestionar agentes…» en su menú.";
+"Coding Agents on %@" = "Agentes de programación en %@";
+"Looking for agents on %@…" = "Buscando agentes en %@…";
+"Let %@ run anything without asking?" = "¿Dejar que %@ ejecute cualquier cosa sin preguntar?";
+"%@ will run commands on %@ as you, with no confirmation and no sandbox — nothing like a Bromure VM stands between the agent and your files, keys and accounts. A prompt injection in anything it reads could act with your full access." = "%@ ejecutará comandos en %@ como tú, sin confirmación y sin aislamiento: ninguna VM de Bromure se interpone entre el agente y tus archivos, claves y cuentas. Una inyección de prompt en cualquier cosa que lea podría actuar con todos tus permisos.";
+"Never Ask" = "No preguntar nunca";
+"Pick the agents to run here. Each one is downloaded from its maker with their own installer, into your account — Bromure doesn’t bundle or host any of them." = "Elige los agentes que se ejecutarán aquí. Cada uno se descarga de su creador con su propio instalador, en tu cuenta: Bromure no incluye ni aloja ninguno.";
+"Look Again" = "Buscar de nuevo";
+"Installed an agent from a terminal? Look for it again." = "¿Instalaste un agente desde un terminal? Búscalo de nuevo.";
+"Installing…" = "Instalando…";
+"Install 1 Agent" = "Instalar 1 agente";
+"Install %d Agents" = "Instalar %d agentes";
+"Agents here run directly on %@ as you: they can read and change anything your account can — files, SSH keys, signed-in apps. Bromure still orchestrates them (sessions, rooms, delegation, the board) but can’t contain them. For code or prompts you don’t trust, use a VM workspace." = "Aquí los agentes se ejecutan directamente en %@ como tú: pueden leer y cambiar todo lo que tu cuenta puede (archivos, claves SSH, apps con sesión iniciada). Bromure sigue orquestándolos (sesiones, salas, delegación, el tablero), pero no puede contenerlos. Para código o prompts en los que no confíes, usa un espacio de trabajo en VM.";
+"Approvals" = "Aprobaciones";
+"Installed · %@" = "Instalado · %@";
+"Waiting…" = "En espera…";
+"The installer failed." = "El instalador falló.";
+"Not installed" = "No instalado";
+"Checking…" = "Comprobando…";
+"Hide Log" = "Ocultar registro";
+"Show Log" = "Mostrar registro";
+"Run the maker’s installer again for the latest version" = "Volver a ejecutar el instalador del creador para obtener la última versión";
+"Ask before acting" = "Preguntar antes de actuar";
+"Never ask, keep Codex’s sandbox" = "No preguntar nunca, mantener el aislamiento de Codex";
+"Ask only when needed" = "Preguntar solo cuando haga falta";
+"Auto mode (asks only when risky)" = "Modo automático (pregunta solo si hay riesgo)";
+"Never ask, no limits" = "No preguntar nunca, sin límites";
+"Run agents directly on this Mac" = "Ejecutar agentes directamente en este Mac";
+"Adds This Mac beside your VMs: start sessions on it, put them in rooms, delegate to them — without a sandbox, an image download or a VM." = "Añade Este Mac junto a tus VM: inicia sesiones en él, ponlas en salas, delégales trabajo, sin aislamiento, sin descargar una imagen y sin VM.";
+"On · no agents installed yet" = "Activado · aún no hay agentes instalados";
+"On · %@" = "Activado · %@";
+"Served by the Bromure Sidecar app" = "Servido por la app Bromure Sidecar";
+"Native Machines" = "Máquinas nativas";
+"Native" = "Nativas";
+"Not sandboxed" = "Sin aislamiento";
+"Runs natively on %@ — not in a sandboxed VM. Its agents can reach everything on that Mac." = "Se ejecuta de forma nativa en %@, no en una VM aislada. Sus agentes pueden acceder a todo lo que hay en ese Mac.";
 /* Code review: handing a finding to a session failed */
 "Couldn't send it to %1$@: %2$@" = "No se pudo enviar a %1$@: %2$@";
 "that session is gone" = "esa sesión ya no existe";
@@ -4433,3 +4514,15 @@
 "The host refused it (HTTP %d)." = "El host lo rechazó (HTTP %d).";
 
 "Its checkout is being removed — try again in a moment." = "Se está eliminando su checkout; vuelve a intentarlo en un momento.";
+
+"Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry." = "No se pudo comprobar que está enviado a %@: el espacio de trabajo no respondió. La rama se conserva. Comprueba que está enviado y luego márcalo como terminado o vuelve a intentarlo.";
+
+"Run Anyway" = "Ejecutar de todos modos";
+
+"Run Anyway…" = "Ejecutar de todos modos…";
+
+"Run this item anyway?" = "¿Ejecutar este elemento de todos modos?";
+
+"Run the agent on this item without the prompt-injection screen" = "Ejecutar el agente sobre este elemento sin el filtro de inyección de prompts";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "El filtro de inyección de prompts lo bloqueó (%@). Su texto viene de fuera, y el agente lo leería como sus instrucciones. Ejecútelo solo si confía en él. Si el texto cambia antes de la ejecución, se vuelve a filtrar.";

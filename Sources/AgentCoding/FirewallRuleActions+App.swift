@@ -72,7 +72,8 @@ import SandboxEngine
 
     private func apply(_ text: String) {
         pending = nil
-        guard !finished, !saving, text != (applied ?? restore), (try? EgressPolicy.parse(text)) != nil else { return }
+        guard !finished, !saving, text != (applied ?? restore),
+              (try? EgressPolicy.parse(text, strict: true)) != nil else { return }
         // Marked first: the host may announce the change before returning.
         ownCommits.insert(text)
         if commit(text) { applied = text }
@@ -138,7 +139,10 @@ import SandboxEngine
     /// off — and the connections it allowed are cut — at that instant, not
     /// up to a sweep interval later.
     static var expiryTimer: Timer?
-    static var didLaunchSweep = false
+    /// The "until the workspace stops" rules this process gave a workspace
+    /// while no VM of it ran anywhere, by rule: meant for its next boot,
+    /// which keeps those -- only those.
+    static var untilStopForNextBoot: [UUID: Set<String>] = [:]
 }
 
 extension ACAppDelegate {
@@ -207,6 +211,14 @@ extension ACAppDelegate {
         // into them rule by rule instead of dropping them.
         NotificationCenter.default.post(name: .bromureFirewallRulesChanged, object: profileID,
                                         userInfo: ["rules": text, "previous": previous])
+        // Given while no VM of it runs anywhere: an until-stop rule is for
+        // the next boot. Not while the other process has it open -- that
+        // VM's rule ends with it, or with the next boot if it crashed.
+        let idle = session == nil && !diskInUse(profileID)
+            && !WorkspaceLease.heldElsewhere(profileID, dir: store.profileDirectory(for: p))
+        let kept = UntilStopRules.keptForNextBoot(FirewallSweep.untilStopForNextBoot[profileID] ?? [],
+                                                  previous: previous, new: text, idle: idle)
+        FirewallSweep.untilStopForNextBoot[profileID] = kept.isEmpty ? nil : kept
         scheduleNextFirewallExpiry()
         return .changed
     }
@@ -233,9 +245,8 @@ extension ACAppDelegate {
     /// Start the periodic sweep that switches off expired temporary rules and
     /// saves them. Enforcement doesn't wait for it — the evaluator ignores an
     /// expired rule the moment it expires — so this only keeps the saved text,
-    /// the editor and the timeline honest. The first pass also ends every
-    /// "until the workspace stops" rule left over from the previous run (no
-    /// workspace survives an app quit as "running").
+    /// the editor and the timeline honest. (The previous run's "until the
+    /// workspace stops" rules end at launch and at each boot: `UntilStopRules`.)
     @MainActor func startFirewallExpirySweep() {
         guard FirewallSweep.timer == nil else { return }
         let t = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
@@ -247,11 +258,8 @@ extension ACAppDelegate {
     }
 
     @MainActor func sweepFirewallRules(now: Date = Date()) {
-        let launch = !FirewallSweep.didLaunchSweep
-        FirewallSweep.didLaunchSweep = true
         for p in profiles where p.egressRules.contains("#@") {
-            let stopped = launch && runningSessions[p.id] == nil
-            if let text = EgressPolicy.sweeping(p.egressRules, now: now, workspaceStopped: stopped) {
+            if let text = EgressPolicy.sweeping(p.egressRules, now: now, workspaceStopped: false) {
                 commitFirewallRules(text, profileID: p.id)
             }
         }
@@ -284,8 +292,40 @@ extension ACAppDelegate {
         }
     }
 
+    /// At launch, synchronously, before any workspace can boot: the "until
+    /// the workspace stops" rules the last run left on (a crash, a forced
+    /// quit) end -- but a workspace's the other live Bromure process has
+    /// open (`UntilStopRules.atLaunch`).
+    @MainActor func endPreviousRunUntilStopRules() {
+        for p in profiles where UntilStopRules.mayHaveUntilStop(p.egressRules) {
+            let elsewhere = WorkspaceLease.heldElsewhere(p.id, dir: store.profileDirectory(for: p))
+            if let text = UntilStopRules.atLaunch(p.egressRules, heldElsewhere: elsewhere) {
+                commitFirewallRules(text, profileID: p.id)
+            }
+        }
+    }
+
+    /// A boot holding the workspace's lease: an until-stop rule left on by
+    /// a VM that's gone ends, in the saved rules and in `profile` (what the
+    /// boot applies) -- unless it was given for this boot.
+    @MainActor func endStaleUntilStopRules(booting profile: inout Profile) {
+        let keep = FirewallSweep.untilStopForNextBoot.removeValue(forKey: profile.id) ?? []
+        if let saved = profiles.first(where: { $0.id == profile.id }),
+           let text = UntilStopRules.atBoot(saved.egressRules, keep: keep) {
+            commitFirewallRules(text, profileID: profile.id)
+        }
+        // (That commit gives nothing: the entry was taken, and it turns no
+        // until-stop rule on.)
+        FirewallSweep.untilStopForNextBoot[profile.id] = nil
+        if let text = UntilStopRules.atBoot(profile.egressRules, keep: keep) {
+            NSLog("[bromure-ac] firewall: '\(profile.name)' boots: until-stop rules a gone VM left on end")
+            profile.egressRules = text
+        }
+    }
+
     /// The workspace stopped: its "until the workspace stops" rules end.
     @MainActor func endUntilStopFirewallRules(for profileID: UUID) {
+        FirewallSweep.untilStopForNextBoot[profileID] = nil
         guard let p = profiles.first(where: { $0.id == profileID }),
               let text = EgressPolicy.sweeping(p.egressRules, now: Date(), workspaceStopped: true)
         else { return }

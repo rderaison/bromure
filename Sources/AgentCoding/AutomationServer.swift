@@ -123,6 +123,8 @@ final class ACAutomationServer {
     var onFatClientDebug: ((_ params: [String: Any]) -> [String: Any])?
     /// Fat-client board: dismiss a failed/blocked run from Needs Attention.
     var onAcknowledgeRun: ((_ runID: UUID) -> Bool)?
+    /// Fat-client board: "Run anyway" on a run the injection screen blocked.
+    var onRunAnywayRun: ((_ runID: UUID) -> Bool)?
     /// Coding board: list tasks / upsert a task doc.
     var onListTasks: (() -> [String: Any])?
     var onUpsertTask: ((_ doc: [String: Any]) -> Bool)?
@@ -160,6 +162,8 @@ final class ACAutomationServer {
     var onListAgentSessions: (() -> [[String: Any]])?
     /// Delegations between sessions, mirrored next to them.
     var onListDelegations: (() -> [[String: Any]])?
+    /// One delegation, whole (/state carries finished ones summarized).
+    var onGetDelegation: ((UUID) -> [String: Any]?)?
     /// Rooms of sessions, for the fat client's mirror.
     var onListAgentRooms: (() -> [[String: Any]])?
     /// Session instructions presets: listed in /state, replaced whole by
@@ -169,6 +173,9 @@ final class ACAutomationServer {
     /// POST /agent-rooms/{action} (id nil) or /agent-rooms/{id}/{action}.
     var onAgentRoomCommand: ((_ id: UUID?, _ action: String, _ body: [String: Any]) -> [String: Any])?
     var onAgentSessionCommand: ((_ id: UUID?, _ action: String, _ body: [String: Any]) -> [String: Any])?
+    /// POST /agent-sessions/{id}/send, answered once the message was typed,
+    /// queued for a busy prompt, or refused.
+    var onAgentSessionSend: ((_ sessionID: UUID, _ body: [String: Any]) async -> [String: Any])?
     var onAgentSessionTranscript: ((_ id: UUID) async -> Data?)?
     /// GET /agent-sessions/{id}/pending → what the session waits on.
     var onAgentSessionPending: ((_ id: UUID) async -> [String: Any]?)?
@@ -1373,6 +1380,18 @@ final class ACAutomationServer {
             _ = sem.wait(timeout: .now() + 120)
             sendResponse(fd: fd, status: r["error"] == nil ? 200 : 400, body: r)
 
+        case ("GET", let p) where p.hasPrefix("/delegations/") && !p.dropFirst("/delegations/".count).contains("/"):
+            // The whole record: /state carries a finished one summarized.
+            guard debugEnabled || isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
+            let idStr = String(p.dropFirst("/delegations/".count)).split(separator: "?").first.map(String.init) ?? ""
+            guard let did = idStr.removingPercentEncoding.flatMap(UUID.init(uuidString:)) else {
+                sendResponse(fd: fd, status: 400, body: ["error": "Bad delegation id"]); return
+            }
+            var d: [String: Any]?
+            DispatchQueue.main.sync { d = self.onGetDelegation?(did) }
+            if let d { sendResponse(fd: fd, status: 200, body: d) }
+            else { sendResponse(fd: fd, status: 404, body: ["error": "No such delegation"]) }
+
         case ("POST", let p) where p.hasPrefix("/delegations/"):
             guard debugEnabled || isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
             let rest = String(p.dropFirst("/delegations/".count))
@@ -1505,6 +1524,21 @@ final class ACAutomationServer {
                 .flatMap(UUID.init(uuidString:)), parts.count > 1 else {
                 sendResponse(fd: fd, status: 400, body: ["error": "Bad session id or action"]); return
             }
+            // "send" waits for the typing (whether it went in, was refused,
+            // or waits for a busy prompt): async, the reply once it's known.
+            if parts[1] == "send", let send = onAgentSessionSend {
+                let semaphore = DispatchSemaphore(value: 0)
+                var r: [String: Any] = ["error": "not handled"]
+                DispatchQueue.main.async {
+                    Task { @MainActor in
+                        r = await send(sid, bodyJSON)
+                        semaphore.signal()
+                    }
+                }
+                semaphore.wait()
+                sendResponse(fd: fd, status: r["error"] == nil ? 200 : 400, body: r)
+                return
+            }
             let r = DispatchQueue.main.sync {
                 self.onAgentSessionCommand?(sid, parts[1], bodyJSON) ?? ["error": "no handler"]
             }
@@ -1513,6 +1547,8 @@ final class ACAutomationServer {
         // Fat-client automation RUN actions (id is a run id, not an
         // automation id): POST /automation-runs/{id}/acknowledge dismisses a
         // failed/blocked run from the board's Needs Attention column;
+        // POST /automation-runs/{id}/run-anyway fires a blocked run's event
+        // without the injection screen (the user's choice, on the board);
         // GET /automation-runs/{id}/transcript returns the archived Claude
         // transcript (base64) so a fat client can render the native view.
         case (let m, let p) where p.hasPrefix("/automation-runs/"):
@@ -1527,6 +1563,9 @@ final class ACAutomationServer {
             switch (m, action) {
             case ("POST", "acknowledge"):
                 let ok = DispatchQueue.main.sync { self.onAcknowledgeRun?(runID) ?? false }
+                sendResponse(fd: fd, status: ok ? 200 : 404, body: ["ok": ok])
+            case ("POST", "run-anyway"):
+                let ok = DispatchQueue.main.sync { self.onRunAnywayRun?(runID) ?? false }
                 sendResponse(fd: fd, status: ok ? 200 : 404, body: ["ok": ok])
             case ("GET", "transcript"):
                 guard let data = try? Data(

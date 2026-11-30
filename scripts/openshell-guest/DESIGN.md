@@ -177,8 +177,10 @@ guessable socket location for anything to bind.
 **Who may start a server.** Only the supervisor, and agentd asks it over
 `ctl.sock`. The peer is checked with `SO_PEERCRED`, so the kernel supplies the
 credentials rather than the peer asserting them: the uid must be the workspace
-user's **and** the pid must be agentd or one of its descendants. Uid alone would
-not do — every sandboxed process has the same uid. Starts are rate-limited (5 per
+user's **and** the peer must be agentd: alive (`SO_PEERPIDFD`), with a readable
+cgroup that is agentd's unit's and not the sandbox's. Uid alone would not do —
+every sandboxed process has the same uid — and a connection handed on by a
+sandboxed process that then exited is refused, not waved through. Starts are rate-limited (5 per
 60s), and `server_restarts` in the status counts supervisor-performed starts
 after the first, so the host can treat a burst as a watchdog signal.
 

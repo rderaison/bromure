@@ -22,6 +22,7 @@ import { Markdown } from './Markdown';
 import { openRunWindow } from './RunWindow';
 import { openAutomationEditor, confirmDeleteAutomation } from './AutomationEditor';
 import { openTaskReview } from './TaskReview';
+import { canRunAnyway, runAnywayConfirmation, RUN_ANYWAY_HELP } from './runAnyway';
 import { CodeReviewOverview, CodeReviewFindings, useFindingActions, SEVERITIES, sevTint, sevName, isOpen, type FindingsQuery } from './CodeReview';
 import './boards.css';
 
@@ -56,6 +57,7 @@ export function AutomationHubView({ host, initialTab }: { host: RemoteHost; init
     delete: (id: string) => confirmDeleteAutomation(host, id),
     openRun: (r: Run) => openRunWindow(wm, host, r.id),
     acknowledge: (id: string) => host.send('POST', `/automation-runs/${seg(id)}/acknowledge`),
+    runAnyway: (r: Run) => confirm(runAnywayConfirmation(host, r)),
     scanNow: (w: any) => {
       host.send('POST', `/watches/${seg(w.id)}/scan`);
       showFlash(w.scheduledScope === 'newCommits'
@@ -121,7 +123,7 @@ export function AutomationHubView({ host, initialTab }: { host: RemoteHost; init
           : watches.length === 0 ? <SecurityWelcome onNew={newWatch} />
           : secTab === 'overview' ? <CodeReviewOverview st={st} watches={watches} fa={fa} repo={pipelineRepo} setRepo={setPipelineRepo}
                                                        showFindings={showFindings} showRepositories={() => setSecTab('repositories')} showRuns={() => setTab('runs')}
-                                                       openRun={actions.openRun} acknowledge={actions.acknowledge} />
+                                                       openRun={actions.openRun} acknowledge={actions.acknowledge} runAnyway={actions.runAnyway} />
           : secTab === 'findings' ? <CodeReviewFindings st={st} fa={fa} q={fq} setQ={setQ} repoFilter={repoFilter} setRepoFilter={setRepoFilter}
                                                        onOpenTask={id => openTaskReview(wm, host, id)} openRun={actions.openRun} />
           : <Repositories st={st} watches={watches} actions={actions} onNew={newWatch} />}
@@ -183,7 +185,7 @@ function ScanNowButton({ watches, onScan }: { watches: any[]; onScan: (w: any) =
 
 type Actions = {
   edit: (id: string) => void; runNow: (id: string) => void; toggle: (id: string) => void; delete: (id: string) => void;
-  openRun: (r: Run) => void; acknowledge: (id: string) => void; scanNow: (w: any) => void; baseline: (w: any) => void;
+  openRun: (r: Run) => void; acknowledge: (id: string) => void; runAnyway: (r: Run) => void; scanNow: (w: any) => void; baseline: (w: any) => void;
   toggleWatch: (w: any) => void; deleteWatch: (w: any) => void; editWatch: (w: any) => void;
 };
 
@@ -279,7 +281,8 @@ function RunsBoard({ st, actions, onNew }: { st: RemoteState; actions: Actions; 
           <KanbanColumn title="Needs Attention" icon="exclamationmark.triangle.fill" count={cols.needsAttention.length} tint="var(--orange)" width={w}>
             {cols.needsAttention.map(r => (
               <Card key={r.id} tint="var(--orange)" onClick={() => actions.openRun(r)} menu={() => [
-                { label: 'Run Again', action: () => actions.runNow(r.automationID) }, { label: 'Dismiss', action: () => actions.acknowledge(r.id) },
+                canRunAnyway(r) ? { label: 'Run Anyway…', action: () => actions.runAnyway(r) } : { label: 'Run Again', action: () => actions.runNow(r.automationID) },
+                { label: 'Dismiss', action: () => actions.acknowledge(r.id) },
               ]}>
                 <div className="bd-stack" style={{ gap: 5 }}>
                   <div className="bd-hrow" style={{ gap: 6 }}>
@@ -288,6 +291,7 @@ function RunsBoard({ st, actions, onNew }: { st: RemoteState; actions: Actions; 
                   </div>
                   <div className="bd-state l3">{r.detail}</div>
                   <div className="bd-hrow"><span className="bd-date">{relNamed(r.firedAt)}</span><span className="spacer" />
+                    {canRunAnyway(r) && <button className="bx-ah-dismiss" title={RUN_ANYWAY_HELP} onClick={() => actions.runAnyway(r)}>Run Anyway</button>}
                     <button className="bx-ah-dismiss" title="Move this run to Done" onClick={() => actions.acknowledge(r.id)}>Dismiss</button></div>
                 </div>
               </Card>

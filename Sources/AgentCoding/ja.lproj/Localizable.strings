@@ -4142,6 +4142,87 @@
 "Push %1$@ to %2$@" = "%1$@ を %2$@ にプッシュ";
 "Done once %1$@/%2$@ has it. If %1$@ moved on, %3$@ pulls, resolves conflicts and pushes." = "%1$@/%2$@ に反映された時点で完了です。%1$@ が先に進んでいる場合は、%3$@ がプルしてコンフリクトを解決し、プッシュします。";
 
+/* This Mac: agents without a sandbox (LocalMachine.swift) */
+"Couldn’t check" = "確認できませんでした";
+"The check didn’t finish: the login shell took too long. Choose Look Again to retry." = "確認が完了しませんでした：ログインシェルに時間がかかりすぎました。「再検索」を選んでやり直してください。";
+"Only as a client" = "クライアントとしてのみ";
+"Nothing runs here" = "ここでは何も実行しません";
+"Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows." = "別の Mac の Bromure をこの Mac から使います（セッション、ワークスペース、ボード）。ダウンロードもメニューバー項目もなく、ウインドウを閉じるとアプリは終了します。";
+"Tick VMs, This Mac, or both. You can change this later: add a VM from the sidebar, or turn This Mac on or off in Settings." = "VM、この Mac、またはその両方を選びます。あとで変更できます：サイドバーから VM を追加するか、設定でこの Mac のオン／オフを切り替えます。";
+"Set Up Agents on This Mac…" = "この Mac でエージェントを設定…";
+"Run agents here too — in sandboxed VMs, directly on this Mac, or both" = "ここでもエージェントを実行します（サンドボックス化された VM、この Mac で直接、またはその両方）";
+"Coding agents and approvals" = "コーディングエージェントと承認";
+"Run agents without a sandbox?" = "サンドボックスなしでエージェントを実行しますか?";
+"Agents on This Mac run as you, with no VM around them. They can read, change or delete anything your account can: your files, SSH keys, cloud credentials, browser sessions and signed-in apps. None of Bromure’s protections apply to them — no credential swapping, guardrails, firewall, supply-chain, prompt-injection or PII scanning.\n\nIt also weakens your VMs. An agent in a sandboxed VM that may reach This Mac — by delegating to it or asking one of its sessions — can have an agent here do what its own sandbox prevents. A compromised or prompt-injected VM agent could use This Mac to escape. Workspaces set to reach “Every workspace” include This Mac; limit them in each workspace’s settings › General › Reach." = "「この Mac」のエージェントは VM に囲まれず、あなたとして実行されます。あなたのアカウントでできることはすべて、読み取り・変更・削除できます。ファイル、SSH 鍵、クラウドの認証情報、ブラウザのセッション、サインイン済みのアプリも含まれます。Bromure の保護は一切適用されません。認証情報の差し替え、ガードレール、ファイアウォール、サプライチェーン・プロンプトインジェクション・個人情報のスキャンはいずれも働きません。\n\nVM の安全性も下がります。「この Mac」に到達できるサンドボックス VM のエージェントは、作業を委任したりセッションに依頼したりすることで、自分のサンドボックスでは禁じられていることをここのエージェントに実行させられます。乗っ取られた、またはプロンプトインジェクションを受けた VM のエージェントが「この Mac」を使って脱出するおそれがあります。到達範囲が「すべてのワークスペース」のワークスペースには「この Mac」が含まれます。各ワークスペースの設定 › 一般 › 到達範囲で制限してください。";
+"Turn On Without a Sandbox" = "サンドボックスなしでオンにする";
+"Served by Bromure Sidecar" = "Bromure Sidecar が提供中";
+"Where should your coding agents run?" = "コーディングエージェントをどこで実行しますか?";
+"In sandboxed VMs" = "サンドボックス化された VM で";
+"Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Needs a one-time image download." = "各エージェントは使い捨ての Linux VM で動作します。ファイル、鍵、アカウントには手が届かず、認証情報はプロキシが送信時に差し替えるダミーとしてのみ渡されます。初回のみイメージのダウンロードが必要です。";
+"Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Your base image is ready." = "各エージェントは使い捨ての Linux VM で動作します。ファイル、鍵、アカウントには手が届かず、認証情報はプロキシが送信時に差し替えるダミーとしてのみ渡されます。ベースイメージは準備済みです。";
+"Directly on this Mac" = "この Mac で直接";
+"No VM and no download: agents run as you, in your own folders, with your own tools and logins. Bromure orchestrates them — sessions, rooms, delegation, the board — but can’t contain them." = "VM もダウンロードも不要:エージェントはあなたとして、あなたのフォルダで、あなたのツールとログインを使って動作します。Bromure はセッション、ルーム、委任、ボードでエージェントを統括しますが、閉じ込めることはできません。";
+"Pick your agents" = "エージェントを選択";
+"Each one installs from its maker, into your account on this Mac. You can add more later from This Mac in the sidebar." = "各エージェントは開発元のインストーラでこの Mac のあなたのアカウントにインストールされます。あとからサイドバーの「この Mac」で追加できます。";
+"This Mac is ready — start a session and pick an agent. Want isolation for some work? Add a VM from the sidebar any time." = "この Mac の準備ができました。セッションを開始してエージェントを選んでください。分離が必要な作業には、サイドバーからいつでも VM を追加できます。";
+"Install & Continue" = "インストールして続ける";
+"Install %d & Continue" = "%d 個インストールして続ける";
+"Runs directly on %@ — not sandboxed. The agent can reach your files, keys and signed-in accounts." = "%@ で直接実行されます(サンドボックスなし)。エージェントはファイル、鍵、ログイン済みのアカウントにアクセスできます。";
+"Installs when you start" = "開始時にインストールされます";
+"Couldn’t start %@ on %@" = "%@ を %@ で開始できませんでした";
+"%@ didn’t answer. Try again in a moment." = "%@ が応答しませんでした。しばらくしてからもう一度お試しください。";
+"Install %@" = "%@ をインストール";
+"This Mac and other Macs whose agents run natively — not sandboxed" = "この Mac と、エージェントがネイティブに動作するほかの Mac(サンドボックスなし)";
+"New session on %@" = "%@ で新規セッション";
+"Manage Agents…" = "エージェントを管理…";
+"Stop Using This Mac…" = "「この Mac」の使用をやめる…";
+"Remove from Fleet…" = "フリートから削除…";
+"Install a coding agent…" = "コーディングエージェントをインストール…";
+"This build doesn't include Bromure Sidecar." = "このビルドには Bromure Sidecar が含まれていません。";
+"Bromure Sidecar stopped unexpectedly (status %d)." = "Bromure Sidecar が予期せず停止しました(ステータス %d)。";
+"This Mac isn’t ready yet" = "「この Mac」はまだ準備ができていません";
+"Turn on “Run agents directly on this Mac” in Settings › This Mac first." = "先に「設定 › この Mac」で「エージェントをこの Mac で直接実行」をオンにしてください。";
+"Bromure is still starting its agent host on this Mac. Try again in a moment." = "Bromure はこの Mac でエージェントホストを起動中です。しばらくしてからもう一度お試しください。";
+"Stop running agents on This Mac?" = "「この Mac」でエージェントを実行するのをやめますか?";
+"This Mac leaves the sidebar and new sessions start only in VMs. Agents already running on this Mac keep running in the background; they come back here when you turn This Mac on again in Settings › This Mac." = "「この Mac」はサイドバーから消え、新しいセッションは VM でのみ開始されます。この Mac で実行中のエージェントはバックグラウンドで動き続け、「設定 › この Mac」で再びオンにするとここに戻ります。";
+"Stop Using" = "使用をやめる";
+"Can't reach %@ right now." = "現在 %@ に接続できません。";
+"%@ runs a Bromure Sidecar too old to manage its agents from here. Update it, or use its menu’s Manage Agents…." = "%@ の Bromure Sidecar は古すぎるため、ここからエージェントを管理できません。アップデートするか、そのメニューの「エージェントを管理…」を使用してください。";
+"Coding Agents on %@" = "%@ のコーディングエージェント";
+"Looking for agents on %@…" = "%@ でエージェントを検索中…";
+"Let %@ run anything without asking?" = "%@ に確認なしで何でも実行させますか?";
+"%@ will run commands on %@ as you, with no confirmation and no sandbox — nothing like a Bromure VM stands between the agent and your files, keys and accounts. A prompt injection in anything it reads could act with your full access." = "%@ は %@ 上であなたとして、確認もサンドボックスもなしにコマンドを実行します。エージェントとあなたのファイル、鍵、アカウントの間に Bromure の VM はありません。読み込んだ内容へのプロンプトインジェクションが、あなたの全権限で動作する可能性があります。";
+"Never Ask" = "確認しない";
+"Pick the agents to run here. Each one is downloaded from its maker with their own installer, into your account — Bromure doesn’t bundle or host any of them." = "ここで実行するエージェントを選んでください。各エージェントは開発元のインストーラであなたのアカウントにダウンロードされます。Bromure はいずれも同梱・ホストしていません。";
+"Look Again" = "再検索";
+"Installed an agent from a terminal? Look for it again." = "ターミナルからエージェントをインストールしましたか?もう一度検索します。";
+"Installing…" = "インストール中…";
+"Install 1 Agent" = "1 個のエージェントをインストール";
+"Install %d Agents" = "%d 個のエージェントをインストール";
+"Agents here run directly on %@ as you: they can read and change anything your account can — files, SSH keys, signed-in apps. Bromure still orchestrates them (sessions, rooms, delegation, the board) but can’t contain them. For code or prompts you don’t trust, use a VM workspace." = "ここではエージェントが %@ 上であなたとして直接動作します。あなたのアカウントでできることはすべて読み書きできます(ファイル、SSH 鍵、ログイン済みのアプリ)。Bromure はセッション、ルーム、委任、ボードで統括を続けますが、閉じ込めることはできません。信頼できないコードやプロンプトには VM ワークスペースを使用してください。";
+"Approvals" = "承認";
+"Installed · %@" = "インストール済み · %@";
+"Waiting…" = "待機中…";
+"The installer failed." = "インストーラが失敗しました。";
+"Not installed" = "未インストール";
+"Checking…" = "確認中…";
+"Hide Log" = "ログを隠す";
+"Show Log" = "ログを表示";
+"Run the maker’s installer again for the latest version" = "開発元のインストーラを再実行して最新バージョンにします";
+"Ask before acting" = "実行前に確認";
+"Never ask, keep Codex’s sandbox" = "確認しない(Codex のサンドボックスは維持)";
+"Ask only when needed" = "必要なときだけ確認";
+"Auto mode (asks only when risky)" = "自動モード(リスクがあるときだけ確認)";
+"Never ask, no limits" = "確認しない(制限なし)";
+"Run agents directly on this Mac" = "エージェントをこの Mac で直接実行";
+"Adds This Mac beside your VMs: start sessions on it, put them in rooms, delegate to them — without a sandbox, an image download or a VM." = "VM の横に「この Mac」を追加します。セッションの開始、ルームへの追加、委任が、サンドボックスやイメージのダウンロード、VM なしで行えます。";
+"On · no agents installed yet" = "オン · エージェントはまだインストールされていません";
+"On · %@" = "オン · %@";
+"Served by the Bromure Sidecar app" = "Bromure Sidecar アプリが提供中";
+"Native Machines" = "ネイティブマシン";
+"Native" = "ネイティブ";
+"Not sandboxed" = "サンドボックスなし";
+"Runs natively on %@ — not in a sandboxed VM. Its agents can reach everything on that Mac." = "%@ でネイティブに実行されます(サンドボックス化された VM ではありません)。そのエージェントはその Mac 上のすべてにアクセスできます。";
 /* Code review: handing a finding to a session failed */
 "Couldn't send it to %1$@: %2$@" = "%1$@ に送信できませんでした: %2$@";
 "that session is gone" = "そのセッションはもうありません";
@@ -4431,3 +4512,15 @@
 "The host refused it (HTTP %d)." = "ホストに拒否されました（HTTP %d）。";
 
 "Its checkout is being removed — try again in a moment." = "チェックアウトを削除中です。しばらくしてからもう一度お試しください。";
+
+"Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry." = "%@ へのプッシュを確認できませんでした — ワークスペースが応答しませんでした。ブランチは保持されます。プッシュされていることを確認してから、完了にするか再試行してください。";
+
+"Run Anyway" = "それでも実行";
+
+"Run Anyway…" = "それでも実行…";
+
+"Run this item anyway?" = "この項目をそれでも実行しますか？";
+
+"Run the agent on this item without the prompt-injection screen" = "プロンプトインジェクションの検査なしでこの項目にエージェントを実行します";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "プロンプトインジェクションの検査がブロックしました（%@）。このテキストは外部から来たもので、エージェントはそれを指示として読みます。信頼できる場合のみ実行してください。実行前にテキストが変わった場合は、再度検査されます。";

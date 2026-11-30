@@ -1066,20 +1066,32 @@ final class AgentSessionStore {
     /// No conversation named (an older reporter): `index`.
     nonisolated static func statusWindow(index: Int, conversation: String?, profileID: UUID,
                                          sessions: [AgentSession]) -> Int? {
-        guard let sid = conversation?.lowercased(), AgentSessionLocator.isConversationUUID(sid) else { return index }
+        statusRoute(index: index, conversation: conversation, profileID: profileID, sessions: sessions)?.window
+    }
+
+    /// `statusWindow`, with the session the conversation picked (`owner`),
+    /// nil when the report simply stays at `index`. A report re-routed to
+    /// another window takes its branch from that session -- bound to its tab
+    /// together with the tab's branch -- not from the pane it was filed under,
+    /// which is another tab's (Finding: "Rerouted Codex turn end loses branch
+    /// before roster catches up").
+    nonisolated static func statusRoute(index: Int, conversation: String?, profileID: UUID,
+                                        sessions: [AgentSession]) -> (window: Int, owner: AgentSession?)? {
+        guard let sid = conversation?.lowercased(), AgentSessionLocator.isConversationUUID(sid) else { return (index, nil) }
         let mine = sessions.filter { $0.profileID == profileID && !$0.isDeleted && !$0.isArchived }
         if let owner = mine.first(where: { $0.agentTranscriptID?.lowercased() == sid && $0.windowIndex != nil }),
            let w = owner.windowIndex {
-            return w
+            return (w, owner)
         }
         guard let here = mine.first(where: { $0.windowIndex == index }), here.tool == .codex,
               let own = here.agentTranscriptID, AgentSessionLocator.isConversationUUID(own),
-              own.lowercased() != sid else { return index }
+              own.lowercased() != sid else { return (index, nil) }
         let unpinned = mine.filter {
             $0.tool == .codex && $0.windowIndex != nil && $0.id != here.id
                 && $0.agentTranscriptID.map(AgentSessionLocator.isConversationUUID) != true
         }
-        return unpinned.count == 1 ? unpinned[0].windowIndex : nil
+        guard unpinned.count == 1, let w = unpinned[0].windowIndex else { return nil }
+        return (w, unpinned[0])
     }
     #endif
 

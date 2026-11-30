@@ -78,7 +78,7 @@ final class AgentLogin: @unchecked Sendable {
         var env = HostEnvironment.forCommands()
         env["NO_COLOR"] = "1"
         p.environment = env
-        p.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
+        p.currentDirectoryURL = URL(fileURLWithPath: AgentHostPaths.userHome)
         let out = Pipe(), inp = Pipe()
         p.standardOutput = out
         p.standardError = out

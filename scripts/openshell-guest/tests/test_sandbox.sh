@@ -136,7 +136,7 @@ launch() {
     sudo rm -f "$WORK/run/status.json"
     sudo env BROMURE_META="$WORK/meta" BROMURE_RUN_DIR="$WORK/run" \
         BROMURE_STRICT_DONE="$WORK/scratch/strict.done" \
-        BROMURE_SANDBOXD_ONESHOT=1 BROMURE_AGENTD_PID="$$" \
+        BROMURE_SANDBOXD_ONESHOT=1 BROMURE_AGENTD_PID="$$" BROMURE_AGENTD_UNIT= \
         /usr/bin/python3 "$ROOT/bromure-sandboxd" 2>"$WORK/launch.log"
 }
 
@@ -146,7 +146,7 @@ start_supervisor() {
     sudo rm -f "$WORK/run/status.json"
     sudo env BROMURE_META="$WORK/meta" BROMURE_RUN_DIR="$WORK/run" \
         BROMURE_STRICT_DONE="$WORK/scratch/strict.done" \
-        BROMURE_AGENTD_PID="$$" BROMURE_SANDBOXD_NO_POWEROFF=1 \
+        BROMURE_AGENTD_PID="$$" BROMURE_AGENTD_UNIT= BROMURE_SANDBOXD_NO_POWEROFF=1 \
         /usr/bin/python3 "$ROOT/bromure-sandboxd" > "$WORK/sup.log" 2>&1 &
     SUPERVISOR=$!
     for _ in $(seq 1 120); do [ -S "$CTL" ] && break; sleep 0.1; done
@@ -708,6 +708,57 @@ import json
 s = json.load(open('$WORK/run/status.json'))
 print('yes' if s.get('sandbox_cgroup') else 'no')")" "yes"
 
+# The same peer, handing its connection on: connect, fork, exit. SO_PEERCRED
+# still names the connector, whose /proc/<pid>/cgroup is gone, and the first
+# check -- deny only a cgroup it could read and match -- let the child through
+# to `apt_install` as root (Finding CWE-863, "Exited peer PID bypasses sandbox
+# control-socket authorization"). The supervisor is stopped while the pane does
+# it, so the connector is certainly gone by the time the check runs.
+sup=$(pgrep -n -f "^/usr/bin/python3 $ROOT/bromure-sandboxd")
+rm -f "$WORK/scratch/handed"
+cat > "$WORK/scratch/probe.sh" <<PROBE
+python3 -c '
+import os, socket
+c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+c.settimeout(15)
+c.connect("$CTL")                       # queued: the supervisor is stopped
+gate_r, gate_w = os.pipe()
+out_r, out_w = os.pipe()
+if os.fork() == 0:
+    if os.fork() == 0:                  # the child that keeps the connection
+        os.close(gate_w); os.close(out_r)
+        os.read(gate_r, 1)              # the connector has exited
+        open("$WORK/scratch/handed", "w").close()
+        try:
+            c.sendall(b"{\"op\":\"status\"}\n")
+            reply = c.recv(65536).decode()
+        except OSError as exc:
+            reply = "error:%s" % exc
+        os.write(out_w, reply.encode() or b"closed")
+        os._exit(0)
+    os._exit(0)                         # the connector exits at once
+os.wait()
+os.close(gate_r); os.write(gate_w, b"x"); os.close(out_w); c.close()
+print(os.read(out_r, 65536).decode().strip())
+'
+PROBE
+if [ -n "$sup" ] && sudo kill -STOP "$sup"; then
+    in_pane > "$WORK/scratch/handon.out" &
+    pane=$!
+    for _ in $(seq 1 50); do [ -f "$WORK/scratch/handed" ] && break; sleep 0.1; done
+    sleep 0.3
+    sudo kill -CONT "$sup"
+    wait "$pane"
+    out=$(cat "$WORK/scratch/handon.out")
+    case "$out" in
+        *'"ok": false'*|*'"ok":false'*)
+            ok "a connection handed on by an exited sandboxed peer is refused: $(echo "$out" | head -c 110)" ;;
+        *) bad "a connection handed on by an exited sandboxed peer was not refused: $out" ;;
+    esac
+else
+    bad "no supervisor process to stop for the hand-on probe"
+fi
+
 # And agentd itself -- a different cgroup -- is still allowed, which is the half
 # the pinned-pid version broke.
 reply=$(ctl status)
@@ -786,7 +837,7 @@ sudo rm -rf "$WORK/run"
 mkdir -p "$WORK/run"
 printf 'this is not json' > "$WORK/meta/openshell-sandbox.json"
 sudo env BROMURE_META="$WORK/meta" BROMURE_RUN_DIR="$WORK/run" \
-    BROMURE_STRICT_DONE="$WORK/scratch/strict.done" BROMURE_AGENTD_PID="$$" \
+    BROMURE_STRICT_DONE="$WORK/scratch/strict.done" BROMURE_AGENTD_PID="$$" BROMURE_AGENTD_UNIT= \
     BROMURE_SANDBOXD_NO_POWEROFF=1 \
     /usr/bin/python3 "$ROOT/bromure-sandboxd" > "$WORK/sup-bad.log" 2>&1 &
 SUPERVISOR=$!
@@ -1241,7 +1292,7 @@ sudo rm -rf "$SUP15"; mkdir -p "$SUP15"
 printf '%s' "$(full_spec best_effort '{"run_as_user":"sandbox","run_as_group":"sandbox"}' '"strict_sandbox":true,')" \
     > "$WORK/meta/openshell-sandbox.json"
 sudo setsid env BROMURE_META="$WORK/meta" BROMURE_RUN_DIR="$SUP15" \
-    BROMURE_STRICT_DONE="$WORK/scratch/strict.done" BROMURE_AGENTD_PID=$$ \
+    BROMURE_STRICT_DONE="$WORK/scratch/strict.done" BROMURE_AGENTD_PID=$$ BROMURE_AGENTD_UNIT= \
     BROMURE_SANDBOXD_NO_POWEROFF=1 BROMURE_SESSION_GRACE=2 \
     /usr/bin/python3 "$ROOT/bromure-sandboxd" > "$WORK/sup15.log" 2>&1 < /dev/null &
 for _ in $(seq 1 100); do [ -S "$SUP15/ctl.sock" ] && break; sleep 0.1; done
@@ -2514,7 +2565,7 @@ ping_sandboxd() {   # <spec-json-or-empty>
     else rm -f "$PING_W/meta/openshell-sandbox.json"; fi
     sudo env BROMURE_META="$PING_W/meta" BROMURE_RUN_DIR="$PING_W/run" \
         BROMURE_STRICT_DONE="$PING_W/strict.done" \
-        BROMURE_SANDBOXD_ONESHOT=1 BROMURE_AGENTD_PID="$$" \
+        BROMURE_SANDBOXD_ONESHOT=1 BROMURE_AGENTD_PID="$$" BROMURE_AGENTD_UNIT= \
         /usr/bin/python3 "$ROOT/bromure-sandboxd" > "$PING_W/log" 2>&1
 }
 
@@ -2943,7 +2994,7 @@ attach_sup_start() {   # <spec-json>
     printf '%s' "$1" > "$ATTACH_W/meta/openshell-sandbox.json"
     sudo env BROMURE_META="$ATTACH_W/meta" BROMURE_RUN_DIR="$ATTACH_W/run" \
         BROMURE_STRICT_DONE="$ATTACH_W/scratch/strict.done" \
-        BROMURE_AGENTD_PID="$$" BROMURE_SANDBOXD_NO_POWEROFF=1 \
+        BROMURE_AGENTD_PID="$$" BROMURE_AGENTD_UNIT= BROMURE_SANDBOXD_NO_POWEROFF=1 \
         /usr/bin/python3 "$ROOT/bromure-sandboxd" > "$ATTACH_W/sup.log" 2>&1 &
     ATTACH_SUP=$!
     for _ in $(seq 1 150); do [ -S "$ATTACH_W/run/ctl.sock" ] && break; sleep 0.1; done

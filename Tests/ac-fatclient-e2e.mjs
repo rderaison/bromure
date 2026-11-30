@@ -31,6 +31,17 @@
  *
  * Env: everything ac-e2e.mjs reads, plus BROMURE_AC_FATCLIENT_PORT (the front
  * door's port, default 2222).
+ *
+ * Against ANOTHER machine's server (e.g. the Linux daemon) instead of a
+ * self-mirror:
+ *   ssh -N -L /tmp/srv-ctl.sock:<server's control socket> user@server &
+ *   BROMURE_AC_E2E_SERVER=10.163.15.85:2223 \
+ *   BROMURE_AC_E2E_SERVER_CTL=/tmp/srv-ctl.sock \
+ *   BROMURE_AC_E2E_SERVER_OWNER=renaud \
+ *   node Tests/ac-fatclient-e2e.mjs
+ * The server runs with BROMURE_DEBUG_CLAUDE=1 and its front door already on
+ * (pubkey auth, not bound to 127.0.0.1); section 0 mints its test login over
+ * that socket. Section 25 (a self-mirror of THIS Mac) is skipped.
  */
 
 process.env.BROMURE_AC_E2E_FATCLIENT = "1";

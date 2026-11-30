@@ -15,6 +15,8 @@ struct AutomationKanbanView: View {
         var delete: (UUID) -> Void = { _ in }
         var openRun: (AutomationRunRecord) -> Void = { _ in }
         var acknowledge: (UUID) -> Void = { _ in }
+        /// "Run anyway" on a run the injection screen blocked (a run id).
+        var runAnyway: (UUID) -> Void = { _ in }
     }
 
     var store: ScheduledAutomationStore
@@ -233,7 +235,8 @@ struct AutomationKanbanView: View {
                     automationName: automationName(run.automationID),
                     onOpen: { actions.openRun(run) },
                     onDismiss: { actions.acknowledge(run.id) },
-                    onRunAgain: { actions.runNow(run.automationID) })
+                    onRunAgain: { actions.runNow(run.automationID) },
+                    onRunAnyway: { actions.runAnyway(run.id) })
             }
         }
     }
@@ -715,6 +718,9 @@ private struct AttentionRunCard: View {
     let onOpen: () -> Void
     let onDismiss: () -> Void
     let onRunAgain: () -> Void
+    let onRunAnyway: () -> Void
+
+    @State private var confirmRunAnyway = false
 
     var body: some View {
         Button(action: onOpen) {
@@ -737,6 +743,15 @@ private struct AttentionRunCard: View {
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                     Spacer(minLength: 0)
+                    if run.canRunAnyway {
+                        Button(NSLocalizedString("Run Anyway", comment: "kanban card")) {
+                            confirmRunAnyway = true
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .font(.system(size: 10.5))
+                        .help(NSLocalizedString("Run the agent on this item without the prompt-injection screen", comment: ""))
+                    }
                     Button(NSLocalizedString("Dismiss", comment: "kanban card"),
                            action: onDismiss)
                         .buttonStyle(.borderless)
@@ -750,8 +765,29 @@ private struct AttentionRunCard: View {
         .buttonStyle(.plain)
         .modifier(CardChrome(borderTint: .orange))
         .contextMenu {
-            Button(NSLocalizedString("Run Again", comment: ""), action: onRunAgain)
+            if run.canRunAnyway {
+                Button(NSLocalizedString("Run Anyway…", comment: "")) { confirmRunAnyway = true }
+            } else {
+                Button(NSLocalizedString("Run Again", comment: ""), action: onRunAgain)
+            }
             Button(NSLocalizedString("Dismiss", comment: ""), action: onDismiss)
+        }
+        .runAnywayConfirmation(run, isPresented: $confirmRunAnyway, perform: onRunAnyway)
+    }
+}
+
+extension View {
+    /// The confirmation before "Run anyway" on a run the prompt-injection
+    /// screen blocked: what it flagged, and that the agent reads it.
+    func runAnywayConfirmation(_ run: AutomationRunRecord, isPresented: Binding<Bool>,
+                               perform: @escaping () -> Void) -> some View {
+        alert(NSLocalizedString("Run this item anyway?", comment: ""), isPresented: isPresented) {
+            Button(NSLocalizedString("Run Anyway", comment: ""), role: .destructive, action: perform)
+            Button(NSLocalizedString("Cancel", comment: ""), role: .cancel) {}
+        } message: {
+            Text(String(format: NSLocalizedString(
+                "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again.",
+                comment: ""), run.detail))
         }
     }
 }

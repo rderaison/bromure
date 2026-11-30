@@ -340,6 +340,14 @@ if [ "$TARGET" = "sidecar" ]; then
     codesign --force --sign "$SIGN_ID" --options runtime "$MACOS_DIR/tmux"
     echo "Bundled tmux $(cat "$SCRIPT_DIR/vendor/tmux/VERSION" 2>/dev/null)."
 fi
+# Bromure AC carries Bromure Sidecar as "This Mac" — agents run on the Mac
+# itself, beside the VMs (LocalMachine.swift). SKIP_SIDECAR=1 leaves it out
+# (the app then shows This Mac as unavailable).
+if [ "$TARGET" = "bromure-ac" ] && [ "${SKIP_SIDECAR:-}" != "1" ]; then
+    swift_build -c release --arch arm64 --product bromure-sidecar \
+        -Xswiftc -no-whole-module-optimization 2>&1
+    "$SCRIPT_DIR/scripts/embed-sidecar.sh" "$CONTENTS" "$BUILD_DIR" "$SIGN_ID"
+fi
 # The browser's sandboxed GPU renderer (a no-op unless built on SDK 27);
 # Sidecar draws no VM and doesn't carry it.
 if [ "$TARGET" != "sidecar" ]; then

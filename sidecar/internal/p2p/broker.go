@@ -216,13 +216,28 @@ func (b *Broker) ensureChannel(id identity.Identity) *devicechannel.Channel {
 	}
 	revokedToken := id.Bearer
 	ch.OnRevoked = func() {
+		// The channel queues this; it can run after a re-enroll replaced
+		// the device -- its channel stopped, the new record stored and
+		// served. Acting on it then erased nothing but stopped the NEW
+		// channel, its server mode and key sync: the Sidecar went offline
+		// until restarted (Finding: "Stale device revocation shuts down a
+		// newly re-enrolled Sidecar"). Only a revocation of the device in
+		// use counts: its channel still the broker's, its record still the
+		// one on disk.
+		if rec, res := identity.Load(); res == identity.Found && rec.DeviceToken != revokedToken {
+			logx.Printf("p2p: an earlier device's revocation — ignored (re-enrolled since)")
+			return
+		}
+		if !b.stopServingChannel(ch) {
+			logx.Printf("p2p: a replaced device channel's revocation — ignored")
+			return
+		}
 		logx.Printf("p2p: device channel reported revoked")
 		// Only the record THIS channel spoke for: a re-enrolled record
 		// that replaced it must survive the old device's revocation.
 		if rec, res := identity.Load(); res == identity.Found && rec.DeviceToken == revokedToken {
 			identity.Erase()
 		}
-		b.StopServing()
 		if b.OnRevoked != nil {
 			b.OnRevoked()
 		}
@@ -311,8 +326,19 @@ func (b *Broker) sendServerMode(id identity.Identity, on bool, seq uint64) {
 }
 
 // StopServing clears p2p_server, drops the channel and every relay.
-func (b *Broker) StopServing() {
+func (b *Broker) StopServing() { b.stopServing(nil) }
+
+// stopServingChannel is StopServing, only while ch is still the broker's
+// device channel (checked and stopped under one lock): false, and nothing
+// stopped, once it was replaced or stopped already.
+func (b *Broker) stopServingChannel(ch *devicechannel.Channel) bool { return b.stopServing(ch) }
+
+func (b *Broker) stopServing(only *devicechannel.Channel) bool {
 	b.mu.Lock()
+	if only != nil && b.channel != only {
+		b.mu.Unlock()
+		return false
+	}
 	was := b.serving
 	b.serving = false
 	ch := b.channel
@@ -334,6 +360,7 @@ func (b *Broker) StopServing() {
 			go b.sendServerMode(id, false, seq)
 		}
 	}
+	return true
 }
 
 func (b *Broker) reportComplete(c *controlplane.Client, id identity.Identity, connID string, r controlplane.ConnectionReport) {

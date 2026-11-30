@@ -1144,6 +1144,14 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
     connectRemoteItem.keyEquivalentModifierMask = [.command, .shift]
     connectRemoteItem.target = delegate
     wsMenu.addItem(connectRemoteItem)
+    // Client only (ClientOnlyMode): back to the wizard to run agents here.
+    // Hidden otherwise (refreshClientOnlyMenu).
+    let setUpLocalItem = NSMenuItem(title: L("Set Up Agents on This Mac…"),
+                                    action: #selector(ACAppDelegate.setUpLocalAgentsAction(_:)),
+                                    keyEquivalent: "")
+    setUpLocalItem.target = delegate
+    setUpLocalItem.isHidden = !ClientOnlyMode.isOn
+    wsMenu.addItem(setUpLocalItem)
     wsMenu.addItem(NSMenuItem.separator())
 
     let newTabItem = NSMenuItem(title: L("New tab"),
@@ -2140,7 +2148,25 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// session's state changes. No-op until the unified window exists.
     func refreshSidebar() {
         guard let w = unifiedWindow else { return }
-        let machines = attachedMachines.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // This Mac first, then the other native machines by name.
+        let local = LocalMachineHost.shared
+        let machines = attachedMachines.values.sorted {
+            if local.isThisMac($0.id) != local.isThisMac($1.id) { return local.isThisMac($0.id) }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+        let thisMac = machines.first { local.isThisMac($0.id) }?.id
+        if w.listModel.thisMacID != thisMac { w.listModel.thisMacID = thisMac }
+        let placeholder: String? = {
+            guard thisMac == nil else { return nil }
+            switch local.state {
+            case .off: return nil
+            case .starting, .running: return NSLocalizedString("Starting…", comment: "This Mac")
+            case .external: return NSLocalizedString("Served by Bromure Sidecar", comment: "This Mac")
+            case .unavailable(let why): return why
+            }
+        }()
+        if w.listModel.thisMacPlaceholder != placeholder { w.listModel.thisMacPlaceholder = placeholder }
+        if w.listModel.thisMacAgents != local.installedAgents { w.listModel.thisMacAgents = local.installedAgents }
         // Assigned only when different: the model is @Observable, so even an
         // equal assignment re-renders and re-measures the whole sidebar (and
         // an attached machine calls this on every change it reports).
@@ -2155,7 +2181,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 squelchSummary: SquelchLedger.shared.summary(p.id),
                 notes: p.comments)
         } + machines.map { m in
-            SessionListModel.ProfileRow(id: m.id, name: m.name, accentHex: m.accentHex,
+            SessionListModel.ProfileRow(id: m.id, name: m.shownName, accentHex: m.accentHex,
                                         state: m.connected ? .running : .off, compromised: false)
         }
         if w.listModel.profileRows != rows { w.listModel.profileRows = rows }
@@ -2177,7 +2203,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             w.listModel.entries.removeAll { former.contains($0.id) || ids.contains($0.id) }
             for m in machines where m.connected {
                 w.listModel.entries.append(SessionListModel.VMEntry(
-                    id: m.id, name: m.name, accentHex: m.accentHex, model: m.tabsModel))
+                    id: m.id, name: m.shownName, accentHex: m.accentHex, model: m.tabsModel))
             }
         }
         refreshHomeSessions()
@@ -2336,6 +2362,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     func sidebarEditProfile(_ id: Profile.ID) {
+        // A native machine (This Mac, a Sidecar Mac) has no workspace to
+        // edit: its settings are its agents — the Agents window.
+        if attachedMachines[id] != nil { showMachineAgents(id); return }
         if let p = profiles.first(where: { $0.id == id }) { openEditorWindow(editing: p) }
     }
     func sidebarDuplicateProfile(_ id: Profile.ID) {
@@ -2502,8 +2531,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// `turnEnded` false: a `.done` that is only the agent idle at its prompt
     /// (an interrupt, a session end, an idle notification -- see
     /// `AgentStatus.endsTurn`): the tab shows it, no run or task finishes.
+    /// `routedTab`: for a report re-routed to this tab with no branch, the
+    /// tab's own stable identity, to ask the guest when no roster has it.
+    /// `reportedBranch`: the branch the hook read from its own pane as the
+    /// turn ended. It wins over the roster's: a tab closed since gave its
+    /// index to the next, which the roster already lists on its own branch.
     func setTabAgentStatus(_ id: Profile.ID, index: Int, _ status: AgentStatus,
-                           turnEnded: Bool = true) {
+                           turnEnded: Bool = true, reportedBranch: String? = nil,
+                           routedTab: TabIdentity? = nil) {
         // Always on the session too: a workspace the fat client drives has no
         // pane here, and dropping the report left every tab of it "Ready".
         let recorded = runningSessions[id]?.agentStatus[index]
@@ -2530,7 +2565,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // moves to Testing.
             if status == .done {
                 if turnEnded {
-                    finishAgentTurn(id, index: index, branch: tab.worktreeBranch)
+                    finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch, routedTab: routedTab)
                 }
                 // A request or a reply held while this agent worked goes now.
                 delegationEngine.promptFreed(profileID: id, window: index)
@@ -2546,34 +2581,81 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         headlessEntryCache[id]?.model.tabs.first(where: { $0.index == index })?.agentStatus = status
         guard status == .done else { return }
         // A tab neither roster lists yet (a turn that ended moments after
-        // the tab opened): still finished, its branch asked of the guest.
+        // the tab opened): still finished, on the branch the hook reported.
         let tab = runningSessions[id]?.tabs.first(where: { $0.index == index })
         if turnEnded {
-            finishAgentTurn(id, index: index, branch: tab?.worktreeBranch)
+            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch, routedTab: routedTab)
         }
         if tab != nil { delegationEngine.promptFreed(profileID: id, window: index) }
     }
 
+    /// The branch a turn-end report names for the tab it is routed to. Not
+    /// re-routed: the one the hook read from its own pane. Re-routed (Codex's
+    /// shared server filed it under another tab): the hook's pane is that
+    /// other tab, so its branch is not this one's -- the session the
+    /// conversation picked has its own, set with its tab. That holds before
+    /// either roster lists the tab, where nil finished nothing.
+    nonisolated static func turnBranch(signal: String, filedUnder index: Int,
+                                       route: (window: Int, owner: AgentSession?)) -> String? {
+        if route.window == index { return AgentStatus.reportedWorktree(signal: signal) }
+        guard let b = route.owner?.worktreeBranch, b.hasPrefix("wt/") else { return nil }
+        return b
+    }
+
+    /// A tab as the liveness probe last saw it: its tmux window id ("@12"),
+    /// never reused while the tmux server lives, and the guest boot it was
+    /// seen in. Both came from the guest: kept only in their own shapes.
+    struct TabIdentity: Equatable, Sendable {
+        let windowID: String, bootID: String
+        init?(_ s: AgentSession) {
+            guard let w = s.windowID, let b = s.bootID?.lowercased(),
+                  w.range(of: #"^@[0-9]{1,9}$"#, options: .regularExpression) != nil,
+                  b.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#,
+                          options: .regularExpression) != nil else { return nil }
+            windowID = w; bootID = b
+        }
+        /// Prints "<index> <@worktree>" for that window, in that boot only.
+        var lookup: String {
+            "[ \"$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)\" = '\(bootID)' ] && "
+                + "tmux display-message -p -t '\(windowID)' '#{window_index} #{@worktree}' 2>/dev/null"
+        }
+        /// The branch in `lookup`'s answer, when the window is still at `index`.
+        static func branch(in answer: String, index: Int) -> String? {
+            let parts = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: " ", maxSplits: 1).map(String.init)
+            guard parts.count == 2, Int(parts[0]) == index else { return nil }
+            return AgentStatus.reportedWorktree(signal: "done\nworktree " + parts[1])
+        }
+    }
+
     /// A tab's turn ended: the automation run or coding task on its branch
-    /// finishes. A turn that ends moments after the tab opened can beat the
-    /// roster to it: the tab's branch isn't known here yet, and the finish
-    /// was dropped -- the task sat In Progress for good (E2E 26.2). Then the
-    /// window's own `@worktree` tag is asked of the guest's tmux.
-    private func finishAgentTurn(_ id: Profile.ID, index: Int, branch: String?) {
-        func finish(_ branch: String?) {
+    /// finishes. The branch is the one the hook read from its own pane as
+    /// the turn ended, else the roster's (an older hook). Never what sits at
+    /// the window index later: a tab that closed meanwhile gives its index
+    /// to the next, and that tab's still-running run or task was finished
+    /// (Finding CWE-362). A report Codex's shared server filed under another
+    /// tab, routed here before any roster lists this one (just after a
+    /// relaunch: the bindings are saved, the rosters aren't), asks the guest
+    /// for the tab by its window id -- never reused -- and only while it
+    /// still sits at this index, in the same boot (Finding: "Rerouted Codex
+    /// turn end loses branch before roster catches up"). No branch: nothing
+    /// finishes.
+    private func finishAgentTurn(_ id: Profile.ID, index: Int, branch: String?,
+                                 routedTab: TabIdentity? = nil) {
+        func finish(_ branch: String) {
             scheduledAutomationEngine.agentFinished(profileID: id, worktreeBranch: branch)
             codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch)
         }
-        guard branch == nil else { return finish(branch) }
+        if let branch { return finish(branch) }
+        guard let tab = routedTab else {
+            BACDebug.log("session", "turn ended in tab \(index) with no branch known: nothing finished")
+            return
+        }
         Task { @MainActor [weak self] in
-            let out = try? await self?.guestExec(
-                profileID: id,
-                command: "tmux display-message -p -t bromure:\(index) '#{@worktree}' 2>/dev/null",
-                timeout: 8)
-            let tagged = out?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard self != nil, tagged.hasPrefix("wt/") else { return }
-            BACDebug.log("session", "turn ended in tab \(index) before the roster named its branch: \(tagged)")
-            finish(tagged)
+            let out = try? await self?.guestExec(profileID: id, command: tab.lookup, timeout: 8)
+            guard self != nil, let b = TabIdentity.branch(in: out ?? "", index: index) else { return }
+            BACDebug.log("session", "routed turn end in tab \(index) (\(tab.windowID)): \(b)")
+            finish(b)
         }
     }
 
@@ -3969,6 +4051,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         default: break
         }
         profiles = store.loadAll()
+        // "Until the workspace stops" firewall rules a crash or forced quit
+        // left on end now, before anything can boot (Finding CWE-693).
+        endPreviousRunUntilStopRules()
         // Checkpoints beyond the ladder (it went from 14 an image to 3, or
         // BROMURE_NO_REAPER=1 kept them all): unlinked off the main thread.
         store.settleCheckpointBacklog(profiles)
@@ -4055,8 +4140,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             VMNetSwitch.shared.setInterceptor(forwarder, ports: [80, 443])
         }
 
-        // Temporary firewall rules: switch off (and save) the expired ones,
-        // and end the previous run's "until the workspace stops" rules.
+        // Temporary firewall rules: switch off (and save) the expired ones.
         startFirewallExpirySweep()
         // A firewall cut on the proxy route resets the guest's socket too
         // (agentd's bridge), so the client sees a reset, not a clean end.
@@ -4320,8 +4404,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if !headless {
         // Pick the right initial home: with a base image, the unified window
         // (the source list of every profile — the standalone picker is gone);
-        // before the base image exists, the setup window in `mainWindow`.
-        if imageManager.hasBaseImage && !profiles.isEmpty {
+        // before the base image exists, the setup window in `mainWindow` —
+        // unless the first run chose This Mac, which needs neither.
+        if ClientOnlyMode.isOn {
+            // Client only: nothing local to show — land on the server picker.
+            // Closing it (Cancel) quits, like closing the last mirror window.
+            promptConnectRemoteHost()
+        } else if (imageManager.hasBaseImage && !profiles.isEmpty) || LocalMachineHost.shared.isHome {
             showUnifiedWindowAsHome()
             // Debug: exercise the option-click path (wizard over an open home)
             // without synthesizing a modifier-held click.
@@ -4341,6 +4430,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // Either install, once done, asks which workspaces move to the
             // new base (`chooseWorkspacesForNewBase`).
             launchImageCheck = Task { @MainActor in
+                // This Mac only, no image yet: nothing to maintain.
+                guard self.imageManager.hasBaseImage else { return }
                 self.imageManager.migrateLegacyImageStateIfNeeded()
                 let remote = await ImageCatalogStore.shared.refresh()
                 let installedMajor = self.imageManager.installedImageVersion
@@ -4743,6 +4834,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         watchAttachedMachines()
         server.start()
         controlServer = server
+        // This Mac: the bundled Sidecar attaches through the socket just up.
+        LocalMachineHost.shared.onChange = { [weak self] in self?.refreshSidebar() }
+        LocalMachineHost.shared.startIfEnabled()
     }
 
     @MainActor func stopAutomationServer() {
@@ -4828,6 +4922,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 let window: NSWindow?
                 switch which {
                 case "picker": window = self.mainWindow
+                case "agents":
+                    // This Mac's Agents window (doc/E2E hook); only once the
+                    // Mac answers — the not-ready alert would block here.
+                    guard LocalMachineHost.shared.state == .running else { return ["error": "This Mac isn't running"] }
+                    self.showMachineAgents(nil)
+                    window = MachineAgentsWindow.current
                 case "editor": window = self.editorWindow
                 case "preferences":
                     // Bromure → Preferences… as currently open (E2E hook for
@@ -4981,6 +5081,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     w.dismissInfrastructureSheet()
                     if which == "newcluster" { w.showNewKubeCluster() } else { w.showNewRegistry() }
                     window = w.attachedSheet ?? w
+                case "connect":
+                    // The "Connect to Remote Bromure" window (client only's home).
+                    window = self.remoteConnectWindow
+                case "picker-sheet":
+                    // The sheet on the first-run wizard (e.g. the This Mac
+                    // no-sandbox warning).
+                    window = self.mainWindow?.attachedSheet
                 case "popover":
                     // The visible popover's own window (e.g. a Models source popover).
                     window = NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
@@ -5037,10 +5144,32 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 case "wizard":
                     // First-run wizard (doc/E2E hook): press its primary or
                     // secondary button, and report the step it's on.
+                    // button=reopen: client only's "Set Up Agents on This Mac…".
+                    if params["button"] as? String == "reopen" { self.setUpLocalAgentsAction(nil) }
+                    // button=close-connect / close-setup: close that window as
+                    // its close button would (client only quits with the last).
+                    if params["button"] as? String == "close-connect" {
+                        self.remoteConnectWindow?.performClose(nil)
+                        return ["ok": true, "clientOnly": ClientOnlyMode.isOn]
+                    }
+                    if params["button"] as? String == "close-setup" {
+                        self.mainWindow?.performClose(nil)
+                        return ["ok": true, "clientOnly": ClientOnlyMode.isOn]
+                    }
                     guard let wizard = self.onboarding else { return ["error": "no wizard on screen"] }
                     switch params["button"] as? String ?? "" {
                     case "primary":
                         switch wizard.step {
+                        case .welcome where wizard.mode == .clientOnly:
+                            self.enterClientOnlyMode()
+                        case .welcome where wizard.usesThisMac:
+                            // As the button: the no-sandbox warning first
+                            // (answer it with button=consent-accept/-cancel).
+                            LocalMachineHost.shared.confirmEnable(on: self.mainWindow) { ok in
+                                guard ok else { return }
+                                wizard.advanceFromWelcome()
+                                if wizard.step == .installing { self.startInit(fromWizard: true) }
+                            }
                         case .welcome:
                             wizard.advanceFromWelcome()
                             if wizard.step == .installing { self.startInit(fromWizard: true) }
@@ -5048,8 +5177,30 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         case .scanOffer: wizard.beginScan()
                         case .pick: self.finishOnboarding(wizard.findings.filter(\.include))
                         case .models: wizard.step = .done
+                        case .agents:
+                            // As "Install & Continue": the ticked agents.
+                            if let m = wizard.agentsModel {
+                                m.install(m.agents.filter { m.selected.contains($0.id) && !$0.installed }.map(\.id))
+                            }
+                            wizard.step = .done
                         case .done: self.leaveOnboarding()
                         }
+                    case "this-mac", "sandboxed", "both", "client-only":
+                        // Welcome step: pick where agents run.
+                        switch params["button"] as? String {
+                        case "this-mac": wizard.mode = .thisMac
+                        case "both": wizard.mode = .both
+                        case "client-only": wizard.mode = .clientOnly
+                        default: wizard.mode = .sandboxed
+                        }
+                    case "consent-accept", "consent-cancel":
+                        // Answer the no-sandbox warning on the wizard's window.
+                        guard let sheet = self.mainWindow?.attachedSheet
+                                ?? NSApp.windows.first(where: { $0.isVisible && $0.isSheet }),
+                              let win = sheet.sheetParent
+                        else { return ["error": "no warning on screen", "windows": NSApp.windows.map { "\(type(of: $0)) visible=\($0.isVisible) sheet=\($0.isSheet)" }] }
+                        win.endSheet(sheet, returnCode: params["button"] as? String == "consent-accept"
+                                     ? .alertSecondButtonReturn : .alertFirstButtonReturn)
                     case "secondary":
                         switch wizard.step {
                         case .scanOffer, .pick: self.finishOnboarding([])
@@ -5069,7 +5220,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     let w = self.onboarding
                     var out: [String: Any] = ["ok": true, "step": "\(w?.step ?? wizard.step)",
                                               "findings": w?.findings.count ?? 0,
-                                              "scanning": w?.scanning ?? false]
+                                              "scanning": w?.scanning ?? false,
+                                              "mode": Self.wizardModeName(w?.mode),
+                                              "clientOnly": ClientOnlyMode.isOn]
                     if let s = w?.signIn {
                         out["signIn"] = ["provider": s.provider.rawValue,
                                          "status": s.status ?? "",
@@ -5808,7 +5961,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             MainActor.assumeIsolated {
                 guard let self, let uuid = UUID(uuidString: id),
                       self.profiles.contains(where: { $0.id == uuid }),
-                      (try? EgressPolicy.parse(rules)) != nil else { return nil }
+                      (try? EgressPolicy.parse(rules, strict: true)) != nil else { return nil }
                 return self.commitFirewallRulesResult(rules, profileID: uuid)
             }
         }
@@ -5955,6 +6108,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 return true
             }
         }
+        server.onRunAnywayRun = { [weak self] runID in
+            MainActor.assumeIsolated { self?.scheduledAutomationEngine.runAnyway(runID) ?? false }
+        }
         server.onListTasks = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return ["tasks": []] }
@@ -5979,7 +6135,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         server.onListDelegations = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return [] }
-                return self.encodedRows(self.delegationStore.delegations, "delegations")
+                return self.encodedRows(self.delegationStore.delegations.map(\.mirrored), "delegations")
+            }
+        }
+        server.onGetDelegation = { [weak self] id in
+            MainActor.assumeIsolated {
+                guard let d = self?.delegationStore.delegation(id) else { return nil }
+                return Self.codableToDict(d)
             }
         }
         // Security Timeline rows carry the workspace's name.
@@ -6010,6 +6172,25 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         server.onAgentSessionGitState = { [weak self] id in
             guard let self, let s = self.agentSessionStore.session(id) else { return nil }
             return await self.agentSessionEngine.gitState(profileID: s.profileID, cwd: s.cwd)
+        }
+        server.onAgentSessionSend = { [weak self] sid, body in
+            // {text}: typed into the live prompt (long text lands in the
+            // session's inbox with a pointer), or a resume with it. The
+            // reply says which -- typed, queued for a busy prompt, resumed --
+            // or why not; never "ok" for a send that didn't happen.
+            guard let self, let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
+            guard let text = body["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
+            do {
+                switch try await self.switchboardEngine.send(s, text, settle: SwitchboardEngine.endpointSendSettle) {
+                case .typed: return ["ok": true, "delivery": "typed"]
+                case .queued: return ["ok": true, "delivery": "queued"]
+                case .resumed: return ["ok": true, "delivery": "resumed"]
+                }
+            } catch SwitchboardEngine.ActError.refused(let why) {
+                return ["error": why]
+            } catch {
+                return ["error": error.localizedDescription]
+            }
         }
         server.onAgentSessionCommand = { [weak self] id, action, body in
             MainActor.assumeIsolated {
@@ -6061,14 +6242,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     guard let cid = self.switchboardEngine.ensureSwitchboard(preferred: preferred, remotely: true)
                     else { return ["error": "no workspace to run the Switchboard in"] }
                     return ["ok": true, "id": cid.uuidString]
-                case (let sid?, "send"):
-                    // {text}: typed into the live prompt (long text lands in
-                    // the session's inbox with a pointer), or a resume with it.
-                    guard let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
-                    guard let text = body["text"] as? String, !text.isEmpty else { return ["error": "text required"] }
-                    let engine = self.switchboardEngine
-                    Task { try? await engine.send(s, text) }
-                    return ["ok": true]
+                case (_?, "send"):
+                    // Answered by onAgentSessionSend (it waits for the typing).
+                    return ["error": "send is async"]
                 case (let sid?, "keys"):
                     // {keys: [...]}: named keys only (SwitchboardEngine.allowedKeys).
                     guard let s = self.agentSessionStore.session(sid) else { return ["error": "unknown session"] }
@@ -8344,6 +8520,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             }
         }
         SquelchLedger.shared.flush()
+        SecurityTimeline.shared.flushForQuit()
+        // This Mac's helper goes with us (it would on its own too); its
+        // agents keep running in tmux for the next launch.
+        LocalMachineHost.shared.stop()
         // `vm run --rm` workspaces whose VM is off (a reboot's relaunch
         // waiting, a boot that gave up): over with the app.
         sweepStoppedEphemeral()
@@ -8424,6 +8604,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             self.installTask = nil
             initProgress.stop()
             initProgress.isRunning = false
+            // Client only's "Set Up Agents on This Mac…" cancelled: still client
+            // only, which has no home here -- the window just closes, and
+            // windowWillClose turns off the This Mac it may have turned on.
+            if ClientOnlyMode.isOn, onboarding != nil { return true }
             if imageManager.hasBaseImage {
                 // The previous base image is still usable — drop the installer
                 // window and return to the unified home.
@@ -8628,7 +8812,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// startup boot. Called at launch and whenever a profile is saved.
     @MainActor func reconcileBootLaunchAgent() {
         BootLaunchAgent.reconcile(
-            wantsStartupBoot: profiles.contains { $0.bootAtStartup },
+            wantsStartupBoot: !ClientOnlyMode.isOn && profiles.contains { $0.bootAtStartup },
             agentExecutable: Bundle.main.executableURL)
     }
 
@@ -8663,16 +8847,68 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
+    /// Quit once `closing` was the last window, when nothing on this Mac needs
+    /// the app to stay up. Client only: always (there's nothing local). A full
+    /// install quits only from a closing fat-client window, and only with no
+    /// VM running here and no scheduled automation that would need the app
+    /// to fire it — otherwise it stays in the menu bar as before. Remote
+    /// Access alone doesn't keep it up.
+    /// Whether closing the last window quits: never while something runs
+    /// here. This Mac counts: its agents run under the app's embedded
+    /// Sidecar, which the quit stops -- closing the last remote mirror quit
+    /// with local sessions live and cut them off (Finding: "Closing the last
+    /// remote mirror quits while This Mac is serving agents"). A client-only
+    /// install runs no VM or schedule, but can serve This Mac too.
+    nonisolated static func lastWindowCloseQuits(clientOnly: Bool, vmsRunning: Bool, browserVMsRunning: Bool,
+                                                 automationsEnabled: Bool, thisMacServing: Bool) -> Bool {
+        if thisMacServing { return false }
+        if clientOnly { return true }
+        return !vmsRunning && !browserVMsRunning && !automationsEnabled
+    }
+
+    @MainActor private func quitIfNothingLeft(closing: NSWindow) {
+        guard !headless else { return }
+        let fromMirror = closing is RemoteHostWindow
+        guard ClientOnlyMode.isOn || fromMirror else { return }
+        // After the close has finished, so the window (and its sheets) are gone.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.quitPhase == .idle else { return }
+            let windowLeft = NSApp.windows.contains {
+                $0 !== closing && $0.isVisible && $0.sheetParent == nil
+                    && $0.styleMask.contains(.titled) && !($0 is NSPanel)
+            }
+            guard !windowLeft else { return }
+            guard Self.lastWindowCloseQuits(
+                clientOnly: ClientOnlyMode.isOn,
+                vmsRunning: !self.runningSessions.isEmpty,
+                browserVMsRunning: self.anyBrowserVMsRunning,
+                automationsEnabled: self.scheduledAutomationStore.automations.contains(where: \.enabled),
+                thisMacServing: LocalMachineHost.shared.servesFromThisApp)
+            else { return }
+            AppLog.stamp("quit: last window closed with nothing running here")
+            self.requestQuit(source: "last window closed")
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let win = notification.object as? NSWindow else { return }
         // Fat-client mirror window: drop the retained window + stop its poller.
         if let rw = win as? RemoteHostWindow {
             remoteHostWindows[rw.controller.host.id] = nil
             updateActivationPolicy()
+            quitIfNothingLeft(closing: win)
             return
         }
-        if win === remoteConnectWindow { remoteConnectWindow = nil; return }
-        if win === preferencesWindow { preferencesWindow = nil; return }
+        if win === remoteConnectWindow {
+            remoteConnectWindow = nil
+            quitIfNothingLeft(closing: win)
+            return
+        }
+        if win === preferencesWindow {
+            preferencesWindow = nil
+            quitIfNothingLeft(closing: win)
+            return
+        }
         // Registration throwaway window: route to its own teardown (destroys
         // the scratch VM + dir) instead of the normal per-profile session
         // cleanup, which would suspend/save state and could terminate the app.
@@ -8682,7 +8918,16 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         if win === mainWindow {
             mainWindow = nil
+            // Client only's "Set Up Agents on This Mac…" left unfinished: still
+            // client only (only finishing leaves it), so This Mac, which the
+            // wizard may have turned on, goes off again.
+            if ClientOnlyMode.isOn, onboarding != nil {
+                onboarding?.agentsModel?.stopPolling()
+                onboarding = nil
+                LocalMachineHost.shared.endForClientOnly()
+            }
             updateActivationPolicy()
+            quitIfNothingLeft(closing: win)
             return
         }
         if win === credentialApprovalsWindow {
@@ -8818,6 +9063,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             onCancelInstall: { [weak self] in self?.renderSetup() },
             onFinish: { [weak self] findings in self?.finishOnboarding(findings) },
             onDone: { [weak self] in self?.leaveOnboarding() },
+            onClientOnly: { [weak self] in self?.enterClientOnlyMode() },
             modelsHooks: wizardModelsHooks(),
             onCancelSignIn: { [weak self] in self?.cancelWizardSignIn() },
             onDismissSignIn: { [weak self] in self?.onboarding?.signIn = nil }))
@@ -9478,6 +9724,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     @MainActor
     func beginNewWorkspace(withWizard: Bool) {
+        // Started on This Mac alone: the first VM needs the base image, so
+        // the wizard installs it first, then carries on as a new workspace.
+        if !imageManager.hasBaseImage {
+            onboarding = OnboardingWizardModel(needsImage: true, purpose: .newWorkspace)
+            onboarding?.step = .installing
+            ensureInstallWindow()
+            renderSetup()
+            NSApp.activate(ignoringOtherApps: true)
+            startInit(fromWizard: true)
+            return
+        }
         guard withWizard else { openEditorWindow(editing: nil); return }
         // Reuse the wizard, entering at the scan offer: the app is already
         // running, so there's nothing to install and no welcome to give.
@@ -10846,9 +11103,28 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private func leaveOnboarding() {
         let created = onboarding?.createdProfileID
         let wasNewWorkspace = onboarding?.purpose == .newWorkspace
+        let choseThisMac = onboarding?.mode == .thisMac
+        // Back from client only: the wizard set up VMs and/or This Mac.
+        if ClientOnlyMode.isOn {
+            ClientOnlyMode.isOn = false
+            setupStatusItem()
+            reconcileBootLaunchAgent()
+            refreshClientOnlyMenu()
+        }
+        onboarding?.agentsModel?.stopPolling()
         onboarding = nil
         if let w = mainWindow { w.close() }
         mainWindow = nil
+        // This Mac: no VM, no image — the home is the new-session screen,
+        // aimed at the Mac, from this launch on.
+        if choseThisMac {
+            UserDefaults.standard.set(true, forKey: LocalMachineHost.onboardedKey)
+            showUnifiedWindowAsHome()
+            if let id = LocalMachineHost.shared.machineID {
+                unifiedWindow?.showNewSession(on: id)
+            }
+            return
+        }
         // First run: the wizard asked everything it needs (credentials, then
         // models), so the first machine is created here without a form — the
         // user lands on the new-session screen and just starts.
@@ -12259,9 +12535,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // additive pattern the subscription / OAuth coordinators use.
             // A placeholder (an exec token not fetched yet, a 1Password
             // reference) keeps the real value already resolved for its fake.
-            engine.swapper.setMap(TokenMap.liveMerge(fresh: fresh.entries,
-                                                     current: engine.swapper.entries(for: profile.id)),
-                                  for: profile.id)
+            // Atomic: a credential minted or refreshed meanwhile is kept.
+            let freshEntries = fresh.entries
+            engine.swapper.updateMap(for: profile.id) {
+                TokenMap.liveMerge(fresh: freshEntries, current: $0).entries
+            }
             // The 1Password loop follows the new references: one that
             // changed is resolved now; one already resolved keeps its secret.
             engine.opRefresher.start(
@@ -12876,6 +13154,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             return
         }
         leasePins.clear(profile.id)   // a reboot's pin: this boot holds it now
+        // No VM of it runs anywhere now: an until-stop rule still on was
+        // left by one that's gone (Finding CWE-693).
+        endStaleUntilStopRules(booting: &profile)
         // Again after the questions above: they wait on the user, and the
         // other process may have deleted it meanwhile. The stamp keeps the
         // minted credentials on disk, which this copy may predate (the other
@@ -13788,7 +14069,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let hc = NSHostingController(rootView: RemoteConnectView(model: model, onClose: { [weak self] in
             self?.remoteConnectWindow?.close()
             self?.remoteConnectWindow = nil
-        }, startInForm: existing != nil))
+        }, startInForm: existing != nil,
+           onSetUpLocal: ClientOnlyMode.isOn ? { [weak self] in self?.setUpLocalAgentsAction(nil) } : nil))
         let win = NSWindow(contentViewController: hc)
         win.title = "Connect to Remote Bromure"
         win.styleMask = [.titled, .closable]
@@ -13802,6 +14084,69 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     @objc func connectRemoteHostMenuAction(_ sender: Any?) {
         promptConnectRemoteHost()
+    }
+
+    /// The wizard's "Only as a client": no setup beyond this — open the
+    /// server picker, then drop the wizard (picker first, so closing the
+    /// wizard never finds the app windowless and quits).
+    @MainActor func enterClientOnlyMode() {
+        AppLog.stamp("client only: chosen in the wizard")
+        ClientOnlyMode.isOn = true
+        // Nothing runs here in client only -- This Mac neither. The wizard
+        // turns it on when "Directly on this Mac" is chosen; going Back and
+        // choosing client only left its Sidecar up, and the flag started it
+        // again at every launch (Finding CWE-693, "Client-only transition
+        // leaves This Mac Sidecar running").
+        LocalMachineHost.shared.endForClientOnly()
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        reconcileBootLaunchAgent()
+        refreshClientOnlyMenu()
+        promptConnectRemoteHost()
+        onboarding = nil
+        mainWindow?.close()
+    }
+
+    /// The wizard debug hook's name for a welcome-step mode.
+    static func wizardModeName(_ m: OnboardingWizardModel.Mode?) -> String {
+        switch m {
+        case .thisMac: return "this-mac"
+        case .both: return "both"
+        case .clientOnly: return "client-only"
+        default: return "sandboxed"
+        }
+    }
+
+    /// Show "Set Up Agents on This Mac…" only in client only. (A hidden item
+    /// is never validated, so validateMenuItem can't bring it back.)
+    @MainActor func refreshClientOnlyMenu() {
+        func walk(_ menu: NSMenu?) {
+            for item in menu?.items ?? [] {
+                if item.action == #selector(setUpLocalAgentsAction(_:)) {
+                    item.isHidden = !ClientOnlyMode.isOn
+                }
+                walk(item.submenu)
+            }
+        }
+        walk(NSApp.mainMenu)
+    }
+
+    /// Client only → back to the first-run wizard's "Where should your
+    /// agents run?". Client only stays on until the wizard finishes with VMs
+    /// and/or This Mac (leaveOnboarding); closing it midway changes nothing.
+    @MainActor @objc func setUpLocalAgentsAction(_ sender: Any?) {
+        if mainWindow != nil, onboarding != nil {
+            mainWindow?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        onboarding = nil
+        ensureInstallWindow()
+        renderSetup()
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     /// Debug: run a password login from inside the GUI app (via the embedded
@@ -16234,11 +16579,15 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // shared server filed under another tab goes to its own.
                 let lines = signal.split(whereSeparator: \.isNewline)
                 let conversation = lines.count > 1 ? String(lines[1]).trimmingCharacters(in: .whitespaces) : nil
-                guard let w = AgentSessionStore.statusWindow(
+                guard let route = AgentSessionStore.statusRoute(
                     index: index, conversation: conversation, profileID: pid,
                     sessions: self.agentSessionStore.sessions) else { return }
+                let w = route.window
+                let branch = Self.turnBranch(signal: signal, filedUnder: index, route: route)
                 self.setTabAgentStatus(pid, index: w, status,
-                                       turnEnded: AgentStatus.endsTurn(signal: signal))
+                                       turnEnded: AgentStatus.endsTurn(signal: signal),
+                                       reportedBranch: branch,
+                                       routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil)
                 // Line 3, at a turn's end: the tab's /ship watch, if any.
                 if case .some(let ref) = ClaudeShip.watch(inStatus: signal),
                    let s = self.agentSessionStore.session(profileID: pid, windowIndex: w) {
@@ -16894,6 +17243,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// at the window-show sites (`attachWindow`, the picker opener).
     @MainActor
     func updateActivationPolicy() {
+        // Client only: never a menu-bar-only app (it quits with its last
+        // window instead), so the connect window keeps its Dock icon.
+        if ClientOnlyMode.isOn { NSApp.setActivationPolicy(.regular); return }
         // Fat-client mirror windows count as session UI: a pure fat client
         // must keep its Dock icon / ⌘Tab presence like any local session.
         let hasSessionUI = (unifiedWindow?.isVisible == true) || !profileWindows.isEmpty
@@ -16912,6 +17264,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// demoted to `.accessory`, so it must list running sessions + offer Quit.
     @MainActor
     func setupStatusItem() {
+        // Client only: nothing runs in the background, so no menu-bar item —
+        // the app quits with its last window instead.
+        guard statusItem == nil, !ClientOnlyMode.isOn else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             // The app icon's mark (Resources/BromureAC.icon), as a template.
@@ -17051,7 +17406,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     @MainActor
     private func relaunchVM(in win: SessionPane) {
         // As saved (see rebootMachine): the pane's copy can predate an edit.
-        let profile = currentProfile(win.profile.id) ?? win.profile
+        var profile = currentProfile(win.profile.id) ?? win.profile
         // Cancel the outgoing sandbox's outbox poller explicitly. A
         // dropped Task keeps running in Swift — without this the old
         // poller would keep racing the new one on the same shared
@@ -17082,6 +17437,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // its stale copy into the gap).
         let release = holdDiskForRelaunch(profile.id)
         unregisterSession(profile.id)
+        // The old VM stopped, and its "until the workspace stops" rules with
+        // it: not in the copy the fresh VM boots from either, taken before
+        // (Finding CWE-693).
+        endStaleUntilStopRules(booting: &profile)
         // The reboot killed any streamed planning driver with the guest;
         // without this the hub session stays un-ended forever (no terminal
         // event, the dead driver never reconnects), pinning the plan
@@ -17101,7 +17460,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         win.model.rosterLive = false
         win.model.tabs = [TabsModel.Tab(label: "shell")]
 
-        Task { @MainActor [self] in
+        Task { @MainActor [self, profile] in
             defer { release() }
             // A queued boot-failure remedy (native fsck / disk reset) runs
             // first, against the stopped VM's disk, with the pane's boot

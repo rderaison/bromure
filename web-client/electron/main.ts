@@ -15,6 +15,7 @@ import { setupBrowser, stopBrowser } from './browser';
 import { closeGracefully } from './sockClose';
 import { documents, heldEvents, resumeTable } from './tcpEvents';
 import { acceptedFlow, type AcceptedFlow } from './acceptedFlow';
+import { SaveStreams } from './saveStreams';
 
 const DIST = process.env.BROMURE_DIST ? path.resolve(process.env.BROMURE_DIST) : path.join(__dirname, '..', 'dist');
 // Its own data folder — never "Bromure", which on macOS is the Bromure web
@@ -263,10 +264,24 @@ ipcMain.on('tcp:close', (e, id: number) => {
 function release(owner: number | undefined) {
   if (owner === undefined) return;
   accepted.dropOwner(owner);
+  saves.release(owner);
   for (const [id, x] of sockets) if (x.owner === owner) { x.s.destroy(); sockets.delete(id); flowsAccepted.delete(id); }
   for (const [lid, l] of listeners) if (l.owner === owner) { l.srv.close(); listeners.delete(lid); }
 }
 // The preload's first message in each document, before any page script.
+// Streaming saves (saveStreams.ts): opened after the user picks where.
+const saves = new SaveStreams();
+ipcMain.handle('save:open', async (e, name: string) => {
+  const w = BrowserWindow.fromWebContents(e.sender)!;
+  const owner = docs.of(e.sender.id);
+  const r = await dialog.showSaveDialog(w, { defaultPath: path.basename(String(name)) });
+  if (r.canceled || !r.filePath || !docs.isCurrent(e.sender.id, owner)) return null;
+  ownSockets(e.sender);
+  return saves.open(owner, r.filePath);
+});
+ipcMain.handle('save:write', (e, id: number, data: Uint8Array) => saves.write(docs.of(e.sender.id), id, data));
+ipcMain.handle('save:close', (e, id: number) => saves.close(docs.of(e.sender.id), id));
+ipcMain.handle('save:abort', (e, id: number) => saves.abort(docs.of(e.sender.id), id));
 ipcMain.on('tcp:reset', e => { ownSockets(e.sender); release(docs.reset(e.sender.id)); });
 /** Registered once per webContents. */
 const owners = new WeakSet<Electron.WebContents>();

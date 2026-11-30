@@ -5194,12 +5194,6 @@ final class BrowserSession {
         }
     }
 
-    /// Navigate to a URL in the running Chromium.
-    /// Launches chromium-browser with the URL — Chromium detects the existing
-    /// instance via its singleton lock and opens the URL in a new tab.
-    /// For persistent profiles the --user-data-dir must match the running
-    /// instance, otherwise Chromium looks in the default dir, finds no lock,
-    /// and starts a separate process.
     /// Push a freshly-issued managed-profile mTLS bundle into the guest
     /// over the MTLSReloadBridge. No-op if the session has no bridge
     /// (pre-managed-profile code paths) or the guest agent hasn't
@@ -5208,6 +5202,11 @@ final class BrowserSession {
         mtlsReloadBridge?.push(certPem: certPem, keyPem: keyPem, caPem: caPem)
     }
 
+    /// Navigate to a URL in the session's running browser.
+    /// Launches the browser again with the URL — it finds the running
+    /// instance via its singleton lock and opens the URL there in a new tab.
+    /// The binary and --user-data-dir must match the running instance,
+    /// otherwise the launch finds no lock and starts a separate browser.
     func navigateTo(url: URL) {
         guard let warmVM else {
             print("[URL] navigateTo: no warmVM")
@@ -5216,13 +5215,15 @@ final class BrowserSession {
         let urlString = url.absoluteString
         print("[URL] navigateTo: opening \(urlString)")
 
-        var chromiumArgs = shellEscape(urlString)
-        if let profile, profile.isPersistent {
-            let userDataDir = "/home/chrome/.\(profile.id.uuidString)"
-            chromiumArgs = "--user-data-dir=\(userDataDir) " + chromiumArgs
-        }
-
-        let innerCmd = "DISPLAY=:0 chromium-browser " + chromiumArgs
+        // Take the binary and --user-data-dir xinitrc launched the browser
+        // with from chrome-env (BROWSER_BIN, EXTRA_FLAGS): a Chrome or Brave
+        // session runs google-chrome-stable / brave-browser, on a
+        // non-default data dir even when the profile isn't persistent. Only
+        // the data dir is passed on; the other flags would reach the running
+        // browser with the URL.
+        let innerCmd = ". /tmp/bromure/chrome-env; D=; for F in $EXTRA_FLAGS; do "
+            + "case $F in --user-data-dir=*) D=$F;; esac; done; "
+            + "DISPLAY=:0 ${BROWSER_BIN:-chromium-browser} $D " + shellEscape(urlString)
         let cmd = "su chrome -c \(shellEscape(innerCmd)) &"
         warmVM.serialInput.fileHandleForWriting.write(Data((cmd + "\n").utf8))
     }

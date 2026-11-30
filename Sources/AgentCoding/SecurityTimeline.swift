@@ -87,6 +87,11 @@ public final class SecurityTimeline {
         /// Repeats of a routine event (same credential swapped in for the same
         /// host) share this key and fold into one row with a `count` (B40).
         public var coalesceKey: String? = nil
+        /// A logged batch of repeats (`append` holds them and writes one
+        /// line): the first one's time. Folding measures the gap from the
+        /// row to it, as it would for the first raw repeat; `time` is the
+        /// last one's. nil = one event.
+        public var firstTime: Date? = nil
         /// How many refused attempts the row stands for, when the engine
         /// folds them itself (a guest-sandbox denial: the guest's own count on
         /// the first row; the extra denials on a "×N more" row). nil = one.
@@ -181,15 +186,21 @@ public final class SecurityTimeline {
 
     /// Fold `e` into `events` (oldest first): a repeat of a recent row with the
     /// same `coalesceKey` (same profile) replaces it — moved to the end, time
-    /// bumped, count incremented — instead of adding a row.
-    nonisolated static func coalesce(_ e: Event, into events: inout [Event]) {
+    /// bumped, count incremented — instead of adding a row. True when it
+    /// folded.
+    /// `keepFirst`: the merged row keeps the first occurrence's time as its
+    /// `firstTime`, so folding it again (`load`, a day at a time) measures
+    /// from there, as folding its raw lines would.
+    @discardableResult
+    nonisolated static func coalesce(_ e: Event, into events: inout [Event], keepFirst: Bool = false) -> Bool {
         if let key = e.coalesceKey {
             // Look back a bounded number of rows; routine repeats are recent.
             let lowerBound = max(0, events.count - 500)
+            let start = e.firstTime ?? e.time
             var i = events.count - 1
             while i >= lowerBound {
                 let old = events[i]
-                if old.time < e.time.addingTimeInterval(-coalesceWindow) { break }
+                if old.time < start.addingTimeInterval(-coalesceWindow) { break }
                 if old.coalesceKey == key, old.profileID == e.profileID, old.machine == e.machine {
                     var merged = Event(time: e.time, engine: e.engine, condition: e.condition,
                                        decision: e.decision, kind: e.kind, profileID: e.profileID,
@@ -201,14 +212,16 @@ public final class SecurityTimeline {
                     merged.package = e.package ?? old.package
                     merged.eventType = e.eventType ?? old.eventType
                     merged.detail = e.detail ?? old.detail
+                    if keepFirst { merged.firstTime = old.firstTime ?? old.time }
                     events.remove(at: i)
                     events.append(merged)
-                    return
+                    return true
                 }
                 i -= 1
             }
         }
         events.append(e)
+        return false
     }
 
     /// This Mac's events, oldest first (the most recent `cap` in memory; the
@@ -344,19 +357,79 @@ public final class SecurityTimeline {
     public func append(_ e: Event) {
         var e = e
         if e.workspace == nil { e.workspace = workspaceName(e.profileID) }
-        // Routine repeats fold into one row; the disk log keeps every raw
-        // event (with its key) and `load` folds them the same way.
-        Self.coalesce(e, into: &events)
+        // Routine repeats fold into one row; `load` folds the disk log the
+        // same way.
+        let folded = Self.coalesce(e, into: &events)
         // The new (or moved) row is the last one: numbered after every other.
         events[events.count - 1].seq = nextSeq
         nextSeq += 1
         if events.count > Self.cap { events.removeFirst(events.count - Self.cap) }
-        persist(e)
+        // A repeat isn't a line of its own: a busy client's connections to
+        // one allowed host wrote a line each -- thousands a day for one row
+        // (Finding: "Deduplicated allowed connections evict distinct
+        // timeline events on restart"). Repeats wait a moment and go down
+        // as one line with their count; a new row writes them first, so
+        // the log stays in order and a row never folds into a later one.
+        if folded, let key = e.coalesceKey, directory != nil {
+            holdRepeat(e, key: "\(e.profileID.uuidString)|\(key)")
+        } else {
+            flushRepeats()
+            persist(e)
+        }
+    }
+
+    /// Repeats folded since the last write, by row: the latest, the
+    /// first's time, and how many.
+    private struct HeldRepeats { var last: Event; var first: Date; var count: Int }
+    private var heldRepeats: [String: HeldRepeats] = [:]
+    private var repeatFlushScheduled = false
+    /// How long a repeat may wait to be written.
+    nonisolated static let repeatFlushDelay: TimeInterval = 5
+
+    private func holdRepeat(_ e: Event, key: String) {
+        if var h = heldRepeats[key] {
+            h.last = e
+            h.count += e.count ?? 1
+            heldRepeats[key] = h
+        } else {
+            heldRepeats[key] = HeldRepeats(last: e, first: e.time, count: e.count ?? 1)
+        }
+        guard !repeatFlushScheduled else { return }
+        repeatFlushScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.repeatFlushDelay * 1_000_000_000))
+            guard let self else { return }
+            self.repeatFlushScheduled = false
+            self.flushRepeats()
+        }
+    }
+
+    /// Write the held repeats: one line a row, oldest first.
+    func flushRepeats() {
+        guard !heldRepeats.isEmpty else { return }
+        let held = heldRepeats.values.sorted { $0.last.time < $1.last.time }
+        heldRepeats.removeAll()
+        for h in held { persist(Self.repeatLine(h.last, first: h.first, count: h.count)) }
+    }
+
+    /// At quit: the held repeats on disk before the app goes.
+    public func flushForQuit() {
+        flushRepeats()
+        io.sync {}
+    }
+
+    /// The line for `count` repeats of a row, the last being `last`.
+    nonisolated static func repeatLine(_ last: Event, first: Date, count: Int) -> Event {
+        var e = last
+        e.count = count > 1 ? count : nil
+        if count > 1 { e.firstTime = first }
+        return e
     }
 
     /// Clear the window. The log on disk stays (it's the audit trail); the
     /// cleared events just don't come back at the next launch.
     public func clear() {
+        flushRepeats()   // the audit trail keeps them
         events.removeAll()
         remote.removeAll()
         fetched.removeAll()
@@ -393,6 +466,7 @@ public final class SecurityTimeline {
         if let n = e.count { d["n"] = n }
         if let t = e.eventType, let x = e.detail.flatMap(foundation) { d["y"] = t; d["x"] = x }
         if let ck = e.coalesceKey { d["ck"] = ck }
+        if let t0 = e.firstTime { d["t0"] = t0.timeIntervalSince1970 }
         if let dn = e.denials { d["dn"] = dn }
         if let fw = e.firewall { d["fw"] = fw.wire }
         if let pk = e.package { d["pk"] = pk.allowlistEntry }
@@ -417,6 +491,7 @@ public final class SecurityTimeline {
                       eventType: d["y"] as? String, detail: anyJSON(d["x"]))
         e.coalesceKey = (d["ck"] as? String).map(SecretFingerprint.redactLegacy)
         e.denials = d["dn"] as? Int
+        e.firstTime = (d["t0"] as? Double).map { Date(timeIntervalSince1970: $0) }
         e.firewall = Firewall(wire: d["fw"] as? [String: Any])
         e.package = PackageRef(wire: d["pk"] as? String)
         // A row logged before rows had ids: one derived from what it says,
@@ -485,23 +560,46 @@ public final class SecurityTimeline {
         }
     }
 
-    /// The most recent `limit` events (newer than `after`), oldest first,
-    /// reading the daily logs newest first.
+    /// The most recent `limit` rows (newer than `after`), oldest first,
+    /// reading the daily logs newest first. The limit counts rows, folded:
+    /// counting lines, a log of one row's thousands of repeats filled it,
+    /// and the distinct decisions before them didn't come back (Finding:
+    /// "Deduplicated allowed connections evict distinct timeline events on
+    /// restart").
+    ///
+    /// A day at a time, each line parsed once: a day's lines fold into its
+    /// rows as they are read, and those rows fold in before the newer days'
+    /// (bounded: fewer than `limit` of them, or the loading is done). It used
+    /// to keep every raw line of every day read and refold them all after
+    /// each day -- with logs written before repeats were batched, thousands
+    /// of one row's lines a day over 90 days of retention, at launch, on the
+    /// main thread (Finding: "Timeline startup replays unbounded historical
+    /// repeat logs"). Rows keep their first occurrence's time while folding
+    /// (`keepFirst`), so a row a day's first lines continue folds as before.
     nonisolated static func load(from directory: URL, limit: Int, after: TimeInterval) -> [Event] {
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
             .filter { $0.hasSuffix(".jsonl") }.sorted(by: >)
-        var out: [Event] = []
+        // A day before the window was cleared has nothing to show.
+        let clearedDay = after > 0 ? dayFormatter.string(from: Date(timeIntervalSince1970: after)) : nil
+        var newer: [Event] = []   // the rows of the days read so far, oldest first
         for name in files {
+            if let clearedDay, String(name.dropLast(6)) < clearedDay { break }
             guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)) else { continue }
-            let day = data.split(separator: 0x0A).compactMap { event(fromLine: Data($0)) }
-                .filter { $0.time.timeIntervalSince1970 > after }
-            out = day + out
-            if out.count >= limit { break }
+            var rows: [Event] = []
+            var start = data.startIndex
+            while start < data.endIndex {
+                let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
+                if end > start, let e = event(fromLine: data[start..<end]), e.time.timeIntervalSince1970 > after {
+                    coalesce(e, into: &rows, keepFirst: true)
+                }
+                start = end + (end < data.endIndex ? 1 : 0)
+            }
+            guard !rows.isEmpty else { continue }
+            for e in newer { coalesce(e, into: &rows, keepFirst: true) }
+            newer = rows
+            if newer.count >= limit { break }
         }
-        var folded: [Event] = []
-        folded.reserveCapacity(out.count)
-        for e in out { coalesce(e, into: &folded) }
-        return Array(folded.suffix(limit))
+        return Array(newer.suffix(limit))
     }
 
     /// Drop daily logs past the retention window.

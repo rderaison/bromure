@@ -19,7 +19,12 @@ final class ControlServer: @unchecked Sendable {
 
     func start() throws {
         let path = AgentHostPaths.controlSocket.path
-        unlink(path)
+        // A previous run's socket, never a live one: only this Mac's one
+        // Sidecar (SidecarInstance) gets here, and a live listener is
+        // another's -- unlinking it took its pathname away.
+        guard SocketOwnership.clearStale(path) else {
+            throw HostError.failed("\(path) is served by another process")
+        }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw HostError.failed("socket: \(String(cString: strerror(errno)))") }
         var addr = sockaddr_un()
@@ -132,7 +137,9 @@ final class ControlServer: @unchecked Sendable {
 
         switch (req.method, path) {
         case ("GET", "/health"):
-            reply(200, ["status": "ok", "service": "bromure-sidecar", "debugEnabled": false])
+            reply(200, ["status": "ok", "service": "bromure-sidecar", "debugEnabled": false,
+                        "embedded": EmbeddedHost.isEmbedded, "pid": Int(getpid()),
+                        "machineID": engine.hostID.uuidString])
 
         case ("GET", "/state"):
             reply(200, stateSnapshot())
@@ -252,6 +259,10 @@ final class ControlServer: @unchecked Sendable {
             reply(r["error"] == nil ? 200 : 409, r)
 
         default:
+            if let r = AgentsControl.route(req.method, path, req.body) {
+                reply(r.status, r.body)
+                return
+            }
             reply(404, ["error": "Not available on a native machine"])
         }
     }
@@ -305,6 +316,10 @@ final class ControlServer: @unchecked Sendable {
         (Host.current().localizedName ?? "mac") + "-native"
     }
     static var machineName: String {
+        // Inside Bromure AC ("This Mac"): the Mac's own name. The standalone
+        // app's saved name and "-native" suffix tell it apart from the
+        // Bromure AC of the same Mac; here they are one app.
+        if EmbeddedHost.isEmbedded { return Host.current().localizedName ?? "Mac" }
         let saved = UserDefaults.standard.string(forKey: machineNameKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return saved.isEmpty ? defaultMachineName : saved

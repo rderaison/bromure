@@ -362,6 +362,59 @@ extension FirewallRuleActions.Edit {
     }
 }
 
+/// When "until the workspace stops" rules end, besides the stop itself
+/// (`unregisterSession`). A crash or a forced quit skips that stop: the
+/// rule stayed on in the saved rules, and the first sweep after a relaunch
+/// came 15 s later and spared a workspace already running again -- the
+/// rule lasted the whole next session (Finding CWE-693, "Until-stop allow
+/// rules survive a rapid restart or crash"). A boot doesn't ask whether
+/// the workspace is running: it isn't, and no other VM of it is either.
+enum UntilStopRules {
+    /// At launch, before anything can boot: the rules the last run left
+    /// end, but for a workspace the other live Bromure process has open
+    /// (its VM's rule; that process ends it). nil: nothing changes.
+    static func atLaunch(_ rules: String, heldElsewhere: Bool, now: Date = Date()) -> String? {
+        heldElsewhere ? nil : EgressPolicy.sweeping(rules, now: now, workspaceStopped: true)
+    }
+
+    /// At a boot, once it holds the workspace's lease: an until-stop rule
+    /// still on belongs to a VM that's gone (a crash of either process
+    /// left it), but those in `keep`: given while the workspace was
+    /// stopped, for this boot. nil: nothing changes.
+    static func atBoot(_ rules: String, keep: Set<String>, now: Date = Date()) -> String? {
+        guard rules.contains("#@"), var p = try? EgressPolicy.parse(rules) else { return nil }
+        var changed = p.disableExpired(now: now)
+        for i in p.rules.indices where p.rules[i].untilStop && !keep.contains(p.rules[i].text) {
+            p.rules[i].enabled = false
+            p.rules[i].untilStop = false
+            changed = true
+        }
+        return changed ? p.serialize() : nil
+    }
+
+    /// Worth parsing for an until-stop rule (the parser takes any case).
+    static func mayHaveUntilStop(_ rules: String) -> Bool {
+        rules.range(of: "#@until=stop", options: .caseInsensitive) != nil
+    }
+
+    /// The until-stop rules on in `rules`, by rule text.
+    static func untilStopRules(_ rules: String) -> Set<String> {
+        guard mayHaveUntilStop(rules), let p = try? EgressPolicy.parse(rules) else { return [] }
+        return Set(p.rules.filter { $0.untilStop && $0.enabled }.map(\.text))
+    }
+
+    /// What the next boot keeps after a commit from `previous` to `new`:
+    /// what it kept, and -- only when no VM of the workspace runs anywhere
+    /// (`idle`) -- the until-stop rules this commit turned on; never one
+    /// `new` no longer has on. A rule already on before (a crash leftover)
+    /// isn't given by this commit.
+    static func keptForNextBoot(_ kept: Set<String>, previous: String, new: String, idle: Bool) -> Set<String> {
+        let now = untilStopRules(new)
+        let given = idle ? now.subtracting(untilStopRules(previous)) : []
+        return kept.union(given).intersection(now)
+    }
+}
+
 /// A firewall commit's result: the rules changed, were already so, or
 /// couldn't be changed (why).
 enum FirewallCommitResult: Equatable {

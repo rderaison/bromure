@@ -531,7 +531,7 @@ public actor GrokSubscriptionRefresher {
             throw GrokSubscriptionError.noCredential
         }
         FileHandle.standardError.write(Data(
-            "[grok-sub] refreshed (\(slot)); next expiry in \(Int(updated.expiresAt.timeIntervalSinceNow))s\n".utf8))
+            "[grok-sub] refreshed (\(slot)); next expiry in \(Int(exactly: updated.expiresAt.timeIntervalSinceNow.rounded()) ?? Int.max)s\n".utf8))
         return (updated.accessToken, true)
     }
 }

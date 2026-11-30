@@ -309,7 +309,9 @@ final class SessionEngine: @unchecked Sendable {
         guard Self.tools.contains(req.tool) else { return .failure(.bad("unknown agent \(req.tool)")) }
         if AgentInstaller.isKnownMissing(req.tool) {
             let name = AgentSpec.spec(req.tool)?.name ?? req.tool
-            return .failure(.bad("\(name) isn't installed on this Mac. Install it from Manage Agents… in the Bromure Sidecar menu."))
+            return .failure(.bad(EmbeddedHost.isEmbedded
+                ? "\(name) isn't installed on this Mac yet. Install it from “Manage Agents…” on This Mac in Bromure."
+                : "\(name) isn't installed on this Mac. Install it from Manage Agents… in the Bromure Sidecar menu."))
         }
         let dir = Self.expand(req.cwd)
         var isDir: ObjCBool = false
@@ -794,7 +796,8 @@ final class SessionEngine: @unchecked Sendable {
         if let message { cmd += " \(shellQuote(HostExec.mapHome(message)))" }
         if let cloneURL {
             let folder = ((cloneURL as NSString).lastPathComponent as NSString).deletingPathExtension
-            cmd = "git clone \(shellQuote(cloneURL)) && cd \(shellQuote(folder)) && \(cmd)"
+            // `--`: a URL that starts with "-" is never read as an option.
+            cmd = "git clone -- \(shellQuote(cloneURL)) && cd \(shellQuote(folder)) && \(cmd)"
         }
         return cmd
     }

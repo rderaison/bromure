@@ -63,8 +63,9 @@ struct E2EFilterTests {
         // A test's number is literal: no `NN.${…}` name the index can't read.
         #expect(src.range(of: #"\btest\(\s*`\d+\.\$\{"#, options: .regularExpression) == nil)
         #expect(src.range(of: #"\btest\(\s*`\$\{"#, options: .regularExpression) == nil)
-        // And a filtered run that ran nothing fails.
-        #expect(src.contains("if (FILTER && passed + failed === 0) {"))
+        // And a filtered run that ran nothing fails -- the fat-client
+        // bring-up steps it always runs don't count as tests run.
+        #expect(src.contains("if (FILTER && passed + failed - fatBringUpTests === 0) {"))
         // The web app's suite too.
         let web = try String(contentsOf: Self.suite.deletingLastPathComponent().appendingPathComponent("e2e.mjs"), encoding: .utf8)
         #expect(web.contains("if (FILTER && passed + failed === 0) {"))

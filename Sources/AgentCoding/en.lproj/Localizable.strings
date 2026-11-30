@@ -4176,6 +4176,87 @@
 "Push %1$@ to %2$@" = "Push %1$@ to %2$@";
 "Done once %1$@/%2$@ has it. If %1$@ moved on, %3$@ pulls, resolves conflicts and pushes." = "Done once %1$@/%2$@ has it. If %1$@ moved on, %3$@ pulls, resolves conflicts and pushes.";
 
+/* This Mac: agents without a sandbox (LocalMachine.swift) */
+"Couldn’t check" = "Couldn’t check";
+"The check didn’t finish: the login shell took too long. Choose Look Again to retry." = "The check didn’t finish: the login shell took too long. Choose Look Again to retry.";
+"Only as a client" = "Only as a client";
+"Nothing runs here" = "Nothing runs here";
+"Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows." = "Use another Mac’s Bromure from this one — its sessions, workspaces and boards. No download, no menu-bar item; the app quits when you close its windows.";
+"Tick VMs, This Mac, or both. You can change this later: add a VM from the sidebar, or turn This Mac on or off in Settings." = "Tick VMs, This Mac, or both. You can change this later: add a VM from the sidebar, or turn This Mac on or off in Settings.";
+"Set Up Agents on This Mac…" = "Set Up Agents on This Mac…";
+"Run agents here too — in sandboxed VMs, directly on this Mac, or both" = "Run agents here too — in sandboxed VMs, directly on this Mac, or both";
+"Coding agents and approvals" = "Coding agents and approvals";
+"Run agents without a sandbox?" = "Run agents without a sandbox?";
+"Agents on This Mac run as you, with no VM around them. They can read, change or delete anything your account can: your files, SSH keys, cloud credentials, browser sessions and signed-in apps. None of Bromure’s protections apply to them — no credential swapping, guardrails, firewall, supply-chain, prompt-injection or PII scanning.\n\nIt also weakens your VMs. An agent in a sandboxed VM that may reach This Mac — by delegating to it or asking one of its sessions — can have an agent here do what its own sandbox prevents. A compromised or prompt-injected VM agent could use This Mac to escape. Workspaces set to reach “Every workspace” include This Mac; limit them in each workspace’s settings › General › Reach." = "Agents on This Mac run as you, with no VM around them. They can read, change or delete anything your account can: your files, SSH keys, cloud credentials, browser sessions and signed-in apps. None of Bromure’s protections apply to them — no credential swapping, guardrails, firewall, supply-chain, prompt-injection or PII scanning.\n\nIt also weakens your VMs. An agent in a sandboxed VM that may reach This Mac — by delegating to it or asking one of its sessions — can have an agent here do what its own sandbox prevents. A compromised or prompt-injected VM agent could use This Mac to escape. Workspaces set to reach “Every workspace” include This Mac; limit them in each workspace’s settings › General › Reach.";
+"Turn On Without a Sandbox" = "Turn On Without a Sandbox";
+"Served by Bromure Sidecar" = "Served by Bromure Sidecar";
+"Where should your coding agents run?" = "Where should your coding agents run?";
+"In sandboxed VMs" = "In sandboxed VMs";
+"Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Needs a one-time image download." = "Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Needs a one-time image download.";
+"Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Your base image is ready." = "Each agent works in a disposable Linux VM. Your files, keys and accounts stay out of its reach, and credentials reach it only as fakes the proxy swaps back. Your base image is ready.";
+"Directly on this Mac" = "Directly on this Mac";
+"No VM and no download: agents run as you, in your own folders, with your own tools and logins. Bromure orchestrates them — sessions, rooms, delegation, the board — but can’t contain them." = "No VM and no download: agents run as you, in your own folders, with your own tools and logins. Bromure orchestrates them — sessions, rooms, delegation, the board — but can’t contain them.";
+"Pick your agents" = "Pick your agents";
+"Each one installs from its maker, into your account on this Mac. You can add more later from This Mac in the sidebar." = "Each one installs from its maker, into your account on this Mac. You can add more later from This Mac in the sidebar.";
+"This Mac is ready — start a session and pick an agent. Want isolation for some work? Add a VM from the sidebar any time." = "This Mac is ready — start a session and pick an agent. Want isolation for some work? Add a VM from the sidebar any time.";
+"Install & Continue" = "Install & Continue";
+"Install %d & Continue" = "Install %d & Continue";
+"Runs directly on %@ — not sandboxed. The agent can reach your files, keys and signed-in accounts." = "Runs directly on %@ — not sandboxed. The agent can reach your files, keys and signed-in accounts.";
+"Installs when you start" = "Installs when you start";
+"Couldn’t start %@ on %@" = "Couldn’t start %@ on %@";
+"%@ didn’t answer. Try again in a moment." = "%@ didn’t answer. Try again in a moment.";
+"Install %@" = "Install %@";
+"This Mac and other Macs whose agents run natively — not sandboxed" = "This Mac and other Macs whose agents run natively — not sandboxed";
+"New session on %@" = "New session on %@";
+"Manage Agents…" = "Manage Agents…";
+"Stop Using This Mac…" = "Stop Using This Mac…";
+"Remove from Fleet…" = "Remove from Fleet…";
+"Install a coding agent…" = "Install a coding agent…";
+"This build doesn't include Bromure Sidecar." = "This build doesn't include Bromure Sidecar.";
+"Bromure Sidecar stopped unexpectedly (status %d)." = "Bromure Sidecar stopped unexpectedly (status %d).";
+"This Mac isn’t ready yet" = "This Mac isn’t ready yet";
+"Turn on “Run agents directly on this Mac” in Settings › This Mac first." = "Turn on “Run agents directly on this Mac” in Settings › This Mac first.";
+"Bromure is still starting its agent host on this Mac. Try again in a moment." = "Bromure is still starting its agent host on this Mac. Try again in a moment.";
+"Stop running agents on This Mac?" = "Stop running agents on This Mac?";
+"This Mac leaves the sidebar and new sessions start only in VMs. Agents already running on this Mac keep running in the background; they come back here when you turn This Mac on again in Settings › This Mac." = "This Mac leaves the sidebar and new sessions start only in VMs. Agents already running on this Mac keep running in the background; they come back here when you turn This Mac on again in Settings › This Mac.";
+"Stop Using" = "Stop Using";
+"Can't reach %@ right now." = "Can't reach %@ right now.";
+"%@ runs a Bromure Sidecar too old to manage its agents from here. Update it, or use its menu’s Manage Agents…." = "%@ runs a Bromure Sidecar too old to manage its agents from here. Update it, or use its menu’s Manage Agents….";
+"Coding Agents on %@" = "Coding Agents on %@";
+"Looking for agents on %@…" = "Looking for agents on %@…";
+"Let %@ run anything without asking?" = "Let %@ run anything without asking?";
+"%@ will run commands on %@ as you, with no confirmation and no sandbox — nothing like a Bromure VM stands between the agent and your files, keys and accounts. A prompt injection in anything it reads could act with your full access." = "%@ will run commands on %@ as you, with no confirmation and no sandbox — nothing like a Bromure VM stands between the agent and your files, keys and accounts. A prompt injection in anything it reads could act with your full access.";
+"Never Ask" = "Never Ask";
+"Pick the agents to run here. Each one is downloaded from its maker with their own installer, into your account — Bromure doesn’t bundle or host any of them." = "Pick the agents to run here. Each one is downloaded from its maker with their own installer, into your account — Bromure doesn’t bundle or host any of them.";
+"Look Again" = "Look Again";
+"Installed an agent from a terminal? Look for it again." = "Installed an agent from a terminal? Look for it again.";
+"Installing…" = "Installing…";
+"Install 1 Agent" = "Install 1 Agent";
+"Install %d Agents" = "Install %d Agents";
+"Agents here run directly on %@ as you: they can read and change anything your account can — files, SSH keys, signed-in apps. Bromure still orchestrates them (sessions, rooms, delegation, the board) but can’t contain them. For code or prompts you don’t trust, use a VM workspace." = "Agents here run directly on %@ as you: they can read and change anything your account can — files, SSH keys, signed-in apps. Bromure still orchestrates them (sessions, rooms, delegation, the board) but can’t contain them. For code or prompts you don’t trust, use a VM workspace.";
+"Approvals" = "Approvals";
+"Installed · %@" = "Installed · %@";
+"Waiting…" = "Waiting…";
+"The installer failed." = "The installer failed.";
+"Not installed" = "Not installed";
+"Checking…" = "Checking…";
+"Hide Log" = "Hide Log";
+"Show Log" = "Show Log";
+"Run the maker’s installer again for the latest version" = "Run the maker’s installer again for the latest version";
+"Ask before acting" = "Ask before acting";
+"Never ask, keep Codex’s sandbox" = "Never ask, keep Codex’s sandbox";
+"Ask only when needed" = "Ask only when needed";
+"Auto mode (asks only when risky)" = "Auto mode (asks only when risky)";
+"Never ask, no limits" = "Never ask, no limits";
+"Run agents directly on this Mac" = "Run agents directly on this Mac";
+"Adds This Mac beside your VMs: start sessions on it, put them in rooms, delegate to them — without a sandbox, an image download or a VM." = "Adds This Mac beside your VMs: start sessions on it, put them in rooms, delegate to them — without a sandbox, an image download or a VM.";
+"On · no agents installed yet" = "On · no agents installed yet";
+"On · %@" = "On · %@";
+"Served by the Bromure Sidecar app" = "Served by the Bromure Sidecar app";
+"Native Machines" = "Native Machines";
+"Native" = "Native";
+"Not sandboxed" = "Not sandboxed";
+"Runs natively on %@ — not in a sandboxed VM. Its agents can reach everything on that Mac." = "Runs natively on %@ — not in a sandboxed VM. Its agents can reach everything on that Mac.";
 /* Code review: handing a finding to a session failed */
 "Couldn't send it to %1$@: %2$@" = "Couldn't send it to %1$@: %2$@";
 "that session is gone" = "that session is gone";
@@ -4465,3 +4546,15 @@
 "The host refused it (HTTP %d)." = "The host refused it (HTTP %d).";
 
 "Its checkout is being removed — try again in a moment." = "Its checkout is being removed — try again in a moment.";
+
+"Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry." = "Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry.";
+
+"Run Anyway" = "Run Anyway";
+
+"Run Anyway…" = "Run Anyway…";
+
+"Run this item anyway?" = "Run this item anyway?";
+
+"Run the agent on this item without the prompt-injection screen" = "Run the agent on this item without the prompt-injection screen";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again.";

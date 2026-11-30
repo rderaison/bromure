@@ -5,7 +5,7 @@
 // guest file service (`POST /vms/<id>/file`: read / write / mkdir / untar).
 
 import type { RemoteHost } from '../../core/remote/host';
-import { saveFile } from '../../platform';
+import { openSaveSink, type SaveSink } from '../../platform';
 import { RepoGitPrograms, shellQuote as q, b64ToBytes, bytesToB64, decodeUTF8, joinPath, safeRelativePath, dirname, lastPathComponent, fileBytes } from './util';
 import { tarGzStream, type TarEntry } from './tar';
 import { writeGuestFile, replaceGuestFile } from '../../core/remote/chunkedWrite';
@@ -302,38 +302,58 @@ export class FileExplorerModel {
 
   // ── transfers ──────────────────────────────────────────────────────────
 
-  /** The whole file (chunked reads); null past `cap` bytes. */
-  private async readAll(ops: FileOp, guestPath: string, cap = Infinity, progress?: (n: number) => void): Promise<Uint8Array | null> {
-    const chunks: Uint8Array[] = [];
+  /** Read a guest file in CHUNKs, each handed to `onChunk` as it arrives
+   *  (awaited: one chunk in flight). Stops at EOF, or with false once more
+   *  than `cap` bytes came. */
+  private async readChunks(ops: FileOp, guestPath: string, onChunk: (data: Uint8Array) => void | Promise<void>,
+                           cap = Infinity, progress?: (n: number) => void): Promise<boolean> {
     let offset = 0;
     for (;;) {
       const r = await ops({ op: 'read', path: guestPath, offset, length: CHUNK }, 60);
       const data = b64ToBytes(r?.data ?? '');
-      chunks.push(data);
       offset += data.length;
+      if (offset > cap) return false;
+      await onChunk(data);
       progress?.(offset);
-      if (offset > cap) return null;
       const eof = r?.eof === true || r?.eof === 1 || data.length === 0;
-      if (eof) break;
+      if (eof) return true;
     }
-    const out = new Uint8Array(offset);
+  }
+
+  /** The whole file, for a bounded preview; null past `cap` bytes. */
+  private async readAll(ops: FileOp, guestPath: string, cap: number): Promise<Uint8Array | null> {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    if (!await this.readChunks(ops, guestPath, d => { chunks.push(d); size += d.length; }, cap)) return null;
+    const out = new Uint8Array(size);
     let at = 0;
     for (const c of chunks) { out.set(c, at); at += c.length; }
     return out;
   }
 
-  /** Save to Downloads: download, then hand to the platform's save. */
-  async saveToDownloads(relPath: string) {
+  /** Save to Downloads: ask where, then write each chunk there as it
+   *  arrives — never the whole file in memory (CWE-400). */
+  async saveToDownloads(relPath: string, open: (name: string) => Promise<SaveSink | null> = openSaveSink) {
     if (!this.root || !this.profileID) return;
     const name = lastPathComponent(relPath);
+    // Fixed before the dialog: the pane may move (another session, folder,
+    // or closed) while the user picks where — the save is still of the file
+    // they chose, on the machine they chose it on.
     const ops = this.transferOps(this.profileID);
+    const source = joinPath(this.root, relPath);
+    let sink: SaveSink | null = null;
     try {
-      const bytes = await this.readAll(ops, joinPath(this.root, relPath), Infinity, n => {
+      sink = await open(name);
+      if (!sink) return;
+      const out = sink;
+      await this.readChunks(ops, source, d => out.write(d), Infinity, n => {
         this.transferText = `Copying ${name} out… ${fileBytes(n)}`; this.emit();
       });
+      sink = null;
+      await out.close();
       this.transferText = null; this.emit();
-      if (bytes) await saveFile(name, bytes);
     } catch (e: any) {
+      if (sink) await sink.abort().catch(() => {});
       this.loadError = e?.message ?? String(e); this.transferText = null; this.emit();
     }
   }

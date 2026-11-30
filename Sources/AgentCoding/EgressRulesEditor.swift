@@ -63,7 +63,7 @@ struct EgressRulesEditor: View {
     private let protos = ["tcp", "udp", "web", "any"]
 
     private var validationError: String? {
-        do { _ = try EgressPolicy.parse(pfText); return nil }
+        do { _ = try EgressPolicy.parse(pfText, strict: true); return nil }
         catch let e as EgressPolicy.ParseError { return "Line \(e.line): \(e.message)" }
         catch { return "\(error)" }
     }

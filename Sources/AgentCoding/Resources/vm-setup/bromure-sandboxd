@@ -1546,10 +1546,11 @@ def exec_in_sandbox(plan, supervisor_tgid, argv, cwd, env, fds, pty):
 # So the predicate is now "is this peer part of the sandboxed tree?", answered
 # from the cgroup, which a process cannot change for itself without write access
 # to a root-owned cgroup file. The supervisor puts every confined child into a
-# cgroup of its own; a peer in that cgroup is inside the sandbox, and anything
-# else that got as far as this socket is agentd or one of its children, because
-# the socket's directory is root-owned 0755 and the socket itself is
-# root:<workspace group> 0660.
+# cgroup of its own; a peer in that cgroup is inside the sandbox. Not being in it
+# is not enough on its own, though: a peer must be ALIVE, its cgroup must read,
+# and that cgroup must be agentd's unit's (see `peer_refusal`). The first
+# version assumed anything else that got this far was agentd, and a sandboxed
+# process that handed its connection to a child and exited was "anything else".
 #
 # Worth being clear about what this check IS and IS NOT. It is not what makes
 # the sandbox sound: `exec` confines unconditionally, so a sandboxed process
@@ -1564,6 +1565,11 @@ SENTRY_PHASE_PATH = "/sys/module/bromure_sentry/parameters/phase"
 SENTRY_CGROUP_PATH = "/sys/module/bromure_sentry/parameters/sandbox_cgroup"
 # The loader's unit (agentd starts it; it may wait for a module and build one).
 SENTRY_UNIT = "bromure-sentryd"
+# agentd's own unit: the control socket's one legitimate client lives in its
+# cgroup. Overridable for the guest test suite, whose "agentd" is its own shell
+# (empty: no unit, so no positive check); the supervisor's environment is
+# root's -- agentd forwards only the variables it names.
+AGENTD_UNIT = os.environ.get("BROMURE_AGENTD_UNIT", "bromure-agentd.service")
 # Its worst case: the host wait, then apt and make at 900 s each.
 SENTRY_SETTLE_S = 45 + 900 + 900 + 60
 SENTRY_UNIT_GRACE_S = 10.0
@@ -1748,6 +1754,60 @@ def peer_credentials(conn):
                           struct.calcsize("3i"))
     pid, uid, gid = struct.unpack("3i", raw)
     return pid, uid, gid
+
+
+# The pid SO_PEERCRED reports is the CONNECTING process's, fixed at connect().
+# A sandboxed process could connect, fork a child that inherits the descriptor,
+# and exit: the pid then names nothing, /proc/<pid>/cgroup is gone, and the old
+# check -- deny only a cgroup it could read and match -- let the child through
+# to `apt_install` as root (Finding CWE-863, "Exited peer PID bypasses sandbox
+# control-socket authorization"). Worse, the pid can come back as someone
+# else's. SO_PEERPIDFD (Linux 6.5) is a pidfd for that same connecting
+# process: read its cgroup from /proc, THEN check the pidfd is still alive, and
+# the pid cannot have changed hands in between.
+SO_PEERPIDFD = getattr(socket, "SO_PEERPIDFD", 77)
+PEER_GONE = "gone"
+
+
+def peer_pidfd(conn):
+    """A pidfd for the process that connected; None where the kernel can't
+    give one (before 6.5); PEER_GONE when that process has already exited."""
+    try:
+        fd = conn.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD)
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return PEER_GONE
+        return None
+    return fd if fd >= 0 else None
+
+
+def pidfd_alive(fd):
+    """The process behind `fd` has not exited. Unknown counts as alive: the
+    caller's own checks (a readable cgroup) still stand."""
+    try:
+        signal.pidfd_send_signal(fd, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, AttributeError):
+        pass
+    return True
+
+
+def unit_cgroup(unit):
+    """The cgroup systemd runs `unit` in ("/system.slice/<unit>.service"), or
+    None. A unit's cgroup is fixed by its name, so it holds across restarts."""
+    try:
+        out = subprocess.run(["systemctl", "show", "--property=ControlGroup",
+                              "--value", unit], capture_output=True, text=True,
+                             timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out or None
+
+
+def _cgroup_within(path, root):
+    path, root = path.rstrip("/"), root.rstrip("/")
+    return path == root or path.startswith(root + "/")
 
 
 def is_descendant_of(pid, ancestor):
@@ -2461,28 +2521,15 @@ class Supervisor(object):
     def handle_control(self, conn):
         conn.settimeout(5.0)
         pid, uid, _gid = peer_credentials(conn)
-        if uid != self.plan.owner_uid:
-            self._deny(conn, "peer uid %d is not the workspace user" % uid, pid)
+        pidfd = peer_pidfd(conn)
+        try:
+            why = self.peer_refusal(pid, uid, pidfd)
+        finally:
+            if isinstance(pidfd, int):
+                os.close(pidfd)
+        if why:
+            self._deny(conn, why, pid)
             return
-        if self.plan.sandbox_cgroup:
-            # A sandboxed process shares the uid, so uid alone proves nothing.
-            # Its cgroup does: only root can move a process out of it.
-            peer_cgroup = peer_cgroup_path(pid)
-            if peer_cgroup and peer_cgroup.rstrip("/") == \
-                    self.plan.sandbox_cgroup.rstrip("/"):
-                self._deny(conn, "peer pid %d is inside the sandboxed tree" % pid,
-                           pid)
-                return
-        else:
-            # No cgroup available: fall back to the parent chain, against
-            # agentd's CURRENT pid -- the one at supervisor startup is reliably
-            # dead by the second incarnation, which would have denied every
-            # legitimate request.
-            live = self.live_agentd_pid()
-            if live and not is_descendant_of(pid, live):
-                self._deny(conn, "peer pid %d is not agentd (%d) or a descendant"
-                           % (pid, live), pid)
-                return
         # recv_fds, not recv: an `exec` request carries its descriptors with it.
         data, fds, _flags, _addr = socket.recv_fds(conn, 65536, 3)
         try:
@@ -2620,6 +2667,53 @@ class Supervisor(object):
         except OSError:
             pass
         subprocess.run(["systemctl", "poweroff"], capture_output=True, timeout=30)
+
+    def agentd_cgroup(self):
+        """bromure-agentd.service's cgroup, looked up until systemd knows it."""
+        if not getattr(self, "_agentd_cgroup", None):
+            self._agentd_cgroup = unit_cgroup(AGENTD_UNIT)
+        return self._agentd_cgroup
+
+    def peer_refusal(self, pid, uid, pidfd):
+        """Why the peer that connected may not use this socket, or None.
+
+        Fails closed: a peer whose process has exited, or whose cgroup can't be
+        read, is refused -- the descriptor may well be in a sandboxed child's
+        hands (see SO_PEERPIDFD above). The workload's descriptor never got here
+        any other way: the socket's directory is root-owned 0755.
+        """
+        if uid != self.plan.owner_uid:
+            return "peer uid %d is not the workspace user" % uid
+        if pidfd == PEER_GONE:
+            return "peer pid %d has exited (its connection was handed on)" % pid
+        if self.plan.sandbox_cgroup:
+            # A sandboxed process shares the uid, so uid alone proves nothing.
+            # Its cgroup does: only root can move a process out of it.
+            peer_cgroup = peer_cgroup_path(pid)
+            if peer_cgroup is None:
+                return "peer pid %d has no cgroup to check (it has exited?)" % pid
+            if _cgroup_within(peer_cgroup, self.plan.sandbox_cgroup):
+                return "peer pid %d is inside the sandboxed tree" % pid
+            # And positively agentd's: a process the workload started some other
+            # way -- a container it ran, say -- is in neither cgroup.
+            agentd = self.agentd_cgroup()
+            if agentd and not _cgroup_within(peer_cgroup, agentd):
+                return "peer pid %d is not agentd's (cgroup %s)" % (pid, peer_cgroup)
+        else:
+            # No cgroup available: fall back to the parent chain, against
+            # agentd's CURRENT pid -- the one at supervisor startup is reliably
+            # dead by the second incarnation, which would have denied every
+            # legitimate request.
+            live = self.live_agentd_pid()
+            if live and not is_descendant_of(pid, live):
+                return "peer pid %d is not agentd (%d) or a descendant" % (pid, live)
+            if not os.path.isdir("/proc/%d" % pid):
+                return "peer pid %d has exited (its connection was handed on)" % pid
+        # Last: what was read above was the connecting process's, not a
+        # newcomer's on a recycled pid, only if that process is still alive.
+        if isinstance(pidfd, int) and not pidfd_alive(pidfd):
+            return "peer pid %d has exited (its connection was handed on)" % pid
+        return None
 
     def _deny(self, conn, reason, pid):
         log("DENIED control request: %s" % reason)

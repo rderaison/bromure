@@ -172,7 +172,11 @@ struct PIIWireTests {
     func request() async {
         let vault = PIIVault(secret: secret)
         let body = #"{"model":"claude","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"mail bob@corp.com","signature":"sig"}]},{"role":"user","content":"Write to bob@corp.com please"}],"temperature":0.70}"#
-        let o = await PIIRewriter.rewriteRequest(Data(body.utf8), policy: PIIPolicy(enabled: true), vault: vault)
+        // Its own detector: a text already in the shared one's cache (another
+        // test sent this very sentence) is a resend, and counts nothing.
+        let detector = PIIDetector()
+        let o = await PIIRewriter.rewriteRequest(Data(body.utf8), policy: PIIPolicy(enabled: true), vault: vault,
+                                                 detector: detector)
         let out = String(decoding: o.body, as: UTF8.self)
         let sub = vault.learn("bob@corp.com", label: .email).surrogate
         #expect(out.contains(#""thinking":"mail bob@corp.com""#))
@@ -180,7 +184,8 @@ struct PIIWireTests {
         #expect(out.hasSuffix(#""temperature":0.70}"#))       // untouched bytes stay as sent
         #expect(o.newSwaps[.email] == 1)
         // Resent next turn: same bytes, nothing new to count.
-        let again = await PIIRewriter.rewriteRequest(Data(body.utf8), policy: PIIPolicy(enabled: true), vault: vault)
+        let again = await PIIRewriter.rewriteRequest(Data(body.utf8), policy: PIIPolicy(enabled: true), vault: vault,
+                                                     detector: detector)
         #expect(again.body == o.body)
         #expect(again.total == 0)
     }

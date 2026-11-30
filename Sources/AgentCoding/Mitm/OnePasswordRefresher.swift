@@ -177,13 +177,16 @@ public final class OnePasswordRefresher {
     /// a placeholder, so never taken for a resolved secret.
     private static func updateSwap(swapper: TokenSwapper, profileID: UUID,
                                    ref: Ref, real: String, hosts: [String?]? = nil) {
-        var entries = swapper.entries(for: profileID)
         let hosts = hosts ?? ref.hosts
-        for i in entries.indices where entries[i].fake == ref.fake && hosts.contains(entries[i].host)
-            && Self.belongs(entries[i], to: ref.opRef) {
-            entries[i] = entries[i].withReal(real, resolvedFrom: ref.opRef)
+        // Atomic: a mint or another refresh landing meanwhile is kept.
+        swapper.updateMap(for: profileID) { current in
+            var entries = current
+            for i in entries.indices where entries[i].fake == ref.fake && hosts.contains(entries[i].host)
+                && Self.belongs(entries[i], to: ref.opRef) {
+                entries[i] = entries[i].withReal(real, resolvedFrom: ref.opRef)
+            }
+            return entries
         }
-        swapper.setMap(TokenMap(entries: entries), for: profileID)
     }
 
     /// The entry is this reference's: its value is still the `op://`

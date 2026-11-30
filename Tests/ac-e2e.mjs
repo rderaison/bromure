@@ -45,6 +45,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, openSync } from "fs
 import http from "http";
 import { createHash } from "crypto";
 import os from "os";
+import { resolveBrowserImageDir } from "./browser-image-dir.mjs";
 
 const APP_NAME = "Bromure Agentic Coding";
 const API = process.env.BROMURE_AC_API_URL || "http://127.0.0.1:9223";
@@ -55,7 +56,19 @@ const SKIP_SESSIONS = process.argv.includes("--no-sessions");
 // Fat-client mode: everything below runs through the rich client's SSH
 // tunnel to this Mac's own front door (see the header).
 const FAT = process.argv.includes("--fat-client") || process.env.BROMURE_AC_E2E_FATCLIENT === "1";
-const FAT_PORT = parseInt(process.env.BROMURE_AC_FATCLIENT_PORT || "2222", 10);
+// Remote-server mode: the client dials ANOTHER machine's server (e.g. the
+// Linux daemon) instead of this Mac's own front door.
+//   BROMURE_AC_E2E_SERVER=host:port       its SSH front door
+//   BROMURE_AC_E2E_SERVER_CTL=/path.sock  its owner control socket (forwarded
+//                                         here: ssh -N -L /tmp/x.sock:<path> …)
+//   BROMURE_AC_E2E_SERVER_OWNER=name      its owner account (default renaud)
+// Section 0's server-side calls go to that socket, the host key is scanned
+// (no server file to read), and checks of the server's files on this Mac
+// are skipped by name.
+const REMOTE_SERVER = process.env.BROMURE_AC_E2E_SERVER || "";
+const FAT_ADDR = REMOTE_SERVER ? REMOTE_SERVER.replace(/:\d+$/, "") : "127.0.0.1";
+const FAT_PORT = parseInt((REMOTE_SERVER.match(/:(\d+)$/) || [])[1] || process.env.BROMURE_AC_FATCLIENT_PORT || "2222", 10);
+const SERVER_OWNER = REMOTE_SERVER ? (process.env.BROMURE_AC_E2E_SERVER_OWNER || "renaud") : null;
 // The live fat-client connection, once section 0 has brought it up:
 // { hostID, user, sock, proxy } — null before (and in native mode), so the
 // bring-up itself talks to the local app.
@@ -162,6 +175,14 @@ function ctl(method, path, body, opts = {}) {
 // The local app's own control socket, whatever the mode.
 function localCtl(method, path, body, opts = {}) {
   return ctlAt(CTL_SOCK, method, path, body, opts);
+}
+
+// The SERVER's owner control socket, for section 0's front-door admin
+// (/remote…): this app's own in a self-mirror, the remote server's (its
+// forwarded socket) in remote-server mode.
+const SERVER_CTL_SOCK = process.env.BROMURE_AC_E2E_SERVER_CTL || "";
+function serverCtl(method, path, body, opts = {}) {
+  return ctlAt(REMOTE_SERVER ? SERVER_CTL_SOCK : CTL_SOCK, method, path, body, opts);
 }
 
 function ctlAt(socketPath, method, path, body, { timeoutMs = 30000 } = {}) {
@@ -478,7 +499,7 @@ const FAT_KNOWN_HOSTS = `${FAT_SUPPORT}/remote-client/known_hosts`;
 // The server's host key (self-mirror: the same support dir).
 const FAT_SERVER_HOSTKEY = `${FAT_SUPPORT}/remote/hostkey_ed25519.pub`;
 // The client's pin token for the front door (KnownHostsStore.hostToken).
-const FAT_PIN_TOKEN = `[127.0.0.1]:${FAT_PORT}`;
+const FAT_PIN_TOKEN = FAT_PORT === 22 ? FAT_ADDR : `[${FAT_ADDR}]:${FAT_PORT}`;
 
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
@@ -694,7 +715,7 @@ const fatState = {
 
 // `bromure-ac __fatclient-auth` as the given user: returns its report.
 function fatAuth(user, password) {
-  const args = ["__fatclient-auth", "127.0.0.1", String(FAT_PORT), user];
+  const args = ["__fatclient-auth", FAT_ADDR, String(FAT_PORT), user];
   if (password !== undefined) args.push("--password", password);
   const out = localCli(args, { allowFail: true, timeoutMs: 60000 });
   const key = (out.match(/^client key: (.+)$/m) || [])[1];
@@ -710,7 +731,7 @@ function fatAuth(user, password) {
 // Section 0: bring the fat-client connection up. Each step is a test; the
 // first that fails ends the run (everything after rides this connection).
 async function fatClientBringUp() {
-  console.log(`--- 0. Fat-client connection (localhost:${FAT_PORT}) ---`);
+  console.log(`--- 0. Fat-client connection (${FAT_ADDR}:${FAT_PORT}${REMOTE_SERVER ? ", a remote server" : ""}) ---`);
   let login = null;
   // Bring-up steps run whatever --filter says: every test rides them.
   const step = async (name, fn) => {
@@ -720,37 +741,51 @@ async function fatClientBringUp() {
     return failed === before;
   };
 
-  if (!(await step(`0.1 the app's SSH front door listens on 127.0.0.1:${FAT_PORT}`, async () => {
+  if (!(await step(`0.1 the server's SSH front door listens on ${FAT_ADDR}:${FAT_PORT}`, async () => {
     const h = await localApi("GET", "/health");
     assert(h.debugEnabled === true,
            "app is running without BROMURE_DEBUG_CLAUDE=1 — quit it and rerun; the harness relaunches it with the flag");
-    fatState.remoteBefore = await localCtl("GET", "/remote");
+    if (REMOTE_SERVER) {
+      assert(SERVER_CTL_SOCK && existsSync(SERVER_CTL_SOCK),
+             `BROMURE_AC_E2E_SERVER_CTL (the server's forwarded control socket) isn't there: "${SERVER_CTL_SOCK}"`);
+      const sh = await serverCtl("GET", "/health");
+      assert(sh.debugEnabled === true, `the server isn't a debug run (BROMURE_DEBUG_CLAUDE=1): ${JSON.stringify(sh).slice(0, 200)}`);
+    }
+    fatState.remoteBefore = await serverCtl("GET", "/remote");
     const b = fatState.remoteBefore;
     const usable = b.enabled === true && b.running === true && b.port === FAT_PORT && b.pubkeyAuth === true
-      && (b.bindAddress === "127.0.0.1" || b.bindAddress === "0.0.0.0");
+      && (REMOTE_SERVER ? b.bindAddress !== "127.0.0.1" : (b.bindAddress === "127.0.0.1" || b.bindAddress === "0.0.0.0"));
+    // A remote server's front door is set up on its side: not reconfigured
+    // from here (it would cut this run's own access).
+    if (!usable && REMOTE_SERVER) {
+      assert(false, `the remote server's front door isn't listening on ${FAT_PORT} with pubkey auth: ${JSON.stringify(b).slice(0, 200)}`);
+    }
     if (!usable) {
       fatState.changedRemote = true;
-      const r = await localCtl("POST", "/remote",
+      const r = await serverCtl("POST", "/remote",
         { enabled: true, port: FAT_PORT, bindAddress: "127.0.0.1", pubkeyAuth: true, passwordAuth: false });
       assert(!r.error && r._status === 200, `couldn't enable remote access: ${r.error || r._error}`);
     }
-    const st = await localCtl("GET", "/remote");
+    const st = await serverCtl("GET", "/remote");
     assert(st.running === true && st.port === FAT_PORT, `front door not running: ${JSON.stringify(st).slice(0, 200)}`);
   }))) return false;
 
   if (!(await step("0.2 the app mints a test login; status names it, never its password", async () => {
-    login = await localCtl("POST", "/remote/test-login");
+    login = await serverCtl("POST", "/remote/test-login");
     assertEq(login._status, 200, `POST /remote/test-login: ${JSON.stringify(login).slice(0, 200)}`);
     fatState.minted = true;
     assert(/^bromure-e2e-[0-9a-f]{6}$/.test(login.user || ""), `odd test user: ${login.user}`);
     assert(typeof login.password === "string" && login.password.length >= 20, "test password missing or short");
-    const st = await localCtl("GET", "/remote");
+    const st = await serverCtl("GET", "/remote");
     assertEq(st.testLoginUser, login.user, "GET /remote doesn't name the test login");
     assert(!JSON.stringify(st).includes(login.password), "GET /remote leaked the test password");
     // Over the automation HTTP port (not the owner socket) it's refused.
-    const viaHTTP = await localApi("POST", "/remote/test-login");
-    assert(viaHTTP._status === 403 || viaHTTP._status === 0,
-           `HTTP API minted a login: ${viaHTTP._status}`);
+    // (A remote server's HTTP port isn't this Mac's: checked on its side.)
+    if (!REMOTE_SERVER) {
+      const viaHTTP = await localApi("POST", "/remote/test-login");
+      assert(viaHTTP._status === 403 || viaHTTP._status === 0,
+             `HTTP API minted a login: ${viaHTTP._status}`);
+    }
   }))) return false;
 
   if (!(await step("0.3 the client reaches the server's own host key, and pins it", async () => {
@@ -758,7 +793,7 @@ async function fatClientBringUp() {
     // says it holds — then this is the right server, and a pin left by an
     // earlier server on that port (a rebuilt test home) is replaced, as a
     // user accepting the new key would.
-    const st = await localCtl("GET", "/remote");
+    const st = await serverCtl("GET", "/remote");
     const serverFP = (String(st.fingerprint || "").match(/SHA256:\S+/) || [])[0];
     assert(serverFP, `server reports no host-key fingerprint: ${st.fingerprint}`);
     const scan = fatAuth(login.user);
@@ -766,8 +801,16 @@ async function fatClientBringUp() {
     const lines = existsSync(FAT_KNOWN_HOSTS) ? readFileSync(FAT_KNOWN_HOSTS, "utf-8").split("\n").filter(Boolean) : [];
     const mine = (l) => l.split(" ")[0] === FAT_PIN_TOKEN;
     fatState.pinLinesBefore = lines.filter(mine);
-    const keyB64 = readFileSync(FAT_SERVER_HOSTKEY, "utf-8").trim().split(/\s+/)[1];
-    assertEq(sshFingerprint(`ssh-ed25519 ${keyB64}`), serverFP, "the server's hostkey file doesn't match its status");
+    // The key itself: the server's file in a self-mirror; scanned off the
+    // wire from a remote server (the fingerprint check above and below is
+    // what ties it to the server's own status).
+    const keyB64 = REMOTE_SERVER
+      ? ((execFileSync("ssh-keyscan", ["-T", "10", "-t", "ed25519", "-p", String(FAT_PORT), FAT_ADDR],
+                       { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] })
+          .split("\n").find((l) => / ssh-ed25519 /.test(l)) || "").trim().split(/\s+/)[2] || "")
+      : readFileSync(FAT_SERVER_HOSTKEY, "utf-8").trim().split(/\s+/)[1];
+    assert(keyB64, `couldn't read the server's ed25519 host key from ${FAT_ADDR}:${FAT_PORT}`);
+    assertEq(sshFingerprint(`ssh-ed25519 ${keyB64}`), serverFP, "the server's host key doesn't match its status");
     mkdirSync(FAT_KNOWN_HOSTS.replace(/\/[^/]+$/, ""), { recursive: true, mode: 0o700 });
     writeFileSync(FAT_KNOWN_HOSTS, [...lines.filter((l) => !mine(l)), `${FAT_PIN_TOKEN} ${keyB64}`].join("\n") + "\n");
     const again = fatAuth(login.user);
@@ -781,7 +824,7 @@ async function fatClientBringUp() {
   }))) return false;
 
   if (!(await step("0.5 the test password doesn't sign in as the owner", async () => {
-    const r = fatAuth(os.userInfo().username, login.password);
+    const r = fatAuth(SERVER_OWNER || os.userInfo().username, login.password);
     assertEq(r.password, "authFailed", `test password accepted for the owner:\n${r.out}`);
   }))) return false;
 
@@ -789,12 +832,12 @@ async function fatClientBringUp() {
     // A key enrolled by an earlier self-mirror would skip the password path:
     // take it out for the run (teardown puts it back).
     const fp = sshFingerprint(fatState.clientKey);
-    const st = await localCtl("GET", "/remote");
+    const st = await serverCtl("GET", "/remote");
     assertEq(st._status, 200, `GET /remote: ${st._error || st.error}`);
     fatState.keyWasEnrolled = (st.authorizedKeys || []).some((k) => k.fingerprint === fp);
     fatState.keyChecked = true;   // from here teardown owns the key's state
     if (fatState.keyWasEnrolled) {
-      const rm = await localCtl("DELETE", `/remote/keys/${encodeURIComponent(fp)}`);
+      const rm = await serverCtl("DELETE", `/remote/keys/${encodeURIComponent(fp)}`);
       assert(rm.ok === true, `couldn't take the pre-enrolled client key out: ${JSON.stringify(rm)}`);
     }
     const r = fatAuth(login.user);
@@ -807,7 +850,7 @@ async function fatClientBringUp() {
     const fp = sshFingerprint(fatState.clientKey);
     let st = null, enrolled = false;
     for (let i = 0; i < 20 && !enrolled; i++) {
-      st = await localCtl("GET", "/remote");
+      st = await serverCtl("GET", "/remote");
       enrolled = (st.testLoginKeys || []).includes(fp);
       if (!enrolled) await sleep(250);
     }
@@ -816,7 +859,7 @@ async function fatClientBringUp() {
     // owner's (it would outlive the test login).
     assert(!(st.authorizedKeys || []).some((k) => k.fingerprint === fp),
            "the test login's key landed in authorized_keys");
-    const asOwner = fatAuth(os.userInfo().username);
+    const asOwner = fatAuth(SERVER_OWNER || os.userInfo().username);
     assertEq(asOwner.probe, "authFailed", `the test login's key signs in as the owner:\n${asOwner.out}`);
     const again = fatAuth(login.user);
     assertEq(again.probe, "ok", `enrolled key refused:\n${again.out}`);
@@ -824,7 +867,7 @@ async function fatClientBringUp() {
 
   if (!(await step("0.8 the client's tunnel serves the control API (proxy → /health)", async () => {
     writeHosts([...readHosts().filter((h) => String(h.id).toUpperCase() !== FAT_HOST_ID),
-                { id: FAT_HOST_ID, name: FAT_HOST_NAME, address: "127.0.0.1", port: FAT_PORT, user: login.user }]);
+                { id: FAT_HOST_ID, name: FAT_HOST_NAME, address: FAT_ADDR, port: FAT_PORT, user: login.user }]);
     fatState.hostWritten = true;
     const sock = `${os.tmpdir()}/ace2e-fc-${process.pid}.sock`;
     const log = openSync("/tmp/bromure-ac-e2e-fatclient-proxy.log", "a");
@@ -894,7 +937,7 @@ async function fatClientTearDown() {
   if (fatState.hostWritten) {
     try { writeHosts(readHosts().filter((h) => String(h.id).toUpperCase() !== FAT_HOST_ID)); } catch {}
   }
-  if (fatState.minted) await localCtl("DELETE", "/remote/test-login");
+  if (fatState.minted) await serverCtl("DELETE", "/remote/test-login");
   if (fatState.pinLinesBefore) {
     // Leave the client's pins as found.
     try {
@@ -908,12 +951,12 @@ async function fatClientTearDown() {
   // looked (it may be this Mac's own enrolled key).
   if (fatState.clientKey && fatState.keyChecked) {
     const fp = sshFingerprint(fatState.clientKey);
-    if (fatState.keyWasEnrolled) await localCtl("POST", "/remote/keys", { key: fatState.clientKey });
-    else await localCtl("DELETE", `/remote/keys/${encodeURIComponent(fp)}`);
+    if (fatState.keyWasEnrolled) await serverCtl("POST", "/remote/keys", { key: fatState.clientKey });
+    else await serverCtl("DELETE", `/remote/keys/${encodeURIComponent(fp)}`);
   }
   if (fatState.changedRemote && fatState.remoteBefore) {
     const b = fatState.remoteBefore;
-    await localCtl("POST", "/remote", {
+    await serverCtl("POST", "/remote", {
       enabled: b.enabled === true, port: b.port, bindAddress: b.bindAddress,
       passwordAuth: b.passwordAuth, pubkeyAuth: b.pubkeyAuth,
     });
@@ -1389,7 +1432,10 @@ async function main() {
             const sessions = acJSON("list ac sessions");
             if (sessions.some((s) => s.profileId === id)) return;
           }
-          throw new Error("Session window did not appear within 5s");
+          // Fat-client mode: say what the mirror held (its states, ids).
+          const why = FC ? ` — mirror: ${JSON.stringify((fcSync("get-mirror-state").workspaces || [])
+            .map((w) => ({ id: w.id, state: w.state })))} — want ${id}` : "";
+          throw new Error(`Session window did not appear within 5s${why}`);
         } finally {
           try {
             ac(`close ac session "${id}"`);
@@ -2631,6 +2677,17 @@ async function main() {
       const add = cli(["remote", "key", "add", PUBKEY], { allowFail: true });
       const fp = (add.match(/Added key:\s*(\S+)/) || [])[1];
       assert(fp, `add did not report a fingerprint: ${add}`);
+      if (FAT) {
+        // Over the tunnel the CLI signs in as the E2E test login, and a key
+        // it adds is that login's own: in memory, never the owner's
+        // authorized_keys (which `key ls` lists), gone with the login at
+        // teardown. Check exactly that on the server.
+        const st = await serverCtl("GET", "/remote");
+        assert((st.testLoginKeys || []).includes(fp), `the added key isn't the test login's: ${JSON.stringify(st.testLoginKeys)}`);
+        assert(!(st.authorizedKeys || []).some((k) => k.fingerprint === fp),
+               "a key added over the test login landed in the owner's authorized_keys");
+        return;
+      }
       try {
         assertIncludes(cli(["remote", "key", "ls"], { allowFail: true }), "ACE2E_remote_throwaway");
         const rm = cli(["remote", "key", "rm", fp], { allowFail: true });
@@ -2967,7 +3024,13 @@ async function main() {
   // record so a persistent CI agent — and section 19's "disabled by default"
   // — start clean on the next run.
   // ======================================================================
-  if (sectionActive("25.")) {
+  if (sectionActive("25.") && REMOTE_SERVER) {
+    // A self-mirror of the app on THIS Mac, against its own front door and
+    // support dir: nothing of the remote server's. Section 0 is its remote
+    // counterpart.
+    console.log("\n--- 25. Rich client (self-mirror) --- (skipped: remote-server mode)");
+    skipped++;
+  } else if (sectionActive("25.")) {
     console.log("\n--- 25. Rich client (self-mirror) ---");
 
     const SUP = `${os.homedir()}/Library/Application Support/BromureAC`;
@@ -3938,20 +4001,15 @@ echo "ISSUER=$ISSUER"; echo "POST443=$POST443"`,
 
     // The browser VM boots from a SEPARATE base image (LinuxImageManager's
     // linux-base.img), not the code image `bromure-ac init` installs. Resolve
-    // it the same way WorkspaceBrowserController does: Bromure's shared dir
-    // first, then AC's own copy. Absent (e.g. a node that never ran the browser
-    // e2e) → skip, don't fail.
+    // it the same way WorkspaceBrowserController.resolveStorageDir does
+    // (Tests/browser-image-dir.mjs): a fat client prefers AC's own copy; else
+    // Bromure's shared dir unless AC's copy is newer. Absent (e.g. a node that
+    // never ran the browser e2e) → skip, don't fail.
     // The app's home: an isolated instance (CFFIXED_USER_HOME) boots the
-    // browser from ITS support dir, never the real one.
+    // browser from ITS support dir, never the real one. In fat-client mode the
+    // browser VM is the CLIENT's (this Mac's), a remote server's included.
     const HOME = process.env.CFFIXED_USER_HOME || process.env.HOME || "";
-    const bootFiles = ["linux-base.img", "vmlinuz", "initrd"];
-    const dirHasImage = (d) => bootFiles.every((f) => existsSync(`${d}/${f}`));
-    // Resolve the dir the browser VM actually boots from — shared Bromure dir
-    // first, else AC's own copy (WorkspaceBrowserController.resolveStorageDir).
-    const sharedDir = `${HOME}/Library/Application Support/Bromure`;
-    const acBrowserDir = `${HOME}/Library/Application Support/BromureAC/browser`;
-    const imageDir = dirHasImage(sharedDir) ? sharedDir
-      : dirHasImage(acBrowserDir) ? acBrowserDir : null;
+    const imageDir = resolveBrowserImageDir({ home: HOME, fatClient: FAT });
     // AC boots whatever image is in that dir (requireImageVersion:false) and
     // never rebuilds it, so an image predating cdp-lan-forwarder can't serve
     // these tests — it has no :9223 listener (Connection refused). Detect it by
@@ -4440,6 +4498,18 @@ for n, c in enumerate(calls, 1):
     }
     return lines;
   }
+  // On a failure that's about which tab a session is on: its record, the
+  // guest's tabs, and what the stub agent saw.
+  async function sessionDiag(vmID, sid) {
+    const r = await sessionRec(sid);
+    const pick = r && { windowIndex: r.windowIndex, launchDisplay: r.launchDisplay, title: r.title,
+                        launchBaselineIndex: r.launchBaselineIndex, agentAlive: r.agentAlive,
+                        agentTranscriptID: r.agentTranscriptID, launchingSince: r.launchingSince,
+                        lastError: r.lastError };
+    const tabs = await gx(vmID, "tmux list-windows -t bromure -F '#{window_index} #{@display} #{pane_current_command}' 2>/dev/null; true");
+    const log = (await stubLog(vmID)).slice(-15);
+    return `\n  record: ${JSON.stringify(pick)}\n  tmux windows:\n${tabs.trim()}\n  stub log (last 15):\n${log.join("\n")}`;
+  }
   const inWindow = (lines, w) => lines.filter((l) => l.startsWith(`start w${w} `) || l.startsWith(`line w${w} `));
 
   // Put a session on stage (sessions-first `selectSession`) — the ui-shot
@@ -4530,8 +4600,11 @@ for n, c in enumerate(calls, 1):
             assertEq(rec.cwd, F1, "session cwd is not the folder it was started in");
             assertEq(rec.tool, "claude");
             assert(rec.launchDisplay, "no launchDisplay recorded at launch");
-            assertEq(await tabDisplay(vm.id, rec.windowIndex), rec.launchDisplay,
-                     "the bound tab isn't the one launched for this session (@display mismatch)");
+            const shown = await tabDisplay(vm.id, rec.windowIndex);
+            if (shown !== rec.launchDisplay) {
+              throw new Error(`the bound tab isn't the one launched for this session (@display mismatch: ` +
+                              `tab ${rec.windowIndex} shows "${shown}")${await sessionDiag(vm.id, s1)}`);
+            }
             // A folder that didn't exist is created — as a git repository.
             await gx(vm.id, `test -d ${guestPath(F1)}/.git`);
             const live = await waitRec(s1, (x) => x.agentAlive === true && !!x.agentTranscriptID, 40);
@@ -4684,7 +4757,12 @@ for n, c in enumerate(calls, 1):
           assert(await waitRec(sb, (x) => !!x.agentTranscriptID, 40), "B's transcript never got pinned");
         });
 
-        if (sa && sb) {
+        if (sa && sb && REMOTE_SERVER) {
+          // 30.2–30.6 drive the SERVER's own beautified view (transcript-
+          // history, compose, card): a remote server has no windows.
+          console.log("  \x1b[33mSKIP\x1b[0m  30.2–30.6 the beautified view (remote-server mode: the server has no windows)");
+          skipped += 5;
+        } else if (sa && sb) {
           await test("30.2 the beautified view mounts on the session's OWN transcript", async () => {
             const st = await beautifiedOn(sa, FA, { minItems: 2 });
             assert(st && typeof st.path === "string" && st.path.includes(FA),
@@ -4847,7 +4925,9 @@ for n, c in enumerate(calls, 1):
           A = { id: a.id, w: ra.windowIndex };
           B = { id: b.id, w: rb.windowIndex };
           // Notices are typed only into a tab the probe has seen the agent in.
-          assert(await waitRec(A.id, (x) => x.agentAlive === true, 40), "A's agent never read as alive");
+          if (!(await waitRec(A.id, (x) => x.agentAlive === true, 40))) {
+            throw new Error(`A's agent never read as alive${await sessionDiag(vm.id, A.id)}`);
+          }
           assert(await waitRec(B.id, (x) => x.agentAlive === true, 40), "B's agent never read as alive");
           for (const [sid, nick] of [[A.id, NA], [B.id, NB]]) {
             const r = await dbg("nickname", { id: sid, nickname: nick });
@@ -5090,7 +5170,8 @@ for n, c in enumerate(calls, 1):
                        `session ${i} serves the wrong transcript`);
               }
               // The chat each one shows is its own folder's conversation.
-              for (let i = 0; i < 2; i++) {
+              // (The SERVER's beautified view: a remote server has no windows.)
+              for (let i = 0; i < 2 && !REMOTE_SERVER; i++) {
                 const st = await beautifiedOn(recs[i].id, specs[i].folder, { minItems: 2 });
                 assert(st && typeof st.path === "string" && st.path.includes(specs[i].folder)
                        && !st.path.includes(specs[1 - i].folder),
@@ -5210,6 +5291,14 @@ for n, c in enumerate(calls, 1):
                             `curl -sS --noproxy '*' http://127.0.0.1:${PORT}/ping`);
           });
 
+          // The relay's loopback listener is the SERVER's (loopback-sim binds
+          // 127.0.0.1:<port> there) and this harness fetch()es it on this Mac:
+          // only the same machine in a self-mirror. A remote server's callback
+          // port is the fat client's to listen on, which this hook doesn't drive.
+          if (REMOTE_SERVER) {
+            console.log("  \x1b[33mSKIP\x1b[0m  33.5–33.6 the OAuth callback relay (remote-server mode: the server's loopback isn't this Mac's)");
+            skipped += 2;
+          } else {
           await test(`33.5 the OAuth callback relay (splice and host-answered), ${ROUNDS} times`, async () => {
             for (let i = 0; i < ROUNDS; i++) await relayOnce(i, i % 2 === 1);
           });
@@ -5219,6 +5308,7 @@ for n, c in enumerate(calls, 1):
               await Promise.all([armAndExchange(`concurrent ${i}`), relayOnce(1000 + i, i % 2 === 0)]);
             }
           });
+          }
 
           await test("33.7 the app is still up", async () => {
             const h = await api("GET", "/health");

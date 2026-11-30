@@ -317,8 +317,12 @@ final class SwitchboardMCPServer: MCPLineHandler {
                    let why = await engine.verifyProvenance(args["on_behalf_of"] as? String, for: me) {
                     return errorResult("\(engine.label(s)) is waiting on the user, so this is answering it. " + why)
                 }
-                try await engine.send(s, text)
-                return textResult("Sent to \(engine.label(s)).")
+                switch try await engine.send(s, text) {
+                case .typed: return textResult("Sent to \(engine.label(s)).")
+                case .resumed: return textResult("Sent to \(engine.label(s)) (resuming it).")
+                case .queued:
+                    return textResult("Queued for \(engine.label(s)): its prompt is busy (a menu, or text in its input box), so it isn't sent yet. It goes in once the prompt is free; a send_failed event says so if it never does.")
+                }
 
             case "answer_question":
                 guard let s = session() else { return unknown() }

@@ -35,24 +35,30 @@ struct ConsentPromptTests {
         install()
         let a = UUID(), b = UUID()
         let p = ConsentPanelPresenter.shared
-        // Each `async let` child starts off the main actor and hops onto it,
-        // so they can reach the queue in any order: a1 is on screen first.
-        async let r1 = p.present(profileID: a, title: "a1", message: "", choices: ["Yes", "No"], denyIndex: 1,
-                                 style: .informational, detailText: nil, timeout: 30)
-        for _ in 0..<100 where !p.shownTitles.contains("a1") { try await Task.sleep(nanoseconds: 10_000_000) }
-        async let r2 = p.present(profileID: a, title: "a2", message: "", choices: ["Yes", "No"], denyIndex: 1,
-                                 style: .informational, detailText: nil, timeout: 30)
-        async let r3 = p.present(profileID: b, title: "b1", message: "", choices: ["Yes", "No"], denyIndex: 1,
-                                 style: .informational, detailText: nil, timeout: 30)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        func ask(_ pid: UUID, _ title: String) -> Task<Int?, Never> {
+            Task { @MainActor in
+                await p.present(profileID: pid, title: title, message: "", choices: ["Yes", "No"], denyIndex: 1,
+                                style: .informational, detailText: nil, timeout: 30)
+            }
+        }
+        /// Polls (on the main actor) until `ok`, for at most 5 s.
+        func until(_ ok: () -> Bool) async throws {
+            for _ in 0..<500 where !ok() { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        // a1 is in before a2 asks: `async let` started all three at once, in
+        // no set order, and a2 was sometimes queued first.
+        let r1 = ask(a, "a1")
+        try await until { p.shownTitles.contains("a1") }
+        let r2 = ask(a, "a2"), r3 = ask(b, "b1")
+        try await until { p.openCount == 3 && p.shownTitles.contains("b1") }
         #expect(Set(p.shownTitles) == ["a1", "b1"])
         #expect(p.openCount == 3)
         #expect(p.answer(profileID: a, choice: 0))
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await until { p.shownTitles.contains("a2") }
         #expect(Set(p.shownTitles) == ["a2", "b1"])
         #expect(p.answer(profileID: a, choice: 1))
         #expect(p.answer(profileID: b, choice: 0))
-        let (x, y, z) = await (r1, r2, r3)
+        let (x, y, z) = (await r1.value, await r2.value, await r3.value)
         #expect(x == 0 && y == 1 && z == 0)
         #expect(p.openCount == 0)
     }

@@ -208,7 +208,7 @@ def openshell_requested():
 # real meta share instead of the throwaway one. Propagating only the BROMURE_*
 # overrides that are actually set keeps production byte-identical.
 _OVERRIDE_ENV = ("BROMURE_META", "BROMURE_RUN_DIR", "BROMURE_STRICT_DONE",
-                 "BROMURE_WORKSPACE_USER", "BROMURE_AGENTD_PID",
+                 "BROMURE_WORKSPACE_USER", "BROMURE_AGENTD_PID", "BROMURE_AGENTD_UNIT",
                  "BROMURE_SANDBOXD_NO_POWEROFF", "BROMURE_HOSTS_FILE",
                  "BROMURE_HOST_CID", "BROMURE_SENTRY_PORT",
                  "BROMURE_SENTRY_NO_LOCKDOWN", "BROMURE_BRIDGE_PREAMBLE")
