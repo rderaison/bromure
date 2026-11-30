@@ -136,7 +136,21 @@ final class LocalMachineHost {
             state = .off
             return
         }
+        // Client only runs nothing here: a flag left on (an older build, or
+        // a wizard turned it on before client only was chosen) is cleared.
+        if ClientOnlyMode.isOn { endForClientOnly(); return }
         if enabled { start() } else { state = .off }
+    }
+
+    /// Client only: This Mac off, its Sidecar stopped, the flag cleared so
+    /// no later launch starts it.
+    func endForClientOnly() {
+        if enabled {
+            AppLog.stamp("This Mac: turned off for client only")
+            enabled = false   // stops it
+        } else {
+            stop()
+        }
     }
 
     func start() {
