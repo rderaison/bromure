@@ -505,9 +505,26 @@ enum NextBootGrants {
         return (try? data.write(to: url, options: .atomic)) != nil
     }
 
+    /// The grants' lock couldn't be taken: `body` didn't run.
+    struct LockFailed: LocalizedError, CustomStringConvertible {
+        let path: String
+        let code: Int32
+        var description: String { "couldn't lock \(path): \(String(cString: strerror(code)))" }
+        var errorDescription: String? {
+            String(format: NSLocalizedString("Couldn't lock the workspace's firewall rules (%@).", comment: "firewall lock"),
+                   String(cString: strerror(code)))
+        }
+    }
+
     /// `body` holding the grants' lock: one process at a time reads, decides
-    /// and writes them (re-entrant within a process).
-    static func locked<T>(_ dir: URL, _ body: () throws -> T) rethrows -> T {
+    /// and writes them (re-entrant within a process). Only ever under it: a
+    /// lock file that can't be opened or locked throws `LockFailed`, and
+    /// `body` doesn't run. It used to run anyway, unlocked, and the app's and
+    /// the login agent's read-modify-writes of the grants and the rules could
+    /// interleave -- a launch sweep clearing a grant just saved, an update
+    /// lost (Finding CWE-362, "Next-boot grant updates run without a lock
+    /// when lock acquisition fails").
+    static func locked<T>(_ dir: URL, _ body: () throws -> T) throws -> T {
         let key = dir.standardizedFileURL.path
         inProcess.lock()
         let mine = held[key, default: 0] > 0
@@ -517,12 +534,17 @@ enum NextBootGrants {
             defer { inProcess.lock(); held[key, default: 0] -= 1; inProcess.unlock() }
             return try body()
         }
-        let fd = open(dir.appendingPathComponent(lockName).path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        if fd >= 0 { while flock(fd, LOCK_EX) != 0 && errno == EINTR {} }
+        let path = dir.appendingPathComponent(lockName).path
+        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw LockFailed(path: path, code: errno) }
+        while flock(fd, LOCK_EX) != 0 {
+            let e = errno
+            guard e == EINTR else { close(fd); throw LockFailed(path: path, code: e) }
+        }
         inProcess.lock(); held[key, default: 0] += 1; inProcess.unlock()
         defer {
             inProcess.lock(); held[key, default: 0] -= 1; inProcess.unlock()
-            if fd >= 0 { close(fd) }
+            close(fd)
         }
         return try body()
     }
@@ -646,7 +668,10 @@ extension ACAppDelegate {
         // disk BEFORE the rules (under the grants' lock): the other
         // process's launch reading these rules finds their grant.
         let dir = store.profileDirectory(for: p)
-        let saved: Bool = NextBootGrants.locked(dir) {
+        let saved: Bool
+        // No lock, no edit: the other process may be reading and replacing
+        // these very files.
+        do { saved = try NextBootGrants.locked(dir) {
             let idle = runningSessions[profileID] == nil && !diskInUse(profileID)
                 && !WorkspaceLease.heldElsewhere(profileID, dir: dir)
             let before = NextBootGrants.read(dir)
@@ -665,6 +690,9 @@ extension ACAppDelegate {
                 return false
             }
             return true
+        } } catch {
+            NSLog("[bromure-ac] firewall: rules for \(p.name) not saved: \(error)")
+            return .failed("couldn't lock the workspace's firewall rules")
         }
         guard saved else { return .failed("couldn't save the workspace's firewall rules") }
         if let i = profiles.firstIndex(where: { $0.id == profileID }) { profiles[i] = p }
@@ -765,7 +793,9 @@ extension ACAppDelegate {
     @MainActor func endPreviousRunUntilStopRules() {
         for p in profiles {
             let dir = store.profileDirectory(for: p)
-            NextBootGrants.locked(dir) {
+            // No lock: this workspace's sweep waits for its boot, which
+            // ends what's left on regardless (`endStaleUntilStopRules`).
+            do { try NextBootGrants.locked(dir) {
                 // The rules as saved now, not as loaded a moment ago: a grant
                 // the other process saved since is in them, and the commit
                 // below must not write the copy without it back.
@@ -781,6 +811,8 @@ extension ACAppDelegate {
                                                       keep: NextBootGrants.read(dir)) {
                     commitFirewallRules(text, profileID: p.id)
                 }
+            } } catch {
+                NSLog("[bromure-ac] firewall: launch sweep of \(p.name) deferred to its boot: \(error)")
             }
         }
     }
@@ -789,9 +821,12 @@ extension ACAppDelegate {
     /// a VM that's gone ends, in the saved rules and in `profile` (what the
     /// boot applies) -- unless it was given for this boot.
     ///
-    /// Throws `ConsumeFailed`, changing nothing, when the grants can't be
-    /// taken off disk: kept for this boot and left there, they'd be honored
-    /// again by a launch or boot after a crash -- the boot is refused.
+    /// Throws, changing nothing, and the boot is refused: `LockFailed` when
+    /// the grants' lock can't be taken (which rules this boot may keep can't
+    /// be known then, nor the outcome saved without racing the other
+    /// process); `ConsumeFailed` when the grants can't be taken off disk
+    /// (kept for this boot and left there, they'd be honored again by a
+    /// launch or boot after a crash).
     @MainActor func endStaleUntilStopRules(booting profile: inout Profile) throws {
         let dir = store.profileDirectory(for: profile)
         let id = profile.id
@@ -816,7 +851,7 @@ extension ACAppDelegate {
     @MainActor func endUntilStopFirewallRules(for profileID: UUID) {
         guard let p = profiles.first(where: { $0.id == profileID }) else { return }
         let dir = store.profileDirectory(for: p)
-        NextBootGrants.locked(dir) {
+        do { try NextBootGrants.locked(dir) {
             // Left on disk, they name rules this sweep ends; a boot that
             // can't consume them is refused (`endStaleUntilStopRules`).
             if !NextBootGrants.write([], dir) {
@@ -825,6 +860,10 @@ extension ACAppDelegate {
             if let text = EgressPolicy.sweeping(p.egressRules, now: Date(), workspaceStopped: true) {
                 commitFirewallRules(text, profileID: profileID)
             }
+        } } catch {
+            // Left on in the saved rules, but no VM runs them: its next boot
+            // (or launch) ends them.
+            NSLog("[bromure-ac] firewall: until-stop rules of \(p.name) end at its next boot: \(error)")
         }
     }
 }

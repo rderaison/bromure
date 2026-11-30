@@ -30,7 +30,7 @@ struct NextBootGrantsTests {
         // Process A: the workspace stopped, a crash's leftover on; the user gives a rule.
         let previous = Self.leftover
         let rules = Self.leftover + "\n" + Self.given
-        NextBootGrants.locked(dir) {
+        try NextBootGrants.locked(dir) {
             let kept = UntilStopRules.keptForNextBoot(NextBootGrants.read(dir), previous: previous, new: rules, idle: true)
             NextBootGrants.write(kept, dir)
         }
@@ -76,7 +76,7 @@ struct NextBootGrantsTests {
     func lock() throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         // Re-entrant: a commit inside the launch sweep's lock doesn't deadlock.
-        #expect(NextBootGrants.locked(dir) { NextBootGrants.locked(dir) { 7 } } == 7)
+        #expect(try NextBootGrants.locked(dir) { try NextBootGrants.locked(dir) { 7 } } == 7)
         // Another process holding it: this one waits.
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
@@ -85,7 +85,7 @@ struct NextBootGrantsTests {
         defer { if p.isRunning { p.terminate() } }
         usleep(300_000)
         let t = Date()
-        NextBootGrants.locked(dir) {}
+        try NextBootGrants.locked(dir) {}
         #expect(Date().timeIntervalSince(t) > 0.3, "didn't wait for the other process's lock")
         p.waitUntilExit()
     }
@@ -107,7 +107,7 @@ struct NextBootGrantsTests {
         for f in ["func endPreviousRunUntilStopRules", "func endStaleUntilStopRules", "func endUntilStopFirewallRules"] {
             let r = try #require(fw.range(of: f))
             let body = fw[r.lowerBound...].prefix(1200)
-            #expect(body.contains("NextBootGrants.locked(dir)"), "\(f)")
+            #expect(body.contains("try NextBootGrants.locked(dir)"), "\(f)")
         }
     }
 }

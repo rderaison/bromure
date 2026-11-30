@@ -14,12 +14,15 @@ public enum SubscriptionStoreError: Error, CustomStringConvertible {
     case writeFailed(String)
     /// Another process held the store's refresh lock for too long.
     case lockTimeout(String)
+    /// The store's lock file couldn't be opened or locked: nothing ran.
+    case lockFailed(String)
 
     public var description: String {
         switch self {
         case .unreadable(let f): return "login store unreadable (\(f)); not overwriting it"
         case .writeFailed(let d): return "couldn't save the login store: \(d)"
         case .lockTimeout(let f): return "timed out waiting for the login store's refresh lock (\(f))"
+        case .lockFailed(let d): return "couldn't lock the login store: \(d)"
         }
     }
 }
@@ -244,17 +247,24 @@ final class SubscriptionStoreFile<File: Codable> {
     private func withFileLock<T>(_ body: () throws -> T) throws -> T {
         try? FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Never unlocked: the other process's read-modify-write would be
+        // lost (Finding CWE-362 sibling, "Next-boot grant updates run
+        // without a lock when lock acquisition fails").
         let fd = open(lockURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard fd >= 0 else {
-            // Can't create the lock file (read-only dir…): the write below
-            // will fail the same way and say so.
-            return try body()
-        }
+        guard fd >= 0 else { throw SubscriptionStoreError.lockFailed(subscriptionLockError(lockURL, errno)) }
         defer { close(fd) }   // closing drops the lock too
-        while flock(fd, LOCK_EX) != 0 && errno == EINTR {}
+        while flock(fd, LOCK_EX) != 0 {
+            let e = errno
+            guard e == EINTR else { throw SubscriptionStoreError.lockFailed(subscriptionLockError(lockURL, e)) }
+        }
         defer { flock(fd, LOCK_UN) }
         return try body()
     }
+}
+
+/// A lock that couldn't be taken, for `SubscriptionStoreError.lockFailed`.
+func subscriptionLockError(_ url: URL, _ code: Int32) -> String {
+    "\(url.lastPathComponent): \(String(cString: strerror(code)))"
 }
 
 /// The cross-process lock a refresher holds around read → refresh → write
@@ -267,11 +277,16 @@ enum SubscriptionRefreshLock {
     static func acquire(_ url: URL, timeout: TimeInterval = defaultTimeout) async throws -> Int32 {
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // No lock, no refresh: two processes must not refresh one login at once.
         let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { return -1 }   // no lock possible; proceed unlocked
+        guard fd >= 0 else { throw SubscriptionStoreError.lockFailed(subscriptionLockError(url, errno)) }
         let deadline = Date().addingTimeInterval(timeout)
         while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            if errno != EWOULDBLOCK && errno != EINTR { close(fd); return -1 }
+            let e = errno
+            if e != EWOULDBLOCK && e != EINTR {
+                close(fd)
+                throw SubscriptionStoreError.lockFailed(subscriptionLockError(url, e))
+            }
             if Date() >= deadline {
                 close(fd)
                 throw SubscriptionStoreError.lockTimeout(url.lastPathComponent)
