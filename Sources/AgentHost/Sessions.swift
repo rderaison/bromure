@@ -796,7 +796,8 @@ final class SessionEngine: @unchecked Sendable {
         if let message { cmd += " \(shellQuote(HostExec.mapHome(message)))" }
         if let cloneURL {
             let folder = ((cloneURL as NSString).lastPathComponent as NSString).deletingPathExtension
-            cmd = "git clone \(shellQuote(cloneURL)) && cd \(shellQuote(folder)) && \(cmd)"
+            // `--`: a URL that starts with "-" is never read as an option.
+            cmd = "git clone -- \(shellQuote(cloneURL)) && cd \(shellQuote(folder)) && \(cmd)"
         }
         return cmd
     }

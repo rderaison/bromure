@@ -147,12 +147,17 @@ extension CodingTaskEngine {
 
     /// `git -C <dir>` for the commands Bromure runs itself in a task's
     /// repository: nothing the repository's own config names runs — no hook
-    /// (`.git/hooks`, `core.hooksPath`), no `core.fsmonitor` program. The
-    /// repository is the agent's work, or a copied worktree, or a zip with
-    /// its `.git`: its config is data, never a program to run here.
+    /// (`.git/hooks`, `core.hooksPath`), no `core.fsmonitor` program, no
+    /// `core.alternateRefsCommand` (a fetch runs it, through the shell, for
+    /// a repository with alternates: Finding CWE-78, "Automatic
+    /// merge-and-push runs repository-configured programs"), and no
+    /// automatic maintenance after a fetch (more git, under that config).
+    /// The repository is the agent's work, or a copied worktree, or a zip
+    /// with its `.git`: its config is data, never a program to run here.
     /// `dir` is already shell-quoted (or a "$var").
     nonisolated static func pinnedGit(_ dir: String) -> String {
-        "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C \(dir)"
+        "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.alternateRefsCommand=true "
+            + "-c maintenance.auto=false -c gc.auto=0 -C \(dir)"
     }
 
     /// The environment for a fetch or push Bromure runs: no prompt, and the
