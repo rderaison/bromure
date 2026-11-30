@@ -879,10 +879,19 @@ struct MobileRoomScreen: View {
                 }
             }
             let message = ([text] + paths).filter { !$0.isEmpty }.joined(separator: " ")
-            controller.sessionCommand(id, "send", body: ["text": message])
-            draft = ""
-            withAnimation(.snappy) { attachments.removeAll { a in staged.contains { $0.id == a.id } } }
             uploadProgress = nil
+            // The draft stays until the host says the message went in: a
+            // send it answers "pending" can still fail (the composer used to
+            // clear it at once, and a late failure lost the message).
+            switch await controller.sendToSession(id, text: message) {
+            case .delivered:
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
+                withAnimation(.snappy) { attachments.removeAll { a in staged.contains { $0.id == a.id } } }
+            case .failed(let why):
+                attachError = String(format: NSLocalizedString("Not sent: %@", comment: "room composer"), why)
+            case .unknown(let why):
+                attachError = why
+            }
             sending = false
         }
     }

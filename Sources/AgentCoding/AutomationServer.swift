@@ -1536,13 +1536,14 @@ final class ACAutomationServer {
                     }
                 }
                 semaphore.wait()
-                sendResponse(fd: fd, status: r["error"] == nil ? 200 : 400, body: r)
+                sendResponse(fd: fd, status: SwitchboardEngine.httpStatus(r), body: r)
                 return
             }
             let r = DispatchQueue.main.sync {
                 self.onAgentSessionCommand?(sid, parts[1], bodyJSON) ?? ["error": "no handler"]
             }
-            sendResponse(fd: fd, status: r["error"] == nil ? 200 : 400, body: r)
+            // (`send-status` for a send still pending: 202, as the send was.)
+            sendResponse(fd: fd, status: SwitchboardEngine.httpStatus(r), body: r)
 
         // Fat-client automation RUN actions (id is a run id, not an
         // automation id): POST /automation-runs/{id}/acknowledge dismisses a
@@ -3226,6 +3227,7 @@ final class ACAutomationServer {
         switch status {
         case 200: return "OK"
         case 201: return "Created"
+        case 202: return "Accepted"
         case 400: return "Bad Request"
         case 403: return "Forbidden"
         case 404: return "Not Found"

@@ -1978,6 +1978,86 @@ final class RemoteHostController {
         send("POST", "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/\(action)", body: body)
     }
 
+    /// Where a message sent to a session ended up.
+    enum SessionSendResult: Equatable {
+        /// In: typed, queued for a busy prompt, resumed (an older host's
+        /// plain "ok" too, which only answered once it had sent it).
+        case delivered(String)
+        /// It didn't go in, and why: the message is still the user's.
+        case failed(String)
+        /// The host couldn't say (unreachable, still going, forgot it): not
+        /// delivered as far as anyone knows, and maybe not failed either.
+        case unknown(String)
+    }
+
+    /// POST /agent-sessions/{id}/send, followed to its outcome. Not
+    /// `sessionCommand`, which drops the reply: a send the host answers
+    /// "pending" (a slow inbox write) can still fail, and a composer that
+    /// took the 200 for delivered had cleared its draft for a message that
+    /// never went in (Finding: "Pending session sends are discarded before
+    /// their final outcome is checked").
+    func sendToSession(_ id: UUID, text: String) async -> SessionSendResult {
+        let host = self.host
+        let token = beginOutgoing()
+        defer { endOutgoing(token); pollOnce() }
+        let base = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/"
+        return await Self.followSessionSend(text: text, request: { action, body in
+            let resp = try? await Task.detached(priority: .userInitiated) {
+                try RemoteTransport.client(for: host).request("POST", base + action, body: body)
+            }.value
+            return resp.map { ($0.status, $0.json) }
+        }, wait: { seconds in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        })
+    }
+
+    /// `send`, then -- answered "pending" -- `send-status` every `interval`
+    /// until it says how it ended, or `deadline` passes. Pending is never
+    /// taken for delivered.
+    nonisolated static func followSessionSend(
+        text: String,
+        request: (_ action: String, _ body: [String: Any]) async -> (status: Int, json: [String: Any])?,
+        wait: (TimeInterval) async -> Void,
+        deadline: TimeInterval = 120, interval: TimeInterval = 2
+    ) async -> SessionSendResult {
+        guard let first = await request("send", ["text": text]) else {
+            return .unknown(NSLocalizedString("Couldn't reach the host: the message may not have been sent.", comment: "session send"))
+        }
+        if let ended = sendOutcome(first, statusCheck: false) { return ended }
+        guard let op = first.json["op"] as? String else {
+            return .unknown(NSLocalizedString("The host didn't say whether the message went in.", comment: "session send"))
+        }
+        var waited: TimeInterval = 0
+        while waited < deadline {
+            await wait(interval)
+            waited += interval
+            // Unanswered: a blip on the link -- ask again.
+            guard let r = await request("send-status", ["op": op]) else { continue }
+            if let ended = sendOutcome(r, statusCheck: true) { return ended }
+        }
+        return .unknown(NSLocalizedString("The message is still being delivered: check the session before sending it again.", comment: "session send"))
+    }
+
+    /// A send's (or `send-status`'s) reply as an outcome; nil while pending.
+    nonisolated static func sendOutcome(_ r: (status: Int, json: [String: Any]), statusCheck: Bool) -> SessionSendResult? {
+        if let why = r.json["error"] as? String {
+            // The host forgot it (restarted, or 200 sends since): no word either way.
+            if statusCheck, why == "unknown send" {
+                return .unknown(NSLocalizedString("The host lost track of the message: check the session before sending it again.", comment: "session send"))
+            }
+            return .failed(why)
+        }
+        switch r.json["delivery"] as? String {
+        case "pending"?: return nil
+        case let d? where ["typed", "queued", "resumed"].contains(d): return .delivered(d)
+        case nil where r.status == 200 && r.json["ok"] as? Bool == true: return .delivered("sent")
+        default:
+            return r.status == 200 || r.status == 202
+                ? .unknown(NSLocalizedString("The host didn't say whether the message went in.", comment: "session send"))
+                : .failed(String(format: NSLocalizedString("The host answered %d.", comment: "session send"), r.status))
+        }
+    }
+
     /// A session action whose reply matters (a machine's sign-in state).
     func sessionRequest(_ id: UUID, _ action: String, body: [String: Any]? = nil) async -> (status: Int, json: [String: Any])? {
         let host = self.host
