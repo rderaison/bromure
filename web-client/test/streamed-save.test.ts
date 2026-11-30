@@ -150,3 +150,48 @@ describe('SaveStreams (Electron main)', () => {
     expect([...fs.readFileSync(dest)]).toEqual([5]);
   });
 });
+
+describe('openSaveSink in a browser with File System Access', () => {
+  // Regression: the picker was copied out of the window and called bare —
+  // Chromium throws "Illegal invocation" for a Web IDL operation without its
+  // Window receiver, so every Save to Downloads failed before the dialog.
+  it('calls showSaveFilePicker on the window, then streams into its writable', async () => {
+    const { openSaveSink } = await import('../src/platform');
+    const written: number[] = [];
+    let closed = false;
+    const g = globalThis as any;
+    const before = g.showSaveFilePicker;
+    g.showSaveFilePicker = function (this: unknown, o: { suggestedName: string }) {
+      if (this !== globalThis) throw new TypeError('Illegal invocation');
+      expect(o.suggestedName).toBe('big.bin');
+      return Promise.resolve({
+        createWritable: async () => ({
+          write: async (c: Uint8Array) => { written.push(...c); },
+          close: async () => { closed = true; },
+          abort: async () => {},
+        }),
+      });
+    };
+    try {
+      const sink = await openSaveSink('big.bin');
+      expect(sink).not.toBeNull();
+      await sink!.write(new Uint8Array([1, 2]));
+      await sink!.close();
+      expect(written).toEqual([1, 2]);
+      expect(closed).toBe(true);
+    } finally {
+      if (before === undefined) delete g.showSaveFilePicker; else g.showSaveFilePicker = before;
+    }
+  });
+
+  it('a cancelled picker is no save, not an error', async () => {
+    const { openSaveSink } = await import('../src/platform');
+    const g = globalThis as any;
+    g.showSaveFilePicker = function (this: unknown) {
+      if (this !== globalThis) throw new TypeError('Illegal invocation');
+      return Promise.reject(new DOMException('The user aborted a request.', 'AbortError'));
+    };
+    try { expect(await openSaveSink('x')).toBeNull(); }
+    finally { delete g.showSaveFilePicker; }
+  });
+});

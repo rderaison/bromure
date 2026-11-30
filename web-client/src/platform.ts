@@ -181,10 +181,12 @@ export async function openSaveSink(name: string, mime = 'application/octet-strea
       abort: () => bridge.abort(id),
     };
   }
-  const picker = (globalThis as any).showSaveFilePicker as undefined | ((o: any) => Promise<any>);
-  if (!electron && typeof picker === 'function') {
+  // Called as a method of the window: a Web IDL operation copied out and
+  // called bare has no receiver and throws "Illegal invocation".
+  const win = globalThis as any;
+  if (!electron && typeof win.showSaveFilePicker === 'function') {
     let handle: any;
-    try { handle = await picker({ suggestedName: name }); }
+    try { handle = await win.showSaveFilePicker({ suggestedName: name }); }
     catch (e: any) { if (e?.name === 'AbortError') return null; throw e; }
     const w = await handle.createWritable();   // a swap file: committed on close only
     return {
