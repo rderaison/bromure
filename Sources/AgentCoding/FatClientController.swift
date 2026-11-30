@@ -2925,6 +2925,10 @@ final class RemoteHostController {
     func acknowledgeRun(_ id: UUID) {
         send("POST", "/automation-runs/\(ControlClient.encodeSegment(id.uuidString))/acknowledge")
     }
+    /// "Run anyway" on a run the host's injection screen blocked.
+    func runAnywayRun(_ id: UUID) {
+        send("POST", "/automation-runs/\(ControlClient.encodeSegment(id.uuidString))/run-anyway")
+    }
 
     // Coding-board verbs, over the tunnel; the mirror confirms on poll.
     /// A server's reply to POST /tasks/{id}/answer: taken (`ok`), refused
@@ -5343,7 +5347,8 @@ final class RemoteHostWindow: NSWindow {
                         toggle: { c.toggleAutomation($0) },
                         delete: { [weak self] id in self?.confirmDeleteAutomation(id) },
                         openRun: { [weak self] run in self?.runWindowManager.open(run: run) },
-                        acknowledge: { c.acknowledgeRun($0) }),
+                        acknowledge: { c.acknowledgeRun($0) },
+                        runAnyway: { c.runAnywayRun($0) }),
                     newAutomation: { [weak self] kind in self?.showAutomationEditor(nil, trigger: kind) },
                     saveWatch: { c.saveWatch($0, scanNow: $1) },
                     deleteWatch: { c.watchCommand($0, "") },

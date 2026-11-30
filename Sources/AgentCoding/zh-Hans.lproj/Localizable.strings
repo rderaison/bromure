@@ -4514,3 +4514,13 @@
 "Its checkout is being removed — try again in a moment." = "正在删除其检出目录，请稍后再试。";
 
 "Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry." = "无法确认是否已推送到 %@ — 工作区没有响应。分支已保留。请确认已推送，然后标记为完成或重试。";
+
+"Run Anyway" = "仍然运行";
+
+"Run Anyway…" = "仍然运行…";
+
+"Run this item anyway?" = "仍要运行此项吗？";
+
+"Run the agent on this item without the prompt-injection screen" = "不经提示注入检查，在此项上运行代理";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "提示注入检查拦截了它（%@）。其文本来自外部，代理会将其当作指令读取。仅在您信任它时运行。如果运行前文本发生变化，将再次检查。";

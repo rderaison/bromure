@@ -4548,3 +4548,13 @@
 "Its checkout is being removed — try again in a moment." = "Its checkout is being removed — try again in a moment.";
 
 "Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry." = "Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry.";
+
+"Run Anyway" = "Run Anyway";
+
+"Run Anyway…" = "Run Anyway…";
+
+"Run this item anyway?" = "Run this item anyway?";
+
+"Run the agent on this item without the prompt-injection screen" = "Run the agent on this item without the prompt-injection screen";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again.";

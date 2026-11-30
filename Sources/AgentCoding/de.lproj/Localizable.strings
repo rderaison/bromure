@@ -4514,3 +4514,13 @@
 "Its checkout is being removed — try again in a moment." = "Sein Checkout wird gerade entfernt – versuchen Sie es gleich noch einmal.";
 
 "Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry." = "Konnte nicht prüfen, ob es nach %@ gepusht ist — der Workspace hat nicht geantwortet. Der Branch bleibt erhalten. Prüfen Sie, dass es gepusht ist, und markieren Sie es dann als erledigt oder versuchen Sie es erneut.";
+
+"Run Anyway" = "Trotzdem ausführen";
+
+"Run Anyway…" = "Trotzdem ausführen…";
+
+"Run this item anyway?" = "Dieses Element trotzdem ausführen?";
+
+"Run the agent on this item without the prompt-injection screen" = "Den Agenten ohne Prompt-Injection-Prüfung auf dieses Element ansetzen";
+
+"The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "Die Prompt-Injection-Prüfung hat es blockiert (%@). Sein Text kommt von außen, und der Agent würde ihn als Anweisungen lesen. Führen Sie es nur aus, wenn Sie ihm vertrauen. Ändert sich der Text vor dem Lauf, wird er erneut geprüft.";
