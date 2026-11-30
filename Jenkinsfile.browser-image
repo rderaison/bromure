@@ -22,7 +22,9 @@
 // Non-free software (Cloudflare WARP) is NOT in this image — it's
 // declared as postinstall steps in the catalog (canonical source:
 // Sources/SandboxEngine/Resources/browser-img-catalog.json) and
-// installed on the end-user's machine. Apple fonts are likewise copied
+// installed on the end-user's machine. Each run first repins that WARP
+// step to Cloudflare's newest package (scripts/update-warp-pin.py),
+// since Cloudflare removes old ones. Apple fonts are likewise copied
 // from the user's own Mac during postinstall, never shipped.
 //
 // The freshly built image is boot-checked on an APFS clone
@@ -101,6 +103,21 @@ pipeline {
                 sh '''
                     set -euo pipefail
                     (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
+                '''
+            }
+        }
+
+        stage('Pin newest WARP') {
+            steps {
+                // Cloudflare deletes old cloudflare-warp debs without
+                // notice, and a catalog pinned to one fails every new
+                // installation's postinstall. Repin the WARP step to the
+                // newest package before the build, so the app bundles it,
+                // "Verify browsers" installs it and the catalog publishes
+                // it. Only this workspace's copy changes.
+                sh '''
+                    set -euo pipefail
+                    python3 -I scripts/update-warp-pin.py
                 '''
             }
         }
