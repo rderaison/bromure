@@ -64,6 +64,33 @@ describe('Save to Downloads streams', () => {
     expect(m.loadError).toContain('guest went away');
   });
 
+  it('saves the file chosen even when the pane moves while the dialog is open', async () => {
+    const paths: string[] = [], profiles: string[] = [];
+    const host = {
+      guestFileOp: async (p: string, op: any) => { paths.push(op.path); profiles.push(p); return { data: b64(3, 7), eof: true }; },
+    };
+    const m = new FileModel(host as any);
+    m.root = '/home/ubuntu/project'; m.profileID = 'p1';
+    const { sink, st } = recordingSink();
+    await m.saveToDownloads('src/a.bin', async () => {
+      m.root = '/home/ubuntu/other'; m.profileID = 'p2';   // another session picked
+      return sink;
+    });
+    expect(paths).toEqual(['/home/ubuntu/project/src/a.bin']);
+    expect(profiles).toEqual(['p1']);
+    expect(st.closed).toBe(true);
+
+    // The pane closed (no root) while the dialog was up: still saved.
+    const m2 = new FileModel(host as any);
+    m2.root = '/srv'; m2.profileID = 'p1';
+    paths.length = 0;
+    const r2 = recordingSink();
+    await m2.saveToDownloads('b.txt', async () => { m2.root = null; m2.profileID = null; return r2.sink; });
+    expect(paths).toEqual(['/srv/b.txt']);
+    expect(r2.st.closed).toBe(true);
+    expect(m2.loadError).toBeFalsy();
+  });
+
   it('reads nothing when the user cancels the save dialog', async () => {
     const { m, reads } = guestFile(3);
     await m.saveToDownloads('big.bin', async () => null);

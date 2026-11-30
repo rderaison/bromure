@@ -336,13 +336,17 @@ export class FileExplorerModel {
   async saveToDownloads(relPath: string, open: (name: string) => Promise<SaveSink | null> = openSaveSink) {
     if (!this.root || !this.profileID) return;
     const name = lastPathComponent(relPath);
+    // Fixed before the dialog: the pane may move (another session, folder,
+    // or closed) while the user picks where — the save is still of the file
+    // they chose, on the machine they chose it on.
     const ops = this.transferOps(this.profileID);
+    const source = joinPath(this.root, relPath);
     let sink: SaveSink | null = null;
     try {
       sink = await open(name);
       if (!sink) return;
       const out = sink;
-      await this.readChunks(ops, joinPath(this.root, relPath), d => out.write(d), Infinity, n => {
+      await this.readChunks(ops, source, d => out.write(d), Infinity, n => {
         this.transferText = `Copying ${name} out… ${fileBytes(n)}`; this.emit();
       });
       sink = null;
