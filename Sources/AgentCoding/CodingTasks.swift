@@ -1740,7 +1740,15 @@ enum PaneTypeGuard {
 
     /// A tmux window id as tmux prints it.
     nonisolated static func isWindowID(_ s: String) -> Bool {
-        s.count >= 2 && s.first == "@" && s.dropFirst().allSatisfy(\.isNumber)
+        windowNumber(s) != nil
+    }
+
+    /// 12 for "@12"; nil for anything else. tmux numbers its window ids in
+    /// creation order and never reuses one while its server runs.
+    nonisolated static func windowNumber(_ s: String?) -> Int? {
+        guard let s, s.first == "@", s.count >= 2,
+              s.utf8.dropFirst().allSatisfy({ (0x30...0x39).contains($0) }) else { return nil }
+        return Int(s.dropFirst())
     }
 
     /// Single-quoted for sh.

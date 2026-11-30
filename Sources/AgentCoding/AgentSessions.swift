@@ -251,6 +251,12 @@ struct AgentSession: Identifiable, Codable, Equatable, Sendable {
     /// told apart from the ones already there.
     var launchingSince: Date?
     var launchBaselineIndex: Int?
+    /// The highest tmux window id number ("@12" → 12) seen at launch, when
+    /// the guest reports ids. Preferred over `launchBaselineIndex`: tmux
+    /// reuses an index once its window closes (a tab closed as the launch
+    /// went out left the new tab at or below the index baseline, never
+    /// bound), never an id. Set and cleared with `launchBaselineIndex`.
+    var launchBaselineWindowID: Int?
     var endedAt: Date?
     /// When a roster pass last found the session's tab — every 30 s while
     /// the tab is there (`seenStride`), idle or not: liveness, never activity.
@@ -1500,7 +1506,7 @@ final class AgentSessionStore {
                             if !s.isLaunching { s.endedAt = now }   // a resume under way
                         }
                     }
-                } else if s.launchingSince != nil, let baseline = s.launchBaselineIndex {
+                } else if s.launchingSince != nil, s.launchBaselineIndex != nil {
                     // 2. A launch waiting for its tab — only once the tab
                     // command is out (the baseline is set then; before that
                     // the workspace's own shell would be mistaken for it):
@@ -1510,7 +1516,7 @@ final class AgentSessionStore {
                     // this one's tab 1.
                     let bound = Set(sessions.filter { $0.profileID == entry.id }.compactMap { $0.windowIndex })
                     let candidates = tabs.filter { t in
-                        t.index > baseline && !bound.contains(t.index) && t.containerID == nil
+                        Self.isPastBaseline(t, of: s) && !bound.contains(t.index) && t.containerID == nil
                     }
                     let soleLaunch = !sessions.contains { o in
                         o.id != s.id && o.profileID == entry.id && o.windowIndex == nil
@@ -1522,6 +1528,7 @@ final class AgentSessionStore {
                         s.bootID = nil   // stamped by the next probe
                         s.launchingSince = nil
                         s.launchBaselineIndex = nil
+                        s.launchBaselineWindowID = nil
                         s.endedAt = nil
                         s.lastError = nil
                         s.lastSeenAt = now
@@ -1648,10 +1655,22 @@ final class AgentSessionStore {
             ?? unnamed.first
     }
 
+    /// Whether `tab` was opened after `launch` took its baseline: by tmux
+    /// window id when both sides have one (never reused), else by index (a
+    /// guest too old to report ids). No baseline yet → no tab is.
+    static func isPastBaseline(_ tab: TabsModel.Tab, of launch: AgentSession) -> Bool {
+        guard let baseline = launch.launchBaselineIndex else { return false }
+        if let idBaseline = launch.launchBaselineWindowID,
+           let id = PaneTypeGuard.windowNumber(tab.windowID) {
+            return id > idBaseline
+        }
+        return tab.index > baseline
+    }
+
     /// Whether `tab` may yet turn out to be `launch`'s: past its baseline,
     /// and named for it or not named at all.
     static func mayBeLaunchTab(_ tab: TabsModel.Tab, of launch: AgentSession) -> Bool {
-        guard let baseline = launch.launchBaselineIndex, tab.index > baseline else { return false }
+        guard isPastBaseline(tab, of: launch) else { return false }
         let d = tab.display ?? ""
         return d.isEmpty || d == (launch.launchDisplay ?? launch.title)
     }
@@ -1819,7 +1838,7 @@ final class AgentSessionStore {
         // liveness verdict is only as fresh as the last probe.
         sessions = payload.sessions.map { s in
             var s = s
-            if s.launchingSince != nil { s.launchingSince = nil; s.launchBaselineIndex = nil }
+            if s.launchingSince != nil { s.launchingSince = nil; s.launchBaselineIndex = nil; s.launchBaselineWindowID = nil }
             s.agentAlive = nil
             s.transcriptWorking = nil
             s.awaitingAnswer = nil
