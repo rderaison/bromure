@@ -39,14 +39,23 @@ export class SaveStreams {
     }
   }
 
-  /** Done: the part file becomes the destination. */
-  close(owner: number, id: number) {
+  /** Done: the part file becomes the destination, with the mode a new file
+   *  gets (it was owner-only while it filled). Off the main thread's back:
+   *  the flush of a large file is awaited, not blocking. */
+  async close(owner: number, id: number) {
     const s = this.mine(owner, id);
     this.saves.delete(id);
     try {
-      fs.fsyncSync(s.fd);
+      await new Promise<void>((res, rej) => fs.fsync(s.fd, e => (e ? rej(e) : res())));
+      await fs.promises.chmod(s.part, 0o666 & ~process.umask());
+    } catch (e) {
+      try { fs.closeSync(s.fd); } catch {}
+      try { fs.unlinkSync(s.part); } catch {}
+      throw e;
+    }
+    try {
       fs.closeSync(s.fd);
-      fs.renameSync(s.part, s.dest);
+      await fs.promises.rename(s.part, s.dest);
     } catch (e) {
       try { fs.unlinkSync(s.part); } catch {}
       throw e;

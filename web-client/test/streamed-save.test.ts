@@ -92,7 +92,8 @@ describe('SaveStreams (Electron main)', () => {
     await s.write(7, id, new Uint8Array([1, 2]));
     await s.write(7, id, new Uint8Array([3]));
     expect(fs.readFileSync(dest, 'utf8')).toBe('old');   // untouched until complete
-    s.close(7, id);
+    await s.close(7, id);
+    expect(fs.statSync(dest).mode & 0o777).toBe(0o666 & ~process.umask());
     expect([...fs.readFileSync(dest)]).toEqual([1, 2, 3]);
     expect(fs.readdirSync(d)).toEqual(['out.bin']);
   });
@@ -115,10 +116,10 @@ describe('SaveStreams (Electron main)', () => {
     const s = new SaveStreams();
     const id = s.open(1, dest);
     await expect(s.write(2, id, new Uint8Array([1]))).rejects.toThrow('no such save');
-    expect(() => s.close(2, id)).toThrow('no such save');
+    await expect(s.close(2, id)).rejects.toThrow('no such save');
     s.abort(2, id);
     await s.write(1, id, new Uint8Array([5]));
-    s.close(1, id);
+    await s.close(1, id);
     expect([...fs.readFileSync(dest)]).toEqual([5]);
   });
 });
