@@ -345,6 +345,40 @@ struct TaskLandingTests {
         #expect(TaskLandingText.done(done!) == "PR #9 opened")
     }
 
+    /// Finding: "Failed remote verification can mark an unpushed task Done".
+    /// A pushing landing (Merge & Push) whose machine couldn't be asked was
+    /// finished on the agent's "merged" -- Done, its branch cleaned up --
+    /// with nobody having seen the push. It waits for the user now.
+    @Test("a pushing landing nobody could check is never Done on the agent's word")
+    func pushingUnverifiable() async {
+        #expect(LandingReportOutcome.decide(status: "merged", summary: "", prURL: nil,
+                                            verification: .unknown, pushes: true) == .pushUnchecked)
+        #expect(LandingReportOutcome.decide(status: "merged", summary: "", prURL: nil,
+                                            verified: nil, pushes: true) == .pushUnchecked)
+        // Not pushing: recorded as reported, as before.
+        #expect(LandingReportOutcome.decide(status: "merged", summary: "", prURL: nil,
+                                            verification: .unknown) == .finishUnverified)
+        // Pushing and seen on the remote: Done.
+        #expect(LandingReportOutcome.decide(status: "merged", summary: "", prURL: nil,
+                                            verification: .landed, pushes: true) == .finishVerified)
+
+        let s = store()
+        let engine = CodingTaskEngine(store: s, delegate: nil)   // no machine to look at
+        let t = reviewTask(s)
+        s.mutate(t.id) {
+            var l = TaskLanding(mode: .merge, target: "main", phase: .agentLanding, startedAt: Date())
+            l.push = true
+            l.remote = "origin"
+            $0.landing = l
+        }
+        let m = await engine.reportLanding(t.id, status: "merged", summary: "pushed", prURL: nil)
+        #expect(m.ok)
+        #expect(m.message.contains("couldn't look at the repository"))
+        #expect(s.task(t.id)?.stage != .done)
+        #expect(s.task(t.id)?.landing?.phase == .needsYou)
+        #expect(s.task(t.id)?.completion == nil)
+    }
+
     /// Board report: bulk-reviewed cards left one stuck in "Landing…" though
     /// its agent had committed. Bromure saw the merge in git first (Done);
     /// the agent's own report came after and was taken as a fresh hand-in —

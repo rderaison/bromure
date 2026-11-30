@@ -4512,3 +4512,5 @@
 "The host refused it (HTTP %d)." = "ホストに拒否されました（HTTP %d）。";
 
 "Its checkout is being removed — try again in a moment." = "チェックアウトを削除中です。しばらくしてからもう一度お試しください。";
+
+"Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry." = "%@ へのプッシュを確認できませんでした — ワークスペースが応答しませんでした。ブランチは保持されます。プッシュされていることを確認してから、完了にするか再試行してください。";

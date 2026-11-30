@@ -4515,3 +4515,5 @@
 "The host refused it (HTTP %d)." = "主機拒絕了此請求（HTTP %d）。";
 
 "Its checkout is being removed — try again in a moment." = "正在移除其檢出目錄，請稍後再試。";
+
+"Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry." = "無法確認是否已推送到 %@ — 工作區沒有回應。分支已保留。請確認已推送，然後標記為完成或重試。";

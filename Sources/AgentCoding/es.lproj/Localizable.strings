@@ -4514,3 +4514,5 @@
 "The host refused it (HTTP %d)." = "El host lo rechazó (HTTP %d).";
 
 "Its checkout is being removed — try again in a moment." = "Se está eliminando su checkout; vuelve a intentarlo en un momento.";
+
+"Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry." = "No se pudo comprobar que está enviado a %@: el espacio de trabajo no respondió. La rama se conserva. Comprueba que está enviado y luego márcalo como terminado o vuelve a intentarlo.";
