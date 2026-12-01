@@ -29,6 +29,13 @@ final class DirectoryDescriptors: @unchecked Sendable {
 }
 let directoryFDs = DirectoryDescriptors()
 
+/// Pipe descriptors set O_NONBLOCK (fcntl): Windows pipes have no such mode
+/// a read honours, so `read` checks what's there first (PeekNamedPipe) and
+/// answers EAGAIN instead of blocking. A wake pipe drained with
+/// `while read(...) > 0` (TCPFlow's reader) used to block on its last read,
+/// and the thread never got back to its socket.
+let nonBlockingPipes = DirectoryDescriptors()
+
 /// Linux's open: CreateFileW with every sharing mode (so an open file can be
 /// renamed over or deleted, as on Linux), wrapped as a CRT descriptor. Not
 /// inheritable (children get only what they're handed).
@@ -119,12 +126,22 @@ func isDirectory(_ path: String) -> Bool {
 public func close(_ fd: Int32) -> Int32 {
     if isSocketDescriptor(fd) { return closeSocket(fd) }
     directoryFDs.remove(fd)
+    nonBlockingPipes.remove(fd)
     return _close(fd)
 }
 
 public func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer!, _ n: Int) -> Int {
     if isSocketDescriptor(fd) { return recv(fd, buf, n, 0) }
-    let r = _read(fd, buf, UInt32(clamping: n))
+    var want = n
+    if nonBlockingPipes.contains(fd), let h = osHandle(fd) {
+        var avail: DWORD = 0
+        guard PeekNamedPipe(h, nil, 0, nil, &avail, nil) else {
+            return GetLastError() == ERROR_BROKEN_PIPE ? 0 : fail(EIO)
+        }
+        if avail == 0 { return fail(EAGAIN) }
+        want = min(n, Int(avail))
+    }
+    let r = _read(fd, buf, UInt32(clamping: want))
     if r < 0, let h = osHandle(fd), GetFileType(h) == DWORD(FILE_TYPE_PIPE), GetLastError() == ERROR_BROKEN_PIPE {
         return 0 // a pipe whose writer is gone: end of file
     }
@@ -258,10 +275,15 @@ public func fcntl(_ fd: Int32, _ cmd: Int32, _ arg: Int32) -> Int32 {
     switch cmd {
     case F_GETFL:
         if let e = sockets.entry(fd) { return O_RDWR | (e.nonBlocking ? O_NONBLOCK : 0) }
-        return osHandle(fd) == nil ? fail(EBADF) : O_RDWR
+        guard osHandle(fd) != nil else { return fail(EBADF) }
+        return O_RDWR | (nonBlockingPipes.contains(fd) ? O_NONBLOCK : 0)
     case F_SETFL:
         if isSocketDescriptor(fd) { return setNonBlocking(fd, arg & O_NONBLOCK != 0) }
-        return osHandle(fd) == nil ? fail(EBADF) : 0
+        guard let h = osHandle(fd) else { return fail(EBADF) }
+        if GetFileType(h) == DWORD(FILE_TYPE_PIPE) {
+            if arg & O_NONBLOCK != 0 { nonBlockingPipes.insert(fd) } else { nonBlockingPipes.remove(fd) }
+        }
+        return 0
     case F_GETFD:
         // Everything this layer opens is close-on-exec already.
         return FD_CLOEXEC

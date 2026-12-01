@@ -59,7 +59,10 @@ final class TCPFlow {
     /// BROMURE_DEBUG_TCPFLOW: each flow's state every 5 s on stderr.
     static let tracing = ProcessInfo.processInfo.environment["BROMURE_DEBUG_TCPFLOW"] != nil
     private var lastTrace = Date()
-    private var outOfOrder = 0, pastWindow = 0, retransmits = 0
+    private var outOfOrder = 0, pastWindow = 0, retransmits = 0, inbound = 0
+    private var lastInbound = Date()
+    /// Where the reader is (tracing): polling, reading, sending.
+    private var readerAt = "starting"
     static let minRTO: TimeInterval = 0.3
     static let maxRTO: TimeInterval = 3
     /// The window last advertised, to send an update once it has grown.
@@ -93,7 +96,30 @@ final class TCPFlow {
         let isn = arc4random()
         self.sndNxt = isn
         self.sndUna = isn
+        if TCPFlow.tracing { TCPFlowWatchdog.shared.add(self) }
     }
+
+    /// Tracing: what this flow is doing, and since when, under a lock of its
+    /// own (the watchdog must see a flow stuck holding `cond`).
+    let phaseLock = NSLock()
+    var phase = "new"
+    var phaseSince = Date()
+    func at(_ p: String) {
+        guard TCPFlow.tracing else { return }
+        phaseLock.lock()
+        if p != phase { phase = p; phaseSince = Date() }
+        phaseLock.unlock()
+    }
+    /// The send side's numbers, as the watchdog reads them (no lock: a
+    /// stuck flow may hold it).
+    func snapshot() -> String {
+        let progress = Int(Date().timeIntervalSince(lastProgress))
+        let heard = Int(Date().timeIntervalSince(lastInbound))
+        var s = "out \(sndNxt &- sndUna) unacked \(unacked.count) win \(clientWindow) pending \(pending.count)"
+        s += " rtx \(retransmits) rto \(rto) sinceProgress \(progress) s lastInbound \(heard) s ago"
+        return s
+    }
+    var watchdogLabel: String { "guest :\(key.srcPort) → \(UtunPacket.ipString(key.dstIP)):\(key.dstPort)" }
 
     /// Dial the remote (blocking) off-thread; on success complete the handshake,
     /// on failure RST. The client keeps retransmitting its SYN meanwhile.
@@ -125,7 +151,11 @@ final class TCPFlow {
     // MARK: Inbound (from the local kernel via utun)
 
     func onInbound(_ seg: UtunPacket.TCPSegment) {
-        cond.lock(); defer { cond.unlock() }
+        at("onInbound: taking the lock")
+        cond.lock(); defer { cond.unlock(); at("onInbound: done") }
+        at("onInbound: \(seg.payload.count) B, flags \(seg.flags)")
+        inbound += 1
+        lastInbound = Date()
         guard state != .closed else { return }
 
         if seg.flags & UtunPacket.RST != 0 {
@@ -237,6 +267,7 @@ final class TCPFlow {
                 // too (even after the EOF: the client's data still goes to it).
                 // After the EOF with nothing pending, only the wake pipe: the
                 // socket would report its hang-up again and again.
+                self?.readerIs("polling")
                 guard let watching = self?.readerWatch() else { break }
                 let events = (eof ? 0 : Int16(POLLIN)) | (watching ? Int16(POLLOUT) : 0)
                 var fds = [pollfd(fd: events == 0 ? -1 : fd, events: events, revents: 0),
@@ -260,8 +291,10 @@ final class TCPFlow {
                     usleep(10_000)   // nothing went (a passing error): no spin
                 }
                 guard !eof, p.revents & (Int16(POLLIN) | Int16(POLLHUP) | Int16(POLLERR)) != 0 else { continue }
+                self?.readerIs("reading")
                 let n = buf.withUnsafeMutableBytes { fdRead(fd, $0.baseAddress!, $0.count) }
                 if n > 0 {
+                    self?.readerIs("sending \(n) B")
                     guard let self, self.sendData(Array(buf[0..<n])) else { break }
                 } else if n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
                     continue
@@ -347,12 +380,14 @@ final class TCPFlow {
     /// Send `bytes` to the client as one segment, blocking until the receive
     /// window has room. Returns false if the flow closed.
     private func sendData(_ bytes: [UInt8]) -> Bool {
+        at("sendData: taking the lock")
         cond.lock(); defer { cond.unlock() }
         var off = 0
         while off < bytes.count {
             // Timed: the pending bytes toward the remote keep going out while
             // this waits on the client's window (a bulk flow both ways).
             while state == .established && inFlight() >= clientWindow {
+                at("sendData: waiting for the window")
                 // Timed either way: a window that stays full may be waiting
                 // on a segment the path lost.
                 _ = cond.wait(until: Date().addingTimeInterval(pending.isEmpty ? 0.1 : 0.05))
@@ -362,7 +397,9 @@ final class TCPFlow {
             guard state == .established else { return false }
             let room = Int(clientWindow) - Int(inFlight())
             let n = min(bytes.count - off, mss, max(room, 1))
+            at("sendData: emitting \(n) B")
             emitLocked(flags: UtunPacket.PSH | UtunPacket.ACK, payload: bytes[off..<(off + n)])
+            at("sendData: emitted")
             if unacked.isEmpty { lastProgress = Date() }   // the timer starts with the first byte out
             unacked.append(contentsOf: bytes[off..<(off + n)])
             sndNxt = sndNxt &+ UInt32(n)
@@ -393,6 +430,7 @@ final class TCPFlow {
     /// Nothing acknowledged for a retransmission timeout while something is
     /// outstanding: the oldest segment again, and the timeout doubled.
     private func retransmitIfStalledLocked() {
+        traceStateLocked()
         guard state == .established || state == .closing, sndUna != sndNxt || !unacked.isEmpty else { return }
         guard Date().timeIntervalSince(lastProgress) >= rto else { return }
         recovering = true
@@ -404,12 +442,22 @@ final class TCPFlow {
     private func retransmitIfStalled() {
         cond.lock(); defer { cond.unlock() }
         retransmitIfStalledLocked()
-        if TCPFlow.tracing, Date().timeIntervalSince(lastTrace) >= 5 {
-            lastTrace = Date()
-            FileHandle.standardError.write(Data(("[tcpflow] \(UtunPacket.ipString(key.dstIP)):\(key.dstPort) state=\(state) "
-                + "out=\(sndNxt &- sndUna) unacked=\(unacked.count) win=\(clientWindow) pending=\(pending.count) "
-                + "ooo=\(outOfOrder) pastWin=\(pastWindow) rtx=\(retransmits) rto=\(rto)\n").utf8))
-        }
+    }
+
+    private func traceStateLocked() {
+        guard TCPFlow.tracing, Date().timeIntervalSince(lastTrace) >= 5 else { return }
+        lastTrace = Date()
+        let since = String(format: "%.1f", Date().timeIntervalSince(lastInbound))
+        let stalled = String(format: "%.1f", Date().timeIntervalSince(lastProgress))
+        var line = "[tcpflow] \(UtunPacket.ipString(key.dstIP)):\(key.dstPort) state=\(state)"
+        line += " out=\(sndNxt &- sndUna) unacked=\(unacked.count) win=\(clientWindow) pending=\(pending.count)"
+        line += " ooo=\(outOfOrder) pastWin=\(pastWindow) rtx=\(retransmits) rto=\(rto)"
+        line += " inbound=\(inbound) last=\(since)s ago sinceProgress=\(stalled)s reader=\(readerAt)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+
+    private func readerIs(_ where_: String) {
+        at("reader: " + where_)
     }
 
     private func remoteClosed() {
@@ -512,4 +560,32 @@ final class TCPFlow {
         }
         return (off, gone)
     }
+}
+
+/// Tracing (BROMURE_DEBUG_TCPFLOW): every 5 s, the flows that have been in
+/// one phase for over 5 s, with that phase.
+final class TCPFlowWatchdog: @unchecked Sendable {
+    static let shared = TCPFlowWatchdog()
+    private let lock = NSLock()
+    private struct Weak { weak var flow: TCPFlow? }
+    private var flows: [Weak] = []
+    private init() {
+        Thread.detachNewThread { [self] in
+            while true {
+                Thread.sleep(forTimeInterval: 5)
+                lock.lock()
+                flows.removeAll { $0.flow == nil }
+                let live = flows.compactMap(\.flow)
+                lock.unlock()
+                for f in live {
+                    f.phaseLock.lock(); let (p, since) = (f.phase, f.phaseSince); f.phaseLock.unlock()
+                    let age = Date().timeIntervalSince(since)
+                    let idle = p.hasPrefix("reader: polling") || p == "onInbound: done"
+                    guard idle ? age > 30 : age > 5 else { continue }
+                    FileHandle.standardError.write(Data("[tcpflow-watchdog] \(f.watchdogLabel): \(p) for \(Int(age)) s; \(f.snapshot())\n".utf8))
+                }
+            }
+        }
+    }
+    func add(_ f: TCPFlow) { lock.lock(); flows.append(Weak(flow: f)); lock.unlock() }
 }

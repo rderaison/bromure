@@ -520,26 +520,36 @@ public final class AlpinePackageProxy: @unchecked Sendable {
         let group = DispatchGroup()
         let q = DispatchQueue.global(qos: .utility)
         let lock = NSLock()
-        nonisolated(unsafe) var up = 0, down = 0
+        nonisolated(unsafe) var up = 0, down = 0, upOut = 0, downOut = 0
+        nonisolated(unsafe) var upState = "reading", downState = "reading"
         func pump(from: Int32, to: Int32) {
             group.enter()
             Thread.detachNewThread {
                 var buf = [UInt8](repeating: 0, count: 65536)
                 while true {
                     let n = ProxySocket.read(from, &buf, buf.count)
-                    if n <= 0 { break }
-                    lock.lock(); if from == a { up += n } else { down += n }; lock.unlock()
+                    if n <= 0 {
+                        lock.lock(); if from == a { upState = "ended (read \(n))" } else { downState = "ended (read \(n))" }; lock.unlock()
+                        break
+                    }
+                    lock.lock(); if from == a { up += n; upState = "writing" } else { down += n; downState = "writing" }; lock.unlock()
                     var off = 0
                     let ok = buf.withUnsafeBytes { raw -> Bool in
                         guard let base = raw.baseAddress else { return false }
                         while off < n {
                             let w = ProxySocket.write(to, base + off, n - off)
-                            if w <= 0 { return false }
+                            if w <= 0 {
+                                let e = errno
+                                lock.lock(); if from == a { upState = "write failed (errno \(e))" } else { downState = "write failed (errno \(e))" }; lock.unlock()
+                                return false
+                            }
                             off += w
+                            lock.lock(); if from == a { upOut += w } else { downOut += w }; lock.unlock()
                         }
                         return true
                     }
                     if !ok { break }
+                    lock.lock(); if from == a { upState = "reading" } else { downState = "reading" }; lock.unlock()
                 }
                 ProxySocket.shutdownWrite(to)
                 group.leave()
@@ -551,8 +561,8 @@ public final class AlpinePackageProxy: @unchecked Sendable {
         let ticker: DispatchSourceTimer? = label.isEmpty ? nil : DispatchSource.makeTimerSource(queue: q)
         ticker?.schedule(deadline: .now() + 15, repeating: 15)
         ticker?.setEventHandler {
-            lock.lock(); let (u, d) = (up, down); lock.unlock()
-            log("tunnel \(label) open: \(u) B up, \(d) B down")
+            lock.lock(); let line = "\(up) B up (\(upOut) written, \(upState)), \(down) B down (\(downOut) written, \(downState))"; lock.unlock()
+            log("tunnel \(label) open: " + line)
         }
         ticker?.resume()
         group.notify(queue: q) {
