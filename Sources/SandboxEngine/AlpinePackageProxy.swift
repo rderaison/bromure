@@ -241,7 +241,9 @@ public final class AlpinePackageProxy: @unchecked Sendable {
         // Per-socket SIGPIPE suppression — a closed-client write
         // returns EPIPE without signalling the process.
         ProxySocket.noSigPipe(cfd)
-        workQueue.async { [weak self] in self?.serve(cfd) }
+        // A thread per connection (see splice): serving one blocks reading
+        // its requests for as long as the guest keeps it alive.
+        Thread.detachNewThread { [weak self] in self?.serve(cfd) }
     }
 
     private func serve(_ clientFD: Int32) {
@@ -403,7 +405,7 @@ public final class AlpinePackageProxy: @unchecked Sendable {
             }
             let okay = "HTTP/1.1 200 Connection established\r\n\r\n"
             _ = okay.withCString { ProxySocket.write(clientFD, $0, strlen($0)) }
-            Self.splice(clientFD, upstreamFD)
+            Self.splice(clientFD, upstreamFD, label: "\(host):\(port)")
         }
     }
 
@@ -507,16 +509,26 @@ public final class AlpinePackageProxy: @unchecked Sendable {
 
     /// Bidirectional byte pump until both sides hit EOF, then close
     /// both fds. Same pattern as LoopbackCallbackForwarder.splice.
-    private static func splice(_ a: Int32, _ b: Int32) {
+    /// A tunnel's end is logged with its byte counts (guest → upstream,
+    /// upstream → guest): a stalled bake shows which one stopped.
+    /// Each direction blocks in read(2) for the tunnel's life, so each has a
+    /// thread of its own, not one of the global queue's: libdispatch caps
+    /// that pool near the CPU count where it can't see workers block
+    /// (Windows), and a handful of idle keep-alive tunnels (npm's) then
+    /// starved every tunnel after them, stalling the bake.
+    private static func splice(_ a: Int32, _ b: Int32, label: String = "") {
         let group = DispatchGroup()
         let q = DispatchQueue.global(qos: .utility)
+        let lock = NSLock()
+        nonisolated(unsafe) var up = 0, down = 0
         func pump(from: Int32, to: Int32) {
             group.enter()
-            q.async {
+            Thread.detachNewThread {
                 var buf = [UInt8](repeating: 0, count: 65536)
                 while true {
                     let n = ProxySocket.read(from, &buf, buf.count)
                     if n <= 0 { break }
+                    lock.lock(); if from == a { up += n } else { down += n }; lock.unlock()
                     var off = 0
                     let ok = buf.withUnsafeBytes { raw -> Bool in
                         guard let base = raw.baseAddress else { return false }
@@ -535,9 +547,22 @@ public final class AlpinePackageProxy: @unchecked Sendable {
         }
         pump(from: a, to: b)
         pump(from: b, to: a)
+        // While it's open, its counts every 15 s.
+        let ticker: DispatchSourceTimer? = label.isEmpty ? nil : DispatchSource.makeTimerSource(queue: q)
+        ticker?.schedule(deadline: .now() + 15, repeating: 15)
+        ticker?.setEventHandler {
+            lock.lock(); let (u, d) = (up, down); lock.unlock()
+            log("tunnel \(label) open: \(u) B up, \(d) B down")
+        }
+        ticker?.resume()
         group.notify(queue: q) {
+            ticker?.cancel()
             ProxySocket.close(a)
             ProxySocket.close(b)
+            if !label.isEmpty {
+                lock.lock(); let (u, d) = (up, down); lock.unlock()
+                log("tunnel \(label) closed: \(u) B up, \(d) B down")
+            }
         }
     }
 

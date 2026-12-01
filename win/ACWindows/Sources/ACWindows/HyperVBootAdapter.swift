@@ -72,6 +72,9 @@ enum HyperVBootAdapter {
         c.file("bromure-hv/bromure-hv-shares.service", sharesUnit, mode: 0o644)
         c.file("bromure-hv/bromure-hv-net.py", netHelper, mode: 0o755)
         c.file("bromure-hv/bromure-hv-net.service", netUnit, mode: 0o644)
+        c.file("bromure-hv/bromure-hv-postinstall.sh", postinstallScript, mode: 0o755)
+        c.file("bromure-hv/bromure-hv-postinstall.service", postinstallUnit, mode: 0o644)
+        c.file("bromure-hv/bromure-hv-postinstall.target", postinstallTarget, mode: 0o644)
         c.directory("scripts")
         c.directory("scripts/init-bottom")
         c.file("scripts/init-bottom/bromure-hv", initBottom, mode: 0o755)
@@ -100,6 +103,17 @@ enum HyperVBootAdapter {
         cp /bromure-hv/bromure-hv-shares.service /bromure-hv/bromure-hv-net.service /run/systemd/system/
         ln -sf ../bromure-hv-shares.service /run/systemd/system/local-fs.target.wants/bromure-hv-shares.service
         ln -sf ../bromure-hv-net.service /run/systemd/system/sysinit.target.wants/bromure-hv-net.service
+        # A bake's postinstall boot (bromure.postinstall): its target and
+        # service; the image's own machine-id kept (systemd would commit a
+        # new one into the image every workspace starts from) and a
+        # journal that stays in memory.
+        if grep -q 'bromure.postinstall' /proc/cmdline; then
+            cp /bromure-hv/bromure-hv-postinstall.sh /run/bromure-hv/
+            cp /bromure-hv/bromure-hv-postinstall.service /bromure-hv/bromure-hv-postinstall.target /run/systemd/system/
+            if [ -e "${rootmnt}/etc/machine-id" ]; then cp "${rootmnt}/etc/machine-id" /run/bromure-hv/machine-id.orig; fi
+            mkdir -p /run/systemd/journald.conf.d
+            printf '[Journal]\\nStorage=volatile\\n' > /run/systemd/journald.conf.d/bromure-hv.conf
+        fi
         exit 0
 
         """
@@ -202,6 +216,84 @@ enum HyperVBootAdapter {
 
         """#
 
+    /// A bake's postinstall boot (InterimBake.runLivePostinstall): only
+    /// what the steps need, then the steps, then off.
+    static let postinstallTarget = #"""
+        [Unit]
+        Description=Bromure: the bake's postinstall (Hyper-V)
+        Requires=basic.target bromure-hv-postinstall.service
+        Wants=systemd-networkd.service systemd-resolved.service network-online.target
+        After=basic.target
+        AllowIsolate=yes
+
+        """#
+
+    static let postinstallUnit = #"""
+        [Unit]
+        Description=Bromure: the catalog's postinstall steps, in this image (Hyper-V)
+        After=basic.target network-online.target systemd-resolved.service bromure-hv-shares.service
+        Wants=network-online.target systemd-networkd-wait-online.service
+        ConditionKernelCommandLine=bromure.postinstall
+        [Service]
+        Type=oneshot
+        ExecStart=/bin/sh /run/bromure-hv/bromure-hv-postinstall.sh
+        StandardOutput=tty
+        StandardError=tty
+        TTYPath=/dev/ttyS0
+        TimeoutStartSec=infinity
+
+        """#
+
+    /// postinstall.sh in the running image (BROMURE_POSTINSTALL_LIVE: its
+    /// root mounted a second time for the chroot), its output and markers on
+    /// the console the host reads; the image's machine-id put back; off.
+    static let postinstallScript = #"""
+        #!/bin/sh
+        exec > /dev/ttyS0 2>&1
+        echo "bromure-hv: postinstall boot"
+        # A root login's environment, as the installer's console has (a
+        # service starts with none: the steps' installers read $HOME).
+        export HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=dumb
+        export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        cd /root
+        repo=http://dl-cdn.alpinelinux.org
+        for arg in $(cat /proc/cmdline); do
+            case "$arg" in bromure.repo=*) repo="${arg#bromure.repo=}" ;; esac
+        done
+        rc=0
+        for t in setup postinstall; do
+            mkdir -p /tmp/$t
+            mountpoint -q /tmp/$t || mount --bind /run/bromure-hv/shares/$t /tmp/$t || rc=1
+        done
+        if [ $rc -ne 0 ]; then
+            echo "SANDBOX_POSTINSTALL_FAILED: the setup or postinstall share isn't mounted"
+        else
+            i=0
+            while [ $i -lt 90 ] && ! ip -4 -o addr show dev eth0 2>/dev/null | grep -q 'inet '; do sleep 1; i=$((i + 1)); done
+            root=$(findmnt -no SOURCE /)
+            dev=$(echo "$root" | sed 's/[0-9]*$//')
+            BROMURE_POSTINSTALL_LIVE=1 TARGET_DEV="$dev" ALPINE_REPO_BASE="$repo" sh /tmp/setup/postinstall.sh
+            rc=$?
+            [ $rc -eq 0 ] || echo "SANDBOX_POSTINSTALL_FAILED: postinstall.sh exited $rc"
+            # The image's machine-id back, past the copy systemd mounted on
+            # /etc/machine-id, and this boot's journal directory gone.
+            if [ -e /run/bromure-hv/machine-id.orig ]; then
+                mkdir -p /run/bromure-hv/root
+                if mount "$root" /run/bromure-hv/root; then
+                    now=$(cat /etc/machine-id 2>/dev/null)
+                    cp /run/bromure-hv/machine-id.orig /run/bromure-hv/root/etc/machine-id
+                    was=$(cat /run/bromure-hv/machine-id.orig)
+                    if [ -n "$now" ] && [ "$now" != "$was" ]; then rm -rf "/run/bromure-hv/root/var/log/journal/$now"; fi
+                    umount /run/bromure-hv/root
+                fi
+            fi
+        fi
+        sync
+        echo "bromure-hv: postinstall finished ($rc); powering off"
+        systemctl poweroff --force --force
+
+        """#
+
     static let sharesHelper = #"""
         #!/usr/bin/python3 -s
         # Bromure's Windows server (Hyper-V): mounts the host's shares (HCS's
@@ -230,10 +322,9 @@ enum HyperVBootAdapter {
 
         failed = 0
         for tag in tags:
-            mp, ro = where.get(tag, (None, False))
-            if mp is None:
-                print(f"bromure-hv: no mount point for share {tag}", flush=True)
-                continue
+            # A share the image doesn't mount (a bake's setup and
+            # postinstall): under /run/bromure-hv/shares.
+            mp, ro = where.get(tag, (f"/run/bromure-hv/shares/{tag}", False))
             os.makedirs(mp, exist_ok=True)
             sock, err = None, None
             for _ in range(100):

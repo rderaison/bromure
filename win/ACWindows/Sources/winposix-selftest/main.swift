@@ -1,5 +1,14 @@
 // A quick check of the POSIX layer's file calls, outside the server.
 import Foundation
+import struct WinSDK.WSAPOLLFD
+import func WinSDK.WSAPoll
+import func WinSDK.ioctlsocket
+import func WinSDK.WSAGetLastError
+import var WinSDK.POLLRDNORM
+import var WinSDK.POLLWRNORM
+import var WinSDK.FIONBIO
+import typealias WinSDK.u_long
+import Glibc
 
 let dir = NSTemporaryDirectory() + "winposix-\(getpid())"
 _ = mkdir(dir, 0o700)
@@ -113,4 +122,57 @@ if CommandLine.arguments.contains("--dispatch-listen") {
     print("connect:", cr)
     print("waited:", got.wait(timeout: .now() + 3) == .success ? "fired" : "TIMEOUT")
     src.cancel()
+}
+
+// POLLOUT on a stream socketpair after the buffer filled (TCPFlow's wait).
+if CommandLine.arguments.contains("--pollout") {
+    var p: [Int32] = [0, 0]
+    _ = socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &p)
+    _ = fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK)
+    var chunk = [UInt8](repeating: 7, count: 4096)
+    var filled = 0
+    while true {
+        let n = send(p[0], &chunk, chunk.count, 0)
+        if n <= 0 { print("filled \(filled) B, then errno \(errno)"); break }
+        filled += n
+    }
+    var pfd = pollfd(fd: p[0], events: Int16(POLLOUT), revents: 0)
+    print("poll POLLOUT while full:", poll(&pfd, 1, 200), "revents", pfd.revents)
+    // Drain on the other end, then poll again.
+    var sink = [UInt8](repeating: 0, count: 65536)
+    var drained = 0
+    while drained < filled {
+        let n = recv(p[1], &sink, sink.count, 0)
+        if n <= 0 { break }
+        drained += n
+    }
+    print("drained \(drained) B")
+    pfd.revents = 0
+    print("poll POLLOUT after drain:", poll(&pfd, 1, 2000), "revents", pfd.revents)
+    print("send after drain:", send(p[0], &chunk, chunk.count, 0))
+}
+
+// WSAPoll on a full AF_UNIX stream socket, asking for read and write (NIO's
+// registration): any POLLHUP / POLLERR while the peer is alive?
+if CommandLine.arguments.contains("--pollhup") {
+    var p: [Int32] = [0, 0]
+    _ = socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &p)
+    let s = socketHandle(p[0])
+    var mode: u_long = 1
+    _ = ioctlsocket(s, FIONBIO, &mode)
+    var chunk = [UInt8](repeating: 7, count: 4096)
+    var filled = 0
+    while Glibc.send(p[0], &chunk, 4096, 0) > 0 { filled += 4096 }
+    print("filled \(filled), last error \(WSAGetLastError())")
+    for events in [Int16(POLLRDNORM), Int16(POLLWRNORM), Int16(POLLRDNORM | POLLWRNORM)] {
+        var pfd = WSAPOLLFD(fd: s, events: events, revents: 0)
+        let r = WSAPoll(&pfd, 1, 300)
+        print("events 0x\(String(events, radix: 16)) -> r \(r) revents 0x\(String(pfd.revents, radix: 16))")
+    }
+    // The peer drains a little, then again.
+    var sink = [UInt8](repeating: 0, count: 8192)
+    _ = Glibc.recv(p[1], &sink, 8192, 0)
+    var pfd = WSAPOLLFD(fd: s, events: Int16(POLLRDNORM | POLLWRNORM), revents: 0)
+    let r = WSAPoll(&pfd, 1, 300)
+    print("after 8 KiB drained: r \(r) revents 0x\(String(pfd.revents, radix: 16))")
 }

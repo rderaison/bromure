@@ -278,3 +278,100 @@ public enum Vhdx {
         return c ^ 0xFFFF_FFFF
     }
 }
+
+// MARK: Reading back
+
+extension Vhdx {
+    struct ReadError: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// A dynamic (parentless) VHDX's virtual disk as a sparse raw file at
+    /// `raw` (replaced): its present blocks written, every other block left
+    /// a hole, and all-zero blocks too. The disk must have been closed
+    /// cleanly (an empty log: Hyper-V flushes it when it lets the disk go).
+    // @port-skip linux-only: windows-only: VHDX back to the raw images the daemon reads
+    public static func extract(_ vhdx: String, toRaw raw: String) throws {
+        let fd = open(vhdx, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw MachineError.io("open \(vhdx)", errno) }
+        defer { close(fd) }
+        func read(_ offset: UInt64, _ count: Int) throws -> [UInt8] {
+            var b = [UInt8](repeating: 0, count: count)
+            var got = 0
+            while got < count {
+                let n = b.withUnsafeMutableBytes { pread(fd, $0.baseAddress! + got, count - got, off_t(offset) + off_t(got)) }
+                guard n > 0 else { throw ReadError(description: "\(vhdx): short read at \(offset)") }
+                got += n
+            }
+            return b
+        }
+        func u16(_ b: [UInt8], _ at: Int) -> UInt16 { UInt16(b[at]) | UInt16(b[at + 1]) << 8 }
+        func u32(_ b: [UInt8], _ at: Int) -> UInt32 { (0..<4).reduce(0) { $0 | UInt32(b[at + $1]) << (8 * UInt32($1)) } }
+        func u64(_ b: [UInt8], _ at: Int) -> UInt64 { (0..<8).reduce(0) { $0 | UInt64(b[at + $1]) << (8 * UInt64($1)) } }
+
+        guard Array(try read(0, 8)) == Array("vhdxfile".utf8) else { throw ReadError(description: "\(vhdx): not a VHDX") }
+        // The current header: the valid one with the higher sequence number.
+        var current: [UInt8]? = nil
+        for at in [UInt64(64 << 10), UInt64(128 << 10)] {
+            let h = try read(at, 4096)
+            guard Array(h[0..<4]) == Array("head".utf8) else { continue }
+            var zeroed = h
+            for i in 4..<8 { zeroed[i] = 0 }
+            guard crc32c(Data(zeroed)) == u32(h, 4) else { continue }
+            if current.map({ u64(h, 8) > u64($0, 8) }) ?? true { current = h }
+        }
+        guard let header = current else { throw ReadError(description: "\(vhdx): no valid header") }
+        guard header[48..<64].allSatisfy({ $0 == 0 }) else {
+            throw ReadError(description: "\(vhdx): its log isn't empty (not closed cleanly)")
+        }
+        // The region table: the BAT's and the metadata's places.
+        let rt = try read(192 << 10, 64 << 10)
+        guard Array(rt[0..<4]) == Array("regi".utf8) else { throw ReadError(description: "\(vhdx): no region table") }
+        var batAt: UInt64 = 0, metaAt: UInt64 = 0
+        for i in 0..<Int(u32(rt, 8)) {
+            let e = 16 + i * 32
+            let id = Data(rt[e..<e + 16])
+            if id == batRegion { batAt = u64(rt, e + 16) }
+            if id == metadataRegion { metaAt = u64(rt, e + 16) }
+        }
+        guard batAt != 0, metaAt != 0 else { throw ReadError(description: "\(vhdx): no BAT or metadata region") }
+        let meta = try read(metaAt, 64 << 10)
+        guard Array(meta[0..<8]) == Array("metadata".utf8) else { throw ReadError(description: "\(vhdx): no metadata table") }
+        var blockSize: UInt64 = 0, virtualSize: UInt64 = 0, sector: UInt64 = 512, hasParent = false
+        for i in 0..<Int(u16(meta, 10)) {
+            let e = 32 + i * 32
+            let id = Data(meta[e..<e + 16])
+            let item = try read(metaAt + UInt64(u32(meta, e + 16)), Int(max(u32(meta, e + 20), 8)))
+            if id == fileParameters { blockSize = UInt64(u32(item, 0)); hasParent = u32(item, 4) & 2 != 0 }
+            if id == virtualDiskSize { virtualSize = u64(item, 0) }
+            if id == logicalSectorSize { sector = UInt64(u32(item, 0)) }
+        }
+        guard !hasParent else { throw ReadError(description: "\(vhdx): a differencing disk (only a parentless one reads back)") }
+        guard blockSize > 0, virtualSize > 0 else { throw ReadError(description: "\(vhdx): no block or disk size") }
+        let chunkRatio = (UInt64(1) << 23) * sector / blockSize
+        let blocks = (virtualSize + blockSize - 1) / blockSize
+        let batEntries = blocks + (blocks == 0 ? 0 : (blocks - 1) / chunkRatio)
+        let bat = try read(batAt, Int(batEntries * 8))
+
+        try? FileManager.default.removeItem(atPath: raw)
+        let out = open(raw, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644)
+        guard out >= 0 else { throw MachineError.io("create \(raw)", errno) }
+        defer { close(out) }
+        // Growing it sparse first (the POSIX layer's ftruncate): holes stay holes.
+        guard ftruncate(out, off_t(virtualSize)) == 0 else { throw MachineError.io("size \(raw)", errno) }
+        for b in 0..<blocks {
+            let entry = u64(bat, Int((b + b / chunkRatio) * 8))
+            // PAYLOAD_BLOCK_FULLY_PRESENT; every other state reads as zeros.
+            guard entry & 7 == 6 else { continue }
+            let length = Int(min(blockSize, virtualSize - b * blockSize))
+            let data = try read((entry >> 20) << 20, length)
+            if data.allSatisfy({ $0 == 0 }) { continue }
+            var put = 0
+            while put < length {
+                let n = data.withUnsafeBytes { pwrite(out, $0.baseAddress! + put, length - put, off_t(b * blockSize) + off_t(put)) }
+                guard n > 0 else { throw MachineError.io("write \(raw)", errno) }
+                put += n
+            }
+        }
+    }
+}

@@ -249,10 +249,10 @@ public enum InterimBake {
             try? fm.removeItem(atPath: partial)
             guard rename(d.disk, partial) == 0 else { throw MachineError.io("rename \(d.disk)", errno) }
             #if os(Windows)
-            // No postinstall boot on Windows yet (below): none of the
-            // catalog's steps is applied, so the drift check offers them.
-            progress("Finalizing image…")
-            applied = []
+            // The steps run in the image's own postinstall boot (below).
+            progress(steps.isEmpty ? "Finalizing image…"
+                     : "Installing recommended packages (\(steps.count) step(s), ~2-5 min)…")
+            applied = steps
             #else
             progress(steps.isEmpty ? "Finalizing image…"
                      : "Installing recommended packages (\(steps.count) step(s), ~2-5 min)…")
@@ -261,7 +261,17 @@ public enum InterimBake {
         } else if o.amend {
             try? fm.removeItem(atPath: partial)
             progress("Installing recommended packages (\(steps.count) step(s))…")
+            #if os(Windows)
+            // A sparse copy (no cp(1); a plain copy would write every hole):
+            // through a VHDX, which keeps only the data blocks.
+            let via = partial + ".vhdx"
+            try? fm.removeItem(atPath: via)
+            try Vhdx.convert(raw: source + "/base.img", to: via)
+            defer { try? fm.removeItem(atPath: via) }
+            try Vhdx.extract(via, toRaw: partial)
+            #else
             try await ChildProcess.run("/usr/bin/cp", ["--reflink=auto", "--sparse=always", source + "/base.img", partial])
+            #endif
             // Ours to write (a shared image's copy would keep its read-only mode).
             guard chmod(partial, 0o644) == 0 else { throw MachineError.io("chmod \(partial)", errno) }
             applied = Self.amendedSteps(prior: priorApplied, adding: steps)
@@ -282,21 +292,26 @@ public enum InterimBake {
         }
 
         #if os(Windows)
-        // The Windows server doesn't run the installer VM yet (HCS has no
-        // virtiofs shares, and the console dialogue needs COM input): a
-        // download is finished on the host instead. Its boot files are read
-        // from the disk's root file system (Ext4Volume), and the catalog's
-        // postinstall steps (the agent CLIs) are left out; the image boots
-        // without them (WINDOWS_PORT_PLAN.md).
-        guard o.downloaded != nil else {
-            throw BakeError.staging("a local bake needs the installer VM, which the Windows server doesn't run yet: install the prebuilt image (bromure-ac image install)")
-        }
-        if !steps.isEmpty || o.customizeScript != nil {
-            progress("The catalog's \(steps.count) postinstall step(s) and the customize script are skipped on Windows (no installer VM yet)")
+        // The Windows server has no installer VM (no Alpine netboot under
+        // HCS): a download is finished from the image itself. Its boot files
+        // are read from the disk's root file system (Ext4Volume), and the
+        // catalog's postinstall steps run in the image's own boot
+        // (runLivePostinstall); a local bake (setup.sh from scratch) stays
+        // Linux's and macOS's.
+        guard o.downloaded != nil || o.amend else {
+            throw BakeError.staging("a local bake needs the installer VM, which the Windows server doesn't run: install the prebuilt image (bromure-ac image install)")
         }
         progress("Extracting the boot files…")
         try Self.extractBootFiles(disk: partial, to: work + "/out")
-        let setupTime = Duration.zero
+        var setupTime = Duration.zero
+        if !steps.isEmpty || o.customizeScript != nil {
+            let t = try await Self.runLivePostinstall(o, partial: partial, setup: setup, postinstall: postinstall,
+                                                      work: work, steps: steps.count, proxy: proxy,
+                                                      progress: progress, output: output)
+            setupTime = ContinuousClock.now - t
+            // The steps may have replaced the kernel or its initrd.
+            try Self.extractBootFiles(disk: partial, to: work + "/out")
+        }
         #else
         let modloop = "\(o.alpineCDN)/alpine/v\(alpineVersion)/releases/\(alpineArch)/netboot-\(alpineRelease)/modloop-virt"
         var c = MachineConfig(

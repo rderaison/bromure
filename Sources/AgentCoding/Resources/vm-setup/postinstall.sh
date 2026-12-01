@@ -26,7 +26,13 @@
 
 set -e
 
-TARGET_DEV=/dev/vda
+# BROMURE_POSTINSTALL_LIVE=1: run from the installed system itself, booted
+# (the Windows server, which has no installer VM): its root is mounted a
+# second time at /mnt for the same chroot, the resolver is its own (/run
+# bound in) and the final e2fsck is skipped (the file system is mounted).
+# TARGET_DEV then names its disk (/dev/sda there).
+LIVE=${BROMURE_POSTINSTALL_LIVE:-}
+TARGET_DEV=${TARGET_DEV:-/dev/vda}
 TARGET_EFI=${TARGET_DEV}1
 TARGET_ROOT=${TARGET_DEV}2
 
@@ -68,7 +74,7 @@ mount -t sysfs sys     /mnt/sys
 
 log "mounting postinstall share"
 mkdir -p /tmp/postinstall
-mount -t virtiofs postinstall /tmp/postinstall || fail "cannot mount postinstall share"
+mountpoint -q /tmp/postinstall || mount -t virtiofs postinstall /tmp/postinstall || fail "cannot mount postinstall share"
 
 STEP_COUNT=$(ls /tmp/postinstall/steps/*.sh 2>/dev/null | wc -l | tr -d ' ')
 log "found $STEP_COUNT postinstall step(s)"
@@ -95,8 +101,14 @@ fi
 # The installed image's /etc/resolv.conf is a symlink to systemd-resolved's
 # stub — dangling inside a chroot (no /run tmpfs). Swap in the installer's
 # resolv.conf for the duration and restore the symlink afterwards.
-rm -f /mnt/etc/resolv.conf
-cp /etc/resolv.conf /mnt/etc/resolv.conf
+if [ -n "$LIVE" ]; then
+    # /mnt/etc is the running system's /etc: its stub resolver, reachable
+    # once /run is there too.
+    mount --bind /run /mnt/run
+else
+    rm -f /mnt/etc/resolv.conf
+    cp /etc/resolv.conf /mnt/etc/resolv.conf
+fi
 
 # ---------------------------------------------------------------------------
 # Execute the steps inside the chroot.
@@ -220,6 +232,7 @@ umount /mnt/dev/pts || true
 umount /mnt/dev     || true
 umount /mnt/proc    || true
 umount /mnt/sys     || true
+[ -z "$LIVE" ] || umount /mnt/run || true
 umount /mnt/boot/efi
 umount /mnt
 sync
@@ -228,7 +241,9 @@ sync
 # superblock carries the ext4 error flag (it would force a repair on
 # the user's next boot). -p auto-fixes + clears the flag; >= 4 is real
 # uncorrected damage.
-if command -v e2fsck >/dev/null 2>&1; then
+if [ -n "$LIVE" ]; then
+    log "live run: no final e2fsck (the file system is mounted)"
+elif command -v e2fsck >/dev/null 2>&1; then
     log "running final e2fsck on $TARGET_ROOT"
     e2fsck -f -p "$TARGET_ROOT" || {
         rc=$?

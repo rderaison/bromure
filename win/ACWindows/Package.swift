@@ -44,7 +44,9 @@ let package = Package(
         .executable(name: "bromure-ac", targets: ["bromure-ac"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-nio.git", from: "2.80.0"),
+        // Vendored (scripts/vendor-deps.py, patches/swift-nio.patch): a local
+        // package overrides the transitive URL one, so NIOSSL and NIOSSH use it too.
+        .package(path: "Vendor/swift-nio"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.10.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
         // NIOSSH's CSPRNG wrapper traps on Windows: patched (scripts/vendor-deps.py).

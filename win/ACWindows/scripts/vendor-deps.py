@@ -2,6 +2,7 @@
 pinned tags, and applies patches/<name>.patch:
 - swift-nio-ssl: no Windows branch in NIOSSL's Swift layer upstream;
 - swift-nio-ssh: its CSPRNG wrapper traps on Windows;
+- swift-nio: a full socket's WSAEWOULDBLOCK is an error on Windows;
 - zlib and brotli: Linux links the system's libz and libbrotlidec for the
   content-coding decoders (CACLinuxShims/decode.c); Windows has neither, so
   they're built from source as C targets (CZlib, CBrotliDec).
@@ -25,6 +26,9 @@ def zlib_layout(dest):
 
 DEPS = [
     # (name, url, tag, post-checkout step)
+    # swift-nio: its Windows send/writev throw on WSAEWOULDBLOCK (callers
+    # test POSIX's EWOULDBLOCK), so a full socket closes the channel.
+    ("swift-nio", "https://github.com/apple/swift-nio.git", "2.105.2", None),
     ("swift-nio-ssl", "https://github.com/apple/swift-nio-ssl.git", "2.37.8", None),
     # NIOSSH traps for want of a CSPRNG off Apple/Linux (Windows has one).
     ("swift-nio-ssh", "https://github.com/apple/swift-nio-ssh.git", "0.15.2", None),

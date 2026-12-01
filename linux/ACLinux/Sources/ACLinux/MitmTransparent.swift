@@ -270,6 +270,7 @@ extension MitmProxy {
         let bootstrap = ClientBootstrap(group: group).channelInitializer { [self] ch in
             do {
                 let ops = ch.pipeline.syncOperations
+                if TransparentTrace.enabled { try ops.addHandler(TransparentTrace(label: "\(host):\(port) guest")) }
                 if let context { try ops.addHandler(NIOSSLServerHandler(context: context)) }
                 try ops.addHandler(RequestReader(proxy: self, profileID: profileID, host: host, port: port, tls: tls,
                                                  identity: identity))
@@ -303,7 +304,11 @@ extension MitmProxy {
         // The relay is in the pipeline from the channel's first read: the
         // bytes the peeks left in the socket (a ClientHello) are held, not lost.
         let glue = ByteGlue(peer: nil)
-        let bootstrap = ClientBootstrap(group: group).channelInitializer { ch in ch.pipeline.addHandler(glue) }
+        let bootstrap = ClientBootstrap(group: group).channelInitializer { ch in
+            TransparentTrace.enabled
+                ? ch.pipeline.addHandlers([TransparentTrace(label: "\(destIP):\(destPort) splice"), glue])
+                : ch.pipeline.addHandler(glue)
+        }
         guard let ip = OpenShellPolicy.IPAddress(destIP) else { close(appFD); return }
         // The entry's checks were seconds ago (the first-byte wait, the
         // attestor): a quarantine since then is seen before anything dials.
@@ -359,5 +364,47 @@ extension MitmProxy {
             if !host.isEmpty { return host }
         }
         return nil
+    }
+}
+
+/// BROMURE_DEBUG_TRANSPARENT: a diverted flow's guest channel, traced: bytes
+/// each way, its errors, why it ended.
+// @port-skip linux-only: a diagnostic for the transparent path
+final class TransparentTrace: ChannelDuplexHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+    typealias OutboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+    static let enabled = ProcessInfo.processInfo.environment["BROMURE_DEBUG_TRANSPARENT"] != nil
+    let label: String
+    var inBytes = 0, outBytes = 0
+    init(label: String) { self.label = label }
+    private func log(_ s: String) { FileHandle.standardError.write(Data("[transparent] \(label): \(s)\n".utf8)) }
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        inBytes += unwrapInboundIn(data).readableBytes
+        context.fireChannelRead(data)
+    }
+    func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+        outBytes += unwrapOutboundIn(data).readableBytes
+        let p = promise ?? context.eventLoop.makePromise()
+        let at = outBytes
+        p.futureResult.whenFailure { [self] e in log("write failed at \(at) B out: \(e)") }
+        context.write(data, promise: p)
+    }
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        log("error \(error) after \(inBytes) B in, \(outBytes) B out")
+        context.fireErrorCaught(error)
+    }
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        log("event \(event)")
+        context.fireUserInboundEventTriggered(event)
+    }
+    func channelInactive(context: ChannelHandlerContext) {
+        log("inactive after \(inBytes) B in, \(outBytes) B out, writable \(context.channel.isWritable)")
+        context.fireChannelInactive()
+    }
+    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+        log("close(\(mode)) asked after \(inBytes) B in, \(outBytes) B out")
+        context.close(mode: mode, promise: promise)
     }
 }

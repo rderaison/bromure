@@ -43,6 +43,25 @@ final class TCPFlow {
     /// one a second, never a spin).
     private var readerTurns = 0
     var readerTurnsForTesting: Int { cond.lock(); defer { cond.unlock() }; return readerTurns }
+    /// Our data the client hasn't acknowledged yet, from `sndUna` (at most
+    /// a 64 KiB window: no window scaling). Kept to send again: a path that
+    /// can lose a frame (the Windows server's NIC is a loopback UDP pair)
+    /// would otherwise stall the flow for good once its window filled, the
+    /// client waiting on a segment no one resends.
+    private var unacked: [UInt8] = []
+    /// When the client last acknowledged something new, the retransmission
+    /// timeout, the duplicate ACKs since, and whether a loss is being
+    /// recovered (each partial ACK then resends the next hole at once).
+    private var lastProgress = Date()
+    private var rto: TimeInterval = TCPFlow.minRTO
+    private var dupAcks = 0
+    private var recovering = false
+    /// BROMURE_DEBUG_TCPFLOW: each flow's state every 5 s on stderr.
+    static let tracing = ProcessInfo.processInfo.environment["BROMURE_DEBUG_TCPFLOW"] != nil
+    private var lastTrace = Date()
+    private var outOfOrder = 0, pastWindow = 0, retransmits = 0
+    static let minRTO: TimeInterval = 0.3
+    static let maxRTO: TimeInterval = 3
     /// The window last advertised, to send an update once it has grown.
     private var lastWindow = 65535
     /// A pipe that wakes the reader out of poll when bytes start pending, so
@@ -109,11 +128,33 @@ final class TCPFlow {
         cond.lock(); defer { cond.unlock() }
         guard state != .closed else { return }
 
-        if seg.flags & UtunPacket.RST != 0 { closeLocked(); return }
+        if seg.flags & UtunPacket.RST != 0 {
+            if TCPFlow.tracing { traceLocked("RST from the client (seq \(seg.seq), expecting \(rcvNxt))") }
+            closeLocked(); return
+        }
 
         if seg.flags & UtunPacket.ACK != 0 {
             // Advance the send window; wake the reader if it was blocked.
-            if seqLE(sndUna, seg.ack), seqLE(seg.ack, sndNxt) { sndUna = seg.ack }
+            if seqLT(sndUna, seg.ack), seqLE(seg.ack, sndNxt) {
+                // New data acknowledged (a SYN or FIN takes a sequence number
+                // but no byte of `unacked`).
+                let acked = Int(seg.ack &- sndUna)
+                unacked.removeFirst(min(acked, unacked.count))
+                sndUna = seg.ack
+                lastProgress = Date()
+                rto = TCPFlow.minRTO
+                dupAcks = 0
+                if recovering {
+                    // A partial ACK: the next hole goes again now.
+                    if unacked.isEmpty { recovering = false } else { retransmitLocked() }
+                }
+            } else if seg.ack == sndUna, seg.payload.isEmpty, !unacked.isEmpty,
+                      seg.flags & (UtunPacket.SYN | UtunPacket.FIN) == 0 {
+                // The client saw a gap: three duplicates and the oldest
+                // segment goes again (fast retransmit).
+                dupAcks += 1
+                if dupAcks == 3 { recovering = true; retransmitLocked() }
+            }
             clientWindow = UInt32(seg.window)
             cond.broadcast()
             if state == .synReceived, seg.ack == sndNxt {
@@ -144,6 +185,7 @@ final class TCPFlow {
                 // it drains. Past the window (a client that ignored it): not
                 // acknowledged, sent again later.
                 let accept = min(seg.payload.count, max(0, TCPFlow.maxWindow - pending.count))
+                if accept < seg.payload.count { pastWindow += 1 }
                 rcvNxt = rcvNxt &+ UInt32(accept)
                 if pending.isEmpty, rfd >= 0 {
                     // Nothing waiting: straight from the segment, only the
@@ -158,6 +200,8 @@ final class TCPFlow {
                 emitLocked(flags: UtunPacket.ACK, payload: [][...])
             } else if seqLT(seg.seq, rcvNxt) {
                 emitLocked(flags: UtunPacket.ACK, payload: [][...])   // dup → re-ACK
+            } else {
+                outOfOrder += 1
             }
         }
 
@@ -197,8 +241,11 @@ final class TCPFlow {
                 let events = (eof ? 0 : Int16(POLLIN)) | (watching ? Int16(POLLOUT) : 0)
                 var fds = [pollfd(fd: events == 0 ? -1 : fd, events: events, revents: 0),
                            pollfd(fd: wakeRead, events: Int16(POLLIN), revents: 0)]
-                let r = poll(&fds, wakeRead >= 0 ? 2 : 1, 1000)
+                let r = poll(&fds, wakeRead >= 0 ? 2 : 1, 250)
                 if r < 0 { if errno == EINTR { continue }; self?.close(); break }
+                // The tail of a transfer, sent with nothing following it:
+                // resent here if it goes unacknowledged.
+                self?.retransmitIfStalled()
                 if r == 0 { continue }
                 if fds[1].revents & Int16(POLLIN) != 0 {
                     var drain = [UInt8](repeating: 0, count: 64)
@@ -219,6 +266,10 @@ final class TCPFlow {
                 } else if n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
                     continue
                 } else {
+                    if TCPFlow.tracing {
+                        let e = errno
+                        FileHandle.standardError.write(Data("[tcpflow] remote end: read \(n) errno \(e) revents \(p.revents)\n".utf8))
+                    }
                     eof = true
                     self?.remoteClosed()   // EOF or error: our FIN; the flow ends once both sides are done
                 }
@@ -302,24 +353,71 @@ final class TCPFlow {
             // Timed: the pending bytes toward the remote keep going out while
             // this waits on the client's window (a bulk flow both ways).
             while state == .established && inFlight() >= clientWindow {
-                if pending.isEmpty { cond.wait(); continue }
-                _ = cond.wait(until: Date().addingTimeInterval(0.05))
-                flushLocked()
+                // Timed either way: a window that stays full may be waiting
+                // on a segment the path lost.
+                _ = cond.wait(until: Date().addingTimeInterval(pending.isEmpty ? 0.1 : 0.05))
+                if !pending.isEmpty { flushLocked() }
+                retransmitIfStalledLocked()
             }
             guard state == .established else { return false }
             let room = Int(clientWindow) - Int(inFlight())
             let n = min(bytes.count - off, mss, max(room, 1))
             emitLocked(flags: UtunPacket.PSH | UtunPacket.ACK, payload: bytes[off..<(off + n)])
+            if unacked.isEmpty { lastProgress = Date() }   // the timer starts with the first byte out
+            unacked.append(contentsOf: bytes[off..<(off + n)])
             sndNxt = sndNxt &+ UInt32(n)
             off += n
         }
         return true
     }
 
+    /// The oldest unacknowledged segment (or our FIN, when only it is
+    /// outstanding) sent again (lock held).
+    private func retransmitLocked() {
+        guard state != .closed else { return }
+        retransmits += 1
+        if !unacked.isEmpty {
+            let n = min(unacked.count, mss)
+            send(UtunPacket.TCPSegment(
+                srcIP: key.dstIP, dstIP: key.srcIP, srcPort: key.dstPort, dstPort: key.srcPort,
+                seq: sndUna, ack: rcvNxt, flags: UtunPacket.PSH | UtunPacket.ACK,
+                window: advertisedWindowLocked(), payload: unacked[0..<n]))
+        } else if finSent, sndUna != sndNxt {
+            send(UtunPacket.TCPSegment(
+                srcIP: key.dstIP, dstIP: key.srcIP, srcPort: key.dstPort, dstPort: key.srcPort,
+                seq: sndNxt &- 1, ack: rcvNxt, flags: UtunPacket.FIN | UtunPacket.ACK,
+                window: advertisedWindowLocked(), payload: [][...]))
+        }
+    }
+
+    /// Nothing acknowledged for a retransmission timeout while something is
+    /// outstanding: the oldest segment again, and the timeout doubled.
+    private func retransmitIfStalledLocked() {
+        guard state == .established || state == .closing, sndUna != sndNxt || !unacked.isEmpty else { return }
+        guard Date().timeIntervalSince(lastProgress) >= rto else { return }
+        recovering = true
+        retransmitLocked()
+        lastProgress = Date()
+        rto = min(rto * 2, TCPFlow.maxRTO)
+    }
+
+    private func retransmitIfStalled() {
+        cond.lock(); defer { cond.unlock() }
+        retransmitIfStalledLocked()
+        if TCPFlow.tracing, Date().timeIntervalSince(lastTrace) >= 5 {
+            lastTrace = Date()
+            FileHandle.standardError.write(Data(("[tcpflow] \(UtunPacket.ipString(key.dstIP)):\(key.dstPort) state=\(state) "
+                + "out=\(sndNxt &- sndUna) unacked=\(unacked.count) win=\(clientWindow) pending=\(pending.count) "
+                + "ooo=\(outOfOrder) pastWin=\(pastWindow) rtx=\(retransmits) rto=\(rto)\n").utf8))
+        }
+    }
+
     private func remoteClosed() {
         cond.lock(); defer { cond.unlock() }
+        if TCPFlow.tracing { traceLocked("the remote side ended") }
         guard state == .established || state == .synReceived, !finSent else { return }
         emitLocked(flags: UtunPacket.FIN | UtunPacket.ACK, payload: [][...])
+        if unacked.isEmpty { lastProgress = Date() }
         sndNxt = sndNxt &+ 1
         finSent = true
         state = .closing
@@ -364,8 +462,15 @@ final class TCPFlow {
             seq: sndNxt, ack: rcvNxt, flags: UtunPacket.RST | UtunPacket.ACK, window: 0, payload: [][...]))
     }
 
+    private func traceLocked(_ what: String) {
+        FileHandle.standardError.write(Data(("[tcpflow] \(UtunPacket.ipString(key.dstIP)):\(key.dstPort) \(what): state=\(state) "
+            + "una=\(sndUna) nxt=\(sndNxt) rcv=\(rcvNxt) unacked=\(unacked.count) win=\(clientWindow) pending=\(pending.count) "
+            + "finSent=\(finSent) clientFin=\(clientFin)" + "\n").utf8))
+    }
+
     private func closeLocked() {
         guard state != .closed else { return }
+        if TCPFlow.tracing { traceLocked("close") }
         state = .closed
         // Shut before the close: the reader thread blocks in read(2) on this
         // fd, and on Linux a close doesn't wake it, so a cut or a RST would
