@@ -151,6 +151,10 @@ the installer, checks its SHA-256 against the feed and runs it silently (the
 installer stops the app, replaces it and starts it again). **Bromure ▸ Check
 for Updates…** asks now.
 
+- Before it runs, the installer must carry a valid Authenticode signature by
+  the publisher that signed the running app: the feed's SHA-256 comes from the
+  same CDN as the installer, so it only catches a damaged download. An unsigned
+  build therefore doesn't update itself.
 - Only a copy installed by the setup updates (not the portable zip), and the
   installer must be on https, on the feed's own host.
 - `BROMURE_CLIENT_UPDATE_FEED` overrides the feed URL; set but empty turns
