@@ -51,7 +51,14 @@ struct SwitchboardTokenTests {
     @Test func theShimPresentsTheTokenFromItsFolderNotItsEnvironment() {
         let s = SessionDisk.switchboardMCPShimScript
         #expect(s.contains("def _token():") && s.contains(".bromure-switchboard-token"))
-        #expect(s.contains("HELLO = HELLO + \" t\" + _TOKEN"))
+        // Through _hello itself, so a Hermes refresh_hello keeps it; inserted
+        // at the module-level HELLO only (an indented copy inside
+        // refresh_hello broke the whole script: IndentationError).
+        #expect(s.contains("return h + \" t\" + _TOKEN if h and _TOKEN else h"))
+        #expect(s.components(separatedBy: "_TOKEN = _token()").count == 2)
+        let lines = s.components(separatedBy: "\n")
+        let at = lines.firstIndex(of: "_TOKEN = _token()")
+        #expect(at != nil, "the token block isn't at module level")
         #expect(!s.contains("environ.get(\"BROMURE_SWITCHBOARD_TOKEN") && !s.contains("sys.argv[2]"))
         // Only the Switchboard's shim carries it.
         #expect(!SessionDisk.delegationMCPShimScript.contains("_token()"))
