@@ -11,6 +11,7 @@ Two listeners on 127.0.0.1, on free ports written to <port-file> as
   Bearer …` and ask for /v1/connections/<id>/relay. What it then sends, as
   the dialer's bytes, depends on how <id> starts:
     banner-         "SSH-2.0-test\\r\\n", then stays open
+    eager-          "SSH-2.0-eager\\r\\n" in the same write as the 101, then stays open
     bulk-           1 MiB of pattern(), in frames of every length encoding
     relay-closes-   "x", and once "echo:x" came back, a close frame (1000)
     sshd-closes-    "bye": the sshd echoes it and closes its connection
@@ -127,8 +128,13 @@ def relay(c):
         return
     cid = parts[-2]
     accept = base64.b64encode(hashlib.sha1((headers["sec-websocket-key"] + GUID).encode()).digest()).decode()
-    c.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-               "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode())
+    upgrade = ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode()
+    if cid.startswith("eager-"):
+        # The dialer's bytes from before the pairing, in the same write as
+        # the 101 (bromure.io's relay flushes its pre-pair buffer at once).
+        upgrade += frame(0x2, b"SSH-2.0-eager\r\n")
+    c.sendall(upgrade)
     log("open %s %s %s" % (cid, path, auth))
     state = {"total": 0}
     threading.Thread(target=dialer, args=(c, cid, state), daemon=True).start()

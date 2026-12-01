@@ -152,8 +152,15 @@ final class NIOWSRelayLink: WSRelayLink, @unchecked Sendable {
                     let config = NIOTypedHTTPClientUpgradeConfiguration<Bool>(
                         upgradeRequestHead: head, upgraders: [upgrader],
                         notUpgradingCompletionHandler: { ch in ch.eventLoop.makeSucceededFuture(false) })
+                    // The relay sends the dialer's bytes from before the
+                    // pairing (the browser's SSH identification and KEXINIT)
+                    // right after the 101, often in the same segment: NIO's
+                    // default drops what follows the response in its read,
+                    // and the session then sat until sshd's login grace.
+                    var pipeline = NIOUpgradableHTTPClientPipelineConfiguration(upgradeConfiguration: config)
+                    pipeline.leftOverBytesStrategy = .forwardBytes
                     let upgraded = try ch.pipeline.syncOperations
-                        .configureUpgradableHTTPClientPipeline(configuration: .init(upgradeConfiguration: config))
+                        .configureUpgradableHTTPClientPipeline(configuration: pipeline)
                     upgraded.whenComplete { result in
                         switch result {
                         case .success(true): self.didUpgrade(ch)

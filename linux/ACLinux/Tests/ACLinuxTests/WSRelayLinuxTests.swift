@@ -104,6 +104,20 @@ struct WSRelayLinuxTests {
         }
     }
 
+    /// What a second user's browser hit on staging: the relay sends the
+    /// dialer's first bytes (its SSH identification, held from before the
+    /// pairing) in the same segment as the 101. They must reach the sshd.
+    @Test("bytes that arrive with the relay's 101 reach the sshd", .enabled(if: hasPython))
+    func eager() async throws {
+        try await Self.withWorld { w in
+            let id = Self.id("eager")
+            try w.join(id)
+            let want = "recv \(id) 20 \(Self.sha(Data("echo:SSH-2.0-eager\r\n".utf8)))"
+            let events = await w.wait { $0.contains(want) }
+            #expect(events != nil, "the bytes sent with the 101 never reached the sshd: \(w.events)")
+        }
+    }
+
     @Test("a megabyte each way arrives whole and in order", .enabled(if: hasPython))
     func bulk() async throws {
         try await Self.withWorld { w in
