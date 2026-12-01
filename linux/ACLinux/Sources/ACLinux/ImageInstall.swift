@@ -68,7 +68,9 @@ public enum ImageInstall {
             var b = o
             b.postinstallSteps = steps ? catalog.linuxBaseImageSteps() : []
             b.downloaded = .init(disk: disk.path, imageUUID: image.uuid, version: image.version)
-            let r = try await InterimBake.bake(b, progress: progress, output: output)
+            var r = try await InterimBake.bake(b, progress: progress, output: output)
+            r.prebuilt = .init(uuid: image.uuid, version: image.version, description: image.description,
+                               steps: b.postinstallSteps.count)
             progress("Base image ready at \(o.outputDir)/base.img (\(image.description))")
             return r
         }

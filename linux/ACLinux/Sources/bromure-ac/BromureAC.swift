@@ -533,7 +533,7 @@ struct Image: AsyncParsableCommand {
                 let r = try await ImageInstall.download(o, store: store, steps: !bake.noAgentCLIs, progress: progress,
                                                         output: { bar.output($0) })
                 bar.finish(ok: true)
-                Bake.report(r, o)
+                print(Self.report(r, o))
             } catch where !downloadOnly && ImageInstall.isDownloadSideFailure(error) {
                 // Only the download's own failures: the postinstall boot's
                 // would fail the bake the same way.
@@ -684,12 +684,14 @@ struct Image: AsyncParsableCommand {
         }
 
         // @port-skip linux-only: see Bake
-        static func report(_ r: InterimBake.Result, _ o: InterimBake.Options) {
-            func mib(_ b: UInt64) -> String { String(format: "%.0f MiB", Double(b) / 1_048_576) }
-            func secs(_ d: Duration) -> String { String(format: "%.0f s", Double(d.components.seconds)) }
-            print("baked \(o.outputDir): kernel \(r.kernelRelease), setup.sh \(secs(r.setup)), total \(secs(r.total)); "
-                  + "base.img \(mib(r.imageBytes)) apparent, \(mib(r.imageAllocatedBytes)) allocated")
+        static func report(_ r: InterimBake.Result, _ o: InterimBake.Options) { print(reportLine(r, o)) }
+
+        static func reportLine(_ r: InterimBake.Result, _ o: InterimBake.Options) -> String {
+            "baked \(o.outputDir): kernel \(r.kernelRelease), setup.sh \(secs(r.setup)), total \(secs(r.total)); "
+                + "base.img \(mib(r.imageBytes)) apparent, \(mib(r.imageAllocatedBytes)) allocated"
         }
+        static func mib(_ b: UInt64) -> String { String(format: "%.0f MiB", Double(b) / 1_048_576) }
+        static func secs(_ d: Duration) -> String { String(format: "%.0f s", Double(d.components.seconds)) }
     }
 }
 
@@ -1273,5 +1275,18 @@ struct Admin: AsyncParsableCommand {
             let r = try MultiUserAdmin.request(name, "POST", "/remote/code", ["minutes": .number(Double(minutes))])
             print("Enrollment code for \(name) (one use, \(minutes) min): \(r?["code"]?.stringValue ?? "?")")
         }
+    }
+}
+
+extension Image.Install {
+    /// The last line of an install: the prebuilt image it downloaded (a
+    /// bake's own line says "baked", which this isn't).
+    // @port-skip linux-only: CLI output
+    static func report(_ r: InterimBake.Result, _ o: InterimBake.Options) -> String {
+        guard let p = r.prebuilt else { return Image.Bake.reportLine(r, o) }
+        let short = p.uuid.prefix(8)
+        return "installed the prebuilt image \(p.version) (\(p.description), \(short)) in \(o.outputDir): "
+            + "kernel \(r.kernelRelease), \(p.steps) postinstall step\(p.steps == 1 ? "" : "s") in \(Image.Bake.secs(r.setup)), "
+            + "total \(Image.Bake.secs(r.total)); base.img \(Image.Bake.mib(r.imageBytes)) apparent, \(Image.Bake.mib(r.imageAllocatedBytes)) allocated"
     }
 }

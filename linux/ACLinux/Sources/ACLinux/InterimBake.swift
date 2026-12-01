@@ -110,6 +110,17 @@ public enum InterimBake {
         public let imageBytes: UInt64
         public let imageAllocatedBytes: UInt64
         public let kernelRelease: String
+        /// The prebuilt image this one was installed from (ImageInstall),
+        /// nil for a local bake.
+        public var prebuilt: Prebuilt? = nil
+
+        public struct Prebuilt: Sendable, Equatable {
+            public let uuid: String
+            public let version: String
+            public let description: String
+            /// The catalog's postinstall steps run on it.
+            public let steps: Int
+        }
     }
 
     /// The package proxy's port on the gateway (any: the switch diverts it).
