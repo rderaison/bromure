@@ -60,7 +60,9 @@ extension SessionDisk {
             .replacingOccurrences(of: "PORT = \(delegationMCPVsockPort)", with: "PORT = \(switchboardMCPVsockPort)")
             .replacingOccurrences(of: "bromure-delegation-mcp", with: "bromure-switchboard-mcp")
             .replacingOccurrences(of: "delegation MCP", with: "switchboard MCP")
-            .replacingOccurrences(of: "HELLO = _hello()\n", with: "HELLO = _hello()\n" + switchboardTokenBlock)
+            // The module-level line only (refresh_hello has indented ones).
+            .replacingOccurrences(of: "\nHELLO = _hello()\ndef refresh_hello():",
+                                  with: "\nHELLO = _hello()\n" + switchboardTokenBlock + "def refresh_hello():")
     }
     /// The Switchboard's token (SwitchboardToken), from its folder: the
     /// pane's directory, else the agent's (the shim inherits its cwd). Never
@@ -87,8 +89,12 @@ extension SessionDisk {
                 pass
         return ""
     _TOKEN = _token()
-    if HELLO and _TOKEN:
-        HELLO = HELLO + " t" + _TOKEN
+    # Every hello carries it, the first and any Hermes refresh_hello rereads.
+    _window_hello = _hello
+    def _hello():
+        h = _window_hello()
+        return h + " t" + _TOKEN if h and _TOKEN else h
+    HELLO = _hello()
 
     """
     static var switchboardMCPConfigJSON: String {
