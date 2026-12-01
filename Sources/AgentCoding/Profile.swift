@@ -5159,7 +5159,8 @@ public final class ProfileStore {
     public func prepareHomeDirectory(for profile: Profile,
                                      terminalDefaults: TerminalAppDefaults,
                                      tokenPlan: SessionTokenPlan? = nil,
-                                     kubeconfigYAML: String? = nil) throws {
+                                     kubeconfigYAML: String? = nil,
+                                     claudePermissionMode: String? = nil) throws {
         let home = homeDirectory(for: profile)
         if !fm.fileExists(atPath: home.path) {
             try fm.createDirectory(
@@ -5171,6 +5172,7 @@ public final class ProfileStore {
         try populateManagedHome(in: home, profile: profile,
                                 tokenPlan: tokenPlan,
                                 kubeconfigYAML: kubeconfigYAML,
+                                claudePermissionMode: claudePermissionMode,
                                 seedMode: false)
     }
 
@@ -5221,6 +5223,7 @@ public final class ProfileStore {
                                      profile: Profile,
                                      tokenPlan: SessionTokenPlan?,
                                      kubeconfigYAML: String?,
+                                     claudePermissionMode: String? = nil,
                                      seedMode: Bool) throws {
         // Managed dotfiles — always rewrite.
         try Self.bashrcContent.write(
@@ -5540,14 +5543,15 @@ public final class ProfileStore {
             try? fm.removeItem(at: claudeSettingsURL)
         }
 
-        // Default Claude Code to the `auto` permission mode so the agent runs
+        // Default Claude Code to a permission mode that runs the agent
         // autonomously inside the disposable VM (the VM + MITM proxy ARE the
-        // sandbox, so per-action prompts are mostly friction here). Seeded into
-        // ~/.claude/settings.json only when `permissions.defaultMode` is unset,
-        // via read-modify-write — so we never clobber the Bedrock `env` written
-        // just above or any other user settings, and a user who later picks a
-        // different mode is respected. Only for workspaces that actually use
-        // Claude Code (primary or additional tool).
+        // sandbox, so per-action prompts are mostly friction here): `auto` on
+        // Anthropic's route, `bypassPermissions` on any other, where auto
+        // mode's classifier can't run (ClaudePermissionMode). Merged into
+        // ~/.claude/settings.json via read-modify-write — so we never clobber
+        // the Bedrock `env` written just above or any other user settings —
+        // and a mode the user picked is respected. Only for workspaces that
+        // actually use Claude Code (primary or additional tool).
         let usesClaude = profile.tool == .claude
             || profile.additionalTools.contains { $0.tool == .claude }
         if usesClaude && !seedMode {
@@ -5558,10 +5562,18 @@ public final class ProfileStore {
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 settings = json
             }
-            // Seed the permission mode only when unset (respect a user change).
+            // The permission mode: auto on Anthropic's route, bypass on any
+            // other (see ClaudePermissionMode); a mode the user chose is kept.
             var perms = settings["permissions"] as? [String: Any] ?? [:]
-            if perms["defaultMode"] == nil {
-                perms["defaultMode"] = "auto"
+            let seededMode = ClaudePermissionMode.reconcile(
+                current: perms["defaultMode"],
+                record: ClaudePermissionMode.readRecord(in: claudeDir),
+                desired: claudePermissionMode ?? ClaudePermissionMode.seeded(for: profile))
+            perms["defaultMode"] = seededMode.mode
+            if seededMode.owned == ClaudePermissionMode.bypass {
+                // What bypass mode's one-time "accept the risk" dialog
+                // writes when accepted (agentd's _preaccept_yolo does the same).
+                settings["skipDangerousModePermissionPrompt"] = true
             }
             // Agent-to-agent traffic (delegate, report, deliver…) is our own
             // MCP to the host; auto mode's guardrails kept blocking it.
@@ -5684,6 +5696,7 @@ public final class ProfileStore {
                                   ofItemAtPath: claudeSettingsURL.path)
             // Recorded once settings.json holds what it describes.
             ClaudeShip.writeOwnedOverrides(ship.owned, reclaimed: reclaim ?? applied, in: claudeDir)
+            ClaudePermissionMode.writeRecord(seededMode.owned, in: claudeDir)
 
             // Pre-approve the session's ANTHROPIC_API_KEY in ~/.claude.json
             // (customApiKeyResponses stores the key's last-20 suffix) so the
@@ -6496,6 +6509,8 @@ public final class ProfileStore {
         // What auto mode's classifier should know about this VM (and the
         // user's own environment): merged into autoMode.environment.
         spec["autoModeEnvironment"] = ClaudeAutoMode.environment(userText: ClaudeAutoMode.userText)
+        // The permission mode for Claude Code's route (ClaudePermissionMode).
+        spec["claudePermissionMode"] = ClaudePermissionMode.seeded(for: profile)
         // /ship and /steward allowed (skillOverrides; see ClaudeShip).
         spec["claudeShip"] = !profile.claudeShipDisabled
         if !profile.claudeShipDisabled, let token = profile.claudeShipReclaimToken {
