@@ -33,6 +33,9 @@ export interface ElectronAPI extends ElectronNetBridge {
   appVersion: string;
   /** The Jenkins build that made this app ('' for a local build). */
   buildID?: string;
+  /** Windows desktop app only: checks the update feed now; the main process
+   *  shows what it found (electron/updater.ts). */
+  checkForUpdates?(): void;
   /** The system-wide network tunnel (Linux desktop app only; absent on
    *  Windows and in the hosted app): the remote's workspace subnet routed
    *  from this machine, each flow carried over the window's SSH. */

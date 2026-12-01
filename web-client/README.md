@@ -140,3 +140,22 @@ docker buildx build --load --build-context tools=../tools -t bcl-builder -f ci/l
 docker cp bcl:/home/node/artifacts ./ci-out && docker rm bcl
 sh ci/linux/smoke-host.sh ./ci-out ./ci-out/smoke      # the .deb for this machine's arch
 ```
+
+## Windows updates
+
+An installed Windows client updates itself the way Bromure Sidecar for Windows
+does (`electron/updater.ts`): two minutes after start, then every 12 hours, it
+reads `https://dl.bromure.io/releases-client-windows/latest.json`; when that
+names a newer version it offers it, and on **Install and Restart** downloads
+the installer, checks its SHA-256 against the feed and runs it silently (the
+installer stops the app, replaces it and starts it again). **Bromure ▸ Check
+for Updates…** asks now.
+
+- Only a copy installed by the setup updates (not the portable zip), and the
+  installer must be on https, on the feed's own host.
+- `BROMURE_CLIENT_UPDATE_FEED` overrides the feed URL; set but empty turns
+  updates off.
+- `scripts/installer-win.sh` writes the feed (`out/latest-<version>.json`,
+  `FEED_BASE` = where the installers are served); `Jenkinsfile.client-windows`
+  with `PUSH_RELEASE` uploads installers and feed (`tools/release-upload.mjs`,
+  products `bromure-client-windows-{x64,arm64,feed}`).

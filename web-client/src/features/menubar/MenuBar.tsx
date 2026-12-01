@@ -94,6 +94,7 @@ export function MenuBar() {
   const menus: { title: string; items: MenuItem[] }[] = [
     { title: 'Bromure', items: [
       { label: 'About Bromure Client', action: about },
+      ...(electron?.checkForUpdates ? [{ label: 'Check for Updates…', action: () => electron!.checkForUpdates!() } as MenuItem] : []),
       { separator: true },
       { label: 'Preferences…', shortcut: shortcut(','), action: () => openSurface('preferences') },
       ...(electron ? [{ separator: true } as MenuItem, { label: 'Quit Bromure Client', shortcut: shortcut('q'), action: () => electron!.windowControl('close') }] : []),

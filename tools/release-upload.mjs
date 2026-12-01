@@ -25,7 +25,7 @@
  *   node tools/release-upload.mjs \
  *        --file .build/release/Bromure-2.6.0.zip \
  *        --version 2.6.0 \
- *        [--product bromure|bromure-ac|bromure-sidecar|bromure-sidecar-windows-{x64,arm64,feed}] \
+ *        [--product bromure|bromure-ac|bromure-sidecar|bromure-sidecar-windows-{x64,arm64,feed}|bromure-client-windows-{x64,arm64,feed}] \
  *        [--channel stable] \
  *        [--min-system-version 14.0] \
  *        [--notes-file release-notes-2.6.0.html]
@@ -72,7 +72,7 @@ function die(msg) {
 
 if (!values.file) die("--file is required");
 if (!values.version) die("--version is required");
-if (!values.product) die("--product is required (one of: bromure, bromure-ac, bromure-sidecar, bromure-sidecar-windows-{x64,arm64,feed})");
+if (!values.product) die("--product is required (one of: bromure, bromure-ac, bromure-sidecar, bromure-sidecar-windows-{x64,arm64,feed}, bromure-client-windows-{x64,arm64,feed})");
 if (!/^\d+\.\d+(\.\d+)?(-[A-Za-z0-9._-]+)?$/.test(values.version)) {
   die(`invalid version string: ${values.version}`);
 }
@@ -120,6 +120,25 @@ const PRODUCT_CONFIG = {
     spacesPrefix: "releases-sidecar-windows",
     apiURL: null,
     latestKey: "releases-sidecar-windows/latest.json",
+  },
+  // Bromure Client for Windows (web-client/, Jenkinsfile.client-windows):
+  // upload only, as the Sidecar's. The installers, each also under a stable
+  // name for the download links, and the update feed the app's updater reads
+  // (web-client/electron/updater.ts: version, url, sha256 per architecture).
+  "bromure-client-windows-x64": {
+    spacesPrefix: "releases-client-windows",
+    apiURL: null,
+    latestKey: "releases-client-windows/BromureClient-x64-setup.exe",
+  },
+  "bromure-client-windows-arm64": {
+    spacesPrefix: "releases-client-windows",
+    apiURL: null,
+    latestKey: "releases-client-windows/BromureClient-arm64-setup.exe",
+  },
+  "bromure-client-windows-feed": {
+    spacesPrefix: "releases-client-windows",
+    apiURL: null,
+    latestKey: "releases-client-windows/latest.json",
   },
 };
 if (!PRODUCT_CONFIG[PRODUCT]) {
