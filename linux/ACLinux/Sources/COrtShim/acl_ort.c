@@ -30,7 +30,11 @@ int acl_ort_load(const char *path, char *err, size_t errlen) {
     pthread_mutex_lock(&load_lock);
     int rc = 0;
     if (api) goto out;
+#ifdef _WIN32
+    void *h = dlopen(path ? path : "onnxruntime.dll", RTLD_NOW | RTLD_LOCAL);
+#else
     void *h = dlopen(path ? path : "libonnxruntime.so.1.23", RTLD_NOW | RTLD_LOCAL);
+#endif
     if (!h) { say(err, errlen, "can't load onnxruntime", dlerror()); rc = -1; goto out; }
     const OrtApiBase *(*base_fn)(void) = (const OrtApiBase *(*)(void))dlsym(h, "OrtGetApiBase");
     if (!base_fn) { say(err, errlen, "not onnxruntime (no OrtGetApiBase)", NULL); dlclose(h); rc = -1; goto out; }
@@ -83,7 +87,23 @@ acl_ort_session *acl_ort_session_create(const char *model_path, int intra_thread
     if (failed(api->CreateSessionOptions(&opt), err, errlen, "session options")) goto fail;
     if (failed(api->SetSessionGraphOptimizationLevel(opt, ORT_ENABLE_ALL), err, errlen, "graph optimisation")) goto fail;
     if (intra_threads > 0 && failed(api->SetIntraOpNumThreads(opt, intra_threads), err, errlen, "threads")) goto fail;
+#ifdef _WIN32
+    /* ORTCHAR_T is wchar_t on Windows: the UTF-8 path widened. */
+    {
+        int n = MultiByteToWideChar(CP_UTF8, 0, model_path, -1, NULL, 0);
+        wchar_t *wpath = n > 0 ? (wchar_t *)malloc(sizeof(wchar_t) * (size_t)n) : NULL;
+        if (!wpath || !MultiByteToWideChar(CP_UTF8, 0, model_path, -1, wpath, n)) {
+            free(wpath);
+            say(err, errlen, "model path", "not UTF-8");
+            goto fail;
+        }
+        OrtStatus *cst = api->CreateSession(env, wpath, opt, &s->session);
+        free(wpath);
+        if (failed(cst, err, errlen, "model")) goto fail;
+    }
+#else
     if (failed(api->CreateSession(env, model_path, opt, &s->session), err, errlen, "model")) goto fail;
+#endif
     api->ReleaseSessionOptions(opt); opt = NULL;
     if (failed(api->GetAllocatorWithDefaultOptions(&al), err, errlen, "allocator")) goto fail;
     size_t n = 0, nout = 0;

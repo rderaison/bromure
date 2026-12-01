@@ -125,10 +125,22 @@ public struct DaemonConfig: Sendable {
     public static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> DaemonConfig {
         let home = env["HOME"] ?? NSHomeDirectory()
         func xdg(_ key: String, _ fallback: String) -> String { env[key].flatMap { $0.isEmpty ? nil : $0 } ?? fallback }
+        #if os(Windows)
+        // The Windows server: everything under %LOCALAPPDATA%\bromure-ac (the
+        // XDG variables still override; the runtime dir stays short for
+        // AF_UNIX's 108-byte socket paths).
+        let local = (env["LOCALAPPDATA"] ?? home + "/AppData/Local").replacingOccurrences(of: "\\", with: "/") + "/bromure-ac"
+        let data = xdg("XDG_DATA_HOME", local + "/share")
+        let stateBase = xdg("XDG_STATE_HOME", local + "/state")
+        let runtimeBase = xdg("XDG_RUNTIME_DIR", local + "/run")
+        #else
         let data = xdg("XDG_DATA_HOME", home + "/.local/share")
+        let stateBase = xdg("XDG_STATE_HOME", home + "/.local/state")
+        let runtimeBase = xdg("XDG_RUNTIME_DIR", "/tmp/bromure-ac-\(getuid())")
+        #endif
         return DaemonConfig(
-            stateDir: xdg("XDG_STATE_HOME", home + "/.local/state") + "/bromure-ac",
-            runtimeDir: xdg("XDG_RUNTIME_DIR", "/tmp/bromure-ac-\(getuid())") + "/bromure-ac",
+            stateDir: stateBase + "/bromure-ac",
+            runtimeDir: runtimeBase + "/bromure-ac",
             imageDir: env["BROMURE_AC_IMAGE"] ?? data + "/bromure-ac/image-amd64",
             agentdPath: env["BROMURE_AGENTD"] ?? data + "/bromure-ac/vm-setup/bromure-agentd.py")
             .with { c in
@@ -1227,9 +1239,12 @@ public actor Daemon {
         guard machine == Self.machineType else {
             return .error(400, "Unknown machine '\(machine)': VMs are Firecracker ('\(Self.machineType)')")
         }
+        #if !os(Windows)
+        // (Windows: HCS, part of the OS; no binary to check.)
         guard FileManager.default.isExecutableFile(atPath: MachineConfig.defaultFirecrackerBinary) else {
             return .error(503, "No Firecracker at \(MachineConfig.defaultFirecrackerBinary) (linux/firecracker/build.sh)")
         }
+        #endif
         let memMiB = Int((body["memoryGB"]?.numberValue ?? 2) * 1024)
         let cpus = Int(body["cpus"]?.numberValue ?? 2)
         let homeGB = body["homeGB"]?.numberValue.map { min(1024, max(8, Int($0))) }

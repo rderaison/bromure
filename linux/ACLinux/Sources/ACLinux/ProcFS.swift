@@ -15,7 +15,7 @@ enum ProcFS {
         var out = Data()
         var buf = [UInt8](repeating: 0, count: 4096)
         while out.count < limit {
-            let n = buf.withUnsafeMutableBytes { Foundation.read(fd, $0.baseAddress, min($0.count, limit - out.count)) }
+            let n = buf.withUnsafeMutableBytes { Glibc.read(fd, $0.baseAddress, min($0.count, limit - out.count)) }
             if n < 0 { if errno == EINTR { continue }; return nil }
             if n == 0 { break }
             out.append(contentsOf: buf[0..<n])

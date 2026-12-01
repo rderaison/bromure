@@ -131,9 +131,19 @@ public struct MachineConfig: Sendable {
     /// A helper the package ships beside bromure-ac (virtiofsd, passt): `env`
     /// when set, else the one beside this executable, else the system's.
     // @port-skip linux-only: helper binaries
+    /// This process's executable (Linux: /proc/self/exe's target).
+    // @port-skip linux-only: helper binaries
+    static var ownExecutable: String? {
+        #if os(Windows)
+        Bundle.main.executablePath?.replacingOccurrences(of: "\\", with: "/")
+        #else
+        try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")
+        #endif
+    }
+
     public static func bundledHelper(_ name: String, env: String, system: String) -> String {
         resolveHelper(name, env: ProcessInfo.processInfo.environment[env],
-                      executable: try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"),
+                      executable: Self.ownExecutable,
                       system: system, isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
     }
 

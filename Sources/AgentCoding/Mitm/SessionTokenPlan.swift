@@ -135,7 +135,7 @@ public struct SessionTokenPlan: Sendable {
     /// stray fake leaking to a third-party host is left alone, not
     /// quietly rewritten with the wrong value). Not on iOS: Bromure Remote
     /// shares this file without the proxy's TokenSwap.
-#if os(macOS) || os(Linux)
+#if os(macOS) || os(Linux) || os(Windows)
     public func tokenMap() -> TokenMap {
         let mapped = entries.map { e in
             TokenMap.Entry(

@@ -3909,6 +3909,11 @@ public final class ProfileStore {
             .appendingPathComponent("control.sock")
     }
 
+    /// The control socket's real path when it can't be reached at
+    /// `controlSocketURL` (the Windows server: Linux symlinks it there, and
+    /// Windows can't without privileges). nil everywhere else.
+    nonisolated(unsafe) public static var controlSocketPathOverride: String?
+
     /// Where the templated "default profile" (Bromure → Preferences…)
     /// is persisted. Sits next to the profiles dir, not inside it, so
     /// `loadAll()` doesn't surface it as a real profile in the picker.

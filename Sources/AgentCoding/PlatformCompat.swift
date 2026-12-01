@@ -21,18 +21,19 @@ func threadAutoreleasepool<T>(_ body: () throws -> T) rethrows -> T {
 #endif
 }
 
-/// An IPv4 TCP socket: SOCK_STREAM is an Int32 in Darwin, an enum in Glibc.
+/// An IPv4 TCP socket: SOCK_STREAM is an Int32 in Darwin, an enum in Glibc
+/// (and in the Windows server's Glibc layer).
 func tcpSocket() -> Int32 {
-#if os(Linux)
+#if os(Linux) || os(Windows)
     socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
 #else
     socket(AF_INET, SOCK_STREAM, 0)
 #endif
 }
 
-/// BSD's sockaddr_in starts with its length; Linux's has no such field.
+/// BSD's sockaddr_in starts with its length; Linux's and Winsock's have no such field.
 func setSockaddrLength(_ addr: inout sockaddr_in) {
-#if !os(Linux)
+#if !os(Linux) && !os(Windows)
     addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
 #endif
 }

@@ -55,7 +55,7 @@ public enum OnePasswordCLI {
     /// shells out to `op`, which doesn't exist on iOS — clients only ever carry
     /// the reference (`reference(in:)` above), never the secret. (A Linux
     /// server is a host too.)
-    #if os(macOS) || os(Linux)
+    #if os(macOS) || os(Linux) || os(Windows)
     public static func read(_ ref: String) async throws -> String {
         guard let op = locate() else { throw OpError.notInstalled }
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Swift.Error>) in

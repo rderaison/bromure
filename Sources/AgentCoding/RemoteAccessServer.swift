@@ -11,8 +11,8 @@ import SandboxEngine
 
 // MARK: - Remote access (optional embedded SSH server)
 
-/// The TCP keepalive idle-time option: TCP_KEEPALIVE on Darwin, TCP_KEEPIDLE on Linux.
-#if os(Linux)
+/// The TCP keepalive idle-time option: TCP_KEEPALIVE on Darwin, TCP_KEEPIDLE on Linux (and Windows).
+#if os(Linux) || os(Windows)
 private let tcpKeepIdle = TCP_KEEPIDLE
 #else
 private let tcpKeepIdle = TCP_KEEPALIVE
@@ -184,7 +184,7 @@ final class RemoteAccessServer {
         let exe = Bundle.main.executableURL?.path ?? CommandLine.arguments[0]
         let user = NSUserName()
         // Fat clients bridge to this owner-only control socket over SSH.
-        let controlSocketPath = ProfileStore().controlSocketURL.path
+        let controlSocketPath = ProfileStore.controlSocketPathOverride ?? ProfileStore().controlSocketURL.path
         let forwardResolver = self.forwardResolver
         let udpForwardResolver = self.udpForwardResolver
         let browserMCPResolver = self.browserMCPResolver

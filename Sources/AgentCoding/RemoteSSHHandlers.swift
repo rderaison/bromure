@@ -1012,8 +1012,8 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     // MARK: PTY child
 
-    #if os(Linux)
-    /// The Linux server's counterpart of the passthrough above: the menu
+    #if os(Linux) || os(Windows)
+    /// The Linux (and Windows) server's counterpart of the passthrough above: the menu
     /// drives the daemon this SSH server runs in (its own control socket,
     /// named outright), with that daemon's state and data dirs.
     // @port-skip linux-only: the menu's environment on the Linux server

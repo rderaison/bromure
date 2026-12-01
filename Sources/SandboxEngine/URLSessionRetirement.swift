@@ -14,7 +14,7 @@ import FoundationNetworking
 /// never gets there; curl closes the idle connection itself when the server
 /// drops it. Requests a long-lived owner makes should share one session instead.
 public enum URLSessionRetirement {
-    #if os(Linux)
+    #if os(Linux) || os(Windows)
     private static let lock = NSLock()
     nonisolated(unsafe) private static var retired: [URLSession] = []
     #endif
@@ -24,7 +24,7 @@ public enum URLSessionRetirement {
         keepAlive(session)
     }
 
-    #if os(Linux)
+    #if os(Linux) || os(Windows)
     private static func keepAlive(_ session: URLSession) {
         lock.lock(); retired.append(session); lock.unlock()
     }

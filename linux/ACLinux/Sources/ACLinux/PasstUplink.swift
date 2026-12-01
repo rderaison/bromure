@@ -56,7 +56,14 @@ public final class PasstUplink: Uplink {
         /// BROMURE_PASST, else the package's beside bromure-ac
         /// (linux/passt/build.sh: Ubuntu 24.04's passt refuses
         /// --map-host-loopback and the rest of arguments()), else the system's.
+        #if os(Windows)
+        /// Windows: gvproxy (gvisor-tap-vsock), the rootless userspace NAT
+        /// Podman uses there, in passt's place: BROMURE_PASST, else
+        /// gvproxy.exe beside bromure-ac.exe.
+        public var binary = MachineConfig.bundledHelper("gvproxy.exe", env: "BROMURE_PASST", system: "gvproxy.exe")
+        #else
         public var binary = MachineConfig.bundledHelper("passt", env: "BROMURE_PASST", system: "/usr/bin/passt")
+        #endif
         /// Diagnosis: write every frame passt sees to this pcap (`--pcap`).
         /// (`--log-file` can't be used: Ubuntu's AppArmor profile for passt
         /// denies the read it needs, and passt exits.)
@@ -74,6 +81,19 @@ public final class PasstUplink: Uplink {
         /// inbound forwards, which are off; it is the subnet's .2.
         // @port-skip linux-only: passt configuration
         public func arguments() -> [String] {
+            #if os(Windows)
+            // gvproxy on its stdin (the socket, as passt's --fd 0), the
+            // same subnet and gateway, no SSH forward of its own (-ssh-port -1).
+            let parts = gateway.split(separator: ".").compactMap { UInt32($0) }
+            let ip = parts.count == 4 ? parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3] : 0
+            let mask: UInt32 = prefixLength == 0 ? 0 : ~UInt32(0) << UInt32(32 - prefixLength)
+            let net = ip & mask
+            let subnet = "\(net >> 24).\(net >> 16 & 255).\(net >> 8 & 255).\(net & 255)/\(prefixLength)"
+            var g = ["-listen-stdio", "stdio://", "-subnet", subnet, "-gatewayIP", gateway,
+                     "-mtu", String(min(mtu, 65_000)), "-ssh-port", "-1"]
+            if let pcapPath { g += ["-pcap", pcapPath] }
+            return g
+            #else
             let parts = gateway.split(separator: ".").compactMap { UInt8($0) }
             let guest = parts.count == 4 ? "\(parts[0]).\(parts[1]).\(parts[2]).\(parts[3] &+ 1)" : gateway
             var a = ["--foreground", "--fd", "0",
@@ -88,6 +108,7 @@ public final class PasstUplink: Uplink {
             if let outboundInterface { a += ["--outbound-if4", outboundInterface] }
             if let pcapPath { a += ["--pcap", pcapPath] }
             return a
+            #endif
         }
     }
 

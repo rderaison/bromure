@@ -107,7 +107,7 @@ public final class CuttableFDs: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard open else { return }
         open = false
-        for fd in fds { _ = Foundation.close(fd) }
+        for fd in fds { fdClose(fd) }
     }
 }
 

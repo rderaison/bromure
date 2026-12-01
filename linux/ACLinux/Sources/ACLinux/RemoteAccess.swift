@@ -112,6 +112,11 @@ extension Daemon {
     /// /run/bromure-ac/sock/<user>.sock).
     // @port-skip linux-only: Linux daemon layout
     static func linkControlSocket(_ config: DaemonConfig) {
+        #if os(Windows)
+        // No symlink without privileges: the shared code is told the path.
+        ProfileStore.controlSocketPathOverride = config.controlSocketPath
+        return
+        #endif
         let local = config.stateDir + "/control.sock"
         if (try? FileManager.default.destinationOfSymbolicLink(atPath: local)) != config.controlSocketPath {
             unlink(local)
@@ -124,6 +129,12 @@ extension Daemon {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if (try? fm.destinationOfSymbolicLink(atPath: runtime)) == state { return }
+        #if os(Windows)
+        // Already the junction (lstat reports one as a link): never removed,
+        // as removing could reach through it into the state directory.
+        var lst = stat()
+        if lstat(runtime, &lst) == 0, (lst.st_mode & S_IFMT) == S_IFLNK { return }
+        #endif
         // A real directory left from before (keys made there): keep its
         // files unless the state dir has them already.
         var isDir: ObjCBool = false
@@ -133,7 +144,19 @@ extension Daemon {
             }
         }
         try? fm.removeItem(atPath: runtime)
+        #if os(Windows)
+        // A directory junction: Windows' unprivileged stand-in for a directory symlink.
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: (ProcessInfo.processInfo.environment["ComSpec"] ?? #"C:\Windows\System32\cmd.exe"#))
+        p.arguments = ["/c", "mklink", "/J", runtime.replacingOccurrences(of: "/", with: "\\"),
+                       state.replacingOccurrences(of: "/", with: "\\")]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
+        #else
         try? fm.createSymbolicLink(atPath: runtime, withDestinationPath: state)
+        #endif
     }
 
     /// `POST /remote/code {"minutes"?}`: a one-time enrollment code a fat

@@ -265,6 +265,17 @@ final class ControlConnection: ChannelInboundHandler, @unchecked Sendable {
     /// SO_PEERCRED: only the allowed uids get an answer.
     // @port-skip linux-only: peer credential check (macOS has none)
     func channelActive(context: ChannelHandlerContext) {
+        #if os(Windows)
+        // Winsock has no SO_PEERCRED (and NIO doesn't expose the socket for
+        // SIO_AF_UNIX_GETPEERPID). The gate is the socket file's ACL instead:
+        // connecting to an AF_UNIX socket takes write access to its file, and
+        // the runtime dir it's in is this user's and SYSTEM's alone
+        // (SecureDir's protected DACL), as Linux's file mode gates it there.
+        authorized = true
+        process(context)
+        context.fireChannelActive()
+        return
+        #endif
         guard let provider = context.channel as? SocketOptionProvider else { context.close(promise: nil); return }
         let peers = self.peers
         let bound = NIOLoopBound((self, context), eventLoop: context.eventLoop)
@@ -477,6 +488,15 @@ public struct ControlClient: Sendable {
     // partial: refuses a socket that isn't this user's, or a listener that is neither this user nor root
     // @port ControlClient.static connect(to: String) h=31ae0b2cf2981fe9 @53294cad
     static func connect(to path: String) throws -> Int32 {
+        #if os(Windows)
+        // No O_PATH or /proc/self/fd: the path is checked, then connected.
+        // Nothing can be swapped in between: the runtime dir is this user's
+        // alone (SecureDir's protected DACL), not a shared /tmp.
+        var st = stat()
+        guard stat(path, &st) == 0 else { throw ClientError.connect(path, errno) }
+        guard (st.st_mode & S_IFMT) == S_IFSOCK else { throw ClientError.untrusted(path, "not a socket") }
+        let target = path
+        #else
         // O_PATH (010000000 on Linux; not in the Swift Glibc module).
         let pinned = Glibc.open(path, Int32(0o10000000) | O_CLOEXEC)
         guard pinned >= 0 else { throw ClientError.connect(path, errno) }
@@ -488,6 +508,7 @@ public struct ControlClient: Sendable {
             throw ClientError.untrusted(path, "owned by uid \(st.st_uid), not this user")
         }
         let target = "/proc/self/fd/\(pinned)"
+        #endif
         let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
         guard fd >= 0 else { throw ClientError.connect(path, errno) }
         var addr = sockaddr_un()

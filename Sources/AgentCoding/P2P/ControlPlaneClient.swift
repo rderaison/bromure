@@ -225,6 +225,8 @@ struct ControlPlaneClient {
         return "bromure-ac/\(version) (macOS \(os))"
         #elseif os(Linux)
         return "bromure-ac/\(version) (linux \(os))"   // the Linux server; \(os) is its kernel's
+        #elseif os(Windows)
+        return "bromure-ac/\(version) (windows \(os))" // the Windows server
         #else
         return "bromure-remote/\(version) (\(os))"
         #endif

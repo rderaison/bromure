@@ -191,7 +191,7 @@ final class SubscriptionStoreFile<File: Codable> {
     private static func stamp(_ st: stat) -> Stamp {
         let mtime = statModificationTime(st)
         return Stamp(dev: Int64(st.st_dev), ino: UInt64(st.st_ino), size: Int64(st.st_size),
-                     mtimeSec: mtime.tv_sec, mtimeNsec: mtime.tv_nsec)
+                     mtimeSec: Int(mtime.tv_sec), mtimeNsec: Int(mtime.tv_nsec))
     }
 
     // MARK: Write
