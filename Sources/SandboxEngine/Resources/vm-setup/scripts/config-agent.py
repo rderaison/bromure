@@ -331,11 +331,25 @@ def write_chrome_extension_forcelist(ext_paths):
           "under Chrome", file=sys.stderr)
 
 
+CHROME_BINARY = "google-chrome-stable"
+BRAVE_BINARY = "brave-browser"
+
+
 def browser_binary(cfg):
-    """The browser binary this session launches. Both are baked into the
-    image; the host sends "chrome" for profiles that picked official
-    Google Chrome, absent/anything-else means Chromium."""
-    return "google-chrome-stable" if cfg.get("browser") == "chrome" else "chromium-browser"
+    """The browser binary this session launches. All are baked into the
+    image (Chromium natively, Chrome and Brave by catalog postinstall
+    steps); the host sends "chrome" or "brave" for profiles that picked
+    those, absent/anything-else means Chromium."""
+    return {"chrome": CHROME_BINARY, "brave": BRAVE_BINARY}.get(
+        cfg.get("browser"), "chromium-browser")
+
+
+def is_branded_browser(cfg):
+    """Google Chrome or Brave — vendor builds that, unlike Chromium,
+    ignore --load-extension (extensions are force-installed by policy)
+    and that get an explicit non-default --user-data-dir so remote
+    debugging always binds."""
+    return browser_binary(cfg) in (CHROME_BINARY, BRAVE_BINARY)
 
 
 LINUX_USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -410,8 +424,9 @@ def browser_identity(cfg, ua):
             m = re.search(r"\bChrome/(\d+)\.", ua)
             if m:
                 identity["majorVersion"] = int(m.group(1))
-            identity["brands"] = (["Chromium", "Google Chrome"]
-                                  if browser_binary(cfg) == "google-chrome-stable" else ["Chromium"])
+            identity["brands"] = {CHROME_BINARY: ["Chromium", "Google Chrome"],
+                                  BRAVE_BINARY: ["Chromium", "Brave"]}.get(
+                                      browser_binary(cfg), ["Chromium"])
             return identity
     return None
 
@@ -597,10 +612,11 @@ def write_chrome_env(cfg):
     if cfg.get("mtls") and cfg.get("corporateGuard"):
         extensions.append("/opt/bromure/extensions/corporate-guard")
     if extensions:
-        if browser_binary(cfg) == "google-chrome-stable":
+        if is_branded_browser(cfg):
             # Branded Chrome ignores --load-extension entirely (the
             # DisableLoadExtensionCommandLineSwitch escape hatch was
-            # removed by Chrome 151). Force-install the same extensions
+            # removed by Chrome 151); Brave follows upstream there, so it
+            # takes the same route. Force-install the same extensions
             # from their bake-time CRXs via enterprise policy instead;
             # write_chrome_extension_forcelist maps each to its signed
             # .crx + file:// update manifest.
@@ -617,7 +633,7 @@ def write_chrome_env(cfg):
     if profile_dir:
         extra_flags.append(f"--user-data-dir={profile_dir}")
         enable_features.append("WebAuthenticationNewPasskeyUI")
-    elif browser_binary(cfg) == "google-chrome-stable":
+    elif is_branded_browser(cfg):
         # Branded Google Chrome (unlike Chromium) refuses to open the
         # --remote-debugging-port on the DEFAULT data directory — it logs
         # "DevTools remote debugging requires a non-default data
@@ -626,7 +642,9 @@ def write_chrome_env(cfg):
         # (non-persistent) profile normally gets no --user-data-dir, so
         # point Chrome at an explicit non-default dir. It lives only for
         # the VM's lifetime; seed_browser_data_dir() below copies the
-        # baked Preferences into it.
+        # baked Preferences into it. Brave gets the same dir: it also
+        # keeps the session's Preferences seeding independent of Brave's
+        # own default (~/.config/BraveSoftware/Brave-Browser).
         extra_flags.append(f"--user-data-dir={EPHEMERAL_CHROME_DIR}")
     if cfg.get("restoreSession"):
         extra_flags.append("--restore-last-session")
@@ -771,7 +789,7 @@ def write_chrome_env(cfg):
     lines.append(f"export LC_ALL={sh_escape(f'{locale}.UTF-8')}")
     lines.append(f"export LANGUAGE={sh_escape(base_lang)}")
 
-    # Which browser binary xinitrc launches (Chromium or Google Chrome).
+    # Which browser binary xinitrc launches (Chromium, Google Chrome or Brave).
     lines.append(f"BROWSER_BIN={browser_binary(cfg)}")
 
     # User-Agent. Passed as its own var (not folded into EXTRA_FLAGS, whose
@@ -1510,6 +1528,24 @@ def write_openvpn_config(cfg, ovpn_config):
             pass
 
 
+# Brave-only enterprise policies (/etc/brave is a symlink to
+# /etc/chromium, so Brave reads the same managed dir). Tor windows would
+# route around Bromure's proxy, DNS filtering and VPN egress, so they are
+# off; the crypto wallet, Rewards, Brave VPN, Leo and Brave's telemetry
+# pings are switched off too — a disposable session has no use for them.
+# Brave Shields stays on (it works alongside Bromure's ad blocking).
+BRAVE_POLICY = {
+    "TorDisabled": True,
+    "BraveRewardsDisabled": True,
+    "BraveWalletDisabled": True,
+    "BraveVPNDisabled": True,
+    "BraveAIChatEnabled": False,
+    "BraveP3AEnabled": False,
+    "BraveStatsPingEnabled": False,
+    "BraveWebDiscoveryEnabled": False,
+}
+
+
 def write_dynamic_policy(cfg):
     """Write session-specific Chrome enterprise policy (media capture, WebRTC)."""
     policy = {}
@@ -1562,7 +1598,7 @@ def write_dynamic_policy(cfg):
     # host UI steers the profile to Chrome before sending the token, and
     # the gate here keeps a stray token from landing in a Chromium
     # session's policies.
-    if cfg.get("chromeEnrollmentToken") and browser_binary(cfg) == "google-chrome-stable":
+    if cfg.get("chromeEnrollmentToken") and browser_binary(cfg) == CHROME_BINARY:
         # On Linux the CBCM controller does NOT read this from managed
         # policy JSON (that path is Windows-registry/Mac-plist only) — it
         # wants a dedicated plain-text file, and without it enrollment is
@@ -1575,6 +1611,9 @@ def write_dynamic_policy(cfg):
         os.makedirs(enroll_dir, exist_ok=True)
         with open(os.path.join(enroll_dir, "CloudManagementEnrollmentToken"), "w") as f:
             f.write(cfg["chromeEnrollmentToken"])
+
+    if browser_binary(cfg) == BRAVE_BINARY:
+        policy.update(BRAVE_POLICY)
 
     policy_path = "/etc/chromium/policies/managed/session.json"
     os.makedirs(os.path.dirname(policy_path), exist_ok=True)
@@ -2009,7 +2048,7 @@ def configure_services(cfg, ca_count):
     # ephemeral Chrome sessions use the non-default dir we point Chrome at
     # so remote debugging works (see the --user-data-dir logic above).
     profile_dir = cfg.get("profileDir")
-    if not profile_dir and browser_binary(cfg) == "google-chrome-stable":
+    if not profile_dir and is_branded_browser(cfg):
         profile_dir = EPHEMERAL_CHROME_DIR
     if profile_dir:
         prefs_dir = f"{profile_dir}/Default"

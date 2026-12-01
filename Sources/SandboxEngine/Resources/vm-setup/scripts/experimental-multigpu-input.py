@@ -144,7 +144,7 @@ class XInput:
                     if ptr:
                         names.append(C.string_at(ptr).lower())
                         self.x.XFree(ptr)
-                if any(b'chromium' in name or b'google-chrome' in name for name in names):
+                if any(b'chromium' in name or b'google-chrome' in name or b'brave' in name for name in names):
                     attributes = WindowAttributes()
                     if self.x.XGetWindowAttributes(self.display, window, C.byref(attributes)) and \
                             attributes.map_state == 2 and attributes.root == self.roots[screen]:

@@ -726,7 +726,7 @@
 "Managed browsing requires Google Chrome" = "Verwaltetes Browsen erfordert Google Chrome";
 "Switch to Google Chrome" = "Zu Google Chrome wechseln";
 "Google Workspace can only manage the Google Chrome browser. Switch this profile to Google Chrome to use the enrollment token." = "Google Workspace kann nur den Google Chrome-Browser verwalten. Stellen Sie dieses Profil auf Google Chrome um, um das Registrierungstoken zu verwenden.";
-"Google Workspace can only manage the Google Chrome browser, and this profile’s saved browsing data was created by Chromium. Delete the profile data in General settings first, then switch the browser to Google Chrome." = "Google Workspace kann nur den Google Chrome-Browser verwalten, und die gespeicherten Browserdaten dieses Profils wurden von Chromium erstellt. Löschen Sie zuerst die Profildaten in den allgemeinen Einstellungen und wechseln Sie dann zu Google Chrome.";
+"Google Workspace can only manage the Google Chrome browser, and this profile’s saved browsing data was created by %@. Delete the profile data in General settings first, then switch the browser to Google Chrome." = "Google Workspace kann nur den Google Chrome-Browser verwalten, und die gespeicherten Browserdaten dieses Profils wurden von %@ erstellt. Löschen Sie zuerst die Profildaten in den allgemeinen Einstellungen und wechseln Sie dann zu Google Chrome.";
 "OK" = "OK";
 
 /* Stale-base-image refresh prompt */

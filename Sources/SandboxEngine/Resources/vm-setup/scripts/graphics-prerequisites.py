@@ -18,7 +18,7 @@ import sysconfig
 PACKAGES = (
     "libgl1-mesa-dri", "mesa-libgallium", "libegl-mesa0", "libglx-mesa0",
     "libgbm1", "libegl1", "libgles2", "mesa-utils", "libxss1", "chromium",
-    "google-chrome-stable", "mesa-va-drivers", "libva2", "libva-drm2", "vainfo",
+    "google-chrome-stable", "brave-browser", "mesa-va-drivers", "libva2", "libva-drm2", "vainfo",
 )
 LIBRARIES = (
     "libEGL.so.1", "libEGL_mesa.so.0", "libGLESv2.so.2",
@@ -220,7 +220,7 @@ def collect_report(browser):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--browser", choices=("chromium-browser", "google-chrome-stable"),
+    parser.add_argument("--browser", choices=("chromium-browser", "google-chrome-stable", "brave-browser"),
                         default="chromium-browser")
     parser.add_argument("--require-ready", action="store_true")
     args = parser.parse_args()

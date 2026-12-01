@@ -135,6 +135,21 @@ struct ProfileSettingsTests {
         #expect(!restored.toVMConfig().enableMetalRenderer)
     }
 
+    @Test("Brave browser choice round-trips and reaches the VM config")
+    func braveBrowserChoice() throws {
+        #expect(BrowserChoice.allCases == [.chromium, .chrome, .brave])
+        #expect(BrowserChoice.brave.displayName == "Brave")
+        var s = ProfileSettings()
+        #expect(s.browser == .chromium)
+        s.browser = .brave
+        let restored = try JSONDecoder().decode(ProfileSettings.self, from: JSONEncoder().encode(s))
+        #expect(restored.browser == .brave)
+        #expect(restored.toVMConfig().browser == .brave)
+        // Enrollment is Chrome-only: a Brave profile never sends the token.
+        s.chromeEnrollmentToken = "token"
+        #expect(s.toVMConfig().chromeEnrollmentToken == nil)
+    }
+
     @Test("hasProxy requires both host and port")
     func hasProxy() {
         var s = ProfileSettings()

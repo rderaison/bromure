@@ -149,7 +149,7 @@ def browser_command(values, device, profiles):
         else:
             retained.append(arg)
     binary = values.get('BROWSER_BIN') or 'chromium-browser'
-    if binary not in ('chromium-browser', 'chromium', 'google-chrome-stable'):
+    if binary not in ('chromium-browser', 'chromium', 'google-chrome-stable', 'brave-browser'):
         raise ValueError('unsupported browser binary')
     command = [binary, '--no-first-run', '--no-default-browser-check', '--disable-pings',
                '--start-maximized', '--disable-vulkan', '--font-render-hinting=none', *retained,

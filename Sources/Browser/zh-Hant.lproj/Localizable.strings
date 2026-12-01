@@ -726,7 +726,7 @@
 "Managed browsing requires Google Chrome" = "受管理的瀏覽需要 Google Chrome";
 "Switch to Google Chrome" = "切換至 Google Chrome";
 "Google Workspace can only manage the Google Chrome browser. Switch this profile to Google Chrome to use the enrollment token." = "Google Workspace 只能管理 Google Chrome 瀏覽器。若要使用註冊權杖,請將此設定檔切換至 Google Chrome。";
-"Google Workspace can only manage the Google Chrome browser, and this profile’s saved browsing data was created by Chromium. Delete the profile data in General settings first, then switch the browser to Google Chrome." = "Google Workspace 只能管理 Google Chrome 瀏覽器,而此設定檔儲存的瀏覽資料由 Chromium 建立。請先在「一般」設定中刪除設定檔資料,再將瀏覽器切換至 Google Chrome。";
+"Google Workspace can only manage the Google Chrome browser, and this profile’s saved browsing data was created by %@. Delete the profile data in General settings first, then switch the browser to Google Chrome." = "Google Workspace 只能管理 Google Chrome 瀏覽器,而此設定檔儲存的瀏覽資料由 %@ 建立。請先在「一般」設定中刪除設定檔資料,再將瀏覽器切換至 Google Chrome。";
 "OK" = "好";
 
 /* Stale-base-image refresh prompt */

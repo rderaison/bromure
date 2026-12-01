@@ -55,7 +55,7 @@ CDP_PORT = int(os.environ.get("BROMURE_IDENTITY_CDP_PORT", "9222"))
 
 PAGE_TYPES = ("page", "iframe")
 WORKER_TYPES = ("worker", "shared_worker", "service_worker")
-BRAND_NAMES = ("Chromium", "Google Chrome")
+BRAND_NAMES = ("Chromium", "Google Chrome", "Brave")
 
 
 def log(msg):
@@ -116,7 +116,7 @@ def user_agent_metadata(identity, native):
     brands = [dict(b) for b in native.get("brands") or []]
     full = [dict(b) for b in native.get("fullVersionList") or []]
     # The real brands this browser carries ("Chromium", plus "Google Chrome"
-    # for Chrome). A list missing one — unreadable, or headless — is rebuilt
+    # for Chrome or "Brave" for Brave). A list missing one — unreadable, or headless — is rebuilt
     # the way Chromium builds it.
     wanted = identity.get("brands") or ["Chromium"]
     have = sorted(b.get("brand") for b in brands if b.get("brand") in BRAND_NAMES)

@@ -6139,11 +6139,12 @@ struct VerifyImage: ParsableCommand {
 /// holds linux-base.img + vmlinuz + initrd; postinstall and the session
 /// boots write into it, the publish script keeps the pristine originals):
 ///
-///   1. Apply the bundled browser-img-catalog postinstall steps (WARP +
-///      Google Chrome) with the exact code end-user installs run — the
-///      published catalog carries these same steps.
+///   1. Apply the bundled browser-img-catalog postinstall steps (WARP,
+///      Google Chrome, Brave) with the exact code end-user installs run —
+///      the published catalog carries these same steps.
 ///   2. Boot a real session (VMPool → claim, the same path a browser window
-///      takes) with a default profile on Chromium, then again on Chrome.
+///      takes) with a default profile on Chromium, then again on Chrome and
+///      on Brave.
 ///      Each must bring its browser up: the guest DevTools endpoint
 ///      (127.0.0.1:9222, always on) has to answer, be served by the expected
 ///      binary, and list at least one page target — i.e. a window with a
@@ -6151,7 +6152,7 @@ struct VerifyImage: ParsableCommand {
 struct VerifyBrowsers: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "verify-browsers",
-        abstract: "Publish gate: postinstall Chrome onto a disposable copy of a browser image, then boot a Chromium session and a Chrome session and require each browser to come up."
+        abstract: "Publish gate: postinstall Chrome and Brave onto a disposable copy of a browser image, then boot a Chromium, a Chrome and a Brave session and require each browser to come up."
     )
 
     @Option(name: .long,
@@ -6161,12 +6162,12 @@ struct VerifyBrowsers: ParsableCommand {
     @Option(name: .long, help: "Seconds to wait for each browser to come up once its session is claimed.")
     var browserTimeout: Int = 180
 
-    @Flag(name: .long, help: "Skip the catalog postinstall (the image already carries Chrome).")
+    @Flag(name: .long, help: "Skip the catalog postinstall (the image already carries Chrome and Brave).")
     var skipPostinstall = false
 
     @Option(name: .long, parsing: .upToNextOption,
-            help: "Browsers to check: chromium, chrome. Default: both.")
-    var browsers: [String] = ["chromium", "chrome"]
+            help: "Browsers to check: chromium, chrome, brave. Default: all three.")
+    var browsers: [String] = BrowserChoice.allCases.map(\.rawValue)
 
     func run() throws {
         let dirURL = URL(fileURLWithPath: dir, isDirectory: true)
@@ -6183,7 +6184,7 @@ struct VerifyBrowsers: ParsableCommand {
         }
         let choices = try browsers.map { name -> BrowserChoice in
             guard let c = BrowserChoice(rawValue: name) else {
-                throw ValidationError("unknown browser '\(name)' (expected chromium or chrome)")
+                throw ValidationError("unknown browser '\(name)' (expected chromium, chrome or brave)")
             }
             return c
         }
@@ -6217,7 +6218,7 @@ struct VerifyBrowsers: ParsableCommand {
         FileHandle.standardError.write(Data("[verify-browsers] \(msg)\n".utf8))
     }
 
-    /// Step 1 — the catalog postinstall (WARP + Google Chrome), applied with
+    /// Step 1 — the catalog postinstall (WARP, Google Chrome, Brave), applied with
     /// `applyPostinstallSteps` — the same routine a running install uses
     /// when the published catalog gains a step. A failing step (e.g. Chrome's
     /// apt fetch) throws and fails the gate here, before anything is uploaded.
@@ -6297,9 +6298,13 @@ struct VerifyBrowsers: ParsableCommand {
         // Guest-side probe, typed into the root shell on hvc0. One line so
         // the serial echo can't split it; `${M}` so the echoed input never
         // contains the literal marker; --noproxy so a proxy env can't
-        // divert the loopback fetch.
+        // divert the loopback fetch. The browser is the first process with
+        // the DevTools flag that isn't a shell: Brave's launcher script runs
+        // the browser as a child (`"$HERE/brave" "$@" || true`) instead of
+        // exec'ing it as Chrome's does, so a bash process with the same
+        // command line outlives the launch.
         let loops = max(1, Int(timeout))
-        let probe = #"M=BROMURE_VERIFY_BROWSER; for i in $(seq 1 \#(loops)); do J=$(curl -s -m 2 --noproxy '*' http://127.0.0.1:9222/json/version 2>/dev/null); if [ -n "$J" ]; then P=$(pgrep -o -f -- --remote-debugging-port=9222); N=$(curl -s -m 2 --noproxy '*' http://127.0.0.1:9222/json/list 2>/dev/null | grep -c '"type": *"page"'); echo "${M} exe=$(readlink -f /proc/$P/exe) pid=$P pages=$N product=$(printf '%s' "$J" | tr -d '\r\n' | sed -n 's/.*"Browser": *"\([^"]*\)".*/\1/p')"; break; fi; sleep 1; done; echo "${M}_END""# + "\n"
+        let probe = #"M=BROMURE_VERIFY_BROWSER; for i in $(seq 1 \#(loops)); do J=$(curl -s -m 2 --noproxy '*' http://127.0.0.1:9222/json/version 2>/dev/null); if [ -n "$J" ]; then P=; for Q in $(pgrep -f -- --remote-debugging-port=9222); do case "$(readlink -f /proc/$Q/exe)" in */bash|*/sh|*/dash) ;; *) P=$Q; break;; esac; done; N=$(curl -s -m 2 --noproxy '*' http://127.0.0.1:9222/json/list 2>/dev/null | grep -c '"type": *"page"'); echo "${M} exe=$(readlink -f /proc/$P/exe) pid=$P pages=$N product=$(printf '%s' "$J" | tr -d '\r\n' | sed -n 's/.*"Browser": *"\([^"]*\)".*/\1/p')"; break; fi; sleep 1; done; echo "${M}_END""# + "\n"
         warm.serialInput.fileHandleForWriting.write(Data(probe.utf8))
 
         // Wait for the guest's report — or its END sentinel, the host
@@ -6334,6 +6339,7 @@ struct VerifyBrowsers: ParsableCommand {
         let expectedNeedle: String
         switch browser {
         case .chrome:   expectedNeedle = "/opt/google/chrome/"
+        case .brave:    expectedNeedle = "/opt/brave.com/brave/"
         case .chromium: expectedNeedle = "chromium"
         }
         guard report.exe.contains(expectedNeedle) else {
@@ -6404,7 +6410,7 @@ private final class SerialLineCollector: @unchecked Sendable {
     }
 
     private static let interestingRegex = try! NSRegularExpression(
-        pattern: #"(?i)xinitrc|xinit|xorg|chrom|google-chrome|not found|no such file|error|fatal|segfault|traceback|permission denied|killed"#)
+        pattern: #"(?i)xinitrc|xinit|xorg|chrom|google-chrome|brave|not found|no such file|error|fatal|segfault|traceback|permission denied|killed"#)
 
     /// Guest lines that usually explain a browser that never came up.
     func interestingLines(limit: Int) -> String {

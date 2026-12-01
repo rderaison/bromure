@@ -669,9 +669,10 @@ public final class VMPool {
         if config.enablePasswords { cfg["passwords"] = true }
         if config.blockMalwareSites { cfg["blockMalware"] = true }
         if config.enableAdBlocking { cfg["adBlocking"] = true }
-        // Absent = chromium; config-agent maps "chrome" to the
-        // google-chrome-stable binary in chrome-env's BROWSER_BIN.
-        if config.browser == .chrome { cfg["browser"] = "chrome" }
+        // Absent = chromium; config-agent maps "chrome" / "brave" to the
+        // google-chrome-stable / brave-browser binary in chrome-env's
+        // BROWSER_BIN.
+        if config.browser != .chromium { cfg["browser"] = config.browser.rawValue }
         if let token = config.chromeEnrollmentToken {
             cfg["chromeEnrollmentToken"] = token
         }

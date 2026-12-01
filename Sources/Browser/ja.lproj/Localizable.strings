@@ -726,7 +726,7 @@
 "Managed browsing requires Google Chrome" = "管理対象ブラウジングには Google Chrome が必要です";
 "Switch to Google Chrome" = "Google Chrome に切り替える";
 "Google Workspace can only manage the Google Chrome browser. Switch this profile to Google Chrome to use the enrollment token." = "Google Workspace が管理できるのは Google Chrome ブラウザのみです。登録トークンを使用するには、このプロファイルを Google Chrome に切り替えてください。";
-"Google Workspace can only manage the Google Chrome browser, and this profile’s saved browsing data was created by Chromium. Delete the profile data in General settings first, then switch the browser to Google Chrome." = "Google Workspace が管理できるのは Google Chrome ブラウザのみですが、このプロファイルの保存された閲覧データは Chromium によって作成されています。まず「一般」設定でプロファイルデータを削除してから、ブラウザを Google Chrome に切り替えてください。";
+"Google Workspace can only manage the Google Chrome browser, and this profile’s saved browsing data was created by %@. Delete the profile data in General settings first, then switch the browser to Google Chrome." = "Google Workspace が管理できるのは Google Chrome ブラウザのみですが、このプロファイルの保存された閲覧データは %@ によって作成されています。まず「一般」設定でプロファイルデータを削除してから、ブラウザを Google Chrome に切り替えてください。";
 "OK" = "OK";
 
 /* Stale-base-image refresh prompt */

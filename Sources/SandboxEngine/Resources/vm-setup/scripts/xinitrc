@@ -175,7 +175,7 @@ echo "xinitrc: EXTRA_FLAGS=$EXTRA_FLAGS CHROME_URL=$CHROME_URL SWAP_CMD_CTRL=$SW
 # /usr/lib/xorg/Xorg on Ubuntu, and the chromium-browser shim execs
 # /usr/bin/chromium.
 doas renice -10 $(pgrep -f Xorg) 2>/dev/null
-(sleep 1; for pid in $(pgrep -f 'chromium\|chrome'); do doas renice -10 $pid 2>/dev/null; done) &
+(sleep 1; for pid in $(pgrep -f 'chromium\|chrome\|brave'); do doas renice -10 $pid 2>/dev/null; done) &
 
 if [ "$TEST_SUITE" = "1" ]; then
     /usr/local/bin/test-runner.sh

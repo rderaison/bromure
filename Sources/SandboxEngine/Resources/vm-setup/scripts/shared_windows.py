@@ -421,7 +421,7 @@ def x_focus_snapshot():
                     break
                 path = Path('/proc') / str(pid)
                 command = path.joinpath('cmdline').read_bytes().split(b'\0')
-                if path.joinpath('exe').resolve().name not in ('chromium', 'chrome') or any(a.startswith(b'--type=') for a in command):
+                if path.joinpath('exe').resolve().name not in ('chromium', 'chrome', 'brave') or any(a.startswith(b'--type=') for a in command):
                     break
                 start = path.joinpath('stat').read_text().rsplit(')', 1)[1].split()[19]
                 return dict(xWindow=active, xFocus=focused.value, browserPID=pid, browserStartTicks=int(start))
@@ -509,7 +509,7 @@ def browser_identity(pid, proc=Path('/proc')):
     state, start = process_stat(pid, proc)
     path = proc / str(pid)
     command = path.joinpath('cmdline').read_bytes()
-    if (state in ('Z', 'X') or path.joinpath('exe').resolve(strict=True).name not in ('chrome', 'chromium')
+    if (state in ('Z', 'X') or path.joinpath('exe').resolve(strict=True).name not in ('chrome', 'chromium', 'brave')
             or not command or re.search(rb'(?:^|[\x00\s])--type=', command)):
         raise RuntimeError('CDP process is not a live Chromium browser')
     if process_stat(pid, proc)[1] != start:

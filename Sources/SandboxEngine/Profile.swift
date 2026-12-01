@@ -116,18 +116,20 @@ public enum VPNMode: String, Codable, CaseIterable, Equatable, Sendable {
 }
 
 /// Which browser binary the session launches. The Ubuntu image bakes
-/// both: Chromium (native deb) and official Google Chrome (catalog
-/// postinstall step). A persistent profile disk holds the browser's
+/// all of them: Chromium (native deb), and official Google Chrome and
+/// Brave (catalog postinstall steps). A persistent profile disk holds the browser's
 /// user-data-dir, whose content belongs to whichever browser wrote it —
 /// the editor locks this choice once that disk exists.
 public enum BrowserChoice: String, Codable, CaseIterable, Equatable, Sendable {
     case chromium
     case chrome
+    case brave
 
     public var displayName: String {
         switch self {
         case .chromium: return "Chromium"
         case .chrome: return "Google Chrome"
+        case .brave: return "Brave"
         }
     }
 }
@@ -254,7 +256,7 @@ public struct ProfileSettings: Codable, Equatable {
     public static func userAgentTracksBrowser(_ userAgent: String) -> Bool {
         userAgentPresets.contains { $0.userAgent == userAgent.trimmingCharacters(in: .whitespaces) }
     }
-    /// Which browser the session launches (Chromium or Google Chrome).
+    /// Which browser the session launches (Chromium, Google Chrome or Brave).
     public var browser: BrowserChoice = .chromium
 
     // Network

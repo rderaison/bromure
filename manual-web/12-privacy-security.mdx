@@ -10,7 +10,7 @@ This chapter explains how Bromure protects you, in one place: what is isolated, 
 
 ## The isolation model
 
-Every Bromure window is a separate Linux virtual machine, run by macOS's own Virtualization framework on Apple Silicon. The browser, Chromium or Google Chrome, runs inside that VM, not on your Mac.
+Every Bromure window is a separate Linux virtual machine, run by macOS's own Virtualization framework on Apple Silicon. The browser, Chromium, Google Chrome or Brave, runs inside that VM, not on your Mac.
 
 - **A fresh start every time.** Each window boots from the shared base image through an APFS copy-on-write clone, created in your temporary folder when the window opens and deleted when it closes. Whatever a website does to that VM, it cannot change the base image or reach the next window.
 - **One VM per window.** Two windows, even of the same ephemeral profile, share nothing: separate memory, separate disk, separate network address. A site open in one window cannot see cookies, cache or processes from another.

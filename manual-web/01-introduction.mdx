@@ -10,7 +10,7 @@ This chapter explains what Bromure is, the idea behind it, and what it can do. R
 
 ## What Bromure is
 
-**Bromure** is a web browser for macOS that runs every window inside its own throwaway Linux virtual machine (VM). The window looks and feels like a normal Mac browser — a native tab bar, an address field, the usual keyboard shortcuts — but the web pages themselves never run on your Mac. They run in Chromium (or Google Chrome, if you choose it) inside a small Ubuntu Linux VM that Bromure starts for that window, using Apple's Virtualization framework.
+**Bromure** is a web browser for macOS that runs every window inside its own throwaway Linux virtual machine (VM). The window looks and feels like a normal Mac browser — a native tab bar, an address field, the usual keyboard shortcuts — but the web pages themselves never run on your Mac. They run in Chromium (or Google Chrome or Brave, if you choose one) inside a small Ubuntu Linux VM that Bromure starts for that window, using Apple's Virtualization framework.
 
 When you close the window, the VM is shut down and its disk is deleted. Cookies, cache, history, downloaded files that you didn't save, and anything a malicious page managed to install are all gone. The next window starts again from the same clean image.
 
@@ -36,7 +36,7 @@ Bromure never boots a VM in advance. When you start a session, you pick a profil
 ## Key features
 
 - **Disposable windows.** Every window starts from a clean image and is erased when it closes. The built-in **Private Browsing** profile keeps nothing at all.
-- **Profiles.** Create as many profiles as you like, each with its own color, home page, browser (Chromium or Google Chrome), and settings. Persistent profiles keep bookmarks, history, cookies and passwords between sessions, optionally encrypted. See [Profiles](06-profiles.mdx).
+- **Profiles.** Create as many profiles as you like, each with its own color, home page, browser (Chromium, Google Chrome or Brave), and settings. Persistent profiles keep bookmarks, history, cookies and passwords between sessions, optionally encrypted. See [Profiles](06-profiles.mdx).
 - **A native Mac window.** A macOS tab bar with a profile chip, back and forward, a site-information popover with certificate details, printing, and standard Mac shortcuts. See [The Browser Window](05-browser-window.mdx).
 - **Controlled sharing with your Mac.** Per-profile switches for the clipboard, file upload and download, keyboard-layout matching, macOS passkeys and passwords, audio, the webcam and the microphone. See [Profile Settings](07-profile-settings/index.mdx).
 - **Safe downloads.** Downloaded files land in a drawer, not on your disk. They can be scanned with VirusTotal before you save them, and threats can be blocked. See [Files & Downloads](09-files-downloads.mdx).
