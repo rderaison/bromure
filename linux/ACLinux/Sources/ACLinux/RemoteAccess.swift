@@ -260,8 +260,18 @@ extension Daemon {
             // password is only ever in POST /remote/test-login's reply).
             "testLoginUser": .string(RemoteTestLogin.shared.current?.user ?? ""),
             "testLoginKeys": .array(RemoteTestLogin.shared.keyFingerprints.map { .string($0) }),
+            // A multi-user server: the gateway is the front door, P2P the admin's switch.
+            "multiUser": .bool(config.multiUser),
+            "p2p": .bool(config.multiUser ? P2PSettings.load().enabled : s.enabled),
         ])
     }
+
+    /// Why `POST /remote` is refused on a multi-user server.
+    // @port-skip linux-only: multi-user gateway support
+    static let multiUserRemoteRefusal = "This is a multi-user server: remote access goes through its gateway "
+        + "(bromure-gw, run by the admin), not an SSH server of yours. Nothing to enable: sign in with "
+        + "`bromure-ac account sign-in` and the Bromure apps on your account reach you. "
+        + "The admin turns P2P on or off with `bromure-ac admin p2p`."
 
     /// `POST /remote/test-login` mints, `DELETE` ends, the fat-client E2E
     /// suite's generated SSH login (RemoteTestLogin): a random name and
@@ -292,13 +302,16 @@ extension Daemon {
     }
 
     /// `POST /remote`: port, bindAddress, passwordAuth, pubkeyAuth, enabled.
-    // partial: no P2P advertising, no "no base image yet" refusal (the SSH server is independent of the image here)
+    // partial: no P2P advertising, no "no base image yet" refusal (the SSH server is independent of the image here); refused on a multi-user server (its gateway is the front door)
     // @port ACAppDelegate.remoteAccessApply(_: [String:Any]) h=2077c15e46900d13 @1d74379cb
     // partial: enabled=false stops the server; P2P serving follows refreshP2PServing
     // @port ACAppDelegate.stopRemoteAccess() h=c8dee5fec42c01b8 @d3ebbda2
     // partial: no cloudflared, no install guard
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onRemoteApply h=db216bf359983302 @d3ebbda2
     func remoteApply(_ spec: JSONValue) async -> ControlResponse {
+        // A multi-user server's front door is its gateway (bromure-gw, on
+        // the port this would bind): nothing of a user's to enable.
+        if config.multiUser { return .error(409, Self.multiUserRemoteRefusal) }
         var s = RemoteSettings.load(remoteSettingsPath)
         if let p = spec["port"]?.numberValue {
             guard p > 0, p < 65536 else { return .error(400, "port must be in 1..65535") }

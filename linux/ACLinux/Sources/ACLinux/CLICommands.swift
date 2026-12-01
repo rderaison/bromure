@@ -925,9 +925,23 @@ public enum CLICommandsEntry {
 
 /// macOS's status lines; on Linux "password" is the one-time codes, plus the
 /// account password only when allowed.
-// partial: says what "password" accepts here (one-time codes; the account password only with allowAccountPassword)
+// partial: says what "password" accepts here (one-time codes; the account password only with allowAccountPassword); a multi-user server's status is its gateway's
 // @port printRemoteStatus(_: [String:Any]) h=0e2a4c786b70488b @419a8ef59
 public func printRemoteStatus(_ s: [String: Any]) {
+    if s["multiUser"] as? Bool == true {
+        // The gateway is the front door: no SSH server of the user's.
+        print("Remote access: through this server's gateway (multi-user; the admin runs it)")
+        print("  P2P:      \((s["p2p"] as? Bool ?? false) ? "on" : "off") (`bromure-ac admin p2p`, root)")
+        print("  Apps:     sign in with `bromure-ac account sign-in`; the Bromure apps on your account list this server")
+        if let user = s["user"] as? String { print("  Login as: \(user) (one-time codes: `bromure-ac admin code \(user)`, root)") }
+        let keys = s["authorizedKeys"] as? [[String: Any]] ?? []
+        print("  Keys:     \(keys.count) authorized")
+        if let problem = s["authorizedKeysProblem"] as? String, !problem.isEmpty { print("  Warning:  \(problem)") }
+        for (i, k) in keys.enumerated() {
+            print("    [\(i + 1)] \(k["fingerprint"] as? String ?? "?") \(k["comment"] as? String ?? "")")
+        }
+        return
+    }
     let enabled = s["enabled"] as? Bool ?? false
     let running = s["running"] as? Bool ?? false
     print("Remote access: \(enabled ? "ENABLED" : "disabled")\(enabled ? (running ? " (sshd running)" : " (sshd not running)") : "")")

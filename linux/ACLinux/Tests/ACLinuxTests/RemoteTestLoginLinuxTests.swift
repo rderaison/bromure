@@ -19,6 +19,25 @@ extension DaemonGlobalSuites {
             String(openSSHPublicKey: NIOSSHPrivateKey(ed25519Key: .init()).publicKey) + " e2e@test"
         }
 
+        /// A multi-user server's front door is its gateway: `remote enable`
+        /// is refused with what to do instead (it used to try port 2222,
+        /// the gateway's, fail, and save "enabled"), and the status says so.
+        @Test func aMultiUserServerHasNoRemoteToEnable() async throws {
+            let dir = try shortTempDir()
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            let standIn = dir + "/uplink-standin"
+            try "#!/bin/sh\nexec cat >/dev/null\n".write(toFile: standIn, atomically: true, encoding: .utf8)
+            chmod(standIn, 0o755)
+            var config = DaemonConfig(stateDir: dir + "/state", runtimeDir: dir + "/run", imageDir: dir + "/image", agentdPath: dir + "/agentd.py")
+            config.multiUser = true
+            let d = try await Daemon.makeForTesting(config, uplink: standIn)
+            let r = await d.remoteApply(.object(["enabled": .bool(true)]))
+            #expect(r.status == 409 && (r.body["error"]?.stringValue ?? "").contains("account sign-in"), "\(r.status) \(r.body)")
+            let st = await d.remoteStatus()
+            #expect(st.body["multiUser"] == .bool(true) && st.body["enabled"] == .bool(false), "\(st.body)")
+            await d.shutdown()
+        }
+
         @Test func theMarkComesOffTheFrontOfTheRequest() {
             let marker = RemoteTestLogin.bridgeMarker
             // Marked: the name is taken, the request left whole.
