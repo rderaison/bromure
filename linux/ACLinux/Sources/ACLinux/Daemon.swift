@@ -1617,16 +1617,9 @@ public actor Daemon {
             r.cid = fresh
         }
         if let dir = restoreFrom {
-            // The resume runs on a copy of the memory (free with reflinks):
-            // the snapshot survives a resume that fails.
-            let live = dir + "/" + FirecrackerMachine.liveMemoryFile
-            try? FileManager.default.removeItem(atPath: live)
-            do {
-                try await ChildProcess.run("/usr/bin/cp", ["--reflink=auto", "--sparse=always", dir + "/vm.mem", live])
-            } catch {
-                CIDAllocator.shared.release(r.cid)
-                return .error(500, "Can't resume '\(rec.name)': copying its memory failed: \(error)")
-            }
+            // The resume runs on a memfd copy of the memory (the machine
+            // reads it): an older build's copy on disk goes.
+            try? FileManager.default.removeItem(atPath: dir + "/" + FirecrackerMachine.liveMemoryFile)
             restoring.insert(rec.id)
         }
         defer { if !marksReleased { restoring.remove(rec.id) } }

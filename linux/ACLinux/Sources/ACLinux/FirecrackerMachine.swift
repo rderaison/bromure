@@ -130,6 +130,14 @@ public actor FirecrackerMachine {
                 return fd
             }
         }
+        // A resume's memory: the snapshot's, read into a memfd as a boot
+        // template's is, while the disks and the shares are made ready.
+        let saved = config.restoreFrom.map { dir in
+            Task.detached { () -> Int32 in
+                var size: UInt64 = 0
+                return acl_memfd_from_sparse(dir + "/vm.mem", 4, &size)
+            }
+        }
         var memfd: Int32 = -1
         defer { if memfd >= 0 { close(memfd) } }
         do {
@@ -178,7 +186,7 @@ public actor FirecrackerMachine {
                     BootTrace.mark(config.name, "template boot failed (\(error)): booting the ordinary way")
                     if let p = process, p.isRunning { p.signal(SIGKILL); _ = await p.waitForExit() }
                     process = nil
-                    stopDaemons()
+                    await stopDaemons()
                     try await startDaemons()
                     for p in [config.firecrackerAPISocketPath, config.firecrackerVsockPath] { try? fm.removeItem(atPath: p) }
                 }
@@ -191,11 +199,20 @@ public actor FirecrackerMachine {
                 try json.write(to: URL(fileURLWithPath: cfgPath))
                 args += ["--config-file", cfgPath]
             }
+            // The child's descriptors from 3 on: the NIC (the snapshot names
+            // fd:3, as a boot's config does), then a resume's memory.
+            var inherited = peerFD >= 0 ? [peerFD] : []
+            if let saved {
+                memfd = await saved.value
+                guard memfd >= 0 else { throw MachineError.io("reading the saved memory", -memfd) }
+                BootTrace.mark(config.name, "saved memory read")
+                inherited.append(memfd)
+            }
             // stdout is the guest's serial console.
             let p = try ChildProcess(name: "firecracker", executable: config.firecrackerBinary,
                                      arguments: args,
                                      logPath: config.serialLog, standardInput: pipes?.input,
-                                     standardOutput: pipes?.output, inheritedFDs: peerFD >= 0 ? [peerFD] : [])
+                                     standardOutput: pipes?.output, inheritedFDs: inherited)
             try p.start()
             BootTrace.mark(config.name, "firecracker spawned")
             process = p
@@ -203,13 +220,15 @@ public actor FirecrackerMachine {
                 let status = await p.waitForExit()
                 await self?.exited(status)
             }
-            if let dir = config.restoreFrom { try await loadSnapshot(dir, p, log: log) }
+            if let dir = config.restoreFrom { try await loadSnapshot(dir, memoryFD: Int32(2 + inherited.count), p, log: log) }
             try await waitRunning(p, log: log)
             BootTrace.mark(config.name, "firecracker running (guest kernel starting)")
             state = .running
         } catch {
             if let p = process, p.isRunning { p.signal(SIGKILL); _ = await p.waitForExit() }
-            stopDaemons()
+            await stopDaemons()
+            // A resume that failed before taking its memory: the copy goes.
+            if memfd < 0, let saved { let fd = await saved.value; if fd >= 0 { close(fd) } }
             if state == .starting { state = .idle }
             throw error
         }
@@ -300,15 +319,19 @@ public actor FirecrackerMachine {
         }
     }
 
-    /// What a resume maps as the guest's memory: a copy of `vm.mem` (mapped
-    /// shared, the running guest writes into it), so a failed resume leaves
-    /// the snapshot as it was.
+    /// What an older build resumed on: a copy of `vm.mem` on disk, mapped
+    /// shared (with shares, patch 0004), so the running guest's RAM was a
+    /// file the kernel kept writing back and faulting in -- a resumed
+    /// workspace crawled. A resume now runs on a memfd (as a boot does);
+    /// the daemon only clears a leftover copy.
     static let liveMemoryFile = "vm.mem.live"
 
-    /// The snapshot in `dir` into the Firecracker just started, resumed. Its
+    /// The snapshot in `dir` into the Firecracker just started, resumed, its
+    /// memory the memfd at `memoryFD` in the child (a copy of `vm.mem`: the
+    /// snapshot stays as it was, a failed resume can be retried). Its
     /// network is the backend the snapshot names (`fd:3`, inherited again).
     // @port-skip linux-only: Firecracker snapshot load (macOS: VZVirtualMachine.restoreMachineStateFrom)
-    private func loadSnapshot(_ dir: String, _ p: ChildProcess, log: String) async throws {
+    private func loadSnapshot(_ dir: String, memoryFD: Int32, _ p: ChildProcess, log: String) async throws {
         let deadline = ContinuousClock.now + .seconds(15)
         while !FileManager.default.fileExists(atPath: config.firecrackerAPISocketPath) {
             if let status = p.exitStatus {
@@ -320,7 +343,7 @@ public actor FirecrackerMachine {
         }
         let r = try await api.request("PUT", "/snapshot/load", [
             "snapshot_path": .string(dir + "/vm.snap"),
-            "mem_backend": ["backend_type": "File", "backend_path": .string(dir + "/" + Self.liveMemoryFile)],
+            "mem_backend": ["backend_type": "File", "backend_path": .string("/proc/self/fd/\(memoryFD)")],
             "resume_vm": true,
         ], timeout: .seconds(300))
         guard r.ok else { throw MachineError.toolFailed("firecracker snapshot load", Int32(r.status), r.fault) }
@@ -449,16 +472,24 @@ public actor FirecrackerMachine {
     }
 
     // @port-skip linux-only: virtiofsd supervision
-    private func stopDaemons() {
-        for d in daemons { d.process.signal(SIGTERM) }
+    /// The virtiofsds ended, and waited for: a next start's (a resume
+    /// right after a suspend) can't take their sockets' pid-file locks
+    /// while they still hold them.
+    private func stopDaemons() async {
+        let ending = daemons
         daemons = []
+        for d in ending { d.process.signal(SIGTERM) }
+        for d in ending where await d.process.waitForExit(timeout: .seconds(5)) == nil {
+            d.process.signal(SIGKILL)
+            _ = await d.process.waitForExit()
+        }
     }
 
     // MARK: exit
 
     // @port-skip linux-only: Firecracker backend
-    private func exited(_ status: Int32) {
-        stopDaemons()
+    private func exited(_ status: Int32) async {
+        await stopDaemons()
         // Firecracker exits 0 when the guest reboots or powers off.
         let reason = pendingReason ?? (status == 0 ? .guestShutdown : .crashed)
         finish(StopInfo(reason: reason, exitStatus: status))

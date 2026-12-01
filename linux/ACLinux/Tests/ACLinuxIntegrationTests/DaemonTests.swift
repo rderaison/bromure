@@ -194,6 +194,12 @@ struct DaemonTests {
         print("TIMING [daemon] resume \(ms(ContinuousClock.now - t5))")
         #expect(rrc == 0, "resume: \(rerr)")
         #expect(try w.state(of: "dm1") == "running")
+        // The resumed guest's RAM is a memfd, as a boot's is: not a file on
+        // disk mapped shared (written back and faulted in, a crawling guest).
+        let fc = Self.children(of: daemon.processIdentifier).filter { $0.1 == "firecracker" }.map(\.0)
+        let maps = fc.compactMap { try? String(contentsOfFile: "/proc/\($0)/maps", encoding: .utf8) }.joined()
+        #expect(maps.contains("memfd:bromure-guest") && !maps.contains("vm.mem"),
+                "resumed on a memfd: \(maps.split(separator: "\n").filter { $0.contains("memfd") || $0.contains("vm.mem") })")
         var after = ""
         for _ in 0..<20 {
             let r = try w.cli("vm", "exec", "dm1", "--", "sh", "-c",
