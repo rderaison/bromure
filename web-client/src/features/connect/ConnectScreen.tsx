@@ -342,7 +342,7 @@ export function ConnectScreen() {
   } else if (showingForm && direct) {
     body = (
       <div className="cx-step">
-        <div className="cx-callout cx-secondary">Mirror another Mac running Bromure — its grid, workspaces, tabs and automations — over SSH.</div>
+        <div className="cx-callout cx-secondary">Mirror a Mac or Linux server running Bromure — its grid, workspaces, tabs and automations — over SSH.</div>
         <Field label="Name" value={name} onChange={setName} placeholder="e.g. rack mini" autoFocus />
         <Field label="Address" value={address} onChange={setAddress} placeholder="host or IP" />
         <div className="cx-hstack">
@@ -365,8 +365,8 @@ export function ConnectScreen() {
       <div className="cx-picker">
         <div className="cx-callout cx-secondary">
           {direct
-            ? 'Mirror another Mac running Bromure — its grid, workspaces, tabs and automations. Sign in to reach your servers from anywhere, or add one directly by address on your LAN.'
-            : 'Mirror a Mac running Bromure — its grid, workspaces, tabs and automations. Sign in with bromure.io to reach your servers from anywhere.'}
+            ? 'Mirror a Mac or Linux server running Bromure — its grid, workspaces, tabs and automations. Sign in to reach your servers from anywhere, or add one directly by address on your LAN.'
+            : 'Mirror a Mac or Linux server running Bromure — its grid, workspaces, tabs and automations. Sign in with bromure.io to reach your servers from anywhere.'}
         </div>
         {hasAny ? (
           <div className="cx-list" role="listbox">
@@ -428,8 +428,8 @@ export function ConnectScreen() {
               <SF name="macmini" size={30} className="cx-tertiary" />
               <div className="cx-callout cx-secondary cx-center cx-pre">
                 {signedIn
-                  ? (direct ? 'No servers in your workspace yet.\nEnable Remote Access on the Mac you want to reach, or add one by address.'
-                            : 'No servers in your workspace yet.\nEnable Remote Access on the Mac you want to reach.')
+                  ? (direct ? 'No servers in your workspace yet.\nEnable Remote Access on the server you want to reach, or add one by address.'
+                            : 'No servers in your workspace yet.\nEnable Remote Access on the server you want to reach.')
                   : (direct ? 'Sign in with bromure.io to see your servers, or add one by address.'
                             : 'Sign in with bromure.io to see your servers.')}
               </div>

@@ -46,7 +46,7 @@ export function ReconnectingVeil() {
       {hostKey ? <>
         <SF name="exclamationmark.shield" size={34} color="var(--orange)" />
         <div className="veil-status-title">“{label}” presented a different host key</div>
-        <div className="veil-status-text">Its identity no longer matches the one this device trusted. If the remote Mac was reinstalled, connect to it again from Connect to Remote Bromure… to review the new key; otherwise someone may be intercepting the connection.</div>
+        <div className="veil-status-text">Its identity no longer matches the one this device trusted. If the server was reinstalled, connect to it again from Connect to Remote Bromure… to review the new key; otherwise someone may be intercepting the connection.</div>
       </> : needsKey ? <>
         <SF name="key.slash" size={34} color="var(--label-secondary)" />
         <div className="veil-status-title">“{label}” didn't accept this device's key</div>
