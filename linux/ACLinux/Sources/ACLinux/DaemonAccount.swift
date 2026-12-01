@@ -30,6 +30,11 @@ final class LinuxAccountKeys {
     private(set) var last: LastSync?
     private var ticker: Task<Void, Never>?
     private var inFlight = false
+    /// A sync was asked for while one ran (a keys-changed push): run again
+    /// when it ends, so a key that arrived mid-pull isn't missed.
+    private var again = false
+    /// bromure.io's keys-changed push (P2PBroker): re-sync now.
+    private var keysObserver: NSObjectProtocol?
     /// A sign-in is under way (the daemon is an actor, and enrolling awaits
     /// bromure.io twice: a second one would enroll this server twice).
     private var signingIn = false
@@ -60,11 +65,21 @@ final class LinuxAccountKeys {
 
     /// Pull the owner's devices' SSH keys into authorized_keys. No-op unless
     /// signed in. A failed pull keeps the keys there are (as macOS does).
-    // partial: pulls the keys only: no key of its own to publish (no fat-client key), no server-mode advertising, no keysChanged push (the 180 s tick)
+    // partial: pulls the keys only: no key of its own to publish (no fat-client key), no server-mode advertising
     // @port ACAppDelegate.syncAccountSSHKeys() h=f4e5a1dafde3ef96 @d2db8346
     func sync() async {
-        guard !inFlight, let (client, bearer) = ControlPlaneClient.current() else { return }
+        if inFlight { again = true; return }
+        guard ControlPlaneClient.current() != nil else { return }
         inFlight = true; defer { inFlight = false }
+        repeat {
+            again = false
+            await pull()
+        } while again
+    }
+
+    // @port-skip linux-only: sync()'s one pull
+    private func pull() async {
+        guard let (client, bearer) = ControlPlaneClient.current() else { return }
         let keys: [ControlPlaneClient.DeviceSSHKey]
         do { keys = try await client.listSSHKeys(bearer: bearer) } catch {
             last = LastSync(at: Date(), keys: last?.keys ?? 0, machineKeys: last?.machineKeys ?? 0, error: Self.describe(error))
@@ -93,6 +108,12 @@ final class LinuxAccountKeys {
     func start(every interval: TimeInterval = 180) {
         Task { await sync() }
         guard ticker == nil else { return }
+        // Push path: re-sync the moment bromure.io says a device signed in or
+        // out, so a new one is authorized in seconds, not on the next tick.
+        keysObserver = NotificationCenter.default.addObserver(
+            forName: .bromureAccountKeysChanged, object: nil, queue: nil) { _ in
+            Task { @MainActor in await LinuxAccountKeys.shared.sync() }
+        }
         ticker = Task { @MainActor in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(Self.jittered(interval)))
@@ -115,6 +136,7 @@ final class LinuxAccountKeys {
     func stop() {
         ticker?.cancel()
         ticker = nil
+        if let o = keysObserver { NotificationCenter.default.removeObserver(o); keysObserver = nil }
     }
 
     /// Claim the one sign-in: false when one is under way or this server is

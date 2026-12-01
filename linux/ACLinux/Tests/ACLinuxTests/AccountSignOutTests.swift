@@ -67,6 +67,32 @@ struct AccountSignOutTests {
         return false
     }
 
+    /// bromure.io's keys-changed push re-pulls the keys at once (a browser
+    /// that just signed in is authorized in seconds, not on the next tick),
+    /// and no longer once the pulls stop.
+    @Test(.enabled(if: isolated)) @MainActor
+    func aKeysChangedPushPullsTheKeysNow() async throws {
+        try await Self.withWorld { d, stub in
+            #expect(DeviceIdentityStore.store(Self.device("ok-dev-token", api: stub.base + "/api")))
+            func pulls() -> Int { stub.events.filter { $0.hasPrefix("GET /api/v1/devices/ssh-keys ") }.count }
+            func until(_ n: Int) async -> Bool {
+                for _ in 0..<50 { if pulls() >= n { return true }; try? await Task.sleep(for: .milliseconds(100)) }
+                return false
+            }
+            LinuxAccountKeys.shared.start(every: 3600)
+            #expect(await until(1), "the first pull")
+            let first = pulls()
+            NotificationCenter.default.post(name: .bromureAccountKeysChanged, object: nil)
+            #expect(await until(first + 1), "the push's pull: \(stub.events)")
+            LinuxAccountKeys.shared.stop()
+            let stopped = pulls()
+            NotificationCenter.default.post(name: .bromureAccountKeysChanged, object: nil)
+            try? await Task.sleep(for: .milliseconds(500))
+            #expect(pulls() == stopped, "stopped: the push is ignored")
+            _ = d
+        }
+    }
+
     @Test(.enabled(if: isolated)) @MainActor
     func theSyncGoesOnUnderAManagedEnrollmentAndStopsWithoutOne() async throws {
         try await Self.withWorld { d, stub in
