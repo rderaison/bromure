@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { check, download, feedURL, newer, pickRelease, DEFAULT_FEED, FEED_ENV, type Fetch } from '../electron/updater';
+import { authenticode, check, download, downloadVerified, feedURL, newer, pickRelease, verifyPublisher, DEFAULT_FEED, FEED_ENV, type Fetch, type Signature, type SignatureOf } from '../electron/updater';
 
 const FEED = 'https://dl.bromure.io/releases-client-windows/latest.json';
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -72,4 +72,61 @@ describe('Windows updater', () => {
       expect(fs.readdirSync(tmp)).toEqual([]);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
+
+  // The feed's SHA-256 comes from the same CDN as the installer: only the
+  // publisher's signature tells ours from a replaced one (CWE-347).
+  const OURS = 'CN=Bromure, O=Bromure, C=US';
+  const signed = (by: Record<string, Signature>): SignatureOf => async f => by[path.basename(f)] ?? { status: 'NotSigned', subject: '' };
+  const self = { 'Bromure Client.exe': { status: 'Valid', subject: OURS } };
+
+  it('accepts only an installer signed by this app’s publisher', async () => {
+    const ok = signed({ ...self, 'setup.exe': { status: 'Valid', subject: OURS } });
+    await expect(verifyPublisher('setup.exe', 'Bromure Client.exe', ok)).resolves.toBeUndefined();
+    await expect(verifyPublisher('setup.exe', 'Bromure Client.exe', signed(self))).rejects.toThrow(/isn’t signed/);
+    await expect(verifyPublisher('setup.exe', 'Bromure Client.exe',
+      signed({ ...self, 'setup.exe': { status: 'Valid', subject: 'CN=Someone Else, O=Evil, C=US' } }))).rejects.toThrow(/another publisher/);
+    // Our name on a signature Windows doesn't accept (tampered, untrusted root).
+    for (const status of ['HashMismatch', 'NotTrusted', 'UnknownError', '']) {
+      await expect(verifyPublisher('setup.exe', 'Bromure Client.exe',
+        signed({ ...self, 'setup.exe': { status, subject: OURS } }))).rejects.toThrow(/isn’t signed/);
+    }
+    // An unsigned app has no publisher to compare with: it doesn't update.
+    await expect(verifyPublisher('setup.exe', 'Bromure Client.exe',
+      signed({ 'setup.exe': { status: 'Valid', subject: OURS } }))).rejects.toThrow(/this copy/);
+    await expect(verifyPublisher('setup.exe', 'Bromure Client.exe',
+      signed({ 'Bromure Client.exe': { status: 'Valid', subject: '' }, 'setup.exe': { status: 'Valid', subject: '' } }))).rejects.toThrow(/this copy/);
+  });
+
+  it('leaves no installer to run when its signer is wrong, though the SHA-256 matches', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'updater-test-'));
+    try {
+      // What a replaced CDN serves: its own installer and that installer's hash.
+      const rel = { version: '1.2.3', url: feed().url, sha256: sha('evil installer') };
+      await expect(downloadVerified(rel, serve('evil installer'), 'Bromure Client.exe', signed(self), tmp)).rejects.toThrow(/isn’t signed/);
+      await expect(downloadVerified(rel, serve('evil installer'), 'Bromure Client.exe',
+        signed({ ...self, 'BromureClient-setup.exe': { status: 'Valid', subject: 'CN=Evil' } }), tmp)).rejects.toThrow(/another publisher/);
+      expect(fs.readdirSync(tmp)).toEqual([]);
+      const exe = await downloadVerified(rel, serve('evil installer'), 'Bromure Client.exe',
+        signed({ ...self, 'BromureClient-setup.exe': { status: 'Valid', subject: OURS } }), tmp);
+      expect(fs.existsSync(exe)).toBe(true);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  // The real check, where there is one: node.exe is Authenticode-signed.
+  it.runIf(process.platform === 'win32')('reads real Authenticode signatures', async () => {
+    const node = await authenticode(process.execPath);
+    expect(node.status).toBe('Valid');
+    expect(node.subject).toMatch(/CN=/);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'updater-test-'));
+    try {
+      const fake = path.join(tmp, "it's unsigned.exe");
+      fs.writeFileSync(fake, 'MZ not really');
+      expect((await authenticode(fake)).status).not.toBe('Valid');
+      await expect(verifyPublisher(process.execPath, process.execPath)).resolves.toBeUndefined();
+      await expect(verifyPublisher(fake, process.execPath)).rejects.toThrow(/isn’t signed/);
+      // Validly signed, by someone else (Microsoft).
+      const other = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      await expect(verifyPublisher(other, process.execPath)).rejects.toThrow(/another publisher/);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }, 60_000);
 });

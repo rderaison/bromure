@@ -16,7 +16,7 @@ import { closeGracefully } from './sockClose';
 import { documents, heldEvents, resumeTable } from './tcpEvents';
 import { acceptedFlow, type AcceptedFlow } from './acceptedFlow';
 import { SaveStreams } from './saveStreams';
-import { check as checkUpdate, download as downloadUpdate, feedURL, FIRST_CHECK_MS, CHECK_EVERY_MS, type Fetch, type Release } from './updater';
+import { check as checkUpdate, downloadVerified as downloadUpdate, feedURL, FIRST_CHECK_MS, CHECK_EVERY_MS, type Fetch, type Release } from './updater';
 import { sweepDownloads, SWEEP_AFTER_MS } from './updater';
 
 const DIST = process.env.BROMURE_DIST ? path.resolve(process.env.BROMURE_DIST) : path.join(__dirname, '..', 'dist');
@@ -453,7 +453,9 @@ async function checkForUpdates(manual: boolean) {
     box({ type: 'warning', message: 'The update couldn’t be installed', detail: String(e?.message ?? e) });
   };
   try {
-    const setup = await downloadUpdate(rel, enet.fetch as Fetch);
+    // Checked twice: the feed's SHA-256, then its Authenticode signer against
+    // this app's own (a replaced CDN object can't forge that).
+    const setup = await downloadUpdate(rel, enet.fetch as Fetch, process.execPath);
     // NSIS, silent: it stops the app, replaces it and starts it again.
     const child = spawn(setup, ['/S'], { detached: true, stdio: 'ignore' });
     child.once('error', failed);

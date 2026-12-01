@@ -1,7 +1,9 @@
 // Windows updates, the way Bromure Sidecar for Windows does them
 // (sidecar/internal/updater): a JSON feed, a download checked against its
 // SHA-256, and the per-user installer run silently (installer/BromureClient.nsi
-// stops the app, replaces it and starts it again).
+// stops the app, replaces it and starts it again). Before it runs, the
+// installer must also carry a valid Authenticode signature by the publisher
+// that signed this app (the Sidecar does not check that yet).
 //
 // Feed (written by scripts/installer-win.sh, published by
 // Jenkinsfile.client-windows with tools/release-upload.mjs):
@@ -11,6 +13,7 @@
 //
 // No Electron in here: main.ts supplies fetch and the dialogs, tests a stub.
 
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -105,7 +108,8 @@ export function sweepDownloads(tmp = os.tmpdir()): number {
   return gone;
 }
 
-/** Downloads the installer into a fresh temporary folder and checks its
+/** (Not to be run as it is: downloadVerified.) Downloads the installer into
+ *  a fresh temporary folder and checks its
  *  SHA-256; its path. Nothing is left behind when the check fails. */
 export async function download(r: Release, fetch: Fetch, tmp = os.tmpdir()): Promise<string> {
   const resp = await fetch(r.url, { signal: AbortSignal.timeout(15 * 60_000) });
@@ -137,4 +141,57 @@ export async function download(r: Release, fetch: Fetch, tmp = os.tmpdir()): Pro
     mine.delete(dir);
     throw e;
   }
+}
+
+// --- The installer's publisher ------------------------------------------------
+// The feed and the installer come from the same CDN, so the feed's SHA-256
+// only catches a damaged download: whoever can replace one can replace both.
+// What they can't do is sign as us. An installer runs only when Windows
+// accepts its Authenticode signature AND its signer is this app's own.
+
+/** What Windows says about a file's Authenticode signature. */
+export interface Signature { status: string; subject: string }
+export type SignatureOf = (file: string) => Promise<Signature>;
+
+/** Get-AuthenticodeSignature (WinVerifyTrust: the signature matches the file
+ *  and chains to a trusted root). The path goes in by environment, never
+ *  into the command text. */
+export const authenticode: SignatureOf = file => new Promise((resolve, reject) => {
+  const ps = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = '$ErrorActionPreference = "Stop"; [Console]::OutputEncoding = [Text.Encoding]::UTF8; '
+    + '$s = Get-AuthenticodeSignature -LiteralPath $env:BROMURE_SIGNATURE_OF; '
+    + '@{ status = [string]$s.Status; subject = [string]$s.SignerCertificate.Subject } | ConvertTo-Json -Compress';
+  // Without PSModulePath: one inherited from PowerShell 7 (the app started
+  // from its prompt) keeps Windows PowerShell from loading the cmdlet.
+  const env: NodeJS.ProcessEnv = { ...process.env, BROMURE_SIGNATURE_OF: file };
+  for (const k of Object.keys(env)) if (k.toLowerCase() === 'psmodulepath') delete env[k];
+  execFile(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    { env, timeout: 60_000, windowsHide: true, encoding: 'utf8' },
+    (err, stdout) => {
+      if (err) return reject(new Error(`signature check: ${err.message}`));
+      try {
+        const j = JSON.parse(stdout.trim());
+        resolve({ status: String(j.status ?? ''), subject: String(j.subject ?? '') });
+      } catch { reject(new Error('signature check: no answer from Windows')); }
+    });
+});
+
+/** Throws unless `installer` is validly signed by the publisher that signed
+ *  `self` (this app's own executable). An unsigned app has no publisher to
+ *  hold an update to, so it doesn't update. */
+export async function verifyPublisher(installer: string, self: string, signatureOf: SignatureOf = authenticode): Promise<void> {
+  const own = await signatureOf(self);
+  if (own.status !== 'Valid' || !own.subject) throw new Error('this copy of Bromure Client isn’t signed, so it can’t check an update’s publisher');
+  const got = await signatureOf(installer);
+  if (got.status !== 'Valid' || !got.subject) throw new Error(`the update isn’t signed (${got.status || 'no signature'})`);
+  if (got.subject !== own.subject) throw new Error(`the update is signed by another publisher (${got.subject})`);
+}
+
+/** download(), then verifyPublisher(): the path of an installer that may be
+ *  run. Nothing is left behind when either check fails. */
+export async function downloadVerified(r: Release, fetch: Fetch, self: string, signatureOf: SignatureOf = authenticode, tmp = os.tmpdir()): Promise<string> {
+  const setup = await download(r, fetch, tmp);
+  try { await verifyPublisher(setup, self, signatureOf); }
+  catch (e) { fs.rmSync(path.dirname(setup), { recursive: true, force: true }); throw e; }
+  return setup;
 }
