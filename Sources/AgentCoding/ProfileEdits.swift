@@ -28,6 +28,9 @@ protocol ProfileEditHost: AnyObject {
     func profilesDidChange(saved: Profile?, editing: Profile?)
     /// Whether the workspace's VM is suspended (its saved state on disk).
     func hasSuspendedState(_ profile: Profile) -> Bool
+    /// The workspace with its effective Models settings projected on (the
+    /// launch copy): what Claude Code's permission mode is decided from.
+    func fusionEffectiveProfile(_ profile: Profile) -> Profile
 }
 
 extension ProfileEditHost {
