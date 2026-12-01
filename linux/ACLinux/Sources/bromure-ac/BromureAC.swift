@@ -686,11 +686,14 @@ struct Image: AsyncParsableCommand {
         // @port-skip linux-only: see Bake
         static func report(_ r: InterimBake.Result, _ o: InterimBake.Options) { print(reportLine(r, o)) }
 
+        // @port-skip linux-only: see Bake
         static func reportLine(_ r: InterimBake.Result, _ o: InterimBake.Options) -> String {
             "baked \(o.outputDir): kernel \(r.kernelRelease), setup.sh \(secs(r.setup)), total \(secs(r.total)); "
                 + "base.img \(mib(r.imageBytes)) apparent, \(mib(r.imageAllocatedBytes)) allocated"
         }
+        // @port-skip linux-only: see Bake
         static func mib(_ b: UInt64) -> String { String(format: "%.0f MiB", Double(b) / 1_048_576) }
+        // @port-skip linux-only: see Bake
         static func secs(_ d: Duration) -> String { String(format: "%.0f s", Double(d.components.seconds)) }
     }
 }
