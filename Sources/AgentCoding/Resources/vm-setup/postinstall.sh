@@ -33,6 +33,39 @@ TARGET_ROOT=${TARGET_DEV}2
 log() { printf '[ac-postinstall] %s\n' "$*"; }
 fail() { printf 'SANDBOX_POSTINSTALL_FAILED: %s\n' "$*"; exit 1; }
 
+# Any other way out (a command failing under set -e) says so too: the host
+# waits for one of the two markers, and without one it waits out its whole
+# timeout (30 min) for a script that has already stopped.
+trap 'rc=$?; [ "$rc" -eq 0 ] || printf "SANDBOX_POSTINSTALL_FAILED: postinstall.sh stopped (exit %s)\n" "$rc"' EXIT
+
+# Processes a step left running in the chroot (an agent's daemon, gpg's
+# agents) keep /mnt busy: stop them, named in the log, before unmounting.
+stop_chroot_processes() {
+    for sig in TERM KILL; do
+        found=
+        for p in /proc/[0-9]*; do
+            root=$(readlink "$p/root" 2>/dev/null) || continue
+            case "$root" in
+                /mnt|/mnt/*)
+                    found=1
+                    [ "$sig" = TERM ] && log "stopping what a step left running: $(tr '\0' ' ' < "$p/cmdline" 2>/dev/null | cut -c1-120) (pid ${p#/proc/})"
+                    kill -"$sig" "${p#/proc/}" 2>/dev/null || true ;;
+            esac
+        done
+        [ -n "$found" ] || return 0
+        sleep 2
+    done
+}
+
+# umount, retried while the mount is still busy; a failure is reported.
+umount_retry() {
+    for i in 1 2 3 4 5; do
+        umount "$1" 2>/dev/null && return 0
+        sleep 2
+    done
+    umount "$1" || fail "can't unmount $1: still busy ($(fuser -m "$1" 2>/dev/null || echo 'no fuser'))"
+}
+
 # e2fsprogs for the final integrity check below — the published
 # provisioner initramfs ships it, the netboot fallback doesn't.
 # Best-effort: a transient apk failure skips the check (setup.sh's own
@@ -215,13 +248,14 @@ rm -f /mnt/etc/resolv.conf
 ln -sf /run/systemd/resolve/stub-resolv.conf /mnt/etc/resolv.conf
 
 log "unmounting target"
+stop_chroot_processes
 umount /tmp/postinstall || true
 umount /mnt/dev/pts || true
 umount /mnt/dev     || true
 umount /mnt/proc    || true
 umount /mnt/sys     || true
-umount /mnt/boot/efi
-umount /mnt
+umount_retry /mnt/boot/efi
+umount_retry /mnt
 sync
 
 # Same integrity gate as setup.sh: never promote an image whose
