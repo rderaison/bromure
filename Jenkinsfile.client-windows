@@ -1,29 +1,38 @@
 // Jenkinsfile.client-windows — build the Bromure Client (web-client/, the
 // Electron app) for Windows, x64 and arm64, on the Mac builder: typecheck,
-// unit tests, the packaged app, its per-user NSIS installers, and Authenticode
+// unit tests, the packaged app, its per-user NSIS installers, Authenticode
 // signing (SSL.com eSigner through jsign, exactly as Bromure Sidecar for
 // Windows is signed: web-client/scripts/installer-win.sh reuses
-// sidecar/scripts/esign.sh) —
+// sidecar/scripts/esign.sh), and optionally publishing the installers to DO
+// Spaces with the update feed the installed app reads
+// (web-client/electron/updater.ts) —
 //
+//   https://dl.bromure.io/releases-client-windows/BromureClient-x64-setup.exe    (stable link)
+//   https://dl.bromure.io/releases-client-windows/BromureClient-arm64-setup.exe
+//   https://dl.bromure.io/releases-client-windows/latest.json                    (update feed)
+//
+// Archived on the build:
 //   web-client/out/Bromure Client-win32-{x64,arm64}.zip        portable
 //   web-client/out/BromureClient-<ver>-{x64,arm64}-setup.exe   per-user NSIS installer
 //   web-client/out/win-SHA256SUMS                              of both, after signing
+//   web-client/out/latest-<ver>.json                           the update feed
 //
 // Linux is Jenkinsfile.client-linux, the hosted app Jenkinsfile.client-web.
 // The version is web-client/package.json's (X.Y.Z); bump it to release.
-// Nothing is published here yet: the artifacts are archived on the build.
-// No secrets live here: signing uses Jenkins credentials by id.
+// No secrets live here: signing and upload use Jenkins credentials by id.
 //
 // Agent macosx-builder: node + npm, git and Homebrew.
 // web-client/scripts/installer-win.sh installs what it misses: makensis, and
 // for SIGN openjdk, osslsigncode and jsign 7.6 (downloaded once, SHA-256
-// checked). Dependencies are installed only through the Socket wrapper.
+// checked). Dependencies: npm ci from the lockfile, once every pinned version
+// is at least 12 h old (tools/check-release-age.mjs).
 // @electron/packager downloads the Electron builds for each target from
 // GitHub (cached in the agent's home).
 // Credentials (only when used):
 //   ESIGNER_USERNAME / ESIGNER_PASSWORD / ESIGNER_CREDENTIAL_ID /
 //   ESIGNER_TOTP_SECRET  secret-text credentials, SSL.com eSigner — SIGN
 //   (the same ones sidecar/Jenkinsfile.sidecar-windows uses)
+//   DO_SPACES_KEY / DO_SPACES_SECRET — PUSH_RELEASE
 pipeline {
     agent { label 'macosx-builder' }
 
@@ -32,6 +41,11 @@ pipeline {
             name: 'SIGN',
             defaultValue: false,
             description: 'Authenticode-sign the Windows app, its installers and the uninstaller (SSL.com eSigner via jsign; ESIGNER_* credentials). Unsigned builds make SmartScreen warn on first run.'
+        )
+        booleanParam(
+            name: 'PUSH_RELEASE',
+            defaultValue: false,
+            description: 'Upload the installers and the update feed to DigitalOcean Spaces (releases-client-windows/). Installed clients offer the update within 12 hours. Needs SIGN and both architectures.'
         )
         string(
             name: 'ARCHS',
@@ -59,6 +73,15 @@ pipeline {
                 script {
                     if (!(params.ARCHS ==~ /^(x64|arm64)(,(x64|arm64))?$/)) {
                         error("ARCHS must be x64, arm64 or both, got '${params.ARCHS}'")
+                    }
+                    // Installed clients install what the feed names, unattended
+                    // past one click: never an unsigned build, and the feed
+                    // carries both architectures.
+                    if (params.PUSH_RELEASE && !params.SIGN) {
+                        error('PUSH_RELEASE needs SIGN: an unsigned installer is not published to the update feed')
+                    }
+                    if (params.PUSH_RELEASE && params.ARCHS != 'x64,arm64') {
+                        error("PUSH_RELEASE needs ARCHS=x64,arm64, got '${params.ARCHS}'")
                     }
                     env.CLIENT_VERSION = sh(
                         script: '''node -p "require('./web-client/package.json').version"''',
@@ -135,9 +158,39 @@ pipeline {
                 }
                 sh 'ls -l web-client/out'
                 archiveArtifacts(
-                    artifacts: 'web-client/out/*.zip, web-client/out/*-setup.exe, web-client/out/win-SHA256SUMS',
+                    artifacts: 'web-client/out/*.zip, web-client/out/*-setup.exe, web-client/out/win-SHA256SUMS, web-client/out/latest-*.json',
                     fingerprint: true
                 )
+            }
+        }
+
+        stage('Release') {
+            when { expression { return params.PUSH_RELEASE } }
+            environment {
+                DO_SPACES_ENDPOINT    = 'https://nyc3.digitaloceanspaces.com'
+                DO_SPACES_REGION      = 'nyc3'
+                DO_SPACES_BUCKET      = 'bromure-dl'
+                DO_SPACES_PUBLIC_BASE = 'https://dl.bromure.io'
+            }
+            steps {
+                withCredentials([
+                    string(credentialsId: 'DO_SPACES_KEY',    variable: 'DO_SPACES_KEY'),
+                    string(credentialsId: 'DO_SPACES_SECRET', variable: 'DO_SPACES_SECRET')
+                ]) {
+                    sh '''
+                        set -euo pipefail
+                        (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
+                        v="$CLIENT_VERSION"
+                        # The installers first: the feed must never name a file
+                        # that isn't there yet.
+                        node tools/release-upload.mjs --product bromure-client-windows-x64 \
+                            --file "web-client/out/BromureClient-$v-x64-setup.exe" --version "$v"
+                        node tools/release-upload.mjs --product bromure-client-windows-arm64 \
+                            --file "web-client/out/BromureClient-$v-arm64-setup.exe" --version "$v"
+                        node tools/release-upload.mjs --product bromure-client-windows-feed \
+                            --file "web-client/out/latest-$v.json" --version "$v"
+                    '''
+                }
             }
         }
     }

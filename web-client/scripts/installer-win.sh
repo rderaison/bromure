@@ -20,8 +20,10 @@
 # Signed, in order, per architecture: the app's executables in
 # out/Bromure Client-win32-<arch>/ (then the portable .zip is written again, so
 # it holds the signed ones), the uninstaller (before NSIS embeds it) and the
-# setup. Every signed file is verified (signature and timestamp), and
-# out/win-SHA256SUMS is written last so it matches the signed bytes. The
+# setup. Every signed file is verified (signature and timestamp), then
+# out/win-SHA256SUMS and the update feed out/latest-<version>.json
+# (electron/updater.ts reads it; FEED_BASE is where the installers will be
+# served from) are written, last, so they match the signed bytes. The
 # secrets never reach a command line or a log: jsign reads them from the
 # environment.
 set -euo pipefail
@@ -181,3 +183,26 @@ fi
 sums=()
 for a in "${archs[@]}"; do sums+=("BromureClient-$version-$a-setup.exe" "Bromure Client-win32-$a.zip"); done
 ( cd "$out" && sha256 "${sums[@]}" | sed 's/ \*/  /' > win-SHA256SUMS && cat win-SHA256SUMS )
+
+# --- The update feed, after signing --------------------------------------------
+# What the installed app's updater reads (electron/updater.ts): this version
+# and, per architecture, the versioned installer's URL and SHA-256. Its
+# top-level entry is x64's: a run without x64 writes none (and leaves no
+# earlier run's behind).
+base="${FEED_BASE:-https://dl.bromure.io/releases-client-windows}"
+feed="$out/latest-$version.json"
+rm -f "$feed"
+entry() { # entry <arch> → "url": …, "sha256": …
+  local f="BromureClient-$version-$1-setup.exe"
+  printf '"url": "%s/%s", "sha256": "%s"' "$base" "$f" "$(sha256 "$out/$f" | cut -d' ' -f1)"
+}
+if [[ " ${archs[*]} " == *" x64 "* ]]; then
+  {
+    printf '{\n  "version": "%s",\n  %s' "$version" "$(entry x64)"
+    if [[ " ${archs[*]} " == *" arm64 "* ]]; then printf ',\n  "arm64": { %s }' "$(entry arm64)"; fi
+    printf '\n}\n'
+  } > "$feed"
+  cat "$feed"
+else
+  echo "no update feed written: it needs the x64 installer"
+fi

@@ -106,8 +106,13 @@ extension ProfileEditHost {
         // profile gets re-seeded with the same fakes on its next boot.)
         let editSalt = fakeTokenSalt ?? Data(repeating: 0, count: 32)
         let editPlan = sessionTokenPlan(for: profile, salt: editSalt)
+        // The stored profile doesn't carry the Models settings: Claude Code's
+        // route — and so its permission mode — is the launch copy's, else a
+        // save would turn a custom-server workspace's bypass back to auto.
         try store.prepareHomeDirectory(for: profile, terminalDefaults: terminalDefaults,
-                                       tokenPlan: editPlan)
+                                       tokenPlan: editPlan,
+                                       claudePermissionMode: ClaudePermissionMode.seeded(
+                                           for: fusionEffectiveProfile(profile)))
         let agentDir = store.profileDirectory(for: profile)
             .appendingPathComponent("agent", isDirectory: true)
         if generateSSH {

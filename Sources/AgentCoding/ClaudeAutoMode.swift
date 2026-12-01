@@ -50,3 +50,93 @@ enum ClaudeAutoMode {
         return env + managed
     }
 }
+
+// MARK: - The permission mode Bromure seeds for Claude Code
+//
+// Auto mode needs Anthropic's server-side classifier, which only runs when
+// Claude Code talks to Anthropic itself. On any other route (a custom server,
+// the on-device engine, OpenRouter, Bedrock…) the classifier can't run, and
+// every Bash action asks "Auto mode can't check actions in this session — do
+// you want to proceed?": strictly worse than any other mode. There Bromure
+// seeds `bypassPermissions` instead — the disposable VM and the host's proxy
+// are the sandbox. A mode the user picked is never touched: Bromure records
+// the mode it wrote (`recordFile`), and changes `defaultMode` only while it
+// still holds that value, or is unset. bromure-agentd's
+// `_claude_permission_mode` is the guest-side twin (the same file).
+
+enum ClaudePermissionMode {
+    static let auto = "auto"
+    static let bypass = "bypassPermissions"
+    /// In ~/.claude: `{"mode": <what Bromure wrote>}`, or `{"mode": null}`
+    /// once the user has chosen a mode of their own.
+    static let recordFile = "bromure-permission-mode.json"
+
+    /// Whether Claude Code's effective route in `profile` (the launch copy,
+    /// with the Models settings and the workspace's override projected on)
+    /// is Anthropic itself: an API key or a subscription, with no Bedrock,
+    /// gateway or base-URL override.
+    static func onAnthropic(_ profile: Profile) -> Bool {
+        guard let spec = profile.allToolSpecs.first(where: { $0.tool == .claude }),
+              spec.authMode == .token || spec.authMode == .subscription,
+              !profile.bedrockEnabled, profile.claudeGatewayBaseURL == nil
+        else { return false }
+        for env in profile.environmentVariables where env.isUsable {
+            let name = env.name.trimmingCharacters(in: .whitespaces)
+            let value = env.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch name {
+            case "ANTHROPIC_BASE_URL":
+                guard !value.isEmpty else { continue }
+                let host = URL(string: value)?.host?.lowercased() ?? ""
+                if host != "anthropic.com" && !host.hasSuffix(".anthropic.com") { return false }
+            case "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY":
+                if !value.isEmpty && value != "0" && value.lowercased() != "false" { return false }
+            default:
+                continue
+            }
+        }
+        return true
+    }
+
+    /// The mode Bromure seeds for `profile`.
+    static func seeded(for profile: Profile) -> String {
+        onAnthropic(profile) ? auto : bypass
+    }
+
+    /// The record in `dir`: nil when there is none (a home an earlier build
+    /// seeded), else what Bromure wrote (nil inside = the user's own mode).
+    static func readRecord(in dir: URL) -> String?? {
+        guard let d = try? Data(contentsOf: dir.appendingPathComponent(recordFile)),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+        else { return nil }
+        return .some(o["mode"] as? String)
+    }
+
+    static func writeRecord(_ mode: String?, in dir: URL) {
+        let url = dir.appendingPathComponent(recordFile)
+        let record: [String: Any] = ["mode": mode ?? NSNull()]
+        guard let d = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+        else { return }
+        try? d.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
+                                               ofItemAtPath: url.path)
+    }
+
+    /// `defaultMode` after the seed, and the record to keep. Bromure's own
+    /// value (`current` equal to the record, or unset) follows `desired`;
+    /// any other is the user's and stays. A home with no record was seeded
+    /// by an earlier build, which always wrote `auto`: an `auto` there is
+    /// taken as Bromure's.
+    static func reconcile(current: Any?, record: String??, desired: String)
+        -> (mode: Any?, owned: String?) {
+        let ours: Bool
+        if current == nil || current is NSNull {
+            ours = true
+        } else if let record {
+            ours = record != nil && (current as? String) == record
+                && (record == auto || record == bypass)
+        } else {
+            ours = (current as? String) == auto
+        }
+        return ours ? (desired, desired) : (current, nil)
+    }
+}

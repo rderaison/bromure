@@ -8349,8 +8349,22 @@ def _seed_claude_settings():
     settings.setdefault("tui", "default")
     perms = settings.get("permissions")
     perms = perms if isinstance(perms, dict) else {}
-    if "defaultMode" not in perms:
-        perms["defaultMode"] = "auto"
+    # The permission mode: auto on Anthropic's route, bypass on any other
+    # (host ClaudePermissionMode); a mode the user chose is kept.
+    mode_path = os.path.join(claude_dir, _PERMISSION_MODE_FILE)
+    desired = spec.get("claudePermissionMode")
+    if desired not in (_MODE_AUTO, _MODE_BYPASS):
+        desired = _MODE_AUTO
+    mode, mode_owned = _claude_permission_mode(
+        perms.get("defaultMode"), _read_permission_mode_record(mode_path), desired)
+    if mode is None:
+        perms.pop("defaultMode", None)
+    else:
+        perms["defaultMode"] = mode
+    if mode_owned == _MODE_BYPASS:
+        # What bypass mode's one-time dialog writes when accepted
+        # (_preaccept_yolo does the same).
+        settings["skipDangerousModePermissionPrompt"] = True
     # Agent-to-agent traffic is our own MCP to the host; auto mode's
     # guardrails kept blocking it. Merged, never replacing the user's list.
     allow = perms.get("allow")
@@ -8457,6 +8471,57 @@ def _seed_claude_settings():
     # Recorded once settings.json holds what it describes.
     if ship_owned is not None:
         _write_ship_owned(owned_path, ship_owned, ship_reclaimed)
+    _write_permission_mode_record(mode_path, mode_owned)
+
+
+# The permission mode Bromure seeds for Claude Code, and where it records the
+# mode it wrote (host ClaudePermissionMode, the same file): {"mode": <ours>},
+# or {"mode": null} once the user chose a mode of their own.
+_MODE_AUTO = "auto"
+_MODE_BYPASS = "bypassPermissions"
+_PERMISSION_MODE_FILE = "bromure-permission-mode.json"
+_NO_RECORD = object()
+
+
+def _read_permission_mode_record(path):
+    """What Bromure wrote (None = the user's own mode), or _NO_RECORD for a
+    home an earlier build seeded."""
+    try:
+        with open(path) as f:
+            obj = json.load(f)
+    except (OSError, ValueError):
+        return _NO_RECORD
+    if not isinstance(obj, dict):
+        return _NO_RECORD
+    mode = obj.get("mode")
+    return mode if isinstance(mode, str) else None
+
+
+def _write_permission_mode_record(path, mode):
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"mode": mode}, f, sort_keys=True)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError as e:
+        log("home", "permission-mode record write failed:", e)
+
+
+def _claude_permission_mode(current, record, desired):
+    """(defaultMode, the mode Bromure owns afterwards) — host
+    ClaudePermissionMode.reconcile. Bromure's own value (current equal to
+    the record, or unset) follows `desired`; any other is the user's and
+    stays. With no record (an earlier build, which always wrote auto), an
+    auto is taken as Bromure's."""
+    if current is None:
+        ours = True
+    elif record is _NO_RECORD:
+        ours = current == _MODE_AUTO
+    else:
+        ours = (record is not None and current == record
+                and record in (_MODE_AUTO, _MODE_BYPASS))
+    return (desired, desired) if ours else (current, None)
 
 
 # The skills behind /ship and /steward (host ClaudeShip.skills), and where
