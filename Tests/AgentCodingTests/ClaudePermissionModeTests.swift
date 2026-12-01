@@ -35,6 +35,26 @@ struct ClaudePermissionModeTests {
         #expect(!M.onAnthropic(p))
         p.environmentVariables = [EnvironmentVariable(name: "ANTHROPIC_BASE_URL", value: "https://api.anthropic.com")]
         #expect(M.onAnthropic(p))
+        // A name given twice: the guest exports both in order, the last wins.
+        p.environmentVariables = [EnvironmentVariable(name: "ANTHROPIC_BASE_URL", value: "https://custom.example"),
+                                  EnvironmentVariable(name: "ANTHROPIC_BASE_URL", value: "https://api.anthropic.com")]
+        #expect(M.onAnthropic(p))
+        #expect(M.seeded(for: p) == M.auto)
+        p.environmentVariables.reverse()
+        #expect(!M.onAnthropic(p))
+        // A last entry that clears it (`export ANTHROPIC_BASE_URL=`): Anthropic.
+        p.environmentVariables = [EnvironmentVariable(name: "ANTHROPIC_BASE_URL", value: "https://custom.example"),
+                                  EnvironmentVariable(name: " ANTHROPIC_BASE_URL ", value: "")]
+        #expect(M.onAnthropic(p))
+        // An unusable entry isn't exported, so it doesn't override.
+        p.environmentVariables = [EnvironmentVariable(name: "ANTHROPIC_BASE_URL", value: "https://custom.example"),
+                                  EnvironmentVariable(name: "ANTHROPIC-BASE-URL", value: "https://api.anthropic.com")]
+        #expect(!M.onAnthropic(p))
+        p.environmentVariables = [EnvironmentVariable(name: "CLAUDE_CODE_USE_BEDROCK", value: "1"),
+                                  EnvironmentVariable(name: "CLAUDE_CODE_USE_BEDROCK", value: "0")]
+        #expect(M.onAnthropic(p))
+        p.environmentVariables.reverse()
+        #expect(!M.onAnthropic(p))
         p.environmentVariables = [EnvironmentVariable(name: "CLAUDE_CODE_USE_VERTEX", value: "1")]
         #expect(!M.onAnthropic(p))
         p.environmentVariables = [EnvironmentVariable(name: "CLAUDE_CODE_USE_VERTEX", value: "0")]

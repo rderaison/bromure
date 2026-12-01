@@ -80,9 +80,15 @@ enum ClaudePermissionMode {
               spec.authMode == .token || spec.authMode == .subscription,
               !profile.bedrockEnabled, profile.claudeGatewayBaseURL == nil
         else { return false }
+        // The environment Claude Code ends up with: the guest exports every
+        // usable entry in order (SessionDisk's proxy.env), so for a name
+        // given twice the last entry wins — classify that one, not each.
+        var effective: [String: String] = [:]
         for env in profile.environmentVariables where env.isUsable {
-            let name = env.name.trimmingCharacters(in: .whitespaces)
-            let value = env.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            effective[env.name.trimmingCharacters(in: .whitespaces)] = env.value
+        }
+        for (name, raw) in effective {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             switch name {
             case "ANTHROPIC_BASE_URL":
                 guard !value.isEmpty else { continue }
