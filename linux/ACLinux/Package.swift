@@ -65,6 +65,9 @@ let package = Package(
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "NIOTLS", package: "swift-nio"),
+                // The ws-relay listener's WebSocket to bromure.io (WSRelayLinkNIO.swift).
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOWebSocket", package: "swift-nio"),
                 // The remote menu (`__remote-menu`) is a shared ParsableCommand.
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],

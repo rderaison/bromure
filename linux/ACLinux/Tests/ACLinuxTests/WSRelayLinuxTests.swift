@@ -116,6 +116,23 @@ struct WSRelayLinuxTests {
         }
     }
 
+    /// What broke the second browser's transcript on staging: the sshd's
+    /// burst outran a browser that wasn't reading, the socket's buffer filled,
+    /// and swift-corelibs' WebSocket send failed (libcurl error 43) and ended
+    /// the session without telling the relay. A full buffer must only slow
+    /// the sends down.
+    @Test("a relay that stops reading for a while gets every byte once it reads again", .enabled(if: hasPython))
+    func stalledReader() async throws {
+        try await Self.withWorld { w in
+            let id = Self.id("stall-3")
+            try w.join(id)
+            let n = 8 << 20
+            let want = "recv \(id) \(n + 5) \(Self.sha(Data("echo:".utf8) + Self.pattern(n)))"
+            let events = await w.wait(60) { $0.contains(want) || $0.contains("eof \(id)") || $0.contains { $0.hasPrefix("close \(id) ") } }
+            #expect(events?.contains(want) == true, "last: \(w.events.suffix(3)) \(w.events.filter { !$0.hasPrefix("recv ") })")
+        }
+    }
+
     @Test("the relay closing closes the sshd connection and frees the connection's slot", .enabled(if: hasPython))
     func relayCloses() async throws {
         try await Self.withWorld { w in

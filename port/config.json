@@ -323,6 +323,14 @@
   ],
   "skip": [
     {
+      "id": "URLSessionWSRelayLink.urlSession(_: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol: String?)",
+      "reason": "URLSessionWebSocketDelegate callbacks; the Linux ws-relay link is SwiftNIO (WSRelayLinkNIO.swift), where the open is the upgrade and the relay's close arrives as a frame"
+    },
+    {
+      "id": "URLSessionWSRelayLink.urlSession(_: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith: URLSessionWebSocketTask.CloseCode, reason: Data?)",
+      "reason": "URLSessionWebSocketDelegate callbacks; the Linux ws-relay link is SwiftNIO (WSRelayLinkNIO.swift), where the open is the upgrade and the relay's close arrives as a frame"
+    },
+    {
       "path": "Sources/AgentCoding/FatClientConnect.swift",
       "reason": "fat-client client side (the Mac is the client)"
     },

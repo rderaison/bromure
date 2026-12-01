@@ -16,6 +16,10 @@ Two listeners on 127.0.0.1, on free ports written to <port-file> as
     sshd-closes-    "bye": the sshd echoes it and closes its connection
     text-           a text frame (the relay is binary only)
     idle-<s>-       "a", nothing for <s> seconds, then "b"
+    stall-<s>-      8 MiB of pattern(), while the relay reads nothing of the
+                    echo for <s> seconds (a browser on the far side of the internet,
+                    behind on reading). The relay's sockets have a small
+                    receive buffer, so its stall fills the sender's.
 - the "sshd", a TCP server that answers "echo:" and then every byte it
   receives, and closes after echoing a chunk that ends in "bye".
 
@@ -93,6 +97,10 @@ def dialer(c, cid, state):
             c.sendall(frame(0x2, b"bye"))
         elif cid.startswith("text-"):
             c.sendall(frame(0x1, b"not binary"))
+        elif cid.startswith("stall-"):
+            data = pattern(8 << 20)
+            for at in range(0, len(data), 32768):
+                c.sendall(frame(0x2, data[at:at + 32768]))
         elif cid.startswith("idle-"):
             c.sendall(frame(0x2, b"a"))
             time.sleep(float(cid.split("-")[1]))
@@ -125,6 +133,8 @@ def relay(c):
     state = {"total": 0}
     threading.Thread(target=dialer, args=(c, cid, state), daemon=True).start()
     seen = hashlib.sha256()
+    if cid.startswith("stall-"):
+        time.sleep(float(cid.split("-")[1]))
     try:
         while True:
             b0, b1 = read_exact(c, 2)
@@ -171,9 +181,13 @@ def sshd(c):
     c.close()
 
 
-def listen(handler):
+def listen(handler, rcvbuf=None):
     s = socket.socket()
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if rcvbuf:
+        # On the listener, so the window is small from the handshake on (set
+        # later, loopback's 64 KiB segments never fit it again).
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
     s.bind(("127.0.0.1", 0))
     s.listen(16)
 
@@ -186,7 +200,7 @@ def listen(handler):
     return s.getsockname()[1]
 
 
-ports = "%d %d" % (listen(relay), listen(sshd))
+ports = "%d %d" % (listen(relay, rcvbuf=128 * 1024), listen(sshd))
 with open(port_file + ".tmp", "w") as f:
     f.write(ports)
 os.rename(port_file + ".tmp", port_file)
