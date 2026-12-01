@@ -59,7 +59,6 @@ SHARED = [
     "Mitm/ConsentCredentialID.swift",
     "FatForward.swift",
     "FDGuard.swift",  # env-gated fd auditor; kernel guard is macOS-only, no-op on iOS
-    "TestRun.swift",  # isTestRun / testRunDirectory (ProfileStore keeps a test run off the user's folder)
     "Terminal/GridLayoutStore.swift",
     "Terminal/TerminalImagePaste.swift",  # pure upload core (AppKit parts #if'd out)
     # Controller + connect flow (models; iOS provides the views)
@@ -131,6 +130,7 @@ SHARED = [
     "P2P/DeviceIdentity.swift",
     "P2P/P2PBroker.swift",
     "P2P/WSRelay.swift",
+    "P2P/WSRelayLink+URLSession.swift",
     "P2P/P2PCandidate.swift",
     "P2P/P2PEnroll.swift",
     "P2P/P2PEnrollmentCoordinator.swift",
