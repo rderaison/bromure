@@ -1,0 +1,1 @@
+../../../../Tests/AgentCodingTests/ClaudePermissionModeTests.swift
