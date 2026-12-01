@@ -17,6 +17,7 @@ import { documents, heldEvents, resumeTable } from './tcpEvents';
 import { acceptedFlow, type AcceptedFlow } from './acceptedFlow';
 import { SaveStreams } from './saveStreams';
 import { check as checkUpdate, download as downloadUpdate, feedURL, FIRST_CHECK_MS, CHECK_EVERY_MS, type Fetch, type Release } from './updater';
+import { sweepDownloads, SWEEP_AFTER_MS } from './updater';
 
 const DIST = process.env.BROMURE_DIST ? path.resolve(process.env.BROMURE_DIST) : path.join(__dirname, '..', 'dist');
 // Its own data folder — never "Bromure", which on macOS is the Bromure web
@@ -483,6 +484,9 @@ app.whenReady().then(() => {
   if (argLink) pendingDeepLink = argLink;
   mainWindow = createWindow(process.env.BROMURE_HASH || '');
   mainWindow.on('closed', () => { mainWindow = null; stopBrowser(); });
+  // What the update that started this run downloaded (electron/updater.ts);
+  // not at once: its installer is still finishing, and holds its file.
+  if (UPDATABLE) setTimeout(() => sweepDownloads(), SWEEP_AFTER_MS);
   if (UPDATABLE && feedURL()) {
     setTimeout(() => checkForUpdates(false), FIRST_CHECK_MS);
     setInterval(() => checkForUpdates(false), CHECK_EVERY_MS);

@@ -23,6 +23,8 @@ export const FEED_ENV = 'BROMURE_CLIENT_UPDATE_FEED';
 /** Two minutes after start, then every 12 hours (as the Sidecar). */
 export const FIRST_CHECK_MS = 2 * 60_000;
 export const CHECK_EVERY_MS = 12 * 3_600_000;
+/** How long after start the previous update's download is removed. */
+export const SWEEP_AFTER_MS = 30_000;
 
 const MAX_FEED = 1 << 20;
 const MAX_INSTALLER = 512 << 20;
@@ -77,12 +79,40 @@ export async function check(current: string, arch: string, fetch: Fetch, url = f
   return pickRelease(JSON.parse(body.toString('utf8')), arch, current, url);
 }
 
+// Each download gets its own folder under the temporary directory, and the
+// installer in it has to outlive this process (it replaces the app): nobody
+// is left to delete it afterwards. So the next start does, and so does the
+// next download.
+const UPDATE_DIR = 'bromure-client-update-';
+/** The folders this process downloaded into: never swept from under it. */
+const mine = new Set<string>();
+
+/** Removes the folders earlier updates left in `tmp`; how many went. One
+ *  whose installer is still running can't be removed yet (Windows keeps a
+ *  running program's file): it goes at a later call. */
+export function sweepDownloads(tmp = os.tmpdir()): number {
+  let gone = 0, names: string[] = [];
+  try { names = fs.readdirSync(tmp); } catch { return 0; }
+  for (const name of names) {
+    const dir = path.join(tmp, name);
+    if (!name.startsWith(UPDATE_DIR) || mine.has(dir)) continue;
+    try {
+      if (!fs.lstatSync(dir).isDirectory()) continue;   // (not a link to somewhere else)
+      fs.rmSync(dir, { recursive: true });
+      gone++;
+    } catch { /* in use, or not ours to remove */ }
+  }
+  return gone;
+}
+
 /** Downloads the installer into a fresh temporary folder and checks its
  *  SHA-256; its path. Nothing is left behind when the check fails. */
 export async function download(r: Release, fetch: Fetch, tmp = os.tmpdir()): Promise<string> {
   const resp = await fetch(r.url, { signal: AbortSignal.timeout(15 * 60_000) });
   if (resp.status !== 200 || !resp.body) throw new Error(`download: HTTP ${resp.status}`);
-  const dir = fs.mkdtempSync(path.join(tmp, 'bromure-client-update-'));
+  sweepDownloads(tmp);
+  const dir = fs.mkdtempSync(path.join(tmp, UPDATE_DIR));
+  mine.add(dir);
   const dst = path.join(dir, 'BromureClient-setup.exe');
   const hash = createHash('sha256');
   const out = await fs.promises.open(dst, 'wx');
@@ -104,6 +134,7 @@ export async function download(r: Release, fetch: Fetch, tmp = os.tmpdir()): Pro
   } catch (e) {
     await out.close().catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
+    mine.delete(dir);
     throw e;
   }
 }
