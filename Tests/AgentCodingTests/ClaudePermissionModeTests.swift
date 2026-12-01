@@ -94,8 +94,8 @@ struct ClaudePermissionModeTests {
         #expect(rc(current: M.bypass, record: .some(M.auto), desired: M.auto) == Pair(M.bypass, nil))
         // Recorded as the user's: even auto stays auto.
         #expect(rc(current: M.auto, record: .some(nil), desired: M.bypass) == Pair(M.auto, nil))
-        // No record (an earlier build seeded auto): auto is ours, anything else theirs.
-        #expect(rc(current: M.auto, record: nil, desired: M.bypass) == Pair(M.bypass, M.bypass))
+        // No record (an earlier build): a mode already set is the user's, auto included.
+        #expect(rc(current: M.auto, record: nil, desired: M.bypass) == Pair(M.auto, nil))
         #expect(rc(current: M.bypass, record: nil, desired: M.auto) == Pair(M.bypass, nil))
         #expect(rc(current: "default", record: nil, desired: M.bypass) == Pair("default", nil))
     }
@@ -154,9 +154,9 @@ struct ClaudePermissionModeTests {
         #expect(mode(url) == M.auto)
     }
 
-    @Test("A home an earlier build seeded: its auto is Bromure's, another mode the user's")
+    @Test("A home from an earlier build: a mode already set, auto included, is the user's")
     func legacyHome() throws {
-        for (before, after) in [(M.auto, M.bypass), ("plan", "plan")] {
+        for (before, after) in [(M.auto, M.auto), ("plan", "plan")] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("perm-l-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: root) }
             let store = ProfileStore(rootDir: root)
@@ -167,6 +167,8 @@ struct ClaudePermissionModeTests {
             try #"{"permissions": {"defaultMode": "\#(before)"}}"#.write(to: url, atomically: true, encoding: .utf8)
             try store.prepareHomeDirectory(for: p, terminalDefaults: .fallback)
             #expect(mode(url) == after)
+            #expect(settings(url)["skipDangerousModePermissionPrompt"] == nil)
+            #expect(M.readRecord(in: claudeDir) == .some(nil))
         }
     }
 
@@ -222,9 +224,12 @@ struct ClaudePermissionModeTests {
                            record: #"{"mode": "bypassPermissions"}"#)
         #expect(mode(dir.appendingPathComponent("settings.json")) == M.auto)
 
-        // Legacy auto, no record: Bromure's, so bypass.
+        // Legacy auto, no record: can't be told from the user's choice, so kept.
         dir = try runGuest(spec: bypassSpec, settingsJSON: #"{"permissions": {"defaultMode": "auto"}}"#, record: nil)
-        #expect(mode(dir.appendingPathComponent("settings.json")) == M.bypass)
+        url = dir.appendingPathComponent("settings.json")
+        #expect(mode(url) == M.auto)
+        #expect(settings(url)["skipDangerousModePermissionPrompt"] == nil)
+        #expect(M.readRecord(in: dir) == .some(nil))
 
         // The user's mode: kept, recorded as theirs, no pre-accept added.
         dir = try runGuest(spec: bypassSpec, settingsJSON: #"{"permissions": {"defaultMode": "acceptEdits"}}"#,
