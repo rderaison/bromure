@@ -15,8 +15,13 @@ struct DeviceGrantTests {
         var answers: [(Int, String)]
         var sent: [(String, [String: Any])] = []
         init(_ answers: [(Int, String)]) { self.answers = answers }
+        /// A status of -1 is a transport failure (the request never answered).
         var transport: DeviceGrantClient.Transport {
-            { req in self.answer(req) }
+            { req in
+                let (status, data) = self.answer(req)
+                if status == -1 { throw URLError(.networkConnectionLost) }
+                return (status, data)
+            }
         }
         func answer(_ req: URLRequest) -> (Int, Data) {
             lock.withLock {
@@ -80,6 +85,26 @@ struct DeviceGrantTests {
         // 5, then 5 (pending), then the slow_down's 10, then 10 + 5 after a bare 429.
         #expect(sleeps.seconds == [5, 5, 10, 15])
         #expect(s.sent.allSatisfy { $0.0 == "/api/v1/device-grants/token" && $0.1["deviceCode"] as? String == "dc-secret" })
+    }
+
+    /// A network blip while the person approves doesn't end the wait;
+    /// three failed polls in a row do.
+    @Test func aFailedPollIsRetriedThreeInARowAreNot() async throws {
+        let s = Script([(-1, ""), (200, #"{"status":"pending"}"#), (-1, ""), (-1, ""),
+                        (200, #"{"status":"approved","code":"one-time-code"}"#)])
+        let c = try #require(DeviceGrantClient(base: "https://bromure.io/api", transport: s.transport))
+        #expect(try await c.waitForApproval(grant(), sleep: { _ in }) == "one-time-code")
+        #expect(s.sent.count == 5)
+
+        let down = Script([(-1, ""), (-1, ""), (-1, ""), (200, #"{"status":"approved","code":"late"}"#)])
+        let d = try #require(DeviceGrantClient(base: "https://bromure.io/api", transport: down.transport))
+        await #expect {
+            try await d.waitForApproval(grant(), sleep: { _ in })
+        } throws: { e in
+            if case .transport? = e as? DeviceGrantError { return true }
+            return false
+        }
+        #expect(down.sent.count == 3)
     }
 
     @Test func deniedAndExpiredStop() async throws {
