@@ -115,6 +115,7 @@ public final class HvSocketRelay: @unchecked Sendable {
     private let listener: SOCKET
     private let lock = NSLock()
     private var closed = false
+    private var accepted = 0
 
     /// Listens for VM `vm`'s connections to host port `port`, relaying each
     /// to the Unix socket `target`.
@@ -140,6 +141,10 @@ public final class HvSocketRelay: @unchecked Sendable {
                 continue
             }
             let target = self.target
+            lock.lock(); let first = accepted == 0; accepted += 1; lock.unlock()
+            if first, ProcessInfo.processInfo.environment["BROMURE_HCS_DEBUG"] == "1" {
+                FileHandle.standardError.write(Data("[hcs] \(vm): first guest connection to port \(port)\n".utf8))
+            }
             Thread.detachNewThread { HvSocketRelay.pump(guest: c, to: target) }
         }
     }
@@ -205,6 +210,133 @@ public final class HvSocketRelay: @unchecked Sendable {
         closed = true
         lock.unlock()
         if first { closesocket(listener) }
+    }
+
+    deinit { close() }
+}
+
+/// The VM's NIC, Hyper-V having no virtio-net here: the guest's bridge
+/// (HyperVBootAdapter's bromure-hv-net, a TAP with the VM's MAC) streams
+/// its frames over a Hyper-V socket to host port `port`, each a 4-byte
+/// big-endian length then the frame (passt's framing). This copies them to
+/// and from the VM's end of the daemon's switch port, a datagram socket
+/// (one frame each), as Firecracker does with the same socket on Linux.
+/// One guest connection at a time: a new one (the bridge restarted)
+/// replaces the old. Frames from the switch with no guest attached are
+/// dropped, as with a NIC whose link is down.
+// @port-skip linux-only: windows-only: the guest NIC over HvSocket (Linux: Firecracker's virtio-net on the socket)
+public final class HvNetBridge: @unchecked Sendable {
+    private let listener: SOCKET
+    private let datagram: Int32
+    private let lock = NSLock()
+    private var guest: SOCKET = INVALID_SOCKET
+    private var closed = false
+
+    // @port-skip linux-only: windows-only: see HvNetBridge
+    public init(vm: String, port: UInt32, datagram: Int32) throws {
+        listener = try HvSocket.listen(vm: vm, port: port)
+        self.datagram = datagram
+        let a = Thread { [weak self] in self?.acceptLoop() }
+        a.name = "hvnet-accept"
+        a.start()
+        let d = Thread { [weak self] in self?.switchToGuest() }
+        d.name = "hvnet-down"
+        d.start()
+    }
+
+    // @port-skip linux-only: windows-only: see HvNetBridge
+    private func acceptLoop() {
+        while true {
+            let c = WinSDK.accept(listener, nil, nil)
+            if c == INVALID_SOCKET {
+                lock.lock(); let done = closed; lock.unlock()
+                if done { return }
+                Sleep(10)
+                continue
+            }
+            lock.lock()
+            let old = guest
+            guest = c
+            lock.unlock()
+            if old != INVALID_SOCKET { closesocket(old) }
+            Thread.detachNewThread { [weak self] in self?.guestToSwitch(c) }
+        }
+    }
+
+    /// Frames from the guest's stream, each sent as one datagram.
+    // @port-skip linux-only: windows-only: see HvNetBridge
+    private func guestToSwitch(_ c: SOCKET) {
+        var frame = [UInt8](repeating: 0, count: 65_600)
+        var header = [UInt8](repeating: 0, count: 4)
+        while Self.readFull(c, &header, 4) {
+            let n = Int(header[0]) << 24 | Int(header[1]) << 16 | Int(header[2]) << 8 | Int(header[3])
+            guard n > 0, n <= frame.count, Self.readFull(c, &frame, n) else { break }
+            _ = frame.withUnsafeBytes { Glibc.send(datagram, $0.baseAddress, n, 0) }
+        }
+        lock.lock()
+        if guest == c { guest = INVALID_SOCKET }
+        lock.unlock()
+        closesocket(c)
+    }
+
+    /// Datagrams from the switch, each written to the guest framed.
+    // @port-skip linux-only: windows-only: see HvNetBridge
+    private func switchToGuest() {
+        var buf = [UInt8](repeating: 0, count: 4 + 65_600)
+        while true {
+            let n = buf.withUnsafeMutableBytes { Glibc.recv(datagram, $0.baseAddress! + 4, $0.count - 4, 0) }
+            if n <= 0 {
+                lock.lock(); let done = closed; lock.unlock()
+                if done { return }
+                if n < 0 && errno != EAGAIN && errno != EINTR { Sleep(10) }
+                continue
+            }
+            buf[0] = UInt8(n >> 24 & 0xFF); buf[1] = UInt8(n >> 16 & 0xFF); buf[2] = UInt8(n >> 8 & 0xFF); buf[3] = UInt8(n & 0xFF)
+            lock.lock(); let c = guest; lock.unlock()
+            guard c != INVALID_SOCKET else { continue }
+            if !Self.writeFull(c, buf, 4 + n) {
+                lock.lock()
+                if guest == c { guest = INVALID_SOCKET }
+                lock.unlock()
+                closesocket(c)
+            }
+        }
+    }
+
+    // @port-skip linux-only: windows-only: see HvNetBridge
+    static func readFull(_ s: SOCKET, _ buf: inout [UInt8], _ n: Int) -> Bool {
+        var got = 0
+        while got < n {
+            let r = buf.withUnsafeMutableBufferPointer { WinSDK.recv(s, UnsafeMutableRawPointer($0.baseAddress! + got).assumingMemoryBound(to: CChar.self), Int32(n - got), 0) }
+            if r <= 0 { return false }
+            got += Int(r)
+        }
+        return true
+    }
+
+    // @port-skip linux-only: windows-only: see HvNetBridge
+    static func writeFull(_ s: SOCKET, _ buf: [UInt8], _ n: Int) -> Bool {
+        var off = 0
+        while off < n {
+            let w = buf.withUnsafeBufferPointer { WinSDK.send(s, UnsafeRawPointer($0.baseAddress! + off).assumingMemoryBound(to: CChar.self), Int32(n - off), 0) }
+            if w <= 0 { return false }
+            off += Int(w)
+        }
+        return true
+    }
+
+    // @port-skip linux-only: windows-only: see HvNetBridge
+    public func close() {
+        lock.lock()
+        let first = !closed
+        closed = true
+        let c = guest
+        guest = INVALID_SOCKET
+        lock.unlock()
+        guard first else { return }
+        closesocket(listener)
+        if c != INVALID_SOCKET { closesocket(c) }
+        _ = Glibc.close(datagram)
     }
 
     deinit { close() }

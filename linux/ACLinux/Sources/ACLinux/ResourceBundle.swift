@@ -8,7 +8,13 @@ import Foundation
 // @port-skip linux-only: stand-in for BromureAC.swift's acResourceBundle (an .app bundle there)
 let acResourceBundle: Bundle = {
     let env = ProcessInfo.processInfo.environment
-    let data = env["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory() + "/.local/share"
+    #if os(Windows)
+    // The Windows server's data dir (DaemonConfig.fromEnvironment's).
+    let home = ((env["LOCALAPPDATA"] ?? NSHomeDirectory() + "/AppData/Local") + "/bromure-ac/share").replacingOccurrences(of: "\\", with: "/")
+    #else
+    let home = NSHomeDirectory() + "/.local/share"
+    #endif
+    let data = env["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home
     let source = URL(fileURLWithPath: #filePath)   // .../linux/ACLinux/Sources/ACLinux/ResourceBundle.swift
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()

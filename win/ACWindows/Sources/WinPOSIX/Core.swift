@@ -215,14 +215,19 @@ public func releaseSocketDescriptor(_ fd: Int32) -> SOCKET {
 
 /// `path` (UTF-8, `/` or `\`) as a NUL-terminated UTF-16 string.
 func withWidePath<R>(_ path: UnsafePointer<CChar>, _ body: (UnsafePointer<WCHAR>) -> R) -> R {
-    let s = String(cString: path)
+    let s = windowsPath(String(cString: path))
     var w = Array(s.utf16)
     w.append(0)
     return w.withUnsafeBufferPointer { body($0.baseAddress!) }
 }
 
+/// Linux device paths with a Windows counterpart: /dev/null is NUL.
+func windowsPath(_ path: String) -> String {
+    path == "/dev/null" ? "NUL" : path
+}
+
 func withWidePath<R>(_ path: String, _ body: (UnsafePointer<WCHAR>) -> R) -> R {
-    var w = Array(path.utf16)
+    var w = Array(windowsPath(path).utf16)
     w.append(0)
     return w.withUnsafeBufferPointer { body($0.baseAddress!) }
 }

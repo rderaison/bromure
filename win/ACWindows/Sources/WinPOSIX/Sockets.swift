@@ -46,8 +46,129 @@ public func bind(_ fd: Int32, _ addr: UnsafePointer<sockaddr>!, _ len: socklen_t
 }
 
 public func listen(_ fd: Int32, _ backlog: Int32) -> Int32 {
-    guard WinSDK.listen(socketHandle(fd), backlog) == 0 else { setErrnoFromWSA(); return -1 }
+    let s = socketHandle(fd)
+    guard WinSDK.listen(s, backlog) == 0 else { setErrnoFromWSA(); return -1 }
+    ListenWatch.start(fd, socket: s)
     return 0
+}
+
+/// A listening socket's readability, for libdispatch. Linux code learns of
+/// incoming connections from a read source on the listener (epoll reports
+/// one as readable); libdispatch on Windows never fires a read source on a
+/// listening socket (its WSAEventSelect asks for FD_READ, not FD_ACCEPT). So
+/// a listener's descriptor is re-pointed at the read end of a pipe, which
+/// libdispatch does watch: a thread here puts one byte in it while a
+/// connection waits (WSAPoll), and `accept` takes it out; the thread puts it
+/// back if more are waiting. Everything else (accept itself, poll,
+/// getsockname, close) uses the SOCKET, which the registry still holds.
+final class ListenWatch: @unchecked Sendable {
+    private static var lock = SRWLOCK()
+    private static var watches: [Int32: ListenWatch] = [:]
+    private static let ready: Void = InitializeSRWLock(&lock)
+
+    /// BROMURE_DEBUG_LISTEN: each watch's start, token and exit, on stderr.
+    private static let tracing: Bool = getenv("BROMURE_DEBUG_LISTEN") != nil
+    private static func trace(_ s: String) {
+        guard tracing else { return }
+        fputs("[listen-watch] \(s)\n", stderr)
+    }
+
+    private let fd: Int32
+    private let socket: SOCKET
+    private let readEnd: HANDLE
+    private let writeEnd: HANDLE
+    private let drained: HANDLE
+    private var tokenLock = SRWLOCK()
+    private var token = false
+
+    private init(fd: Int32, socket: SOCKET, readEnd: HANDLE, writeEnd: HANDLE, drained: HANDLE) {
+        self.fd = fd
+        self.socket = socket
+        self.readEnd = readEnd
+        self.writeEnd = writeEnd
+        self.drained = drained
+        InitializeSRWLock(&tokenLock)
+    }
+
+    static func start(_ fd: Int32, socket s: SOCKET) {
+        _ = ready
+        // A watch on this descriptor for ANOTHER socket is stale: that one
+        // was closed past closeSocket (a raw CRT close frees the slot at
+        // once) and the number reused. Its thread ends on its own (its
+        // socket is no longer the descriptor's); this one takes its place.
+        AcquireSRWLockExclusive(&lock)
+        let watched = watches[fd].map { $0.socket == s } ?? false
+        ReleaseSRWLockExclusive(&lock)
+        trace("start fd=\(fd) socket=\(s) already=\(watched)")
+        guard !watched else { return }
+        var r: HANDLE? = nil, w: HANDLE? = nil
+        guard CreatePipe(&r, &w, nil, 0), let r, let w else { return }
+        guard let event = CreateEventW(nil, false, false, nil) else { CloseHandle(r); CloseHandle(w); return }
+        // The descriptor's slot now holds the pipe's read end (its old handle,
+        // the SOCKET's duplicate, goes; the registry keeps the SOCKET).
+        let pfd = _open_osfhandle(Int(bitPattern: r), 0x8000 /* _O_BINARY */)
+        guard pfd >= 0 else { CloseHandle(r); CloseHandle(w); CloseHandle(event); return }
+        guard _dup2(pfd, fd) == 0 else { _ = _close(pfd); CloseHandle(w); CloseHandle(event); return }
+        _ = _close(pfd)
+        let readEnd = HANDLE(bitPattern: _get_osfhandle(fd))!
+        let watch = ListenWatch(fd: fd, socket: s, readEnd: readEnd, writeEnd: w, drained: event)
+        AcquireSRWLockExclusive(&lock)
+        watches[fd] = watch
+        ReleaseSRWLockExclusive(&lock)
+        DispatchQueue(label: "winposix.listen-watch").async { watch.run() }
+    }
+
+    /// After an accept on `fd`: its byte taken out, if it had one.
+    static func accepted(_ fd: Int32) {
+        AcquireSRWLockShared(&lock)
+        let watch = watches[fd]
+        ReleaseSRWLockShared(&lock)
+        watch?.drain()
+    }
+
+    private func drain() {
+        Self.trace("drain fd=\(fd) token=\(token)")
+        AcquireSRWLockExclusive(&tokenLock)
+        if token {
+            var b: UInt8 = 0, got: DWORD = 0
+            _ = ReadFile(readEnd, &b, 1, &got, nil)
+            token = false
+        }
+        ReleaseSRWLockExclusive(&tokenLock)
+        SetEvent(drained)
+    }
+
+    private func run() {
+        defer {
+            Self.trace("exit fd=\(fd)")
+            AcquireSRWLockExclusive(&Self.lock)
+            if Self.watches[fd] === self { Self.watches[fd] = nil }
+            ReleaseSRWLockExclusive(&Self.lock)
+            CloseHandle(writeEnd)
+            CloseHandle(drained)
+        }
+        while sockets.entry(fd)?.socket == socket {
+            AcquireSRWLockShared(&tokenLock)
+            let holding = token
+            ReleaseSRWLockShared(&tokenLock)
+            if holding {
+                // Until accept takes it (or the listener closes).
+                WaitForSingleObject(drained, 200)
+                continue
+            }
+            var p = WSAPOLLFD(fd: socket, events: Int16(WinSDK.POLLRDNORM), revents: 0)
+            let r = WSAPoll(&p, 1, 200)
+            if r < 0 || p.revents & Int16(WinSDK.POLLNVAL | WinSDK.POLLERR) != 0 { return }
+            guard r > 0, p.revents & Int16(WinSDK.POLLRDNORM) != 0 else { continue }
+            AcquireSRWLockExclusive(&tokenLock)
+            if !token {
+                var b: UInt8 = 1, put: DWORD = 0
+                token = WriteFile(writeEnd, &b, 1, &put, nil) && put == 1
+                Self.trace("token fd=\(fd) put=\(token)")
+            }
+            ReleaseSRWLockExclusive(&tokenLock)
+        }
+    }
 }
 
 public func accept(_ fd: Int32, _ addr: UnsafeMutablePointer<sockaddr>!, _ len: UnsafeMutablePointer<socklen_t>!) -> Int32 {
@@ -57,6 +178,7 @@ public func accept(_ fd: Int32, _ addr: UnsafeMutablePointer<sockaddr>!, _ len: 
 public func accept4(_ fd: Int32, _ addr: UnsafeMutablePointer<sockaddr>!, _ len: UnsafeMutablePointer<socklen_t>!,
                     _ flags: Int32) -> Int32 {
     let s = withWinsockLength(len) { WinSDK.accept(socketHandle(fd), addr, $0) }
+    ListenWatch.accepted(fd)
     guard s != INVALID_SOCKET else { setErrnoFromWSA(); return -1 }
     let parent = sockets.entry(fd)
     let child = register(s, family: parent?.family ?? 0, type: parent?.type ?? sockStream)
@@ -96,14 +218,15 @@ public func getpeername(_ fd: Int32, _ addr: UnsafeMutablePointer<sockaddr>!, _ 
 /// dispatch source and closes its descriptor right away; on Linux epoll
 /// tolerates that, but libdispatch on Windows still has the handle under
 /// WSAEventSelect until the cancel is processed, and a handle closed under it
-/// traps (WSAENOTSOCK). So: the connection ends now (a stream's send side is
-/// shut, FIN after queued data, as close does, and the original SOCKET is
-/// closed), while the descriptor's duplicate handle (which keeps the
-/// endpoint itself alive) and its CRT slot are released a second later, once
-/// any source on it is gone. The slot isn't reused meanwhile.
+/// traps (WSAENOTSOCK). So the original SOCKET is closed now, while the
+/// descriptor's duplicate handle and its CRT slot are released a second
+/// later, once any source on it is gone (the slot isn't reused meanwhile).
+/// The connection ends when its last handle does: here, a second after the
+/// close. Never a shutdown, which would end it for every holder: a socket
+/// handed to a child (the uplink's stdin) outlives this descriptor, as on
+/// Linux, where close only drops one reference.
 func closeSocket(_ fd: Int32) -> Int32 {
     guard let e = sockets.take(fd) else { return fail(EBADF) }
-    if e.type == sockStream { _ = WinSDK.shutdown(e.socket, SD_SEND) }
     let r = closesocket(e.socket)
     let err = r == 0 ? 0 : errnoFromWSA(WSAGetLastError())
     deferredRelease(fd)
@@ -261,13 +384,18 @@ public func getsockopt(_ fd: Int32, _ level: Int32, _ name: Int32, _ value: Unsa
 
 // MARK: socketpair
 
-/// Linux's socketpair, over two AF_UNIX stream sockets connected through a
-/// temporary listener (Windows has no socketpair). Datagram pairs aren't
-/// possible: AF_UNIX on Windows is stream-only (EOPNOTSUPP).
+/// Linux's socketpair (Windows has none). A stream pair is two AF_UNIX
+/// stream sockets connected through a temporary listener. A datagram pair
+/// (the VMs' network ports: one Ethernet frame per datagram) can't be
+/// AF_UNIX, which is stream-only on Windows: it's two UDP sockets on
+/// loopback, each connected to the other, so each send is one datagram and
+/// each socket takes datagrams from its peer only. Datagrams are limited to
+/// UDP's 65507 bytes (a frame of a 65,000-byte MTU fits).
 public func socketpair(_ domain: Int32, _ type: Int32, _ proto: Int32, _ fds: UnsafeMutablePointer<Int32>!) -> Int32 {
     ensureWinsock()
     let base = type & ~(sockNonBlock | sockCloexec)
     guard domain == AF_UNIX else { return fail(EAFNOSUPPORT) }
+    if base == 2 /* SOCK_DGRAM */ { return datagramPair(type, fds) }
     guard base == sockStream else { return fail(EOPNOTSUPP) }
     var path = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
     var tmp = [WCHAR](repeating: 0, count: Int(MAX_PATH) + 1)
@@ -687,4 +815,54 @@ public func recvmsg(_ fd: Int32, _ msg: UnsafeMutablePointer<msghdr>!, _ flags: 
     msg.pointee.msg_flags = 0
     guard msg.pointee.msg_iovlen > 0, let iov = msg.pointee.msg_iov else { return 0 }
     return recv(fd, iov[0].iov_base, iov[0].iov_len, flags)
+}
+
+/// socketpair's datagram case (see socketpair): two loopback UDP sockets,
+/// each bound to an ephemeral port and connected to the other's.
+private func datagramPair(_ type: Int32, _ fds: UnsafeMutablePointer<Int32>) -> Int32 {
+    var ends: [Int32] = []
+    var addrs: [sockaddr_in] = []
+    for _ in 0..<2 {
+        let fd = WinPOSIX.socket(AF_INET, 2 /* SOCK_DGRAM */, 0)
+        guard fd >= 0 else { for e in ends { _ = closeSocket(e) }; return -1 }
+        var a = sockaddr_in()
+        a.sin_family = ADDRESS_FAMILY(AF_INET)
+        a.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        a.sin_port = 0
+        var len = Int32(MemoryLayout<sockaddr_in>.size)
+        let ok = withUnsafeMutablePointer(to: &a) { p -> Bool in
+            p.withMemoryRebound(to: WinSDK.sockaddr.self, capacity: 1) {
+                WinSDK.bind(socketHandle(fd), $0, len) == 0 && WinSDK.getsockname(socketHandle(fd), $0, &len) == 0
+            }
+        }
+        guard ok else { setErrnoFromWSA(); _ = closeSocket(fd); for e in ends { _ = closeSocket(e) }; return -1 }
+        // Room for bursts of frames (Winsock's default is 64 KiB).
+        var size: Int32 = 4 << 20
+        _ = withUnsafeBytes(of: &size) { b in
+            WinSDK.setsockopt(socketHandle(fd), WinSDK.SOL_SOCKET, WinSDK.SO_RCVBUF, b.baseAddress!.assumingMemoryBound(to: CChar.self), 4)
+        }
+        _ = withUnsafeBytes(of: &size) { b in
+            WinSDK.setsockopt(socketHandle(fd), WinSDK.SOL_SOCKET, WinSDK.SO_SNDBUF, b.baseAddress!.assumingMemoryBound(to: CChar.self), 4)
+        }
+        ends.append(fd)
+        addrs.append(a)
+    }
+    for (i, fd) in ends.enumerated() {
+        var peer = addrs[1 - i]
+        let r = withUnsafePointer(to: &peer) {
+            $0.withMemoryRebound(to: WinSDK.sockaddr.self, capacity: 1) {
+                WinSDK.connect(socketHandle(fd), $0, Int32(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard r == 0 else { setErrnoFromWSA(); for e in ends { _ = closeSocket(e) }; return -1 }
+        // A datagram to a closed peer shouldn't fail the next recv with
+        // WSAECONNRESET (Windows' ICMP-unreachable report on UDP).
+        var off: UInt32 = 0
+        var got: DWORD = 0
+        _ = WSAIoctl(socketHandle(fd), DWORD(0x9800_000C) /* SIO_UDP_CONNRESET */, &off, 4, nil, 0, &got, nil, nil)
+        if type & sockNonBlock != 0 { setNonBlocking(fd, true) }
+    }
+    fds[0] = ends[0]
+    fds[1] = ends[1]
+    return 0
 }

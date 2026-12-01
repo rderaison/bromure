@@ -159,6 +159,13 @@ public enum ImageFetch {
         let out = try FileHandle(forWritingTo: dest)
         defer { try? out.close() }
 
+        let chunkSize = 4 * 1024 * 1024
+        #if os(Windows)
+        // No gunzip binary: zlib in process (the Windows server's GzipStream).
+        GzipStream.markSparse(dest.path)
+        let stream = try GzipStream(path: gz.path)
+        let nextChunk = { try stream.read(chunkSize) }
+        #else
         let gunzip = Process()
         gunzip.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
         gunzip.arguments = ["-c", gz.path]
@@ -169,12 +176,13 @@ public enum ImageFetch {
         try gunzip.run()
 
         let reader = outPipe.fileHandleForReading
-        let chunkSize = 4 * 1024 * 1024
+        let nextChunk = { autoreleasepool { reader.readData(ofLength: chunkSize) } }
+        #endif
         let zeroChunk = Data(count: chunkSize)
         var offset: UInt64 = 0
         var lastReported: UInt64 = 0
         while true {
-            let chunk = autoreleasepool { reader.readData(ofLength: chunkSize) }
+            let chunk = try nextChunk()
             if chunk.isEmpty { break }
             let isZero = chunk.count == chunkSize
                 ? chunk == zeroChunk
@@ -186,10 +194,12 @@ public enum ImageFetch {
             offset += UInt64(chunk.count)
             // More than the catalog says: not this image, stop now.
             if expectedBytes > 0, offset > UInt64(expectedBytes) {
+                #if !os(Windows)
                 // Our end closed first: gunzip, blocked writing, fails and exits.
                 try? reader.close()
                 gunzip.terminate()
                 gunzip.waitUntilExit()
+                #endif
                 throw ImageFetchError.expandFailed(
                     "expands past the \(expectedBytes) bytes the catalog says")
             }
@@ -200,6 +210,7 @@ public enum ImageFetch {
                 progress("Expanding image… \(offset * 100 / UInt64(expectedBytes))%")
             }
         }
+        #if !os(Windows)
         gunzip.waitUntilExit()
         guard gunzip.terminationStatus == 0 else {
             let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(),
@@ -207,6 +218,7 @@ public enum ImageFetch {
             throw ImageFetchError.expandFailed(
                 "gunzip exited \(gunzip.terminationStatus): \(err.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
+        #endif
         guard Int64(offset) == expectedBytes else {
             throw ImageFetchError.expandFailed(
                 "expanded to \(offset) bytes, catalog says \(expectedBytes)")

@@ -39,6 +39,11 @@ enum PassphraseKeychain {
     }
 }
 
+#if os(Windows)
+/// Windows: in the daemon's process (Windows' OpenSSH agent is one
+/// machine-wide service that keeps keys in the registry).
+typealias WorkspaceSSHAgent = WindowsSSHAgent
+#else
 /// One workspace's own `ssh-agent -D -a <socket>` (macOS: PrivateSSHAgent):
 /// an agent signs for every key it holds, so each workspace has its own,
 /// its keys gone with it. Spawned as a ChildProcess (a clean signal mask:
@@ -131,6 +136,7 @@ final class WorkspaceSSHAgent: Sendable {
         }
     }
 }
+#endif
 
 extension MitmProxy {
     /// This workspace's ssh-agent socket, spawning the agent on first use.
@@ -250,9 +256,55 @@ extension Daemon {
     // @port-skip linux-only: the askpass scripts' sweep (macOS's live in a temporary directory the OS clears)
     nonisolated static func sweepAskpassScripts(in dir: String) {
         for entry in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
-            where entry.hasPrefix("askpass-") && (entry.hasSuffix(".sh") || entry.hasSuffix(".sh.used")) {
+            where entry.hasPrefix("askpass-") && askpassSuffixes.contains(where: { entry.hasSuffix($0) }) {
             try? FileManager.default.removeItem(atPath: (dir as NSString).appendingPathComponent(entry))
         }
+    }
+
+    /// The files an askpass is made of (`makeAskpass`).
+    #if os(Windows)
+    nonisolated static let askpassSuffixes = [".cmd", ".cmd.used", ".pass"]
+    #else
+    nonisolated static let askpassSuffixes = [".sh", ".sh.used"]
+    #endif
+
+    /// An askpass for one passphrase in `dir` (the daemon's private runtime
+    /// directory), answered once; its path, or nil. `removeAskpass` after.
+    /// Windows: a .cmd (what Windows' OpenSSH can run) that prints a sibling
+    /// .pass file, so the passphrase is never parsed by cmd.exe.
+    // @port-skip linux-only: the askpass file, per platform
+    nonisolated static func makeAskpass(in dir: String, passphrase: String?) -> String? {
+        let base = (dir as NSString).appendingPathComponent("askpass-\(UUID().uuidString)")
+        #if os(Windows)
+        let script = base + ".cmd"
+        var body = "@echo off\r\nexit /b 1\r\n"
+        if let pass = passphrase, !pass.isEmpty {
+            guard FileManager.default.createFile(atPath: base + ".pass", contents: Data((pass + "\n").utf8),
+                                                 attributes: [.posixPermissions: NSNumber(value: 0o600)]) else { return nil }
+            body = "@echo off\r\nif exist \"%~f0.used\" exit /b 1\r\ntype nul > \"%~f0.used\"\r\ntype \"%~dpn0.pass\"\r\n"
+        }
+        guard FileManager.default.createFile(atPath: script, contents: Data(body.utf8),
+                                             attributes: [.posixPermissions: NSNumber(value: 0o700)]) else {
+            try? FileManager.default.removeItem(atPath: base + ".pass")
+            return nil
+        }
+        return script
+        #else
+        let script = base + ".sh"
+        guard FileManager.default.createFile(atPath: script, contents: Data(askpassScript(passphrase: passphrase).utf8),
+                                             attributes: [.posixPermissions: NSNumber(value: 0o700)]) else { return nil }
+        return script
+        #endif
+    }
+
+    /// An askpass's files gone (`makeAskpass`'s path).
+    // @port-skip linux-only: the askpass file, per platform
+    nonisolated static func removeAskpass(_ script: String) {
+        try? FileManager.default.removeItem(atPath: script)
+        try? FileManager.default.removeItem(atPath: script + ".used")
+        #if os(Windows)
+        try? FileManager.default.removeItem(atPath: (script as NSString).deletingPathExtension + ".pass")
+        #endif
     }
 
     /// Why a host agent socket may not be used: one of this daemon's own
@@ -302,8 +354,18 @@ extension Daemon {
     // @port ACAppDelegate.static runBounded(_: Process, seconds: TimeInterval) h=ceeb73afee10097e @d3ebbda2
     nonisolated static func sshTool(_ tool: String, _ arguments: [String], env: [String: String],
                                     input: Data?, timeout: TimeInterval) throws -> Data {
+        #if os(Windows)
+        // Windows' OpenSSH (System32\OpenSSH), the environment passed as is
+        // (no env(1)); an agent of ours is reached on its pipe.
+        let root = ProcessInfo.processInfo.environment["SystemRoot"] ?? #"C:\Windows"#
+        let exe = root + #"\System32\OpenSSH\"# + (tool as NSString).lastPathComponent + ".exe"
+        var vars = env
+        if let sock = vars["SSH_AUTH_SOCK"], let pipe = WindowsSSHAgent.pipe(forSocket: sock) { vars["SSH_AUTH_SOCK"] = pipe }
+        return try ChildProcess.capture(exe, arguments, input: input ?? Data(), timeout: timeout, environment: vars)
+        #else
         try ChildProcess.capture("/usr/bin/env", env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" } + [tool] + arguments,
                                  input: input ?? Data(), timeout: timeout)
+        #endif
     }
 
     /// ssh-add each of the profile's imported key files into its agent.
@@ -331,16 +393,11 @@ extension Daemon {
     // partial: the askpass script lives in the daemon's runtime dir, created 0700 (macOS: the temporary directory, chmod after); spawned through sshTool
     // @port ACAppDelegate.sshAddImportedKey(path: String, label: String, passphrase: String?, agentSocket: String) h=22d847d746e4f5f3 @2134fc7a
     nonisolated static func sshAddImportedKey(path: String, label: String, passphrase: String?, agentSocket: String, askpassDir: String) {
-        let askpass = (askpassDir as NSString).appendingPathComponent("askpass-\(UUID().uuidString).sh")
-        defer {
-            try? FileManager.default.removeItem(atPath: askpass)
-            try? FileManager.default.removeItem(atPath: askpass + ".used")
-        }
-        guard FileManager.default.createFile(atPath: askpass, contents: Data(askpassScript(passphrase: passphrase).utf8),
-                                             attributes: [.posixPermissions: NSNumber(value: 0o700)]) else {
+        guard let askpass = makeAskpass(in: askpassDir, passphrase: passphrase) else {
             FileHandle.standardError.write(Data("[mitm] ssh-add (imported '\(label)'): no askpass in \(askpassDir)\n".utf8))
             return
         }
+        defer { removeAskpass(askpass) }
         do {
             _ = try sshTool("/usr/bin/ssh-add", [path],
                             env: ["SSH_AUTH_SOCK": agentSocket, "SSH_ASKPASS": askpass, "DISPLAY": ":0", "SSH_ASKPASS_REQUIRE": "force"],
@@ -467,13 +524,8 @@ extension Daemon {
     /// users of the server can read.
     // @port-skip linux-only: importSSHKey's ssh-keygen -y step without the passphrase in argv
     nonisolated static func derivePublicKey(_ path: String, passphrase: String, askpassDir: String) -> String? {
-        let askpass = (askpassDir as NSString).appendingPathComponent("askpass-\(UUID().uuidString).sh")
-        defer {
-            try? FileManager.default.removeItem(atPath: askpass)
-            try? FileManager.default.removeItem(atPath: askpass + ".used")
-        }
-        guard FileManager.default.createFile(atPath: askpass, contents: Data(askpassScript(passphrase: passphrase).utf8),
-                                             attributes: [.posixPermissions: NSNumber(value: 0o700)]) else { return nil }
+        guard let askpass = makeAskpass(in: askpassDir, passphrase: passphrase) else { return nil }
+        defer { removeAskpass(askpass) }
         guard let out = try? sshTool("/usr/bin/ssh-keygen", ["-y", "-f", path],
                                      env: ["SSH_ASKPASS": askpass, "DISPLAY": ":0", "SSH_ASKPASS_REQUIRE": "force"],
                                      input: nil, timeout: 15) else { return nil }

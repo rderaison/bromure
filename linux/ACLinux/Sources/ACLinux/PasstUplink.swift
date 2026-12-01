@@ -49,7 +49,14 @@ public final class PasstUplink: Uplink {
         /// - **UDP gets no re-segmentation through passt**: each guest datagram
         ///   leaves as one host datagram (fragmented by the host if it's over
         ///   the path MTU). Only TCP benefits from the big MTU.
+        #if os(Windows)
+        /// Windows: a guest frame travels the VM's switch port as one UDP
+        /// datagram (65,507 bytes at most) and gvproxy's default MTU is
+        /// 1500: the plain Ethernet MTU until both are measured higher.
+        public var mtu = 1500
+        #else
         public var mtu = 65_520
+        #endif
         /// Host interface for outbound sockets (default: the default route's).
         public var outboundInterface: String?
         public var logPath: String?
@@ -71,6 +78,13 @@ public final class PasstUplink: Uplink {
         /// Keep passt's socket and pidfd in systemd's fd store (when the
         /// unit has one), so passt and its flows outlive a daemon crash.
         public var useFDStore = false
+        #if os(Windows)
+        /// gvproxy's listening socket (its qemu mode), beside its log.
+        public var listenSocket: String {
+            ((logPath.map { ($0 as NSString).deletingLastPathComponent } ?? NSTemporaryDirectory()) as NSString)
+                .appendingPathComponent("gvproxy.sock")
+        }
+        #endif
 
         // @port-skip linux-only: passt configuration
         public init(logPath: String? = nil) {
@@ -82,14 +96,17 @@ public final class PasstUplink: Uplink {
         // @port-skip linux-only: passt configuration
         public func arguments() -> [String] {
             #if os(Windows)
-            // gvproxy on its stdin (the socket, as passt's --fd 0), the
+            // gvproxy in its qemu mode (passt's framing: a 4-byte big-endian
+            // length per frame; its stdio mode's is a 2-byte little-endian
+            // one) on a Unix socket in the daemon's private runtime dir, the
             // same subnet and gateway, no SSH forward of its own (-ssh-port -1).
             let parts = gateway.split(separator: ".").compactMap { UInt32($0) }
             let ip = parts.count == 4 ? parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3] : 0
             let mask: UInt32 = prefixLength == 0 ? 0 : ~UInt32(0) << UInt32(32 - prefixLength)
             let net = ip & mask
             let subnet = "\(net >> 24).\(net >> 16 & 255).\(net >> 8 & 255).\(net & 255)/\(prefixLength)"
-            var g = ["-listen-stdio", "stdio://", "-subnet", subnet, "-gatewayIP", gateway,
+            var g = ["-listen-qemu", "unix://" + listenSocket.replacingOccurrences(of: "\\", with: "/"),
+                     "-subnet", subnet, "-gatewayIP", gateway,
                      "-mtu", String(min(mtu, 65_000)), "-ssh-port", "-1"]
             if let pcapPath { g += ["-pcap", pcapPath] }
             return g
@@ -205,6 +222,17 @@ public final class PasstUplink: Uplink {
             p = try ChildProcess.adopt(name: "passt", pidfd: adopting.pidfd, pid: adopting.pid)
             fds[0] = adopting.socket
         } else {
+            #if os(Windows)
+            // gvproxy can't take a socket the way passt does (`--fd 0` with
+            // passt's framing): it listens (qemu mode, the same framing), and
+            // we connect.
+            let sock = config.listenSocket
+            try? FileManager.default.removeItem(atPath: sock)
+            p = try ChildProcess(name: "passt", executable: config.binary, arguments: config.arguments(),
+                                 logPath: config.logPath)
+            try p.start()
+            fds[0] = try await Self.connectListening(sock, process: p)
+            #else
             guard socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0, &fds) == 0 else {
                 throw MachineError.io("socketpair", errno)
             }
@@ -220,6 +248,7 @@ public final class PasstUplink: Uplink {
                 throw error
             }
             Glibc.close(fds[1])
+            #endif
             // A copy of our end and a pidfd in systemd's fd store: if this
             // daemon dies, passt keeps its socket (no EOF) and its flows, and
             // the restarted daemon takes both back (start(adopting:)).
@@ -311,6 +340,41 @@ public final class PasstUplink: Uplink {
             await self?.processExited(p)
         }
     }
+
+    #if os(Windows)
+    /// A connection to gvproxy's socket once it listens (5 s at most; its
+    /// exit before that is the error).
+    // @port-skip linux-only: windows-only: gvproxy in passt's place
+    static func connectListening(_ path: String, process: ChildProcess) async throws -> Int32 {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while true {
+            let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+            guard fd >= 0 else { throw MachineError.io("socket", errno) }
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
+            let bytes = Array(path.utf8)
+            guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else {
+                Glibc.close(fd)
+                throw MachineError.socketPathTooLong(path)
+            }
+            withUnsafeMutableBytes(of: &addr.sun_path) { b in
+                for (i, c) in bytes.enumerated() { b[i] = c }
+                b[bytes.count] = 0
+            }
+            let r = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Glibc.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            if r == 0 { return fd }
+            let e = errno
+            Glibc.close(fd)
+            if let status = process.exitStatus { throw MachineError.toolFailed("gvproxy", status, "exited before listening") }
+            if ContinuousClock.now > deadline { process.signal(SIGKILL); throw MachineError.io("connect \(path)", e) }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+    #endif
 
     /// Reads passt's frames (4-byte big-endian length, then the frame) until
     /// EOF. Bad lengths are skipped byte for byte, as LengthPrefixedFrameDecoder does.

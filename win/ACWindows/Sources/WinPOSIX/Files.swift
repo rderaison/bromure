@@ -195,9 +195,24 @@ public func fsync(_ fd: Int32) -> Int32 {
 
 public func fdatasync(_ fd: Int32) -> Int32 { fsync(fd) }
 
+/// Linux's ftruncate: growing a file leaves a hole, so the file is made
+/// sparse first (NTFS otherwise writes the zeros: a 16 GiB home image would
+/// take 16 GiB); then its end is set, either way.
 public func ftruncate(_ fd: Int32, _ size: off_t) -> Int32 {
-    let r = _chsize_s(fd, size)
-    return r == 0 ? 0 : fail(r)
+    guard let h = osHandle(fd) else { return fail(EBADF) }
+    var current = LARGE_INTEGER()
+    guard GetFileSizeEx(h, &current) else { setErrnoFromWin32(); return -1 }
+    if size > current.QuadPart {
+        var got: DWORD = 0
+        _ = DeviceIoControl(h, DWORD(0x900C4) /* FSCTL_SET_SPARSE */, nil, 0, nil, 0, &got, nil)
+    }
+    var info = FILE_END_OF_FILE_INFO()
+    info.EndOfFile.QuadPart = size
+    guard SetFileInformationByHandle(h, FileEndOfFileInfo, &info, DWORD(MemoryLayout<FILE_END_OF_FILE_INFO>.size)) else {
+        setErrnoFromWin32()
+        return -1
+    }
+    return 0
 }
 
 public func truncate(_ path: UnsafePointer<CChar>!, _ size: off_t) -> Int32 {

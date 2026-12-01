@@ -1,0 +1,301 @@
+import Foundation
+
+/// What lets the published guest image (built for virtio devices: virtiofs
+/// shares, the virtio vsock transport) boot under Hyper-V unchanged: a small
+/// archive appended to the image's own initrd at boot (Linux unpacks
+/// concatenated initramfs archives in order), and a few kernel arguments.
+///
+/// - The shares: HCS has no virtiofs device. Its Plan9 device serves each
+///   share over 9P on vsock port 564 (HcsMachine's document), and a oneshot
+///   unit mounts every attached one (`bromure.p9=<tags>` on the command line)
+///   at the mount point the image's fstab names for its virtiofs tag,
+///   before the image's own mount units run. Those find their mount point
+///   mounted and are done; everything after them (the meta share's guest
+///   agent, the home, the outbox) is the image's, unchanged.
+/// - The unit gets into the booted system through /run: `rdinit` hooks one
+///   script into the initramfs's init-bottom phase, which copies the unit
+///   and its helper into /run/systemd/system (/run is carried over by the
+///   switch to the real root), then runs the image's /init as before.
+/// - vsock: only one guest-to-host transport may load. The image loads the
+///   virtio one (modules-load.d/bromure.conf); here it's blacklisted, and
+///   hv_sock (Hyper-V sockets) loaded instead.
+// @port-skip linux-only: windows-only: the virtio image under Hyper-V
+enum HyperVBootAdapter {
+    /// vmcompute's Plan9 server: every share on one port, told apart by name.
+    static let plan9Port: UInt32 = 564
+
+    /// The guest NIC's frames: its bridge connects to this host port.
+    static let netPort: UInt32 = 5899
+
+    /// The kernel arguments for a boot with these shares attached and, with
+    /// `mac`, a NIC.
+    // @port-skip linux-only: windows-only: see HyperVBootAdapter
+    static func kernelArguments(shareTags: [String], mac: String?) -> String {
+        var a = "rdinit=/bromure-hv/rdinit module_blacklist=vmw_vsock_virtio_transport modules-load=hv_sock"
+        if !shareTags.isEmpty { a += " bromure.p9=" + shareTags.joined(separator: ",") }
+        if let mac { a += " bromure.mac=" + mac }
+        // BROMURE_HCS_DEBUG=1: the guest's whole journal on its console
+        // (serial.log), for seeing a boot the image keeps quiet.
+        if ProcessInfo.processInfo.environment["BROMURE_HCS_DEBUG"] == "1" {
+            a += " systemd.show_status=1 systemd.journald.forward_to_console=1 loglevel=6"
+        }
+        return a
+    }
+
+    /// The image's initrd with the adapter appended, at `dest` (made again
+    /// when the image's initrd is newer).
+    // @port-skip linux-only: windows-only: see HyperVBootAdapter
+    static func initrd(original: String, dest: String) throws -> String {
+        let fm = FileManager.default
+        func mtime(_ p: String) -> Date? { (try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date }
+        if let d = mtime(dest), let o = mtime(original), d >= o,
+           let existing = try? Data(contentsOf: URL(fileURLWithPath: dest)), existing.suffix(archive.count) == archive {
+            return dest
+        }
+        var data = try Data(contentsOf: URL(fileURLWithPath: original))
+        // Each archive in a concatenated initramfs starts 4-byte aligned.
+        if data.count % 4 != 0 { data.append(Data(count: 4 - data.count % 4)) }
+        data.append(archive)
+        let tmp = dest + ".tmp"
+        try data.write(to: URL(fileURLWithPath: tmp))
+        try? fm.removeItem(atPath: dest)
+        try fm.moveItem(atPath: tmp, toPath: dest)
+        return dest
+    }
+
+    /// The appended archive (newc cpio, uncompressed).
+    static let archive: Data = {
+        var c = Cpio()
+        c.directory("bromure-hv")
+        c.file("bromure-hv/rdinit", rdinit, mode: 0o755)
+        c.file("bromure-hv/bromure-hv-shares.py", sharesHelper, mode: 0o755)
+        c.file("bromure-hv/bromure-hv-shares.service", sharesUnit, mode: 0o644)
+        c.file("bromure-hv/bromure-hv-net.py", netHelper, mode: 0o755)
+        c.file("bromure-hv/bromure-hv-net.service", netUnit, mode: 0o644)
+        c.directory("scripts")
+        c.directory("scripts/init-bottom")
+        c.file("scripts/init-bottom/bromure-hv", initBottom, mode: 0o755)
+        return c.finish()
+    }()
+
+    static let rdinit = """
+        #!/bin/sh
+        # Bromure's Windows server (Hyper-V): hooks the init-bottom script
+        # below into the initramfs, then runs the image's own /init.
+        o=/scripts/init-bottom/ORDER
+        if [ -f "$o" ] && ! grep -q bromure-hv "$o"; then
+            printf '%s\\n%s\\n' '/scripts/init-bottom/bromure-hv "$@"' '[ -e /conf/param.conf ] && . /conf/param.conf' >> "$o"
+        fi
+        exec /init "$@"
+
+        """
+
+    static let initBottom = """
+        #!/bin/sh
+        # Bromure's Windows server (Hyper-V): the shares' unit into the booted
+        # system, through /run (carried over by the switch to the real root).
+        case "$1" in prereqs) exit 0 ;; esac
+        mkdir -p /run/bromure-hv /run/systemd/system/local-fs.target.wants /run/systemd/system/sysinit.target.wants
+        cp /bromure-hv/bromure-hv-shares.py /bromure-hv/bromure-hv-net.py /run/bromure-hv/
+        cp /bromure-hv/bromure-hv-shares.service /bromure-hv/bromure-hv-net.service /run/systemd/system/
+        ln -sf ../bromure-hv-shares.service /run/systemd/system/local-fs.target.wants/bromure-hv-shares.service
+        ln -sf ../bromure-hv-net.service /run/systemd/system/sysinit.target.wants/bromure-hv-net.service
+        exit 0
+
+        """
+
+    static let sharesUnit = #"""
+        [Unit]
+        Description=Bromure: the host's shares over 9P (Hyper-V)
+        DefaultDependencies=no
+        Conflicts=umount.target
+        Before=local-fs.target umount.target
+        Before=mnt-bromure\x2dmeta.mount mnt-bromure\x2doutbox.mount home-ubuntu.mount
+        Before=mnt-bromure\x2dshare\x2d1.mount mnt-bromure\x2dshare\x2d2.mount mnt-bromure\x2dshare\x2d3.mount mnt-bromure\x2dshare\x2d4.mount
+        Before=mnt-bromure\x2dshare\x2d5.mount mnt-bromure\x2dshare\x2d6.mount mnt-bromure\x2dshare\x2d7.mount mnt-bromure\x2dshare\x2d8.mount
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/usr/bin/python3 -s /run/bromure-hv/bromure-hv-shares.py
+
+        """#
+
+    static let netUnit = #"""
+        [Unit]
+        Description=Bromure: the NIC, a TAP bridged to the host (Hyper-V)
+        DefaultDependencies=no
+        After=bromure-hv-shares.service systemd-modules-load.service
+        Before=systemd-networkd.service network-pre.target
+        Wants=network-pre.target
+        Conflicts=shutdown.target
+        Before=shutdown.target
+        ConditionKernelCommandLine=bromure.mac
+        [Service]
+        Type=simple
+        ExecStart=/usr/bin/python3 -s /run/bromure-hv/bromure-hv-net.py
+        Restart=always
+        RestartSec=1
+
+        """#
+
+    static let netHelper = #"""
+        #!/usr/bin/python3 -s
+        # Bromure's Windows server (Hyper-V): the VM's NIC, Hyper-V having no
+        # virtio-net here. A TAP named eth0 with the VM's MAC (bromure.mac= on
+        # the kernel command line; the image's networkd config takes eth*
+        # with DHCP), bridged to the host's switch over a Hyper-V socket to
+        # host port 5899: each frame a 4-byte big-endian length, then the frame.
+        import fcntl, os, socket, struct, subprocess, sys, threading, time
+
+        PORT = 5899
+        mac = None
+        with open("/proc/cmdline") as f:
+            for arg in f.read().split():
+                if arg.startswith("bromure.mac="):
+                    mac = arg.split("=", 1)[1]
+        if not mac:
+            sys.exit(0)
+        for m in ("tun", "hv_sock"):
+            subprocess.run(["/usr/sbin/modprobe", m], check=False)
+
+        TUNSETIFF = 0x400454CA
+        IFF_TAP, IFF_NO_PI = 0x0002, 0x1000
+        tap = os.open("/dev/net/tun", os.O_RDWR)
+        fcntl.ioctl(tap, TUNSETIFF, struct.pack("16sH", b"eth0", IFF_TAP | IFF_NO_PI))
+        subprocess.run(["/usr/sbin/ip", "link", "set", "dev", "eth0", "address", mac], check=True)
+
+        while True:
+            s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            try:
+                s.connect((2, PORT))
+                break
+            except OSError:
+                s.close()
+                time.sleep(0.2)
+        print(f"bromure-hv-net: eth0 ({mac}) bridged to the host", flush=True)
+
+        def up():
+            try:
+                while True:
+                    frame = os.read(tap, 65600)
+                    s.sendall(struct.pack(">I", len(frame)) + frame)
+            except OSError:
+                os._exit(1)
+
+        def recv_exact(n):
+            buf = bytearray()
+            while len(buf) < n:
+                chunk = s.recv(n - len(buf))
+                if not chunk:
+                    raise OSError("the host closed the link")
+                buf += chunk
+            return bytes(buf)
+
+        threading.Thread(target=up, daemon=True).start()
+        try:
+            while True:
+                (n,) = struct.unpack(">I", recv_exact(4))
+                os.write(tap, recv_exact(n))
+        except OSError as e:
+            print(f"bromure-hv-net: {e}; restarting", flush=True)
+            os._exit(1)
+
+        """#
+
+    static let sharesHelper = #"""
+        #!/usr/bin/python3 -s
+        # Bromure's Windows server (Hyper-V): mounts the host's shares (HCS's
+        # Plan9 server, 9P over a Hyper-V socket to the host's port 564) where
+        # the image's fstab mounts its virtiofs ones. The tags attached are
+        # on the kernel command line: bromure.p9=<tag>,<tag>,...
+        import os, socket, subprocess, sys, time
+
+        PORT = 564
+        tags = []
+        with open("/proc/cmdline") as f:
+            for arg in f.read().split():
+                if arg.startswith("bromure.p9="):
+                    tags = [t for t in arg.split("=", 1)[1].split(",") if t]
+        if not tags:
+            sys.exit(0)
+        for m in ("hv_sock", "9pnet_fd", "9p"):
+            subprocess.run(["/usr/sbin/modprobe", m], check=False)
+
+        where = {}
+        with open("/etc/fstab") as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 4 and not p[0].startswith("#") and p[2] == "virtiofs":
+                    where[p[0]] = (p[1], "ro" in p[3].split(","))
+
+        failed = 0
+        for tag in tags:
+            mp, ro = where.get(tag, (None, False))
+            if mp is None:
+                print(f"bromure-hv: no mount point for share {tag}", flush=True)
+                continue
+            os.makedirs(mp, exist_ok=True)
+            sock, err = None, None
+            for _ in range(100):
+                s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+                try:
+                    s.connect((2, PORT))
+                    sock = s
+                    break
+                except OSError as e:
+                    err = e
+                    s.close()
+                    time.sleep(0.05)
+            if sock is None:
+                print(f"bromure-hv: share {tag}: can't reach the host's 9P server: {err}", flush=True)
+                failed += 1
+                continue
+            fd = sock.fileno()
+            opts = f"trans=fd,rfdno={fd},wfdno={fd},version=9p2000.L,msize=262144,aname={tag}"
+            if ro:
+                opts += ",ro"
+            r = subprocess.run(["/usr/bin/mount", "-t", "9p", "-o", opts, tag, mp], pass_fds=(fd,))
+            sock.close()
+            if r.returncode != 0:
+                print(f"bromure-hv: share {tag}: mount on {mp} failed ({r.returncode})", flush=True)
+                failed += 1
+            else:
+                print(f"bromure-hv: share {tag} on {mp}", flush=True)
+        sys.exit(1 if failed else 0)
+
+        """#
+
+    /// A newc cpio writer.
+    struct Cpio {
+        private var data = Data()
+        private var ino: UInt32 = 0x4242_0000
+
+        mutating func directory(_ name: String) { entry(name, mode: 0o040755, body: Data()) }
+
+        mutating func file(_ name: String, _ text: String, mode: UInt32) {
+            entry(name, mode: 0o100000 | mode, body: Data(text.utf8))
+        }
+
+        private mutating func entry(_ name: String, mode: UInt32, body: Data) {
+            ino += 1
+            let fields: [UInt32] = [ino, mode, 0, 0, 1, 0, UInt32(body.count), 0, 0, 0, 0, UInt32(name.utf8.count + 1), 0]
+            var h = "070701"
+            for f in fields { h += String(format: "%08X", f) }
+            data.append(Data(h.utf8))
+            data.append(Data(name.utf8))
+            data.append(0)
+            pad()
+            data.append(body)
+            pad()
+        }
+
+        private mutating func pad() {
+            if data.count % 4 != 0 { data.append(Data(count: 4 - data.count % 4)) }
+        }
+
+        mutating func finish() -> Data {
+            entry("TRAILER!!!", mode: 0, body: Data())
+            return data
+        }
+    }
+}

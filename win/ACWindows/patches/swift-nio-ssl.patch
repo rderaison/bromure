@@ -146,7 +146,7 @@ index 08060ac..b7a60fd 100644
          }
  
 diff --git a/Sources/NIOSSL/SSLContext.swift b/Sources/NIOSSL/SSLContext.swift
-index d2c2b83..81a4f46 100644
+index d2c2b83..b89e5de 100644
 --- a/Sources/NIOSSL/SSLContext.swift
 +++ b/Sources/NIOSSL/SSLContext.swift
 @@ -24,6 +24,9 @@ import Musl
@@ -168,7 +168,29 @@ index d2c2b83..81a4f46 100644
          #else
          return (statObj.st_mode & S_IFDIR) != 0 ? .directory : .file
          #endif
-@@ -822,6 +827,10 @@ extension NIOSSLContext {
+@@ -762,6 +767,21 @@ extension NIOSSLContext {
+             let errorStack = BoringSSLError.buildErrorStack()
+             throw BoringSSLError.unknownError(errorStack)
+         }
++        #elseif os(Windows)
++        // The ROOT system store (WindowsCABundle.swift); a certificate
++        // BoringSSL can't parse is skipped, as a bad entry in a bundle is.
++        let store = SSL_CTX_get_cert_store(context)!
++        for der in windowsRootCertificatesDER {
++            der.withUnsafeBufferPointer { buf in
++                var p: UnsafePointer<UInt8>? = buf.baseAddress
++                guard let x509 = d2i_X509(nil, &p, CLong(buf.count)) else { return }
++                // A root in two of the system's stores is added once; the
++                // second add's "already in the store" is no failure.
++                _ = X509_STORE_add_cert(store, x509)
++                X509_free(x509)
++            }
++        }
++        ERR_clear_error()
+         #endif
+     }
+ 
+@@ -822,6 +842,10 @@ extension NIOSSLContext {
          // Check the mode to make sure this is a symlink
          #if os(Android) && arch(arm)
          if (buffer.st_mode & UInt32(S_IFMT)) != UInt32(S_IFLNK) { return false }
@@ -179,7 +201,7 @@ index d2c2b83..81a4f46 100644
          #else
          if (buffer.st_mode & S_IFMT) != S_IFLNK { return false }
          #endif
-@@ -948,6 +957,35 @@ internal class DirectoryContents: Sequence, IteratorProtocol {
+@@ -948,6 +972,35 @@ internal class DirectoryContents: Sequence, IteratorProtocol {
      let path: String
      // Used to account between the differences of DIR being defined on Darwin.
      // Otherwise an OpaquePointer needs to be used to account for the non-defined type in glibc.
@@ -215,7 +237,7 @@ index d2c2b83..81a4f46 100644
      #if canImport(Darwin)
      let dir: UnsafeMutablePointer<DIR>
      #else
-@@ -975,6 +1013,7 @@ internal class DirectoryContents: Sequence, IteratorProtocol {
+@@ -975,6 +1028,7 @@ internal class DirectoryContents: Sequence, IteratorProtocol {
      deinit {
          closedir(dir)
      }
@@ -294,3 +316,66 @@ index ab8f50c..c589480 100644
              precondition(
                  result != nil,
                  "The IP address was invalid. This should never happen as we're within the IP address struct."
+diff --git a/Sources/NIOSSL/WindowsCABundle.swift b/Sources/NIOSSL/WindowsCABundle.swift
+new file mode 100644
+index 0000000..42b0e82
+--- /dev/null
++++ b/Sources/NIOSSL/WindowsCABundle.swift
+@@ -0,0 +1,57 @@
++//===----------------------------------------------------------------------===//
++//
++// Windows: the platform's trust roots, for `.default` trust (Linux reads its
++// CA bundle file; Darwin asks the system's trust API). The ROOT system store
++// as the current user sees it: the machine's trusted roots, the third-party
++// roots Windows has fetched (AuthRoot), any an enterprise policy installed,
++// and the user's own, which is the set Schannel (curl.exe, browsers)
++// starts from. Windows fetches a missing root on demand when Schannel asks
++// for it; BoringSSL can't ask, so a root never used on this machine yet is
++// missing until something else on the machine fetches it.
++//
++//===----------------------------------------------------------------------===//
++
++#if os(Windows)
++import WinSDK
++
++/// The DER encodings of the ROOT store's certificates, read once.
++internal let windowsRootCertificatesDER: [[UInt8]] = loadWindowsRootCertificates()
++
++/// The leading fields of wincrypt.h's CERT_CONTEXT.
++private struct CertContextHead {
++    var dwCertEncodingType: DWORD
++    var pbCertEncoded: UnsafeMutablePointer<UInt8>?
++    var cbCertEncoded: DWORD
++}
++
++private typealias OpenSystemStoreW = @convention(c) (UInt, UnsafePointer<UInt16>?) -> UnsafeMutableRawPointer?
++private typealias EnumCertificatesInStore =
++    @convention(c) (UnsafeMutableRawPointer?, UnsafeRawPointer?) -> UnsafeRawPointer?
++private typealias CloseStore = @convention(c) (UnsafeMutableRawPointer?, DWORD) -> WindowsBool
++
++private func loadWindowsRootCertificates() -> [[UInt8]] {
++    // crypt32 at run time: its header (wincrypt.h) clashes with BoringSSL's.
++    guard let lib = "crypt32.dll".withCString(encodedAs: UTF16.self, { LoadLibraryW($0) }),
++        let o = GetProcAddress(lib, "CertOpenSystemStoreW"),
++        let e = GetProcAddress(lib, "CertEnumCertificatesInStore"),
++        let c = GetProcAddress(lib, "CertCloseStore")
++    else { return [] }
++    let open = unsafeBitCast(o, to: OpenSystemStoreW.self)
++    let enumerate = unsafeBitCast(e, to: EnumCertificatesInStore.self)
++    let close = unsafeBitCast(c, to: CloseStore.self)
++    guard let store = "ROOT".withCString(encodedAs: UTF16.self, { open(0, $0) }) else { return [] }
++    defer { _ = close(store, 0) }
++    var out: [[UInt8]] = []
++    var cursor: UnsafeRawPointer? = nil
++    while let ctx = enumerate(store, cursor) {
++        cursor = ctx
++        let head = ctx.load(as: CertContextHead.self)
++        // X509_ASN_ENCODING only (1): the store holds no other kind of root.
++        guard head.dwCertEncodingType & 1 != 0, let bytes = head.pbCertEncoded, head.cbCertEncoded > 0 else {
++            continue
++        }
++        out.append(Array(UnsafeBufferPointer(start: bytes, count: Int(head.cbCertEncoded))))
++    }
++    return out
++}
++#endif

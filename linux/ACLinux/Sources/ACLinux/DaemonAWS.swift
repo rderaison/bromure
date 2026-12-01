@@ -26,10 +26,24 @@ final class VsockFDListener: @unchecked Sendable {
     /// waits on the user's consent takes 120 s at most).
     let connectionDeadline: TimeInterval
 
+    /// An accepted connection that children don't inherit. (Windows: the
+    /// POSIX layer's accept, whose sockets are never inherited; the C shim
+    /// can't see its socket descriptors.)
+    // @port-skip linux-only: see VsockFDListener
+    static func acceptCloexec(_ fd: Int32) -> Int32 {
+        #if os(Windows)
+        // The descriptor, or -errno, as acl_accept_cloexec answers.
+        let c = Glibc.accept(fd, nil, nil)
+        return c >= 0 ? c : -errno
+        #else
+        acl_accept_cloexec(fd)
+        #endif
+    }
+
     // @port-skip linux-only: the VZVirtioSocketListener delegates over hybrid vsock
     init(udsPath: String, port: UInt32, fdStoreName: String, stored: Int32?,
          maxConnections: Int = 16, connectionDeadline: TimeInterval = 600,
-         accept: @escaping @Sendable (Int32) -> Int32 = { acl_accept_cloexec($0) },
+         accept: @escaping @Sendable (Int32) -> Int32 = { VsockFDListener.acceptCloexec($0) },
          serve: @escaping @Sendable (Int32) async -> Void) throws {
         self.maxConnections = maxConnections
         self.connectionDeadline = connectionDeadline

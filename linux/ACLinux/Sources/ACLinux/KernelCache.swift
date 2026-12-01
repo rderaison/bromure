@@ -47,7 +47,8 @@ public final class KernelCache: Sendable {
     /// uncompressed Image instead, not handled here.)
     // @port-skip linux-only: see KernelCache
     static var extractsHere: Bool {
-        #if arch(x86_64)
+        // Windows: HCS's direct kernel boot loads the bzImage itself.
+        #if arch(x86_64) && !os(Windows)
         return true
         #else
         return false

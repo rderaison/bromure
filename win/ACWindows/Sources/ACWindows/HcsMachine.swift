@@ -72,6 +72,7 @@ public actor HcsMachine {
     private var pendingReason: StopReason?
     private var stopWaiters: [CheckedContinuation<StopInfo, Never>] = []
     private var relays: [String: HvSocketRelay] = [:]
+    private var net: HvNetBridge?
     private var relayScan: Task<Void, Never>?
     private var console: Thread?
     private var runtimeID: String?
@@ -114,7 +115,10 @@ public actor HcsMachine {
         guard state == .idle else { throw MachineError.alreadyStarted }
         let pipes = config.consolePipes
         defer { if let pipes { close(pipes.input) } }
-        if case .datagram(let fd) = config.network { close(fd) }
+        // The VM's end of its switch port: HvNetBridge's from here on.
+        var netPeer: Int32 = -1
+        if case .datagram(let fd) = config.network { netPeer = fd }
+        defer { if netPeer >= 0 { close(netPeer) } }
         state = .starting
         let fm = FileManager.default
         do {
@@ -133,12 +137,23 @@ public actor HcsMachine {
                 stale.close()
             }
             let pipe = Self.consolePipeName(id)
-            let doc = try Self.document(config, disks: disks, consolePipe: pipe)
+            // The image's initrd with the Hyper-V boot adapter appended, and
+            // its kernel: both copies in the run directory, as the VM's
+            // worker is granted access to every file it opens, and the
+            // image's own files must stay writable by no one else
+            // (ImageTrust). Grants an older build placed on them go.
+            for f in [config.kernel] + (config.initrd.map { [$0] } ?? []) { Hcs.revokeAccess(vmID: id, path: f) }
+            let initrd = try config.initrd.map {
+                try HyperVBootAdapter.initrd(original: $0, dest: config.runDirectory + "/initrd-hyperv.img")
+            }
+            let kernel = try Self.copyIfNewer(config.kernel, to: config.runDirectory + "/vmlinuz")
+            let doc = try Self.document(config, disks: disks, consolePipe: pipe, initrd: initrd, kernel: kernel)
             try doc.write(to: URL(fileURLWithPath: config.runDirectory + "/hcs.json"))
             let sys = try HcsSystem.create(id: id, document: String(decoding: doc, as: UTF8.self))
             system = sys
             // Access for the VM's worker to every file it opens.
-            for path in disks.flatMap(\.grants) + [config.kernel] + (config.initrd.map { [$0] } ?? []) {
+            for path in disks.flatMap(\.grants) + [kernel] + (initrd.map { [$0] } ?? [])
+                + config.shares.map(\.hostPath) {
                 try Hcs.grantAccess(vmID: id, path: path)
             }
             if let saved = config.restoreFrom { try Hcs.grantAccess(vmID: id, path: saved + "/vm.hcs") }
@@ -150,6 +165,10 @@ public actor HcsMachine {
             runtimeID = rid
             try MachineConfig.writeRuntimeID(rid, runDirectory: config.runDirectory)
             startRelays(rid)
+            if netPeer >= 0 {
+                net = try HvNetBridge(vm: rid, port: HyperVBootAdapter.netPort, datagram: netPeer)
+                netPeer = -1
+            }
             try sys.start()
             startConsole(pipe: pipe, log: config.serialLog, output: pipes?.output)
             BootTrace.mark(config.name, "hcs system running (guest kernel starting)")
@@ -158,6 +177,8 @@ public actor HcsMachine {
             if let s = system { try? s.terminate(); s.close() }
             system = nil
             stopRelays()
+            net?.close()
+            net = nil
             if let pipes { close(pipes.output) }
             if state == .starting { state = .idle }
             throw error
@@ -199,12 +220,24 @@ public actor HcsMachine {
         return out
     }
 
+    /// `src` copied to `dest` unless `dest` is as new already.
+    // @port-skip linux-only: windows-only: see HcsMachine
+    static func copyIfNewer(_ src: String, to dest: String) throws -> String {
+        let fm = FileManager.default
+        func mtime(_ p: String) -> Date? { (try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date }
+        if let d = mtime(dest), let s = mtime(src), d >= s { return dest }
+        try? fm.removeItem(atPath: dest)
+        try fm.copyItem(atPath: src, toPath: dest)
+        return dest
+    }
+
     // @port-skip linux-only: windows-only: see HcsMachine
     static func consolePipeName(_ id: String) -> String { #"\\.\pipe\bromure-"# + id + "-com1" }
 
     /// The HCS v2 document of this VM.
     // @port-skip linux-only: windows-only: see HcsMachine
-    static func document(_ c: MachineConfig, disks: [Disk], consolePipe: String) throws -> Data {
+    static func document(_ c: MachineConfig, disks: [Disk], consolePipe: String, initrd: String?,
+                         kernel: String) throws -> Data {
         var attachments: [String: Any] = [:]
         for (i, d) in disks.enumerated() {
             attachments[String(i)] = ["Type": "VirtualDisk", "Path": d.vhdx.replacingOccurrences(of: "/", with: "\\")]
@@ -212,14 +245,27 @@ public actor HcsMachine {
         let chipset: [String: Any] = [
             "UseUtc": true,
             "LinuxKernelDirect": [
-                "KernelFilePath": c.kernel.replacingOccurrences(of: "/", with: "\\"),
-                "KernelCmdLine": c.cmdline + " " + MachineConfig.kernelArguments,
-            ].merging(c.initrd.map { ["InitRdPath": $0.replacingOccurrences(of: "/", with: "\\")] } ?? [:]) { a, _ in a },
+                "KernelFilePath": kernel.replacingOccurrences(of: "/", with: "\\"),
+                "KernelCmdLine": c.cmdline + " " + MachineConfig.kernelArguments + " "
+                    + HyperVBootAdapter.kernelArguments(shareTags: c.shares.map(\.tag),
+                                                        mac: c.network.isDatagram ? c.macAddress : nil),
+            ].merging(initrd.map { ["InitRdPath": $0.replacingOccurrences(of: "/", with: "\\")] } ?? [:]) { a, _ in a },
         ]
         var devices: [String: Any] = [
             "Scsi": ["0": ["Attachments": attachments]],
             "ComPorts": ["0": ["NamedPipe": consolePipe]],
         ]
+        if !c.shares.isEmpty {
+            // virtiofsd's shares, as vmcompute's Plan9 server's (9P on vsock
+            // port 564, one name each): HyperVBootAdapter mounts them in the
+            // guest. Linux metadata: the guest's modes and owners are kept.
+            devices["Plan9"] = ["Shares": c.shares.map { sh -> [String: Any] in
+                ["Name": sh.tag, "AccessName": sh.tag,
+                 "Path": sh.hostPath.replacingOccurrences(of: "/", with: "\\"),
+                 "Port": Int(HyperVBootAdapter.plan9Port),
+                 "Flags": (sh.readOnly ? 0x1 : 0) | 0x4]
+            }]
+        }
         if c.vsock {
             // The host's binds and connects allowed (this user's sockets).
             let sd = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;\(SecureDir.userSID))"
@@ -405,6 +451,8 @@ public actor HcsMachine {
             let clean = exitType == "GracefulExit"
             let reason = pendingReason ?? (clean ? .guestShutdown : .crashed)
             stopRelays()
+            net?.close()
+            net = nil
             system?.close()
             system = nil
             finish(StopInfo(reason: reason, exitStatus: clean ? 0 : 1))
@@ -461,11 +509,20 @@ actor VhdxCache {
 
     // @port-skip linux-only: windows-only: base image VHDX cache
     func converted(_ raw: String) async throws -> String {
-        let vhdx = MachineConfig.vhdxPath(raw)
+        // Named by the raw image's identity (size, mtime) and never written
+        // again: a workspace's differencing disk is bound to the exact
+        // parent it was made over, so an image update makes a new base
+        // beside the old, which its existing children keep using.
         let fm = FileManager.default
-        func mtime(_ p: String) -> Date? { (try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date }
-        if let v = mtime(vhdx), let r = mtime(raw), v >= r { return vhdx }
-        if !fm.fileExists(atPath: raw), fm.fileExists(atPath: vhdx) { return vhdx }
+        guard let a = try? fm.attributesOfItem(atPath: raw), let size = (a[.size] as? NSNumber)?.uint64Value,
+              let mtime = a[.modificationDate] as? Date else {
+            let legacy = MachineConfig.vhdxPath(raw)
+            if fm.fileExists(atPath: legacy) { return legacy }
+            throw MachineError.io("stat \(raw)", ENOENT)
+        }
+        let stamp = String(size, radix: 16) + "-" + String(UInt64(mtime.timeIntervalSince1970), radix: 16)
+        let vhdx = ((raw as NSString).deletingPathExtension) + "-" + stamp + ".vhdx"
+        if fm.fileExists(atPath: vhdx) { return vhdx }
         if let t = running[raw] { return try await t.value }
         let t = Task.detached { () throws -> String in
             try Vhdx.convert(raw: raw, to: vhdx)
@@ -490,7 +547,8 @@ extension MachineConfig {
     public var firecrackerAPISocketPath: String { (runDirectory as NSString).appendingPathComponent("fc.sock") }
 
     /// What every boot adds to the image's kernel command line: a panic
-    /// reboots, and a reboot ends the VM (StopOnReset).
+    /// reboots, and a reboot ends the VM (StopOnReset). (HyperVBootAdapter
+    /// adds the Hyper-V ones: its rdinit, the shares, hv_sock.)
     // @port-skip linux-only: windows-only: see HcsMachine
     public static let kernelArguments = "panic=1"
 
@@ -551,5 +609,14 @@ public struct HcsStateAPI: Sendable {
                 return (try s.properties()["State"] as? String) ?? "Unknown"
             }
         }.get()
+    }
+}
+
+// @port-skip linux-only: windows-only: see HcsMachine
+extension MachineConfig.Network {
+    /// A NIC on a switch port (Firecracker's datagram socket; HvNetBridge here).
+    var isDatagram: Bool {
+        if case .datagram = self { return true }
+        return false
     }
 }

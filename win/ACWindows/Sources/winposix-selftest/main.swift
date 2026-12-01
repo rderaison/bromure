@@ -94,3 +94,23 @@ if CommandLine.arguments.contains("--dispatch-fd") {
     src.cancel()
     print("close:", close(p[0]), close(p[1]), "close again (EBADF expected):", close(p[1]))
 }
+
+// A read source on a listening socket (MCPLineListener's accept source).
+if CommandLine.arguments.contains("--dispatch-listen") {
+    let path = NSTemporaryDirectory() + "wl-\(getpid()).sock"
+    let l = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+    var a = sockaddr_un(); a.sun_family = sa_family_t(AF_UNIX)
+    let pb = Array(path.utf8)
+    withUnsafeMutableBytes(of: &a.sun_path) { b in for (i, c) in pb.enumerated() { b[i] = c }; b[pb.count] = 0 }
+    let br = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(l, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    print("bind/listen:", br, listen(l, 8), "nonblock:", fcntl(l, F_SETFL, fcntl(l, F_GETFL) | O_NONBLOCK))
+    let got = DispatchSemaphore(value: 0)
+    let src = DispatchSource.makeReadSource(fileDescriptor: l, queue: DispatchQueue(label: "l"))
+    src.setEventHandler { print("accept source fired: accept ->", accept(l, nil, nil)); got.signal() }
+    src.resume()
+    let c = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+    let cr = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(c, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    print("connect:", cr)
+    print("waited:", got.wait(timeout: .now() + 3) == .success ? "fired" : "TIMEOUT")
+    src.cancel()
+}

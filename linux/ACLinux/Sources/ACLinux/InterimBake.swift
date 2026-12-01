@@ -216,6 +216,7 @@ public enum InterimBake {
             try? fm.copyItem(atPath: work + "/proxy.log", toPath: o.outputDir + "/proxy.log")
         }
 
+        #if !os(Windows)
         // 1. Alpine netboot, cached.
         let kernel = o.cacheDir + "/alpine-vmlinuz-\(alpineArch)"
         let initrd = o.cacheDir + "/alpine-initramfs-\(alpineArch)"
@@ -228,6 +229,7 @@ public enum InterimBake {
         let shimmed = work + "/alpine-initramfs-shimmed"
         try InitrdShim.writeShimmedInitrd(original: URL(fileURLWithPath: initrd), mtu: o.mtu,
                                           to: URL(fileURLWithPath: shimmed))
+        #endif
         // 3. The setup share, the catalog's postinstall steps and an empty
         // target disk.
         let setup = work + "/setup"
@@ -246,9 +248,16 @@ public enum InterimBake {
         if let d = o.downloaded {
             try? fm.removeItem(atPath: partial)
             guard rename(d.disk, partial) == 0 else { throw MachineError.io("rename \(d.disk)", errno) }
+            #if os(Windows)
+            // No postinstall boot on Windows yet (below): none of the
+            // catalog's steps is applied, so the drift check offers them.
+            progress("Finalizing image…")
+            applied = []
+            #else
             progress(steps.isEmpty ? "Finalizing image…"
                      : "Installing recommended packages (\(steps.count) step(s), ~2-5 min)…")
             applied = steps
+            #endif
         } else if o.amend {
             try? fm.removeItem(atPath: partial)
             progress("Installing recommended packages (\(steps.count) step(s))…")
@@ -272,6 +281,23 @@ public enum InterimBake {
             }
         }
 
+        #if os(Windows)
+        // The Windows server doesn't run the installer VM yet (HCS has no
+        // virtiofs shares, and the console dialogue needs COM input): a
+        // download is finished on the host instead. Its boot files are read
+        // from the disk's root file system (Ext4Volume), and the catalog's
+        // postinstall steps (the agent CLIs) are left out; the image boots
+        // without them (WINDOWS_PORT_PLAN.md).
+        guard o.downloaded != nil else {
+            throw BakeError.staging("a local bake needs the installer VM, which the Windows server doesn't run yet: install the prebuilt image (bromure-ac image install)")
+        }
+        if !steps.isEmpty || o.customizeScript != nil {
+            progress("The catalog's \(steps.count) postinstall step(s) and the customize script are skipped on Windows (no installer VM yet)")
+        }
+        progress("Extracting the boot files…")
+        try Self.extractBootFiles(disk: partial, to: work + "/out")
+        let setupTime = Duration.zero
+        #else
         let modloop = "\(o.alpineCDN)/alpine/v\(alpineVersion)/releases/\(alpineArch)/netboot-\(alpineRelease)/modloop-virt"
         var c = MachineConfig(
             name: "bromure-bake", kernel: kernel, initrd: shimmed,
@@ -346,15 +372,18 @@ public enum InterimBake {
         }
         if stopped == nil { progress("Forcing shutdown…"); await vm.stop(timeout: .seconds(5)) }
         await passt.close()
+        #endif
 
         // Artefacts.
         let finalImage = o.outputDir + "/base.img"
         // Firecracker's virtio-blk has no discard: setup.sh's fstrim freed
         // nothing on the host, and the image is allocated to its full size.
         // Its zero blocks become holes again (24 GiB -> ~7 GiB).
+        #if !os(Windows)  // (a download's expansion left it sparse already)
         progress("Making the image sparse…")
         do { try await ChildProcess.run("/usr/bin/fallocate", ["--dig-holes", partial]) }
         catch { progress("fallocate --dig-holes failed (\(error)); the image stays fully allocated") }
+        #endif
         // Promote (macOS: step 5): the boot files staged under temp names
         // beside the image first, so nothing live changes until the disk's
         // rename(2) over base.img; then each boot file the same way, and
@@ -398,6 +427,32 @@ public enum InterimBake {
         return Result(total: ContinuousClock.now - t0, setup: setupTime, imageBytes: UInt64(st.st_size),
                       imageAllocatedBytes: UInt64(st.st_blocks) * 512, kernelRelease: release)
     }
+
+    #if os(Windows)
+    /// The installer's EXTRACT step on the host: the root file system's
+    /// /boot/vmlinuz and /boot/initrd.img (symlinks to the installed kernel's
+    /// files), copied out, and the kernel's release from the link's target.
+    // @port-skip linux-only: windows-only: the boot files without the installer VM
+    static func extractBootFiles(disk: String, to out: String) throws {
+        let v = try Ext4Volume(path: disk)
+        func followed(_ path: String) throws -> String {
+            let node = try v.inode(try v.resolve(path))
+            guard node.isSymlink else { return path }
+            let t = try v.symlinkTarget(node)
+            return t.hasPrefix("/") ? t : (path as NSString).deletingLastPathComponent + "/" + t
+        }
+        let kernel = try followed("/boot/vmlinuz"), initrd = try followed("/boot/initrd.img")
+        for (src, name) in [(kernel, "vmlinuz"), (initrd, "initrd.img")] {
+            let dest = out + "/" + name
+            guard FileManager.default.createFile(atPath: dest, contents: nil) else { throw MachineError.io("create \(dest)", EACCES) }
+            let h = try FileHandle(forWritingTo: URL(fileURLWithPath: dest))
+            defer { try? h.close() }
+            _ = try v.writeData(try v.inode(try v.resolve(src)), to: h)
+        }
+        let release = (kernel as NSString).lastPathComponent.replacingOccurrences(of: "vmlinuz-", with: "")
+        try (release + "\n").write(toFile: out + "/kernel-release", atomically: true, encoding: .utf8)
+    }
+    #endif
 
     /// runProvisioner's console dialogue (UbuntuImageManager.swift, the
     /// `group.addTask` driver), plus the Linux-only kernel/initrd copy-out.

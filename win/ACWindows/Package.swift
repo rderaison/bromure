@@ -101,6 +101,8 @@ let package = Package(
             dependencies: [
                 "WinPOSIX",
                 "CACLinuxShims",
+                // GzipStream (ImageFetch's gunzip on Windows).
+                "CZlib",
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "Crypto", package: "swift-crypto"),
             ],
@@ -130,6 +132,10 @@ let package = Package(
         // the SSH server can't forward a Unix socket (Win32-OpenSSH); see the file.
         .executableTarget(name: "control-relay", dependencies: ["WinPOSIX", "CWinPlatform"],
                           swiftSettings: serverDefines),
+        // The MITM's upstream dial shape, alone (TCP_NODELAY, NIOSSL).
+        .executableTarget(name: "tls-probe", dependencies: [
+            .product(name: "NIOCore", package: "swift-nio"), .product(name: "NIOPosix", package: "swift-nio"),
+            .product(name: "NIOSSL", package: "swift-nio-ssl"), .product(name: "NIOTLS", package: "swift-nio")]),
         // A quick check of the POSIX layer on its own.
         .executableTarget(name: "winposix-selftest", dependencies: ["WinPOSIX", "CWinPlatform"],
                           swiftSettings: serverDefines),

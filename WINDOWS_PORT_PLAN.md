@@ -39,29 +39,33 @@ Toolchain notes (all handled by `env.sh` / `build.sh`):
 | VM | Firecracker (`FirecrackerMachine`), memfd preinit page, boot templates | `HcsMachine`: an HCS compute system, `LinuxKernelDirect` boot of the bake's kernel and initrd, the same cmdline. Suspend/resume: `HcsSaveComputeSystem` / restore from the saved state. |
 | Disks | raw sparse copy of the base image | the base as a fixed VHD (the raw image plus a 512-byte footer), the overlay a differencing VHDX (`CreateVirtualDisk` with a parent): the APFS-clone analogue. SCSI attachments. |
 | vsock | hybrid vsock (`<uds>_<port>`) | HvSocket. `HcsMachine` listens on AF_HYPERV per daemon port (VmId = the system's RuntimeId, service id `port-facb-11e6-bd58-64006a7986d3`) and relays into the same Unix sockets; host→guest dials answer the `CONNECT` protocol. |
-| Shared folders | virtiofsd | HCS Plan9 shares (vmcompute's own 9P server over HvSocket); the guest mounts `9p` with `trans=fd` on a vsock connection. |
-| Guest NIC | Firecracker virtio-net on a datagram socketpair (`DgramPort`) | No virtio-net under HCS without HNS (which would bypass the switch). A guest agent (`bromure-vnet`) bridges a TAP to an HvSocket stream with 4-byte length framing (passt's), and the host side is a `FramePort` over it. The switch is unchanged. |
-| Uplink | passt (`PasstUplink`) or tap + nftables | a userspace NAT on the same framing: gvproxy (gvisor-tap-vsock, `-listen-qemu`) as passt's analogue. |
+| Shared folders | virtiofsd | HCS Plan9 shares (vmcompute's own 9P server over HvSocket, port 564); `bromure-hv-shares` in the guest mounts each `9p` with `trans=fd` on a vsock connection (`HyperVBootAdapter`). |
+| Guest NIC | Firecracker virtio-net on a datagram socketpair (`DgramPort`) | No virtio-net under HCS without HNS (which would bypass the switch). `bromure-hv-net` in the guest makes a TAP `eth0` with the VM's MAC and carries its frames on an HvSocket stream to host port 5899 (4-byte big-endian length each); `HvNetBridge` relays them to the VM's end of its switch port, the datagram socket Firecracker would hold. The switch is unchanged. MTU 1500. |
+| Uplink | passt (`PasstUplink`) or tap + nftables | gvproxy v0.9.1 (gvisor-tap-vsock) as passt's analogue: `-listen-qemu` on a Unix socket in the runtime dir (passt's framing; its `-listen-stdio` is 2-byte little-endian), the daemon connects. |
 | Secrets | the vault file + libsecret | the same vault, its key under DPAPI (`CryptProtectData`, user scope). |
 | Service | systemd user unit, fd store, `sd_notify` | a per-user scheduled task / service wrapper; no fd store (the guests' agents re-dial). |
 | Control socket | AF_UNIX, SO_PEERCRED | AF_UNIX (Windows 10 1803+), the peer's pid from `SIO_AF_UNIX_GETPEERPID`; the socket's directory ACL limits it to the user. |
 | Processes | posix_spawn with inherited fds, pidfds | Foundation.Process (`ChildProcess`). |
 | Accounts (multi-user, PAM) | PAM, per-user units | single-user first; multi-user later with `LogonUserW`. |
 
-## Status (2026-12-01)
+## Status (2026-12-01, evening)
 
-- **The whole server builds and links on Windows**: SandboxEngine (49 shared files), ACWindows (431 shared files: every ACLinux file but `FirecrackerMachine.swift`, plus the macOS shared core), `bromure-ac.exe`. Its CLI is Linux's, verbatim.
-- **The daemon starts**: its lock, its runtime directory (`%LOCALAPPDATA%\bromure-ac`, made private by `SecureDir`'s ACL check), then its uplink.
-- **Shared-source changes, all small and no-ops elsewhere:** `|| os(Windows)` at the six `os(Linux)` tests that mean "the Glibc platform", a Windows user agent, `fdClose` for `Foundation.close`, explicit `Int(...)` on one timespec, Windows defaults in `DaemonConfig.fromEnvironment`, gvproxy as the uplink binary in `PasstUplink.Config`, `bundledHelper`'s own-path lookup, `acl_ort.c`'s DLL name and wide model path, `ProcFS`'s `Glibc.read`.
-- **Measured** (`win/spike/hcs`): HCS boot to init 0.47 s; HvSocket both ways; a differencing VHDX over a dynamic VHDX attaches non-elevated (sda at 0.1 s). Hyper-V refuses sparse files as disks and as conversion sources (0xC03A001A), hence `Vhdx.swift`.
-- **The POSIX layer passes its self-test** (`winposix-selftest`): files, rename-over, stat, socketpair, send/recv, poll.
+- **Builds and links**: SandboxEngine, ACWindows (every ACLinux file but `FirecrackerMachine.swift`), `bromure-ac.exe`, `control-relay.exe`, `winposix-selftest.exe`, `tls-probe.exe`. The CLI is Linux's, verbatim.
+- **The daemon runs**: its private runtime dir, the gvproxy uplink, control.sock, the SSH front door (the Mac's fat client connects), image install (gunzip to a raw image, then a dynamic VHDX).
+- **VMs boot under HCS**: the real amd64 image, direct kernel boot with `HyperVBootAdapter`'s initrd hooks, a differencing VHDX over the base, home as its own VHDX, Plan9 shares, agentd over HvSocket, `workspaces exec`. A new workspace's first start is about 17 s.
+- **Guest network**: DHCP from the uplink, DNS, HTTPS through the MITM (npm, GitHub, api.anthropic.com, `git ls-remote`; about 17 MB/s). The MITM trusts the Windows ROOT store (`patches/swift-nio-ssl.patch`: `WindowsCABundle.swift`; NIOSSL had no Windows default trust).
+- **E2E** (`Tests/ac-e2e.mjs`, the Mac's fat client over the SSH tunnel): 168 passed, 3 failed, 8 skipped (Linux: 172/1/8; the 4 browser-VM tests were skipped on the client side). Failing: 26.3 (no agent CLIs in the image: postinstall, item 1 below), 27.1 (environmental: this host's bromure.io points at staging), 31.6 (the tmux index race Linux also has; e82361df isn't in linux-port).
+- **SSH agents**: each workspace's in the daemon's process (`WindowsSSHAgent`: Windows' OpenSSH agent is one machine-wide service keeping keys in the registry); `ssh-add.exe` loads keys over its private pipe.
 
-Not done yet, in order:
-1. **Uplink**: gvproxy v0.9.1 (`gvproxy-windows.exe`, sha256 67d39fd2…71dc) is wired in passt's place (`-listen-stdio` on the same socket as passt's `--fd 0`) but hasn't run: confirm its stdio framing is passt's (4-byte big-endian length) and that its DHCP doesn't answer the switch's VMs. A daemon without it stops at the uplink.
-2. **A real boot**: the amd64 image (`bromure-ac image install`), its kernel under `LinuxKernelDirect`, `/dev/vdX` → `/dev/sdX` in the guest (setup.sh and postinstall.sh name vda), the hv_sock/hv_storvsc modules in its initramfs, a TAP↔HvSocket bridge in the guest for its NIC (`bromure-vnet`).
-3. **Host-side disk operations on VHDX**: the daemon edits and measures `disk.raw`/`home.img` (machine-id, fsck, checkpoints, clones, sizes, grow); on Windows the VM writes their VHDX copies. Each needs a VHDX-aware path.
-4. **Restart adoption** (VMs end with the daemon), **Plan9 shares** (virtiofsd's), **the SSH menu's PTY** (ConPTY for `forkpty`), **LAN publishing** (SCM_RIGHTS), the **tokenizers** (a tokenizer.json implementation; the detectors run their model-unavailable path), **multi-user** (PAM → LogonUserW).
-5. **Tests**: `ACLinuxTests` compiled for Windows.
+Fixed on the way: libdispatch on Windows never fires a read source on a listening socket, so `listen` re-points the descriptor at a pipe a watcher fills while a connection waits (`ListenWatch`); Landlock rules on 9p need their dentries pinned (`bromure_openshell.py`'s `_PINNED_9P`: `cache=none` makes a new inode per lookup); `ftruncate` grows a file sparse (NTFS otherwise writes the zeros: a 16 GiB home took minutes to convert), `close` on a socket never shuts it down (a socket handed to a child outlives the descriptor, as on Linux).
+
+Not done yet:
+1. **Postinstall** (the agent CLIs): the bake's installer-VM boot isn't ported, so a downloaded image has no agent CLIs (status 127 at a task's launch). Plan: boot the downloaded image itself under HCS (as workspaces boot) with the steps on a 9p share and a oneshot unit that runs them and powers off.
+2. Host-side disk operations on VHDX (fsck, checkpoints, clones, sizes, grow): the daemon edits `disk.raw`/`home.img`, the VM writes their VHDX copies.
+3. Restart adoption and suspend/resume (`HcsSaveComputeSystem`), the SSH menu's PTY (ConPTY for `forkpty`), LAN publishing (SCM_RIGHTS), tokenizers, multi-user.
+4. NIO on Windows: a failed IPv6 connect is sometimes reported only at the connect timeout (10051 should fail at once), which slows fallbacks when v6 is unroutable.
+5. `stat`'s `st_blocks` reports the size, not the allocation.
+6. Tests: `ACLinuxTests` compiled for Windows.
 
 ## Phases
 

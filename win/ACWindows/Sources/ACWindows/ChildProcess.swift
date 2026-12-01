@@ -27,12 +27,15 @@ final class ChildProcess: Sendable {
     private let logPath: String?
     private let stdinFD: Int32?
     private let stdoutFD: Int32?
+    /// Variables set on top of the daemon's environment (none: its own).
+    private let environment: [String: String]
     private let state = NIOLockedValueBox<(pid: Int32, status: Int32?, process: UInt, waiters: [CheckedContinuation<Int32, Never>])>(
         (0, nil, 0, []))
 
     // @port-skip linux-only: windows-only: process supervision
     init(name: String, executable: String, arguments: [String], logPath: String?,
-         standardInput: Int32? = nil, standardOutput: Int32? = nil, inheritedFDs: [Int32] = []) throws {
+         standardInput: Int32? = nil, standardOutput: Int32? = nil, inheritedFDs: [Int32] = [],
+         environment: [String: String] = [:]) throws {
         guard inheritedFDs.isEmpty else {
             throw MachineError.invalidConfig("\(name): a Windows child can't inherit descriptors beyond its stdio")
         }
@@ -42,6 +45,24 @@ final class ChildProcess: Sendable {
         self.logPath = logPath
         self.stdinFD = standardInput
         self.stdoutFD = standardOutput
+        self.environment = environment
+    }
+
+    /// CreateProcessW's environment block for `environment` over ours
+    /// (nil: inherit ours as is). Names compare without case, as Windows'.
+    // @port-skip linux-only: windows-only: process supervision
+    private static func environmentBlock(_ extra: [String: String]) -> [UInt16]? {
+        guard !extra.isEmpty else { return nil }
+        var merged: [String: (name: String, value: String)] = [:]
+        for (k, v) in ProcessInfo.processInfo.environment { merged[k.uppercased()] = (k, v) }
+        for (k, v) in extra { merged[k.uppercased()] = (k, v) }
+        // Sorted by name, as Windows expects the block.
+        var block: [UInt16] = []
+        for key in merged.keys.sorted() {
+            let e = merged[key]!
+            block += Array("\(e.name)=\(e.value)".utf16) + [0]
+        }
+        return block + [0]
     }
 
     /// A command line from argv, quoted as the CRT parses it back
@@ -130,14 +151,19 @@ final class ChildProcess: Sendable {
         let explicit = executable.contains("/") || executable.contains("\\")
         var app = Array(executable.utf16) + [0]
         let flags = DWORD(EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT)
+        var envBlock = Self.environmentBlock(environment)
         let created = withUnsafeMutablePointer(to: &si) { sip in
             sip.withMemoryRebound(to: STARTUPINFOW.self, capacity: 1) { s -> Bool in
-                if explicit {
-                    return app.withUnsafeMutableBufferPointer { a in
-                        CreateProcessW(a.baseAddress, &cmd, nil, nil, true, flags, nil, nil, s, &pi)
+                func create(_ env: UnsafeMutableRawPointer?) -> Bool {
+                    if explicit {
+                        return app.withUnsafeMutableBufferPointer { a in
+                            CreateProcessW(a.baseAddress, &cmd, nil, nil, true, flags, env, nil, s, &pi)
+                        }
                     }
+                    return CreateProcessW(nil, &cmd, nil, nil, true, flags, env, nil, s, &pi)
                 }
-                return CreateProcessW(nil, &cmd, nil, nil, true, flags, nil, nil, s, &pi)
+                guard envBlock != nil else { return create(nil) }
+                return envBlock!.withUnsafeMutableBytes { create($0.baseAddress) }
             }
         }
         guard created else {
@@ -254,7 +280,7 @@ final class ChildProcess: Sendable {
     /// The same as Linux's (pipes, poll and the POSIX layer underneath).
     // @port-skip linux-only: windows-only: process supervision
     static func capture(_ executable: String, _ arguments: [String], input: Data?,
-                        timeout: TimeInterval = 120) throws -> Data {
+                        timeout: TimeInterval = 120, environment: [String: String] = [:]) throws -> Data {
         let deadline = Date().addingTimeInterval(timeout)
         var inP: [Int32] = [-1, -1], outP: [Int32] = [-1, -1]
         guard acl_pipe_cloexec(&inP) == 0 else { throw MachineError.io("pipe", errno) }
@@ -262,7 +288,8 @@ final class ChildProcess: Sendable {
         let log = FileManager.default.temporaryDirectory.appendingPathComponent("acl-\(UUID().uuidString).log").path
         defer { try? FileManager.default.removeItem(atPath: log) }
         let p = try ChildProcess(name: (executable as NSString).lastPathComponent, executable: executable,
-                                 arguments: arguments, logPath: log, standardInput: inP[0], standardOutput: outP[1])
+                                 arguments: arguments, logPath: log, standardInput: inP[0], standardOutput: outP[1],
+                                 environment: environment)
         do { try p.start() } catch {
             for fd in inP + outP { close(fd) }
             throw error

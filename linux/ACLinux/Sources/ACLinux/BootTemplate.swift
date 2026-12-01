@@ -205,6 +205,11 @@ public final class BootTemplateStore: Sendable {
     public static func make(stateDir: String, runtimeDir: String, preinit: String = defaultPreinit,
                             environment: [String: String] = ProcessInfo.processInfo.environment) -> BootTemplateStore? {
         if environment["BROMURE_BOOT_TEMPLATE"] == "0" { return nil }
+        #if os(Windows)
+        // Templates are Firecracker memory snapshots (memfd + preinit page);
+        // HCS VMs boot without them.
+        return nil
+        #endif
         guard FileManager.default.isExecutableFile(atPath: preinit) else { return nil }
         return BootTemplateStore(root: stateDir + "/boot-templates", runtimeDir: runtimeDir, preinit: preinit)
     }
