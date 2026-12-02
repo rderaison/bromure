@@ -216,6 +216,90 @@ struct AgentSessionStoreTests {
         #expect(SessionHome.orderedAll(store.sessions, in: model).count == 1)
     }
 
+    // E2E 31.6: a tab closed as two launches went out freed a window index
+    // the launches' own tabs then reused, at or below the index baseline:
+    // the session never bound. tmux never reuses a window id.
+    @Test("a launch binds its new tab by window id even when tmux reused a low index")
+    func launchBindsReusedIndexByWindowID() {
+        let store = tempStore()
+        let ws = UUID()
+        var gamma = launching(ws, "Gamma", cwd: "~/gamma", baseline: 3)
+        gamma.launchBaselineWindowID = 5
+        store.upsert(gamma)
+        let tabs = [
+            TabsModel.Tab(label: "bash", index: 0, cwd: "/home/ubuntu", windowID: "@0"),
+            TabsModel.Tab(label: "claude", index: 1, cwd: "/home/ubuntu/a", windowID: "@1"),
+            // Index 2 was freed and reused: it's below the index baseline, but
+            // its id is past the id baseline.
+            TabsModel.Tab(label: "claude", index: 2, cwd: "/home/ubuntu/gamma",
+                          display: "Gamma", windowID: "@6"),
+        ]
+        store.reconcile(entries: [roster(ws, tabs)])
+        #expect(store.session(gamma.id)?.windowIndex == 2)
+        #expect(store.session(gamma.id)?.launchingSince == nil)
+        #expect(store.session(gamma.id)?.launchBaselineWindowID == nil)
+    }
+
+    @Test("by window id, a tab that predates the launch isn't its tab, whatever its index")
+    func olderWindowIDIsNotTheLaunchTab() {
+        let store = tempStore()
+        let ws = UUID()
+        var gamma = launching(ws, "Gamma", cwd: "~/gamma", baseline: 3)
+        gamma.launchBaselineWindowID = 5
+        store.upsert(gamma)
+        // Past the index baseline and named for the launch, but opened before it.
+        let old = TabsModel.Tab(label: "claude", index: 4, cwd: "/home/ubuntu/gamma",
+                                display: "Gamma", windowID: "@4")
+        #expect(!AgentSessionStore.mayBeLaunchTab(old, of: gamma))
+        store.reconcile(entries: [roster(ws, [old])])
+        #expect(store.session(gamma.id)?.windowIndex == nil)
+        #expect(store.session(gamma.id)?.launchingSince != nil)
+    }
+
+    @Test("without window ids on either side, the index baseline still decides")
+    func indexBaselineWithoutWindowIDs() {
+        let ws = UUID()
+        // An older guest: the roster has no ids.
+        var gamma = launching(ws, "Gamma", cwd: "~/gamma", baseline: 3)
+        gamma.launchBaselineWindowID = 5
+        #expect(!AgentSessionStore.isPastBaseline(TabsModel.Tab(label: "claude", index: 3), of: gamma))
+        #expect(AgentSessionStore.isPastBaseline(TabsModel.Tab(label: "claude", index: 4), of: gamma))
+        // A launch that took no id baseline (the probe got none).
+        let plain = launching(ws, "Gamma", cwd: "~/gamma", baseline: 3)
+        #expect(!AgentSessionStore.isPastBaseline(TabsModel.Tab(label: "claude", index: 2, windowID: "@9"), of: plain))
+        #expect(AgentSessionStore.isPastBaseline(TabsModel.Tab(label: "claude", index: 4, windowID: "@1"), of: plain))
+        // No baseline yet: nothing is.
+        var none = plain
+        none.launchBaselineIndex = nil
+        none.launchBaselineWindowID = nil
+        #expect(!AgentSessionStore.isPastBaseline(TabsModel.Tab(label: "claude", index: 9, windowID: "@99"), of: none))
+    }
+
+    @Test("the launch baseline reads the highest index and window id")
+    func parsesTabBaseline() {
+        let b = AgentSessionEngine.parseTabBaseline("0 @0\n1 @7\n3 @2\n")
+        #expect(b.index == 3 && b.windowID == 7)
+        // An older tmux format, or junk: what's there.
+        let old = AgentSessionEngine.parseTabBaseline("2\n5\nnope\n")
+        #expect(old.index == 5 && old.windowID == nil)
+        let empty = AgentSessionEngine.parseTabBaseline("")
+        #expect(empty.index == nil && empty.windowID == nil)
+        #expect(PaneTypeGuard.windowNumber("@12") == 12)
+        for bad in [nil, "", "@", "12", "@1x", "@-1", "@\u{0661}"] as [String?] {
+            #expect(PaneTypeGuard.windowNumber(bad) == nil)
+        }
+    }
+
+    @Test("the guest roster's 11th column is the window id; older rosters have none")
+    func rosterCarriesWindowID() {
+        let line = ["2", "1", "claude", "", "/home/ubuntu/x", "", "", "", "X", "/home/ubuntu/x", "@14"]
+        let tabs = UbuntuSandboxVM.parseRoster(line.joined(separator: "\t") + "\n"
+            + ["0", "0", "bash"].joined(separator: "\t") + "\n"
+            + ["1", "0", "bash", "", "", "", "", "", "", "", "garbage"].joined(separator: "\t"))
+        #expect(tabs.map(\.index) == [0, 1, 2])
+        #expect(tabs.map(\.windowID) == [nil, nil, "@14"])
+    }
+
     private func roster(_ id: UUID, _ tabs: [TabsModel.Tab]) -> SessionListModel.VMEntry {
         let model = TabsModel()
         model.tabs = tabs
