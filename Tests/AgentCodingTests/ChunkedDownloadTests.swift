@@ -1,6 +1,10 @@
 import Foundation
 import Testing
 @testable import bromure_ac
+import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
 /// File transfer improvements: a download keeps several chunks in flight
 /// instead of one round trip per chunk.
@@ -118,6 +122,21 @@ struct ChunkedDownloadTests {
 @MainActor
 @Suite("Files pane drag-out")
 struct FileDragOutTests {
+    /// Finding (CWE-662): a receiver asking for the promised file's name
+    /// from a background queue hit `MainActor.assumeIsolated` and crashed.
+    @Test("the promised file's name can be asked for from a background queue")
+    func nameOffMain() async {
+        let drag = FilePromiseDrag(name: "report.pdf", fetch: { URL(fileURLWithPath: "/dev/null") })
+        let provider = NSFilePromiseProvider(fileType: UTType.pdf.identifier, delegate: drag)
+        let name = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+            DispatchQueue.global().async {
+                precondition(!Thread.isMainThread)
+                cont.resume(returning: drag.filePromiseProvider(provider, fileNameForType: UTType.pdf.identifier))
+            }
+        }
+        #expect(name == "report.pdf")
+    }
+
     @Test("a drop downloads the file from the machine to where it was dropped")
     func deliversToDrop() async throws {
         let blob = Data((0..<(13 * 1024 * 1024 + 5)).map { UInt8(truncatingIfNeeded: $0 &* 7) })
