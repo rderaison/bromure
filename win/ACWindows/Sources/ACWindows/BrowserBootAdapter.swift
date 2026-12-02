@@ -21,6 +21,8 @@ public enum BrowserBootAdapter {
         c.directory("bromure-hv/units")
         c.file("bromure-hv/units/bromure-hv-input.service", inputUnit, mode: 0o644)
         c.file("bromure-hv/bromure-hv-input.py", inputAgent, mode: 0o755)
+        c.file("bromure-hv/units/bromure-hv-spice.service", spiceUnit, mode: 0o644)
+        c.file("bromure-hv/bromure-hv-spice.py", spiceBridge, mode: 0o755)
         return c.finish()
     }()
 
@@ -42,6 +44,75 @@ public enum BrowserBootAdapter {
         try fm.moveItem(atPath: tmp, toPath: dest)
         return dest
     }
+
+    static let spicePort: UInt32 = 5823
+
+    static let spiceUnit = #"""
+        [Unit]
+        Description=Bromure: the SPICE agent's port, relayed to the host (Hyper-V)
+        Before=spice-vdagentd.service spice-vdagentd.socket
+        [Service]
+        Type=simple
+        ExecStart=/usr/bin/python3 -s /run/bromure-hv/bromure-hv-spice.py
+        Restart=always
+        RestartSec=1
+        [Install]
+        WantedBy=multi-user.target
+
+        """#
+
+    /// VZ gives the macOS guest a virtio-console port named
+    /// com.redhat.spice.0 for spice-vdagentd (clipboard sharing); Hyper-V
+    /// has none. This gives the daemon a pty in its place and relays it to
+    /// the host's SPICE agent client over vsock port 5823 (the host dials
+    /// in; one connection at a time).
+    static let spiceBridge = #"""
+        #!/usr/bin/python3 -s
+        import os, pty, select, socket, subprocess, sys, tty
+
+        PORT = 5823
+        LINK = "/dev/virtio-ports/com.redhat.spice.0"
+
+        def log(m):
+            print("bromure-hv-spice: " + m, file=sys.stderr, flush=True)
+
+        master, slave = pty.openpty()
+        tty.setraw(slave)
+        tty.setraw(master)
+        os.makedirs("/dev/virtio-ports", exist_ok=True)
+        try:
+            os.unlink(LINK)
+        except FileNotFoundError:
+            pass
+        os.symlink(os.ttyname(slave), LINK)
+        os.chmod(os.ttyname(slave), 0o600)
+        subprocess.run(["/usr/bin/systemctl", "restart", "spice-vdagentd.service"], check=False)
+
+        srv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+        srv.bind((socket.VMADDR_CID_ANY, PORT))
+        srv.listen(1)
+        log(f"{LINK} relayed on vsock :{PORT}")
+        while True:
+            conn, _ = srv.accept()
+            log("host connected")
+            try:
+                while True:
+                    r, _, _ = select.select([master, conn], [], [])
+                    if master in r:
+                        data = os.read(master, 65536)
+                        if data:
+                            conn.sendall(data)
+                    if conn in r:
+                        data = conn.recv(65536)
+                        if not data:
+                            break
+                        os.write(master, data)
+            except OSError as e:
+                log(f"connection ended: {e}")
+            finally:
+                conn.close()
+
+        """#
 
     static let inputUnit = #"""
         [Unit]

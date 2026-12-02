@@ -75,6 +75,9 @@ extension BromureBrowser {
         @Flag(help: "3D through VirGL (virglrenderer on the host's OpenGL).")
         var virgl = false
 
+        @Flag(help: "Share the clipboard (text) with the session.")
+        var clipboard = false
+
         @Option(help: "Write the screen to this BMP every 10 seconds (diagnostics).")
         var snapshot: String?
 
@@ -86,6 +89,8 @@ extension BromureBrowser {
         var resizeTo: String?
         @Option(help: .hidden)
         var clickAt: String?
+        @Flag(help: .hidden)
+        var pasteTest = false
 
         func run() async throws {
             let id = String(UInt32.random(in: 0...UInt32.max), radix: 16)
@@ -94,6 +99,7 @@ extension BromureBrowser {
             o.height = height
             o.url = url
             o.virgl = virgl
+            o.clipboard = clipboard
             let session = BrowserSession(o)
             let (closed, closing) = AsyncStream<Void>.makeStream()
             let window = BrowserWindow(session: session, title: "Bromure", width: width, height: height) {
@@ -129,6 +135,26 @@ extension BromureBrowser {
                     session.pointer(x: p[0], y: p[1], buttons: 1)
                     try? await Task.sleep(for: .milliseconds(80))
                     session.pointer(x: p[0], y: p[1], buttons: 0)
+                }
+            }
+            if pasteTest {
+                let delay = typeAfter
+                Task {
+                    // Ctrl+L, Ctrl+V, Enter; later Ctrl+L, Ctrl+C.
+                    func chord(_ k: Int) {
+                        session.key(29, down: true); session.key(k, down: true); session.key(k, down: false); session.key(29, down: false)
+                    }
+                    try? await Task.sleep(for: .seconds(max(1, delay)))
+                    chord(38)
+                    try? await Task.sleep(for: .milliseconds(400))
+                    chord(47)
+                    try? await Task.sleep(for: .milliseconds(400))
+                    session.key(28, down: true); session.key(28, down: false)
+                    try? await Task.sleep(for: .seconds(8))
+                    chord(38)
+                    try? await Task.sleep(for: .milliseconds(400))
+                    chord(46)
+                    session.log("paste test: copied the address bar")
                 }
             }
             if let snapshot {

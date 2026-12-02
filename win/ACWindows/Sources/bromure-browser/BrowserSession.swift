@@ -21,6 +21,8 @@ final class BrowserSession: @unchecked Sendable {
         var url: String?
         var softwareGL = true
         var virgl = false
+        /// Clipboard sharing (macOS's enableClipboardSharing: off unless asked).
+        var clipboard = false
         var verbose = false
     }
 
@@ -32,6 +34,7 @@ final class BrowserSession: @unchecked Sendable {
     private var port: DgramPort?
     private let mac = "52:54:00:b0:\(String(format: "%02x:%02x", UInt8.random(in: 0...255), UInt8.random(in: 0...255)))"
     var window: BrowserWindow?
+    private(set) var clipboard: SpiceClipboard?
     private var configServer: Thread?
     private var configFD: Int32 = -1
     private let lock = NSLock()
@@ -92,6 +95,12 @@ final class BrowserSession: @unchecked Sendable {
         try await vm.start()
         log("VM running; waiting for the guest's input agents")
         Task { await self.connectInput() }
+        if options.clipboard {
+            let cb = SpiceClipboard(log: { [weak self] in self?.log($0) })
+            cb.onGuestText = { [weak self] in self?.window?.guestClipboardArrived() }
+            clipboard = cb
+            cb.connect(runDir: options.runDir)
+        }
     }
 
     private func createGPU(system: HcsSystem) throws {
@@ -129,6 +138,7 @@ final class BrowserSession: @unchecked Sendable {
         ]
         cfg["graphicsBackend"] = options.virgl ? "virgl" : "software"
         if let url = options.url { cfg["chromeURL"] = url }
+        if options.clipboard { cfg["clipboard"] = true }
         return (try? JSONSerialization.data(withJSONObject: cfg)) ?? Data("{}".utf8)
     }
 
@@ -205,6 +215,12 @@ final class BrowserSession: @unchecked Sendable {
             lock.unlock()
             Glibc.close(fd)
             Task { await self.connectInput() }
+        if options.clipboard {
+            let cb = SpiceClipboard(log: { [weak self] in self?.log($0) })
+            cb.onGuestText = { [weak self] in self?.window?.guestClipboardArrived() }
+            clipboard = cb
+            cb.connect(runDir: options.runDir)
+        }
         }
     }
 

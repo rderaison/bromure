@@ -32,6 +32,14 @@ final class BrowserWindow: @unchecked Sendable {
         thread = t
     }
 
+    private var ownClipboardSequence: DWORD = 0
+    private static let guestClipboardMessage = UINT(WM_APP + 1)
+
+    /// The guest copied text: put on the Windows clipboard by the window's thread.
+    func guestClipboardArrived() {
+        if let hwnd { PostMessageW(hwnd, Self.guestClipboardMessage, 0, 0) }
+    }
+
     func repaint() { if let hwnd { InvalidateRect(hwnd, nil, false) } }
 
     // MARK: From the device (worker thread)
@@ -103,6 +111,10 @@ final class BrowserWindow: @unchecked Sendable {
             }
         }
         guard let hwnd else { return }
+        if let clipboard = session?.clipboard {
+            AddClipboardFormatListener(hwnd)
+            clipboard.hostChanged(WindowsClipboard.text(owner: hwnd))
+        }
         ShowWindow(hwnd, SW_SHOW)
         UpdateWindow(hwnd)
         var msg = MSG()
@@ -171,6 +183,17 @@ final class BrowserWindow: @unchecked Sendable {
                 session?.key(code, down: down)
             }
             return 0  // keep Alt/F10 from opening the window menu
+        case WM_CLIPBOARDUPDATE:
+            // Ours (the guest's text, just set) isn't offered back.
+            if GetClipboardSequenceNumber() != ownClipboardSequence, let clipboard = session?.clipboard {
+                clipboard.hostChanged(WindowsClipboard.text(owner: hwnd))
+            }
+            return 0
+        case Int32(BrowserWindow.guestClipboardMessage):
+            if let text = session?.clipboard?.takeGuestText() {
+                ownClipboardSequence = WindowsClipboard.set(text, owner: hwnd)
+            }
+            return 0
         case WM_KILLFOCUS:
             session?.releaseKeys()
             return 0
