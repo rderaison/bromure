@@ -151,6 +151,12 @@ let package = Package(
                                  .linkedLibrary("userenv"), .linkedLibrary("mfplat"), .linkedLibrary("mf"),
                                  .linkedLibrary("mfreadwrite"), .linkedLibrary("mfuuid"), .linkedLibrary("crypt32"),
                                  .linkedLibrary("cryptui"), .linkedLibrary("wintrust"), .linkedLibrary("bcrypt")]),
+        // The camera's face swap over ONNX Runtime's C API (its headers from
+        // scripts/fetch-onnxruntime.py; without them, a stub that says so).
+        .target(name: "CFaceSwap",
+                cSettings: [.define("_CRT_SECURE_NO_WARNINGS"),
+                            .unsafeFlags(["-I", Context.packageDirectory + "/.build/onnxruntime/include"])],
+                linkerSettings: [.linkedLibrary("windowscodecs"), .linkedLibrary("ole32")]),
         // (The VirGL renderer worker, bromure-gpu.exe, is plain C built by
         // scripts/build-gpu-worker.sh: SwiftPM links its executables with
         // the Swift runtime.)
@@ -160,6 +166,7 @@ let package = Package(
             dependencies: [
                 "ACWindows",
                 "CVirtioGPU",
+                "CFaceSwap",
                 "CWinPlatform",
                 "WinPOSIX",
                 "CACLinuxShims",

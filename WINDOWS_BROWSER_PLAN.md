@@ -23,7 +23,7 @@ checked on the real window or the guest's behaviour:
 | Native tabs (mechanics) | as on macOS (on by default): the window draws the tab strip (titles, favicons, close, new tab) and toolbar (back, forward, reload, address field) from the guest's `tab-agent.py` (vsock 5810), and crops Chromium's own (the guest's display is 86 CSS px taller than the view). The guest's Ctrl+T/W/L/R/[/]/N reach the host through Openbox, as macOS's ⌘ chords do |
 | Clipboard | text, both ways, through the guest's spice-vdagentd (its port relayed over vsock 5823); off unless enabled, as on macOS |
 | Files | downloads to `Downloads\Bromure` with a Mark of the Web; uploads through Windows' Open dialog when a page's file input opens (macOS's FilePickerBridge, port 5600), or dropped on the window (onto the page under the pointer); each direction off unless enabled, as on macOS |
-| Camera | Media Foundation's source reader (YUYV at the session's size) for the image's webcam-agent / v4l2loopback (port 5400), only while Chrome has the camera open; off by default, as on macOS. `BROMURE_TEST_CAMERA=1`: a test pattern. macOS's quality levels and effects ("Camera...": the name and title, the city and its time, the logo) drawn over the frames |
+| Camera | Media Foundation's source reader (YUYV at the session's size) for the image's webcam-agent / v4l2loopback (port 5400), only while Chrome has the camera open; off by default, as on macOS. `BROMURE_TEST_CAMERA=1`: a test pattern. macOS's quality levels and effects ("Camera...": the name and title, the city and its time, the logo) drawn over the frames, and its face swap: macOS's FaceSwapEngine in C over ONNX Runtime (`CFaceSwap`; Microsoft's NuGet package, pinned, `scripts/fetch-onnxruntime.py`), InsightFace's detector where macOS uses Vision, the same ArcFace and inswapper models (pinned SHA-256, downloaded when it's turned on) |
 | Bridges | link sender (port 5300: "open in another profile" asks which), phishing analysis (5950, relayed to the analysis server) |
 | Installer | `scripts/package-browser.sh VERSION`: a release build laid out with the Swift/MSVC runtimes, the renderer, gvproxy and vm-setup (`dist/bromure-browser-x64`), and `installer/BromureBrowser.nsi`'s setup: per machine, Start menu, turns Hyper-V on if needed and adds the user to Hyper-V Administrators. Bromure's icon is the program's resource (`assets/`) |
 | Image download | the published image, in macOS's browser-catalog format on its own channel (`browser-images-amd64/`, domain separator `bromure-browser-amd64-img-catalog-v1`): the catalog verified against the pinned Sparkle Ed25519 key with macOS's rollback guard, each gzipped artifact's SHA-256 checked, the VHDX made non-sparse (virtdisk refuses sparse files), the image replaced whole. The first run offers it before building one; `bromure-browser image download`. `scripts/make-browser-catalog.py` stages and signs a baked image for the CDN (checked: its signature verifies in the app, a tampered catalog doesn't; a download from a local server boots) |
@@ -121,8 +121,8 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
 2. Signing the program and its setup in CI (the release keys), and
    publishing the setup with its feed (`dist/latest.json`) to
    `dl.bromure.io/releases-browser-windows/`.
-3. Face swap (macOS's Vision/ONNX pipeline) and a camera check on a host
-   that has one.
+3. A camera check on a host that has one (the effects and face swap ran
+   on still pictures: `BROMURE_TEST_CAMERA=<image>`).
 4. Publishing the amd64 image from CI: bake (`bromure-browser image build`),
    `scripts/make-browser-catalog.py` with the Sparkle key, upload of the
    staging directory (catalog last) to `dl.bromure.io/browser-images-amd64/`.

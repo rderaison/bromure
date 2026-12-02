@@ -27,6 +27,7 @@ cp "$RT/"*.dll "$OUT/"
 GV="${BROMURE_GVPROXY:-$LOCALAPPDATA/bromure-ac/tools/gvproxy-0.9.1/gvproxy.exe}"
 [ -f "$GV" ] || { echo "$(basename "$0"): no gvproxy at $GV (set BROMURE_GVPROXY)" >&2; exit 1; }
 cp "$GV" "$OUT/gvproxy.exe"
+cp "$PKG/.build/onnxruntime/LICENSE-onnxruntime.txt" "$OUT/"
 # What git tracks of the guest's setup (the first run builds the image from it).
 git -C "$ROOT" ls-files -z Sources/SandboxEngine/Resources/vm-setup \
   | tar -C "$ROOT" --null -T - -cf - | tar -C "$OUT/vm-setup" --strip-components=4 --no-same-owner -xf -

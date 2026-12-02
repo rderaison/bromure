@@ -15,4 +15,7 @@ void bromure_cam_stop(bromure_cam *cam);
 /// The effects' overlay: premultiplied BGRA (a top-down DIB) the size of the
 /// frames, blended into each; NULL removes it.
 void bromure_cam_set_overlay(bromure_cam *cam, const uint8_t *bgra, uint32_t width, uint32_t height);
+/// A filter run on each YUYV frame (in place) before the overlay: the face swap.
+typedef void (*bromure_cam_filter)(void *ctx, uint8_t *yuyv, uint32_t width, uint32_t height);
+void bromure_cam_set_filter(bromure_cam *cam, bromure_cam_filter filter, void *ctx);
 #endif

@@ -22,6 +22,9 @@ if [ ! -f "$PKG/.build/virgl/libvirglrenderer-1.dll" ] || [ ! -f "$PKG/.build/vi
   fi
 fi
 cp "$PKG/.build/virgl/"*.dll "$OUT/"
+# ONNX Runtime for the camera's face swap (loaded at run time, beside the program).
+python -I "$PKG/scripts/fetch-onnxruntime.py" "$(cygpath -w "$PKG/.build/onnxruntime")"
+cp "$PKG/.build/onnxruntime/bin/"*.dll "$OUT/"
 OPT=/Od; [ "$CONFIG" = release ] && OPT=/O2
 MSYS_NO_PATHCONV=1 clang-cl /nologo -fuse-ld=lld $OPT /Z7 /W3 -D_CRT_SECURE_NO_WARNINGS \
   -I "$(cygpath -w "$PKG/Sources/CVirtioGPUWire/include")" \

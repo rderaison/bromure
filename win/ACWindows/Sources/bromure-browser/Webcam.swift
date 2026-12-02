@@ -1,4 +1,5 @@
 import ACWindows
+import CFaceSwap
 import CVirtioGPU
 import Foundation
 import Glibc
@@ -20,6 +21,10 @@ final class Webcam: @unchecked Sendable {
 
     /// macOS's effects (name, title, city and time, logo), drawn over the frames.
     let effects: WebcamEffects
+    /// The face swap's engine, once made (it lives as long as this).
+    private var faceSwap: OpaquePointer?
+
+    deinit { if let faceSwap { bromure_faceswap_destroy(faceSwap) } }
 
     init(width: UInt32 = 1280, height: UInt32 = 720, effects: WebcamEffects = WebcamEffects(), log: @escaping (String) -> Void) {
         self.width = width
@@ -103,6 +108,18 @@ final class Webcam: @unchecked Sendable {
             done.signal()
         }
         watcher.start()
+        // Face swap (macOS's): the engine once (its models take seconds to load).
+        if effects.faceSwapEnabled, let image = effects.faceSwapImageData {
+            if faceSwap == nil, FaceSwapModels.ready {
+                var err = [CChar](repeating: 0, count: 512)
+                let dir = Array(FaceSwapModels.directory.replacingOccurrences(of: "/", with: "\\").utf16) + [0]
+                faceSwap = image.withUnsafeBytes { p in
+                    bromure_faceswap_create(dir, p.baseAddress?.assumingMemoryBound(to: UInt8.self), p.count, &err, Int32(err.count))
+                }
+                log(faceSwap != nil ? "webcam: face swap ready" : "webcam: no face swap: " + String(cString: err))
+            }
+            if let faceSwap { bromure_cam_set_filter(cam, bromure_faceswap_filter, UnsafeMutableRawPointer(faceSwap)) }
+        }
         // The effects' overlay, redrawn every 30 s (the clock).
         func overlay() {
             let o = CameraOverlay.render(effects, width: Int(width & ~1), height: Int(height))

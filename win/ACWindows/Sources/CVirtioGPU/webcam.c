@@ -9,6 +9,7 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#include <wincodec.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,6 +28,9 @@ struct bromure_cam {
     CRITICAL_SECTION lock;
     uint8_t *ov_y, *ov_u, *ov_v, *ov_a;
     uint32_t *ov_x0, *ov_x1;
+    // A filter run on each frame before the overlay (the face swap).
+    bromure_cam_filter filter;
+    void *filter_ctx;
 };
 
 static INIT_ONCE mf_once = INIT_ONCE_STATIC_INIT;
@@ -38,7 +42,49 @@ static BOOL CALLBACK mf_start(PINIT_ONCE o, PVOID p, PVOID *c) {
 
 static int test_pattern(void) {
     char v[8];
-    return GetEnvironmentVariableA("BROMURE_TEST_CAMERA", v, sizeof v) > 0 && v[0] == '1';
+    return GetEnvironmentVariableA("BROMURE_TEST_CAMERA", v, sizeof v) > 0 && v[0] != 0;
+}
+
+// BROMURE_TEST_CAMERA=<an image file>: that picture as the camera's (tests
+// of the effects and the face swap without a camera), as YUYV w x h.
+static uint8_t *test_image(uint32_t w, uint32_t h) {
+    wchar_t path[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"BROMURE_TEST_CAMERA", path, MAX_PATH);
+    if (!n || n >= MAX_PATH || (path[0] == L'1' && path[1] == 0)) return NULL;
+    IWICImagingFactory *fac = NULL;
+    IWICBitmapDecoder *dec = NULL;
+    IWICBitmapFrameDecode *fr = NULL;
+    IWICBitmapScaler *sc = NULL;
+    IWICFormatConverter *cv = NULL;
+    uint8_t *bgra = NULL, *out = NULL;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac)) ||
+        FAILED(fac->lpVtbl->CreateDecoderFromFilename(fac, path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) ||
+        FAILED(dec->lpVtbl->GetFrame(dec, 0, &fr)) || FAILED(fac->lpVtbl->CreateBitmapScaler(fac, &sc)) ||
+        FAILED(sc->lpVtbl->Initialize(sc, (IWICBitmapSource *)fr, w, h, WICBitmapInterpolationModeFant)) ||
+        FAILED(fac->lpVtbl->CreateFormatConverter(fac, &cv)) ||
+        FAILED(cv->lpVtbl->Initialize(cv, (IWICBitmapSource *)sc, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, NULL, 0,
+                                      WICBitmapPaletteTypeCustom)))
+        goto done;
+    bgra = malloc((size_t)w * h * 4);
+    out = malloc((size_t)w * h * 2);
+    if (!bgra || !out || FAILED(cv->lpVtbl->CopyPixels(cv, NULL, w * 4, w * h * 4, bgra))) { free(out); out = NULL; goto done; }
+    for (size_t i = 0; i < (size_t)w * h; i += 2) {
+        const uint8_t *p = bgra + i * 4;
+        float r0 = p[2], g0 = p[1], b0 = p[0], r1 = p[6], g1 = p[5], b1 = p[4];
+        out[i * 2] = (uint8_t)(0.257f * r0 + 0.504f * g0 + 0.098f * b0 + 16.5f);
+        out[i * 2 + 2] = (uint8_t)(0.257f * r1 + 0.504f * g1 + 0.098f * b1 + 16.5f);
+        out[i * 2 + 1] = (uint8_t)((-0.148f * (r0 + r1) - 0.291f * (g0 + g1) + 0.439f * (b0 + b1)) / 2 + 128.5f);
+        out[i * 2 + 3] = (uint8_t)((0.439f * (r0 + r1) - 0.368f * (g0 + g1) - 0.071f * (b0 + b1)) / 2 + 128.5f);
+    }
+done:
+    free(bgra);
+    if (cv) cv->lpVtbl->Release(cv);
+    if (sc) sc->lpVtbl->Release(sc);
+    if (fr) fr->lpVtbl->Release(fr);
+    if (dec) dec->lpVtbl->Release(dec);
+    if (fac) fac->lpVtbl->Release(fac);
+    return out;
 }
 
 /// The first video capture device's source, or NULL.
@@ -121,8 +167,17 @@ void bromure_cam_set_overlay(bromure_cam *c, const uint8_t *bgra, uint32_t w, ui
     LeaveCriticalSection(&c->lock);
 }
 
+void bromure_cam_set_filter(bromure_cam *c, bromure_cam_filter filter, void *ctx) {
+    if (!c) return;
+    EnterCriticalSection(&c->lock);
+    c->filter = filter;
+    c->filter_ctx = ctx;
+    LeaveCriticalSection(&c->lock);
+}
+
 static void composite(struct bromure_cam *c) {
     EnterCriticalSection(&c->lock);
+    if (c->filter) c->filter(c->filter_ctx, c->frame, c->w, c->h);
     if (c->ov_a) {
         for (uint32_t y = 0; y < c->h; y++) {
             uint8_t *row = c->frame + (size_t)y * c->w * 2;
@@ -148,9 +203,11 @@ static DWORD WINAPI cam_thread(LPVOID p) {
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     size_t size = (size_t)c->w * c->h * 2;
     unsigned t = 0;
+    uint8_t *still = c->pattern ? test_image(c->w, c->h) : NULL;
     while (!c->stop) {
         if (c->pattern) {
-            pattern_frame(c, t++);
+            if (still) memcpy(c->frame, still, size); else pattern_frame(c, t);
+            t++;
             composite(c);
             c->cb(c->ctx, c->frame, (uint32_t)size);
             Sleep(33);
@@ -190,6 +247,7 @@ static DWORD WINAPI cam_thread(LPVOID p) {
         }
         IMFSample_Release(sample);
     }
+    free(still);
     CoUninitialize();
     return 0;
 }

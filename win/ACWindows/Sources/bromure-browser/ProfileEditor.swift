@@ -174,6 +174,9 @@ struct ProfileEditor {
             .note("Time zone: like Europe/Paris; empty: no clock."),
             .text("Logo (a PNG file; - removes it)", ""),
             .text("Text size (% of the height)", String(format: "%.1f", e.fontSizePercent)),
+            .choice("Face swap", ["Off", "On"], e.faceSwapEnabled ? 1 : 0),
+            .text("Face to show (a photo file)", ""),
+            .note(e.faceSwapImageData == nil ? "No face photo yet." : "A face photo is set (a new file replaces it)."),
             .note("Turn the camera on in the \"...\" menu. Applies to the next windows."),
         ]) else { return false }
         if v[0].index >= 0, v[0].index < Self.qualities.count { p.settings.webcamQuality = Self.qualities[v[0].index].1 }
@@ -199,7 +202,31 @@ struct ProfileEditor {
         if let pct = Double(v[8].text.replacingOccurrences(of: ",", with: ".")), pct >= 1, pct <= 12 {
             p.settings.webcamEffects.fontSizePercent = pct
         }
+        let face = v[10].text.trimmingCharacters(in: CharacterSet(charactersIn: " \"\t"))
+        if !face.isEmpty {
+            guard let data = FileManager.default.contents(atPath: face), data.count < 16 << 20 else {
+                FirstRun.message("The face photo \(face) couldn't be read.")
+                return false
+            }
+            p.settings.webcamEffects.faceSwapImageData = data
+        }
+        p.settings.webcamEffects.faceSwapEnabled = v[9].index == 1 && p.settings.webcamEffects.faceSwapImageData != nil
+        if v[9].index == 1 && p.settings.webcamEffects.faceSwapImageData == nil {
+            FirstRun.message("Face swap needs a face photo.", icon: MB_ICONINFORMATION)
+        }
         store.save(p)
+        // Its models (about 745 MB), downloaded once (as macOS does).
+        if p.settings.webcamEffects.faceSwapEnabled && !FaceSwapModels.ready {
+            let t = Array("Bromure".utf16) + [0]
+            let q = Array("Face swap needs its models (about 745 MB, from Hugging Face). Download them now?".utf16) + [0]
+            if MessageBoxW(owner, q, t, UINT(MB_OKCANCEL | MB_ICONQUESTION)) == IDOK {
+                let progress = ProgressWindow(title: "Bromure: downloading the face swap's models")
+                Task {
+                    do { try await FaceSwapModels.download { progress.set($0) } } catch { FirstRun.message("The models couldn't be downloaded:\n\n\(error)") }
+                    progress.close()
+                }
+            }
+        }
         return true
     }
 
