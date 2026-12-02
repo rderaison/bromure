@@ -17,7 +17,7 @@
 // credentials by id.
 //
 // Agent windows-builder (Windows 11 Pro or Server, x64), which doesn't exist
-// yet: Git for Windows (its bash runs `sh`), the Swift toolchain and the MSVC
+// yet: Git for Windows (its bash.exe runs the steps: GIT_BASH), the Swift toolchain and the MSVC
 // CRT as win/ACWindows/scripts/env.sh expects them, MSYS2's UCRT64 gcc, meson,
 // ninja and python-yaml (virglrenderer from source), Python 3, NSIS 3.08+,
 // a JDK 11+ (jsign), node + npm (the upload tools).
@@ -26,6 +26,19 @@
 //   ESIGNER_TOTP_SECRET  secret-text credentials, SSL.com eSigner — SIGN
 //   (the same ones Jenkinsfile.client-windows and the Sidecar's use)
 //   DO_SPACES_KEY / DO_SPACES_SECRET — PUSH_RELEASE
+// Steps run in Git for Windows' bash, by its full path through `bat`, as the
+// Sidecar's Windows installer stage uses `bat`: the agent needs nothing on its
+// PATH (the `sh` step wants sh and nohup there). Git's bin\bash.exe puts its
+// own tools (usr\bin: cygpath, curl, ...) on the PATH it runs with. GIT_BASH
+// (an agent or job variable) overrides its place.
+def bash(String script) {
+    def file = "${pwd(tmp: true)}/step.sh".replace('\\', '/')
+    writeFile(file: file, text: script)
+    withEnv(["BROMURE_STEP=${file}"]) {
+        bat('@"%GIT_BASH%" -eo pipefail "%BROMURE_STEP%"')
+    }
+}
+
 pipeline {
     agent { label 'windows-builder' }
 
@@ -53,6 +66,7 @@ pipeline {
     }
 
     environment {
+        GIT_BASH = "${env.GIT_BASH ?: 'C:\\Program Files\\Git\\bin\\bash.exe'}"
         CI = 'true'
         npm_config_fund = 'false'
         npm_config_audit = 'false'
@@ -73,9 +87,9 @@ pipeline {
                         error('PUSH_RELEASE needs SIGN: an unsigned setup is not published to the update feed')
                     }
                     echo "Building Bromure (web) for Windows ${params.VERSION}${params.SIGN ? ', signed' : ', UNSIGNED'}"
+                    // A clean output: nothing from an earlier build is archived.
+                    bash 'rm -rf win/ACWindows/dist'
                 }
-                // A clean output: nothing from an earlier build is archived.
-                sh 'rm -rf win/ACWindows/dist'
             }
         }
 
@@ -91,17 +105,17 @@ pipeline {
                             string(credentialsId: 'ESIGNER_CREDENTIAL_ID', variable: 'ESIGNER_CREDENTIAL_ID'),
                             string(credentialsId: 'ESIGNER_TOTP_SECRET',   variable: 'ESIGNER_TOTP_SECRET')
                         ]) {
-                            sh 'bash win/ACWindows/scripts/package-browser.sh --require-sign "$VERSION"'
+                            bash 'bash win/ACWindows/scripts/package-browser.sh --require-sign "$VERSION"'
                         }
                     } else {
-                        sh 'bash win/ACWindows/scripts/package-browser.sh "$VERSION"'
+                        bash 'bash win/ACWindows/scripts/package-browser.sh "$VERSION"'
                     }
+                    bash 'ls -l win/ACWindows/dist'
+                    archiveArtifacts(
+                        artifacts: 'win/ACWindows/dist/*-setup.exe, win/ACWindows/dist/latest-*.json',
+                        fingerprint: true
+                    )
                 }
-                sh 'ls -l win/ACWindows/dist'
-                archiveArtifacts(
-                    artifacts: 'win/ACWindows/dist/*-setup.exe, win/ACWindows/dist/latest-*.json',
-                    fingerprint: true
-                )
             }
         }
 
@@ -114,20 +128,22 @@ pipeline {
                 DO_SPACES_PUBLIC_BASE = 'https://dl.bromure.io'
             }
             steps {
-                withCredentials([
-                    string(credentialsId: 'DO_SPACES_KEY',    variable: 'DO_SPACES_KEY'),
-                    string(credentialsId: 'DO_SPACES_SECRET', variable: 'DO_SPACES_SECRET')
-                ]) {
-                    sh '''
-                        set -euo pipefail
-                        (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
-                        v="$VERSION"
-                        # The setup first: the feed must never name a file that isn't there yet.
-                        node tools/release-upload.mjs --product bromure-browser-windows-x64 \
-                            --file "win/ACWindows/dist/BromureBrowser-$v-x64-setup.exe" --version "$v"
-                        node tools/release-upload.mjs --product bromure-browser-windows-feed \
-                            --file "win/ACWindows/dist/latest-$v.json" --version "$v"
-                    '''
+                script {
+                    withCredentials([
+                        string(credentialsId: 'DO_SPACES_KEY',    variable: 'DO_SPACES_KEY'),
+                        string(credentialsId: 'DO_SPACES_SECRET', variable: 'DO_SPACES_SECRET')
+                    ]) {
+                        bash '''
+                            set -euo pipefail
+                            (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
+                            v="$VERSION"
+                            # The setup first: the feed must never name a file that isn't there yet.
+                            node tools/release-upload.mjs --product bromure-browser-windows-x64 \
+                                --file "win/ACWindows/dist/BromureBrowser-$v-x64-setup.exe" --version "$v"
+                            node tools/release-upload.mjs --product bromure-browser-windows-feed \
+                                --file "win/ACWindows/dist/latest-$v.json" --version "$v"
+                        '''
+                    }
                 }
             }
         }
