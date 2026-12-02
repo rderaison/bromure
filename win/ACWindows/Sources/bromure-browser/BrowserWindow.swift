@@ -221,6 +221,11 @@ final class BrowserWindow: @unchecked Sendable {
             AddClipboardFormatListener(hwnd)
             clipboard.hostChanged(WindowsClipboard.text(owner: hwnd))
         }
+        // Block Screen Capture (macOS: NSWindow.sharingType = .none): left out
+        // of screenshots, recordings and screen sharing.
+        if session?.options.profile?.settings.blockScreenCapture == true {
+            SetWindowDisplayAffinity(hwnd, DWORD(0x11))  // WDA_EXCLUDEFROMCAPTURE
+        }
         ShowWindow(hwnd, SW_SHOW)
         UpdateWindow(hwnd)
         if let surface { SetFocus(surface) }

@@ -20,13 +20,13 @@ final class ProfileStore: @unchecked Sendable {
     private func file(_ id: Foundation.UUID) -> String { dataDirectory(id) + "/profile.json" }
     func dataDirectory(_ id: Foundation.UUID) -> String { directory + "/" + id.uuidString }
 
-    private static let encoder: JSONEncoder = {
+    static let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
     }()
-    private static let decoder: JSONDecoder = {
+    static let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return d

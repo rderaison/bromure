@@ -157,6 +157,13 @@ let package = Package(
                 cSettings: [.define("_CRT_SECURE_NO_WARNINGS"),
                             .unsafeFlags(["-I", Context.packageDirectory + "/.build/onnxruntime/include"])],
                 linkerSettings: [.linkedLibrary("windowscodecs"), .linkedLibrary("ole32")]),
+        // The app's own windows' content (profile settings, launch picker):
+        // WebView2 (its SDK's header from scripts/fetch-webview2.py; its
+        // loader DLL beside the program, the runtime Windows 11's).
+        .target(name: "CWebView",
+                cSettings: [.unsafeFlags(["-I", Context.packageDirectory + "/.build/webview2/include"])],
+                linkerSettings: [.linkedLibrary("dwmapi"), .linkedLibrary("advapi32"), .linkedLibrary("ole32"),
+                                 .linkedLibrary("windowscodecs"), .linkedLibrary("crypt32")]),
         // (The VirGL renderer worker, bromure-gpu.exe, is plain C built by
         // scripts/build-gpu-worker.sh: SwiftPM links its executables with
         // the Swift runtime.)
@@ -167,6 +174,7 @@ let package = Package(
                 "ACWindows",
                 "CVirtioGPU",
                 "CFaceSwap",
+                "CWebView",
                 "CWinPlatform",
                 "WinPOSIX",
                 "CACLinuxShims",

@@ -8,6 +8,8 @@ PKG="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PKG"
 python -I scripts/link-sources.py >/dev/null
 python -I scripts/vendor-deps.py
+# WebView2's SDK (the app's own windows; CWebView builds against its header).
+python -I scripts/fetch-webview2.py "$(cygpath -w "$PKG/.build/webview2")" >/dev/null
 swift package "${SWIFT_BUILD_FLAGS[@]:0:2}" resolve >/dev/null
 for d in .build/checkouts/*/; do python -I scripts/materialize-symlinks.py "$d" >/dev/null; done
 # No arguments: this package's products (a bare `swift build` would also

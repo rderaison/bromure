@@ -1,0 +1,77 @@
+/* The launch picker (macOS's LaunchPickerView): the brand band with rings
+   rippling out from the mark, then the profile and its network. Bromure's
+   blue, not Windows' accent, as on macOS. */
+:root { --brand: #5866fe; --brand-sky: #93aeff; }
+:root, :root.dark {
+  --accent: #5866fe; --accent-hover: #6a76fe; --accent-pressed: #7a85fe; --on-accent: #fff;
+}
+:root.dark { --accent: #93aeff; --accent-hover: #a2b9ff; --accent-pressed: #b1c4ff; --on-accent: #0b1330; }
+body { display: flex; flex-direction: column; background: #f3f3f3; }
+:root.dark body { background: #202020; }
+#band {
+  position: relative; height: 118px; flex-shrink: 0; overflow: hidden; app-region: drag;
+  background: linear-gradient(#5866fe, #4a57ed);
+}
+:root.dark #band { background: linear-gradient(#33497b, #1c274c); }
+#rings { position: absolute; inset: 0; width: 100%; height: 100%; }
+#mark {
+  position: absolute; left: 50%; top: 50%; width: 44px; height: calc(44px / 1.2626);
+  transform: translate(-50%, -50%); fill: #fff;
+  filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.18));
+  animation: mark-in 0.7s cubic-bezier(0.2, 0.9, 0.2, 1.2) both;
+}
+@keyframes mark-in { from { opacity: 0; transform: translate(-50%, -50%) scale(0.6); } }
+.caption-btn {
+  position: absolute; top: 0; right: 0; width: 46px; height: 32px; border: none; background: transparent;
+  color: #fff; display: flex; align-items: center; justify-content: center; font-size: 10px; app-region: no-drag;
+}
+.caption-btn:hover { background: #c42b1c; }
+#body { padding: 18px 24px 22px; display: flex; flex-direction: column; gap: 18px; animation: body-in 0.45s cubic-bezier(0, 0, 0, 1) both 0.05s; }
+@keyframes body-in { from { opacity: 0; transform: translateY(10px); } }
+#heading { text-align: center; }
+#heading .h { font-family: "Segoe UI Variable Display", "Segoe UI"; font-size: 16px; font-weight: 600; line-height: 22px; }
+section { display: flex; flex-direction: column; gap: 7px; }
+.label { font-size: 11px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: var(--text-2); padding-left: 2px; }
+.well {
+  border-radius: 8px; background: var(--card); border: 1px solid var(--card-stroke);
+}
+#list { padding: 4px; overflow-y: auto; outline: none; }
+#list:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.prow {
+  height: 38px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-radius: 6px;
+  transition: background 0.12s;
+}
+.prow + .prow { margin-top: 2px; }
+.prow:hover { background: var(--subtle-hover); }
+.prow.selected { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.prow .dot { width: 10px; height: 10px; border-radius: 5px; }
+.prow .dot.none { border: 1.5px solid var(--text-3); }
+.prow .pname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow.selected .pname { font-weight: 600; }
+.prow .edit {
+  width: 26px; height: 26px; border-radius: 4px; border: none; background: transparent; color: var(--text-2);
+  display: flex; align-items: center; justify-content: center; opacity: 0; font-size: 13px;
+}
+.prow:hover .edit, .prow.selected .edit { opacity: 1; }
+.prow .edit:hover { background: var(--subtle-hover); color: var(--text); }
+.prow .check { color: var(--accent); font-size: 15px; opacity: 0; transition: opacity 0.12s, transform 0.2s; transform: scale(0.6); }
+.prow.selected .check { opacity: 1; transform: none; }
+.prow.new { color: var(--accent); }
+.prow.new .icon { font-size: 11px; width: 10px; }
+#network { height: 50px; display: flex; align-items: center; gap: 11px; padding: 0 10px; }
+#network .nicon {
+  width: 30px; height: 30px; border-radius: 7px; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 14px;
+}
+#network .ntitle { font-weight: 500; }
+#buttons { display: flex; justify-content: flex-end; gap: 10px; padding-top: 4px; }
+#buttons .btn { min-height: 34px; padding-left: 18px; padding-right: 18px; }
+#buttons .btn.accent { padding-left: 26px; padding-right: 26px; }
+.newform { display: flex; flex-direction: column; gap: 12px; }
+.swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+.swatch {
+  width: 28px; height: 28px; border-radius: 14px; border: 2px solid transparent; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 12px;
+}
+.swatch.none { border: 1.5px dashed var(--text-3); color: var(--text-2); }
+.swatch.selected { box-shadow: 0 0 0 2px var(--dialog), 0 0 0 4px var(--accent); }

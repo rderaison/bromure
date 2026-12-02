@@ -21,7 +21,7 @@ struct BromureBrowser: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bromure-browser",
         abstract: "Bromure: disposable browser sessions in Hyper-V VMs.",
-        subcommands: [App.self, Image.self, Run.self, Update.self],
+        subcommands: [App.self, Image.self, Run.self, Update.self, UI.self],
         defaultSubcommand: App.self)
 
     struct App: AsyncParsableCommand {
@@ -49,6 +49,51 @@ struct BromureBrowser: AsyncParsableCommand {
                 FirstRun.message("Bromure couldn't open a window:\n\n\(error)")
                 throw error
             }
+        }
+    }
+
+    /// The app's own windows on their own (tests, screenshots): the launch
+    /// picker, or a profile's settings at a category. No VM.
+    struct UI: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Show the launch picker or a profile's settings.",
+                                                        shouldDisplay: false)
+        @Argument(help: "picker or settings")
+        var window: String
+        @Option(help: "The profile (by name; default: the one used last).")
+        var profile: String?
+        @Option(help: "The settings' category (general, media, vpnAds...).")
+        var category: String = "general"
+
+        func run() async throws {
+            let store = ProfileStore.shared
+            let p = profile.flatMap { n in store.all().first { $0.name == n } } ?? store.mostRecent
+            let (done, finish) = AsyncStream<Void>.makeStream()
+            var settings = BrowserSettings.load()
+            if window == "picker" {
+                LaunchPicker.show(store: store, selected: p.id, host: .init(
+                    edit: { id, owner in
+                        ProfileSettingsWindow.show(id, store: store, host: Self.host(&settings), owner: owner)
+                    },
+                    suggestedColor: { nil })) { chosen in
+                    print("chosen: \(chosen?.name ?? "none")")
+                    finish.yield()
+                }
+            } else {
+                ProfileSettingsWindow.show(p.id, store: store, host: Self.host(&settings, closed: { finish.yield() }), owner: nil,
+                                           category: category)
+            }
+            for await _ in done { break }
+        }
+
+        static func host(_ s: inout BrowserSettings, closed: (() -> Void)? = nil) -> ProfileSettingsWindow.Host {
+            let settings = s
+            return .init(hasActiveSession: { _ in false },
+                         isDefault: { settings.launchProfileID == $0.uuidString },
+                         setDefault: { id, on in var s = BrowserSettings.load(); s.launchProfileID = on ? id.uuidString : nil; s.save() },
+                         accepted: { $0 == "warp" ? settings.warpEULAAccepted == true : settings.phishingConsentAccepted == true },
+                         accept: { what in var s = BrowserSettings.load(); if what == "warp" { s.warpEULAAccepted = true } else { s.phishingConsentAccepted = true }; s.save() },
+                         saved: { p in print("saved \(p.name)") },
+                         closed: closed)
         }
     }
 

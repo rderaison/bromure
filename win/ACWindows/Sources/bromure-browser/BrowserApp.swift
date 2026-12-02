@@ -19,6 +19,13 @@ struct BrowserSettings: Codable {
     var gpu: Bool?, clipboard: Bool?, audio: Bool?, canUpload: Bool?, canDownload: Bool?, microphone: Bool?
     var nativeTabs: Bool?
     var homePage: String?
+    /// The profile the launch picker preselects (macOS: AppState.launchProfileKey);
+    /// none: the one used last.
+    var launchProfileID: String?
+    /// Cloudflare WARP's terms and the phishing analysis, accepted once (macOS:
+    /// warpEULAAccepted, phishingConsentAccepted).
+    var warpEULAAccepted: Bool?
+    var phishingConsentAccepted: Bool?
 
     static var path: String { BrowserPaths.localAppData + "/bromure/settings.json" }
 
@@ -54,26 +61,6 @@ struct BrowserSettings: Codable {
         return p
     }
 }
-
-/// The "..." menu's switches: the window's profile's settings (macOS's
-/// profile editor; they apply to its next windows).
-let profileToggles: [(String, WritableKeyPath<ProfileSettings, Bool>)] = [
-    ("Share the clipboard", \.enableClipboardSharing),
-    ("Allow uploads (drop or pick files)", \.canUpload),
-    ("Allow downloads (to Downloads\\Bromure)", \.canDownload),
-    ("Sound", \.enableAudio),
-    ("Microphone", \.enableMicrophone),
-    ("Camera", \.enableWebcam),
-    ("GPU acceleration", \.enableGPU),
-    ("WebGL", \.enableWebGL),
-    ("Block ads", \.enableAdBlocking),
-    ("Block malware sites", \.blockMalwareSites),
-    ("Warn about phishing", \.phishingWarning),
-    ("Open links in another profile (menu)", \.enableLinkSender),
-    ("Native tabs", \.nativeChrome),
-    ("Keep browsing data between sessions", \.persistent),
-    ("Encrypt browsing data", \.encryptOnDisk),
-]
 
 /// Edge's avatar colours for macOS's profile colours.
 func profileARGB(_ c: SandboxEngine.ProfileColor?) -> UInt32 {
@@ -146,7 +133,11 @@ final class BrowserApp: @unchecked Sendable {
             let t = Tray()
             t.onOpen = { [weak self] name in
                 guard let self else { return }
-                Task { try? await self.openWindow(profile: self.profile(named: name)) }
+                if let name {
+                    Task { try? await self.openWindow(profile: self.profile(named: name)) }
+                } else {
+                    self.choose()
+                }
             }
             t.onQuit = { [weak self] in self?.quit() }
             t.profiles = { [weak self] in self?.store.all().map(\.name) ?? [] }
@@ -154,7 +145,14 @@ final class BrowserApp: @unchecked Sendable {
             t.start()
             tray = t
         }
-        try await openWindow(profile: profile(named: profileName))
+        if let profileName {
+            try await openWindow(profile: profile(named: profileName))
+        } else {
+            // The chooser first (macOS: every session starts there); the
+            // warm VM boots meanwhile.
+            prepareWarm()
+            choose()
+        }
         // Updates: two minutes after start, then every 12 hours (as Bromure
         // Client and the Sidecar); the previous update's download goes.
         Updater.sweep()
@@ -214,11 +212,8 @@ final class BrowserApp: @unchecked Sendable {
         let window = BrowserWindow(session: s, title: profile.name + " - Bromure", width: o.width, height: o.height) { [weak self] in
             Task { await self?.closed(s) }
         }
-        window.onNewWindow = { [weak self] in
-            guard let self else { return }
-            let current = self.store.profile(profile.id) ?? profile
-            Task { try? await self.openWindow(profile: current) }
-        }
+        // Ctrl+N: the chooser, this profile preselected (as macOS's Cmd+N).
+        window.onNewWindow = { [weak self] in self?.choose(selected: profile.id) }
         window.configureChrome = { [weak self, weak s, weak window] chrome in
             self?.configure(chrome, profileID: profile.id)
             // A WARP profile: Edge's VPN button, WARP's state and switch.
@@ -259,7 +254,7 @@ final class BrowserApp: @unchecked Sendable {
         guard let p = store.profile(profileID) else { return }
         chrome.profile = .init(name: p.name, color: profileARGB(p.color))
         chrome.settingsMenu = { [weak self] in self?.settingsItems(profileID) ?? [] }
-        chrome.onSettingsItem = { [weak self] i in self?.settingsChosen(i, profileID) }
+        chrome.onSettingsItem = { [weak self, weak chrome] i in self?.settingsChosen(i, profileID, owner: chrome?.window) }
         chrome.profileMenu = { [weak self] in self?.profileItems(profileID).map(\.0) ?? [] }
         chrome.onProfileItem = { [weak self, weak chrome] i in
             guard let self, let chrome else { return }
@@ -269,41 +264,20 @@ final class BrowserApp: @unchecked Sendable {
     }
 
     private func settingsItems(_ id: Foundation.UUID) -> [EdgeChrome.MenuItem] {
-        guard let p = store.profile(id) else { return [] }
-        var items = [EdgeChrome.MenuItem(title: "\(p.name)'s settings (for new windows):", enabled: false)]
-        for (title, kp) in profileToggles {
-            let enabled = kp != \ProfileSettings.encryptOnDisk || p.settings.persistent
-            items.append(.init(title: title, checked: p.settings[keyPath: kp], enabled: enabled))
-        }
-        items.append(.separator)
-        items.append(.init(title: "Keep a session ready", checked: settings.warmPool))
-        return items
+        [.init(title: "Settings..."), .separator, .init(title: "Keep a session ready", checked: settings.warmPool)]
     }
 
-    private func settingsChosen(_ i: Int, _ id: Foundation.UUID) {
-        if i >= 1, i <= profileToggles.count, var p = store.profile(id) {
-            let kp = profileToggles[i - 1].1
-            // An existing profile disk can't change between plain and LUKS.
-            if kp == \ProfileSettings.encryptOnDisk, FileManager.default.fileExists(atPath: store.dataDirectory(id) + "/profile.vhdx") {
-                _ = Prompt.confirm(owner: nil, title: "Bromure",
-                                   text: "\(p.name) already keeps its browsing data. To change its encryption, turn off \"Keep browsing data\" first (that deletes the data), then turn it on again.")
-                return
-            }
-            p.settings[keyPath: kp].toggle()
-            if kp == \ProfileSettings.persistent, !p.settings.persistent {
-                guard Prompt.confirm(owner: nil, title: "Bromure",
-                                     text: "Delete \(p.name)'s browsing data (history, cookies, logins)? It goes when its open windows close.") else { return }
-                lock.withLock { _ = doomedData.insert(id) }
-                p.settings.encryptOnDisk = false
-            }
-            store.save(p)
-        } else if i == profileToggles.count + 2 {
+    private func settingsChosen(_ i: Int, _ id: Foundation.UUID, owner: HWND?) {
+        switch i {
+        case 0:
+            openSettings(id, owner: owner)
+        case 2:
             settings.warmPool.toggle()
             settings.save()
-        } else {
-            return
+            refreshWarm()
+        default:
+            break
         }
-        refreshWarm()
     }
 
     /// The warm VM was made for the old settings: a fresh one.
@@ -312,10 +286,70 @@ final class BrowserApp: @unchecked Sendable {
         Task { await stale?.stop(); self.prepareWarm() }
     }
 
-    /// macOS's profile editor (ProfileEditor's forms); a saved change makes
-    /// the warm VM a fresh one.
-    func edit(_ id: Foundation.UUID, owner: HWND?, _ form: (ProfileEditor) -> Bool) {
-        if form(ProfileEditor(store: store, id: id, owner: owner)) { refreshWarm() }
+    // MARK: The launch picker and the settings window
+
+    /// The profile chooser (macOS's launch picker); its choice opens a window.
+    func choose(selected: Foundation.UUID? = nil) {
+        let preferred = selected
+            ?? settings.launchProfileID.flatMap(Foundation.UUID.init(uuidString:)).flatMap { store.profile($0)?.id }
+            ?? store.mostRecent.id
+        LaunchPicker.show(store: store, selected: preferred, host: .init(
+            edit: { [weak self] id, owner in self?.openSettings(id, owner: owner) },
+            suggestedColor: { [weak self] in
+                let colors = SandboxEngine.ProfileColor.allCases
+                return colors[(self?.store.all().count ?? 0) % colors.count]
+            })) { [weak self] p in
+            guard let self else { return }
+            if let p {
+                Task {
+                    do { try await self.openWindow(profile: p) } catch {
+                        FirstRun.message("Bromure couldn't open a window:\n\n\(error)")
+                        self.idleCheck()
+                    }
+                }
+            } else {
+                self.idleCheck()
+            }
+        }
+    }
+
+    /// Nothing open and nowhere to stay (no tray): the app ends.
+    private func idleCheck() {
+        if lock.withLock({ windows == 0 }) && tray == nil { finish.yield() }
+    }
+
+    func isActive(_ id: Foundation.UUID) -> Bool {
+        lock.withLock { open.contains { $0.session?.options.profile?.id == id } }
+    }
+
+    /// A profile's settings (macOS's ProfileSettingsView window).
+    func openSettings(_ id: Foundation.UUID, owner: HWND?, category: String = "general") {
+        ProfileSettingsWindow.show(id, store: store, host: .init(
+            hasActiveSession: { [weak self] id in self?.isActive(id) ?? false },
+            isDefault: { [weak self] id in self?.settings.launchProfileID == id.uuidString },
+            setDefault: { [weak self] id, on in
+                guard let self else { return }
+                self.settings.launchProfileID = on ? id.uuidString : nil
+                self.settings.save()
+            },
+            accepted: { [weak self] what in
+                what == "warp" ? self?.settings.warpEULAAccepted == true : self?.settings.phishingConsentAccepted == true
+            },
+            accept: { [weak self] what in
+                guard let self else { return }
+                if what == "warp" { self.settings.warpEULAAccepted = true } else { self.settings.phishingConsentAccepted = true }
+                self.settings.save()
+            },
+            saved: { [weak self] p in self?.saved(p) }), owner: owner, category: category)
+    }
+
+    /// A profile saved: its open windows' profile button, the picker, the warm VM.
+    private func saved(_ p: BrowserProfile) {
+        for w in lock.withLock({ open }) where w.session?.options.profile?.id == p.id {
+            w.perform { $0?.profile = .init(name: p.name, color: profileARGB(p.color)) }
+        }
+        LaunchPicker.refresh()
+        refreshWarm()
     }
 
     /// Persistent data turned off while windows of the profile were open.
@@ -337,39 +371,9 @@ final class BrowserApp: @unchecked Sendable {
             }
         }
         items.append((.separator, none))
-        items.append((.init(title: "New profile..."), { [weak self] chrome in
-            guard let self else { return }
-            let colors = SandboxEngine.ProfileColor.allCases
-            let next = colors[self.store.all().count % colors.count]
-            guard let name = Prompt.ask(owner: chrome.window, title: "New profile", label: "Its name:") else { return }
-            let np = self.store.create(name: name, color: next)
-            Task { try? await self.openWindow(profile: np) }
-        }))
+        items.append((.init(title: "New window..."), { [weak self] _ in self?.choose(selected: id) }))
         items.append((.init(title: "Profile settings..."), { [weak self] chrome in
-            self?.edit(id, owner: chrome.window) { $0.general() }
-        }))
-        items.append((.init(title: "VPN..."), { [weak self] chrome in
-            self?.edit(id, owner: chrome.window) { $0.vpn() }
-        }))
-        items.append((.init(title: "Certificates and extensions..."), { [weak self] chrome in
-            self?.edit(id, owner: chrome.window) { $0.certificatesAndExtensions() }
-        }))
-        items.append((.init(title: "Camera..."), { [weak self] chrome in
-            self?.edit(id, owner: chrome.window) { $0.camera() }
-        }))
-        items.append((.init(title: "Rename this profile..."), { [weak self] chrome in
-            guard let self, var cur = self.store.profile(id),
-                  let name = Prompt.ask(owner: chrome.window, title: "Rename profile", label: "Its name:", initial: cur.name) else { return }
-            cur.name = name
-            self.store.save(cur)
-            chrome.profile = .init(name: name, color: profileARGB(cur.color))
-        }))
-        items.append((.init(title: "Next colour"), { [weak self] chrome in
-            guard let self, var cur = self.store.profile(id) else { return }
-            let colors = SandboxEngine.ProfileColor.allCases
-            cur.color = colors[((colors.firstIndex(of: cur.color ?? .blue) ?? 0) + 1) % colors.count]
-            self.store.save(cur)
-            chrome.profile = .init(name: cur.name, color: profileARGB(cur.color))
+            self?.openSettings(id, owner: chrome.window)
         }))
         items.append((.init(title: "Delete this profile...", enabled: others.count > 0), { [weak self] chrome in
             guard let self, let cur = self.store.profile(id),

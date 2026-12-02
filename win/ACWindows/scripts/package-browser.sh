@@ -88,13 +88,15 @@ rm -rf "$OUT"
 mkdir -p "$OUT/vm-setup"
 
 cp "$REL/bromure-browser.exe" "$REL/bromure-gpu.exe" "$OUT/"
-cp "$REL/"*.dll "$OUT/"                       # virglrenderer, ONNX Runtime and their DLLs
+cp "$REL/"*.dll "$OUT/"                       # virglrenderer, ONNX Runtime, WebView2's loader, their DLLs
 RT="$(dirname "$(command -v swiftCore.dll)")"  # the Swift runtime (and the MSVC one beside it)
 cp "$RT/"*.dll "$OUT/"
 GV="${BROMURE_GVPROXY:-$LOCALAPPDATA/bromure-ac/tools/gvproxy-0.9.1/gvproxy.exe}"
 [ -f "$GV" ] || die "no gvproxy at $GV (set BROMURE_GVPROXY)"
 cp "$GV" "$OUT/gvproxy.exe"
 cp "$PKG/.build/onnxruntime/LICENSE-onnxruntime.txt" "$OUT/"
+cp "$PKG/.build/webview2/LICENSE-webview2.txt" "$OUT/"
+cp -r "$REL/ui" "$OUT/ui"                    # the settings' and launch picker's pages (WebView2)
 # What git tracks of the guest's setup (the first run builds the image from it).
 git -C "$ROOT" ls-files -z Sources/SandboxEngine/Resources/vm-setup \
   | tar -C "$ROOT" --null -T - -cf - | tar -C "$OUT/vm-setup" --strip-components=4 --no-same-owner -xf -
