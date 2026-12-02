@@ -227,9 +227,8 @@ final class BrowserWindow: @unchecked Sendable {
         var msg = MSG()
         while GetMessageW(&msg, nil, 0, 0) {
             // The address field's Enter and Escape.
-            if let edit, msg.hwnd == edit, msg.message == UINT(WM_KEYDOWN) {
-                if msg.wParam == WPARAM(VK_RETURN) { chrome?.go(); continue }
-                if msg.wParam == WPARAM(VK_ESCAPE) { chrome?.cancelEdit(); continue }
+            if let edit, msg.hwnd == edit, msg.message == UINT(WM_KEYDOWN), chrome?.addressKey(msg.wParam) == true {
+                continue
             }
             TranslateMessage(&msg)
             DispatchMessageW(&msg)

@@ -86,6 +86,49 @@ final class EdgeChrome {
     var onProfileItem: ((Int) -> Void)?
     private var popupAction: ((Int) -> Void)?
 
+    /// Edge's suggestions under the address field (history, favorites).
+    private lazy var suggestions: Suggestions = {
+        let s = Suggestions(owner: frame, palette: { [unowned self] in self.palette }, font: { [unowned self] in self.font },
+                            iconFont: { [unowned self] in self.smallIconFont }, scale: { [unowned self] in self.scale })
+        s.onChoose = { [weak self] row in
+            guard let self else { return }
+            if row.kind == .typed { self.go() } else { self.setAddress(row.url); self.open(row.url) }
+        }
+        return s
+    }()
+    /// setAddress's own change: not the user typing.
+    private var settingAddress = false
+
+    /// The address field's keys (from the window's message loop): the
+    /// suggestions' first, then Enter and Escape. True when handled.
+    func addressKey(_ vk: WPARAM) -> Bool {
+        if suggestions.key(vk) { return true }
+        switch Int32(vk) {
+        case VK_RETURN: suggestions.hide(); go(); return true
+        case VK_ESCAPE: suggestions.hide(); cancelEdit(); return true
+        default: return false
+        }
+    }
+
+    /// What the suggestions search: the guest's history and favorites.
+    private func loadSuggestions() {
+        guard let link else { return }
+        background({ () -> [(Suggestions.Kind, String, String)] in
+            let h = link.history()
+            var out = (h.visited + h.closed).map { (Suggestions.Kind.history, $0.0, $0.1) }
+            func add(_ nodes: [TabLink.Bookmark]) {
+                for n in nodes {
+                    switch n {
+                    case .url(let t, let u): out.append((.favorite, t, u))
+                    case .folder(_, let kids): add(kids)
+                    }
+                }
+            }
+            add(link.bookmarks())
+            return out
+        }) { [weak self] src in self?.suggestions.source = src }
+    }
+
     /// A menu of the app's items at the mouse pointer; the choice to `action`.
     func popupAtCursor(_ items: [MenuItem], action: @escaping (Int) -> Void) {
         var pt = POINT()
@@ -494,14 +537,23 @@ final class EdgeChrome {
         case WM_ERASEBKGND:
             return 1
         case WM_SIZE:
+            suggestions.hide()
             layout()
             return 0
+        case WM_MOVE:
+            suggestions.hide()
+            return nil
         case WM_ACTIVATE:
             active = (wp & 0xffff) != 0
             InvalidateRect(frame, nil, false)
             return nil
         case WM_COMMAND where lp == LPARAM(Int(bitPattern: UnsafeRawPointer(edit))):
             let code = Int32((wp >> 16) & 0xffff)
+            if code == EN_CHANGE, editFocused, !settingAddress {
+                suggestions.update(text: addressText(), anchor: pillRect)
+            }
+            if code == EN_SETFOCUS { loadSuggestions() }
+            if code == EN_KILLFOCUS { suggestions.hide() }
             if code == EN_SETFOCUS || code == EN_KILLFOCUS {
                 editFocused = code == EN_SETFOCUS
                 if editFocused { PostMessageW(edit, UINT(EM_SETSEL), 0, -1) }
@@ -593,7 +645,9 @@ final class EdgeChrome {
 
     func setAddress(_ s: String) {
         var w = Array(s.utf16) + [0]
+        settingAddress = true
         SetWindowTextW(edit, &w)
+        settingAddress = false
     }
 
     /// What was typed, as a URL: as it is with a scheme, https:// for what
