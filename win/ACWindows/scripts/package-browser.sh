@@ -84,7 +84,10 @@ verify() {
 [ "${BROMURE_SKIP_BUILD:-}" = 1 ] || bash scripts/build.sh -c release --product bromure-browser
 REL="$PKG/.build/x86_64-unknown-windows-msvc/release"
 OUT="$PKG/dist/bromure-browser-x64"
-rm -rf "$OUT"
+# Emptied rather than removed: a copy running from it (its working
+# folder) keeps the folder busy.
+mkdir -p "$OUT"
+find "$OUT" -mindepth 1 -delete
 mkdir -p "$OUT/vm-setup"
 
 cp "$REL/bromure-browser.exe" "$REL/bromure-gpu.exe" "$OUT/"
