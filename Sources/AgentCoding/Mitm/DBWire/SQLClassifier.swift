@@ -104,7 +104,12 @@ public enum SQLClassifier {
         case hidden(String)
     }
 
-    /// Words after which `CALL` is a name (a variable, a table, a column),
+    /// Postgres: words a statement can follow inside a body (PL/pgSQL
+    /// `BEGIN … END`, `IF … THEN … ELSE`, loops, and SQL-standard `BEGIN
+    /// ATOMIC`). After `;` a statement is the next one's lead.
+    private static let pgStatementStarts: Set<String> = ["BEGIN", "ATOMIC", "THEN", "ELSE", "LOOP"]
+
+    /// MySQL: words after which `CALL` is a name (a variable, a table, a column),
     /// not a procedure call. Anywhere else it is a call — trigger bodies
     /// (`FOR EACH ROW [FOLLOWS t] CALL p()`), handlers, events: failing
     /// closed, a name in an unusual place reads as a call.
@@ -165,7 +170,18 @@ public enum SQLClassifier {
         var out: [EmbeddedCode] = []
         let lead = words[0]
         for (i, w) in words.enumerated() where w == "CALL" {
-            if i == 0 || !callAsName.contains(words[i - 1]) { out.append(.hidden("call")) }
+            let call: Bool
+            switch dialect {
+            case .mysql:
+                // CALL is reserved in MySQL: it is a name only after a word
+                // that takes one; anywhere else, failing closed, a call.
+                call = i == 0 || !callAsName.contains(words[i - 1])
+            case .postgres:
+                // CALL is non-reserved in Postgres (a column may be named
+                // `call`): it is a call only where a statement starts.
+                call = i == 0 || pgStatementStarts.contains(words[i - 1])
+            }
+            if call { out.append(.hidden("call")) }
         }
         switch dialect {
         case .mysql:
@@ -258,7 +274,7 @@ public enum SQLClassifier {
     /// only as a leading keyword.
     private static let writeWords: Set<String> = [
         "INSERT", "UPDATE", "MERGE", "CREATE", "ALTER", "GRANT", "REVOKE", "INTO",
-        "COPY", "CALL", "DO", "LOCK", "VACUUM", "REINDEX", "CLUSTER", "REFRESH",
+        "COPY", "DO", "LOCK", "VACUUM", "REINDEX", "CLUSTER", "REFRESH",
         "COMMENT", "SECURITY", "IMPORT", "LOAD", "RENAME", "OPTIMIZE", "REPAIR",
         "INSTALL", "UNINSTALL", "FLUSH", "KILL", "PURGE", "CHECKPOINT", "NOTIFY",
     ]
