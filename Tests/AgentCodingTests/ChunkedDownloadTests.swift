@@ -159,6 +159,62 @@ struct FileDragOutTests {
         #expect(try Data(contentsOf: dest) == blob)
     }
 
+    @Test("two saves of one file at once land under two names")
+    func freeNames() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("save-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let src = FileManager.default.temporaryDirectory.appendingPathComponent("report-\(UUID().uuidString).txt")
+        try Data("x".utf8).write(to: src)
+        defer { try? FileManager.default.removeItem(at: src) }
+        try Data("old".utf8).write(to: dir.appendingPathComponent(src.lastPathComponent))
+        async let a = OffMainCopy.copyToFreeName(src, in: dir)
+        async let b = OffMainCopy.copyToFreeName(src, in: dir)
+        let (ua, ub) = try await (a, b)
+        #expect(ua != ub)
+        // Three visible files, no partial left.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 3)
+        #expect(try Data(contentsOf: dir.appendingPathComponent(src.lastPathComponent)) == Data("old".utf8))
+    }
+
+    /// Finding: the copy to the drop's destination ran on the main actor —
+    /// a big file or a slow volume froze the app for the whole copy.
+    @Test("the copy to the destination runs off the main thread, and the main actor stays free meanwhile")
+    func copyOffMain() async throws {
+        final class Probe: @unchecked Sendable {
+            var onMain: Bool?
+            var mainRanDuringCopy = false
+            var copying = false
+        }
+        let probe = Probe()
+        let saved = OffMainCopy.copier
+        defer { OffMainCopy.copier = saved }
+        OffMainCopy.copier = { src, dst in
+            probe.onMain = Thread.isMainThread
+            probe.copying = true
+            Thread.sleep(forTimeInterval: 0.3)   // a slow volume
+            probe.copying = false
+            try FileManager.default.copyItem(at: src, to: dst)
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let src = dir.appendingPathComponent("src.bin")
+        try Data("payload".utf8).write(to: src)
+        // The main actor gets to run while the copy is in progress.
+        let ticker = Task { @MainActor in
+            for _ in 0..<40 {
+                if probe.copying { probe.mainRanDuringCopy = true }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        try await FilePromiseDrag.deliver({ src }, to: dir.appendingPathComponent("out.bin"))
+        await ticker.value
+        #expect(probe.onMain == false)
+        #expect(probe.mainRanDuringCopy)
+        #expect(try Data(contentsOf: dir.appendingPathComponent("out.bin")) == Data("payload".utf8))
+    }
+
     /// Finding (CWE-362): the file was fetched from whatever machine the
     /// pane showed when the receiver asked — possibly long after the drop.
     @Test("a drag's file comes from the machine it was dragged from, even after the pane moves on")
