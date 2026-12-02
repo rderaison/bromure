@@ -6942,7 +6942,7 @@ public final class ProfileStore {
                     if not drop:
                         kept.append(line)
                 kept += ["# >>> bromure-mcp"] + block + ["# <<< bromure-mcp"]
-                open(out, "w").write("\n".join(kept) + "\n")
+                open(out, "w").write(chr(10).join(kept) + chr(10))
             ' "$HOME/.codex/config.toml" /mnt/bromure-meta/mcp/codex.toml "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
                 mv -f "$HOME/.codex/config.toml.tmp.$$" "$HOME/.codex/config.toml"
             elif sed '/# >>> bromure-mcp/,/# <<< bromure-mcp/d' "$HOME/.codex/config.toml" > "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
