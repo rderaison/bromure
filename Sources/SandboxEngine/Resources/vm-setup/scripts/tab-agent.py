@@ -466,20 +466,29 @@ _FAVICON_LOCK = threading.Lock()
 
 
 def _favicon_url_for(tab_url, ws_url):
-    """Resolve a favicon URL for a tab. Prefers <link rel=icon>, falls back
-    to /favicon.ico on the page's origin."""
+    """Resolve a favicon URL for a tab, and the page's user agent (sites
+    such as Wikipedia refuse requests without one). Prefers <link rel=icon>,
+    falls back to /favicon.ico on the page's origin."""
     # Ask the page itself — avoids guessing wrong for SPAs that set it late.
     res = cdp_ws_call(ws_url, "Runtime.evaluate", {
         "expression": (
-            "(() => { const l = document.querySelector("
-            "'link[rel~=\"icon\"], link[rel=\"shortcut icon\"], link[rel=\"apple-touch-icon\"]'); "
-            "return l ? l.href : ''; })()"
+            # rel=icon first, as browsers do: one selector list returns the
+            # first match in document order, often the apple-touch-icon (a
+            # 180 px image with wide margins: a tiny mark in a tab).
+            "(() => { const l = document.querySelector('link[rel~=\"icon\"]')"
+            " || document.querySelector('link[rel=\"apple-touch-icon\"]'); "
+            "return [l ? l.href : '', navigator.userAgent]; })()"
         ),
         "returnByValue": True,
     })
     href = None
+    global _PAGE_UA
     if res and isinstance(res.get("result"), dict):
         v = res["result"].get("value")
+        if isinstance(v, list) and len(v) == 2:
+            if isinstance(v[1], str) and v[1]:
+                _PAGE_UA = v[1][:512]
+            v = v[0]
         if isinstance(v, str) and v:
             href = v
     if not href:
@@ -492,10 +501,15 @@ def _favicon_url_for(tab_url, ws_url):
     return href
 
 
-def _http_get(url, max_bytes):
+# The browser's user agent, as the pages report it (favicon requests).
+_PAGE_UA = ""
+
+
+def _http_get(url, max_bytes, redirects=3):
     p = urlparse(url)
     if p.scheme not in ("http", "https"):
         return None
+    conn = None
     try:
         if p.scheme == "https":
             ctx = ssl.create_default_context()
@@ -504,8 +518,14 @@ def _http_get(url, max_bytes):
             conn = http.client.HTTPSConnection(p.netloc, timeout=4, context=ctx)
         else:
             conn = http.client.HTTPConnection(p.netloc, timeout=4)
-        conn.request("GET", (p.path or "/") + (f"?{p.query}" if p.query else ""))
+        headers = {"Accept": "image/*,*/*;q=0.8"}
+        if _PAGE_UA:
+            headers["User-Agent"] = _PAGE_UA
+        conn.request("GET", (p.path or "/") + (f"?{p.query}" if p.query else ""), headers=headers)
         r = conn.getresponse()
+        if r.status in (301, 302, 303, 307, 308) and redirects > 0:
+            target = r.getheader("Location", "")
+            return _http_get(urljoin(url, target), max_bytes, redirects - 1) if target else None
         if r.status != 200:
             return None
         data = r.read(max_bytes + 1)
@@ -517,7 +537,8 @@ def _http_get(url, max_bytes):
         return None
     finally:
         try:
-            conn.close()
+            if conn:
+                conn.close()
         except Exception:
             pass
 
@@ -1545,8 +1566,17 @@ def main():
                 or prev.get("microphone") != using_microphone
             )
             nav = prev.get("nav") if prev else None
-            if changed and (prev is None or prev.get("url") != url):
-                nav = _nav_state(t)
+            nav_until = prev.get("nav_until", 0) if prev else 0
+            if prev is None or prev.get("url") != url:
+                nav_until = time.monotonic() + 15
+            if (changed and (prev is None or prev.get("url") != url)) or time.monotonic() < nav_until:
+                # Rechecked for a while after a navigation: history changes
+                # once the page has loaded (the start page's blank entry is
+                # dropped then).
+                fresh = _nav_state(t)
+                if fresh is not None and fresh != nav:
+                    changed = True
+                    nav = fresh
             if changed:
                 link.send({
                     "event": "upsert",
@@ -1573,6 +1603,7 @@ def main():
                 schedule_favicon(tid, url, t.get("webSocketDebuggerUrl") or "")
             known[tid] = {
                 "nav": nav,
+                "nav_until": nav_until,
                 "title": title,
                 "url": url,
                 "active": tid in active_ids,

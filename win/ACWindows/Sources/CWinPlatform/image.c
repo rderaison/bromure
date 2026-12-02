@@ -20,7 +20,23 @@ HBITMAP bromure_decode_icon(const unsigned char *data, unsigned int len, int siz
     if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateStream(f, &stream);
     if (SUCCEEDED(hr)) hr = IWICStream_InitializeFromMemory(stream, (BYTE *)data, len);
     if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateDecoderFromStream(f, (IStream *)stream, NULL, WICDecodeMetadataCacheOnDemand, &dec);
-    if (SUCCEEDED(hr)) hr = IWICBitmapDecoder_GetFrame(dec, 0, &frame);
+    // An .ico holds several sizes: the smallest at least `size` (else the
+    // largest), as Edge picks, not the first (often 16 px, scaled up blurry).
+    UINT frames = 1, best = 0, best_w = 0;
+    if (SUCCEEDED(hr) && FAILED(IWICBitmapDecoder_GetFrameCount(dec, &frames))) frames = 1;
+    for (UINT i = 0; SUCCEEDED(hr) && i < frames && i < 32; i++) {
+        IWICBitmapFrameDecode *fr = NULL;
+        UINT fw = 0, fh = 0;
+        if (FAILED(IWICBitmapDecoder_GetFrame(dec, i, &fr))) continue;
+        if (SUCCEEDED(IWICBitmapFrameDecode_GetSize(fr, &fw, &fh)) && fw) {
+            int better = best_w == 0
+                || (fw >= (UINT)size && (best_w < (UINT)size || fw < best_w))
+                || (best_w < (UINT)size && fw > best_w);
+            if (better) { best = i; best_w = fw; }
+        }
+        IWICBitmapFrameDecode_Release(fr);
+    }
+    if (SUCCEEDED(hr)) hr = IWICBitmapDecoder_GetFrame(dec, best, &frame);
     UINT w = 0, h = 0;
     if (SUCCEEDED(hr)) hr = IWICBitmapFrameDecode_GetSize(frame, &w, &h);
     if (SUCCEEDED(hr) && (!w || !h || w > 4096 || h > 4096)) hr = E_FAIL;
