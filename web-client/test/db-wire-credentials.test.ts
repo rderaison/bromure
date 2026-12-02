@@ -104,6 +104,8 @@ describe('trace records from the database proxy', () => {
     expect(traceTitleURL({ host: 'api.example.com', port: 443, path: '/*' })).toBe('https://api.example.com/*');
     expect(traceTitleURL({ host: 'api.example.com', port: 443, path: '/*/items' })).toBe('https://api.example.com/*/items');
     expect(traceTitleURL({ host: 'db', port: 5432, path: '/ not a path', wire: 'postgres' })).toBe('db:5432  / not a path');
+    // A statement stored before `wire` existed: the server reads it back as "sql".
+    expect(traceTitleURL({ host: 'db', port: 5432, path: 'SELECT 1', wire: 'sql' })).toBe('db:5432  SELECT 1');
   });
 });
 

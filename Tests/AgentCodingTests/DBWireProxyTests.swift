@@ -597,4 +597,30 @@ struct WireSessionRegistryTests {
         let http = try JSONEncoder().encode(rec("/x"))
         #expect(!String(decoding: http, as: UTF8.self).contains("wire"))
     }
+
+    // Regression: statements stored before `wire` existed decoded as HTTP,
+    // and their title became `https://dbSELECT …` after the upgrade.
+    @Test("A statement stored before `wire` existed still reads as SQL")
+    func legacyStatementTitle() throws {
+        func stored(_ path: String, method: String = "SELECT", status: Int = 200, latency: Double = 0,
+                    responseBytes: Int = 0, at: String = "2026-12-02T19:00:00Z") throws -> TraceRecord {
+            let json = """
+            {"id":"\(UUID().uuidString)","sessionID":"\(UUID().uuidString)","profileID":"\(UUID().uuidString)",
+             "timestamp":"\(at)","host":"db.example.com","port":5432,"method":"\(method)","path":"\(path)",
+             "statusCode":\(status),"requestBytes":17,"responseBytes":\(responseBytes),"latencyMs":\(latency),
+             "swaps":[],"leaks":[],"bodyStored":false}
+            """
+            let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
+            return try d.decode(TraceRecord.self, from: Data(json.utf8))
+        }
+        #expect(try stored("SELECT * FROM users").titleAddress == "db.example.com:5432  SELECT * FROM users")
+        #expect(try stored("/* app */ SELECT 1", status: 403).wire == "sql")
+        // HTTP exchanges, stored before or after, stay HTTP.
+        #expect(try stored("/v1/x", method: "GET").titleAddress == "https://db.example.com/v1/x")
+        #expect(try stored("/*", method: "GET", latency: 12.5, responseBytes: 40).wire == nil)
+        #expect(try stored("SELECT 1", at: "2026-11-30T12:00:00Z").wire == nil)
+        // Re-encoded (the /trace/records route), it carries the field.
+        let back = try JSONEncoder().encode(try stored("SELECT 1"))
+        #expect(String(decoding: back, as: UTF8.self).contains("\"wire\":\"sql\""))
+    }
 }

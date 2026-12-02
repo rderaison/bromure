@@ -127,7 +127,8 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
     /// The database protocol of a statement the database proxy recorded
     /// (`"postgres"`, `"mysql"`); nil for an HTTP exchange. Such a record
     /// carries the SQL statement as its `path` — this, not the path's text,
-    /// says which it is (a request to `/*` is still HTTP).
+    /// says which it is (a request to `/*` is still HTTP). A statement stored
+    /// before the field existed reads back as `"sql"` (legacyStatementWire).
     public let wire: String?
 
     /// The address the inspector's title shows: an HTTP exchange's URL, or a
@@ -163,6 +164,27 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
         self.wire = wire
     }
 
+    /// When the database proxy started recording statements (1ee5613f), and
+    /// they didn't carry `wire` yet: no SQL record is older.
+    static let statementsSince = Date(timeIntervalSince1970: 1_796_169_600)   // 2026-12-02T00:00:00Z
+
+    /// `wire` for a record stored before the field existed. Such a database
+    /// statement was written with a fixed shape no HTTP exchange has — no
+    /// response bytes, zero latency, no swaps or leaks, 200 or 403 — and SQL,
+    /// not a request target, as its path (a `/*` opens a SQL comment there:
+    /// no HTTP record of that shape has one). The engine wasn't recorded:
+    /// "sql". Any other record without the field is HTTP.
+    static func legacyStatementWire(timestamp: Date, path: String, statusCode: Int,
+                                    responseBytes: Int, latencyMs: Double,
+                                    swaps: [SwapEntry], leaks: [LeakEntry],
+                                    isConversation: Bool, servedBy: String?) -> String? {
+        guard timestamp >= statementsSince, responseBytes == 0, latencyMs == 0,
+              swaps.isEmpty, leaks.isEmpty, !isConversation, servedBy == nil,
+              statusCode == 200 || statusCode == 403,
+              !path.hasPrefix("/") || path.hasPrefix("/*") else { return nil }
+        return "sql"
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, sessionID, profileID, timestamp, host, port, method, path
         case statusCode, requestBytes, responseBytes, latencyMs
@@ -190,6 +212,10 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
         isConversation = try c.decodeIfPresent(Bool.self, forKey: .isConversation) ?? false
         servedBy = try c.decodeIfPresent(String.self, forKey: .servedBy)
         wire = try c.decodeIfPresent(String.self, forKey: .wire)
+            ?? Self.legacyStatementWire(timestamp: timestamp, path: path, statusCode: statusCode,
+                                        responseBytes: responseBytes, latencyMs: latencyMs,
+                                        swaps: swaps, leaks: leaks, isConversation: isConversation,
+                                        servedBy: servedBy)
     }
 
     public func encode(to encoder: Encoder) throws {
