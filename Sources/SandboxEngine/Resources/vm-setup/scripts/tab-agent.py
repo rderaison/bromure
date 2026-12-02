@@ -1311,7 +1311,7 @@ def main():
             ws = browser_ws_url()
             return cdp_call(ws, method, params) if ws else None
 
-        _shared = Controller(cdp_list_targets, browser_call, scale=int(os.environ.get('DISPLAY_SCALE') or '2'))
+        _shared = Controller(cdp_list_targets, browser_call, scale=int(round(float(os.environ.get('DISPLAY_SCALE') or '2'))))
         threading.Thread(target=_shared.serve, daemon=True).start()
 
     link = HostLink()

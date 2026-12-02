@@ -539,6 +539,52 @@ func withWide<R>(_ s: String, _ body: (UnsafePointer<WCHAR>) -> R) -> R {
 actor VhdxCache {
     static let shared = VhdxCache()
     private var running: [String: Task<String, Error>] = [:]
+    private var pruned = false
+
+    /// The converted bases in `raw`'s directory other than `keeping` that no disk in use
+    /// has as its parent (each image update leaves one behind, gigabytes
+    /// each): deleted. "In use": a differencing disk under the state
+    /// directory's vms/ (the workspaces'). One a running VM holds open
+    /// can't be deleted, and is left. They're caches: `converted` makes a
+    /// base again from the raw image whenever one is needed.
+    // @port-skip linux-only: windows-only: base image VHDX cache
+    static func prune(raw: String, keeping: String) {
+        let fm = FileManager.default
+        let dir = (raw as NSString).deletingLastPathComponent
+        // The cache's names: <file>-<size hex>-<mtime hex>.vhdx (the
+        // image's bases, and the bakes' leftovers of base.img.partial).
+        func cached(_ name: String) -> Bool {
+            guard name.lowercased().hasSuffix(".vhdx") else { return false }
+            let parts = name.dropLast(5).split(separator: "-")
+            return parts.count >= 3 && parts.suffix(2).allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isHexDigit) }
+        }
+        let vms = ((dir as NSString).deletingLastPathComponent as NSString).appendingPathComponent("vms")
+        guard fm.fileExists(atPath: vms) else { return }  // not the layout this knows: leave everything
+        func norm(_ p: String) -> String { p.replacingOccurrences(of: "\\", with: "/").lowercased() }
+        var parents = Set<String>()
+        for vm in (try? fm.contentsOfDirectory(atPath: vms)) ?? [] {
+            let vmDir = (vms as NSString).appendingPathComponent(vm)
+            for f in (try? fm.contentsOfDirectory(atPath: vmDir)) ?? [] where f.lowercased().hasSuffix(".vhdx") {
+                var buf = [WCHAR](repeating: 0, count: 8192)
+                let e = withWide((vmDir as NSString).appendingPathComponent(f)) { bromure_vhd_parent($0, &buf, 8192) }
+                // Every recorded location (relative, absolute or a volume
+                // path) by its file name: the bases' names are unique.
+                if e == 0 {
+                    for loc in buf.split(separator: 0) {
+                        let name = String(decoding: loc, as: UTF16.self).split(whereSeparator: { $0 == "\\" || $0 == "/" }).last
+                        if let name { parents.insert(String(name).lowercased()) }
+                    }
+                }
+            }
+        }
+        for f in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where cached(f) {
+            let path = (dir as NSString).appendingPathComponent(f)
+            guard norm(path) != norm(keeping), !parents.contains(f.lowercased()) else { continue }
+            if (try? fm.removeItem(atPath: path)) != nil {
+                FileHandle.standardError.write(Data("vhdx cache: removed \(f), which no workspace uses\n".utf8))
+            }
+        }
+    }
 
     // @port-skip linux-only: windows-only: base image VHDX cache
     func converted(_ raw: String) async throws -> String {
@@ -557,6 +603,11 @@ actor VhdxCache {
         }
         let stamp = String(size, radix: 16) + "-" + String(UInt64(mtime.timeIntervalSince1970), radix: 16)
         let vhdx = ((raw as NSString).deletingPathExtension) + "-" + stamp + ".vhdx"
+        if !pruned {
+            pruned = true
+            let keep = vhdx
+            Task.detached { Self.prune(raw: raw, keeping: keep) }
+        }
         if fm.fileExists(atPath: vhdx) { return vhdx }
         if let t = running[raw] { return try await t.value }
         let t = Task.detached { () throws -> String in

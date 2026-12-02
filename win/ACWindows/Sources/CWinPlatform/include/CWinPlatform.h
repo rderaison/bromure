@@ -50,6 +50,10 @@ int bromure_vhd_has_footer(const wchar_t *path);
 DWORD bromure_vhd_create_differencing(const wchar_t *child, const wchar_t *parent);
 // Creates `path` (.vhdx) as an empty dynamic disk of `bytes`. 0 or a Win32 error.
 DWORD bromure_vhd_create_dynamic(const wchar_t *path, unsigned long long bytes);
+// A differencing disk's recorded parent locations into `out` (`chars` wide
+// characters): NUL-separated, ended by an empty one. 0, or a Win32 error
+// (a disk with no parent: ERROR_VHD_INVALID_TYPE or similar).
+DWORD bromure_vhd_parent(const wchar_t *path, wchar_t *out, DWORD chars);
 
 // init.c: start-up (the CRT's invalid-parameter handler).
 int bromure_startup_linked(void);

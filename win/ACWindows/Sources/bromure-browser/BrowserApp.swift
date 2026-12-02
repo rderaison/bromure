@@ -12,6 +12,8 @@ struct BrowserSettings: Codable {
     /// Downloads\Bromure): macOS's canUpload / canDownload, off by default.
     var canUpload = false
     var canDownload = false
+    /// The microphone (macOS's enableMicrophone): off by default.
+    var microphone = false
     var homePage: String?
     var width: UInt32 = 1280
     var height: UInt32 = 800
@@ -31,6 +33,7 @@ struct BrowserSettings: Codable {
         audio = try c.decodeIfPresent(Bool.self, forKey: .audio) ?? d.audio
         canUpload = try c.decodeIfPresent(Bool.self, forKey: .canUpload) ?? d.canUpload
         canDownload = try c.decodeIfPresent(Bool.self, forKey: .canDownload) ?? d.canDownload
+        microphone = try c.decodeIfPresent(Bool.self, forKey: .microphone) ?? d.microphone
         homePage = try c.decodeIfPresent(String.self, forKey: .homePage)
         width = try c.decodeIfPresent(UInt32.self, forKey: .width) ?? d.width
         height = try c.decodeIfPresent(UInt32.self, forKey: .height) ?? d.height
@@ -56,7 +59,7 @@ struct BrowserSettings: Codable {
 final class BrowserApp: @unchecked Sendable {
     let settings: BrowserSettings
     let imageDir: String
-    private let scale: Int
+    private let scale: Double
     private let lock = NSLock()
     private var windows = 0
     private var warm: BrowserSession?
@@ -73,20 +76,21 @@ final class BrowserApp: @unchecked Sendable {
         self.settings = settings
         self.imageDir = imageDir
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-        scale = max(1, Int((Double(GetDpiForSystem()) / 96).rounded()))
+        scale = BrowserSession.Options.windowsScale()
     }
 
     private func options(warm: Bool) -> BrowserSession.Options {
         let id = String(UInt32.random(in: 0...UInt32.max), radix: 16)
         var o = BrowserSession.Options(imageDir: imageDir, runDir: BrowserPaths.localAppData + "/bromure/s/" + id)
-        o.width = settings.width * UInt32(scale)
-        o.height = settings.height * UInt32(scale)
+        o.width = UInt32((Double(settings.width) * scale).rounded())
+        o.height = UInt32((Double(settings.height) * scale).rounded())
         o.displayScale = scale
         o.virgl = settings.gpu
         o.clipboard = settings.clipboard
         o.audio = settings.audio
         o.canUpload = settings.canUpload
         o.canDownload = settings.canDownload
+        o.microphone = settings.microphone
         o.url = settings.homePage
         o.warm = warm
         return o

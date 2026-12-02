@@ -726,8 +726,15 @@ def write_chrome_env(cfg):
         lines.append("VPN_AUTO_CONNECT=openvpn")
 
     # Display scale: passed at runtime so changing 1x/2x doesn't require image rebuild
-    display_scale = cfg.get("displayScale", 2)
-    lines.append(f"DISPLAY_SCALE={display_scale}")
+    # Whole on macOS (1x/2x); Windows hosts send their scale in quarters
+    # (1.25, 1.5, ...). A number from 1 to 4, else the default.
+    try:
+        display_scale = float(cfg.get("displayScale", 2))
+    except (TypeError, ValueError):
+        display_scale = 2.0
+    if not 1 <= display_scale <= 4:
+        display_scale = 2.0
+    lines.append(f"DISPLAY_SCALE={display_scale:g}")
 
     # Host-driven env passthrough (`vm.chromeEnvExtra`): KEY=VALUE pairs
     # (newline- or semicolon-separated) exported before Chromium starts —

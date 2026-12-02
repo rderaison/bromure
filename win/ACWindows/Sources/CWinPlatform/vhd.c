@@ -104,3 +104,33 @@ DWORD bromure_vhd_create_dynamic(const wchar_t *path, unsigned long long bytes) 
     if (e == ERROR_SUCCESS) CloseHandle(h);
     return e;
 }
+
+DWORD bromure_vhd_parent(const wchar_t *path, wchar_t *out, DWORD chars) {
+    VIRTUAL_STORAGE_TYPE type = {VIRTUAL_STORAGE_TYPE_DEVICE_UNKNOWN, {0}};
+    OPEN_VIRTUAL_DISK_PARAMETERS params;
+    memset(&params, 0, sizeof params);
+    params.Version = OPEN_VIRTUAL_DISK_VERSION_2;
+    params.Version2.GetInfoOnly = TRUE;
+    HANDLE h = NULL;
+    DWORD e = OpenVirtualDisk(&type, path, VIRTUAL_DISK_ACCESS_NONE, OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, &params, &h);
+    if (e) return e;
+    ULONG size = 8192;
+    GET_VIRTUAL_DISK_INFO *info = (GET_VIRTUAL_DISK_INFO *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+    if (!info) { CloseHandle(h); return ERROR_OUTOFMEMORY; }
+    info->Version = GET_VIRTUAL_DISK_INFO_PARENT_LOCATION;
+    e = GetVirtualDiskInformation(h, &size, info, NULL);
+    if (!e) {
+        // ParentLocationBuffer: one path when resolved, else every recorded
+        // location (relative, absolute, volume), each NUL-terminated, the
+        // list ended by an empty one. Copied whole, double-NUL terminated.
+        const wchar_t *loc = info->ParentLocation.ParentLocationBuffer;
+        size_t n = 0;
+        if (info->ParentLocation.ParentResolved) n = wcslen(loc) + 1;
+        else while (loc[n]) n += wcslen(loc + n) + 1;
+        if (n + 1 > chars) e = ERROR_INSUFFICIENT_BUFFER;
+        else { memcpy(out, loc, n * sizeof(wchar_t)); out[n] = 0; }
+    }
+    HeapFree(GetProcessHeap(), 0, info);
+    CloseHandle(h);
+    return e;
+}

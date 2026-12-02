@@ -23,10 +23,21 @@ final class BrowserSession: @unchecked Sendable {
         var virgl = false
         /// Clipboard sharing (macOS's enableClipboardSharing: off unless asked).
         var clipboard = false
-        /// The guest's device scale (Windows' display scale, rounded: the guest takes whole numbers).
-        var displayScale = 1
+        /// The guest's device scale: Windows' display scale, in quarters (1.25, 1.5, ...).
+        var displayScale = 1.0
+
+        /// Windows' display scale for this process, in quarter steps.
+        /// (BROMURE_DISPLAY_SCALE overrides it: tests, or a preference.)
+        static func windowsScale() -> Double {
+            if let s = ProcessInfo.processInfo.environment["BROMURE_DISPLAY_SCALE"].flatMap(Double.init), s >= 1, s <= 4 {
+                return (s * 4).rounded() / 4
+            }
+            return max(1, (Double(GetDpiForSystem()) / 96 * 4).rounded() / 4)
+        }
         /// The sound card (virtio-snd to WASAPI).
         var audio = true
+        /// The microphone (an input stream; macOS's enableMicrophone, off by default).
+        var microphone = false
         /// Booted ahead of its window (the app's warm VM): its config waits
         /// for claim(), as macOS's VMPool hands a pre-booted VM its profile.
         var warm = false
@@ -131,7 +142,7 @@ final class BrowserSession: @unchecked Sendable {
 
     private func createSound(host: UnsafeMutableRawPointer) {
         var err = [CChar](repeating: 0, count: 256)
-        sound = bvsnd_create(host, { ctx, line in
+        sound = bvsnd_create(host, options.microphone ? 1 : 0, { ctx, line in
             let s = Unmanaged<BrowserSession>.fromOpaque(ctx!).takeUnretainedValue()
             s.log(String(cString: line!))
         }, Unmanaged.passUnretained(self).toOpaque(), &err, Int32(err.count))
@@ -173,6 +184,7 @@ final class BrowserSession: @unchecked Sendable {
         cfg["graphicsBackend"] = options.virgl ? "virgl" : "software"
         if let url = options.url { cfg["chromeURL"] = url }
         if options.clipboard { cfg["clipboard"] = true }
+        if options.microphone && options.audio { cfg["microphone"] = true }
         if options.canUpload || options.canDownload { cfg["fileTransfer"] = true }
         return (try? JSONSerialization.data(withJSONObject: cfg)) ?? Data("{}".utf8)
     }

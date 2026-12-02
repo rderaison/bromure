@@ -1,11 +1,12 @@
 // The virtio-snd device (virtio 1.2, section 5.14; Linux's
-// include/uapi/linux/virtio_snd.h) over the HDV transport, playing through
-// WASAPI (see bromure_vsnd.h).
+// include/uapi/linux/virtio_snd.h) over the HDV transport, through WASAPI
+// (see bromure_vsnd.h).
 //
 // Queues: 0 control, 1 event (held, never used), 2 tx (playback), 3 rx
-// (capture: no input streams, buffers held). A tx buffer is kept until
-// WASAPI has taken its samples, then completed: the guest's period clock
-// follows the real output, not the speed at which we can copy.
+// (capture). Streams: 0 output; 1 input, only when the microphone is on
+// (macOS adds VZ's input stream the same way). A tx buffer is kept until
+// WASAPI has taken its samples, an rx buffer until it's full of captured
+// ones: the guest's period clock is the real devices'.
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -39,6 +40,7 @@ static const GUID kCLSID_MMDeviceEnumerator = {0xBCDE0395, 0xE52F, 0x467C, {0x8E
 static const GUID kIID_IMMDeviceEnumerator = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
 static const GUID kIID_IAudioClient = {0x1CB9AD4C, 0xDBFA, 0x4c32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
 static const GUID kIID_IAudioRenderClient = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
+static const GUID kIID_IAudioCaptureClient = {0xC8ADBD64, 0xE71E, 0x48a0, {0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17}};
 
 // virtio_snd.h
 enum {
@@ -47,6 +49,8 @@ enum {
     S_OK_ = 0x8000, S_BAD_MSG, S_NOT_SUPP, S_IO_ERR,
     FMT_S16 = 5,
     RATE_44100 = 6, RATE_48000 = 7,
+    DIR_OUTPUT = 0, DIR_INPUT = 1,
+    Q_CONTROL = 0, Q_EVENT = 1, Q_TX = 2, Q_RX = 3,
 };
 
 #pragma pack(push, 1)
@@ -56,34 +60,41 @@ struct snd_pcm_info {
     uint64_t formats, rates;
     uint8_t direction, channels_min, channels_max, padding[5];
 };
+struct snd_pcm_hdr { uint32_t code, stream_id; };
 struct snd_pcm_set_params {
     uint32_t code, stream_id, buffer_bytes, period_bytes, features;
     uint8_t channels, format, rate, padding;
 };
 #pragma pack(pop)
 
-// A playback buffer the guest gave: its samples, and where its status goes.
-typedef struct tx_item {
-    vpci_chain chain;          // the writable status buffer (no request bytes kept)
+// A buffer the guest gave: tx, its samples (status after); rx, room for
+// `len` captured bytes (then the status).
+typedef struct io_item {
+    vpci_chain chain;           // the writable buffers (no request bytes kept)
     uint8_t *data;
     uint32_t len, pos;
-    struct tx_item *next;
-} tx_item;
+    struct io_item *next;
+} io_item;
+
+typedef struct stream {
+    uint8_t direction, channels, rate;
+    volatile LONG generation;   // bumped by PREPARE: the thread reopens WASAPI
+    volatile LONG running;
+    io_item *head, *tail;
+    HANDLE thread;
+} stream;
 
 struct bvsnd {
     vpci *pci;
     void (*log)(void *, const char *);
     void *log_ctx;
     CRITICAL_SECTION lock;
-    // The stream's parameters (set by the guest) and state.
-    uint8_t channels, format, rate;
-    volatile LONG generation;   // bumped by PREPARE: the player reopens WASAPI
-    volatile LONG running;
+    stream streams[2];
+    uint32_t nstreams;
     volatile LONG muted;
-    tx_item *head, *tail;
-    HANDLE player, wake;
+    HANDLE wake;
     volatile int stopping;
-    volatile LONG64 played;
+    volatile LONG64 played, captured;
 };
 
 static void slog(bvsnd *s, const char *fmt, ...)
@@ -97,147 +108,236 @@ static void slog(bvsnd *s, const char *fmt, ...)
 }
 
 // ---------------------------------------------------------------------------
-// The playback queue
+// Queues of kept buffers
 // ---------------------------------------------------------------------------
 
-static void complete(bvsnd *s, tx_item *it, uint32_t status)
+static void push(bvsnd *s, stream *st, io_item *it)
 {
-    uint32_t st[2] = {status, 0};  // virtio_snd_pcm_status: status, latency_bytes
-    uint32_t n = vpci_write_reply(s->pci, &it->chain, st, sizeof st);
-    vpci_complete(s->pci, 2, it->chain.head, n);
+    EnterCriticalSection(&s->lock);
+    if (st->tail) st->tail->next = it; else st->head = it;
+    st->tail = it;
+    LeaveCriticalSection(&s->lock);
+    SetEvent(s->wake);
+}
+
+static io_item *front(bvsnd *s, stream *st)
+{
+    EnterCriticalSection(&s->lock);
+    io_item *it = st->head;
+    LeaveCriticalSection(&s->lock);
+    return it;
+}
+
+static void pop(bvsnd *s, stream *st)
+{
+    EnterCriticalSection(&s->lock);
+    io_item *it = st->head;
+    if (it) { st->head = it->next; if (!st->head) st->tail = NULL; }
+    LeaveCriticalSection(&s->lock);
+}
+
+// The buffer back to the guest: rx, its captured bytes then the status;
+// tx, the status.
+static void complete(bvsnd *s, stream *st, io_item *it, uint32_t status)
+{
+    uint32_t tail[2] = {status, 0};  // virtio_snd_pcm_status: status, latency_bytes
+    uint32_t written;
+    if (st->direction == DIR_INPUT) {
+        uint8_t *buf = malloc((size_t)it->len + sizeof tail);
+        if (!buf) { written = 0; }
+        else {
+            memcpy(buf, it->data, it->len);
+            memcpy(buf + it->len, tail, sizeof tail);
+            written = vpci_write_reply(s->pci, &it->chain, buf, it->len + (uint32_t)sizeof tail);
+            free(buf);
+        }
+        vpci_complete(s->pci, Q_RX, it->chain.head, written);
+    } else {
+        written = vpci_write_reply(s->pci, &it->chain, tail, sizeof tail);
+        vpci_complete(s->pci, Q_TX, it->chain.head, written);
+    }
     free(it->data);
     free(it);
 }
 
-// Every pending buffer back to the guest (release, reset, teardown).
-static void flush_all(bvsnd *s, uint32_t status)
+static void flush_stream(bvsnd *s, stream *st, uint32_t status)
 {
     EnterCriticalSection(&s->lock);
-    tx_item *it = s->head;
-    s->head = s->tail = NULL;
+    io_item *it = st->head;
+    st->head = st->tail = NULL;
     LeaveCriticalSection(&s->lock);
     while (it) {
-        tx_item *n = it->next;
-        if (status) complete(s, it, status);
+        io_item *n = it->next;
+        if (status) complete(s, st, it, status);
         else { free(it->data); free(it); }
         it = n;
     }
 }
 
 // ---------------------------------------------------------------------------
-// The player thread (WASAPI)
+// WASAPI
 // ---------------------------------------------------------------------------
 
-static DWORD WINAPI player(LPVOID p)
+typedef struct endpoint {
+    IMMDevice *dev;
+    IAudioClient *client;
+    void *service;              // IAudioRenderClient or IAudioCaptureClient
+    UINT32 frames, frame_bytes;
+    int started;
+} endpoint;
+
+static void close_endpoint(endpoint *e, int capture)
 {
-    bvsnd *s = p;
+    if (e->service) {
+        if (capture) IAudioCaptureClient_Release((IAudioCaptureClient *)e->service);
+        else IAudioRenderClient_Release((IAudioRenderClient *)e->service);
+    }
+    if (e->client) { IAudioClient_Stop(e->client); IAudioClient_Release(e->client); }
+    if (e->dev) IMMDevice_Release(e->dev);
+    memset(e, 0, sizeof *e);
+}
+
+static int open_endpoint(bvsnd *s, IMMDeviceEnumerator *en, stream *st, endpoint *e)
+{
+    int capture = st->direction == DIR_INPUT;
+    WAVEFORMATEX wfx = {0};
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = st->channels ? st->channels : (capture ? 1 : 2);
+    wfx.nSamplesPerSec = st->rate == RATE_44100 ? 44100 : 48000;
+    wfx.wBitsPerSample = 16;
+    wfx.nBlockAlign = (WORD)(wfx.nChannels * 2);
+    wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
+    e->frame_bytes = wfx.nBlockAlign;
+    HRESULT hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, capture ? eCapture : eRender, eConsole, &e->dev);
+    if (SUCCEEDED(hr)) hr = IMMDevice_Activate(e->dev, &kIID_IAudioClient, CLSCTX_ALL, NULL, (void **)&e->client);
+    // Windows converts from the mix format (rate, channels, float).
+    if (SUCCEEDED(hr))
+        hr = IAudioClient_Initialize(e->client, AUDCLNT_SHAREMODE_SHARED,
+                                     AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                                     600000 /* 60 ms */, 0, &wfx, NULL);
+    if (SUCCEEDED(hr)) hr = IAudioClient_GetBufferSize(e->client, &e->frames);
+    if (SUCCEEDED(hr))
+        hr = IAudioClient_GetService(e->client, capture ? &kIID_IAudioCaptureClient : &kIID_IAudioRenderClient, &e->service);
+    if (FAILED(hr)) {
+        slog(s, "sound: %s %u Hz x%u unavailable (%08lx)", capture ? "input" : "output", wfx.nSamplesPerSec,
+             wfx.nChannels, hr);
+        close_endpoint(e, capture);
+        e->frame_bytes = wfx.nBlockAlign;
+        return 0;
+    }
+    slog(s, "sound: %s %u Hz, %u channel(s), 16-bit", capture ? "input" : "output", wfx.nSamplesPerSec, wfx.nChannels);
+    return 1;
+}
+
+// Without a device, buffers still complete at the stream's real rate (the
+// guest's clock runs; input is silence): `ms` milliseconds' worth.
+static void run_without_device(bvsnd *s, stream *st, uint32_t ms, uint32_t frame_bytes)
+{
+    uint32_t budget = (st->rate == RATE_44100 ? 44100 : 48000) * frame_bytes / 1000 * ms;
+    while (budget) {
+        io_item *it = front(s, st);
+        if (!it) break;
+        uint32_t n = it->len - it->pos < budget ? it->len - it->pos : budget;
+        if (st->direction == DIR_INPUT) memset(it->data + it->pos, 0, n);
+        it->pos += n;
+        budget -= n;
+        if (it->pos < it->len) break;
+        pop(s, st);
+        complete(s, st, it, S_OK_);
+    }
+}
+
+static void play(bvsnd *s, stream *st, endpoint *e)
+{
+    UINT32 padding = 0;
+    if (FAILED(IAudioClient_GetCurrentPadding(e->client, &padding))) { st->generation++; return; }
+    UINT32 room = e->frames - padding;
+    while (room) {
+        io_item *it = front(s, st);
+        if (!it) break;
+        UINT32 want = (it->len - it->pos) / e->frame_bytes;
+        if (want) {
+            UINT32 n = want < room ? want : room;
+            BYTE *buf = NULL;
+            if (FAILED(IAudioRenderClient_GetBuffer((IAudioRenderClient *)e->service, n, &buf))) { st->generation++; return; }
+            if (s->muted) memset(buf, 0, (size_t)n * e->frame_bytes);
+            else memcpy(buf, it->data + it->pos, (size_t)n * e->frame_bytes);
+            IAudioRenderClient_ReleaseBuffer((IAudioRenderClient *)e->service, n, 0);
+            it->pos += n * e->frame_bytes;
+            InterlockedAdd64(&s->played, (LONG64)n * e->frame_bytes);
+            room -= n;
+        }
+        if (it->pos + e->frame_bytes > it->len) {
+            pop(s, st);
+            complete(s, st, it, S_OK_);
+        }
+    }
+}
+
+static void record(bvsnd *s, stream *st, endpoint *e)
+{
+    for (;;) {
+        BYTE *data = NULL;
+        UINT32 frames = 0;
+        DWORD flags = 0;
+        HRESULT hr = IAudioCaptureClient_GetBuffer((IAudioCaptureClient *)e->service, &data, &frames, &flags, NULL, NULL);
+        if (hr == AUDCLNT_S_BUFFER_EMPTY || FAILED(hr) || !frames) {
+            if (FAILED(hr)) st->generation++;
+            return;
+        }
+        uint32_t bytes = frames * e->frame_bytes, at = 0;
+        while (at < bytes) {
+            io_item *it = front(s, st);
+            if (!it) break;  // no buffer from the guest: these samples are dropped
+            uint32_t n = it->len - it->pos < bytes - at ? it->len - it->pos : bytes - at;
+            if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || s->muted) memset(it->data + it->pos, 0, n);
+            else memcpy(it->data + it->pos, data + at, n);
+            it->pos += n;
+            at += n;
+            if (it->pos == it->len) {
+                pop(s, st);
+                complete(s, st, it, S_OK_);
+            }
+        }
+        InterlockedAdd64(&s->captured, bytes);
+        IAudioCaptureClient_ReleaseBuffer((IAudioCaptureClient *)e->service, frames);
+    }
+}
+
+typedef struct thread_arg { bvsnd *s; stream *st; } thread_arg;
+
+static DWORD WINAPI stream_thread(LPVOID p)
+{
+    thread_arg *a = p;
+    bvsnd *s = a->s;
+    stream *st = a->st;
+    free(a);
+    int capture = st->direction == DIR_INPUT;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     IMMDeviceEnumerator *en = NULL;
-    IMMDevice *dev = NULL;
-    IAudioClient *client = NULL;
-    IAudioRenderClient *render = NULL;
-    UINT32 frames = 0, frame_bytes = 4;
-    LONG gen = -1;
-    int started = 0;
     HRESULT hr = CoCreateInstance(&kCLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &kIID_IMMDeviceEnumerator, (void **)&en);
     if (FAILED(hr)) slog(s, "sound: no audio endpoints (%08lx)", hr);
+    endpoint e = {0};
+    e.frame_bytes = capture ? 2 : 4;
+    LONG gen = -1;
     while (!s->stopping) {
         WaitForSingleObject(s->wake, 10);
         if (s->stopping) break;
-        // (Re)open the output for the guest's parameters.
-        if (gen != s->generation && en) {
-            if (render) { IAudioRenderClient_Release(render); render = NULL; }
-            if (client) { IAudioClient_Stop(client); IAudioClient_Release(client); client = NULL; }
-            if (dev) { IMMDevice_Release(dev); dev = NULL; }
-            started = 0;
-            gen = s->generation;
-            WAVEFORMATEX wfx = {0};
-            wfx.wFormatTag = WAVE_FORMAT_PCM;
-            wfx.nChannels = s->channels ? s->channels : 2;
-            wfx.nSamplesPerSec = s->rate == RATE_44100 ? 44100 : 48000;
-            wfx.wBitsPerSample = 16;
-            wfx.nBlockAlign = (WORD)(wfx.nChannels * 2);
-            wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
-            frame_bytes = wfx.nBlockAlign;
-            hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &dev);
-            if (SUCCEEDED(hr)) hr = IMMDevice_Activate(dev, &kIID_IAudioClient, CLSCTX_ALL, NULL, (void **)&client);
-            // Windows converts to the mix format (rate, channels, float).
-            if (SUCCEEDED(hr))
-                hr = IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED,
-                                             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                                             600000 /* 60 ms */, 0, &wfx, NULL);
-            if (SUCCEEDED(hr)) hr = IAudioClient_GetBufferSize(client, &frames);
-            if (SUCCEEDED(hr)) hr = IAudioClient_GetService(client, &kIID_IAudioRenderClient, (void **)&render);
-            if (FAILED(hr)) {
-                slog(s, "sound: output %u Hz x%u failed (%08lx)", wfx.nSamplesPerSec, wfx.nChannels, hr);
-                if (client) { IAudioClient_Release(client); client = NULL; }
-            } else {
-                slog(s, "sound: output %u Hz, %u channel(s), 16-bit", wfx.nSamplesPerSec, wfx.nChannels);
-            }
+        if (gen != st->generation) {
+            close_endpoint(&e, capture);
+            gen = st->generation;
+            if (en) open_endpoint(s, en, st, &e);
+            else e.frame_bytes = (st->channels ? st->channels : 2) * 2;
         }
-        if (!s->running) {
-            if (started && client) { IAudioClient_Stop(client); started = 0; }
+        if (!st->running) {
+            if (e.started && e.client) { IAudioClient_Stop(e.client); e.started = 0; }
             continue;
         }
-        if (!client || !render) {
-            // No output: the guest's buffers still complete (in real time,
-            // roughly: 10 ms worth per tick), so its clock runs.
-            uint32_t budget = 480 * 4;
-            EnterCriticalSection(&s->lock);
-            while (s->head && budget) {
-                tx_item *it = s->head;
-                uint32_t n = it->len - it->pos < budget ? it->len - it->pos : budget;
-                it->pos += n;
-                budget -= n;
-                if (it->pos < it->len) break;
-                s->head = it->next;
-                if (!s->head) s->tail = NULL;
-                LeaveCriticalSection(&s->lock);
-                complete(s, it, S_OK_);
-                EnterCriticalSection(&s->lock);
-            }
-            LeaveCriticalSection(&s->lock);
-            continue;
-        }
-        UINT32 padding = 0;
-        if (FAILED(IAudioClient_GetCurrentPadding(client, &padding))) { gen = -1; continue; }
-        UINT32 room = frames - padding;
-        while (room) {
-            EnterCriticalSection(&s->lock);
-            tx_item *it = s->head;
-            LeaveCriticalSection(&s->lock);
-            if (!it) break;
-            UINT32 want = (it->len - it->pos) / frame_bytes;
-            if (!want) {  // a partial frame left: done with it
-                EnterCriticalSection(&s->lock);
-                s->head = it->next;
-                if (!s->head) s->tail = NULL;
-                LeaveCriticalSection(&s->lock);
-                complete(s, it, S_OK_);
-                continue;
-            }
-            UINT32 n = want < room ? want : room;
-            BYTE *buf = NULL;
-            if (FAILED(IAudioRenderClient_GetBuffer(render, n, &buf))) { gen = -1; break; }
-            if (s->muted) memset(buf, 0, (size_t)n * frame_bytes);
-            else memcpy(buf, it->data + it->pos, (size_t)n * frame_bytes);
-            IAudioRenderClient_ReleaseBuffer(render, n, 0);
-            it->pos += n * frame_bytes;
-            InterlockedAdd64(&s->played, (LONG64)n * frame_bytes);
-            room -= n;
-            if (it->pos + frame_bytes > it->len) {
-                EnterCriticalSection(&s->lock);
-                s->head = it->next;
-                if (!s->head) s->tail = NULL;
-                LeaveCriticalSection(&s->lock);
-                complete(s, it, S_OK_);
-            }
-        }
-        if (!started) { IAudioClient_Start(client); started = 1; }
+        if (!e.client) { run_without_device(s, st, 10, e.frame_bytes); continue; }
+        if (capture) record(s, st, &e); else play(s, st, &e);
+        if (!e.started) { IAudioClient_Start(e.client); e.started = 1; }
     }
-    if (render) IAudioRenderClient_Release(render);
-    if (client) { IAudioClient_Stop(client); IAudioClient_Release(client); }
-    if (dev) IMMDevice_Release(dev);
+    close_endpoint(&e, capture);
     if (en) IMMDeviceEnumerator_Release(en);
     CoUninitialize();
     return 0;
@@ -249,8 +349,8 @@ static DWORD WINAPI player(LPVOID p)
 
 static void devcfg_read(void *ctx, uint32_t off, uint8_t *buf, uint32_t len)
 {
-    (void)ctx;
-    uint32_t cfg[3] = {0, 1, 0};  // jacks, streams, chmaps
+    bvsnd *s = ctx;
+    uint32_t cfg[3] = {0, s->nstreams, 0};  // jacks, streams, chmaps
     if (off < sizeof cfg) memcpy(buf, (uint8_t *)cfg + off, len <= sizeof cfg - off ? len : sizeof cfg - off);
 }
 
@@ -258,6 +358,14 @@ static int status_reply(uint8_t *reply, uint32_t status)
 {
     memcpy(reply, &status, 4);
     return 4;
+}
+
+static stream *pcm_stream(bvsnd *s, const vpci_chain *c)
+{
+    if (c->req_len < sizeof(struct snd_pcm_hdr)) return NULL;
+    struct snd_pcm_hdr h;
+    memcpy(&h, c->req, sizeof h);
+    return h.stream_id < s->nstreams ? &s->streams[h.stream_id] : NULL;
 }
 
 static int control(bvsnd *s, const vpci_chain *c, uint8_t *reply, uint32_t cap)
@@ -270,18 +378,20 @@ static int control(bvsnd *s, const vpci_chain *c, uint8_t *reply, uint32_t cap)
         if (c->req_len < sizeof(struct snd_query_info)) return status_reply(reply, S_BAD_MSG);
         struct snd_query_info q;
         memcpy(&q, c->req, sizeof q);
-        if (q.start_id + q.count > 1 || q.size < sizeof(struct snd_pcm_info) || 4 + q.count * q.size > cap)
+        if ((uint64_t)q.start_id + q.count > s->nstreams || q.size < sizeof(struct snd_pcm_info) ||
+            4 + (uint64_t)q.count * q.size > cap)
             return status_reply(reply, S_BAD_MSG);
         status_reply(reply, S_OK_);
         memset(reply + 4, 0, (size_t)q.count * q.size);
-        if (q.count) {
+        for (uint32_t i = 0; i < q.count; ++i) {
+            stream *st = &s->streams[q.start_id + i];
             struct snd_pcm_info info = {0};
             info.formats = 1ull << FMT_S16;
             info.rates = 1ull << RATE_44100 | 1ull << RATE_48000;
-            info.direction = 0;  // output
+            info.direction = st->direction;
             info.channels_min = 1;
             info.channels_max = 2;
-            memcpy(reply + 4, &info, sizeof info);
+            memcpy(reply + 4 + (size_t)i * q.size, &info, sizeof info);
         }
         return (int)(4 + q.count * q.size);
     }
@@ -289,67 +399,74 @@ static int control(bvsnd *s, const vpci_chain *c, uint8_t *reply, uint32_t cap)
         if (c->req_len < sizeof(struct snd_pcm_set_params)) return status_reply(reply, S_BAD_MSG);
         struct snd_pcm_set_params p;
         memcpy(&p, c->req, sizeof p);
-        if (p.stream_id != 0 || p.format != FMT_S16 || (p.rate != RATE_44100 && p.rate != RATE_48000) ||
+        if (p.stream_id >= s->nstreams || p.format != FMT_S16 || (p.rate != RATE_44100 && p.rate != RATE_48000) ||
             p.channels < 1 || p.channels > 2 || !p.buffer_bytes || !p.period_bytes)
             return status_reply(reply, S_NOT_SUPP);
-        s->channels = p.channels;
-        s->format = p.format;
-        s->rate = p.rate;
+        s->streams[p.stream_id].channels = p.channels;
+        s->streams[p.stream_id].rate = p.rate;
         return status_reply(reply, S_OK_);
     }
-    case R_PCM_PREPARE:
-        InterlockedIncrement(&s->generation);
+    case R_PCM_PREPARE: case R_PCM_START: case R_PCM_STOP: case R_PCM_RELEASE: {
+        stream *st = pcm_stream(s, c);
+        if (!st) return status_reply(reply, S_BAD_MSG);
+        if (code == R_PCM_PREPARE) InterlockedIncrement(&st->generation);
+        else if (code == R_PCM_START) InterlockedExchange(&st->running, 1);
+        else InterlockedExchange(&st->running, 0);
+        if (code == R_PCM_RELEASE) flush_stream(s, st, S_OK_);
         SetEvent(s->wake);
         return status_reply(reply, S_OK_);
-    case R_PCM_START:
-        InterlockedExchange(&s->running, 1);
-        SetEvent(s->wake);
-        return status_reply(reply, S_OK_);
-    case R_PCM_STOP:
-        InterlockedExchange(&s->running, 0);
-        SetEvent(s->wake);
-        return status_reply(reply, S_OK_);
-    case R_PCM_RELEASE:
-        InterlockedExchange(&s->running, 0);
-        flush_all(s, S_OK_);
-        return status_reply(reply, S_OK_);
+    }
     case R_JACK_INFO:
     case R_CHMAP_INFO:
     default:
-        return status_reply(reply, S_BAD_MSG);  // none of those here
+        return status_reply(reply, S_BAD_MSG);  // no jacks, no channel maps
     }
+}
+
+// An I/O buffer: virtio_snd_pcm_xfer (the stream id), then for tx the
+// samples; the writable part is rx's room for samples, then the status.
+static int io_request(bvsnd *s, unsigned q, const vpci_chain *c, uint8_t *reply)
+{
+    uint32_t sid;
+    if (c->req_len < 4) return status_reply(reply, S_BAD_MSG);
+    memcpy(&sid, c->req, 4);
+    stream *st = sid < s->nstreams ? &s->streams[sid] : NULL;
+    int input = q == Q_RX;
+    if (!st || st->direction != (input ? DIR_INPUT : DIR_OUTPUT)) return status_reply(reply, S_BAD_MSG);
+    io_item *it = calloc(1, sizeof *it);
+    if (!it) return status_reply(reply, S_IO_ERR);
+    it->chain = *c;
+    it->chain.req = NULL;
+    if (input) {
+        uint64_t room = 0;
+        for (unsigned k = 0; k < c->nout; ++k) room += c->out[k].len;
+        if (room < 8 || room > (1u << 20) + 8) { free(it); return status_reply(reply, S_BAD_MSG); }
+        it->len = (uint32_t)(room - 8);  // the status takes the last 8 bytes
+    } else {
+        it->len = c->req_len - 4;
+    }
+    it->data = malloc(it->len ? it->len : 1);
+    if (!it->data) { free(it); return status_reply(reply, S_IO_ERR); }
+    if (!input) memcpy(it->data, c->req + 4, it->len);
+    push(s, st, it);
+    return -1;  // completed when played or filled
 }
 
 static int request(void *ctx, unsigned q, const vpci_chain *c, uint8_t *reply, uint32_t cap)
 {
     bvsnd *s = ctx;
-    if (q == 0) return control(s, c, reply, cap);
-    if (q == 2) {
-        // virtio_snd_pcm_xfer (stream id) then the samples.
-        if (c->req_len < 4) return status_reply(reply, S_BAD_MSG);
-        tx_item *it = calloc(1, sizeof *it);
-        if (!it) return status_reply(reply, S_IO_ERR);
-        it->chain = *c;
-        it->chain.req = NULL;
-        it->len = c->req_len - 4;
-        it->data = malloc(it->len ? it->len : 1);
-        if (!it->data) { free(it); return status_reply(reply, S_IO_ERR); }
-        memcpy(it->data, c->req + 4, it->len);
-        EnterCriticalSection(&s->lock);
-        if (s->tail) s->tail->next = it; else s->head = it;
-        s->tail = it;
-        LeaveCriticalSection(&s->lock);
-        SetEvent(s->wake);
-        return -1;  // completed once played
-    }
-    return -1;  // events and capture buffers are held
+    if (q == Q_CONTROL) return control(s, c, reply, cap);
+    if (q == Q_TX || q == Q_RX) return io_request(s, q, c, reply);
+    return -1;  // events are held
 }
 
 static void reset(void *ctx)
 {
     bvsnd *s = ctx;
-    InterlockedExchange(&s->running, 0);
-    flush_all(s, 0);  // the queues are gone with the reset
+    for (uint32_t i = 0; i < s->nstreams; ++i) {
+        InterlockedExchange(&s->streams[i].running, 0);
+        flush_stream(s, &s->streams[i], 0);  // the queues are gone with the reset
+    }
 }
 
 static void log_line(void *ctx, const char *line)
@@ -366,14 +483,16 @@ static void log_line(void *ctx, const char *line)
 // Public API
 // ---------------------------------------------------------------------------
 
-bvsnd *bvsnd_create(void *hdv_host, void (*log)(void *, const char *), void *context, char *error, int error_size)
+bvsnd *bvsnd_create(void *hdv_host, int microphone, void (*log)(void *, const char *), void *context, char *error,
+                    int error_size)
 {
     bvsnd *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->log = log;
     s->log_ctx = context;
-    s->channels = 2;
-    s->rate = RATE_48000;
+    s->nstreams = microphone ? 2 : 1;
+    s->streams[0] = (stream){.direction = DIR_OUTPUT, .channels = 2, .rate = RATE_48000};
+    s->streams[1] = (stream){.direction = DIR_INPUT, .channels = 1, .rate = RATE_48000};
     InitializeCriticalSection(&s->lock);
     s->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     vpci_ops ops = {
@@ -388,7 +507,13 @@ bvsnd *bvsnd_create(void *hdv_host, void (*log)(void *, const char *), void *con
         free(s);
         return NULL;
     }
-    s->player = CreateThread(NULL, 0, player, s, 0, NULL);
+    for (uint32_t i = 0; i < s->nstreams; ++i) {
+        thread_arg *a = malloc(sizeof *a);
+        if (!a) continue;
+        a->s = s;
+        a->st = &s->streams[i];
+        s->streams[i].thread = CreateThread(NULL, 0, stream_thread, a, 0, NULL);
+    }
     return s;
 }
 
@@ -397,9 +522,10 @@ void bvsnd_destroy(bvsnd *s)
     if (!s) return;
     s->stopping = 1;
     SetEvent(s->wake);
-    if (s->player) { WaitForSingleObject(s->player, 3000); CloseHandle(s->player); }
+    for (uint32_t i = 0; i < s->nstreams; ++i)
+        if (s->streams[i].thread) { WaitForSingleObject(s->streams[i].thread, 3000); CloseHandle(s->streams[i].thread); }
     vpci_destroy(s->pci);
-    flush_all(s, 0);
+    for (uint32_t i = 0; i < s->nstreams; ++i) flush_stream(s, &s->streams[i], 0);
     CloseHandle(s->wake);
     DeleteCriticalSection(&s->lock);
     free(s);
@@ -407,3 +533,4 @@ void bvsnd_destroy(bvsnd *s)
 
 void bvsnd_set_muted(bvsnd *s, int muted) { InterlockedExchange(&s->muted, muted ? 1 : 0); }
 uint64_t bvsnd_played_bytes(bvsnd *s) { return (uint64_t)s->played; }
+uint64_t bvsnd_captured_bytes(bvsnd *s) { return (uint64_t)s->captured; }

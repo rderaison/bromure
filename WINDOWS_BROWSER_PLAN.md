@@ -16,14 +16,14 @@ checked on the real window or the guest's behaviour:
 | Image | `bromure-browser image build`: the amd64 browser image, built locally in about 6 minutes, from the same `vm-setup/setup.sh` as macOS (patched Mesa VirGL included) |
 | App | `bromure-browser` (no subcommand): browser windows, one disposable VM each; a VM kept booted for the next window (Chromium on screen 0.6 s after a window opens; 7.3 s from a cold boot); settings in `%LOCALAPPDATA%\bromure\settings.json`; New window from the system menu or Ctrl+Alt+Shift+N |
 | Graphics | a virtio-gpu emulated in the session process (HDV); 3D through VirGL in a sandboxed renderer process; scanouts shared as D3D11 textures and presented with a DXGI flip swap chain. WebGL Aquarium at 60 fps on the host GPU |
-| Sound | a virtio-snd emulated the same way, to WASAPI (paced by the real output) |
-| Input | keyboard and wheel (uinput agent, vsock 5822), pointer (the image's `pointer-agent.py`, 5821), live resize, display scale (whole numbers) |
+| Sound | a virtio-snd emulated the same way, to WASAPI (paced by the real devices); the microphone as its input stream when enabled (off by default, as on macOS) |
+| Input | keyboard and wheel (uinput agent, vsock 5822), pointer (the image's `pointer-agent.py`, 5821), live resize, Windows' display scale (in quarters: 1.25, 1.5, ...) |
 | Clipboard | text, both ways, through the guest's spice-vdagentd (its port relayed over vsock 5823); off unless enabled, as on macOS |
 | Files | downloads to `Downloads\Bromure` with a Mark of the Web; files dropped on the window into the guest; each direction off unless enabled, as on macOS |
 | Network | the AC server's switch and uplink (gvproxy) |
 
 `bromure-browser run` opens one session with flags instead of settings
-(`--virgl --clipboard --uploads --downloads --no-audio --url U`), plus test
+(`--virgl --clipboard --uploads --downloads --microphone --no-audio --url U`), plus test
 hooks; `--snapshot file.bmp` writes the screen every 10 s.
 
 ## The graphics driver
@@ -50,7 +50,7 @@ identity from them; otherwise the VM won't start, 0xC0350005).
 | `vgpu.c`, `vgpu_cmd.c` | virtio-gpu: 2D resources (guest backing copied into host BGRA copies), scanouts, flushes, EDID, cursor |
 | `vgpu_remote.c` | VirGL: the renderer worker's client. The worker never sees guest memory: this side reads the bytes a command needs (transfers, the transfers inside command streams) and sends copies, and writes back what the worker returns (`CVirtioGPUWire/include/vgpu_wire.h`) |
 | `vgpu_present.c` | presentation: a keyed-mutex D3D11 texture shared with the worker (NT handle), drawn into a flip-model swap chain; 2D frames uploaded to it |
-| `vsnd.c` | virtio-snd: one output stream (S16, 44.1/48 kHz) to WASAPI |
+| `vsnd.c` | virtio-snd: an output stream (S16, 44.1/48 kHz) to WASAPI, and with the microphone an input stream from it (silence at the stream's rate when there's no device) |
 
 `gpu-worker/main.c` is `bromure-gpu.exe`, the renderer (macOS: the renderer
 XPC worker): virglrenderer on host OpenGL (WGL, core profile, one share
@@ -91,6 +91,12 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
   `BrowserSession` (VM, network, devices, config, input), `BrowserWindow`
   (Win32, DPI, drag and drop, clipboard listener), `SpiceClipboard`,
   `FileTransfer`.
+- `HcsMachine`'s VhdxCache prunes converted bases (and bakes' leftovers)
+  that no workspace disk has as its parent, once per process; a base a
+  running VM holds can't be deleted and stays.
+- Display scale: the guest takes fractional scales (`config-agent.py`,
+  `xinitrc`; the macOS-only shared-window code keeps whole ones), so a
+  Windows host sends its own (`BROMURE_DISPLAY_SCALE` overrides it).
 
 ## Next
 
@@ -99,11 +105,9 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
    GL backend for hosts whose OpenGL driver is poor.
 2. **Profiles** (macOS's: persistent profile disks, proxy and VPN, per-profile
    settings), a settings UI, the tray, an installer.
-3. **Capture**: microphone (virtio-snd input stream from WASAPI capture) and
-   webcam (the image's webcam-agent fed from Media Foundation), both off by
-   default.
+3. **Webcam**: the image's webcam-agent (v4l2loopback) fed from Media
+   Foundation, off by default as on macOS.
 4. **Published amd64 images**: a `browser-images/` amd64 catalog and the
    download path; a local bake needs the agentic-coding image installed.
-5. **Fractional display scales** (xinitrc's arithmetic takes whole numbers).
-6. Host: the AC server's VhdxCache leaves a converted VHDX per image version
-   (about 70 GB on this host); old ones no workspace uses should go.
+5. A microphone check on a host that has one (this one has no capture
+   device: the input stream's fallback is what ran).

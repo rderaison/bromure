@@ -96,6 +96,9 @@ extension BromureBrowser {
         @Flag(help: "No sound card.")
         var noAudio = false
 
+        @Flag(help: "The microphone: the session gets an audio input.")
+        var microphone = false
+
         @Flag(help: "Files dropped on the window go into the session.")
         var uploads = false
 
@@ -123,11 +126,12 @@ extension BromureBrowser {
             // and the guest renders at the display's scale.
             _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
             let dpi = GetDpiForSystem()
-            let scale = max(1, Int((Double(dpi) / 96).rounded()))
+            _ = dpi
+            let scale = BrowserSession.Options.windowsScale()
             let id = String(UInt32.random(in: 0...UInt32.max), radix: 16)
             var o = BrowserSession.Options(imageDir: image, runDir: BrowserPaths.localAppData + "/bromure/s/" + id)
-            o.width = width * UInt32(scale)
-            o.height = height * UInt32(scale)
+            o.width = UInt32((Double(width) * scale).rounded())
+            o.height = UInt32((Double(height) * scale).rounded())
             o.displayScale = scale
             o.url = url
             o.virgl = virgl
@@ -135,6 +139,7 @@ extension BromureBrowser {
             o.audio = !noAudio
             o.canUpload = uploads
             o.canDownload = downloads
+            o.microphone = microphone
             let session = BrowserSession(o)
             let (closed, closing) = AsyncStream<Void>.makeStream()
             let window = BrowserWindow(session: session, title: "Bromure", width: o.width, height: o.height) {
