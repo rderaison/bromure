@@ -140,21 +140,23 @@ struct DisplayFileReader {
         let fd = open(partial.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
         guard fd >= 0 else { throw DownloadError.cantWrite }
         let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var done: Int64 = 0
         do {
-            while true {
-                try Task.checkCancellation()
-                guard let r = await op(["op": "read", "path": path, "offset": done, "length": 6 * 1024 * 1024]) else {
-                    throw DownloadError.unavailable
-                }
-                if let e = r["error"] as? String { throw DownloadError.guest(e) }
-                let data = (r["data"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
-                try out.write(contentsOf: data)
-                done += Int64(data.count)
-                let total = (r["size"] as? Int64) ?? (r["size"] as? Int).map(Int64.init) ?? done
-                await progress(done, total)
-                if (r["eof"] as? Bool) ?? true || data.isEmpty { break }
-            }
+            // Several chunks in flight (`ChunkedDownload`).
+            try await ChunkedDownload.run(
+                chunk: 6 * 1024 * 1024,
+                read: { offset, length in
+                    try Task.checkCancellation()
+                    guard let r = await op(["op": "read", "path": path, "offset": offset, "length": length]) else {
+                        throw DownloadError.unavailable
+                    }
+                    if let e = r["error"] as? String { throw DownloadError.guest(e) }
+                    var c = try ChunkedDownload.chunk(fromReply: r)
+                    // A reply without "eof" ends the download, as before.
+                    if r["eof"] == nil { c.eof = true }
+                    return c
+                },
+                write: { offset, data in try out.write(data, at: offset) },
+                progress: { done, total in await progress(done, total ?? done) })
             try out.close()
             return try Self.place(partial, at: dest)
         } catch {

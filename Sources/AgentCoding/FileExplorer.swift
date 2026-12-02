@@ -660,20 +660,29 @@ final class FileExplorerModel {
         FileManager.default.createFile(atPath: local.path, contents: nil)
         guard let handle = FileHandle(forWritingAtPath: local.path) else { throw CocoaError(.fileWriteUnknown) }
         defer { try? handle.close() }
+        // A copy from an earlier download may be longer: start empty.
+        try handle.truncate(atOffset: 0)
         let name = (relPath as NSString).lastPathComponent
-        var offset: Int64 = 0
-        while true {
-            let resp = try await op(["op": "read", "path": guestPath,
-                                         "offset": offset, "length": Self.chunkBytes])
-            guard let b64 = resp["data"] as? String, let data = Data(base64Encoded: b64) else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            try handle.write(contentsOf: data)
-            offset += Int64(data.count)
-            transferText = String(format: NSLocalizedString("Copying %@ out… %@", comment: ""),
-                                  name, ByteCountFormatter.string(fromByteCount: offset, countStyle: .file))
-            let eof = (resp["eof"] as? Bool) ?? (resp["eof"] as? Int).map { $0 != 0 } ?? data.isEmpty
-            if eof || data.isEmpty { break }
+        // Several chunks in flight (`ChunkedDownload`): one at a time, a
+        // remote machine's file came at one chunk per round trip.
+        do {
+            try await ChunkedDownload.run(
+                chunk: Self.chunkBytes,
+                read: { offset, length in
+                    try ChunkedDownload.chunk(fromReply: try await op(
+                        ["op": "read", "path": guestPath, "offset": offset, "length": length]))
+                },
+                write: { offset, data in try handle.write(data, at: offset) },
+                progress: { [weak self] done, _ in
+                    self?.transferText = String(
+                        format: NSLocalizedString("Copying %@ out… %@", comment: ""),
+                        name, ByteCountFormatter.string(fromByteCount: done, countStyle: .file))
+                })
+        } catch {
+            transferText = nil
+            // No half-copied file left in the cache under the real name.
+            try? FileManager.default.removeItem(at: local)
+            throw error
         }
         transferText = nil
         return local
