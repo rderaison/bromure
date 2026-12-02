@@ -231,7 +231,8 @@ final class TabLink: @unchecked Sendable {
         case "favicon":
             guard let id = obj["id"] as? String, let b64 = obj["data"] as? String, b64.count < 200_000,
                   let data = Data(base64Encoded: b64) else { return }
-            lock.withLock { if let i = tabs.firstIndex(where: { $0.id == id }) { tabs[i].favicon = data } }
+            // Empty: the site has no icon (the tab shows the default).
+            lock.withLock { if let i = tabs.firstIndex(where: { $0.id == id }) { tabs[i].favicon = data.isEmpty ? nil : data } }
             onChange?()
         case "shortcut":
             if let key = obj["key"] as? String, key.count <= 32 { onShortcut?(key) }

@@ -352,8 +352,12 @@ def _nav_state(t):
         return None
     if not history or history.get("currentIndex") is None:
         return None
-    idx, n = history["currentIndex"], len(history.get("entries", []))
-    return (idx > 0, idx < n - 1)
+    entries = history.get("entries", [])
+    idx, n = history["currentIndex"], len(entries)
+    # A session's first page sits on the about:blank the tab opened with:
+    # Back to a blank page isn't a page to go back to (Edge greys it).
+    back = any(not (e.get("url") or "").startswith("about:blank") for e in entries[:idx])
+    return (back, idx < n - 1)
 
 
 def cdp_ws_call(ws_url, method, params=None, timeout=3):
@@ -1464,15 +1468,16 @@ def main():
         def work():
             try:
                 res = fetch_favicon(url, ws_url)
-                if res:
-                    favicon_url, mime, b64 = res
-                    link.send({
-                        "event": "favicon",
-                        "id": tid,
-                        "favicon_url": favicon_url,
-                        "mime": mime,
-                        "data": b64,
-                    })
+                # No icon (none on the site): say so, or the host keeps
+                # showing the previous site's icon (empty data = none).
+                favicon_url, mime, b64 = res if res else ("", "image/png", "")
+                link.send({
+                    "event": "favicon",
+                    "id": tid,
+                    "favicon_url": favicon_url,
+                    "mime": mime,
+                    "data": b64,
+                })
             finally:
                 with workers_lock:
                     favicon_workers.discard(tid)

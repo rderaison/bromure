@@ -537,7 +537,7 @@ public final class TabBridge: NSObject, @unchecked Sendable {
     private func setFavicon(id: String, data: Data) {
         guard let idx = allTabs.firstIndex(where: { $0.id == id }) else { return }
         var updated = allTabs
-        updated[idx].faviconPNG = data
+        updated[idx].faviconPNG = data.isEmpty ? nil : data  // empty: the site has none
         allTabs = updated; publishTabs()
     }
 
