@@ -51,7 +51,8 @@ extension GuardrailsConfig {
         // engine + (user-specified) host + per-endpoint mode.
         let databases = profile.httpDatabases.compactMap { db -> GuardrailsConfig.DBGuardrail? in
             let host = db.host.lowercased().trimmingCharacters(in: .whitespaces)
-            guard !host.isEmpty, db.guardrail != .off else { return nil }
+            // Postgres / MySQL modes are enforced by the database proxy.
+            guard !host.isEmpty, db.guardrail != .off, !db.engine.isWire else { return nil }
             return GuardrailsConfig.DBGuardrail(engine: db.engine, host: host, mode: db.guardrail)
         }
         let g = profile.guardrails

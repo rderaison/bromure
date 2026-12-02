@@ -577,6 +577,8 @@ public struct GuardrailsConfig: Sendable {
             case .mongoDataAPI:   label = "MongoDB"
             case .clickHouse:     label = "ClickHouse"
             case .elasticsearch:  label = "Elasticsearch"
+            case .postgres:       label = "PostgreSQL"
+            case .mysql:          label = "MySQL"
             }
             return (db.mode, "db:\(h)", "\(label) \(h)")
         }
@@ -751,6 +753,9 @@ public struct GuardrailsConfig: Sendable {
                     return Denial(reason: reason, body: elasticErrorBody(reason),
                                   contentType: "application/json", amzErrorType: nil)
                 }
+            case .postgres, .mysql:
+                // Enforced by the database proxy on the wire, never over HTTP.
+                continue
             }
         }
         return nil

@@ -144,6 +144,11 @@ extension SessionDisk {
             for (envName, fake) in plan.httpDatabaseEnvExports {
                 lines.append("export \(envName)=\(shellQuote(fake))")
             }
+            // Postgres / MySQL: a connection URL carrying the fake password;
+            // the host's database proxy signs in with the real one.
+            for (envName, url) in plan.wireDatabaseURLExports {
+                lines.append("export \(envName)=\(shellQuote(url))")
+            }
             // MCP bearer tokens — Claude Code reads bearerTokenEnvVar
             // from the system environment for HTTP servers, not from
             // the config's env block.
