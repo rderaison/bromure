@@ -57,6 +57,9 @@ final class SwitchEgressFirewall: @unchecked Sendable {
     // @port VMNetSwitch.var egressSeenCount h=a474309d6731bac3 @49959cbb
     var egressSeenCount: Int { lock.withLock { egressSeen.count } }
     private var interception: Interception?
+    /// Extra TCP ports diverted for one workspace only: the database ports
+    /// its brokered Postgres / MySQL credentials use. Guarded by `lock`.
+    private var profileInterceptPorts: [UUID: Set<UInt16>] = [:]
     /// Services the host runs for its guests on the gateway's address (the
     /// bake's package proxy), by TCP port: those flows go to the service's
     /// interceptor, ahead of the firewall (the subnet is closed to anything
@@ -166,6 +169,15 @@ final class SwitchEgressFirewall: @unchecked Sendable {
     // partial: the interceptor and its ports in one value
     // @port VMNetSwitch.setInterceptor(_: VMNetTCPInterceptor?, ports: Set<UInt16>) h=3118b73b19e18a1d @49959cbb
     func setInterception(_ i: Interception?) { lock.withLock { interception = i } }
+
+    /// Divert `ports` too for the VMs of workspace `profileID` (empty
+    /// clears). Used for the database proxy: a workspace with a brokered
+    /// Postgres server on :5432 hands those flows to the interceptor, others
+    /// keep the native path.
+    // @port VMNetSwitch.setProfileInterceptPorts(_: Set<UInt16>, for: UUID) h=c335a37c7e56aaf9 @b1189dfc4
+    func setProfileInterceptPorts(_ ports: Set<UInt16>, for profileID: UUID) {
+        lock.withLock { profileInterceptPorts[profileID] = ports.isEmpty ? nil : ports }
+    }
 
     /// Divert the guests' TCP to the gateway's `port` into `service` (nil:
     /// stop).
@@ -468,7 +480,7 @@ final class SwitchEgressFirewall: @unchecked Sendable {
     /// is nil when the port opted out of transparent interception.
     /// `inspected` gates the bypass drops: the VM is MiTM-intercepted OR
     /// carries an active egress policy.
-    // @port VMNetSwitch.portGovernance(_: Int) h=0ef13523a0580e1a @ac3ea65d
+    // @port VMNetSwitch.portGovernance(_: Int) h=09b195e7e9762a55 @b1189dfc4
     private func portGovernance(_ src: MAC)
         -> (pid: UUID?, policy: EgressPolicy?, interceptor: (any VMNetTCPInterceptor)?,
             interceptPorts: Set<UInt16>, inspected: Bool) {
@@ -479,7 +491,8 @@ final class SwitchEgressFirewall: @unchecked Sendable {
             // An OpenShell policy inspects its L7 endpoints on whatever port
             // they use, not only 80/443.
             let base = interception?.ports ?? []
-            let ports = interceptor == nil ? base : base.union(g.policy?.inspectedPorts ?? [])
+            var ports = interceptor == nil ? base : base.union(g.policy?.inspectedPorts ?? [])
+            if interceptor != nil, let extra = profileInterceptPorts[g.profileID] { ports.formUnion(extra) }
             return (g.profileID, g.policy, interceptor, ports, inspected)
         }
     }

@@ -626,6 +626,13 @@ public actor Daemon {
                 egress.inject(MAC(raw: UInt64(truncatingIfNeeded: portID)), ip)
             }
             egress.setInterception(.init(interceptor: interceptor, ports: [80, 443]))
+            // The database proxy: a workspace's brokered Postgres / MySQL
+            // ports are diverted too, and a flow there is matched to its
+            // server by the names the guest's DNS gave its address.
+            mitm.onWireDatabasePorts.withLockedValue { $0 = { [weak egress] pid, ports in
+                egress?.setProfileInterceptPorts(ports, for: pid)
+            } }
+            mitm.snoopedHostnames.withLockedValue { $0 = { ip in Self.ipv4(ip).map { dns.names(for: $0) } ?? [] } }
         }
     }
 
@@ -1818,7 +1825,7 @@ public actor Daemon {
     // partial: dropBridge + closeChannel at session teardown
     // @port KernelSentryService.detach(profileID: UUID, socketDevice: VZVirtioSocketDevice?) h=c09d1f03e8bfafd1 @546fa806
     // partial: teardown split across this and the session-end block (consent revokes, agent terminate)
-    // @port MitmEngine.unregister(profileID: UUID) h=fdf8cdce0233b744 @45a144c8
+    // @port MitmEngine.unregister(profileID: UUID) h=28923d32fa6bbcec @b1189dfc4
     func clearWorkspaceProxyState(_ pid: UUID) async {
         // macOS: cleanupSessionRegistrations' clearSessionTrace.
         mitm?.clearSessionTrace(for: pid)

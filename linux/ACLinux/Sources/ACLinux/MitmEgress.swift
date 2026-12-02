@@ -87,6 +87,7 @@ extension MitmProxy {
         clearPIIPolicy(for: profileID)
         clearSupplyChainPolicy(for: profileID)
         clearGuardrailsConfig(for: profileID)
+        setWireDatabases([], for: profileID)
         clearRouting(for: profileID)
     }
 
