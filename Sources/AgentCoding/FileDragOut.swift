@@ -19,12 +19,15 @@ final class FilePromiseDrag: NSObject, NSFilePromiseProviderDelegate, NSDragging
     /// here until its file is written, or its drag ends with no drop.
     private static var active: Set<FilePromiseDrag> = []
 
-    let name: String
+    /// The promised file's name. Immutable and nonisolated: the receiver may
+    /// ask for it from any queue (Apple's file-promise delegates can be
+    /// called off the main thread).
+    nonisolated let name: String
     /// The download, pinned to the machine and folder at the drag's start.
     private let fetch: @MainActor () async throws -> URL
     private var written = false
 
-    private init(name: String, fetch: @escaping @MainActor () async throws -> URL) {
+    init(name: String, fetch: @escaping @MainActor () async throws -> URL) {
         self.name = name
         self.fetch = fetch
     }
@@ -84,8 +87,9 @@ final class FilePromiseDrag: NSObject, NSFilePromiseProviderDelegate, NSDragging
 
     nonisolated func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider,
                                          fileNameForType fileType: String) -> String {
-        // Immutable after init.
-        MainActor.assumeIsolated { name }
+        // Read directly: asserting the main actor here trapped when the
+        // receiver asked from a background queue (CWE-662).
+        name
     }
 
     nonisolated func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider,
