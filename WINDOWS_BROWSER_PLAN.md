@@ -118,9 +118,15 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
 
 1. ANGLE/D3D11 as virglrenderer's GL backend, for hosts whose OpenGL driver
    is poor.
-2. Signing the program and its setup in CI (the release keys), and
-   publishing the setup with its feed (`dist/latest.json`) to
-   `dl.bromure.io/releases-browser-windows/`.
+2. A Windows build agent in CI (there is none: every pipeline runs on
+   macosx-builder or kube-builder-a) to run `scripts/package-browser.sh
+   --require-sign X.Y.Z` with the ESIGNER_* credentials, and to publish the
+   setup with its feed (`dist/latest.json`) to
+   `dl.bromure.io/releases-browser-windows/`. Signing itself is in place:
+   Bromure Client's and the Sidecar's (SSL.com eSigner through pinned jsign,
+   `sidecar/scripts/esign.sh`) for the program, the renderer, the uninstaller
+   and the setup, each checked by Windows (valid, timestamped); its plumbing
+   was run with a stand-in signer (the eSigner credentials aren't here).
 3. A camera check on a host that has one (the effects and face swap ran
    on still pictures: `BROMURE_TEST_CAMERA=<image>`).
 4. Publishing the amd64 image from CI: bake (`bromure-browser image build`),

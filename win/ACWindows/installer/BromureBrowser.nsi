@@ -41,6 +41,13 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Bromure"
 
+;  Signing (scripts/package-browser.sh): the uninstaller before it's embedded,
+; the setup once written, by SIGN_SCRIPT (run by SIGN_SHELL, bash).
+!ifdef SIGN_SCRIPT
+  !uninstfinalize '"${SIGN_SHELL}" "${SIGN_SCRIPT}" "%1"' = 0
+  !finalize '"${SIGN_SHELL}" "${SIGN_SCRIPT}" "%1"' = 0
+!endif
+
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "x64.nsh"
