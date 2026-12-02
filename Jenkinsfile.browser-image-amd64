@@ -32,7 +32,7 @@
 //   - Bromure AC's image in its usual place (%LOCALAPPDATA%\bromure-ac\state\
 //     bromure-ac\image), or AC_IMAGE pointing at one;
 //   - Git for Windows (its bash.exe runs the steps: GIT_BASH, default
-//     C:Program FilesGitbinbash.exe; nothing needed on the PATH);
+//     C:\Program Files\Git\bin\bash.exe; nothing needed on the PATH);
 //   - gvproxy (BROMURE_PASST), Python 3, openssl, node 20+ (npm), the Swift
 //     toolchain and MSVC as win/ACWindows/scripts/env.sh expects them;
 //   - ~40 GB free in the workspace (the image, its staging and the build).
