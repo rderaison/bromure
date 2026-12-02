@@ -91,8 +91,6 @@ export class SSHChannel {
   onClose: () => void = () => {};
   exitStatus: number | null = null;
   remoteId = 0;
-  /** @internal exec() gave up before the open was confirmed. */
-  abandoned = false;
   remoteWindow = 0;
   remoteMaxPacket = MAX_PACKET;
   localWindow = WINDOW;
@@ -234,6 +232,8 @@ export class SSHConnection {
   private dead: Error | null = null;
   /** exec() deadlines missed in a row (reset by any exec that's answered). */
   private execStalls = 0;
+  /** Local ids of opens exec() gave up on before they were confirmed. */
+  private abandonedOpens = new Set<number>();
   private authenticated = false;
   private keepalive: ReturnType<typeof setInterval> | null = null;
   lastActivity = Date.now();
@@ -469,7 +469,9 @@ export class SSHConnection {
         // exec reply's waiter goes and the channel closes now.
         const openPending = this.openWaiters.delete(id);
         this.requestWaiters.delete(id);
-        if (openPending) ch.abandoned = true;
+        // Still unconfirmed: the channel goes now (a dead leg may never
+        // answer); only its id stays, so a late confirmation can be closed.
+        if (openPending) { this.channels.delete(id); this.abandonedOpens.add(id); }
         else if (this.channels.has(id)) ch.close();
         reject(new SSHError(`channel open timed out: ${command}`, 'timeout'));
         if (++this.execStalls >= EXEC_STALLS_BEFORE_DEAD) {
@@ -637,15 +639,19 @@ export class SSHConnection {
     const ch = this.channels.get(id);
     switch (type) {
       case MSG.CHANNEL_OPEN_CONFIRMATION: {
+        // Confirmed after exec() gave up on it: nobody wants it, close it.
+        if (this.abandonedOpens.delete(id)) {
+          this.sendPacket(new Writer().byte(MSG.CHANNEL_CLOSE).u32(r.u32()).bytes());
+          return;
+        }
         if (!ch) return;
         ch.remoteId = r.u32(); ch.remoteWindow = r.u32(); ch.remoteMaxPacket = r.u32();
-        // Confirmed after exec() gave up on it: nobody wants it, close it.
-        if (ch.abandoned) { ch.close(); return; }
         const w = this.openWaiters.get(id); this.openWaiters.delete(id);
         w?.resolve(ch);
         return;
       }
       case MSG.CHANNEL_OPEN_FAILURE: {
+        this.abandonedOpens.delete(id);
         const reason = r.u32(); const desc = r.text();
         const w = this.openWaiters.get(id); this.openWaiters.delete(id);
         this.channels.delete(id);
@@ -701,6 +707,7 @@ export class SSHConnection {
     for (const [, list] of this.requestWaiters) for (const w of list) w.resolve(false);
     this.requestWaiters.clear();
     for (const ch of [...this.channels.values()]) this.finishChannel(ch);
+    this.abandonedOpens.clear();
     try { this.stream.close(); } catch {}
     this.onClose(err);
   }
