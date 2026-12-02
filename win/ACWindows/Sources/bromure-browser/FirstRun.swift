@@ -19,6 +19,23 @@ enum FirstRun {
     /// True when there's an image to run (there was, or it was just built).
     static func ensureImage(_ dir: String) async -> Bool {
         if imageReady(dir) { return true }
+        // The published image first (signed catalog, checked downloads).
+        if let img = await ImageDownload.available() {
+            let gb = String(format: "%.1f", Double(ImageDownload.bytes(img)) / 1e9)
+            let t = Array("Bromure".utf16) + [0]
+            let q = Array("Bromure needs its browser image (\(img.description), \(img.version)). Download it now?\n\nAbout \(gb) GB, once.".utf16) + [0]
+            guard MessageBoxW(nil, q, t, UINT(MB_OKCANCEL | MB_ICONQUESTION)) == IDOK else { return false }
+            let progress = ProgressWindow(title: "Bromure: downloading the browser image")
+            do {
+                try await ImageDownload.download(img, to: dir, progress: { progress.set($0) })
+                progress.close()
+                return imageReady(dir)
+            } catch {
+                progress.close()
+                message("The browser image couldn't be downloaded:\n\n\(error)")
+                return false
+            }
+        }
         let installer = BrowserPaths.acImageDir
         guard FileManager.default.fileExists(atPath: installer + "/base.img"), let setup = BrowserPaths.findVMSetup() else {
             message("Bromure has no browser image yet, and none can be built here: building one needs Bromure AC's "

@@ -83,7 +83,49 @@ struct BromureBrowser: AsyncParsableCommand {
 
     struct Image: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "The browser's guest image.",
-                                                        subcommands: [Build.self])
+                                                        subcommands: [Build.self, Download.self, VerifyCatalog.self])
+    }
+
+    /// The published image (BROMURE_IMAGE_CATALOG_BASE: another catalog
+    /// root, e.g. a local server in tests; its catalogs may be unsigned, as
+    /// on macOS).
+    struct Download: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Download the published browser image (amd64).")
+        @Option(help: "Where the image goes.")
+        var output: String = BrowserPaths.imageDir
+
+        func run() async throws {
+            print("catalog: \(ImageDownload.store.refreshURL.absoluteString)")
+            guard let img = await ImageDownload.available() else {
+                throw ValidationError("no published image (or its catalog didn't verify)")
+            }
+            print("image \(img.version) (\(img.uuid)): \(ImageDownload.bytes(img)) bytes")
+            var last = ""
+            try await ImageDownload.download(img, to: output) { line in
+                // Percentages: one line per 10%.
+                let key = line.replacingOccurrences(of: #"\d(\d)?%$"#, with: "", options: .regularExpression)
+                if line.hasSuffix("0%") || !line.hasSuffix("%") || key != last { print(line); fflush(stdout) }
+                last = key
+            }
+        }
+    }
+
+    /// The amd64 catalog's signature, by the app's own verifier (tests of
+    /// scripts/make-browser-catalog.py).
+    struct VerifyCatalog: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Check an amd64 catalog's signature.", shouldDisplay: false)
+        @Argument var file: String
+        @Option(help: "The Ed25519 public key (base64; default: the pinned one).")
+        var publicKey: String?
+
+        func run() throws {
+            guard let data = FileManager.default.contents(atPath: file) else { throw ValidationError("can't read \(file)") }
+            let c = try ImageCatalog.parse(data)
+            let ok = ImageCatalogStore.isSignatureValid(c, magic: ImageDistribution.browserAmd64.signingMagic,
+                                                        publicKeyBase64: publicKey ?? ImageCatalogStore.pinnedPublicKeyBase64)
+            print(ok ? "valid" : "INVALID")
+            if !ok { throw ExitCode(1) }
+        }
     }
 
     struct Build: AsyncParsableCommand {
