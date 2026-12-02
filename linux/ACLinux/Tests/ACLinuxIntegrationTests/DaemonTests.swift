@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import ACLinux
+@testable import ACLinux
 
 /// The bromure-ac daemon and CLI, end to end: a real daemon process with
 /// passt and a KVM guest, driven by the CLI binary over control.sock.
@@ -859,6 +859,25 @@ struct DaemonTests {
         var closed = after
         for _ in 0..<40 { closed = try tabCount(); if closed == before { break }; try await Task.sleep(for: .milliseconds(500)) }
         #expect(closed == before, "the tab closed again (\(after) -> \(closed))")
+        // E2E 31.6: tmux gives the freed index to the next window, but never
+        // its id. The roster says so (agentd's 11th column), and so does the
+        // probe a launch takes its baseline from (AgentSessionEngine.tabBaseline;
+        // `vm exec` is the same guest shell as the engine's guestExec).
+        func roster() throws -> [GuestTab] {
+            GuestOutbox.parseRoster(try w.cli("vm", "exec", "t1", "--", "cat", "/mnt/bromure-outbox/tabs.txt").1)
+        }
+        var first: GuestTab?
+        for _ in 0..<40 { first = try roster().last; if first?.index == closed - 1 { break }; try await Task.sleep(for: .milliseconds(500)) }
+        let topID = try #require(PaneTypeGuard.windowNumber(first?.windowID), "agentd's roster carries window ids: \(String(describing: first))")
+        #expect(try await api.request("POST", "/sessions/t1/tab", ["action": "new"]).status == 200)
+        var reused: GuestTab?
+        for _ in 0..<40 { reused = try roster().last; if reused?.index == after - 1 { break }; try await Task.sleep(for: .milliseconds(500)) }
+        #expect(reused?.index == after - 1, "the new tab took the freed index: \(String(describing: reused))")
+        let reusedID = try #require(PaneTypeGuard.windowNumber(reused?.windowID))
+        #expect(reusedID > topID + 1, "a new window id, past the closed one's (@\(topID) -> @\(reusedID))")
+        let probe = AgentSessionEngine.parseTabBaseline(try w.cli("vm", "exec", "t1", "--", "sh", "-c",
+            "tmux list-windows -t bromure -F '#{window_index} #{window_id}'").1)
+        #expect(probe.index == after - 1 && probe.windowID == reusedID, "the launch probe: \(probe)")
         #expect(try await api.request("POST", "/sessions/t1/tab", ["action": "rename"]).status == 400)
         #expect(try await api.request("POST", "/sessions/nope/tab", ["action": "new"]).status == 400)
         _ = try w.cli("vm", "kill", "--force", "t1")
