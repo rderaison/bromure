@@ -167,3 +167,53 @@ struct FileDragOutTests {
     }
 }
 #endif
+
+/// Finding (CWE-362): two Files-pane downloads of one file shared one cache
+/// path — they wrote into each other, and a failed one deleted the copy the
+/// other had returned.
+@MainActor
+@Suite("Files pane downloads of the same file")
+struct FilesPaneConcurrentDownloadTests {
+    final class Switch: @unchecked Sendable { var failing = false }
+
+    private func model(blob: Data, fail: Switch) -> FileExplorerModel {
+        let m = FileExplorerModel()
+        m.execProvider = { _, _, _ in "" }
+        m.fileOpProvider = { _, op in
+            guard op["op"] as? String == "read" else { return [:] }
+            let off = Int((op["offset"] as? Int64) ?? Int64((op["offset"] as? Int) ?? 0))
+            if fail.failing, off > 0 { throw CocoaError(.fileReadUnknown) }
+            let len = min((op["length"] as? Int) ?? 0, blob.count - off)
+            try await Task.sleep(nanoseconds: 2_000_000)
+            return ["data": blob.subdata(in: off..<(off + len)).base64EncodedString(),
+                    "size": blob.count, "eof": off + len >= blob.count]
+        }
+        m.setLocation(profileID: UUID(), cwd: "/home/ubuntu/proj", repoRoot: nil)
+        return m
+    }
+
+    @Test("a failed download leaves the copy another download returned")
+    func failureKeepsOthersCopy() async throws {
+        let blob = Data((0..<(13 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 &* 13) })
+        let fail = Switch()
+        let m = model(blob: blob, fail: fail)
+        let first = try await m.download("big.bin")
+        fail.failing = true
+        await #expect(throws: (any Error).self) { _ = try await m.download("big.bin") }
+        #expect(try Data(contentsOf: first) == blob)
+        // No partial files left beside it.
+        let siblings = try FileManager.default.contentsOfDirectory(atPath: first.deletingLastPathComponent().path)
+        #expect(siblings == ["big.bin"])
+    }
+
+    @Test("two downloads of one file at once both deliver the whole file")
+    func concurrentDownloads() async throws {
+        let blob = Data((0..<(13 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 &* 29) })
+        let m = model(blob: blob, fail: Switch())
+        async let a = m.download("same.bin")
+        async let b = m.download("same.bin")
+        let (ua, ub) = try await (a, b)
+        #expect(try Data(contentsOf: ua) == blob)
+        #expect(try Data(contentsOf: ub) == blob)
+    }
+}
