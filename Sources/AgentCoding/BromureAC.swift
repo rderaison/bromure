@@ -18018,6 +18018,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             pane.model.tabs = [TabsModel.Tab(label: "shell")]
             pane.model.activeIndex = 0
         }
+        // Attached mid in-place reboot: the cached tabs may be the previous
+        // tmux server's. The pane follows the reboot like one that saw it
+        // start (not live until the new server reports; the reboot's end
+        // clears both flags).
+        if session.rebootRequested { pane.rebootRequested = true }
         // Restore display state from the registry.
         pane.model.ipAddress = session.lastIP
         pane.model.fusionConfigurable = fusionConfigurable(profile)

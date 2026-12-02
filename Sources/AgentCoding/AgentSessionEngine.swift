@@ -986,7 +986,15 @@ final class AgentSessionEngine {
     /// a launch's tab is one past them (`AgentSessionStore.isPastBaseline`).
     /// The id is nil when nothing reported one (an older guest agent).
     private func tabBaseline(profileID: UUID, delegate: ACAppDelegate) async -> (index: Int, windowID: Int?) {
-        let tabs = delegate.pane(for: profileID)?.model.tabs ?? []
+        // Mid in-place reboot the pane still shows the previous tmux
+        // server's tabs, and the new server's ids start over: a baseline
+        // taken from both would put every new tab behind the old ones. Wait
+        // (bounded) for the reboot to finish, so the tabs are the new
+        // server's; if it doesn't, leave the old ones out.
+        for _ in 0..<Self.rebootSettleTicks where delegate.pane(for: profileID)?.rebootRequested == true {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        let tabs = Self.baselineTabs(delegate.pane(for: profileID))
         var model = (index: tabs.map(\.index).max() ?? -1,
                      windowID: tabs.compactMap { PaneTypeGuard.windowNumber($0.windowID) }.max())
         let out = try? await delegate.guestExec(
@@ -997,6 +1005,16 @@ final class AgentSessionEngine {
         model.index = max(model.index, probe.index ?? -1)
         if let id = probe.windowID { model.windowID = max(model.windowID ?? id, id) }
         return model
+    }
+
+    /// How long `tabBaseline` waits for an in-place reboot to finish (×250 ms).
+    static let rebootSettleTicks = 120
+
+    /// The pane tabs a launch baseline may count: none while the pane is
+    /// mid-reboot (they're the previous tmux server's).
+    static func baselineTabs(_ pane: SessionPane?) -> [TabsModel.Tab] {
+        guard let pane, !pane.rebootRequested else { return [] }
+        return pane.model.tabs
     }
 
     /// The highest index and window id number in `list-windows -F

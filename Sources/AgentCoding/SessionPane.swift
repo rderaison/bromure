@@ -86,7 +86,13 @@ final class SessionPane {
 
     /// When true, the next `sandbox.onStopped` shouldn't tear the pane down —
     /// instead, a fresh VM is relaunched in place. Set by the Reboot action.
-    var rebootRequested: Bool = false
+    var rebootRequested: Bool = false {
+        // The tabs stay on screen through an in-place reboot (applyTabList
+        // ignores the rosters meanwhile), but they're the previous tmux
+        // server's: nothing to bind a session to, or judge one by, until the
+        // new server reports (applyTabList marks the roster live again).
+        didSet { if rebootRequested { model.rosterLive = false } }
+    }
 
     /// Has a populated tmux window list been seen yet this session. Until it
     /// has, an empty list means "tmux not up yet" (don't power off), not "all
