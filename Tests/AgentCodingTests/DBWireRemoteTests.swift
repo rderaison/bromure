@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// The database proxy against a matrix of real servers (versions, auth
 /// plugins, TLS on/off). Off unless `BROMURE_DBWIRE_TARGETS` names a JSON

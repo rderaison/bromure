@@ -1,6 +1,15 @@
 import Foundation
 import Testing
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// End-to-end runs of the database proxy between the real `psql` / `mysql`
 /// clients and real servers. Off unless `BROMURE_DBWIRE_LIVE` names a
@@ -40,7 +49,7 @@ struct DBWireLiveTests {
             self.routes = routes; self.secrets = secrets; self.pins = pins; self.dial = dial
             let caDir = FileManager.default.temporaryDirectory.appendingPathComponent("dbwire-ca-\(UUID().uuidString)")
             certs = CertCache(ca: try BromureCA.loadOrCreate(at: caDir))
-            let lfd = socket(AF_INET, SOCK_STREAM, 0)
+            let lfd = tcpSocket()
             var yes: Int32 = 1
             setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
             var addr = sockaddr_in()
@@ -68,7 +77,7 @@ struct DBWireLiveTests {
             }
         }
 
-        func stop() { Darwin.shutdown(listenFD, SHUT_RDWR); close(listenFD) }
+        func stop() { fdShutdownBoth(listenFD); fdClose(listenFD) }
 
         func context() -> WireProxyContext {
             WireProxyContext(
@@ -100,9 +109,7 @@ struct DBWireLiveTests {
 
     enum SHA256Hex {
         static func of(_ d: Data) -> String {
-            var h = [UInt8](repeating: 0, count: 32)
-            d.withUnsafeBytes { _ = CC_SHA256_shim($0.baseAddress, d.count, &h) }
-            return h.map { String(format: "%02x", $0) }.joined()
+            SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined()
         }
     }
 
@@ -169,7 +176,7 @@ struct DBWireLiveTests {
         DBWireProxy.handshakeDeadline = 0.5
         defer { DBWireProxy.handshakeDeadline = saved }
         let fd = try UpstreamPinning.connect([.v4(0x7f00_0001)], port: h.port)
-        defer { close(fd) }
+        defer { fdClose(fd) }
         let start = Date()
         var b: UInt8 = 0
         let n = recv(fd, &b, 1, 0)   // we never send a startup packet
@@ -356,8 +363,3 @@ extension DBWireLiveTests {
     }
 }
 
-import CommonCrypto
-@discardableResult
-private func CC_SHA256_shim(_ data: UnsafeRawPointer?, _ len: Int, _ md: UnsafeMutablePointer<UInt8>) -> UnsafeMutablePointer<UInt8>? {
-    CC_SHA256(data, CC_LONG(len), md)
-}
