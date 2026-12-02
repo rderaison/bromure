@@ -92,8 +92,8 @@ struct DBWireLiveTests {
                     self?.lock.lock(); self?.statements.append((sql, refusal)); self?.lock.unlock()
                 },
                 emit: { [weak self] t, d in self?.lock.lock(); self?.events.append((t, d)); self?.lock.unlock() },
-                register: { [registry, profileID] route, cut in
-                    registry.register(profileID: profileID, route: route, cut: cut)
+                register: { [registry, profileID] route, usesDefault, cut in
+                    registry.register(profileID: profileID, route: route, usesDefaultDatabase: usesDefault, cut: cut)
                 })
         }
     }

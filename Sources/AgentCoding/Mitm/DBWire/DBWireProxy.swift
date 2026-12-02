@@ -25,7 +25,9 @@ struct WireProxyContext: @unchecked Sendable {
     var emit: (String, [String: AnyJSON]) -> Void = { _, _ in }
     /// Track the open session so a firewall change can cut it. Returns the
     /// unregister call.
-    var register: (WireDatabaseRoute, @escaping @Sendable () -> Void) -> () -> Void = { _, _ in {} }
+    /// The Bool: the session signed in to the route's default database (the
+    /// guest named none), so a changed default makes it stale.
+    var register: (WireDatabaseRoute, Bool, @escaping @Sendable () -> Void) -> () -> Void = { _, _, _ in {} }
 }
 
 /// Host-side man-in-the-middle for the Postgres and MySQL wire protocols.
@@ -313,8 +315,8 @@ final class DBWireProxy: @unchecked Sendable {
             // control (a replication connection streams WAL, not SQL) or, in
             // Read-only mode, out of read-only.
             var upParams: [(String, String)] = [("user", route.username)]
-            let database = params.first { $0.0 == "database" }?.1
-                ?? (route.database.isEmpty ? route.username : route.database)
+            let guestDatabase = params.first { $0.0 == "database" }?.1
+            let database = guestDatabase ?? (route.database.isEmpty ? route.username : route.database)
             upParams.append(("database", database))
             for (k, v) in params {
                 let lk = k.lowercased()
@@ -395,7 +397,10 @@ final class DBWireProxy: @unchecked Sendable {
                 if m.type == UInt8(ascii: "Z") { break }
             }
             loginEvent(route, guestUser: guestUser, database: database, tls: upTLS)
-            let unregister = ctx.register(route) { fds.shutdownAll() }
+            // A login that fell back on the credential's default database
+            // must still find that default current: an edit while it waited
+            // on approval would otherwise leave it in the old database.
+            let unregister = ctx.register(route, guestDatabase == nil) { fds.shutdownAll() }
             defer { unregister() }
             // A deadline that fired meanwhile has cut it: no relay.
             guard fds.disarm() else { return }
@@ -757,7 +762,9 @@ final class DBWireProxy: @unchecked Sendable {
             if fastAuthAck { try sendGuest(Data([0x01, 0x03])) }
             try sendGuest(okPayload)
             loginEvent(route, guestUser: hello.user, database: hello.database ?? "", tls: upTLS)
-            let unregister = ctx.register(route) { fds.shutdownAll() }
+            // MySQL signs in to the database the guest named, never the
+            // route's default: that can't go stale.
+            let unregister = ctx.register(route, false) { fds.shutdownAll() }
             defer { unregister() }
             // A deadline that fired meanwhile has cut it: no relay.
             guard fds.disarm() else { return }

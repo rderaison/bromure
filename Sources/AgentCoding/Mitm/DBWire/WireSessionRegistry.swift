@@ -38,12 +38,16 @@ final class WireSessionRegistry: @unchecked Sendable {
     }
 
     /// Track a session signed in under `route`. A route that is no longer
-    /// current (an edit landed while it signed in) is cut at once. Returns
-    /// the unregister call.
-    func register(profileID: UUID, route: WireDatabaseRoute,
+    /// current (an edit landed while it signed in) is cut at once — and so
+    /// is one that signed in to the route's default database
+    /// (`usesDefaultDatabase`) when the default has changed since: it would
+    /// otherwise carry on in the old database. Open sessions keep theirs.
+    /// Returns the unregister call.
+    func register(profileID: UUID, route: WireDatabaseRoute, usesDefaultDatabase: Bool = false,
                   cut: @escaping @Sendable () -> Void) -> () -> Void {
         lock.lock()
-        guard (routes[profileID] ?? []).contains(where: { $0.sameSession(as: route) }) else {
+        let current = (routes[profileID] ?? []).first { $0.sameSession(as: route) }
+        guard let current, !usesDefaultDatabase || current.database == route.database else {
             lock.unlock()
             cut()
             return {}
