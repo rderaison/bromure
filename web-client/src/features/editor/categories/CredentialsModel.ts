@@ -75,7 +75,7 @@ export const EDITOR_TYPES: { id: EditorType; title: string; symbol: string; subt
   { id: 'twilio', title: 'Twilio API key', symbol: 'phone.fill', subtitle: 'Account/API-key SID + secret — HTTP Basic on the wire' },
   { id: 'kubernetes', title: 'Kubernetes', symbol: 'shippingbox.fill', subtitle: 'A cluster context (token, client cert, or exec plugin)' },
   { id: 'docker', title: 'Container registry', symbol: 'shippingbox.fill', subtitle: 'Registry login for Docker Hub, ghcr.io, and others' },
-  { id: 'database', title: 'Database', symbol: 'cylinder.split.1x2.fill', subtitle: 'MongoDB Data API, ClickHouse, or Elasticsearch' },
+  { id: 'database', title: 'Database', symbol: 'cylinder.split.1x2.fill', subtitle: 'PostgreSQL, MySQL, MongoDB Data API, ClickHouse, or Elasticsearch' },
   { id: 'manual', title: 'Other API key', symbol: 'key.horizontal.fill', subtitle: 'Any other token — you choose the env var and host(s)' },
 ];
 export const editorType = (id: EditorType) => EDITOR_TYPES.find(t => t.id === id)!;
@@ -85,7 +85,10 @@ export const editorType = (id: EditorType) => EDITOR_TYPES.find(t => t.id === id
 const nonBlank = (s?: string) => !!(s ?? '').trim();
 export const gitUsable = (c: Doc) => nonBlank(c.host) && !!c.token;
 export const dockerUsable = (c: Doc) => nonBlank(c.host) && nonBlank(c.username) && !!c.password;
-export const dbUsable = (c: Doc) => nonBlank(c.host) && !!c.secret;
+/** HTTPDatabaseEndpoint.isUsable: a wire engine (Postgres, MySQL) also needs
+ *  a username and a valid port. */
+export const dbUsable = (c: Doc) => nonBlank(c.host) && !!c.secret
+  && (!isWireEngine(c.engine) || (nonBlank(c.username) && dbEffectivePort(c) != null));
 export const kubeUsable = (c: Doc) => nonBlank(c.serverURL);
 export const manualUsable = (c: Doc) => !!c.realValue;
 export function awsUsable(a: Doc) {
@@ -276,10 +279,45 @@ export function modeSlot(doc: Doc, r: CredRef): { guardrail: string } | { db: st
   }
 }
 
-export type DBEngine = 'mongoDataAPI' | 'clickHouse' | 'elasticsearch';
-export const DB_ENGINES: Record<DBEngine, { name: string }> = {
+// HTTPDatabaseEndpoint.Engine. Postgres and MySQL are wire-protocol servers,
+// brokered by the host's database proxy rather than the HTTPS token swap.
+// An engine this client doesn't know stays in `httpDatabases` untouched (it
+// just isn't listed in the editor).
+export type DBEngine = 'postgres' | 'mysql' | 'mongoDataAPI' | 'clickHouse' | 'elasticsearch';
+export const DB_ENGINES: Record<DBEngine, { name: string; defaultPort?: number }> = {
+  postgres: { name: 'PostgreSQL', defaultPort: 5432 }, mysql: { name: 'MySQL', defaultPort: 3306 },
   mongoDataAPI: { name: 'MongoDB (Data API)' }, clickHouse: { name: 'ClickHouse' }, elasticsearch: { name: 'Elasticsearch' },
 };
+/** The editor's order: the wire engines first. */
+export const DB_ENGINE_ORDER: DBEngine[] = ['postgres', 'mysql', 'mongoDataAPI', 'clickHouse', 'elasticsearch'];
+export const isWireEngine = (e: unknown) => e === 'postgres' || e === 'mysql';
+/** HTTPDatabaseEndpoint.effectivePort: the port set (when valid), else the engine's default. */
+export function dbEffectivePort(c: Doc): number | null {
+  if (c.port != null) return Number.isInteger(c.port) && c.port >= 1 && c.port <= 65535 ? c.port : null;
+  return DB_ENGINES[c.engine as DBEngine]?.defaultPort ?? null;
+}
+/** One field of one `httpDatabases` entry, in place: every other field, and
+ *  any this client doesn't know, is kept as it came. `isDefault` drops the key
+ *  (optional fields stay out of the JSON at their default). */
+export function setDatabaseField(d: Doc, id: string, key: string, v: unknown, isDefault = false) {
+  if (!Array.isArray(d.httpDatabases)) return;
+  const x = d.httpDatabases.find((e: Doc) => e.id === id);
+  if (!x) return;
+  if (isDefault) delete x[key]; else x[key] = v;
+}
+/** WireTLS. `required` is the default, and stays out of the JSON. */
+export const WIRE_TLS = [
+  { value: 'required', label: 'Required' }, { value: 'preferred', label: 'If available' }, { value: 'disabled', label: 'Off' },
+];
+/** A new endpoint (ProfileEditorView.addDatabase). Wire engines sign in with
+ *  a username + password, export it under the engine's own variable, and
+ *  start on "Ask before writes". */
+export function newDatabaseEndpoint(engine: DBEngine): Doc {
+  const base = { id: uuid(), name: '', engine, host: '', username: '', secret: '' };
+  if (engine === 'postgres') return { ...base, auth: 'basic', envVars: ['PGPASSWORD'], urlEnvVar: 'DATABASE_URL', guardrail: 'promptOnWrite' };
+  if (engine === 'mysql') return { ...base, auth: 'basic', envVars: ['MYSQL_PWD'], urlEnvVar: 'DATABASE_URL', guardrail: 'promptOnWrite' };
+  return { ...base, auth: engine === 'mongoDataAPI' ? 'apiKey' : 'basic', envVars: [], guardrail: 'off' };
+}
 
 export const uuid = () => crypto.randomUUID().toUpperCase();
 /** OnePasswordCLI.reference(in:) */
