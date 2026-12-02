@@ -6,7 +6,7 @@ order: 11
 
 # Session Recording
 
-Session recording captures every HTTP request the browser in a window makes — the pages you open and everything they load behind the scenes — so you can see exactly what a site or a suspicious link does. You browse normally; Bromure records in the background and lets you inspect, filter, and export the result. This chapter is for anyone who analyzes websites, investigates phishing, or simply wants to see what a page talks to.
+Session recording captures every HTTP request the browser in a window makes — the pages you open and everything they load behind the scenes — so you can see exactly what a site or a suspicious link does. You browse normally; Bromure Web Browser records in the background and lets you inspect, filter, and export the result. This chapter is for anyone who analyzes websites, investigates phishing, or simply wants to see what a page talks to.
 
 Recording is set per profile and is off by default.
 
@@ -116,7 +116,7 @@ If the recording has no page loads yet, the view says "No navigation events capt
 
 ## Saving when the window closes
 
-When you close a window whose recording holds at least one request, Bromure asks:
+When you close a window whose recording holds at least one request, Bromure Web Browser asks:
 
 > **Save session recording?**
 > This session captured *n* HTTP requests. Save the recording before closing?
@@ -125,13 +125,13 @@ When you close a window whose recording holds at least one request, Bromure asks
 - **Discard** — close the window and throw the recording away.
 - **Cancel** — keep the window open.
 
-This question comes after the usual **Close this browser?** alert (unless you told Bromure to stop asking that). Quitting Bromure doesn't ask it, so save any recording you want to keep before you quit.
+This question comes after the usual **Close this browser?** alert (unless you told Bromure Web Browser to stop asking that). Quitting Bromure Web Browser doesn't ask it, so save any recording you want to keep before you quit.
 
 ## Opening a saved recording
 
 Choose **File › Open Trace…** (⌘O) and pick a `.json` file saved from a recording. It opens in a **Session Recording — *file name*** window with the same table, filters, and details. The **Flow**, **JSON**, **DB**, and **Clear** buttons are unavailable for a recording opened from a file.
 
-If the file isn't a Bromure recording, you see **Invalid Trace File** — "The file could not be read as a Bromure session recording."
+If the file isn't a Bromure Web Browser recording, you see **Invalid Trace File** — "The file could not be read as a Bromure session recording."
 
 ## Managed recording
 
@@ -139,7 +139,7 @@ On a profile managed by your organization, the administrator can require recordi
 
 - Recording always starts when the window opens, at the level the administrator chose, and can't be paused: the record button is red and disabled, with the tooltip **Recording is enforced by your organization (*organization*)**.
 - A red banner with an eye icon at the left of the titlebar reads **Recording — shared with *organization***. Its tooltip: "Every request in this window is recorded and sent to your organization's infosec team. This is required by your administrator and cannot be turned off."
-- The requests are sent to your organization's Bromure analytics service. They are kept in memory only, never written to your Mac's disk.
+- The requests are sent to your organization's Bromure Web Browser analytics service. They are kept in memory only, never written to your Mac's disk.
 - There is no **View trace** button and no **Save session recording?** prompt: the recording belongs to the organization and isn't shown or saved locally.
 
 See [Enterprise Management](13-enterprise.mdx).

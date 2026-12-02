@@ -2261,7 +2261,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                         cwd: $0.cwd, worktreeBranch: $0.worktreeBranch,
                                         parentBranch: $0.parentBranch, rootRepo: $0.rootRepo,
                                         display: $0.display, repoRoot: $0.repoRoot,
-                                        id: ids[$0.index] ?? UUID())
+                                        windowID: $0.windowID, id: ids[$0.index] ?? UUID())
                 // No pane: the session record holds what the hooks reported.
                 tab.agentStatus = session.agentStatus[$0.index] ?? .done
                 return tab
@@ -17228,7 +17228,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 let tab = TabsModel.Tab(label: $0.label, index: $0.index, containerID: $0.containerID,
                                         cwd: $0.cwd, worktreeBranch: $0.worktreeBranch,
                                         parentBranch: $0.parentBranch, rootRepo: $0.rootRepo,
-                                        display: $0.display, repoRoot: $0.repoRoot)
+                                        display: $0.display, repoRoot: $0.repoRoot,
+                                        windowID: $0.windowID)
                 // What the hooks reported while no window was attached.
                 tab.agentStatus = session.agentStatus[$0.index] ?? .done
                 return tab

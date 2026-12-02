@@ -1007,7 +1007,7 @@ final class SessionPane {
                 label: t.label, index: t.index, containerID: t.containerID,
                 cwd: t.cwd, worktreeBranch: t.worktreeBranch,
                 parentBranch: t.parentBranch, rootRepo: t.rootRepo,
-                display: t.display, repoRoot: t.repoRoot))
+                display: t.display, repoRoot: t.repoRoot, windowID: t.windowID))
         }
         for (i, t) in tabs.enumerated() {
             if model.tabs[i].label != t.label { model.tabs[i].label = t.label }
@@ -1019,6 +1019,7 @@ final class SessionPane {
             if model.tabs[i].rootRepo != t.rootRepo { model.tabs[i].rootRepo = t.rootRepo }
             if model.tabs[i].display != t.display { model.tabs[i].display = t.display }
             if model.tabs[i].repoRoot != t.repoRoot { model.tabs[i].repoRoot = t.repoRoot }
+            if model.tabs[i].windowID != t.windowID { model.tabs[i].windowID = t.windowID }
         }
         // A session on stage is pinned to its own window, as on the fat client
         // (`refreshStageIfNeeded`). The guest's active tab is a poll behind and

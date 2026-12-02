@@ -6,7 +6,7 @@ order: 6
 
 # Profiles
 
-A **profile** is a named set of browser settings — which browser, which home page, what the browser may share with your Mac, how it reaches the network — plus, optionally, a place to keep browsing data between windows. Every Bromure window runs exactly one profile. This chapter explains how to create and manage profiles, how windows and links find their profile, and where profiles are stored. The settings inside a profile are documented one category at a time in [Profile Settings](07-profile-settings/index.mdx).
+A **profile** is a named set of browser settings — which browser, which home page, what the browser may share with your Mac, how it reaches the network — plus, optionally, a place to keep browsing data between windows. Every Bromure Web Browser window runs exactly one profile. This chapter explains how to create and manage profiles, how windows and links find their profile, and where profiles are stored. The settings inside a profile are documented one category at a time in [Profile Settings](07-profile-settings/index.mdx).
 
 ## Two kinds of profile
 
@@ -19,13 +19,13 @@ Both kinds start each new VM session from the same clean base image; only the pe
 
 ## The built-in Private Browsing profile
 
-The first time Bromure starts and finds no profiles, it creates one called **Private Browsing**. It is ephemeral, has no color, and its note reads: "Fully stateless browsing. Nothing is saved between sessions — no cookies, no history, no cache. Only the clipboard is shared with your Mac."
+The first time Bromure Web Browser starts and finds no profiles, it creates one called **Private Browsing**. It is ephemeral, has no color, and its note reads: "Fully stateless browsing. Nothing is saved between sessions — no cookies, no history, no cache. Only the clipboard is shared with your Mac."
 
 It has audio and GPU acceleration on, **Shared Clipboard** on, **Send Link to Other Session** on, and **Allow Automation** on. Everything else is at its default. You can edit it or delete it like any other profile.
 
 ### New Private Window
 
-**File › New Private Window** (⇧⌘N) opens a window of the **Private Browsing** profile. If you have deleted or renamed it, Bromure uses the first ephemeral profile it finds instead. With shared-window support, ⇧⌘N adds a window to the existing Private Browsing session; otherwise it opens a separate ephemeral VM.
+**File › New Private Window** (⇧⌘N) opens a window of the **Private Browsing** profile. If you have deleted or renamed it, Bromure Web Browser uses the first ephemeral profile it finds instead. With shared-window support, ⇧⌘N adds a window to the existing Private Browsing session; otherwise it opens a separate ephemeral VM.
 
 ## Picking and managing profiles
 
@@ -62,7 +62,7 @@ You can also create profiles from AppleScript (`create profile`). See [Automatio
 
 Every new VM starts at the **Start a Browser Session** window, where you pick the **Profile** and the **Network** for the session, then click **Open** ([Installation](02-installation.mdx#starting)). **Cancel** opens nothing, and no VM boots. The window appears:
 
-- when you launch Bromure;
+- when you launch Bromure Web Browser;
 - when you click its Dock icon with no window open;
 - on **File › New Window** (⌘N) when the front window can't add another window to its running VM. The front window's profile is preselected;
 - when you choose **Open a Different Profile…** in the profile chip.
@@ -89,7 +89,7 @@ To change a profile's settings:
 
 This opens the **Profile Settings — *name*** window. Make your changes and click **Save**; closing the window or clicking **Cancel** discards them. See [Profile Settings](07-profile-settings/index.mdx) for every setting.
 
-Most settings take effect when a window starts. If the profile has open windows when you save a change, Bromure asks:
+Most settings take effect when a window starts. If the profile has open windows when you save a change, Bromure Web Browser asks:
 
 > **Restart session?**
 > Settings have changed. Restart the browser session to apply them?
@@ -104,9 +104,9 @@ Name and color changes appear on the profile chip of open windows right away.
 2. Choose **File › Delete “*name*”…**, or **Delete “*name*”…** in the profile chip of another window.
 3. Confirm with **Delete**.
 
-For a persistent profile, the confirmation reads "This will permanently delete the profile and all its saved browsing data." For an ephemeral one, "This will delete the profile." Deleting removes the profile's settings, its persistent disk, and any decisions you asked Bromure to remember for it. It cannot be undone.
+For a persistent profile, the confirmation reads "This will permanently delete the profile and all its saved browsing data." For an ephemeral one, "This will delete the profile." Deleting removes the profile's settings, its persistent disk, and any decisions you asked Bromure Web Browser to remember for it. It cannot be undone.
 
-If the profile's window is still open, Bromure refuses with "“*name*” is open — Close its window before deleting the profile."
+If the profile's window is still open, Bromure Web Browser refuses with "“*name*” is open — Close its window before deleting the profile."
 
 To wipe a persistent profile's browsing data but keep the profile and its settings, use **Delete Browsing Data…** in its [General](07-profile-settings/general.mdx) settings instead.
 
@@ -116,24 +116,24 @@ If your Mac is enrolled with an organization, the profiles it assigns appear alo
 
 ## Restoring tabs
 
-When you open a persistent profile that has data from a previous window, Bromure asks **Restore previous tabs?**:
+When you open a persistent profile that has data from a previous window, Bromure Web Browser asks **Restore previous tabs?**:
 
 - **Restore** reopens the tabs that were open when you last closed the profile's window.
 - **Start Fresh** opens the profile's home page. Your bookmarks, history, cookies, and passwords are still there; only the old tabs aren't reopened.
 
-Check **Remember my decision** to make that choice permanent for the profile. Bromure then stops asking and always restores, or always starts fresh.
+Check **Remember my decision** to make that choice permanent for the profile. Bromure Web Browser then stops asking and always restores, or always starts fresh.
 
-> **Tip:** There is no setting to forget a remembered choice. To be asked again, quit Bromure and remove the saved decision with `defaults delete io.bromure.app profilePrefs.<profile-id>.restoreTabs`, where `<profile-id>` is the profile's ID in lowercase (the name of its folder under `~/Library/Application Support/Bromure/profiles/`). The same applies to the **Remember my decision** checkbox of the close-window alert, stored as `profilePrefs.<profile-id>.skipCloseConfirm`.
+> **Tip:** There is no setting to forget a remembered choice. To be asked again, quit Bromure Web Browser and remove the saved decision with `defaults delete io.bromure.app profilePrefs.<profile-id>.restoreTabs`, where `<profile-id>` is the profile's ID in lowercase (the name of its folder under `~/Library/Application Support/Bromure/profiles/`). The same applies to the **Remember my decision** checkbox of the close-window alert, stored as `profilePrefs.<profile-id>.skipCloseConfirm`.
 
 ## Opening links from other apps
 
-Bromure can be your Mac's default web browser (**System Settings › Desktop & Dock › Default web browser**). When you click a web link in another app, Bromure decides where it goes:
+Bromure Web Browser can be your Mac's default web browser (**System Settings › Desktop & Dock › Default web browser**). When you click a web link in another app, Bromure Web Browser decides where it goes:
 
 1. If you have picked a **Default Profile for Links** in [Settings › General](08-app-settings/general.mdx), the link opens in that profile: in its existing window if it has one, otherwise in a new window.
-2. Otherwise, if there is more than one place the link could go — more than one profile, or one profile plus another browser installed on your Mac — Bromure shows the link chooser.
+2. Otherwise, if there is more than one place the link could go — more than one profile, or one profile plus another browser installed on your Mac — Bromure Web Browser shows the link chooser.
 3. Otherwise, the link opens in the window in front (or the most recent window), or in a new window of your only profile.
 
-If Bromure is still setting up its base image, the link is held and opened once it is ready.
+If Bromure Web Browser is still setting up its base image, the link is held and opened once it is ready.
 
 ### The link chooser
 
@@ -143,13 +143,13 @@ If Bromure is still setting up its base image, the link is held and opened once 
 The pop-up menu lists your profiles, each with its color dot, then, under **Other browsers**, the other web browsers installed on your Mac, with their icons. Below it you see the full URL. Pick a destination and click **Open**, or **Cancel** to drop the link.
 
 - A profile opens the link in its existing window, or in a new window if it has none.
-- Another browser opens the link in that browser, outside Bromure.
+- Another browser opens the link in that browser, outside Bromure Web Browser.
 
-Opening a link in another browser leaves Bromure's isolation, so do it only for links you trust.
+Opening a link in another browser leaves Bromure Web Browser's isolation, so do it only for links you trust.
 
 ### Default Profile for Links
 
-**Settings › General › Default Profile for Links** is **Ask Every Time** by default, which uses the chooser. Choose a profile to skip the chooser and always send outside links to it. If you later delete that profile, Bromure goes back to asking.
+**Settings › General › Default Profile for Links** is **Ask Every Time** by default, which uses the chooser. Choose a profile to skip the chooser and always send outside links to it. If you later delete that profile, Bromure Web Browser goes back to asking.
 
 ## Sending a link to another profile
 
@@ -163,10 +163,10 @@ Each profile has an ID and two parts stored in different places:
 
 | Part | Location |
 |---|---|
-| Settings (`profile.json`: name, color, note, settings) | In iCloud Drive when iCloud is available, in Bromure's app container (`iCloud.io.bromure.app`, under `Documents/profiles/<profile-id>/`). Otherwise in `~/Library/Application Support/Bromure/profiles/<profile-id>/`. |
+| Settings (`profile.json`: name, color, note, settings) | In iCloud Drive when iCloud is available, in Bromure Web Browser's app container (`iCloud.io.bromure.app`, under `Documents/profiles/<profile-id>/`). Otherwise in `~/Library/Application Support/Bromure/profiles/<profile-id>/`. |
 | Persistent disk (`profile.img`) | Always on this Mac, in `~/Library/Application Support/Bromure/profiles/<profile-id>/image/`. |
 
-Because settings live in iCloud Drive, your profiles appear on every Mac signed in to the same Apple Account that runs Bromure. Browsing data does not: each Mac keeps its own persistent disk, created the first time you open the profile there.
+Because settings live in iCloud Drive, your profiles appear on every Mac signed in to the same Apple Account that runs Bromure Web Browser. Browsing data does not: each Mac keeps its own persistent disk, created the first time you open the profile there.
 
 A few secrets are kept in your login keychain rather than in the profile's settings: IKEv2 and OpenVPN credentials, and the key that encrypts a profile's disk when **Encrypt Browsing Data** is on ([Advanced](07-profile-settings/advanced.mdx)).
 

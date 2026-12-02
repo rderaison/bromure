@@ -6613,19 +6613,19 @@ def _worktree_resolve(merge_dir, tool):
 
 
 # ── roster: tab list published to /mnt/bromure-outbox/tabs.txt ───────────────
-# Internal tmux -F list is TAB-separated with 13 columns (idx, active, cmd, tty,
+# Internal tmux -F list is TAB-separated with 14 columns (idx, active, cmd, tty,
 # @label, @container, cwd, @worktree, @parent_branch, @root_repo, @display,
-# mouse_any, title). The free-text pane_title stays LAST so a stray tab inside
+# mouse_any, window_id, title). The free-text pane_title stays LAST so a stray tab inside
 # a title can't shift the fixed columns (the parse's maxsplit folds it in).
-# The PUBLISHED tabs.txt line is TAB-separated with 10 columns (the host
+# The PUBLISHED tabs.txt line is TAB-separated with 11 columns (the host
 # contract): idx, active, name, container, cwd, worktree, pbranch, rroot,
-# display, isrepo. (cmd + tty are consumed to compute `name`; mouse_any feeds
+# display, isrepo, window_id. (cmd + tty are consumed to compute `name`; mouse_any feeds
 # the stuck-mouse heal.)
 _ROSTER_FMT = ("#{window_index}\t#{?window_active,1,0}\t"
                "#{pane_current_command}\t#{pane_tty}\t#{@label}\t"
                "#{@container}\t#{pane_current_path}\t#{@worktree}\t"
                "#{@parent_branch}\t#{@root_repo}\t#{@display}\t"
-               "#{mouse_any_flag}\t#{pane_title}")
+               "#{mouse_any_flag}\t#{window_id}\t#{pane_title}")
 
 # The pane title (OSC 2) an agent sets, when it's a real session title rather
 # than tmux's default (the hostname) or a shell's "user@host" / path. Used to
@@ -6668,16 +6668,16 @@ _AGENTS_SET = frozenset(_AGENTS)
 
 
 def roster_format_line(idx, active, name, container, cwd, worktree, pbranch,
-                       rroot, display, isrepo):
-    """The exact tabs.txt line (10 TAB-separated fields, no trailing newline).
+                       rroot, display, isrepo, window_id=""):
+    """The exact tabs.txt line (11 TAB-separated fields, no trailing newline).
 
-    Matches the shell printf:
-        printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \\
-            "$idx" "$active" "$name" "$container" "$cwd" \\
-            "$worktree" "$pbranch" "$rroot" "$display" "$isrepo"
+    The 11th, the tmux window id ("@12"), was added last so an older host
+    reads the first ten as before. Unlike the index, tmux never hands an id
+    out twice while its server lives: the host tells a tab opened after a
+    launch from one opened before by it, whatever index tmux reused.
     """
     return "\t".join((idx, active, name, container, cwd, worktree, pbranch,
-                      rroot, display, isrepo))
+                      rroot, display, isrepo, window_id))
 
 
 def _foreground_script(tty):
@@ -6829,11 +6829,11 @@ def publish_roster():
             out_lines = []
             seen_ttys = set()
             for raw in p.stdout.splitlines():
-                cols = raw.split("\t", 12)
-                while len(cols) < 13:
+                cols = raw.split("\t", 13)
+                while len(cols) < 14:
                     cols.append("")
                 (idx, active, cmd, tty, label, container, cwd, worktree,
-                 pbranch, rroot, display, mouse_any, pane_title) = cols[:13]
+                 pbranch, rroot, display, mouse_any, window_id, pane_title) = cols[:14]
                 if not idx:
                     continue
                 seen_ttys.add(tty)
@@ -6850,7 +6850,7 @@ def publish_roster():
                     isrepo = _git_toplevel(cwd)
                 out_lines.append(roster_format_line(
                     idx, active, name, container, cwd, worktree, pbranch,
-                    rroot, display, isrepo))
+                    rroot, display, isrepo, window_id))
                 # A repo tab is active → restore its worktree tabs if a reboot
                 # wiped them (self-guards; once per boot per repo). Worktree
                 # tabs don't drive restores: their toplevel is the checkout,

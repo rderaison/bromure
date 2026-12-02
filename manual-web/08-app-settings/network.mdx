@@ -25,7 +25,7 @@ Connection mode, network interface and DNS servers apply to browser windows open
 
 ## NAT or Bridged
 
-In **NAT** mode each browser VM gets a private address behind your Mac, which shares its own connection with it. The VM is invisible to other devices on your network, and Bromure can filter its traffic on the Mac: the per-profile **Isolate from Local Network** and **Restrict Outgoing Ports** options, and the DNS override on this pane, all work only in NAT mode.
+In **NAT** mode each browser VM gets a private address behind your Mac, which shares its own connection with it. The VM is invisible to other devices on your network, and Bromure Web Browser can filter its traffic on the Mac: the per-profile **Isolate from Local Network** and **Restrict Outgoing Ports** options, and the DNS override on this pane, all work only in NAT mode.
 
 In **Bridged** mode the VM joins your network directly, as a separate device with its own address from your router. Use it when NAT doesn't work on your Mac, typically because a VPN client or security software interferes with macOS's shared networking. When Bridged is selected, the pane warns: "LAN isolation and port restriction are not available in bridged mode." If your Mac has no adapter that can be bridged, the pane shows "No network interfaces available."
 
@@ -33,13 +33,13 @@ A profile can override the mode chosen here: see **Network Interface** in [Netwo
 
 ## DNS Servers
 
-Leave the field empty to let the VM use the DNS servers Bromure gives it by default. Enter your own servers when your network's resolver doesn't answer the VM, for example behind some corporate VPNs. Only IPv4 addresses are accepted; anything else in the list is ignored. In Bridged mode the pane reminds you that "DNS override only works in NAT mode."
+Leave the field empty to let the VM use the DNS servers Bromure Web Browser gives it by default. Enter your own servers when your network's resolver doesn't answer the VM, for example behind some corporate VPNs. Only IPv4 addresses are accepted; anything else in the list is ignored. In Bridged mode the pane reminds you that "DNS override only works in NAT mode."
 
 A profile with **Block Malware Sites** on uses Cloudflare's filtering resolvers instead (see [Privacy & Safety](../07-profile-settings/privacy-safety.mdx)), and a profile with a VPN may use the VPN's DNS.
 
 ## Phishing Analysis Server
 
-Profiles with **AI Phishing Detection** turned on send details of suspicious pages to this server for analysis. Change it only if your organization runs its own instance of the Bromure phishing-analysis service; the new address applies to windows opened afterwards. What is sent, and when, is described in [Privacy & Security](../12-privacy-security.mdx#ai-phishing-detection).
+Profiles with **AI Phishing Detection** turned on send details of suspicious pages to this server for analysis. Change it only if your organization runs its own instance of the Bromure Web Browser phishing-analysis service; the new address applies to windows opened afterwards. What is sent, and when, is described in [Privacy & Security](../12-privacy-security.mdx#ai-phishing-detection).
 
 ## Preferences keys
 

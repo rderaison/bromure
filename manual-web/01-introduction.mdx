@@ -1,28 +1,28 @@
 ---
 title: "Introduction"
-description: "What Bromure is, why every browser window runs in its own disposable virtual machine, the main features, who the app is for, and how it relates to Bromure Agentic Coding."
+description: "What Bromure Web Browser is, why every browser window runs in its own disposable virtual machine, the main features, who the app is for, and how it relates to Bromure Agentic Coding."
 order: 1
 ---
 
 # Introduction
 
-This chapter explains what Bromure is, the idea behind it, and what it can do. Read it first if you're deciding whether Bromure fits your needs, or if you want to understand why it behaves differently from Safari or Chrome before you start using it.
+This chapter explains what Bromure Web Browser is, the idea behind it, and what it can do. Read it first if you're deciding whether Bromure Web Browser fits your needs, or if you want to understand why it behaves differently from Safari or Chrome before you start using it.
 
-## What Bromure is
+## What Bromure Web Browser is
 
-**Bromure** is a web browser for macOS that runs every window inside its own throwaway Linux virtual machine (VM). The window looks and feels like a normal Mac browser — a native tab bar, an address field, the usual keyboard shortcuts — but the web pages themselves never run on your Mac. They run in Chromium (or Google Chrome, if you choose it) inside a small Ubuntu Linux VM that Bromure starts for that window, using Apple's Virtualization framework.
+**Bromure Web Browser** is a web browser for macOS that runs every window inside its own throwaway Linux virtual machine (VM). The window looks and feels like a normal Mac browser — a native tab bar, an address field, the usual keyboard shortcuts — but the web pages themselves never run on your Mac. They run in Chromium (or Google Chrome, if you choose it) inside a small Ubuntu Linux VM that Bromure Web Browser starts for that window, using Apple's Virtualization framework.
 
 When you close the window, the VM is shut down and its disk is deleted. Cookies, cache, history, downloaded files that you didn't save, and anything a malicious page managed to install are all gone. The next window starts again from the same clean image.
 
 When you *do* want a browser that remembers things — your sign-ins, bookmarks and history for work, say — you create a **persistent profile**. A persistent profile keeps its browsing data on a small separate disk that is attached to its VM each time you open it; everything else in the VM is still thrown away.
 
-This manual documents Bromure version **5.0.0**. It requires macOS 14 (Sonoma) or later on a Mac with Apple Silicon.
+This manual documents Bromure Web Browser version **5.0.0**. It requires macOS 14 (Sonoma) or later on a Mac with Apple Silicon.
 
 ## Why a VM per window
 
 A conventional browser protects your Mac with a sandbox: a set of operating-system restrictions around the processes that render web pages. Sandboxes are good, but they share the kernel, the file system and the user account with everything else you run. A single browser bug chained with a sandbox escape can reach your documents, your keychain, and your other apps.
 
-Bromure puts a hypervisor boundary between the web and your Mac instead. A page that fully compromises the browser still finds itself inside a disposable Linux machine that:
+Bromure Web Browser puts a hypervisor boundary between the web and your Mac instead. A page that fully compromises the browser still finds itself inside a disposable Linux machine that:
 
 - has no access to your Mac's files, except the files you explicitly upload through the [file drawer](09-files-downloads.mdx);
 - has its own network interface, which can be kept off your local network;
@@ -31,7 +31,7 @@ Bromure puts a hypervisor boundary between the web and your Mac instead. A page 
 
 Because each window is a separate VM, windows are also isolated from each other. A tracker in one window can't see the cookies of another, and two profiles never share a cache.
 
-Bromure never boots a VM in advance. When you start a session, you pick a profile and Bromure boots a fresh VM with that profile's settings, which takes a few seconds. Where supported, more windows of the same profile share its running VM and open instantly. [Concepts & Architecture](04-concepts.mdx) explains the machinery in detail.
+Bromure Web Browser never boots a VM in advance. When you start a session, you pick a profile and Bromure Web Browser boots a fresh VM with that profile's settings, which takes a few seconds. Where supported, more windows of the same profile share its running VM and open instantly. [Concepts & Architecture](04-concepts.mdx) explains the machinery in detail.
 
 ## Key features
 
@@ -49,7 +49,7 @@ Bromure never boots a VM in advance. When you start a session, you pick a profil
 
 ## Who it's for
 
-Bromure is useful for anyone who wants to browse without leaving traces on their Mac or exposing it to the web, and especially for:
+Bromure Web Browser is useful for anyone who wants to browse without leaving traces on their Mac or exposing it to the web, and especially for:
 
 - **Security-conscious users** who open links from email, chat or search results they don't fully trust.
 - **Security teams and researchers** who need to visit suspicious sites, analyze phishing pages, or record exactly what a page does on the network.
@@ -57,18 +57,18 @@ Bromure is useful for anyone who wants to browse without leaving traces on their
 - **Organizations** that want to hand employees a hardened, centrally configured browser for sensitive web apps, with optional request recording.
 - **Developers and automation users** who need clean, scriptable browser instances that don't pollute each other.
 
-## What Bromure is not
+## What Bromure Web Browser is not
 
 - It is not a VPN or an anonymity network. Sites still see a normal network connection from your Mac (or from the VPN you configure for the profile). Use a VPN profile if you need to hide your address.
 - It doesn't protect you from giving your password to a phishing page yourself. The optional [AI phishing detection](07-profile-settings/privacy-safety.mdx) can warn you, but judgment still matters.
-- It isn't meant to replace your everyday browser for everything. Many people keep Safari for trusted sites and send everything else to Bromure; [Profiles](06-profiles.mdx) explains how to make Bromure open links from other apps.
+- It isn't meant to replace your everyday browser for everything. Many people keep Safari for trusted sites and send everything else to Bromure Web Browser; [Profiles](06-profiles.mdx) explains how to make Bromure Web Browser open links from other apps.
 
 ## Bromure Agentic Coding
 
-Bromure has a sibling product, **Bromure Agentic Coding**, which applies the same VM isolation to AI coding agents. It is a separate app with its own manual; this manual covers only the Bromure web browser.
+Bromure Web Browser has a sibling product, **Bromure Agentic Coding**, which applies the same VM isolation to AI coding agents. It is a separate app with its own manual; this manual covers only Bromure Web Browser.
 
 ## Where to go next
 
-- To install Bromure and run the first-time setup, continue with [Installation & First Run](02-installation.mdx).
+- To install Bromure Web Browser and run the first-time setup, continue with [Installation & First Run](02-installation.mdx).
 - To open your first window and create a profile, follow the [Quick Start](03-quick-start.mdx).
 - For the full picture of how the pieces fit together, read [Concepts & Architecture](04-concepts.mdx).

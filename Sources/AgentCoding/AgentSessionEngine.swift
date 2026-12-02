@@ -256,7 +256,7 @@ final class AgentSessionEngine {
         let wasLaunching = s.isLaunching
         store.mutate(id) {
             $0.lastError = nil; $0.archivedAt = nil; $0.providerError = nil
-            if $0.launchingSince == nil { $0.launchingSince = Date(); $0.launchBaselineIndex = nil }
+            if $0.launchingSince == nil { $0.launchingSince = Date(); $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil }
         }
         BACDebug.log("sessions", "resume “\(s.title)”\(message == nil ? "" : " with a message")")
         // Turned away for lack of memory before it ever started: this is that
@@ -279,7 +279,7 @@ final class AgentSessionEngine {
             guard await self.ensureUp(s.profileID, quietly: quietly, remotely: remotely) else {
                 self.store.mutate(id) {
                     $0.lastError = NSLocalizedString("The workspace did not start in time", comment: "session resume")
-                    if !wasLaunching { $0.launchingSince = nil; $0.launchBaselineIndex = nil }
+                    if !wasLaunching { $0.launchingSince = nil; $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil }
                 }
                 return
             }
@@ -418,7 +418,7 @@ final class AgentSessionEngine {
             $0.windowIndex = nil
             $0.endedAt = nil
             $0.launchingSince = Date()
-            $0.launchBaselineIndex = nil
+            $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil
             $0.resumedAt = Date()
             $0.agentAlive = nil
             $0.changesSeenAt = nil
@@ -458,7 +458,7 @@ final class AgentSessionEngine {
             } else {
                 self.store.mutate(id) {
                     $0.windowIndex = nil; $0.endedAt = nil
-                    $0.launchingSince = Date(); $0.launchBaselineIndex = nil
+                    $0.launchingSince = Date(); $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil
                     $0.resumedAt = Date(); $0.agentAlive = nil
                 }
                 self.launch(id, prompt: s.openingMessage ?? "", flags: "", alreadyUp: true)
@@ -812,7 +812,10 @@ final class AgentSessionEngine {
                 }
                 let display = s.title
                 let baseline = await self.tabBaseline(profileID: s.profileID, delegate: delegate)
-                self.store.mutate(id) { $0.launchBaselineIndex = baseline; $0.launchDisplay = display }
+                self.store.mutate(id) {
+                    $0.launchBaselineIndex = baseline.index; $0.launchBaselineWindowID = baseline.windowID
+                    $0.launchDisplay = display
+                }
                 guard delegate.automationWorktreeCommand(
                     profileNameOrID: s.profileID.uuidString, action: "create",
                     args: Self.worktreeCreateArgs(
@@ -865,7 +868,10 @@ final class AgentSessionEngine {
             }
             let baseline = await self.tabBaseline(profileID: s.profileID, delegate: delegate)
             let display = s.title
-            self.store.mutate(id) { $0.launchBaselineIndex = baseline; $0.launchDisplay = display }
+            self.store.mutate(id) {
+                $0.launchBaselineIndex = baseline.index; $0.launchBaselineWindowID = baseline.windowID
+                $0.launchDisplay = display
+            }
             // The session's instructions, from a file rewritten on every
             // launch (a resume gives them again). Before the resume flags:
             // Codex resumes through a subcommand.
@@ -974,15 +980,36 @@ final class AgentSessionEngine {
 
     /// Which tabs are there before a launch, so the new one can be told
     /// apart — the roster may lag right after a boot, so ask tmux too.
-    private func tabBaseline(profileID: UUID, delegate: any AgentSessionHost) async -> Int {
-        var baseline = delegate.tabsModel(for: profileID)?.tabs.map(\.index).max() ?? -1
-        if let out = try? await delegate.guestExec(
+    /// The highest window index, and window id number, in the workspace now:
+    /// a launch's tab is one past them (`AgentSessionStore.isPastBaseline`).
+    /// The id is nil when nothing reported one (an older guest agent).
+    private func tabBaseline(profileID: UUID, delegate: any AgentSessionHost) async -> (index: Int, windowID: Int?) {
+        let tabs = delegate.tabsModel(for: profileID)?.tabs ?? []
+        var model = (index: tabs.map(\.index).max() ?? -1,
+                     windowID: tabs.compactMap { PaneTypeGuard.windowNumber($0.windowID) }.max())
+        let out = try? await delegate.guestExec(
             profileID: profileID,
-            command: "tmux list-windows -t bromure -F '#{window_index}' 2>/dev/null | sort -n | tail -1",
-            timeout: 8), let n = Int(out.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            baseline = max(baseline, n)
+            command: "tmux list-windows -t bromure -F '#{window_index} #{window_id}' 2>/dev/null",
+            timeout: 8)
+        let probe = Self.parseTabBaseline(out ?? "")
+        model.index = max(model.index, probe.index ?? -1)
+        if let id = probe.windowID { model.windowID = max(model.windowID ?? id, id) }
+        return model
+    }
+
+    /// The highest index and window id number in `list-windows -F
+    /// '#{window_index} #{window_id}'` output; nil for what it has none of.
+    nonisolated static func parseTabBaseline(_ out: String) -> (index: Int?, windowID: Int?) {
+        var index: Int?, windowID: Int?
+        for line in out.split(whereSeparator: \.isNewline) {
+            let f = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard let first = f.first, let i = Int(first) else { continue }
+            index = max(index ?? i, i)
+            if f.count > 1, let id = PaneTypeGuard.windowNumber(String(f[1])) {
+                windowID = max(windowID ?? id, id)
+            }
         }
-        return baseline
+        return (index, windowID)
     }
 
     // MARK: Liveness

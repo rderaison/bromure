@@ -1,12 +1,12 @@
 ---
 title: "Installation & First Run"
-description: "System requirements, installing Bromure, the first-run setup window, how the browser image is downloaded, updated and rebuilt, app updates, where Bromure stores its files, and uninstalling."
+description: "System requirements, installing Bromure Web Browser, the first-run setup window, how the browser image is downloaded, updated and rebuilt, app updates, where Bromure Web Browser stores its files, and uninstalling."
 order: 2
 ---
 
 # Installation & First Run
 
-This chapter takes you from an empty Mac to your first Bromure window: what the app needs, how to install it, what the setup window does the first time you open it, and how the Linux **browser image** that every window starts from is downloaded, kept up to date and rebuilt. It ends with where Bromure keeps its files and how to remove everything. When you're done here, continue with the [Quick Start](03-quick-start.mdx).
+This chapter takes you from an empty Mac to your first Bromure Web Browser window: what the app needs, how to install it, what the setup window does the first time you open it, and how the Linux **browser image** that every window starts from is downloaded, kept up to date and rebuilt. It ends with where Bromure Web Browser keeps its files and how to remove everything. When you're done here, continue with the [Quick Start](03-quick-start.mdx).
 
 ## System requirements
 
@@ -17,30 +17,30 @@ This chapter takes you from an empty Mac to your first Bromure window: what the 
 | Free disk space | At least 8 GB free when the image is installed or updated, and at least 1 GB free each time a window opens |
 | Network | Internet access for the first-time image download (a local build is used automatically if the download fails; it also needs the internet) |
 
-There is no Intel version. Bromure runs its Linux VMs with Apple's Virtualization framework, which runs ARM64 Linux guests on Apple Silicon only.
+There is no Intel version. Bromure Web Browser runs its Linux VMs with Apple's Virtualization framework, which runs ARM64 Linux guests on Apple Silicon only.
 
-Memory: each open window is a VM with its own memory, set in [Settings › Hardware](08-app-settings/hardware.mdx). Until you choose a value there, Bromure picks one from your Mac's memory: 2 GB per VM on Macs with less than 18 GB, 3 GB with less than 36 GB, and 4 GB otherwise.
+Memory: each open window is a VM with its own memory, set in [Settings › Hardware](08-app-settings/hardware.mdx). Until you choose a value there, Bromure Web Browser picks one from your Mac's memory: 2 GB per VM on Macs with less than 18 GB, 3 GB with less than 36 GB, and 4 GB otherwise.
 
 ## Installing the app
 
-Bromure is published as a signed, notarized disk image, `Bromure.dmg`, on [bromure.io](https://bromure.io).
+Bromure Web Browser is published as a signed, notarized disk image, `Bromure.dmg`, on [bromure.io](https://bromure.io).
 
 1. Download `Bromure.dmg` from bromure.io.
 2. Open it. The window shows the Bromure icon and an arrow pointing at an **Applications** shortcut.
 3. Drag **Bromure** onto **Applications**.
-4. Eject the disk image and open Bromure from `/Applications`.
+4. Eject the disk image and open Bromure Web Browser from `/Applications`.
 
-Because the app and the disk image are notarized by Apple, Gatekeeper opens them without a warning. If a copy of Bromure from anywhere else triggers a Gatekeeper warning, don't bypass it — download it again from bromure.io.
+Because the app and the disk image are notarized by Apple, Gatekeeper opens them without a warning. If a copy of Bromure Web Browser from anywhere else triggers a Gatekeeper warning, don't bypass it — download it again from bromure.io.
 
 The first time a profile uses your camera or microphone, macOS asks for permission, as it does for any app ("Bromure needs camera access to share your webcam with the virtual machine."). Nothing else asks for system permissions during installation.
 
 ## First run: the setup window
 
-The first time you open Bromure, it has no browser image yet, so instead of a browser window it shows the **setup window**. The same window comes back whenever the image is being rebuilt or updated, and when something goes wrong with it.
+The first time you open Bromure Web Browser, it has no browser image yet, so instead of a browser window it shows the **setup window**. The same window comes back whenever the image is being rebuilt or updated, and when something goes wrong with it.
 
 The setup window has two parts:
 
-- On the left, a blue **brand rail** with the Bromure mark and the four stages of an install: **Download**, **Install**, **Personalize**, and **Launch**. Finished stages show a check mark, the current stage a pulsing dot, and a failed stage an exclamation mark. At the bottom, the rail reads "Every window runs in its own disposable VM."
+- On the left, a blue **brand rail** with the Bromure Web Browser mark and the four stages of an install: **Download**, **Install**, **Personalize**, and **Launch**. Finished stages show a check mark, the current stage a pulsing dot, and a failed stage an exclamation mark. At the bottom, the rail reads "Every window runs in its own disposable VM."
 - On the right, the current step.
 
 ### Welcome
@@ -65,7 +65,7 @@ Click **Get Started** (or press Return) to begin. The caption beside it, "One-ti
 
 While the image is being installed, the pane shows:
 
-- An **eyebrow** that says why the image is being installed: **FIRST-TIME SETUP** on a new installation, **REBUILDING** after you ask for a rebuild, or **UPDATING** when the image is refreshed or brought up to date with a new version of Bromure (see [Keeping the image up to date](#keeping-the-image-up-to-date)).
+- An **eyebrow** that says why the image is being installed: **FIRST-TIME SETUP** on a new installation, **REBUILDING** after you ask for a rebuild, or **UPDATING** when the image is refreshed or brought up to date with a new version of Bromure Web Browser (see [Keeping the image up to date](#keeping-the-image-up-to-date)).
 - A **title** and a sentence that match the eyebrow. On first run: **Setting up Bromure** — "Downloading the Linux + Chromium image and personalizing it for this Mac. This only happens once."
 - A large **percentage** and a progress bar. The percentage covers the whole install in one continuous bar; work that can't report a percentage (such as the local build described below) shows an animated bar instead.
 - A **status line** that narrates the current step, for example "Fetching image catalog…", "Downloading … image (… GB)…", "Expanding image…", "Personalizing (keyboard, language, fonts)…", "Installing Google Chrome (official arm64 build)…" or "Checking filesystem integrity…".
@@ -75,7 +75,7 @@ The rail follows the install: **Download** while the image is fetched, **Install
 
 When the image is ready, the pane changes to **Almost there** and the rail moves to **Launch**. Then the setup window closes and the **Start a Browser Session** window appears, so you can pick the profile for your first session (see [Starting](#starting)).
 
-You can close the setup window at any time; the install carries on in the background. Click Bromure's Dock icon to bring the window back.
+You can close the setup window at any time; the install carries on in the background. Click Bromure Web Browser's Dock icon to bring the window back.
 
 ### If setup fails
 
@@ -91,13 +91,13 @@ If the install stops, the pane turns into an error: the red eyebrow **SETUP STOP
 Two errors have their own wording:
 
 - "Not enough disk space (… MB available). Free up space and try again." — the install needs at least 8 GB free on your startup disk (more precisely, on the volume that holds `~/Library/Application Support/Bromure/`).
-- "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again." — the VM's network couldn't be created. Bromure retries by itself when your Mac's network changes.
+- "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again." — the VM's network couldn't be created. Bromure Web Browser retries by itself when your Mac's network changes.
 
 [Troubleshooting](15-troubleshooting.mdx) covers setup problems in more detail.
 
 ### Starting
 
-Once the image is installed, you won't see the setup layout again during a normal launch. Bromure doesn't boot any VM until you choose what to open: it asks **Start a Browser Session**: pick the **Profile** to open and the **Network** its session connects through, then click **Open** (or press Return).
+Once the image is installed, you won't see the setup layout again during a normal launch. Bromure Web Browser doesn't boot any VM until you choose what to open: it asks **Start a Browser Session**: pick the **Profile** to open and the **Network** its session connects through, then click **Open** (or press Return).
 
 <p align="center">
   <img src="images/launch-picker.en.jpg" width="400" alt="The Start a Browser Session window: a blue band with the white Bromure mark, the title Start a Browser Session, a Profile list (Private Browsing, Work selected with a sliders edit button and a check mark, Banking, Research), a Network field reading Shared (NAT) — Shares your Mac's connection, and Cancel and Open buttons" />
@@ -120,21 +120,21 @@ After **Open**, the VM boots on the network you chose while a small splash reads
 
 ## What setup does
 
-Every Bromure window starts from one **browser image**: an Ubuntu 24.04 Linux system with Chromium, stored on your Mac. Setup produces that image. It has two ways to do so, and both end with the same result.
+Every Bromure Web Browser window starts from one **browser image**: an Ubuntu 24.04 Linux system with Chromium, stored on your Mac. Setup produces that image. It has two ways to do so, and both end with the same result.
 
 ### The prebuilt image download
 
 The normal path downloads an image that the Bromure team builds and publishes weekly at `https://dl.bromure.io/browser-images/`:
 
-1. **Catalog.** Bromure fetches the image catalog, `img-catalog.json`. It names the current image, the SHA-256 checksum of each file, and a list of extra packages to install. The catalog is signed with the same key that signs Bromure's app updates, and Bromure refuses a catalog whose signature doesn't verify.
-2. **Download.** Bromure downloads the compressed disk image, the Linux kernel and its initial RAM disk, and checks each file against its checksum. If a download fails, it fetches the catalog again and retries, up to three times.
+1. **Catalog.** Bromure Web Browser fetches the image catalog, `img-catalog.json`. It names the current image, the SHA-256 checksum of each file, and a list of extra packages to install. The catalog is signed with the same key that signs Bromure Web Browser's app updates, and Bromure Web Browser refuses a catalog whose signature doesn't verify.
+2. **Download.** Bromure Web Browser downloads the compressed disk image, the Linux kernel and its initial RAM disk, and checks each file against its checksum. If a download fails, it fetches the catalog again and retries, up to three times.
 3. **Expansion.** The disk image is expanded on your Mac.
-4. **Personalization.** Bromure starts a temporary VM on the new image and adapts it to your Mac: it copies your Mac's fonts into the image (so pages render with familiar fonts), applies your keyboard layout, trackpad scrolling direction and language, and installs the catalog's recommended packages. In version 5.0.0 those are **Google Chrome** (the official arm64 build, used by profiles that choose Google Chrome) and the **Cloudflare WARP** client (used by profiles with the WARP VPN). Clicking **Get Started** is your consent to install this first set. Finally the image's file system is checked.
+4. **Personalization.** Bromure Web Browser starts a temporary VM on the new image and adapts it to your Mac: it copies your Mac's fonts into the image (so pages render with familiar fonts), applies your keyboard layout, trackpad scrolling direction and language, and installs the catalog's recommended packages. In version 5.0.0 those are **Google Chrome** (the official arm64 build, used by profiles that choose Google Chrome) and the **Cloudflare WARP** client (used by profiles with the WARP VPN). Clicking **Get Started** is your consent to install this first set. Finally the image's file system is checked.
 5. **Swap into place.** Everything is written to temporary `.partial` files first; only when all steps succeed are the finished files moved into place. An interrupted install never leaves a half-written image behind.
 
 ### The local build fallback
 
-If the download fails for a download-related reason — you're offline, the server can't be reached, or a checksum doesn't match — Bromure automatically switches to building the image on your Mac. The status line reads "Prebuilt image unavailable — building locally instead." The local build takes about ten minutes and produces the same image:
+If the download fails for a download-related reason — you're offline, the server can't be reached, or a checksum doesn't match — Bromure Web Browser automatically switches to building the image on your Mac. The status line reads "Prebuilt image unavailable — building locally instead." The local build takes about ten minutes and produces the same image:
 
 1. Downloads the build tools (a small Alpine Linux installer).
 2. Creates the disk image.
@@ -148,43 +148,43 @@ A failure that isn't about downloading — for example a problem while personali
 
 ## Keeping the image up to date
 
-The browser image contains Linux, Chromium and Google Chrome, which all receive security updates. Bromure keeps it current in four ways.
+The browser image contains Linux, Chromium and Google Chrome, which all receive security updates. Bromure Web Browser keeps it current in four ways.
 
 ### Automatic reinstall after an app update
 
-Each version of Bromure expects a particular version of the image, recorded in the file `image-version` next to the image. When you launch a new version of Bromure and the installed image doesn't match, Bromure deletes the old image and installs the matching one at once, without asking. The setup window shows the eyebrow **UPDATING** and **Updating your browser image** — "Bringing your browser image up to date with this version of Bromure."
+Each version of Bromure Web Browser expects a particular version of the image, recorded in the file `image-version` next to the image. When you launch a new version of Bromure Web Browser and the installed image doesn't match, Bromure Web Browser deletes the old image and installs the matching one at once, without asking. The setup window shows the eyebrow **UPDATING** and **Updating your browser image** — "Bringing your browser image up to date with this version of Bromure."
 
 Your profiles and their saved browsing data are not affected; only the shared image is replaced.
 
 ### The monthly refresh prompt
 
-Bromure publishes a new image every week. When the image on your Mac is more than 30 days old, Bromure asks at launch:
+Bromure Web Browser publishes a new image every week. When the image on your Mac is more than 30 days old, Bromure Web Browser asks at launch:
 
 > **Your browser image is over a month old**
 > A newer image with the latest security updates for Linux and the browser is available. Downloading it takes a few minutes; your profiles and their data are kept, and open sessions keep running.
 
 - **Download Latest** replaces the image with the current one. The setup window shows **UPDATING** and **Updating your browser image** — "Fetching the latest image, with current Linux and browser security updates." Windows that are already open keep running on their copy of the old image; new windows open once the update finishes.
-- **Not Now** keeps the current image. Bromure asks again after another 30 days at the earliest.
+- **Not Now** keeps the current image. Bromure Web Browser asks again after another 30 days at the earliest.
 - **Never ask me again** (a checkbox) turns the prompt off for good. You can still refresh the image yourself with **File › Recreate Base Image…**.
 
-The prompt never appears on top of an app-update dialog or another alert; if one is showing, Bromure asks on a later launch instead.
+The prompt never appears on top of an app-update dialog or another alert; if one is showing, Bromure Web Browser asks on a later launch instead.
 
 ### The new-packages prompt
 
-When the Bromure team adds a new recommended package to the catalog after your image was installed, Bromure asks at launch before installing it:
+When the Bromure team adds a new recommended package to the catalog after your image was installed, Bromure Web Browser asks at launch before installing it:
 
 > **New packages are recommended to be installed**
 > • *package name*
 > They will be added to the browser base image (a few minutes). Sessions already open keep running.
 
-- **Install** adds the packages. Bromure works on a copy of the image and swaps it in when done, so open windows are not disturbed; the setup window shows the progress with the eyebrow **UPDATING**.
-- **Not Now** skips it for this launch. Bromure asks again the next time you open it.
+- **Install** adds the packages. Bromure Web Browser works on a copy of the image and swaps it in when done, so open windows are not disturbed; the setup window shows the progress with the eyebrow **UPDATING**.
+- **Not Now** skips it for this launch. Bromure Web Browser asks again the next time you open it.
 
 Only one of these two prompts appears per launch. Installing new packages rewrites the image, so the image counts as new again for the monthly check.
 
 ### Recreating the image yourself
 
-To throw away the image and install a fresh one, choose **File › Recreate Base Image…**. Bromure asks:
+To throw away the image and install a fresh one, choose **File › Recreate Base Image…**. Bromure Web Browser asks:
 
 > **Recreate base image?**
 > This will close all browser windows, delete the current base image, and rebuild it from scratch. This may take several minutes.
@@ -195,11 +195,11 @@ Some settings are baked into the image during personalization, so changing them 
 
 ### Deleting the image
 
-[Settings › Storage](08-app-settings/storage.mdx) has a **Reset** section with **Delete Base Image & Reset…** — "Delete the Linux base image. You'll need to run the initial setup again. This does not delete your profile data or settings." After you confirm with **Delete**, Bromure closes all windows, deletes the image and returns to the setup window's **Welcome** pane. Nothing is downloaded until you click **Get Started**. Use this to reclaim the space the image takes, or as a clean start when troubleshooting.
+[Settings › Storage](08-app-settings/storage.mdx) has a **Reset** section with **Delete Base Image & Reset…** — "Delete the Linux base image. You'll need to run the initial setup again. This does not delete your profile data or settings." After you confirm with **Delete**, Bromure Web Browser closes all windows, deletes the image and returns to the setup window's **Welcome** pane. Nothing is downloaded until you click **Get Started**. Use this to reclaim the space the image takes, or as a clean start when troubleshooting.
 
 ## App updates
 
-Bromure updates itself with Sparkle, the standard macOS update framework. It checks `https://bromure.io/api/v1/release` for a new version once a day, and you can check at any time with **Bromure › Check for Updates…**. Updates are signed, and Sparkle refuses an update whose signature doesn't match.
+Bromure Web Browser updates itself with Sparkle, the standard macOS update framework. It checks `https://bromure.io/api/v1/release` for a new version once a day, and you can check at any time with **Bromure › Check for Updates…**. Updates are signed, and Sparkle refuses an update whose signature doesn't match.
 
 When a new version installs and relaunches, it usually expects a newer browser image, which it installs automatically as described in [Automatic reinstall after an app update](#automatic-reinstall-after-an-app-update).
 
@@ -213,13 +213,13 @@ The app's executable doubles as a command-line tool. It is not installed on your
 
 `bromure init` installs the browser image without the setup window (downloading the prebuilt image, with the local build as a fallback), and `bromure init --build-local` skips the download and builds locally. The other subcommands are covered in [Automation](14-automation.mdx).
 
-## Where Bromure stores its files
+## Where Bromure Web Browser stores its files
 
-Everything Bromure writes stays in your user account.
+Everything Bromure Web Browser writes stays in your user account.
 
 | Path | Contents |
 |---|---|
-| `~/Library/Application Support/Bromure/` | Bromure's support folder (shown in [Settings › Storage](08-app-settings/storage.mdx) as **Storage Location**) |
+| `~/Library/Application Support/Bromure/` | Bromure Web Browser's support folder (shown in [Settings › Storage](08-app-settings/storage.mdx) as **Storage Location**) |
 | `…/Bromure/linux-base.img` | The browser image's disk |
 | `…/Bromure/vmlinuz`, `…/Bromure/initrd` | The image's Linux kernel and initial RAM disk |
 | `…/Bromure/image-version` | The version of the installed image |
@@ -237,13 +237,13 @@ Everything Bromure writes stays in your user account.
 
 Profile settings sync through iCloud Drive, but a persistent profile's browsing data (`profile.img`) never leaves the Mac it was created on.
 
-Bromure also keeps a few secrets in your login keychain: the encryption keys of encrypted profiles (service `com.bromure.profile-key`), VPN and proxy credentials (service `io.bromure.app.vpn`), and, when your Mac is enrolled, enrollment credentials (service `io.bromure.app.managed-install`) and managed profiles' client-certificate keys (service `io.bromure.app.managed-mtls`).
+Bromure Web Browser also keeps a few secrets in your login keychain: the encryption keys of encrypted profiles (service `com.bromure.profile-key`), VPN and proxy credentials (service `io.bromure.app.vpn`), and, when your Mac is enrolled, enrollment credentials (service `io.bromure.app.managed-install`) and managed profiles' client-certificate keys (service `io.bromure.app.managed-mtls`).
 
 **Settings › Storage › Disk Usage** shows the size of the browser image files (`linux-base.img`, `vmlinuz` and `initrd`). Because the image is stored as a sparse file, it can take less space on disk than its listed size.
 
 ## Uninstalling
 
-To remove Bromure completely:
+To remove Bromure Web Browser completely:
 
 1. If your Mac is enrolled with an organization, unenroll first in [Settings › Managed Profile](08-app-settings/managed-profile.mdx) (**Unenroll…**), or from Terminal:
 
@@ -251,7 +251,7 @@ To remove Bromure completely:
    /Applications/Bromure.app/Contents/MacOS/bromure unenroll --all
    ```
 
-2. Quit Bromure (**Bromure › Quit Bromure**, ⌘Q). All open windows are closed.
+2. Quit Bromure Web Browser (**Bromure › Quit Bromure**, ⌘Q). All open windows are closed.
 3. Drag `/Applications/Bromure.app` to the Trash.
 4. Delete the support folder, which holds the browser image and all persistent profiles' data:
 
@@ -268,7 +268,7 @@ To remove Bromure completely:
 6. Optionally, open **Keychain Access** and delete the items whose name is `com.bromure.profile-key`, `io.bromure.app.vpn`, `io.bromure.app.managed-install` or `io.bromure.app.managed-mtls`.
 7. Optionally, delete your profiles' settings from iCloud Drive: remove `~/Library/Mobile Documents/iCloud~io~bromure~app`.
 
-> **Warning:** Profile settings in iCloud Drive are shared by every Mac signed in to your Apple Account. Deleting them removes your profiles from all of those Macs. Skip step 7 if you still use Bromure on another Mac.
+> **Warning:** Profile settings in iCloud Drive are shared by every Mac signed in to your Apple Account. Deleting them removes your profiles from all of those Macs. Skip step 7 if you still use Bromure Web Browser on another Mac.
 
 To keep your persistent profiles but free space, delete only the image instead: **Settings › Storage › Delete Base Image & Reset…**.
 
