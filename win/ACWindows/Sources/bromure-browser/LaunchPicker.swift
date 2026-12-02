@@ -4,7 +4,8 @@ import WinSDK
 
 /// The profile chooser Bromure shows before a session boots (macOS's
 /// LaunchPickerView: at launch, Ctrl+N, the tray's New window): pick a
-/// profile, or make one, and see the network it uses; Open boots it.
+/// profile, or make one; Open boots it. No network choice: Windows
+/// sessions share the PC's connection (no bridging).
 /// ui/picker.html in a frameless WebWindow, the brand band its caption.
 final class LaunchPicker: @unchecked Sendable {
     struct Host {
@@ -60,8 +61,6 @@ final class LaunchPicker: @unchecked Sendable {
             "profiles": profiles.map(Self.summary),
             "selected": (selected ?? profiles.first?.id)?.uuidString as Any,
             "suggestedColor": host.suggestedColor()?.rawValue as Any,
-            // Windows: sessions share the PC's connection (no bridging).
-            "network": ["title": "Shared (NAT)", "detail": "Shares your PC\u{2019}s connection"],
         ])
     }
 

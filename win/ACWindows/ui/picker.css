@@ -1,5 +1,5 @@
 /* The launch picker (macOS's LaunchPickerView): the brand band with rings
-   rippling out from the mark, then the profile and its network. Bromure's
+   rippling out from the mark, then the profiles. Bromure's
    blue, not Windows' accent, as on macOS. */
 :root { --brand: #5866fe; --brand-sky: #93aeff; }
 :root, :root.dark {
@@ -58,12 +58,6 @@ section { display: flex; flex-direction: column; gap: 7px; }
 .prow.selected .check { opacity: 1; transform: none; }
 .prow.new { color: var(--accent); }
 .prow.new .icon { font-size: 11px; width: 10px; }
-#network { height: 50px; display: flex; align-items: center; gap: 11px; padding: 0 10px; }
-#network .nicon {
-  width: 30px; height: 30px; border-radius: 7px; display: flex; align-items: center; justify-content: center;
-  background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 14px;
-}
-#network .ntitle { font-weight: 500; }
 #buttons { display: flex; justify-content: flex-end; gap: 10px; padding-top: 4px; }
 #buttons .btn { min-height: 34px; padding-left: 18px; padding-right: 18px; }
 #buttons .btn.accent { padding-left: 26px; padding-right: 26px; }

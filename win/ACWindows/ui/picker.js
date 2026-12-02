@@ -1,9 +1,9 @@
 // The launch picker (macOS's LaunchPickerView): pick the profile to boot —
-// or make one — and see the network its session uses; Open boots it.
+// or make one; Open boots it. (No network choice: sessions share the PC's.)
 "use strict";
 window.BRAND_ACCENT = true;
 
-const P = { profiles: [], selected: null, network: null };
+const P = { profiles: [], selected: null };
 const VISIBLE_ROWS = 5, ROW = 38;
 
 // --- The brand band: rings ripple out from the mark (macOS's BrandHeader) -----
@@ -112,7 +112,6 @@ host.on("closeRequested", cancel);
 host.on("init", (m) => {
   P.profiles = m.profiles;
   P.selected = m.selected || (m.profiles[0] && m.profiles[0].id);
-  P.network = m.network;
   P.suggestedColor = m.suggestedColor;
   renderList();
   document.getElementById("list").focus();
