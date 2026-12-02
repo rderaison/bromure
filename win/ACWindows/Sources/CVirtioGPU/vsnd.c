@@ -97,8 +97,8 @@ struct bvsnd {
     HANDLE wake;
     volatile int stopping;
     volatile LONG64 played, captured;
-    int debug, peak;            // BROMURE_DEBUG_SOUND: sample levels logged
-    ULONGLONG peak_at;
+    int debug, peak, in_peak;   // BROMURE_DEBUG_SOUND: sample levels logged
+    ULONGLONG peak_at, in_peak_at;
     // The profile's devices (endpoint ids); empty: Windows' default.
     wchar_t render_id[512], capture_id[512];
 };
@@ -361,6 +361,20 @@ static void record(bvsnd *s, stream *st, endpoint *e)
             return;
         }
         uint32_t bytes = frames * e->frame_bytes, at = 0;
+        if (s->debug) {
+            // BROMURE_DEBUG_SOUND: the microphone's loudest sample, every 2 s.
+            const int16_t *v = (const int16_t *)data;
+            for (UINT32 k = 0; k < bytes / 2 && !(flags & AUDCLNT_BUFFERFLAGS_SILENT); k++) {
+                int a = v[k] < 0 ? -v[k] : v[k];
+                if (a > s->in_peak) s->in_peak = a;
+            }
+            if (GetTickCount64() >= s->in_peak_at) {
+                slog(s, "sound: input peak %d/32767, flags %lx, guest buffers %s", s->in_peak, flags,
+                     front(s, st) ? "queued" : "none");
+                s->in_peak = 0;
+                s->in_peak_at = GetTickCount64() + 2000;
+            }
+        }
         while (at < bytes) {
             io_item *it = front(s, st);
             if (!it) break;  // no buffer from the guest: these samples are dropped
