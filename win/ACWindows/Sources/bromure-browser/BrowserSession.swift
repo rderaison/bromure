@@ -439,7 +439,26 @@ final class BrowserSession: @unchecked Sendable {
     // MARK: Stop
 
     func stop() async {
-        if let vm = machine { _ = await vm.stop(timeout: .seconds(10)) }
+        if let vm = machine {
+            // A profile that keeps its data: the guest powers off cleanly
+            // first (Chromium writes its files, the disk is unmounted). HCS's
+            // own shutdown request needs an agent this guest doesn't have.
+            if options.profile?.settings.persistent == true, lock.withLock({ inputFD >= 0 }) {
+                log("asking the guest to power off (its profile keeps data)")
+                send(\.inputFD, "p\n")
+                let t0 = Date()
+                // The first of: stopped, 20 s. (Not a task group: it would
+                // wait for waitUntilStopped, which can't be cancelled.)
+                let (race, result) = AsyncStream<Bool>.makeStream()
+                Task { _ = await vm.waitUntilStopped(); result.yield(true) }
+                Task { try? await Task.sleep(for: .seconds(20)); result.yield(false) }
+                var off = false
+                for await v in race { off = v; break }
+                log(off ? "the guest powered off in \(String(format: "%.1f", Date().timeIntervalSince(t0))) s"
+                        : "the guest didn't power off in 20 s; stopping it")
+            }
+            _ = await vm.stop(timeout: .seconds(10))
+        }
         if let gpu { bvgpu_destroy(gpu) }
         gpu = nil
         if let sound { log("sound: \(bvsnd_played_bytes(sound) / 1024) KiB played"); bvsnd_destroy(sound) }

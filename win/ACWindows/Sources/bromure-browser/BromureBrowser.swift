@@ -25,6 +25,11 @@ struct BromureBrowser: AsyncParsableCommand {
         var profile: String?
 
         func run() async throws {
+            // Running already (in the notification area): it opens the window.
+            if let running = Tray.running() {
+                Tray.forward(to: running, profile: profile)
+                return
+            }
             let app = BrowserApp(settings: BrowserSettings.load(), imageDir: image)
             try await app.run(profileName: profile)
         }

@@ -11,6 +11,9 @@ struct BrowserSettings: Codable {
     var height: UInt32 = 800
     /// Keep a VM booted for the next window (macOS's warm pool).
     var warmPool = true
+    /// Keep running in the notification area with no window open (macOS:
+    /// the app stays in the Dock).
+    var stayInTray = true
     // The settings a single-profile build kept here: the first profile
     // starts from them.
     var gpu: Bool?, clipboard: Bool?, audio: Bool?, canUpload: Bool?, canDownload: Bool?, microphone: Bool?
@@ -101,10 +104,14 @@ final class BrowserApp: @unchecked Sendable {
     private var doomed: Set<Foundation.UUID> = []
     private let store = ProfileStore.shared
     private let (finished, finish) = AsyncStream<Void>.makeStream()
+    private var tray: Tray?
+    private var quitting = false
 
-    /// Closes every window (the app then ends).
-    func closeAll() {
+    /// Closes every window and ends the app.
+    func quit() {
+        let none = lock.withLock { () -> Bool in quitting = true; return windows == 0 }
         for w in lock.withLock({ open }) { w.close() }
+        if none { finish.yield() }
     }
 
     init(settings: BrowserSettings, imageDir: String) {
@@ -126,19 +133,35 @@ final class BrowserApp: @unchecked Sendable {
         return o
     }
 
-    /// Runs until the last window closes.
+    private func profile(named n: String?) -> BrowserProfile? {
+        n.flatMap { n in store.all().first { $0.name.caseInsensitiveCompare(n) == .orderedSame } }
+    }
+
+    /// Runs until Quit (the tray's), or the last window closes when the app
+    /// doesn't stay in the tray.
     func run(profileName: String? = nil) async throws {
-        let first = profileName.flatMap { n in store.all().first { $0.name.caseInsensitiveCompare(n) == .orderedSame } }
-        try await openWindow(profile: first)
+        if settings.stayInTray {
+            let t = Tray()
+            t.onOpen = { [weak self] name in
+                guard let self else { return }
+                Task { try? await self.openWindow(profile: self.profile(named: name)) }
+            }
+            t.onQuit = { [weak self] in self?.quit() }
+            t.profiles = { [weak self] in self?.store.all().map(\.name) ?? [] }
+            t.start()
+            tray = t
+        }
+        try await openWindow(profile: profile(named: profileName))
         // Test hooks: a second window, then the end, after so many seconds.
         let env = ProcessInfo.processInfo.environment
         if let t = env["BROMURE_TEST_SECOND_WINDOW"].flatMap(Int.init) {
             Task { try? await Task.sleep(for: .seconds(t)); try? await self.openWindow() }
         }
         if let t = env["BROMURE_TEST_QUIT"].flatMap(Int.init) {
-            Task { try? await Task.sleep(for: .seconds(t)); self.closeAll() }
+            Task { try? await Task.sleep(for: .seconds(t)); self.quit() }
         }
         for await _ in finished { break }
+        tray?.stop()
         let spare = lock.withLock { () -> BrowserSession? in
             defer { warm = nil }
             return warm
@@ -383,7 +406,7 @@ final class BrowserApp: @unchecked Sendable {
                 store.deleteData(id)
             }
         }
-        if last { finish.yield() }
+        if last && (quitting || tray == nil) { finish.yield() }
     }
 
     /// Boots the next window's VM ahead (it waits for its config), for the

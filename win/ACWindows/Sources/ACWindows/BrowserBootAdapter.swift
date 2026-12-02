@@ -209,6 +209,16 @@ public enum BrowserBootAdapter {
                     emit(ev)
             elif p[0] == "r" and len(p) == 1:
                 release()
+            elif p[0] == "p" and len(p) == 1:
+                # A clean power-off (a kept profile's window closing): the
+                # browser writes its files, its disk is unmounted.
+                # Squid would hold the shutdown up for its shutdown_lifetime
+                # (30 s); it keeps nothing (as macOS's GPU browser does it).
+                # resilient-launch.sh would start it again: the launchers go
+                # first (what they run stays, for systemd to stop).
+                log("power off asked by the host")
+                subprocess.Popen(["/bin/sh", "-c", "pkill -9 -f [r]esilient-launch.sh; pkill -9 -x squid; "
+                                  "exec /usr/bin/systemctl poweroff"])
             else:
                 raise ValueError("bad command")
 
