@@ -2,6 +2,7 @@ import ACWindows
 import ArgumentParser
 import Foundation
 import SandboxEngine
+import WinSDK
 
 /// The Bromure (web) browser on Windows. For now: its guest image's bake
 /// (`image build`) and a session (`run`).
@@ -93,16 +94,22 @@ extension BromureBrowser {
         var pasteTest = false
 
         func run() async throws {
+            // Per-monitor DPI aware: the window's pixels are the display's,
+            // and the guest renders at the display's scale.
+            _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            let dpi = GetDpiForSystem()
+            let scale = max(1, Int((Double(dpi) / 96).rounded()))
             let id = String(UInt32.random(in: 0...UInt32.max), radix: 16)
             var o = BrowserSession.Options(imageDir: image, runDir: BrowserPaths.localAppData + "/bromure/s/" + id)
-            o.width = width
-            o.height = height
+            o.width = width * UInt32(scale)
+            o.height = height * UInt32(scale)
+            o.displayScale = scale
             o.url = url
             o.virgl = virgl
             o.clipboard = clipboard
             let session = BrowserSession(o)
             let (closed, closing) = AsyncStream<Void>.makeStream()
-            let window = BrowserWindow(session: session, title: "Bromure", width: width, height: height) {
+            let window = BrowserWindow(session: session, title: "Bromure", width: o.width, height: o.height) {
                 closing.yield()
             }
             session.window = window

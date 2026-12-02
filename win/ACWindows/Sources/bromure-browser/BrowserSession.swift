@@ -23,6 +23,8 @@ final class BrowserSession: @unchecked Sendable {
         var virgl = false
         /// Clipboard sharing (macOS's enableClipboardSharing: off unless asked).
         var clipboard = false
+        /// The guest's device scale (Windows' display scale, rounded: the guest takes whole numbers).
+        var displayScale = 1
         var verbose = false
     }
 
@@ -43,8 +45,10 @@ final class BrowserSession: @unchecked Sendable {
 
     init(_ options: Options) { self.options = options }
 
+    private let started = Date()
+
     func log(_ s: String) {
-        let line = "[session] \(s)\n"
+        let line = String(format: "[session %6.2fs] ", Date().timeIntervalSince(started)) + s + "\n"
         FileHandle.standardError.write(Data(line.utf8))
     }
 
@@ -134,7 +138,7 @@ final class BrowserSession: @unchecked Sendable {
             "currentTime": Int(Date().timeIntervalSince1970),
             "fileTransfer": false,
             "webcam": false,
-            "displayScale": 1,
+            "displayScale": options.displayScale,
         ]
         cfg["graphicsBackend"] = options.virgl ? "virgl" : "software"
         if let url = options.url { cfg["chromeURL"] = url }
@@ -296,7 +300,15 @@ final class BrowserSession: @unchecked Sendable {
         port?.close()
         sw?.stop()
         await passt?.close()
-        try? FileManager.default.removeItem(atPath: options.runDir + "/system.vhdx")
+        // The session leaves nothing behind: its disk, the boot files' copies,
+        // the logs (kept with BROMURE_KEEP_SESSION=1, for debugging).
+        if ProcessInfo.processInfo.environment["BROMURE_KEEP_SESSION"] != "1" {
+            for _ in 0..<20 {
+                try? FileManager.default.removeItem(atPath: options.runDir)
+                if !FileManager.default.fileExists(atPath: options.runDir) { break }
+                try? await Task.sleep(for: .milliseconds(250))  // HCS lets go of the files a moment after
+            }
+        }
     }
 }
 

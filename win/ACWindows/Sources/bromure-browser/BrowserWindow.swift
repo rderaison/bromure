@@ -194,6 +194,12 @@ final class BrowserWindow: @unchecked Sendable {
                 ownClipboardSequence = WindowsClipboard.set(text, owner: hwnd)
             }
             return 0
+        case WM_DPICHANGED:
+            // Moved to a display of another scale: the size Windows suggests.
+            if let r = UnsafePointer<RECT>(bitPattern: Int(lp))?.pointee {
+                SetWindowPos(hwnd, nil, r.left, r.top, r.right - r.left, r.bottom - r.top, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+            }
+            return 0
         case WM_KILLFOCUS:
             session?.releaseKeys()
             return 0
