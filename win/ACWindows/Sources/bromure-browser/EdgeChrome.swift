@@ -16,16 +16,18 @@ final class EdgeChrome {
     // Geometry, in DIPs (Edge's).
     static let stripHeight = 40.0, toolbarHeight = 44.0
     static var height: Double { stripHeight + toolbarHeight }
+    /// The page card's inset from the window's edges and its corners (DIPs).
+    static let cardInset = 4.0, cardRadius = 8.0
 
     struct Palette {
         let frame, frameInactive, tab, hoverTab, text, textInactive, secondary, separator, pill, pillBorder, pillFocused,
             focusRing, buttonHover, closeHover, toolbarLine, tabActions: UInt32
-        // Sampled from Edge (light: its default blue frame; dark: its dark theme).
-        static let light = Palette(frame: 0xFFD3E3FD, frameInactive: 0xFFE9EFF8, tab: 0xFFFFFFFF, hoverTab: 0xFFE4EDFD,
-                                   text: 0xFF1B1B1B, textInactive: 0xFF3B3B3B, secondary: 0xFF5C5C5C, separator: 0xFF9FB2CF,
-                                   pill: 0xFFFFFFFF, pillBorder: 0xFFD1D1D1, pillFocused: 0xFFFFFFFF, focusRing: 0xFF0F6CBD,
-                                   buttonHover: 0xFFEBEBEB, closeHover: 0xFFC42B1C, toolbarLine: 0xFFE8E8E8,
-                                   tabActions: 0xFFEDF4FE)
+        // Sampled from Edge (light: its current neutral frame; dark: its dark theme).
+        static let light = Palette(frame: 0xFFE3E3E3, frameInactive: 0xFFF0F0F0, tab: 0xFFFFFFFF, hoverTab: 0xFFEDEDED,
+                                   text: 0xFF262320, textInactive: 0xFF3B3B3B, secondary: 0xFF5C5957, separator: 0xFFB8B8B8,
+                                   pill: 0xFFFFFFFF, pillBorder: 0xFFE0E0E0, pillFocused: 0xFFFFFFFF, focusRing: 0xFF0F6CBD,
+                                   buttonHover: 0xFFF0F0F0, closeHover: 0xFFC42B1C, toolbarLine: 0xFFDEDEDE,
+                                   tabActions: 0xFFFFFFFF)
         static let dark = Palette(frame: 0xFF1C1C1C, frameInactive: 0xFF202020, tab: 0xFF2F2F2F, hoverTab: 0xFF292929,
                                   text: 0xFFFFFFFF, textInactive: 0xFFD0D0D0, secondary: 0xFFC5C5C5, separator: 0xFF4A4A4A,
                                   pill: 0xFF1F1F1F, pillBorder: 0xFF474747, pillFocused: 0xFF1F1F1F, focusRing: 0xFF4CC2FF,
@@ -34,7 +36,7 @@ final class EdgeChrome {
     }
 
     enum Part: Equatable {
-        case none, profile, siteInfo, vpn, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
+        case none, profile, favorites, siteInfo, vpn, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
     }
 
     /// An item of a menu the app fills (a disabled one is a heading; an
@@ -64,7 +66,7 @@ final class EdgeChrome {
     private(set) var tabs: [GuestTab] = []
     private var hadTabs = false
     private var tabRects: [(id: String, tab: RECT, close: RECT)] = []
-    private var tabActionsRect = RECT(), profileRect = RECT()
+    private var tabActionsRect = RECT(), profileRect = RECT(), favoritesRect = RECT()
     private var newTabRect = RECT(), backRect = RECT(), forwardRect = RECT(), refreshRect = RECT(), moreRect = RECT()
     private var pillRect = RECT(), minRect = RECT(), maxRect = RECT(), closeRect = RECT(), siteRect = RECT()
     private var hover: Part = .none
@@ -238,7 +240,12 @@ final class EdgeChrome {
         var r = RECT()
         GetClientRect(frame, &r)
         let cw = r.right, ch = r.bottom, top = height
-        MoveWindow(view, 0, top, cw, max(1, ch - top), true)
+        // Edge's page card: inset a little, round corners, a hairline around it.
+        let m = px(Self.cardInset)
+        let vw = max(1, cw - 2 * m), vh = max(1, ch - top - m)
+        MoveWindow(view, m, top, vw, vh, true)
+        let rr = px(Self.cardRadius) * 2
+        SetWindowRgn(view, CreateRoundRectRgn(0, 0, vw + 1, vh + 1, rr, rr), true)
         let strip = px(Self.stripHeight)
         // Caption buttons: Edge's (46 x the strip).
         let bw = px(46)
@@ -251,8 +258,11 @@ final class EdgeChrome {
         forwardRect = RECT(left: backRect.right + g, top: y, right: backRect.right + g + b, bottom: y + b)
         refreshRect = RECT(left: forwardRect.right + g, top: y, right: forwardRect.right + g + b, bottom: y + b)
         moreRect = RECT(left: cw - px(8) - b, top: y, right: cw - px(8), bottom: y + b)
-        vpnRect = vpnState == nil ? RECT() : RECT(left: moreRect.left - g - b, top: y, right: moreRect.left - g, bottom: y + b)
-        let rightEdge = vpnState == nil ? moreRect.left : vpnRect.left
+        profileRect = profile == nil ? RECT() : RECT(left: moreRect.left - g - b, top: y, right: moreRect.left - g, bottom: y + b)
+        let afterProfile = profile == nil ? moreRect.left : profileRect.left
+        favoritesRect = RECT(left: afterProfile - g - b, top: y, right: afterProfile - g, bottom: y + b)
+        vpnRect = vpnState == nil ? RECT() : RECT(left: favoritesRect.left - g - b, top: y, right: favoritesRect.left - g, bottom: y + b)
+        let rightEdge = vpnState == nil ? favoritesRect.left : vpnRect.left
         let ph = px(32), py = strip + (px(Self.toolbarHeight) - ph) / 2
         pillRect = RECT(left: refreshRect.right + px(10), top: py, right: rightEdge - px(10), bottom: py + ph)
         siteRect = RECT(left: pillRect.left + px(6), top: pillRect.top + px(4), right: pillRect.left + px(32), bottom: pillRect.bottom - px(4))
@@ -264,15 +274,10 @@ final class EdgeChrome {
 
     private func layoutTabs(width: Int32) {
         let n = Int32(max(tabs.count, 1))
-        // Edge's profile button, its tab actions button, then the tabs.
+        // Edge's tab actions button, then the tabs (its profile button is
+        // on the toolbar's right now).
         let ts = px(28), tsy = px(6)
-        var x0 = px(8)
-        if profile != nil {
-            profileRect = RECT(left: x0, top: tsy, right: x0 + ts, bottom: tsy + ts)
-            x0 = profileRect.right + px(4)
-        } else {
-            profileRect = RECT()
-        }
+        let x0 = px(8)
         tabActionsRect = RECT(left: x0, top: tsy, right: x0 + ts, bottom: tsy + ts)
         let left = tabActionsRect.right + px(8), right = minRect.left - px(40)  // room to drag the window
         let newW = px(36)
@@ -335,7 +340,6 @@ final class EdgeChrome {
         // The title bar (the tab strip), the toolbar under it.
         fillRect(dc, RECT(left: 0, top: 0, right: cw, bottom: strip), active ? p.frame : p.frameInactive)
         fillRect(dc, RECT(left: 0, top: strip, right: cw, bottom: h), p.tab)
-        fillRect(dc, RECT(left: 0, top: h - 1, right: cw, bottom: h), p.toolbarLine)
         // Tabs: the active one joins the toolbar; hovered ones get a soft
         // background; separators between the others.
         let activeIndex = tabs.firstIndex(where: \.active)
@@ -378,7 +382,7 @@ final class EdgeChrome {
             }
         }
         if let badge = profile {
-            if hover == .profile { round(dc, profileRect, 6, p.hoverTab) }
+            if hover == .profile { round(dc, profileRect, 4, p.buttonHover) }
             let d = px(20), r = profileRect
             let a = RECT(left: r.left + (r.right - r.left - d) / 2, top: r.top + (r.bottom - r.top - d) / 2,
                          right: r.left + (r.right - r.left - d) / 2 + d, bottom: r.top + (r.bottom - r.top - d) / 2 + d)
@@ -401,7 +405,7 @@ final class EdgeChrome {
         // Toolbar buttons.
         let activeTab = activeIndex.map { tabs[$0] }
         for (part, r, code) in [(Part.back, backRect, UInt16(0xE72B)), (.forward, forwardRect, 0xE72A),
-                                (.refresh, refreshRect, 0xE72C), (.more, moreRect, 0xE712)] {
+                                (.refresh, refreshRect, 0xE72C), (.favorites, favoritesRect, 0xE728), (.more, moreRect, 0xE712)] {
             if hover == part { round(dc, r, 4, p.buttonHover) }
             glyph(dc, code, r, p.text)
         }
@@ -424,6 +428,15 @@ final class EdgeChrome {
         let lockRect = RECT(left: pillRect.left + px(8), top: pillRect.top, right: pillRect.left + px(32), bottom: pillRect.bottom)
         glyph(dc, secure ? 0xE72E /* Lock */ : 0xE946 /* Info */, lockRect, p.secondary, small: true)
         BitBlt(screen, 0, 0, cw, h, dc, 0, 0, SRCCOPY)
+        // Around the page card: the toolbar's colour, and the card's hairline.
+        let m = px(Self.cardInset)
+        if cr.bottom > h {
+            fillRect(screen, RECT(left: 0, top: h, right: m, bottom: cr.bottom), p.tab)
+            fillRect(screen, RECT(left: cw - m, top: h, right: cw, bottom: cr.bottom), p.tab)
+            fillRect(screen, RECT(left: 0, top: cr.bottom - m, right: cw, bottom: cr.bottom), p.tab)
+            bromure_fill_round_rect(screen, Float(m - 1), Float(h - 1), Float(cw - 2 * m + 2), Float(cr.bottom - h - m + 2),
+                                    Float(Self.cardRadius * scale), 0, p.toolbarLine, 1)
+        }
         SelectObject(dc, oldBmp)
         DeleteObject(bmp)
         DeleteDC(dc)
@@ -457,6 +470,7 @@ final class EdgeChrome {
         if inside(newTabRect, x, y) { return .newTab }
         if inside(tabActionsRect, x, y) { return .tabActions }
         if inside(profileRect, x, y) { return .profile }
+        if inside(favoritesRect, x, y) { return .favorites }
         if inside(backRect, x, y) { return .back }
         if inside(forwardRect, x, y) { return .forward }
         if inside(refreshRect, x, y) { return .refresh }
@@ -627,8 +641,10 @@ final class EdgeChrome {
         case .vpn where !middle: onVPN?()
         case .siteInfo where !middle: showCertificate()
         case .tabActions where !middle: showTabsMenu()
+        case .favorites where !middle: showFavorites()
         case .profile where !middle:
-            popup(profileMenu?() ?? [], base: 1000, x: profileRect.left, y: profileRect.bottom, right: false)
+            // Under the button, right-aligned (it's at the toolbar's right, as Edge's).
+            popup(profileMenu?() ?? [], base: 1000, x: profileRect.right, y: profileRect.bottom, right: true)
         default: break
         }
     }
@@ -670,6 +686,12 @@ final class EdgeChrome {
         settingAddress = false
     }
 
+    /// A URL as Edge's address field shows it: a site's root without its slash.
+    static func displayURL(_ url: String) -> String {
+        guard let u = URL(string: url), u.path == "/", u.query == nil, u.fragment == nil, url.hasSuffix("/") else { return url }
+        return String(url.dropLast())
+    }
+
     /// What was typed, as a URL: as it is with a scheme, https:// for what
     /// looks like a host, else a search.
     static func normalizedURL(_ raw: String) -> String {
@@ -684,7 +706,7 @@ final class EdgeChrome {
     private func showActiveURL(force: Bool) {
         guard force || GetFocus() != edit else { return }
         let url = tabs.first(where: \.active)?.url ?? ""
-        setAddress(url == "about:blank" ? "" : url)
+        setAddress(url == "about:blank" ? "" : Self.displayURL(url))
     }
 
     /// The tabs from the guest changed.

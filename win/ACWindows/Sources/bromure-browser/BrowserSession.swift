@@ -43,7 +43,9 @@ final class BrowserSession: @unchecked Sendable {
         /// `chromeInset` rows of the guest's display).
         var nativeChrome = true
         /// macOS's VMConfig.nativeChromeCSSHeight, in device pixels.
-        var chromeInset: UInt32 { nativeChrome ? UInt32((86 * displayScale).rounded()) : 0 }
+        /// 87 CSS px: Chromium's toolbar is 86, then a separator row and a
+        /// dark row (at 1.5: rows 129 and 130) before the page.
+        var chromeInset: UInt32 { nativeChrome ? UInt32((87 * displayScale).rounded(.up)) : 0 }
         /// Booted ahead of its window (the app's warm VM): its config waits
         /// for claim(), as macOS's VMPool hands a pre-booted VM its profile.
         var warm = false
