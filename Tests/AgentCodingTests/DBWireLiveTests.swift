@@ -12,8 +12,9 @@ import Testing
 /// two rows) and MySQL on 127.0.0.1:53306 (user app / mysql-real-pw, table
 /// appdb.t with two rows).
 @Suite("Database wire proxy: live servers", .serialized,
-       .enabled(if: ProcessInfo.processInfo.environment["BROMURE_DBWIRE_LIVE"] != nil))
+       .enabled(if: DBWireTestGates.runsLocal(ProcessInfo.processInfo.environment)))
 struct DBWireLiveTests {
+    /// The local suite's directory: its clients and its servers' certificates.
     static let dir = ProcessInfo.processInfo.environment["BROMURE_DBWIRE_LIVE"] ?? ""
 
     /// A local listener that hands each connection to a `DBWireProxy`.
@@ -360,4 +361,53 @@ import CommonCrypto
 @discardableResult
 private func CC_SHA256_shim(_ data: UnsafeRawPointer?, _ len: Int, _ md: UnsafeMutablePointer<UInt8>) -> UnsafeMutablePointer<UInt8>? {
     CC_SHA256(data, CC_LONG(len), md)
+}
+
+/// Which live database suites run, from the environment. Each suite has its
+/// own switch: the remote matrix (`BROMURE_DBWIRE_TARGETS`) needs only the
+/// client binaries (`BROMURE_DBWIRE_CLIENTS`), not the local servers the
+/// local suite (`BROMURE_DBWIRE_LIVE`) talks to.
+enum DBWireTestGates {
+    /// The local-server suite: `BROMURE_DBWIRE_LIVE` names the directory
+    /// with the clients and the local servers' certificates.
+    static func runsLocal(_ env: [String: String]) -> Bool {
+        env["BROMURE_DBWIRE_LIVE"] != nil
+    }
+    /// The remote matrix: a targets file, and somewhere to find the clients.
+    static func runsRemote(_ env: [String: String]) -> Bool {
+        env["BROMURE_DBWIRE_TARGETS"] != nil && !clientDir(env).isEmpty
+    }
+    /// Where `pgc/bin/psql` and `my/bin/mysql` are: `BROMURE_DBWIRE_CLIENTS`,
+    /// else the local suite's directory.
+    static func clientDir(_ env: [String: String]) -> String {
+        env["BROMURE_DBWIRE_CLIENTS"] ?? env["BROMURE_DBWIRE_LIVE"] ?? ""
+    }
+}
+
+@Suite("Database wire proxy: live test switches")
+struct DBWireTestGateTests {
+    @Test("a remote-only run doesn't start the local-server suite")
+    func remoteOnly() {
+        let env = ["BROMURE_DBWIRE_TARGETS": "/t.json", "BROMURE_DBWIRE_CLIENTS": "/clients"]
+        #expect(DBWireTestGates.runsRemote(env))
+        #expect(!DBWireTestGates.runsLocal(env))
+        #expect(DBWireTestGates.clientDir(env) == "/clients")
+    }
+
+    @Test("each suite runs on its own switch, and nothing runs by default")
+    func switches() {
+        #expect(!DBWireTestGates.runsLocal([:]) && !DBWireTestGates.runsRemote([:]))
+        let local = ["BROMURE_DBWIRE_LIVE": "/dir"]
+        #expect(DBWireTestGates.runsLocal(local) && !DBWireTestGates.runsRemote(local))
+        // Both asked for: both run; the remote matrix may reuse the local clients.
+        let both = ["BROMURE_DBWIRE_LIVE": "/dir", "BROMURE_DBWIRE_TARGETS": "/t.json"]
+        #expect(DBWireTestGates.runsLocal(both) && DBWireTestGates.runsRemote(both))
+        #expect(DBWireTestGates.clientDir(both) == "/dir")
+        // Both, with the remote clients elsewhere: each suite keeps its tree.
+        let apart = ["BROMURE_DBWIRE_LIVE": "/dir", "BROMURE_DBWIRE_TARGETS": "/t.json",
+                     "BROMURE_DBWIRE_CLIENTS": "/clients"]
+        #expect(DBWireTestGates.runsLocal(apart) && DBWireTestGates.clientDir(apart) == "/clients")
+        // A targets file and no clients anywhere: nothing to run it with.
+        #expect(!DBWireTestGates.runsRemote(["BROMURE_DBWIRE_TARGETS": "/t.json"]))
+    }
 }

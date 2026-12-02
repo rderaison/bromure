@@ -4,8 +4,10 @@ import Testing
 
 /// The database proxy against a matrix of real servers (versions, auth
 /// plugins, TLS on/off). Off unless `BROMURE_DBWIRE_TARGETS` names a JSON
-/// file listing them and `BROMURE_DBWIRE_LIVE` names the directory with the
-/// `psql` / `mysql` clients (see `DBWireLiveTests`). Each target:
+/// file listing them and `BROMURE_DBWIRE_CLIENTS` names the directory with
+/// the `psql` / `mysql` clients (`pgc/bin`, `my/bin`). It doesn't need the
+/// local servers: without `BROMURE_DBWIRE_LIVE`, `DBWireLiveTests` stays off
+/// (`BROMURE_DBWIRE_LIVE` alone also locates the clients). Each target:
 ///   {"name", "engine": "postgres"|"mysql", "host", "port", "user", "password",
 ///    "tls": "required"|"preferred"|"disabled", "pin": "<sha256 hex, colons ok>",
 ///    "flushAs": "root:<password>" (optional: FLUSH PRIVILEGES first, forcing
@@ -15,8 +17,7 @@ import Testing
 /// a k8s load balancer, the first TLS handshake after ~15 s idle is cut by
 /// the path (the stock `mysql` client fails the same way).
 @Suite("Database wire proxy: remote server matrix", .serialized,
-       .enabled(if: ProcessInfo.processInfo.environment["BROMURE_DBWIRE_TARGETS"] != nil
-                && ProcessInfo.processInfo.environment["BROMURE_DBWIRE_LIVE"] != nil))
+       .enabled(if: DBWireTestGates.runsRemote(ProcessInfo.processInfo.environment)))
 struct DBWireRemoteTests {
     struct Target: Codable, Sendable, CustomStringConvertible {
         var name: String, engine: String, host: String, port: Int, user: String, password: String
@@ -33,7 +34,7 @@ struct DBWireRemoteTests {
               let data = FileManager.default.contents(atPath: path) else { return [] }
         return (try? JSONDecoder().decode([Target].self, from: data)) ?? []
     }()
-    static let dir = DBWireLiveTests.dir
+    static let dir = DBWireTestGates.clientDir(ProcessInfo.processInfo.environment)
     static let fake = "brm-db-remotematrixfakepassword"
 
     func harness(_ t: Target, mode: GuardrailsPolicy.Mode) throws -> DBWireLiveTests.Harness {
