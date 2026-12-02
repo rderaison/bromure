@@ -3,7 +3,7 @@
 // CORS, the `bromure-client://` deep link (enrollment), file saves, window controls.
 // The renderer is the exact same bundle the hosted app serves.
 
-import { app, BrowserWindow, ipcMain, shell, dialog, net as enet, protocol, session } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, net as enet, protocol, session } from 'electron';
 import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -16,6 +16,7 @@ import { closeGracefully } from './sockClose';
 import { documents, heldEvents, resumeTable } from './tcpEvents';
 import { acceptedFlow, type AcceptedFlow } from './acceptedFlow';
 import { SaveStreams } from './saveStreams';
+import { DragFiles } from './dragFiles';
 import { check as checkUpdate, downloadVerified as downloadUpdate, feedURL, FIRST_CHECK_MS, CHECK_EVERY_MS, type Fetch, type Release } from './updater';
 import { sweepDownloads, SWEEP_AFTER_MS } from './updater';
 
@@ -267,6 +268,7 @@ function release(owner: number | undefined) {
   if (owner === undefined) return;
   accepted.dropOwner(owner);
   saves.release(owner);
+  drags.release(owner);
   for (const [id, x] of sockets) if (x.owner === owner) { x.s.destroy(); sockets.delete(id); flowsAccepted.delete(id); }
   for (const [lid, l] of listeners) if (l.owner === owner) { l.srv.close(); listeners.delete(lid); }
 }
@@ -284,6 +286,20 @@ ipcMain.handle('save:open', async (e, name: string) => {
 ipcMain.handle('save:write', (e, id: number, data: Uint8Array) => saves.write(docs.of(e.sender.id), id, data));
 ipcMain.handle('save:close', (e, id: number) => saves.close(docs.of(e.sender.id), id));
 ipcMain.handle('save:abort', (e, id: number) => saves.abort(docs.of(e.sender.id), id));
+// Dragging a file out (dragFiles.ts): the renderer downloads it into a
+// private copy, then the drag starts from that copy.
+const drags = new DragFiles(app.getPath('temp'));
+ipcMain.handle('drag:open', (e, name: string) => { ownSockets(e.sender); return drags.open(docs.of(e.sender.id), name); });
+ipcMain.handle('drag:write', (e, id: number, data: Uint8Array) => drags.write(docs.of(e.sender.id), id, data));
+ipcMain.handle('drag:close', (e, id: number) => drags.close(docs.of(e.sender.id), id));
+ipcMain.handle('drag:abort', (e, id: number) => drags.abort(docs.of(e.sender.id), id));
+ipcMain.handle('drag:start', async (e, id: number) => {
+  const file = drags.started(docs.of(e.sender.id), id);
+  // The system's icon for the file's type; the app's when it has none.
+  let icon = await app.getFileIcon(file, { size: 'normal' }).catch(() => null);
+  if (!icon || icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, '..', 'build', 'icon.png')).resize({ width: 32, height: 32 });
+  if (!e.sender.isDestroyed()) e.sender.startDrag({ file, icon });
+});
 ipcMain.on('tcp:reset', e => { ownSockets(e.sender); release(docs.reset(e.sender.id)); });
 /** Registered once per webContents. */
 const owners = new WeakSet<Electron.WebContents>();
@@ -465,6 +481,7 @@ async function checkForUpdates(manual: boolean) {
 ipcMain.on('update:check', () => { checkForUpdates(true); });
 
 app.whenReady().then(() => {
+  drags.sweep();
   if (!PRIMARY) return;
   stampStartMenuShortcut();
   // Serve the bundle from app:// (a real origin: IndexedDB/WebCrypto persist,
@@ -497,5 +514,5 @@ app.whenReady().then(() => {
 // Linux network tunnel (electron/tunnel.ts): torn down with the app.
 if (PRIMARY && !SHOT) setupTunnel(() => mainWindow);
 if (PRIMARY) setupBrowser(() => mainWindow);
-app.on('will-quit', () => { stopTunnel(); stopBrowser(); });
+app.on('will-quit', () => { stopTunnel(); stopBrowser(); drags.clear(); });
 app.on('window-all-closed', () => app.quit());

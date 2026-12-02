@@ -5,10 +5,11 @@
 // guest file service (`POST /vms/<id>/file`: read / write / mkdir / untar).
 
 import type { RemoteHost } from '../../core/remote/host';
-import { openSaveSink, type SaveSink } from '../../platform';
+import { openSaveSink, type SaveSink, type DragOutBridge } from '../../platform';
 import { RepoGitPrograms, shellQuote as q, b64ToBytes, bytesToB64, decodeUTF8, joinPath, safeRelativePath, dirname, lastPathComponent, fileBytes } from './util';
 import { tarGzStream, type TarEntry } from './tar';
 import { writeGuestFile, replaceGuestFile } from '../../core/remote/chunkedWrite';
+import { chunkedDownload, chunkFromReply, DownloadCancelled } from '../../core/remote/chunkedDownload';
 
 /** One guest file operation (op, timeout s) → the guest's answer. */
 type FileOp = (op: Record<string, unknown>, timeout?: number) => Promise<any>;
@@ -302,22 +303,28 @@ export class FileExplorerModel {
 
   // ── transfers ──────────────────────────────────────────────────────────
 
-  /** Read a guest file in CHUNKs, each handed to `onChunk` as it arrives
-   *  (awaited: one chunk in flight). Stops at EOF, or with false once more
-   *  than `cap` bytes came. */
+  /** Read a guest file in CHUNKs, `parallel` reads in flight, each chunk
+   *  handed to `onChunk` in file order (chunkedDownload.ts). Stops at EOF, or
+   *  with false once the file is known to be more than `cap` bytes. */
   private async readChunks(ops: FileOp, guestPath: string, onChunk: (data: Uint8Array) => void | Promise<void>,
-                           cap = Infinity, progress?: (n: number) => void): Promise<boolean> {
-    let offset = 0;
-    for (;;) {
-      const r = await ops({ op: 'read', path: guestPath, offset, length: CHUNK }, 60);
-      const data = b64ToBytes(r?.data ?? '');
-      offset += data.length;
-      if (offset > cap) return false;
-      await onChunk(data);
-      progress?.(offset);
-      const eof = r?.eof === true || r?.eof === 1 || data.length === 0;
-      if (eof) return true;
+                           cap = Infinity, progress?: (n: number) => void, cancelled?: () => boolean): Promise<boolean> {
+    let over = false;
+    try {
+      await chunkedDownload({
+        chunk: CHUNK,
+        read: async (offset, length) => chunkFromReply(await ops({ op: 'read', path: guestPath, offset, length }, 60), b64ToBytes),
+        write: onChunk,
+        progress: (n, total) => {
+          if (n > cap || (total ?? 0) > cap) { over = true; throw new DownloadCancelled(); }
+          progress?.(n);
+        },
+        cancelled,
+      });
+    } catch (e) {
+      if (over) return false;
+      throw e;
     }
+    return true;
   }
 
   /** The whole file, for a bounded preview; null past `cap` bytes. */
@@ -355,6 +362,34 @@ export class FileExplorerModel {
     } catch (e: any) {
       if (sink) await sink.abort().catch(() => {});
       this.loadError = e?.message ?? String(e); this.transferText = null; this.emit();
+    }
+  }
+
+  /** Drag a file out (desktop app): download it into a local copy, then
+   *  start the system drag from that copy (electron/dragFiles.ts). The drag
+   *  can only start while the button is still held: let go first, and the
+   *  download stops. */
+  async dragOut(relPath: string, bridge: DragOutBridge, released: () => boolean) {
+    if (!this.root || !this.profileID) return;
+    const name = lastPathComponent(relPath);
+    const ops = this.transferOps(this.profileID);
+    const source = joinPath(this.root, relPath);
+    let id: number | null = null;
+    try {
+      const drag = id = await bridge.open(name);
+      await this.readChunks(ops, source, d => bridge.write(drag, d), Infinity, n => {
+        this.transferText = `Copying ${name} out… ${fileBytes(n)}`; this.emit();
+      }, released);
+      await bridge.close(drag);
+      if (released()) throw new DownloadCancelled();
+      this.transferText = null; this.emit();
+      await bridge.start(drag);
+    } catch (e: any) {
+      if (id != null) await bridge.abort(id).catch(() => {});
+      this.loadError = e instanceof DownloadCancelled
+        ? `“${name}” was let go before it was copied: hold it until the drag starts, or use Save to Downloads.`
+        : e?.message ?? String(e);
+      this.transferText = null; this.emit();
     }
   }
 
