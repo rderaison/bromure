@@ -458,6 +458,7 @@ struct WireSessionRegistryTests {
                         swaps: [], leaks: [], bodyStored: false, wire: wire)
         }
         #expect(rec("/*").titleAddress == "https://h.example.com/*")
+        #expect(rec("/x", wire: "").titleAddress == "https://h.example.com/x")   // as the web client reads it
         #expect(rec("/* app */ SELECT 1", wire: "postgres").titleAddress == "h.example.com:5432  /* app */ SELECT 1")
         let back = try JSONDecoder().decode(TraceRecord.self, from: JSONEncoder().encode(rec("SELECT 1", wire: "mysql")))
         #expect(back.wire == "mysql")

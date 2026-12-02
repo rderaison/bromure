@@ -133,7 +133,7 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
     /// The address the inspector's title shows: an HTTP exchange's URL, or a
     /// database statement as `host:port  SQL`.
     public var titleAddress: String {
-        wire != nil ? "\(host):\(port)  \(path)" : "https://\(host)\(path)"
+        wire?.isEmpty == false ? "\(host):\(port)  \(path)" : "https://\(host)\(path)"
     }
 
     public init(id: UUID = UUID(), sessionID: UUID, profileID: UUID,
