@@ -25,6 +25,8 @@ interface TraceRecord {
   host: string; port: number; method: string; path: string; statusCode: number;
   requestBytes: number; responseBytes: number; latencyMs: number;
   swaps: SwapEntry[]; leaks: LeakEntry[]; bodyStored: boolean; isConversation: boolean; servedBy?: string;
+  /** A database proxy statement's protocol (`postgres`, `mysql`); absent for HTTP. */
+  wire?: string;
 }
 
 function decodeRecord(d: any): TraceRecord | null {
@@ -37,6 +39,7 @@ function decodeRecord(d: any): TraceRecord | null {
     responseBytes: d.responseBytes ?? 0, latencyMs: d.latencyMs ?? 0,
     swaps: Array.isArray(d.swaps) ? d.swaps : [], leaks: Array.isArray(d.leaks) ? d.leaks : [],
     bodyStored: !!d.bodyStored, isConversation: !!d.isConversation, servedBy: d.servedBy,
+    wire: typeof d.wire === 'string' && d.wire ? d.wire : undefined,
   };
 }
 

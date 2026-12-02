@@ -75,10 +75,18 @@ describe('Postgres / MySQL endpoints', () => {
 
 describe('trace records from the database proxy', () => {
   it('show host:port and the SQL, not an https:// URL', () => {
-    expect(traceTitleURL({ host: 'db.example.com', port: 5432, path: 'SELECT * FROM users WHERE id = $1' }))
+    expect(traceTitleURL({ host: 'db.example.com', port: 5432, path: 'SELECT * FROM users WHERE id = $1', wire: 'postgres' }))
       .toBe('db.example.com:5432  SELECT * FROM users WHERE id = $1');
     expect(traceTitleURL({ host: 'api.example.com', port: 443, path: '/v1/x?y=1' })).toBe('https://api.example.com/v1/x?y=1');
-    expect(traceTitleURL({ host: 'db', port: 3306, path: '/* app:report */ SELECT 1' })).toBe('db:3306  /* app:report */ SELECT 1');
+    expect(traceTitleURL({ host: 'db', port: 3306, path: '/* app:report */ SELECT 1', wire: 'mysql' })).toBe('db:3306  /* app:report */ SELECT 1');
+  });
+
+  // Regression: the kind was guessed from the path, and an HTTP request to
+  // a path starting with /* (GET /*) read as a database statement.
+  it('take the kind from the record, not the path text', () => {
+    expect(traceTitleURL({ host: 'api.example.com', port: 443, path: '/*' })).toBe('https://api.example.com/*');
+    expect(traceTitleURL({ host: 'api.example.com', port: 443, path: '/*/items' })).toBe('https://api.example.com/*/items');
+    expect(traceTitleURL({ host: 'db', port: 5432, path: '/ not a path', wire: 'postgres' })).toBe('db:5432  / not a path');
   });
 });
 

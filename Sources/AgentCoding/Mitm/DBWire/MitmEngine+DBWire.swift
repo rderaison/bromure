@@ -76,7 +76,7 @@ extension MitmEngine {
                     path: String(oneLine.prefix(500)),
                     statusCode: refusal == nil ? 200 : 403,
                     requestBytes: sql.utf8.count, responseBytes: 0, latencyMs: 0,
-                    swaps: [], leaks: [], bodyStored: body != nil)
+                    swaps: [], leaks: [], bodyStored: body != nil, wire: route.engine.rawValue)
                 traceStore.record(rec, requestBody: body, responseBody: nil)
             },
             emit: { type, data in

@@ -124,6 +124,17 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
     /// `"cloud"` or `"local-<model>"`. nil for non-LLM hosts and for
     /// records written before routing existed. Surfaced in the trace CLI.
     public let servedBy: String?
+    /// The database protocol of a statement the database proxy recorded
+    /// (`"postgres"`, `"mysql"`); nil for an HTTP exchange. Such a record
+    /// carries the SQL statement as its `path` — this, not the path's text,
+    /// says which it is (a request to `/*` is still HTTP).
+    public let wire: String?
+
+    /// The address the inspector's title shows: an HTTP exchange's URL, or a
+    /// database statement as `host:port  SQL`.
+    public var titleAddress: String {
+        wire?.isEmpty == false ? "\(host):\(port)  \(path)" : "https://\(host)\(path)"
+    }
 
     public init(id: UUID = UUID(), sessionID: UUID, profileID: UUID,
                 timestamp: Date = Date(), host: String, port: Int,
@@ -131,7 +142,7 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
                 requestBytes: Int, responseBytes: Int, latencyMs: Double,
                 swaps: [SwapEntry], leaks: [LeakEntry],
                 bodyStored: Bool, isConversation: Bool = false,
-                servedBy: String? = nil) {
+                servedBy: String? = nil, wire: String? = nil) {
         self.id = id
         self.sessionID = sessionID
         self.profileID = profileID
@@ -149,12 +160,13 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
         self.bodyStored = bodyStored
         self.isConversation = isConversation
         self.servedBy = servedBy
+        self.wire = wire
     }
 
     enum CodingKeys: String, CodingKey {
         case id, sessionID, profileID, timestamp, host, port, method, path
         case statusCode, requestBytes, responseBytes, latencyMs
-        case swaps, leaks, bodyStored, isConversation, servedBy
+        case swaps, leaks, bodyStored, isConversation, servedBy, wire
     }
 
     public init(from decoder: Decoder) throws {
@@ -177,6 +189,7 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
         // Default false: pre-flag JSONL records won't have it.
         isConversation = try c.decodeIfPresent(Bool.self, forKey: .isConversation) ?? false
         servedBy = try c.decodeIfPresent(String.self, forKey: .servedBy)
+        wire = try c.decodeIfPresent(String.self, forKey: .wire)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -198,6 +211,7 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
         try c.encode(bodyStored, forKey: .bodyStored)
         if isConversation { try c.encode(isConversation, forKey: .isConversation) }
         try c.encodeIfPresent(servedBy, forKey: .servedBy)
+        try c.encodeIfPresent(wire, forKey: .wire)
     }
 }
 
