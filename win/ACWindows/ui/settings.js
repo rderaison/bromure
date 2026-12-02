@@ -274,8 +274,10 @@ function performance_() {
   return [
     ...pageHeader("Performance", "Control how the browser uses your PC’s hardware"),
     toggleCard("GPU Acceleration", "Uses your PC’s graphics card to make web pages render faster. Turn this off if you notice visual glitches or display problems.", "settings.enableGPU"),
+    // macOS's Metal Renderer; on Windows the GPU path is VirGL (the same profile setting).
+    toggleCard("VirGL Renderer", "Draws pages with your PC’s graphics card through VirGL (OpenGL), and lets it decode H.264 video. Applies to new windows. Turn this off if pages draw incorrectly.", "settings.enableMetalRenderer", { disabled: !gpu }),
     toggleCard("WebGL", "Lets websites display 3D graphics and interactive content. Required by some games, maps, and data visualizations.", "settings.enableWebGL", { disabled: !gpu }),
-    toggleCard("Hardware Video Decoding", "Decodes video with your PC’s graphics card, which uses less CPU. Turn this off if videos go black or stop playing.", "settings.hardwareVideoDecode", { disabled: !gpu }),
+    toggleCard("Hardware Video Decoding", "Decodes video with your PC’s graphics card, which uses less CPU. Turn this off if videos go black or stop playing.", "settings.hardwareVideoDecode", { disabled: !gpu || !st().enableMetalRenderer }),
     toggleCard("Zero-Copy Rasterization", "Reduces memory copies during page rendering. Improves performance on most systems.", "settings.enableZeroCopy"),
     toggleCard("Smooth Scrolling", "Animates mouse-wheel scrolling for a smoother feel. Touchpad scrolling always follows your fingers exactly.", "settings.enableSmoothScrolling"),
     toggleCard("Strict Site Isolation", "Runs every website in its own process, which protects sites from each other but costs a lot of memory on ad-heavy pages (dozens of processes for one tab). Off keeps a separate process only for sites you sign in to.", "settings.strictSiteIsolation"),
