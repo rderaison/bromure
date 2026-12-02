@@ -6914,10 +6914,38 @@ public final class ProfileStore {
         fi
         # Codex — marker-guarded install into config.toml (strip a prior
         # bromure block, then append) so [mcp_servers.*] tables don't stack up.
+        # Builds before the markers appended the same tables bare, and Codex
+        # refuses to start at all on a duplicate table: so outside the markers
+        # also drop every table the block declares (and its sub-tables). The
+        # sed below is the fallback when python3 can't run.
         if [ -r /mnt/bromure-meta/mcp/codex.toml ]; then
             mkdir -p "$HOME/.codex"
             touch "$HOME/.codex/config.toml"
-            if sed '/# >>> bromure-mcp/,/# <<< bromure-mcp/d' "$HOME/.codex/config.toml" > "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
+            if python3 -c 'if 1:
+                import sys
+                cfg, managed, out = sys.argv[1:4]
+                def header(line):
+                    s = line.split("#", 1)[0].strip()
+                    return s.strip("[]").strip() if s.startswith("[") and s.endswith("]") else None
+                block = open(managed).read().splitlines()
+                owned = [h for h in map(header, block) if h and h.startswith("mcp_servers.")]
+                kept, inside, drop = [], False, False
+                for line in open(cfg).read().splitlines():
+                    if "# >>> bromure-mcp" in line:
+                        inside = True
+                    if inside:
+                        inside = "# <<< bromure-mcp" not in line
+                        continue
+                    h = header(line)
+                    if h is not None:
+                        drop = any(h == o or h.startswith(o + ".") for o in owned)
+                    if not drop:
+                        kept.append(line)
+                kept += ["# >>> bromure-mcp"] + block + ["# <<< bromure-mcp"]
+                open(out, "w").write("\n".join(kept) + "\n")
+            ' "$HOME/.codex/config.toml" /mnt/bromure-meta/mcp/codex.toml "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
+                mv -f "$HOME/.codex/config.toml.tmp.$$" "$HOME/.codex/config.toml"
+            elif sed '/# >>> bromure-mcp/,/# <<< bromure-mcp/d' "$HOME/.codex/config.toml" > "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
                 { echo "# >>> bromure-mcp"; cat /mnt/bromure-meta/mcp/codex.toml; echo "# <<< bromure-mcp"; } >> "$HOME/.codex/config.toml.tmp.$$"
                 mv -f "$HOME/.codex/config.toml.tmp.$$" "$HOME/.codex/config.toml"
             else
