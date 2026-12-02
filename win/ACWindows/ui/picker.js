@@ -58,7 +58,8 @@ function renderList() {
   list.style.overflowY = P.profiles.length + 1 <= VISIBLE_ROWS ? "hidden" : "auto";
   const sel = list.querySelector(".selected");
   if (sel) sel.scrollIntoView({ block: "nearest" });
-  host.post({ type: "resize", height: document.body.scrollHeight });
+  // The window fits its content (the band and the body, not the window's own height).
+  host.post({ type: "resize", height: Math.ceil(document.getElementById("body").getBoundingClientRect().bottom) });
 }
 
 
