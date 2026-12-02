@@ -192,7 +192,10 @@ final class BrowserSession: @unchecked Sendable {
             debugShell = d
         }
         if options.webcam {
-            let cam = Webcam(log: { [weak self] in self?.log($0) })
+            let s = options.profile?.settings
+            let size = Webcam.size(s?.webcamQuality ?? .medium)
+            let cam = Webcam(width: UInt32(size.width), height: UInt32(size.height), effects: s?.webcamEffects ?? WebcamEffects(),
+                             log: { [weak self] in self?.log($0) })
             try cam.start(runDir: options.runDir)
             webcam = cam
         }
@@ -279,6 +282,8 @@ final class BrowserSession: @unchecked Sendable {
         host.displayScale = options.displayScale
         host.nativeChrome = options.nativeChrome
         host.url = options.url
+        let camSize = Webcam.size(options.profile?.settings.webcamQuality ?? .medium)
+        host.webcamSize = (camSize.width, camSize.height)
         if let p = options.profile, p.settings.persistent {
             let key = p.settings.encryptOnDisk ? (try? ProfileStore.shared.diskKey(for: p)) : nil
             host.profileDisk = ("scsi-lun:1", "/home/chrome/." + p.id.uuidString, key)

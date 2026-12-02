@@ -22,6 +22,11 @@ struct bromure_cam {
     void *ctx;
     uint8_t *frame;
     int pattern;  // no camera: a test pattern (BROMURE_TEST_CAMERA)
+    // The effects' overlay (name, title, city and time, logo), blended into
+    // each frame: per pixel luma, chroma and alpha, and each row's span.
+    CRITICAL_SECTION lock;
+    uint8_t *ov_y, *ov_u, *ov_v, *ov_a;
+    uint32_t *ov_x0, *ov_x1;
 };
 
 static INIT_ONCE mf_once = INIT_ONCE_STATIC_INIT;
@@ -77,6 +82,67 @@ static void pattern_frame(struct bromure_cam *c, unsigned t) {
     }
 }
 
+void bromure_cam_set_overlay(bromure_cam *c, const uint8_t *bgra, uint32_t w, uint32_t h) {
+    if (!c) return;
+    EnterCriticalSection(&c->lock);
+    free(c->ov_y); free(c->ov_u); free(c->ov_v); free(c->ov_a); free(c->ov_x0); free(c->ov_x1);
+    c->ov_y = c->ov_u = c->ov_v = c->ov_a = NULL;
+    c->ov_x0 = c->ov_x1 = NULL;
+    if (bgra && w == c->w && h == c->h) {
+        size_t n = (size_t)w * h;
+        c->ov_y = malloc(n); c->ov_u = malloc(n); c->ov_v = malloc(n); c->ov_a = malloc(n);
+        c->ov_x0 = malloc(h * sizeof(uint32_t)); c->ov_x1 = malloc(h * sizeof(uint32_t));
+        if (c->ov_y && c->ov_u && c->ov_v && c->ov_a && c->ov_x0 && c->ov_x1) {
+            for (uint32_t y = 0; y < h; y++) {
+                uint32_t x0 = w, x1 = 0;
+                for (uint32_t x = 0; x < w; x++) {
+                    const uint8_t *px = bgra + ((size_t)y * w + x) * 4;  // premultiplied BGRA
+                    size_t i = (size_t)y * w + x;
+                    uint8_t a = px[3];
+                    c->ov_a[i] = a;
+                    if (!a) continue;
+                    if (x < x0) x0 = x;
+                    x1 = x + 1;
+                    // Un-premultiply, then BT.601 (limited range), as the camera's YUYV.
+                    int b = px[0] * 255 / a, g = px[1] * 255 / a, r = px[2] * 255 / a;
+                    c->ov_y[i] = (uint8_t)((66 * r + 129 * g + 25 * b + 128) / 256 + 16);
+                    c->ov_u[i] = (uint8_t)((-38 * r - 74 * g + 112 * b + 128) / 256 + 128);
+                    c->ov_v[i] = (uint8_t)((112 * r - 94 * g - 18 * b + 128) / 256 + 128);
+                }
+                c->ov_x0[y] = x0 & ~1u;
+                c->ov_x1[y] = (x1 + 1) & ~1u;
+            }
+        } else {
+            free(c->ov_y); free(c->ov_u); free(c->ov_v); free(c->ov_a); free(c->ov_x0); free(c->ov_x1);
+            c->ov_y = c->ov_u = c->ov_v = c->ov_a = NULL;
+            c->ov_x0 = c->ov_x1 = NULL;
+        }
+    }
+    LeaveCriticalSection(&c->lock);
+}
+
+static void composite(struct bromure_cam *c) {
+    EnterCriticalSection(&c->lock);
+    if (c->ov_a) {
+        for (uint32_t y = 0; y < c->h; y++) {
+            uint8_t *row = c->frame + (size_t)y * c->w * 2;
+            for (uint32_t x = c->ov_x0[y]; x + 1 < c->ov_x1[y] + 1 && x + 1 < c->w; x += 2) {
+                size_t i = (size_t)y * c->w + x;
+                uint32_t a0 = c->ov_a[i], a1 = c->ov_a[i + 1];
+                if (!a0 && !a1) continue;
+                row[x * 2] = (uint8_t)((row[x * 2] * (255 - a0) + c->ov_y[i] * a0) / 255);
+                row[x * 2 + 2] = (uint8_t)((row[x * 2 + 2] * (255 - a1) + c->ov_y[i + 1] * a1) / 255);
+                uint32_t a = (a0 + a1) / 2;
+                uint32_t u = a ? (c->ov_u[i] * a0 + c->ov_u[i + 1] * a1) / (a0 + a1) : 128;
+                uint32_t v = a ? (c->ov_v[i] * a0 + c->ov_v[i + 1] * a1) / (a0 + a1) : 128;
+                row[x * 2 + 1] = (uint8_t)((row[x * 2 + 1] * (255 - a) + u * a) / 255);
+                row[x * 2 + 3] = (uint8_t)((row[x * 2 + 3] * (255 - a) + v * a) / 255);
+            }
+        }
+    }
+    LeaveCriticalSection(&c->lock);
+}
+
 static DWORD WINAPI cam_thread(LPVOID p) {
     struct bromure_cam *c = p;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -85,6 +151,7 @@ static DWORD WINAPI cam_thread(LPVOID p) {
     while (!c->stop) {
         if (c->pattern) {
             pattern_frame(c, t++);
+            composite(c);
             c->cb(c->ctx, c->frame, (uint32_t)size);
             Sleep(33);
             continue;
@@ -104,12 +171,17 @@ static DWORD WINAPI cam_thread(LPVOID p) {
                 SUCCEEDED(IMF2DBuffer_Lock2D(b2, &line0, &pitch))) {
                 for (uint32_t y = 0; y < c->h; y++) memcpy(c->frame + (size_t)y * c->w * 2, line0 + (LONGLONG)y * pitch, (size_t)c->w * 2);
                 IMF2DBuffer_Unlock2D(b2);
+                composite(c);
                 c->cb(c->ctx, c->frame, (uint32_t)size);
             } else {
                 BYTE *d = NULL;
                 DWORD len = 0;
                 if (SUCCEEDED(IMFMediaBuffer_Lock(buf, &d, NULL, &len))) {
-                    if (len >= size) c->cb(c->ctx, d, (uint32_t)size);
+                    if (len >= size) {
+                        memcpy(c->frame, d, size);
+                        composite(c);
+                        c->cb(c->ctx, c->frame, (uint32_t)size);
+                    }
                     IMFMediaBuffer_Unlock(buf);
                 }
             }
@@ -132,7 +204,8 @@ bromure_cam *bromure_cam_start(uint32_t width, uint32_t height, bromure_cam_fram
     c->ctx = ctx;
     c->frame = malloc((size_t)c->w * c->h * 2);
     c->pattern = test_pattern();
-    if (!c->frame) { free(c); return NULL; }
+    InitializeCriticalSection(&c->lock);
+    if (!c->frame) { DeleteCriticalSection(&c->lock); free(c); return NULL; }
     if (!c->pattern) {
         CoInitializeEx(NULL, COINIT_MULTITHREADED);
         c->source = open_source();
@@ -168,5 +241,7 @@ void bromure_cam_stop(bromure_cam *c) {
     if (c->reader) IMFSourceReader_Release(c->reader);
     if (c->source) { IMFMediaSource_Shutdown(c->source); IMFMediaSource_Release(c->source); }
     free(c->frame);
+    free(c->ov_y); free(c->ov_u); free(c->ov_v); free(c->ov_a); free(c->ov_x0); free(c->ov_x1);
+    DeleteCriticalSection(&c->lock);
     free(c);
 }

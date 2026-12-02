@@ -154,6 +154,55 @@ struct ProfileEditor {
         return true
     }
 
+    static let qualities: [(String, WebcamQuality)] = [
+        ("Low (640 x 480)", .low), ("Medium (1280 x 720)", .medium), ("High (1920 x 1080)", .high),
+    ]
+
+    /// The camera: its quality and macOS's effects drawn over it.
+    func camera() -> Bool {
+        guard var p = store.profile(id) else { return false }
+        let s = p.settings
+        let e = s.webcamEffects
+        let q = Self.qualities.firstIndex { $0.1 == s.webcamQuality } ?? 1
+        guard let v = Form.run(owner: owner, title: "\(p.name): camera", fields: [
+            .choice("Quality", Self.qualities.map(\.0), q),
+            .note("Drawn over the picture:"),
+            .text("Name", e.displayName),
+            .text("Title", e.displayTitle),
+            .text("City", e.cityName),
+            .text("Time zone", e.timeZoneIdentifier),
+            .note("Time zone: like Europe/Paris; empty: no clock."),
+            .text("Logo (a PNG file; - removes it)", ""),
+            .text("Text size (% of the height)", String(format: "%.1f", e.fontSizePercent)),
+            .note("Turn the camera on in the \"...\" menu. Applies to the next windows."),
+        ]) else { return false }
+        if v[0].index >= 0, v[0].index < Self.qualities.count { p.settings.webcamQuality = Self.qualities[v[0].index].1 }
+        p.settings.webcamEffects.displayName = v[2].text
+        p.settings.webcamEffects.displayTitle = v[3].text
+        p.settings.webcamEffects.cityName = v[4].text
+        let tz = v[5].text.trimmingCharacters(in: .whitespaces)
+        if !tz.isEmpty, TimeZone(identifier: tz) == nil {
+            FirstRun.message("\(tz) isn't a time zone (like Europe/Paris or America/New_York).")
+            return false
+        }
+        p.settings.webcamEffects.timeZoneIdentifier = tz
+        let logo = v[7].text.trimmingCharacters(in: CharacterSet(charactersIn: " \"\t"))
+        if logo == "-" {
+            p.settings.webcamEffects.logoPNGData = nil
+        } else if !logo.isEmpty {
+            guard let data = FileManager.default.contents(atPath: logo), data.count < 8 << 20 else {
+                FirstRun.message("The logo \(logo) couldn't be read.")
+                return false
+            }
+            p.settings.webcamEffects.logoPNGData = data
+        }
+        if let pct = Double(v[8].text.replacingOccurrences(of: ",", with: ".")), pct >= 1, pct <= 12 {
+            p.settings.webcamEffects.fontSizePercent = pct
+        }
+        store.save(p)
+        return true
+    }
+
     /// PEM blocks, each named by the "# name" line before it.
     static func parsePEMs(_ text: String) -> [CustomRootCA] {
         var out: [CustomRootCA] = []

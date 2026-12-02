@@ -343,6 +343,9 @@ final class BrowserApp: @unchecked Sendable {
         items.append((.init(title: "Certificates and extensions..."), { [weak self] chrome in
             self?.edit(id, owner: chrome.window) { $0.certificatesAndExtensions() }
         }))
+        items.append((.init(title: "Camera..."), { [weak self] chrome in
+            self?.edit(id, owner: chrome.window) { $0.camera() }
+        }))
         items.append((.init(title: "Rename this profile..."), { [weak self] chrome in
             guard let self, var cur = self.store.profile(id),
                   let name = Prompt.ask(owner: chrome.window, title: "Rename profile", label: "Its name:", initial: cur.name) else { return }

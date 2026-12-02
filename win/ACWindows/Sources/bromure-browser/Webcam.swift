@@ -2,6 +2,7 @@ import ACWindows
 import CVirtioGPU
 import Foundation
 import Glibc
+import SandboxEngine
 
 /// macOS's WebcamBridge (port 5400): the guest's webcam-agent dials the host
 /// when Chrome opens its camera; the host captures (Media Foundation) only
@@ -17,10 +18,23 @@ final class Webcam: @unchecked Sendable {
     /// Whether the guest is using the camera (a tab shows it).
     var onStreaming: ((Bool) -> Void)?
 
-    init(width: UInt32 = 1280, height: UInt32 = 720, log: @escaping (String) -> Void) {
+    /// macOS's effects (name, title, city and time, logo), drawn over the frames.
+    let effects: WebcamEffects
+
+    init(width: UInt32 = 1280, height: UInt32 = 720, effects: WebcamEffects = WebcamEffects(), log: @escaping (String) -> Void) {
         self.width = width
         self.height = height
+        self.effects = effects
         self.log = log
+    }
+
+    /// macOS's quality levels as the session's size.
+    static func size(_ q: WebcamQuality) -> (width: Int, height: Int) {
+        switch q {
+        case .low: return (640, 480)
+        case .medium: return (1280, 720)
+        case .high: return (1920, 1080)
+        }
     }
 
     static var available: Bool { bromure_cam_available() != 0 }
@@ -89,7 +103,13 @@ final class Webcam: @unchecked Sendable {
             done.signal()
         }
         watcher.start()
-        done.wait()
+        // The effects' overlay, redrawn every 30 s (the clock).
+        func overlay() {
+            let o = CameraOverlay.render(effects, width: Int(width & ~1), height: Int(height))
+            o?.withUnsafeBufferPointer { bromure_cam_set_overlay(cam, $0.baseAddress, width & ~1, height) }
+        }
+        overlay()
+        while done.wait(timeout: .now() + 30) == .timedOut { overlay() }
         bromure_cam_stop(cam)
         onStreaming?(false)
         log("webcam: the guest stopped")

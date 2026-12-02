@@ -23,7 +23,7 @@ checked on the real window or the guest's behaviour:
 | Native tabs (mechanics) | as on macOS (on by default): the window draws the tab strip (titles, favicons, close, new tab) and toolbar (back, forward, reload, address field) from the guest's `tab-agent.py` (vsock 5810), and crops Chromium's own (the guest's display is 86 CSS px taller than the view). The guest's Ctrl+T/W/L/R/[/]/N reach the host through Openbox, as macOS's ⌘ chords do |
 | Clipboard | text, both ways, through the guest's spice-vdagentd (its port relayed over vsock 5823); off unless enabled, as on macOS |
 | Files | downloads to `Downloads\Bromure` with a Mark of the Web; uploads through Windows' Open dialog when a page's file input opens (macOS's FilePickerBridge, port 5600), or dropped on the window (onto the page under the pointer); each direction off unless enabled, as on macOS |
-| Camera | Media Foundation's source reader (YUYV at the session's size) for the image's webcam-agent / v4l2loopback (port 5400), only while Chrome has the camera open; off by default, as on macOS. `BROMURE_TEST_CAMERA=1`: a test pattern |
+| Camera | Media Foundation's source reader (YUYV at the session's size) for the image's webcam-agent / v4l2loopback (port 5400), only while Chrome has the camera open; off by default, as on macOS. `BROMURE_TEST_CAMERA=1`: a test pattern. macOS's quality levels and effects ("Camera...": the name and title, the city and its time, the logo) drawn over the frames |
 | Bridges | link sender (port 5300: "open in another profile" asks which), phishing analysis (5950, relayed to the analysis server) |
 | Installer | `scripts/package-browser.sh VERSION`: a release build laid out with the Swift/MSVC runtimes, the renderer, gvproxy and vm-setup (`dist/bromure-browser-x64`), and `installer/BromureBrowser.nsi`'s setup: per machine, Start menu, turns Hyper-V on if needed and adds the user to Hyper-V Administrators. Bromure's icon is the program's resource (`assets/`) |
 | Debugging | `BROMURE_DEBUG_CLAUDE=1`: the image's shell agent (5800) as on macOS; `run --guest-cmd CMD` runs a command in the guest and logs its output |
@@ -118,8 +118,8 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
    is poor.
 2. Code signing and auto-update for the installer (the web client's NSIS
    updater has both; they need the release signing keys and the CDN).
-3. Webcam effects (macOS's background blur, face swap) and a camera check on
-   a host that has one.
+3. Face swap (macOS's Vision/ONNX pipeline) and a camera check on a host
+   that has one.
 4. **Published amd64 images**: a `browser-images/` amd64 catalog and the
    download path; a local bake needs the agentic-coding image installed.
 5. A microphone check on a host that has one (this one has no capture
