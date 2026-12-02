@@ -61,12 +61,6 @@ function renderList() {
   host.post({ type: "resize", height: document.body.scrollHeight });
 }
 
-function renderNetwork() {
-  const n = P.network || { title: "Shared (NAT)", detail: "Shares your PC’s connection" };
-  document.getElementById("network").replaceChildren(
-    h("div.nicon", icon(0xE774)),
-    h("div", { style: { minWidth: 0 } }, h("div.ntitle", n.title), h("div.caption.secondary", n.detail)));
-}
 
 function move(delta) {
   const i = P.profiles.findIndex((p) => p.id === P.selected);
@@ -121,7 +115,6 @@ host.on("init", (m) => {
   P.network = m.network;
   P.suggestedColor = m.suggestedColor;
   renderList();
-  renderNetwork();
   document.getElementById("list").focus();
 });
 // A profile edited, made or deleted elsewhere: the current list, the
