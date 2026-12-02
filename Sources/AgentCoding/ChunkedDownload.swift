@@ -129,7 +129,9 @@ extension FileHandle {
 /// whole copy.
 enum OffMainCopy {
     /// What does the copying (tests watch which thread it runs on).
-    nonisolated(unsafe) static var copier: @Sendable (URL, URL) throws -> Void = {
+    /// Task-local, so a test's override reaches only the copies it starts
+    /// (suites run in parallel). Read before the copy leaves the task.
+    @TaskLocal static var copier: @Sendable (URL, URL) throws -> Void = {
         try FileManager.default.copyItem(at: $0, to: $1)
     }
 
