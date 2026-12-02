@@ -8,6 +8,10 @@ struct BrowserSettings: Codable {
     var gpu = true
     var clipboard = false
     var audio = true
+    /// Files into the session (dropped on its window) and out of it (to
+    /// Downloads\Bromure): macOS's canUpload / canDownload, off by default.
+    var canUpload = false
+    var canDownload = false
     var homePage: String?
     var width: UInt32 = 1280
     var height: UInt32 = 800
@@ -15,6 +19,23 @@ struct BrowserSettings: Codable {
     var warmPool = true
 
     static var path: String { BrowserPaths.localAppData + "/bromure/settings.json" }
+
+    init() {}
+
+    /// Keys missing from an older file keep their defaults.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = BrowserSettings()
+        gpu = try c.decodeIfPresent(Bool.self, forKey: .gpu) ?? d.gpu
+        clipboard = try c.decodeIfPresent(Bool.self, forKey: .clipboard) ?? d.clipboard
+        audio = try c.decodeIfPresent(Bool.self, forKey: .audio) ?? d.audio
+        canUpload = try c.decodeIfPresent(Bool.self, forKey: .canUpload) ?? d.canUpload
+        canDownload = try c.decodeIfPresent(Bool.self, forKey: .canDownload) ?? d.canDownload
+        homePage = try c.decodeIfPresent(String.self, forKey: .homePage)
+        width = try c.decodeIfPresent(UInt32.self, forKey: .width) ?? d.width
+        height = try c.decodeIfPresent(UInt32.self, forKey: .height) ?? d.height
+        warmPool = try c.decodeIfPresent(Bool.self, forKey: .warmPool) ?? d.warmPool
+    }
 
     static func load() -> BrowserSettings {
         let url = URL(fileURLWithPath: path)
@@ -64,6 +85,8 @@ final class BrowserApp: @unchecked Sendable {
         o.virgl = settings.gpu
         o.clipboard = settings.clipboard
         o.audio = settings.audio
+        o.canUpload = settings.canUpload
+        o.canDownload = settings.canDownload
         o.url = settings.homePage
         o.warm = warm
         return o

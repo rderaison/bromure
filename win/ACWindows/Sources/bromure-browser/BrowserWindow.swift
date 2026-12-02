@@ -124,6 +124,7 @@ final class BrowserWindow: @unchecked Sendable {
             let label = Array("New window\tCtrl+Alt+Shift+N".utf16) + [0]
             label.withUnsafeBufferPointer { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(Self.newWindowCommand), $0.baseAddress) }
         }
+        if session?.files?.canUpload == true { DragAcceptFiles(hwnd, true) }
         if let clipboard = session?.clipboard {
             AddClipboardFormatListener(hwnd)
             clipboard.hostChanged(WindowsClipboard.text(owner: hwnd))
@@ -206,6 +207,20 @@ final class BrowserWindow: @unchecked Sendable {
                 session?.key(code, down: down)
             }
             return 0  // keep Alt/F10 from opening the window menu
+        case WM_DROPFILES:
+            // Files dropped on the window go to the guest (file-agent puts them in its home folder).
+            let drop = HDROP(OpaquePointer(bitPattern: UInt(wp)))
+            var paths: [String] = []
+            let n = DragQueryFileW(drop, 0xffff_ffff, nil, 0)
+            for i in 0..<n {
+                let len = DragQueryFileW(drop, i, nil, 0)
+                var buf = [WCHAR](repeating: 0, count: Int(len) + 1)
+                DragQueryFileW(drop, i, &buf, len + 1)
+                paths.append(String(decodingCString: buf, as: UTF16.self))
+            }
+            DragFinish(drop)
+            session?.files?.upload(paths)
+            return 0
         case WM_CLIPBOARDUPDATE:
             // Ours (the guest's text, just set) isn't offered back.
             if GetClipboardSequenceNumber() != ownClipboardSequence, let clipboard = session?.clipboard {

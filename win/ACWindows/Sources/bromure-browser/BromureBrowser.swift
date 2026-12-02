@@ -96,6 +96,12 @@ extension BromureBrowser {
         @Flag(help: "No sound card.")
         var noAudio = false
 
+        @Flag(help: "Files dropped on the window go into the session.")
+        var uploads = false
+
+        @Flag(help: "Files the session downloads come out (to Downloads/Bromure).")
+        var downloads = false
+
         @Option(help: "Write the screen to this BMP every 10 seconds (diagnostics).")
         var snapshot: String?
 
@@ -109,6 +115,8 @@ extension BromureBrowser {
         var clickAt: String?
         @Flag(help: .hidden)
         var pasteTest = false
+        @Option(help: .hidden)
+        var uploadFile: String?
 
         func run() async throws {
             // Per-monitor DPI aware: the window's pixels are the display's,
@@ -125,6 +133,8 @@ extension BromureBrowser {
             o.virgl = virgl
             o.clipboard = clipboard
             o.audio = !noAudio
+            o.canUpload = uploads
+            o.canDownload = downloads
             let session = BrowserSession(o)
             let (closed, closing) = AsyncStream<Void>.makeStream()
             let window = BrowserWindow(session: session, title: "Bromure", width: o.width, height: o.height) {
@@ -160,6 +170,17 @@ extension BromureBrowser {
                     session.pointer(x: p[0], y: p[1], buttons: 1)
                     try? await Task.sleep(for: .milliseconds(80))
                     session.pointer(x: p[0], y: p[1], buttons: 0)
+                }
+            }
+            if let path = uploadFile {
+                Task {
+                    try? await Task.sleep(for: .seconds(max(1, typeAfter)))
+                    session.files?.upload([path])
+                    // Then open the guest's copy in the browser.
+                    try? await Task.sleep(for: .seconds(2))
+                    session.key(29, down: true); session.key(38, down: true); session.key(38, down: false); session.key(29, down: false)
+                    try? await Task.sleep(for: .milliseconds(300))
+                    session.type("file:///home/chrome/" + (path as NSString).lastPathComponent + "\n")
                 }
             }
             if pasteTest {

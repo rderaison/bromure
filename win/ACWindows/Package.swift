@@ -162,7 +162,8 @@ let package = Package(
                 "SandboxEngine",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
-            swiftSettings: serverDefines),
+            swiftSettings: serverDefines,
+            linkerSettings: [.linkedLibrary("shell32")]),
         .executableTarget(
             name: "bromure-ac",
             dependencies: [

@@ -30,6 +30,9 @@ final class BrowserSession: @unchecked Sendable {
         /// Booted ahead of its window (the app's warm VM): its config waits
         /// for claim(), as macOS's VMPool hands a pre-booted VM its profile.
         var warm = false
+        /// File transfer (macOS's canUpload / canDownload: off by default).
+        var canUpload = false
+        var canDownload = false
         var verbose = false
     }
 
@@ -43,6 +46,7 @@ final class BrowserSession: @unchecked Sendable {
     private let mac = "52:54:00:b0:\(String(format: "%02x:%02x", UInt8.random(in: 0...255), UInt8.random(in: 0...255)))"
     var window: BrowserWindow?
     private(set) var clipboard: SpiceClipboard?
+    private(set) var files: FileTransfer?
     private var configServer: Thread?
     private var configFD: Int32 = -1
     private let lock = NSLock()
@@ -93,6 +97,11 @@ final class BrowserSession: @unchecked Sendable {
 
         // The claim-time config (config-agent connects to host port 5000).
         try startConfigServer(path: options.runDir + "/v.sock_5000")
+        if options.canUpload || options.canDownload {
+            let ft = FileTransfer(canUpload: options.canUpload, canDownload: options.canDownload, log: { [weak self] in self?.log($0) })
+            try ft.start(runDir: options.runDir)
+            files = ft
+        }
 
         let vm = HcsMachine(config: c)
         await vm.setInitrdAdapter { try BrowserBootAdapter.initrd(original: $0, dest: $1) }
@@ -164,6 +173,7 @@ final class BrowserSession: @unchecked Sendable {
         cfg["graphicsBackend"] = options.virgl ? "virgl" : "software"
         if let url = options.url { cfg["chromeURL"] = url }
         if options.clipboard { cfg["clipboard"] = true }
+        if options.canUpload || options.canDownload { cfg["fileTransfer"] = true }
         return (try? JSONSerialization.data(withJSONObject: cfg)) ?? Data("{}".utf8)
     }
 
@@ -328,6 +338,7 @@ final class BrowserSession: @unchecked Sendable {
         if let sound { log("sound: \(bvsnd_played_bytes(sound) / 1024) KiB played"); bvsnd_destroy(sound) }
         sound = nil
         if configFD >= 0 { Glibc.close(configFD); configFD = -1 }
+        files?.stop()
         sw?.detach(mac: mac)
         port?.close()
         sw?.stop()
