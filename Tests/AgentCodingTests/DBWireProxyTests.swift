@@ -447,4 +447,21 @@ struct WireSessionRegistryTests {
         reg.setRoutes([], for: ws)
         #expect(cut.count == 0)
     }
+
+    // Regression: the trace title guessed SQL from the path's text, so an
+    // HTTP request to `/*` read as a database statement. The record says.
+    @Test("A trace record's title follows its protocol, not its path")
+    func traceTitle() throws {
+        func rec(_ path: String, wire: String? = nil) -> TraceRecord {
+            TraceRecord(sessionID: UUID(), profileID: UUID(), host: "h.example.com", port: 5432, method: "GET",
+                        path: path, statusCode: 200, requestBytes: 0, responseBytes: 0, latencyMs: 0,
+                        swaps: [], leaks: [], bodyStored: false, wire: wire)
+        }
+        #expect(rec("/*").titleAddress == "https://h.example.com/*")
+        #expect(rec("/* app */ SELECT 1", wire: "postgres").titleAddress == "h.example.com:5432  /* app */ SELECT 1")
+        let back = try JSONDecoder().decode(TraceRecord.self, from: JSONEncoder().encode(rec("SELECT 1", wire: "mysql")))
+        #expect(back.wire == "mysql")
+        let http = try JSONEncoder().encode(rec("/x"))
+        #expect(!String(decoding: http, as: UTF8.self).contains("wire"))
+    }
 }
