@@ -173,6 +173,21 @@ class AgentSequencingTests(unittest.TestCase):
         self.assertIn("Page.navigate", self.methods("P"))
         self.assertNotIn("Page.navigate", self.methods("Q"))
 
+    def test_start_page_leaves_no_blank_page_behind_it(self):
+        # Back starts disabled, as when a browser opens the page directly.
+        a = self.make(start_url="https://start.example/")
+        a.attached({"sessionId": "P", "targetInfo": {"type": "page", "url": "about:blank"}})
+        a.navigated("P", {"id": "f", "parentId": "m", "url": "https://frame.example/"})
+        a.navigated("P", {"id": "m", "url": "about:blank"})
+        a.loaded("P")
+        self.assertNotIn("Page.resetNavigationHistory", self.methods("P"))
+        a.navigated("P", {"id": "m", "url": "https://start.example/"})
+        self.assertNotIn("Page.resetNavigationHistory", self.methods("P"))  # not at commit
+        a.loaded("P")
+        a.navigated("P", {"id": "m", "url": "https://next.example/"})
+        a.loaded("P")
+        self.assertEqual(self.methods("P").count("Page.resetNavigationHistory"), 1)
+
     def test_restored_tabs_reload_once_new_ones_do_not(self):
         a = self.make(reload_existing=True)
         a.attached({"sessionId": "R", "targetInfo": {"type": "page", "url": "https://restored.example/"}})

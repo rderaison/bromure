@@ -352,12 +352,10 @@ def _nav_state(t):
         return None
     if not history or history.get("currentIndex") is None:
         return None
-    entries = history.get("entries", [])
-    idx, n = history["currentIndex"], len(entries)
-    # A session's first page sits on the about:blank the tab opened with:
-    # Back to a blank page isn't a page to go back to (Edge greys it).
-    back = any(not (e.get("url") or "").startswith("about:blank") for e in entries[:idx])
-    return (back, idx < n - 1)
+    idx, n = history["currentIndex"], len(history.get("entries", []))
+    # (identity-agent drops the blank page a session's start page opened
+    # from, so the first page has nothing behind it, as in Edge.)
+    return (idx > 0, idx < n - 1)
 
 
 def cdp_ws_call(ws_url, method, params=None, timeout=3):
