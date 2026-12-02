@@ -14,9 +14,16 @@ for d in .build/checkouts/*/; do python -I scripts/materialize-symlinks.py "$d" 
 # build the dependencies' example programs, NIOSSL's among them, which don't
 # build on Windows).
 if [ $# -eq 0 ]; then
-  for p in bromure-ac control-relay winposix-selftest; do
+  for p in bromure-ac control-relay winposix-selftest bromure-browser; do
     swift build "${SWIFT_BUILD_FLAGS[@]}" --product "$p" || exit $?
   done
-  exit 0
+  exec bash "$PKG/scripts/build-gpu-worker.sh" debug
 fi
-exec swift build "${SWIFT_BUILD_FLAGS[@]}" "$@"
+swift build "${SWIFT_BUILD_FLAGS[@]}" "$@" || exit $?
+# The browser's renderer worker goes beside it (plain C, not SwiftPM's).
+case " $* " in
+  *" bromure-browser "*)
+    config=debug
+    case " $* " in *" -c release "*|*" --configuration release "*) config=release ;; esac
+    exec bash "$PKG/scripts/build-gpu-worker.sh" "$config" ;;
+esac

@@ -2,7 +2,9 @@
 // commands go to vgpu_virgl.c. Every guest-supplied size and offset is
 // checked before use.
 #define WIN32_LEAN_AND_MEAN
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <windows.h>
 #include <computecore.h>
 #include <hypervdevicevirtualization.h>

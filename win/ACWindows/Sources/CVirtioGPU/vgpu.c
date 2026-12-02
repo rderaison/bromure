@@ -12,7 +12,9 @@
 // transfers into host copies, scanouts and flushes, the cursor queue. The
 // 3D command set (VirGL) goes to the renderer (vgpu_virgl.c) when enabled.
 #define WIN32_LEAN_AND_MEAN
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <windows.h>
 #include <computecore.h>
 #include <hypervdevicevirtualization.h>
@@ -631,6 +633,7 @@ void bvgpu_destroy(bvgpu *g)
     }
     if (g->host) HdvTeardownDeviceHost(g->host);
     vgpu_reset_resources(g);
+    vgpu_present_destroy(g);
     CloseHandle(g->wake);
     free(g->request);
     free(g->reply);

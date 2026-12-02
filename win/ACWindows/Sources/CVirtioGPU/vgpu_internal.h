@@ -25,7 +25,6 @@ typedef struct resource {
     uint32_t nbacking;
     uint64_t backing_size;
     int is_3d;
-    uint32_t tex_id, y0top;     // 3D: the renderer's GL texture (presentation)
     struct resource *next;
 } resource;
 
@@ -63,9 +62,8 @@ struct bvgpu {
     resource *resources[VGPU_RES_BUCKETS];
     scanout scanouts[BVGPU_MAX_SCANOUTS];
     int virgl;                  // negotiated
-    void *renderer;             // vgpu_virgl.c's state
-    void *scanout_fence;        // GLsync after the last 3D flush (the presenter waits on it)
-    volatile int gl_presenting; // a window presents 3D scanouts itself: no readback
+    void *renderer;             // vgpu_remote.c's state (the worker)
+    void *present;              // vgpu_present.c's state
     volatile int want_readback; // a snapshot asked for the pixels
     bvgpu_stats stats;
 };
@@ -82,12 +80,20 @@ resource *vgpu_find_resource(bvgpu *g, uint32_t id);
 int vgpu_backing_read(bvgpu *g, resource *r, uint64_t offset, void *dst, uint32_t len);
 int vgpu_backing_write(bvgpu *g, resource *r, uint64_t offset, const void *src, uint32_t len);
 
-// vgpu_virgl.c (3D through virglrenderer; stubs when not built with it)
+// vgpu_remote.c (3D through the renderer worker, bromure-gpu.exe)
 int vgpu_virgl_available(bvgpu *g);
 void vgpu_virgl_shutdown(bvgpu *g);
 void vgpu_poll(bvgpu *g);
 // A 3D command: fills reply (a header and maybe data); returns 0 when the
 // reply waits for a fence (the worker answers it later).
+void vgpu_virgl_readback(bvgpu *g, resource *r);
+int vgpu_virgl_present(bvgpu *g, uint32_t res, HANDLE worker_handle, uint32_t w, uint32_t h, uint32_t sx, uint32_t sy);
+HANDLE vgpu_virgl_process(bvgpu *g);
+
+// vgpu_present.c
+void vgpu_present_flush(bvgpu *g, resource *r);
+void vgpu_present_destroy(bvgpu *g);
+
 const uint8_t *vgpu_virgl_cursor(bvgpu *g, uint32_t id, uint32_t *w, uint32_t *h);
 int vgpu_virgl_command(bvgpu *g, uint32_t type, const uint8_t *req, uint32_t req_len, uint8_t *reply, uint32_t *reply_len);
 
