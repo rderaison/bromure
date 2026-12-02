@@ -77,6 +77,73 @@ struct SQLClassifierTests {
         #expect(kind("SELECT 1 /*M!100100 ; DROP TABLE t */", .mysql) == .destructive)
     }
 
+    /// Finding (CWE-863): `SET @q = 'DROP TABLE t'; PREPARE p FROM @q;
+    /// EXECUTE p` ran a DROP under Block destructive — the SQL was data to
+    /// the classifier. Code inside code is classified; code it can't see is
+    /// refused in Block destructive.
+    @Test("Dynamic SQL and code bodies are judged by what they run")
+    func dynamicSQL() {
+        func v(_ s: String, _ d: SQLClassifier.Dialect) -> SQLClassifier.Verdict { SQLClassifier.classify(s, dialect: d) }
+        func blocked(_ s: String, _ d: SQLClassifier.Dialect) -> Bool {
+            SQLClassifier.blockReason(v(s, d), mode: .destructive, label: "DB") != nil
+        }
+        // The finding, as one query and statement by statement.
+        #expect(blocked("SET @q = 'DROP TABLE t'; PREPARE p FROM @q; EXECUTE p", .mysql))
+        #expect(blocked("PREPARE p FROM @q", .mysql))
+        #expect(v("PREPARE p FROM @q", .mysql).kind != .read)
+        // A literal source is read as SQL.
+        #expect(v("PREPARE p FROM 'DROP TABLE t'", .mysql).kind == .destructive)
+        #expect(!blocked("PREPARE p FROM 'SELECT * FROM t WHERE id = ?'", .mysql))
+        #expect(v("PREPARE p FROM 'SELECT * FROM t WHERE id = ?'", .mysql).kind == .read)
+        // MariaDB's EXECUTE IMMEDIATE.
+        #expect(v("EXECUTE IMMEDIATE 'TRUNCATE t'", .mysql).kind == .destructive)
+        #expect(blocked("EXECUTE IMMEDIATE @q", .mysql))
+        // Stored procedures can't be seen into.
+        #expect(blocked("CALL purge_everything()", .mysql))
+        #expect(blocked("CALL cleanup()", .postgres))
+        // Postgres DO blocks and routine bodies are code.
+        #expect(v("DO $$BEGIN DROP TABLE t; END$$", .postgres).kind == .destructive)
+        #expect(v("DO $$BEGIN EXECUTE 'DELETE FROM t'; END$$", .postgres).kind == .destructive)
+        #expect(blocked("DO $$BEGIN EXECUTE format('DROP TABLE %I', 't'); END$$", .postgres))
+        #expect(v("CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $f$BEGIN DELETE FROM t; END$f$",
+                  .postgres).kind == .destructive)
+        #expect(!blocked("CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$SELECT 1$$", .postgres))
+        #expect(!blocked("DO $$BEGIN INSERT INTO t VALUES (1); END$$", .postgres))
+        // A top-level EXECUTE runs a statement judged when it was prepared.
+        #expect(!blocked("EXECUTE p", .postgres))
+        #expect(!blocked("PREPARE p AS SELECT 1; EXECUTE p", .postgres))
+        #expect(blocked("PREPARE p AS DELETE FROM t", .postgres))
+        // Inside a CREATE EVENT / TRIGGER body, sharing the CREATE's first
+        // statement (MariaDB's one-statement form too).
+        #expect(blocked("CREATE EVENT e ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 SECOND DO BEGIN "
+                        + "PREPARE p FROM 'DROP TABLE t'; EXECUTE p; END", .mysql))
+        #expect(blocked("CREATE EVENT e ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 SECOND DO "
+                        + "EXECUTE IMMEDIATE 'DROP TABLE t'", .mysql))
+        #expect(blocked("CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW BEGIN PREPARE p FROM @q; END", .mysql))
+        #expect(blocked("CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO CALL purge()", .mysql))
+        #expect(blocked("CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW CALL purge()", .mysql))
+        #expect(blocked("CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW FOLLOWS h CALL purge()", .mysql))
+        #expect(blocked("DECLARE CONTINUE HANDLER FOR SQLEXCEPTION CALL p()", .mysql))
+        #expect(!blocked("UPDATE call SET a = 1", .mysql))
+        #expect(!blocked("SELECT call FROM t", .mysql))
+        #expect(!blocked("CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO INSERT INTO log VALUES (1)", .mysql))
+        // Charset introducers and adjacent literals are the same literal.
+        #expect(v("PREPARE p FROM _utf8mb4'DROP TABLE t'", .mysql).kind == .destructive)
+        #expect(v("PREPARE p FROM N'select 1'", .mysql).kind == .read)
+        #expect(v("PREPARE p FROM 'SEL' 'ECT 1'", .mysql).kind == .read)
+        // CALL is a call unless it is plainly a name (a variable, a table, a column).
+        #expect(v("SET @call = 1", .mysql).kind == .read)
+        #expect(!blocked("INSERT INTO call VALUES (1)", .mysql))
+        // A parameter's DEFAULT isn't the routine body.
+        #expect(!blocked("CREATE FUNCTION f(a text DEFAULT 'DROP TABLE t') RETURNS text LANGUAGE sql AS $$SELECT a$$",
+                         .postgres))
+        // Not in read-only either, nor without asking.
+        for mode in [GuardrailsPolicy.Mode.readOnly, .promptOnWrite] {
+            #expect(SQLClassifier.blockReason(v("PREPARE p FROM @q", .mysql), mode: mode, label: "DB") != nil)
+        }
+        #expect(SQLClassifier.blockReason(v("PREPARE p FROM @q", .mysql), mode: .off, label: "DB") == nil)
+    }
+
     @Test("COPY reads to the client and writes otherwise")
     func copy() {
         #expect(kind("COPY t TO STDOUT") == .read)
