@@ -1,0 +1,116 @@
+# Bromure (web) on Windows — port plan and status
+
+Branch `wt/windows-browser-port`, off `wt/windows-server-port` (the headless
+`bromure-ac` server on HCS, `WINDOWS_PORT_PLAN.md`). Goal: the browser's
+disposable sessions on Windows, with an x86 guest image built locally and an
+accelerated graphics path equivalent to macOS's (macOS 27: a custom Virtio GPU
+with virglrenderer on ANGLE/Metal; `tools/gpu/README.md`).
+
+## Status (2026-12-01)
+
+Working end to end on an Intel Core Ultra 7 / Windows 11 host, each piece
+checked on the real window or the guest's behaviour:
+
+| | |
+|---|---|
+| Image | `bromure-browser image build`: the amd64 browser image, built locally in about 6 minutes, from the same `vm-setup/setup.sh` as macOS (patched Mesa VirGL included) |
+| App | `bromure-browser` (no subcommand): browser windows, one disposable VM each; a VM kept booted for the next window (Chromium on screen 0.6 s after a window opens; 7.3 s from a cold boot); settings in `%LOCALAPPDATA%\bromure\settings.json`; New window from the system menu or Ctrl+Alt+Shift+N |
+| Graphics | a virtio-gpu emulated in the session process (HDV); 3D through VirGL in a sandboxed renderer process; scanouts shared as D3D11 textures and presented with a DXGI flip swap chain. WebGL Aquarium at 60 fps on the host GPU |
+| Sound | a virtio-snd emulated the same way, to WASAPI (paced by the real devices); the microphone as its input stream when enabled (off by default, as on macOS) |
+| Input | keyboard and wheel (uinput agent, vsock 5822), pointer (the image's `pointer-agent.py`, 5821), live resize, Windows' display scale (in quarters: 1.25, 1.5, ...) |
+| Native tabs | as on macOS (on by default): the window draws the tab strip (titles, favicons, close, new tab) and toolbar (back, forward, reload, address field) from the guest's `tab-agent.py` (vsock 5810), and crops Chromium's own (the guest's display is 86 CSS px taller than the view). The guest's Ctrl+T/W/L/R/[/]/N reach the host through Openbox, as macOS's ⌘ chords do |
+| Clipboard | text, both ways, through the guest's spice-vdagentd (its port relayed over vsock 5823); off unless enabled, as on macOS |
+| Files | downloads to `Downloads\Bromure` with a Mark of the Web; files dropped on the window into the guest; each direction off unless enabled, as on macOS |
+| Network | the AC server's switch and uplink (gvproxy) |
+
+`bromure-browser run` opens one session with flags instead of settings
+(`--virgl --clipboard --uploads --downloads --microphone --no-audio --url U`), plus test
+hooks; `--snapshot file.bmp` writes the screen every 10 s.
+
+## The graphics driver
+
+HCS has no virtio-gpu and no custom-device API like macOS 27's
+`VZCustomVirtioDevice`. It has the **Host Device Virtualization** API
+(`hypervdevicevirtualization.h`, `vmdevicehost.dll`): a process can emulate a
+PCI device for a compute system. The VM document names it
+(`Devices.FlexibleIov.{instance}: {EmulatorId: <class>, HostingModel: "External"}`;
+"ExternalRestricted" fails Initialize, "Internal" wants a registered COM
+emulator), and `HdvInitializeDeviceHost` (once per VM) +
+`HdvCreateDeviceInstance` (per device) between `HcsCreateComputeSystem` and
+its start supply the callbacks. The guest sees each device on a Hyper-V
+virtual PCI bus (`pci-hyperv`, in Ubuntu's modules-extra); the stock
+`virtio-pci`, `virtio_gpu` and `virtio_snd` drivers bind to them. Two devices'
+instance GUIDs must differ in their leading fields (vPCI takes the bus's
+identity from them; otherwise the VM won't start, 0xC0350005).
+
+`win/ACWindows/Sources/CVirtioGPU`:
+
+| file | what |
+|---|---|
+| `vpci.c` | the virtio 1.x PCI transport: config-space capabilities, BAR0 (common cfg, ISR, device cfg, notify, MSI-X), split virtqueues through `HdvRead/WriteGuestMemory`, interrupts through `HdvDeliverGuestInterrupt`, a worker thread; requests a device may complete later |
+| `vgpu.c`, `vgpu_cmd.c` | virtio-gpu: 2D resources (guest backing copied into host BGRA copies), scanouts, flushes, EDID, cursor |
+| `vgpu_remote.c` | VirGL: the renderer worker's client. The worker never sees guest memory: this side reads the bytes a command needs (transfers, the transfers inside command streams) and sends copies, and writes back what the worker returns (`CVirtioGPUWire/include/vgpu_wire.h`) |
+| `vgpu_present.c` | presentation: a keyed-mutex D3D11 texture shared with the worker (NT handle), drawn into a flip-model swap chain; 2D frames uploaded to it |
+| `vsnd.c` | virtio-snd: an output stream (S16, 44.1/48 kHz) to WASAPI, and with the microphone an input stream from it (silence at the stream's rate when there's no device) |
+
+`gpu-worker/main.c` is `bromure-gpu.exe`, the renderer (macOS: the renderer
+XPC worker): virglrenderer on host OpenGL (WGL, core profile, one share
+group), in an AppContainer with no capabilities (no network, none of the
+user's files or devices; its directory is granted read and execute) and a
+job object (killed with its parent; one process; no clipboard, other
+processes' windows or system settings). Without an AppContainer it runs at
+low integrity (`BROMURE_GPU_NO_APPCONTAINER=1` forces that). Frames
+go GL → `WGL_NV_DX_interop2` (a private texture: this Intel driver refuses to
+register shared keyed-mutex ones) → D3D11 copy into the shared texture. It's
+plain C built by `scripts/build-gpu-worker.sh` (SwiftPM links its executables
+with the Swift runtime), which `build.sh` runs with `bromure-browser`.
+
+virglrenderer comes from MSYS2's UCRT64 build (`scripts/fetch-virgl.py`,
+SHA-256 pinned in `scripts/virgl-packages.sha256`).
+
+Debugging: `BROMURE_VGPU_TRACE=1` (every control command and the transfers
+inside VirGL submits), `BROMURE_GPU_NO_SANDBOX=1` (the worker at the user's
+integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
+
+## Other pieces
+
+- `BrowserImageBake.swift`: the installer VM is the agentic-coding image (it
+  boots on HCS with networking); its `bromure.setup=` boot mode
+  (HyperVBootAdapter) runs `setup.sh` onto a second SCSI disk through the
+  bake's package proxy. `setup.sh` takes `DEB_ARCH` and `TARGET_DISK` (macOS
+  defaults unchanged), uses apt when the installer isn't Alpine, labels the
+  root file system, adds Hyper-V's storage drivers to the amd64 initramfs,
+  probes the network with curl when there's no wget, and accepts a kernel
+  that ships v4l2loopback (Ubuntu amd64 does).
+- `BrowserBootAdapter.swift`: what Hyper-V lacks for the browser, carried in
+  the appended initrd: the keyboard/wheel uinput agent (5822) and the SPICE
+  agent port relay (5823). HyperVBootAdapter installs units from appended
+  archives.
+- `HcsMachine`: emulated devices (`addEmulatedDevice`), a per-VM initrd
+  adapter, base images that are already VHDX.
+- `Sources/bromure-browser`: `BrowserApp` (windows, warm VM, settings),
+  `BrowserSession` (VM, network, devices, config, input), `BrowserWindow`
+  (Win32: the frame with the native chrome, the guest's view as its child;
+  DPI, drag and drop, clipboard listener), `TabLink` (macOS's TabBridge
+  protocol), `SpiceClipboard`, `FileTransfer`. Favicons are decoded with WIC
+  (`bromure_decode_icon`, CWinPlatform).
+- `HcsMachine`'s VhdxCache prunes converted bases (and bakes' leftovers)
+  that no workspace disk has as its parent, once per process; a base a
+  running VM holds can't be deleted and stays.
+- Display scale: the guest takes fractional scales (`config-agent.py`,
+  `xinitrc`; the macOS-only shared-window code keeps whole ones), so a
+  Windows host sends its own (`BROMURE_DISPLAY_SCALE` overrides it).
+
+## Next
+
+1. **virglrenderer from source**, pinned and patched like the macOS recipe
+   (llvm-mingw or MSYS2 in CI), instead of MSYS2's binaries; ANGLE/D3D11 as the
+   GL backend for hosts whose OpenGL driver is poor.
+2. **Profiles** (macOS's: persistent profile disks, proxy and VPN, per-profile
+   settings), a settings UI, the tray, an installer.
+3. **Webcam**: the image's webcam-agent (v4l2loopback) fed from Media
+   Foundation, off by default as on macOS.
+4. **Published amd64 images**: a `browser-images/` amd64 catalog and the
+   download path; a local bake needs the agentic-coding image installed.
+5. A microphone check on a host that has one (this one has no capture
+   device: the input stream's fallback is what ran).
