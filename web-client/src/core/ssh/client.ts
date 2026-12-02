@@ -33,6 +33,11 @@ const MAX_PACKET = 32768;
 export const EXEC_TIMEOUT_MS = 20_000;
 /** exec() deadlines missed in a row before the connection counts as dead. */
 const EXEC_STALLS_BEFORE_DEAD = 2;
+/** Timed-out opens still unanswered (neither confirmed nor refused) before
+ *  the connection counts as dead even though other execs get answered: a
+ *  server that loses that many opens is broken, and it bounds the ids kept
+ *  for late confirmations. */
+const MAX_ABANDONED_OPENS = 8;
 
 const subtle = globalThis.crypto.subtle;
 
@@ -474,7 +479,7 @@ export class SSHConnection {
         if (openPending) { this.channels.delete(id); this.abandonedOpens.add(id); }
         else if (this.channels.has(id)) ch.close();
         reject(new SSHError(`channel open timed out: ${command}`, 'timeout'));
-        if (++this.execStalls >= EXEC_STALLS_BEFORE_DEAD) {
+        if (++this.execStalls >= EXEC_STALLS_BEFORE_DEAD || this.abandonedOpens.size >= MAX_ABANDONED_OPENS) {
           this.fail(new SSHError('connection stalled (channel opens unanswered)', 'closed'));
         }
       }, timeoutMs);

@@ -149,7 +149,37 @@ describe('a timed-out open is not retained', () => {
       (await ok).close();
     }
     expect(conn.isOpen).toBe(true);
-    expect(retained().channels).toBe(0);
+    expect(retained()).toEqual({ channels: 0, tombstones: 5 });
+  });
+
+  // Answered execs reset the stall count, so ids of opens the server never
+  // answers would pile up for the connection's whole life: past a bound, the
+  // connection is retired instead (and its owner reconnects).
+  it('ids of unanswered opens are bounded: the connection is retired at 8', async () => {
+    vi.useFakeTimers();
+    const { conn, reply, retained, closed } = stalledConnection();
+    let max = 0, stalls = 0;
+    for (let i = 0; i < 20 && conn.isOpen; i++) {
+      const stalled = conn.exec('x', 1000).catch(e => e);
+      await vi.advanceTimersByTimeAsync(1000);
+      await stalled;
+      stalls++;
+      max = Math.max(max, retained().tombstones);
+      if (!conn.isOpen) break;
+      const ok = conn.exec('x', 1000);
+      reply(CONFIRM, confirm(2 * i + 1, 100 + i));
+      await vi.advanceTimersByTimeAsync(0);
+      reply(SUCCESS, new Writer().byte(SUCCESS).u32(2 * i + 1));
+      (await ok).close();
+      expect(conn.isOpen).toBe(true);
+    }
+    // The 8th unanswered open retires the connection (and clears the ids):
+    // never more than 7 are held.
+    expect(stalls).toBe(8);
+    expect(max).toBe(7);
+    expect(conn.isOpen).toBe(false);
+    expect(closed()?.message).toMatch(/stalled/);
+    expect(retained()).toEqual({ channels: 0, tombstones: 0 });
   });
 
   it('the connection failing clears the ids', async () => {
