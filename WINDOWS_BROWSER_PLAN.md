@@ -26,6 +26,7 @@ checked on the real window or the guest's behaviour:
 | Camera | Media Foundation's source reader (YUYV at the session's size) for the image's webcam-agent / v4l2loopback (port 5400), only while Chrome has the camera open; off by default, as on macOS. `BROMURE_TEST_CAMERA=1`: a test pattern. macOS's quality levels and effects ("Camera...": the name and title, the city and its time, the logo) drawn over the frames |
 | Bridges | link sender (port 5300: "open in another profile" asks which), phishing analysis (5950, relayed to the analysis server) |
 | Installer | `scripts/package-browser.sh VERSION`: a release build laid out with the Swift/MSVC runtimes, the renderer, gvproxy and vm-setup (`dist/bromure-browser-x64`), and `installer/BromureBrowser.nsi`'s setup: per machine, Start menu, turns Hyper-V on if needed and adds the user to Hyper-V Administrators. Bromure's icon is the program's resource (`assets/`) |
+| Updates | as Bromure Client's (`web-client/electron/updater.ts`): a JSON feed (`BROMURE_BROWSER_UPDATE_FEED`), checked 2 minutes after start and every 12 hours and from the tray; the setup downloaded, its SHA-256 checked, and run only when Windows accepts its Authenticode signature and its signer is the one that signed the running copy (an unsigned or uninstalled copy doesn't update); the setup's `/UPDATE` waits for the app and opens it again as the user. `bromure-browser update --feed ...` tests it |
 | Debugging | `BROMURE_DEBUG_CLAUDE=1`: the image's shell agent (5800) as on macOS; `run --guest-cmd CMD` runs a command in the guest and logs its output |
 | Network | the AC server's switch and uplink (gvproxy) |
 
@@ -116,8 +117,9 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
 
 1. ANGLE/D3D11 as virglrenderer's GL backend, for hosts whose OpenGL driver
    is poor.
-2. Code signing and auto-update for the installer (the web client's NSIS
-   updater has both; they need the release signing keys and the CDN).
+2. Signing the program and its setup in CI (the release keys), and
+   publishing the setup with its feed (`dist/latest.json`) to
+   `dl.bromure.io/releases-browser-windows/`.
 3. Face swap (macOS's Vision/ONNX pipeline) and a camera check on a host
    that has one.
 4. **Published amd64 images**: a `browser-images/` amd64 catalog and the

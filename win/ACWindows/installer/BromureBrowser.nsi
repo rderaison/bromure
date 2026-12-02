@@ -45,6 +45,7 @@ VIAddVersionKey "LegalCopyright" "Bromure"
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
+!include "FileFunc.nsh"
 
 !define MUI_ICON "../assets/bromure.ico"
 !define MUI_UNICON "../assets/bromure.ico"
@@ -59,6 +60,7 @@ VIAddVersionKey "LegalCopyright" "Bromure"
 !insertmacro MUI_LANGUAGE "English"
 
 Var HyperVChanged
+Var Updating
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -70,9 +72,27 @@ Function .onInit
     Abort
   ${EndIf}
   SetRegView 64
+  ; /UPDATE (the app's updater, with /S): wait for the app, open it after.
+  StrCpy $Updating "0"
+  ${GetParameters} $0
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Updating "1"
+  ${EndIf}
 FunctionEnd
 
 Section "-${APPNAME}" SecMain
+  ${If} $Updating == "1"
+    StrCpy $2 0
+    wait_app:
+    FindWindow $0 "BromureBrowserTray"
+    ${If} $0 != 0
+    ${AndIf} $2 < 120
+      Sleep 500
+      IntOp $2 $2 + 1
+      Goto wait_app
+    ${EndIf}
+  ${EndIf}
   ; A running copy keeps its files open: it has to quit first (its tray window).
   check_running:
   FindWindow $0 "BromureBrowserTray"
@@ -125,6 +145,12 @@ Section "-${APPNAME}" SecMain
     MessageBox MB_ICONEXCLAMATION "$%USERNAME% couldn't be added to Hyper-V Administrators. Bromure then needs to run as an administrator."
   ${ElseIf} $HyperVChanged == "0"
     DetailPrint "Hyper-V Administrators applies from the next sign-in."
+  ${EndIf}
+
+  ; An update: Bromure again, as the signed-in user (through Explorer, not
+  ; this elevated installer).
+  ${If} $Updating == "1"
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\${EXE}"'
   ${EndIf}
 SectionEnd
 

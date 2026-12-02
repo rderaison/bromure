@@ -21,7 +21,7 @@ struct BromureBrowser: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bromure-browser",
         abstract: "Bromure: disposable browser sessions in Hyper-V VMs.",
-        subcommands: [App.self, Image.self, Run.self],
+        subcommands: [App.self, Image.self, Run.self, Update.self],
         defaultSubcommand: App.self)
 
     struct App: AsyncParsableCommand {
@@ -49,6 +49,35 @@ struct BromureBrowser: AsyncParsableCommand {
                 FirstRun.message("Bromure couldn't open a window:\n\n\(error)")
                 throw error
             }
+        }
+    }
+
+    /// The updater by hand (tests): the feed, the download, the checks.
+    struct Update: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Check for an update (and with --install, install it).",
+                                                        shouldDisplay: false)
+        @Option(help: "The feed (https; file: for tests).")
+        var feed: String?
+        @Option(help: "The current version (default: the installed one).")
+        var current: String?
+        @Option(help: "The program whose signer an update must have (default: this one).")
+        var own: String?
+        @Flag(help: "Download and check the installer.")
+        var download = false
+        @Flag(help: "Then run it.")
+        var install = false
+
+        func run() async throws {
+            let cur = current ?? Updater.installedVersion
+            print("current: \(cur ?? "(not installed)")")
+            guard let r = try await Updater.check(current: cur, feed: feed ?? Updater.feedURL, allowFile: feed != nil) else {
+                print("no update"); return
+            }
+            print("update: \(r.version) at \(r.url.absoluteString)")
+            guard download || install else { return }
+            let path = try await Updater.download(r, own: own ?? CommandLine.arguments[0])
+            print("downloaded and checked: \(path)")
+            if install { print(Updater.install(path) ? "installing" : "the installer didn't start") }
         }
     }
 

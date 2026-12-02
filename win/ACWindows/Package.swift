@@ -150,7 +150,7 @@ let package = Package(
                                  .linkedLibrary("gdi32"), .linkedLibrary("user32"), .linkedLibrary("ole32"),
                                  .linkedLibrary("userenv"), .linkedLibrary("mfplat"), .linkedLibrary("mf"),
                                  .linkedLibrary("mfreadwrite"), .linkedLibrary("mfuuid"), .linkedLibrary("crypt32"),
-                                 .linkedLibrary("cryptui")]),
+                                 .linkedLibrary("cryptui"), .linkedLibrary("wintrust"), .linkedLibrary("bcrypt")]),
         // (The VirGL renderer worker, bromure-gpu.exe, is plain C built by
         // scripts/build-gpu-worker.sh: SwiftPM links its executables with
         // the Swift runtime.)

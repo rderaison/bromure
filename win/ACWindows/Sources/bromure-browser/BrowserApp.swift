@@ -150,10 +150,21 @@ final class BrowserApp: @unchecked Sendable {
             }
             t.onQuit = { [weak self] in self?.quit() }
             t.profiles = { [weak self] in self?.store.all().map(\.name) ?? [] }
+            t.onCheckUpdates = { [weak self] in Task { await self?.checkForUpdate(asked: true) } }
             t.start()
             tray = t
         }
         try await openWindow(profile: profile(named: profileName))
+        // Updates: two minutes after start, then every 12 hours (as Bromure
+        // Client and the Sidecar); the previous update's download goes.
+        Updater.sweep()
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            while let self, !self.lock.withLock({ self.quitting }) {
+                await self.checkForUpdate(asked: false)
+                try? await Task.sleep(for: .seconds(12 * 3600))
+            }
+        }
         // Test hooks: a second window, then the end, after so many seconds.
         let env = ProcessInfo.processInfo.environment
         if let t = env["BROMURE_TEST_SECOND_WINDOW"].flatMap(Int.init) {
@@ -386,6 +397,33 @@ final class BrowserApp: @unchecked Sendable {
             }
         }
         if last && (quitting || tray == nil) { finish.yield() }
+    }
+
+    private var updating = false
+
+    /// A newer release: asked, downloaded, its publisher checked, installed
+    /// (the app quits; the installer opens it again). `asked`: from the
+    /// tray, so "no update" and failures are said too.
+    func checkForUpdate(asked: Bool) async {
+        guard lock.withLock({ () -> Bool in defer { updating = true }; return !updating }) else { return }
+        defer { lock.withLock { updating = false } }
+        do {
+            guard let current = Updater.installedVersion else {
+                if asked { FirstRun.message("This copy of Bromure isn't installed, so it doesn't update.", icon: MB_ICONINFORMATION) }
+                return
+            }
+            guard let r = try await Updater.check(current: current) else {
+                if asked { FirstRun.message("Bromure \(current) is up to date.", icon: MB_ICONINFORMATION) }
+                return
+            }
+            let t = Array("Bromure".utf16) + [0]
+            let q = Array("Bromure \(r.version) is available (you have \(current)). Install it now?\n\nYour windows close; Bromure opens again after.".utf16) + [0]
+            guard MessageBoxW(nil, q, t, UINT(MB_OKCANCEL | MB_ICONQUESTION)) == IDOK else { return }
+            let setup = try await Updater.download(r, own: CommandLine.arguments[0])
+            if Updater.install(setup) { quit() } else { FirstRun.message("The update's installer didn't start.") }
+        } catch {
+            if asked { FirstRun.message("Bromure couldn't update:\n\n\(error)") }
+        }
     }
 
     /// Boots the next window's VM ahead (it waits for its config), for the

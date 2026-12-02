@@ -17,6 +17,7 @@ final class Tray: @unchecked Sendable {
     var onQuit: (() -> Void)?
     /// The menu's profiles (names).
     var profiles: (() -> [String])?
+    var onCheckUpdates: (() -> Void)?
 
     private var hwnd: HWND?
     private var icon: HICON?
@@ -126,7 +127,7 @@ final class Tray: @unchecked Sendable {
             return 1
         case UINT(WM_COMMAND) where lp == 0:
             let id = Int(wp & 0xffff)
-            if id == 1 { onQuit?() } else if id == 2 { onOpen?(nil) } else if id >= 100, let names = profiles?(), id - 100 < names.count {
+            if id == 1 { onQuit?() } else if id == 2 { onOpen?(nil) } else if id == 3 { onCheckUpdates?() } else if id >= 100, let names = profiles?(), id - 100 < names.count {
                 onOpen?(names[id - 100])
             }
             return 0
@@ -159,6 +160,7 @@ final class Tray: @unchecked Sendable {
             for (i, n) in names.enumerated().prefix(100) { item(100 + i, "New window as " + n) }
         }
         AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+        item(3, "Check for updates")
         item(1, "Quit Bromure")
         var pt = POINT()
         GetCursorPos(&pt)

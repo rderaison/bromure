@@ -36,4 +36,10 @@ echo "laid out $OUT ($(find "$OUT" -type f | wc -l) files, $(du -sh "$OUT" | cut
 MAKENSIS="${MAKENSIS:-/c/Program Files (x86)/NSIS/makensis.exe}"
 # From the script's folder: its paths are relative to it.
 (cd "$PKG/installer" && "$MAKENSIS" -V2 -DVERSION="$VERSION" BromureBrowser.nsi)
-ls -la "$PKG/dist/"*setup.exe
+SETUP="BromureBrowser-$VERSION-x64-setup.exe"
+# The update feed the app reads (Updater.swift), for the setup's place:
+# BROMURE_RELEASE_BASE, default where the feed's default URL is.
+BASE="${BROMURE_RELEASE_BASE:-https://dl.bromure.io/releases-browser-windows}"
+SUM=$(sha256sum "$PKG/dist/$SETUP" | cut -d' ' -f1)
+printf '{"version": "%s", "url": "%s/%s", "sha256": "%s"}\n' "$VERSION" "$BASE" "$SETUP" "$SUM" > "$PKG/dist/latest.json"
+ls -la "$PKG/dist/$SETUP" "$PKG/dist/latest.json"
