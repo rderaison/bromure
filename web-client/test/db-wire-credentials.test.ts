@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest';
 // postureOf itself doesn't.
 vi.mock('../src/app/store', () => ({ useRemote: () => null }));
 import {
-  DB_ENGINE_ORDER, configuredLocally, dbEffectivePort, dbUsable, modeSlot, newDatabaseEndpoint, setDatabaseField,
+  DB_ENGINE_ORDER, dbSharedNames, configuredLocally, dbEffectivePort, dbUsable, modeSlot, newDatabaseEndpoint, setDatabaseField,
 } from '../src/features/editor/categories/CredentialsModel';
 import { traceTitleURL } from '../src/features/security/trace/title';
 import { postureOf } from '../src/features/security/posture';
@@ -33,6 +33,23 @@ describe('Postgres / MySQL endpoints', () => {
     // The HTTPS engines are unchanged.
     expect(newDatabaseEndpoint('clickHouse')).toMatchObject({ auth: 'basic', envVars: [], guardrail: 'off' });
     expect(newDatabaseEndpoint('mongoDataAPI')).toMatchObject({ auth: 'apiKey' });
+  });
+
+  // Regression: every new endpoint defaulted to DATABASE_URL; both URLs were
+  // exported into the session and the later won, so code meant for the
+  // first database reached the second.
+  it('a second endpoint gets its own variables, and a clash is flagged', () => {
+    const p = newDatabaseEndpoint('postgres');
+    const m = newDatabaseEndpoint('mysql', [p]);
+    expect(m).toMatchObject({ envVars: ['MYSQL_PWD'], urlEnvVar: 'DATABASE_URL_2' });
+    const p2 = newDatabaseEndpoint('postgres', [p, m]);
+    expect(p2).toMatchObject({ envVars: [], urlEnvVar: 'DATABASE_URL_3' });
+    expect(dbSharedNames(p, [p, m, p2])).toEqual([]);
+    const clash = { ...m, urlEnvVar: 'DATABASE_URL' };
+    expect(dbSharedNames(clash, [p, clash])).toEqual(['DATABASE_URL']);
+    // An HTTPS endpoint's variable counts too; its own URL field doesn't exist.
+    const ch = { ...newDatabaseEndpoint('clickHouse'), envVars: ['PGPASSWORD'], urlEnvVar: 'DATABASE_URL' };
+    expect(dbSharedNames(ch, [p, ch])).toEqual(['PGPASSWORD']);
   });
 
   it('use the engine\'s default port unless one is set, and a bad one makes them unusable', () => {
