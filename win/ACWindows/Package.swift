@@ -163,7 +163,7 @@ let package = Package(
         .target(name: "CWebView",
                 cSettings: [.unsafeFlags(["-I", Context.packageDirectory + "/.build/webview2/include"])],
                 linkerSettings: [.linkedLibrary("dwmapi"), .linkedLibrary("advapi32"), .linkedLibrary("ole32"),
-                                 .linkedLibrary("windowscodecs"), .linkedLibrary("crypt32")]),
+                                 .linkedLibrary("windowscodecs"), .linkedLibrary("crypt32"), .linkedLibrary("webauthn")]),
         // (The VirGL renderer worker, bromure-gpu.exe, is plain C built by
         // scripts/build-gpu-worker.sh: SwiftPM links its executables with
         // the Swift runtime.)

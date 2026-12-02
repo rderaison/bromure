@@ -5,6 +5,7 @@
 // Windows (HWND) are passed as void * (Swift's WinSDK owns HWND's type).
 #pragma once
 #include <wchar.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,6 +50,25 @@ int bromure_image_png(const wchar_t *path, unsigned max_h, unsigned max_dim, uns
 void bromure_free(void *p);
 // A certificate's (DER) subject, for display. 0: not a certificate.
 int bromure_cert_subject(const unsigned char *der, unsigned len, wchar_t *out, unsigned cap);
+
+// Bytes returned to the caller (free `data` with bromure_free).
+typedef struct bromure_bytes {
+    uint8_t *data;
+    unsigned len;
+} bromure_bytes;
+
+// Passkeys through Windows' WebAuthn (Windows Hello, security keys,
+// phones): the user approves each one. HRESULTs; `client_data` is the
+// clientDataJSON the caller built. A discoverable credential, user
+// verification required.
+long bromure_passkey_create(void *owner, const char *rp_id, const char *rp_name, const uint8_t *user_id, unsigned user_id_len,
+                            const char *user_name, const char *display_name, const uint8_t *client_data,
+                            unsigned client_data_len, bromure_bytes *credential_id, bromure_bytes *attestation);
+long bromure_passkey_get(void *owner, const char *rp_id, const uint8_t *client_data, unsigned client_data_len,
+                         const bromure_bytes *allowed, unsigned allowed_count, bromure_bytes *credential_id,
+                         bromure_bytes *authenticator_data, bromure_bytes *signature, bromure_bytes *user_handle);
+// The user said no (or closed the dialog).
+int bromure_passkey_cancelled(long hr);
 
 #ifdef __cplusplus
 }

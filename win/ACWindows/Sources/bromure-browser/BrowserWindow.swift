@@ -16,6 +16,8 @@ import WinSDK
 final class BrowserWindow: @unchecked Sendable {
     private(set) weak var session: BrowserSession?
     private var hwnd: HWND?          // the frame
+    /// The frame window (an owner for Windows' dialogs: Windows Hello's).
+    var frame: HWND? { hwnd }
     private var surface: HWND?       // the guest's view (the frame itself without native chrome)
     private var edit: HWND?          // the address field
     private var thread: Thread?

@@ -100,6 +100,7 @@ final class BrowserSession: @unchecked Sendable {
     /// The link sender's and phishing guard's ports (the guest uses them
     /// when its profile turns them on).
     private var bridges: [JSONLinePort] = []
+    private var passkeys: Passkeys?
     private(set) var webcam: Webcam?
     /// Cloudflare WARP's switch (the guest's warp-agent).
     private(set) var warp: WarpLink?
@@ -194,7 +195,16 @@ final class BrowserSession: @unchecked Sendable {
         let ph = PhishingAnalysis.port(log: { [weak self] in self?.log($0) })
         try ls.start(runDir: options.runDir)
         try ph.start(runDir: options.runDir)
-        bridges = [ls, ph]
+        // Passkeys through Windows Hello (macOS: the credential bridge), when
+        // the claimed profile asks for them.
+        let pk = Passkeys(enabled: { [weak self] in self?.options.profile?.settings.keychainPasskeys == true },
+                          owner: { [weak self] in self?.window?.frame },
+                          log: { [weak self] in self?.log($0) },
+                          onKill: { [weak self] in self?.window?.close() })
+        let cp = pk.port()
+        try cp.start(runDir: options.runDir)
+        passkeys = pk
+        bridges = [ls, ph, cp]
         let wl = WarpLink(log: { [weak self] in self?.log($0) })
         try wl.start(runDir: options.runDir)
         warp = wl
