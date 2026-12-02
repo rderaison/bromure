@@ -4,6 +4,7 @@ reporting the Linux guest. A non-Linux identity must reach every channel
 browser (config-agent.py)."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -243,11 +244,14 @@ class XinitrcIdentityTests(unittest.TestCase):
             launcher = Path(d) / "launch"
             launcher.write_text("#!/bin/sh\necho \"launched $*\" > \"$LOG\"\n")
             launcher.chmod(0o755)
-            block = self.block().replace("/usr/local/bin/resilient-launch.sh", str(launcher))
+            block = self.block().replace("/usr/local/bin/resilient-launch.sh", launcher.as_posix())
             log = Path(d) / "log"
-            out = subprocess.run(["sh", "-c", f'CHROME_IDENTITY="$1"; CHROME_URL="$2"; export LOG="$3"\n{block}\n'
-                                  'wait; printf "%s|%s" "$CHROME_URL" "$_IDENTITY_URL"',
-                                  "x", identity, url, str(log)], capture_output=True, text=True, check=True)
+            # Values through the environment: on Windows, Git's sh loses
+            # arguments that contain JSON quotes.
+            env = dict(os.environ, T_IDENTITY=identity, T_URL=url, LOG=str(log))
+            out = subprocess.run(["sh", "-c", f'CHROME_IDENTITY="$T_IDENTITY"; CHROME_URL="$T_URL"\n{block}\n'
+                                  'wait; printf "%s|%s" "$CHROME_URL" "$_IDENTITY_URL"'],
+                                 env=env, capture_output=True, text=True, check=True)
             return out.stdout, log.read_text() if log.exists() else ""
 
     def test_identity_defers_start_page_to_the_agent(self):
