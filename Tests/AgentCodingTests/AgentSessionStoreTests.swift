@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 // The session store against the tab rosters it reconciles with. The shapes
 // here are the ones that bit: a resume paints its tab bar from the suspend
