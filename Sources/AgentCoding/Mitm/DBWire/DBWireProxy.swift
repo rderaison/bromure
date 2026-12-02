@@ -1,6 +1,9 @@
 import Foundation
-import Security
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same API off Apple platforms
+#endif
 
 /// What the proxy needs from the rest of Bromure — the MITM engine in the
 /// app, stubs in tests.
@@ -16,7 +19,7 @@ struct WireProxyContext: @unchecked Sendable {
     /// Open a TCP connection to the route's host (resolved and checked host-side).
     var dialUpstream: (WireDatabaseRoute) throws -> Int32
     /// The certificate the proxy presents to the guest for `host`.
-    var guestTLSIdentity: (String) throws -> SecIdentity
+    var guestTLSIdentity: (String) throws -> WireTLSIdentity
     /// User-pinned upstream certificate fingerprints for `host`.
     var pinnedFingerprints: (String) -> Set<String> = { _ in [] }
     /// A statement went through the proxy (or was refused).
@@ -85,7 +88,7 @@ final class DBWireProxy: @unchecked Sendable {
             let had = fds.dropFirst().contains(fd)
             fds = [fds[0]] + fds.dropFirst().filter { $0 != fd }
             lock.unlock()
-            if had { Darwin.close(fd) }
+            if had { fdClose(fd) }
         }
         private var generation = 0
         /// Cut the connection unless `disarm` (or another `arm`) comes
@@ -103,11 +106,11 @@ final class DBWireProxy: @unchecked Sendable {
         func disarm() { lock.lock(); generation += 1; lock.unlock() }
         func shutdownAll() {
             lock.lock(); let all = fds; lock.unlock()
-            for fd in all where fd >= 0 { Darwin.shutdown(fd, SHUT_RDWR) }
+            for fd in all where fd >= 0 { fdShutdownBoth(fd) }
         }
         func close() {
             lock.lock(); let all = fds; fds = fds.map { _ in -1 }; lock.unlock()
-            for fd in all where fd >= 0 { Darwin.close(fd) }
+            for fd in all where fd >= 0 { fdClose(fd) }
         }
     }
 
@@ -173,7 +176,7 @@ final class DBWireProxy: @unchecked Sendable {
     private static func readByte(_ fd: Int32) throws -> UInt8 {
         var b: UInt8 = 0
         while true {
-            let n = Darwin.recv(fd, &b, 1, 0)
+            let n = fdRead(fd, &b, 1)
             if n == 1 { return b }
             if n == 0 { throw WireError.closed }
             if errno == EINTR { continue }
@@ -411,7 +414,7 @@ final class DBWireProxy: @unchecked Sendable {
         guard let route = Self.cancelKeys.route(CancelKeys.key(profileID: ctx.profileID, pid: pid, secret: key)),
               routes.contains(where: { $0.endpointID == route.endpointID }) else { return }
         let fd = try ctx.dialUpstream(route)
-        defer { Darwin.close(fd) }
+        defer { fdClose(fd) }
         var end = WireEnd(client: PlaintextClientStream(fd: fd), fd: fd)
         var tlsStream: TLSClientStream?
         if route.tls != .disabled {

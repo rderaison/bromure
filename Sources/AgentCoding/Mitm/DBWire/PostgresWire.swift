@@ -1,6 +1,9 @@
 import Foundation
-import CommonCrypto
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same API off Apple platforms
+#endif
 
 /// PostgreSQL frontend/backend protocol 3.0: the pieces the wire proxy needs.
 /// See https://www.postgresql.org/docs/current/protocol-message-formats.html
@@ -223,9 +226,7 @@ struct SCRAMClient {
         if let clientNonce {
             self.clientNonce = clientNonce
         } else {
-            var bytes = [UInt8](repeating: 0, count: 18)
-            _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-            self.clientNonce = Data(bytes).base64EncodedString()
+            self.clientNonce = Data(secureRandomBytes(18)).base64EncodedString()
         }
     }
 
@@ -278,17 +279,7 @@ struct SCRAMClient {
     }
 
     static func pbkdf2(password: String, salt: Data, iterations: Int) throws -> Data {
-        var out = [UInt8](repeating: 0, count: 32)
-        let pw = Array(password.utf8)
-        let rc = salt.withUnsafeBytes { s in
-            CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),
-                                 pw.map { Int8(bitPattern: $0) }, pw.count,
-                                 s.bindMemory(to: UInt8.self).baseAddress, salt.count,
-                                 CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(iterations),
-                                 &out, out.count)
-        }
-        guard rc == kCCSuccess else { throw WireError.authFailed("PBKDF2 failed (\(rc))") }
-        return Data(out)
+        try wirePBKDF2SHA256(password: Array(password.utf8), salt: salt, iterations: iterations)
     }
 
     /// The subset of SASLprep (RFC 4013) Postgres applies that matters in

@@ -1,6 +1,9 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
-import Security
+#else
+import Crypto   // swift-crypto: the same API off Apple platforms
+#endif
 
 /// MySQL client/server protocol (MySQL 5.7+/8.x, MariaDB): the pieces the
 /// wire proxy needs. See https://dev.mysql.com/doc/dev/mysql-server/latest/PAGE_PROTOCOL.html
@@ -377,18 +380,8 @@ enum MySQLWire {
         let b64 = String(publicKeyPEM.components(separatedBy: "\n")
             .filter { !$0.hasPrefix("-----") }.joined()
             .filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "/" || $0 == "=") })
-        guard var der = Data(base64Encoded: b64) else { throw WireError.authFailed("bad server public key") }
-        // SubjectPublicKeyInfo → strip the header so Security gets PKCS#1.
-        if let pkcs1 = Self.pkcs1FromSPKI(der) { der = pkcs1 }
-        let attrs: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic]
-        var cfErr: Unmanaged<CFError>?
-        guard let key = SecKeyCreateWithData(der as CFData, attrs as CFDictionary, &cfErr) else {
-            throw WireError.authFailed("unusable server public key")
-        }
-        guard let enc = SecKeyCreateEncryptedData(key, .rsaEncryptionOAEPSHA1, xored as CFData, &cfErr) else {
-            throw WireError.authFailed("RSA encryption failed")
-        }
-        return enc as Data
+        guard let der = Data(base64Encoded: b64) else { throw WireError.authFailed("bad server public key") }
+        return try wireRSAOAEPSHA1Encrypt(publicKeyDER: der, xored)
     }
 
     /// The RSAPublicKey inside a SubjectPublicKeyInfo DER, nil if `der`
@@ -425,8 +418,6 @@ enum MySQLWire {
     /// A random 20-byte scramble of printable characters (what servers send;
     /// some clients mishandle NULs in it).
     static func makeScramble() -> Data {
-        var bytes = [UInt8](repeating: 0, count: 20)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        return Data(bytes.map { 0x21 + $0 % 0x5e })
+        Data(secureRandomBytes(20).map { 0x21 + $0 % 0x5e })
     }
 }
