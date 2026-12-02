@@ -1,19 +1,19 @@
 ---
 title: "Concepts & Architecture"
-description: "How Bromure works: the host and the guest, shared windows per profile and how a VM boots for each session, the base image and APFS clones, ephemeral and persistent profiles, what persists, the host-guest services and their vsock ports, NAT and bridged networking, and idle suspend."
+description: "How Bromure Web Browser works: the host and the guest, shared windows per profile and how a VM boots for each session, the base image and APFS clones, ephemeral and persistent profiles, what persists, the host-guest services and their vsock ports, NAT and bridged networking, and idle suspend."
 order: 4
 ---
 
 # Concepts & Architecture
 
-This chapter explains the moving parts behind a Bromure window: where the web page actually runs, what is created when you open a window and destroyed when you close it, what a profile keeps, how the window talks to your Mac, and how it reaches the network. You don't need any of this to browse, but it helps you choose the right profile settings and understand what Bromure does and doesn't protect. The vocabulary is collected in the [Glossary](16-glossary.mdx).
+This chapter explains the moving parts behind a Bromure Web Browser window: where the web page actually runs, what is created when you open a window and destroyed when you close it, what a profile keeps, how the window talks to your Mac, and how it reaches the network. You don't need any of this to browse, but it helps you choose the right profile settings and understand what Bromure Web Browser does and doesn't protect. The vocabulary is collected in the [Glossary](16-glossary.mdx).
 
 ## Host and guest
 
-Two computers are involved in every Bromure window:
+Two computers are involved in every Bromure Web Browser window:
 
-- The **host** is your Mac. It runs the Bromure app: the window frame, the native tab bar, the menus, the settings, the file drawer, and the services that connect the window to your Mac's clipboard, camera and keychain.
-- The **guest** is a small Linux virtual machine (Ubuntu 24.04) that Bromure runs with Apple's Virtualization framework. It runs the browser itself — Chromium or Google Chrome — full screen inside the window, with the page content, JavaScript, cookies, cache and downloads.
+- The **host** is your Mac. It runs the Bromure Web Browser app: the window frame, the native tab bar, the menus, the settings, the file drawer, and the services that connect the window to your Mac's clipboard, camera and keychain.
+- The **guest** is a small Linux virtual machine (Ubuntu 24.04) that Bromure Web Browser runs with Apple's Virtualization framework. It runs the browser itself — Chromium or Google Chrome — full screen inside the window, with the page content, JavaScript, cookies, cache and downloads.
 
 What you see in a window is the guest's screen, drawn into a Mac window. Your keystrokes, clicks, trackpad gestures and scrolling are passed into the guest; the guest never gets direct access to your Mac.
 
@@ -25,7 +25,7 @@ Older macOS versions, images without shared-window support, and profiles with Me
 
 ### Starting a VM
 
-Bromure never boots a VM in advance. A new VM starts only once you have said what it is for — usually by picking a profile and a network in the **Start a Browser Session** window ([Installation](02-installation.mdx#starting)). Then Bromure:
+Bromure Web Browser never boots a VM in advance. A new VM starts only once you have said what it is for — usually by picking a profile and a network in the **Start a Browser Session** window ([Installation](02-installation.mdx#starting)). Then Bromure Web Browser:
 
 1. Boots a fresh VM from the base image, with the profile's settings and the network you chose: which browser to start, the home page, the language, which host services to enable, network rules, VPN, and so on.
 2. Attaches the profile's data disk, if the profile is persistent.
@@ -37,11 +37,11 @@ Changing app-wide VM settings — memory, CPU cores, display scale, network mode
 
 ### Resources
 
-Every VM gets the memory and CPU cores set in [Settings › Hardware](08-app-settings/hardware.mdx). Because each window is a whole VM, memory adds up: five open windows at 2 GB each can use up to 10 GB. When too many VMs are running, Bromure refuses to open another window with **Cannot open browser** — "Too many browser sessions are open. Close some windows and try again."
+Every VM gets the memory and CPU cores set in [Settings › Hardware](08-app-settings/hardware.mdx). Because each window is a whole VM, memory adds up: five open windows at 2 GB each can use up to 10 GB. When too many VMs are running, Bromure Web Browser refuses to open another window with **Cannot open browser** — "Too many browser sessions are open. Close some windows and try again."
 
 ### Idle suspend
 
-To save battery, Bromure can pause a window's VM when you aren't using it. A window counts as idle when, for 3 minutes, it isn't the front window, its network traffic has stopped, and it isn't using the camera or microphone. Whether an idle window is actually paused depends on **Energy Mode** in [Settings › Hardware](08-app-settings/hardware.mdx):
+To save battery, Bromure Web Browser can pause a window's VM when you aren't using it. A window counts as idle when, for 3 minutes, it isn't the front window, its network traffic has stopped, and it isn't using the camera or microphone. Whether an idle window is actually paused depends on **Energy Mode** in [Settings › Hardware](08-app-settings/hardware.mdx):
 
 | Energy Mode | Idle windows are paused |
 |---|---|
@@ -81,7 +81,7 @@ A profile disk can be attached to only one VM at a time. Shared-window support l
 
 ### Encryption
 
-A persistent profile can encrypt its profile disk (**Encrypt Browsing Data** in the **Advanced** category). The disk is then encrypted with LUKS inside the guest, using a random key that Bromure generates and stores in your Mac's keychain. The disk file on your Mac is unreadable without that key. See [Advanced](07-profile-settings/advanced.mdx).
+A persistent profile can encrypt its profile disk (**Encrypt Browsing Data** in the **Advanced** category). The disk is then encrypted with LUKS inside the guest, using a random key that Bromure Web Browser generates and stores in your Mac's keychain. The disk file on your Mac is unreadable without that key. See [Advanced](07-profile-settings/advanced.mdx).
 
 ### Managed profiles
 
@@ -89,13 +89,13 @@ If your Mac is enrolled with an organization, you also get **managed profiles**,
 
 ## What persists
 
-| Item | Where it lives | Survives closing the window? | Survives quitting Bromure? |
+| Item | Where it lives | Survives closing the window? | Survives quitting Bromure Web Browser? |
 |---|---|---|---|
 | The window's VM and everything on its clone (system changes, cache, temporary files) | `$TMPDIR/bromure/session-<id>.img` | No | No |
 | Browsing data of an ephemeral profile | In the VM | No | No |
 | Browsing data of a persistent profile (bookmarks, history, cookies, passwords, tabs) | The profile disk, `profiles/<UUID>/image/profile.img` | Yes | Yes |
 | Files received in the file drawer | `$TMPDIR/bromure/`, until you save them to your Mac | No | No |
-| A session recording | With the window, until you save it | Only if you save it (Bromure offers to when you close the window) | Only if saved |
+| A session recording | With the window, until you save it | Only if you save it (Bromure Web Browser offers to when you close the window) | Only if saved |
 | Profile settings | iCloud Drive (`profile.json`), or locally if iCloud Drive isn't available | Yes | Yes |
 | Encryption keys and VPN/proxy passwords | Your login keychain | Yes | Yes |
 | App settings (Settings window) | UserDefaults domain `io.bromure.app` | Yes | Yes |
@@ -105,7 +105,7 @@ Profile settings sync to your other Macs through iCloud Drive. Profile disks do 
 
 ## Host–guest services
 
-Web content never reaches your Mac directly. Where a feature needs the host — the clipboard, file transfer, the camera — a small agent in the guest talks to a matching service in the Bromure app over a **vsock** connection: a private socket between the VM and its host that doesn't go through any network. Each service uses its own port, and most are enabled only when the profile turns the feature on. A service that is off simply isn't listening, so the guest has nothing to connect to.
+Web content never reaches your Mac directly. Where a feature needs the host — the clipboard, file transfer, the camera — a small agent in the guest talks to a matching service in the Bromure Web Browser app over a **vsock** connection: a private socket between the VM and its host that doesn't go through any network. Each service uses its own port, and most are enabled only when the profile turns the feature on. A service that is off simply isn't listening, so the guest has nothing to connect to.
 
 | Service | vsock port | What it does | Enabled by |
 |---|---|---|---|
@@ -127,13 +127,13 @@ Web content never reaches your Mac directly. Where a feature needs the host — 
 | HTTP Trace | 5900 | Sends request records for session recording | **Session Recording** |
 | Phishing Analysis | 5950 | Sends pages for AI phishing analysis | **AI Phishing Detection** |
 
-The clipboard doesn't use vsock: when **Shared Clipboard** is on, Bromure attaches a standard virtual clipboard channel (the SPICE agent port) to the VM, and it isn't attached at all when the setting is off.
+The clipboard doesn't use vsock: when **Shared Clipboard** is on, Bromure Web Browser attaches a standard virtual clipboard channel (the SPICE agent port) to the VM, and it isn't attached at all when the setting is off.
 
 To see which services a window is using, choose **View › VM Services**. The window shows one card per open window, with each service **Listening** (orange), **Connected** (green), or disabled. [Troubleshooting](15-troubleshooting.mdx) explains how to use it. The [Appendix](17-appendix.mdx#vsock-ports) has the complete port list.
 
 ## Native tabs
 
-By default, the tab bar at the top of a window is a real macOS tab bar drawn by Bromure, and the browser in the guest runs without its own toolbar. Bromure and the browser keep the two in sync through the tab agent (vsock 5810), which also powers the **Bookmarks** and **History** menus and printing. This is **Native Tabs**, in the **Host Isolation** category.
+By default, the tab bar at the top of a window is a real macOS tab bar drawn by Bromure Web Browser, and the browser in the guest runs without its own toolbar. Bromure Web Browser and the browser keep the two in sync through the tab agent (vsock 5810), which also powers the **Bookmarks** and **History** menus and printing. This is **Native Tabs**, in the **Host Isolation** category.
 
 Browser extensions need the browser's own toolbar, so turning on **Enable Extensions** turns Native Tabs off; the window then shows Chromium's own tab strip and toolbar inside the guest.
 
@@ -145,7 +145,7 @@ Each VM has one virtual network card. How it reaches the network is set app-wide
 
 In **NAT** mode, the VM gets a private address on a small network that exists only between it and your Mac, and its traffic leaves through your Mac's connection. To websites, it looks like any other traffic from your Mac. Each window's VM is on its own network and can't reach the others.
 
-All of the VM's traffic passes through a filter in the Bromure app, which is what makes these profile settings possible:
+All of the VM's traffic passes through a filter in the Bromure Web Browser app, which is what makes these profile settings possible:
 
 - **Isolate from Local Network** blocks connections to devices on your local network (printers, NAS, routers, other computers).
 - **Restrict Outgoing Ports** allows only the ports you list (80 and 443 by default); DNS is always allowed.

@@ -6,7 +6,7 @@ order: 8.6
 
 # Automation
 
-The **Automation** pane ("Remote browser control via HTTP API, CDP, and MCP") turns on Bromure's automation server: a small HTTP server on your Mac that lets scripts, test frameworks such as Puppeteer and Playwright, and AI tools such as Claude Code open browser windows and drive them through the Chrome DevTools Protocol (CDP). The same server backs Bromure's MCP server. The full reference for the API, the CDP proxy, the MCP tools and AppleScript is in [Automation](../14-automation.mdx).
+The **Automation** pane ("Remote browser control via HTTP API, CDP, and MCP") turns on Bromure Web Browser's automation server: a small HTTP server on your Mac that lets scripts, test frameworks such as Puppeteer and Playwright, and AI tools such as Claude Code open browser windows and drive them through the Chrome DevTools Protocol (CDP). The same server backs Bromure Web Browser's MCP server. The full reference for the API, the CDP proxy, the MCP tools and AppleScript is in [Automation](../14-automation.mdx).
 
 <p align="center">
   <img src="../images/settings-automation.en.jpg" width="600" alt="The Settings window on its Automation pane (the sidebar lists General, Hardware, Input, Display, Network, Automation, Managed Profile and Storage): Enable Automation checked, API Port 9222, Bind Address 127.0.0.1 (localhost only), and the start of the Usage section" />
@@ -20,7 +20,7 @@ The **Automation** pane ("Remote browser control via HTTP API, CDP, and MCP") tu
 | **API Port** | "The port for the automation API server. Tools connect here to list profiles, create sessions, and get CDP endpoints." Default: `9222`. |
 | **Bind Address** | "Use 127.0.0.1 to only allow connections from this Mac. Use 0.0.0.0 to allow connections from other machines on the network." **127.0.0.1 (localhost only)** or **0.0.0.0 (all interfaces)**. Default: **127.0.0.1 (localhost only)**. |
 
-**API Port**, **Bind Address** and the rest of the pane appear only while **Enable Automation** is on. A new port or bind address takes effect the next time the server starts: turn **Enable Automation** off and on again, or quit and reopen Bromure.
+**API Port**, **Bind Address** and the rest of the pane appear only while **Enable Automation** is on. A new port or bind address takes effect the next time the server starts: turn **Enable Automation** off and on again, or quit and reopen Bromure Web Browser.
 
 ## Which profiles automation can use
 
@@ -40,7 +40,7 @@ Below, **API Reference** ("HTTP endpoints available when automation is enabled:"
 
 ## MCP Server
 
-"Bromure includes a built-in MCP server for Claude Code, Openclaws, and other MCP-compatible AI tools. Add this to your MCP configuration:" The pane then shows a `.mcp.json` snippet, with a copy button, that points at the Bromure executable inside the app bundle:
+"Bromure includes a built-in MCP server for Claude Code, Openclaws, and other MCP-compatible AI tools. Add this to your MCP configuration:" The pane then shows a `.mcp.json` snippet, with a copy button, that points at the Bromure Web Browser executable inside the app bundle:
 
 ```json
 {
@@ -53,9 +53,9 @@ Below, **API Reference** ("HTTP endpoints available when automation is enabled:"
 }
 ```
 
-The path in your copy is the actual location of the running app, so it is correct even if you keep Bromure somewhere other than `/Applications`. The MCP server talks to the automation server, so **Enable Automation** must stay on for its tools to work. The tools are listed in [Automation](../14-automation.mdx#the-mcp-server).
+The path in your copy is the actual location of the running app, so it is correct even if you keep Bromure Web Browser somewhere other than `/Applications`. The MCP server talks to the automation server, so **Enable Automation** must stay on for its tools to work. The tools are listed in [Automation](../14-automation.mdx#the-mcp-server).
 
-The note under the snippet, "Add --debug to the args to include VM shell access and app state tools.", refers to development tools that only work when Bromure itself was started with a debugging environment variable. You don't need them for normal use.
+The note under the snippet, "Add --debug to the args to include VM shell access and app state tools.", refers to development tools that only work when Bromure Web Browser itself was started with a debugging environment variable. You don't need them for normal use.
 
 ## Preferences keys
 
@@ -65,7 +65,7 @@ The note under the snippet, "Add --debug to the args to include VM shell access 
 | **API Port** | `automation.port` | Integer | `9222` |
 | **Bind Address** | `automation.bindAddress` | String | `127.0.0.1` |
 
-For example, `defaults write io.bromure.app automation.enabled -bool true` turns the server on the next time Bromure starts. To turn it on in a running app, use AppleScript: `tell application "Bromure" to set app setting "automation.enabled" to value "true"` starts the server immediately.
+For example, `defaults write io.bromure.app automation.enabled -bool true` turns the server on the next time Bromure Web Browser starts. To turn it on in a running app, use AppleScript: `tell application "Bromure" to set app setting "automation.enabled" to value "true"` starts the server immediately.
 
 ## Related chapters
 
