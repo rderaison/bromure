@@ -59,7 +59,7 @@ final class LinuxSessionHost: AgentSessionHost {
             TabsModel.Tab(label: $0.label, index: $0.index, containerID: $0.containerID, cwd: $0.cwd,
                           worktreeBranch: $0.worktreeBranch, parentBranch: $0.parentBranch,
                           rootRepo: $0.rootRepo, display: $0.display, repoRoot: $0.repoRoot,
-                          id: ids[$0.index] ?? UUID())
+                          windowID: $0.windowID, id: ids[$0.index] ?? UUID())
         }
         for tab in model.tabs { tab.agentStatus = agentStatus[id]?[tab.index] ?? .done }
         model.activeIndex = roster.firstIndex(where: \.active) ?? 0
@@ -73,7 +73,7 @@ final class LinuxSessionHost: AgentSessionHost {
     /// Then the liveness probe (which agent runs in which tab: what a
     /// delegation notice waits for before it's typed), as macOS's session
     /// list timer does (UnifiedSessionWindow.startSessionReconcile).
-    // @port ACAppDelegate.sessionEntries(for: SessionListModel) h=f7d00b98aad3ae2a @9936e30c
+    // @port ACAppDelegate.sessionEntries(for: SessionListModel) h=d3d1be5481455960 @fd8ef06cc
     func reconcileSessions() {
         let all = ProfileStore().loadAll()
         let profiles = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })

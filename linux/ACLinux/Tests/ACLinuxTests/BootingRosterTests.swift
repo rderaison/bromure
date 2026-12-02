@@ -34,5 +34,26 @@ extension DaemonGlobalSuites {
             #expect(host.tabs[id] == nil)
             await d.shutdown()
         }
+        /// E2E 31.6: the launch binder tells a new tab apart by its tmux
+        /// window id (AgentSessionStore.isPastBaseline), so the server's
+        /// model has to carry the id from agentd's roster, and follow it when
+        /// tmux hands a freed index to a new window.
+        @Test func theRosterCarriesEachTabsWindowID() async throws {
+            let dir = try shortTempDir()
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            let (d, _, ddir) = try await DaemonRepairGateTests.daemon()
+            defer { try? FileManager.default.removeItem(atPath: ddir) }
+            let host = LinuxSessionHost(daemon: d, stateDir: dir)
+            let id = UUID()
+            host.updateRoster(id, GuestOutbox.parseRoster("0\t1\tbash\t\t\t\t\t\t\t\t@0\n2\t0\tclaude\t\t\t\t\t\tA\t\t@3\n"))
+            #expect(host.tabs[id]?.tabs.map(\.windowID) == ["@0", "@3"])
+            // Window 2 closed and a new one took its index.
+            host.updateRoster(id, GuestOutbox.parseRoster("0\t1\tbash\t\t\t\t\t\t\t\t@0\n2\t0\tclaude\t\t\t\t\t\tB\t\t@4\n"))
+            #expect(host.tabs[id]?.tabs.map(\.windowID) == ["@0", "@4"])
+            // An older agentd: no ids, and the index baseline decides.
+            host.updateRoster(id, GuestOutbox.parseRoster("0\t1\tbash\n"))
+            #expect(host.tabs[id]?.tabs.map(\.windowID) == [nil])
+            await d.shutdown()
+        }
     }
 }
