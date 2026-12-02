@@ -365,10 +365,51 @@ final class BrowserSession: @unchecked Sendable {
                     if fd >= 0 { lock.withLock { inputFD = fd }; log("keyboard agent connected") }
                 }
             }
-            if lock.withLock({ pointerFD >= 0 && inputFD >= 0 }) { return }
+            if lock.withLock({ pointerFD >= 0 && inputFD >= 0 }) {
+                // Again once the guest's X runs: the input agents come up
+                // before it, and a layout sent then has no display to apply
+                // to. Repeated at 0, 5, 10 and 20 s (setxkbmap is idempotent).
+                Task.detached { [weak self] in
+                    for wait in [0, 5, 5, 10] {
+                        try? await Task.sleep(for: .seconds(wait))
+                        guard let self else { return }
+                        self.lock.withLock { self.layoutSent = nil }
+                        self.sendLayout()
+                    }
+                }
+                return
+            }
             if attempt % 30 == 29 { log("still waiting for the input agents (\(attempt + 1)s)") }
             try? await Task.sleep(for: .seconds(1))
         }
+    }
+
+    // MARK: Match Keyboard Layout
+
+    private var layoutSent: String?, layoutWanted: String?
+
+    /// The window's layout ("fr", "ch:fr"...): to the guest's keyboard-agent
+    /// (vsock 5006) when the profile matches layouts and it changed.
+    func keyboardLayout(_ spec: String?) {
+        guard let spec, options.profile?.settings.matchKeyboardLayout ?? true else { return }
+        let changed = lock.withLock { () -> Bool in
+            layoutWanted = spec
+            return layoutSent != spec
+        }
+        if changed { Task.detached { [weak self] in self?.sendLayout() } }
+    }
+
+    private func sendLayout() {
+        guard let spec = lock.withLock({ layoutWanted }), lock.withLock({ layoutSent }) != spec,
+              let rid = (try? String(contentsOfFile: options.runDir + "/hcs.runtime-id", encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        let fd = HvSocket.connect(vm: rid, port: 5006, timeoutMs: 1000)
+        guard fd >= 0 else { return }  // not up yet: sent once the input agents are
+        let bytes = Array((spec + "\n").utf8)
+        _ = bytes.withUnsafeBytes { Glibc.write(fd, $0.baseAddress, $0.count) }
+        Glibc.close(fd)
+        lock.withLock { layoutSent = spec }
+        log("keyboard layout: \(spec)")
     }
 
     private func send(_ fdKey: KeyPath<BrowserSession, Int32>, _ line: String) {

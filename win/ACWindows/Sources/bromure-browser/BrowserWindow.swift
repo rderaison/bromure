@@ -221,6 +221,11 @@ final class BrowserWindow: @unchecked Sendable {
             AddClipboardFormatListener(hwnd)
             clipboard.hostChanged(WindowsClipboard.text(owner: hwnd))
         }
+        // BROMURE_TEST_KEYBOARD_LAYOUT=<KLID> (tests): that layout on this window's thread.
+        if let klid = ProcessInfo.processInfo.environment["BROMURE_TEST_KEYBOARD_LAYOUT"] {
+            let k = Array(klid.utf16) + [0]
+            _ = LoadKeyboardLayoutW(k, UINT(KLF_ACTIVATE))
+        }
         // Block Screen Capture (macOS: NSWindow.sharingType = .none): left out
         // of screenshots, recordings and screen sharing.
         if session?.options.profile?.settings.blockScreenCapture == true {
@@ -260,6 +265,10 @@ final class BrowserWindow: @unchecked Sendable {
     /// The guest's view: its picture and input.
     private func handleView(_ w: HWND, _ msg: UINT, _ wp: WPARAM, _ lp: LPARAM) -> LRESULT? {
         switch Int32(msg) {
+        case WM_SETFOCUS, WM_INPUTLANGCHANGE:
+            // Match Keyboard Layout: the guest's layout follows this one.
+            session?.keyboardLayout(KeyboardLayout.current())
+            return msg == UINT(WM_INPUTLANGCHANGE) ? DefWindowProcW(w, msg, wp, lp) : nil
         case WM_PAINT:
             paintView(w)
             return 0
