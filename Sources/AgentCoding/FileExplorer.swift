@@ -670,11 +670,17 @@ final class FileExplorerModel {
             }
             try FileManager.default.createDirectory(at: local.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: local.path, contents: nil)
-            guard let handle = FileHandle(forWritingAtPath: local.path) else { throw CocoaError(.fileWriteUnknown) }
+            // Each download fills a file of its own, renamed over the cache
+            // entry only once complete: two downloads of one file (a drag and
+            // a save, two drags) never write into each other, and a failed
+            // one removes only its own partial file — never the copy another
+            // has returned (Finding CWE-362).
+            let partial = local.deletingLastPathComponent().appendingPathComponent(
+                "." + local.lastPathComponent + "." + UUID().uuidString.prefix(8) + ".part")
+            let fd = open(partial.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
+            guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             defer { try? handle.close() }
-            // A copy from an earlier download may be longer: start empty.
-            try handle.truncate(atOffset: 0)
             // Several chunks in flight (`ChunkedDownload`): one at a time, a
             // remote machine's file came at one chunk per round trip.
             do {
@@ -690,10 +696,12 @@ final class FileExplorerModel {
                             format: NSLocalizedString("Copying %@ out… %@", comment: ""),
                             name, ByteCountFormatter.string(fromByteCount: done, countStyle: .file))
                     })
+                try handle.close()
+                // Atomically in place: a reader of the previous copy keeps it.
+                guard rename(partial.path, local.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
             } catch {
                 self?.transferText = nil
-                // No half-copied file left in the cache under the real name.
-                try? FileManager.default.removeItem(at: local)
+                try? FileManager.default.removeItem(at: partial)
                 throw error
             }
             self?.transferText = nil
