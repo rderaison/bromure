@@ -357,6 +357,9 @@ final class DBWireProxy: @unchecked Sendable {
             // tail (ParameterStatus, BackendKeyData, ReadyForQuery).
             try guestEnd.write(PGWire.authOK().encoded)
             var cancelKey: String?
+            // Forgotten however the session ends (an error in the startup
+            // tail included).
+            defer { if let k = cancelKey { Self.cancelKeys.forget(k) } }
             while true {
                 let m = try PGWire.readMessage(upReader)
                 if m.type == UInt8(ascii: "K"), m.body.count >= 8 {
@@ -374,7 +377,6 @@ final class DBWireProxy: @unchecked Sendable {
             loginEvent(route, guestUser: guestUser, database: database, tls: upTLS)
             let unregister = ctx.register(route) { fds.shutdownAll() }
             defer { unregister() }
-            defer { if let k = cancelKey { Self.cancelKeys.forget(k) } }
             fds.disarm()
 
             await relay(guest: guestEnd, guestLeftover: reader.takeLeftover(),
