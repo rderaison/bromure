@@ -378,6 +378,68 @@ def cdp_ws_call(ws_url, method, params=None, timeout=3):
             pass
 
 
+_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
+_PEM_RE = re.compile(rb"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", re.S)
+
+
+def _browser_proxy():
+    """The proxy Chromium uses, as host:port: squid when it listens, else
+    Chromium's own --proxy-server if it carries no credentials. None when
+    neither is known (a direct connection would bypass the profile's proxy
+    or VPN routing, so it isn't made)."""
+    try:
+        with socket.create_connection(("127.0.0.1", 3128), timeout=0.5):
+            return "127.0.0.1:3128"
+    except OSError:
+        pass
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                args = f.read().split(b"\0")
+        except OSError:
+            continue
+        for a in args:
+            m = re.match(rb"--proxy-server=http://([A-Za-z0-9.-]+:\d{1,5})$", a)
+            if m:
+                return m.group(1).decode()
+    return None
+
+
+def fetch_chain_via_proxy(origin):
+    """The certificate chain `origin` serves (base64 DER, leaf first), fetched
+    through the browser's proxy with openssl. Untrusted input: the host is
+    checked and passed as an argument, never through a shell."""
+    try:
+        u = urlparse(origin)
+    except ValueError:
+        return []
+    host, port = u.hostname or "", u.port or 443
+    if u.scheme != "https" or not _HOST_RE.match(host):
+        return []
+    proxy = _browser_proxy()
+    if not proxy:
+        log("certificate: no proxy known; not fetching directly")
+        return []
+    try:
+        out = subprocess.run(
+            ["openssl", "s_client", "-showcerts", "-proxy", proxy, "-servername", host,
+             "-connect", f"{host}:{port}"],
+            input=b"", capture_output=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"certificate: openssl failed: {e}")
+        return []
+    certs = []
+    for body in _PEM_RE.findall(out)[:10]:
+        try:
+            certs.append(base64.b64encode(base64.b64decode(b"".join(body.split()))).decode())
+        except ValueError:
+            continue
+    log(f"certificate: {host}: {len(certs)} from the server")
+    return certs
+
+
 # ---------------------------------------------------------------------------
 # Favicon fetching (guest-side; keeps proxy/mTLS in play)
 # ---------------------------------------------------------------------------
@@ -1105,6 +1167,10 @@ def handle_cmd(msg, targets_by_id, link):
                     # name is misleading — it's a list of base64-encoded
                     # certificates, not table names).
                     certs = res.get("tableNames", []) or []
+            if not certs:
+                # Network.getCertificate answers nothing for a page's origin
+                # in this Chromium: ask the server, by the page's own path.
+                certs = fetch_chain_via_proxy(origin)
         link.send({"event": "certificate", "request_id": request_id, "certs": certs})
     elif cmd == "get_bookmarks":
         request_id = msg.get("request_id", "")

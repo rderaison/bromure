@@ -196,6 +196,7 @@ final class BrowserWindow: @unchecked Sendable {
                 c.onTitle = { [weak self] t in
                     if let h = self?.hwnd { var w = Array(t.utf16) + [0]; SetWindowTextW(h, &w) }
                 }
+                c.onWindowThread = { [weak self] block in self?.perform { _ in block() } }
                 configureChrome?(c)
                 chrome = c
                 c.takeTitleBar()

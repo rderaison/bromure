@@ -1,3 +1,4 @@
+import CVirtioGPU
 import CWinPlatform
 import Foundation
 import WinSDK
@@ -33,7 +34,7 @@ final class EdgeChrome {
     }
 
     enum Part: Equatable {
-        case none, profile, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
+        case none, profile, siteInfo, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
     }
 
     /// An item of a menu the app fills (a disabled one is a heading; an
@@ -65,7 +66,7 @@ final class EdgeChrome {
     private var tabRects: [(id: String, tab: RECT, close: RECT)] = []
     private var tabActionsRect = RECT(), profileRect = RECT()
     private var newTabRect = RECT(), backRect = RECT(), forwardRect = RECT(), refreshRect = RECT(), moreRect = RECT()
-    private var pillRect = RECT(), minRect = RECT(), maxRect = RECT(), closeRect = RECT()
+    private var pillRect = RECT(), minRect = RECT(), maxRect = RECT(), closeRect = RECT(), siteRect = RECT()
     private var hover: Part = .none
     private var pressed: Part = .none
     private var editFocused = false
@@ -195,6 +196,7 @@ final class EdgeChrome {
         moreRect = RECT(left: cw - px(8) - b, top: y, right: cw - px(8), bottom: y + b)
         let ph = px(32), py = strip + (px(Self.toolbarHeight) - ph) / 2
         pillRect = RECT(left: refreshRect.right + px(10), top: py, right: moreRect.left - px(10), bottom: py + ph)
+        siteRect = RECT(left: pillRect.left + px(6), top: pillRect.top + px(4), right: pillRect.left + px(32), bottom: pillRect.bottom - px(4))
         let eh = px(18)
         MoveWindow(edit, pillRect.left + px(36), py + (ph - eh) / 2, max(px(40), pillRect.right - pillRect.left - px(48)), eh, true)
         layoutTabs(width: cw)
@@ -351,6 +353,7 @@ final class EdgeChrome {
             round(dc, pillRect, 16, p.pill, border: p.pillBorder, width: 1)
         }
         let secure = activeTab?.url.lowercased().hasPrefix("https://") == true
+        if hover == .siteInfo && secure { round(dc, siteRect, 12, p.buttonHover) }
         let lockRect = RECT(left: pillRect.left + px(8), top: pillRect.top, right: pillRect.left + px(32), bottom: pillRect.bottom)
         glyph(dc, secure ? 0xE72E /* Lock */ : 0xE946 /* Info */, lockRect, p.secondary, small: true)
         BitBlt(screen, 0, 0, cw, h, dc, 0, 0, SRCCOPY)
@@ -391,6 +394,7 @@ final class EdgeChrome {
         if inside(forwardRect, x, y) { return .forward }
         if inside(refreshRect, x, y) { return .refresh }
         if inside(moreRect, x, y) { return .more }
+        if inside(siteRect, x, y) { return .siteInfo }
         if y < px(Self.stripHeight) { return .caption }
         return .none
     }
@@ -543,6 +547,7 @@ final class EdgeChrome {
         case .forward where !middle: if let activeID { link?.forward(activeID) }
         case .refresh where !middle: if let activeID { link?.reload(activeID) }
         case .more where !middle: showMenu()
+        case .siteInfo where !middle: showCertificate()
         case .tabActions where !middle: showTabsMenu()
         case .profile where !middle:
             popup(profileMenu?() ?? [], base: 1000, x: profileRect.left, y: profileRect.bottom, right: false)
@@ -621,6 +626,138 @@ final class EdgeChrome {
         InvalidateRect(frame, nil, false)
     }
 
+    // MARK: History, favorites, print, the certificate (tab-agent's replies)
+
+    /// Runs `work` off the window's thread (it waits for the guest), then
+    /// `ui` with its result on the window's thread (BrowserWindow.perform).
+    var onWindowThread: ((@escaping () -> Void) -> Void)?
+    private func background<T>(_ work: @escaping () -> T, then ui: @escaping (T) -> Void) {
+        let main = onWindowThread
+        Thread {
+            let r = work()
+            main? { ui(r) }
+        }.start()
+    }
+
+    private func list(_ entries: [(MenuItem, (() -> Void)?)], under r: RECT) {
+        popupAction = { i in if i < entries.count { entries[i].1?() } }
+        popup(entries.map(\.0), base: 2000, x: r.right, y: r.bottom, right: true)
+    }
+
+    /// Edge's History: recently visited and recently closed, then the full history.
+    func showHistory(atPointer: Bool) {
+        guard let link else { return }
+        background({ link.history() }) { [weak self] h in
+            guard let self else { return }
+            var e: [(MenuItem, (() -> Void)?)] = []
+            if !h.closed.isEmpty {
+                e.append((MenuItem(title: "Recently closed", enabled: false), nil))
+                for (t, u) in h.closed.prefix(10) { e.append((MenuItem(title: t), { [weak self] in self?.open(u) })) }
+                e.append((.separator, nil))
+            }
+            e.append((MenuItem(title: "Recently visited", enabled: false), nil))
+            for (t, u) in h.visited.prefix(15) { e.append((MenuItem(title: t), { [weak self] in self?.open(u) })) }
+            if h.visited.isEmpty { e.append((MenuItem(title: "(nothing yet)", enabled: false), nil)) }
+            e.append((.separator, nil))
+            e.append((MenuItem(title: "Full history"), { [weak self] in self?.link?.newTab(url: "chrome://history") }))
+            self.list(e, under: self.moreRect)
+        }
+    }
+
+    /// Edge's Favorites: the guest's bookmarks (folders as headings).
+    func showFavorites() {
+        guard let link else { return }
+        background({ link.bookmarks() }) { [weak self] tree in
+            guard let self else { return }
+            var e: [(MenuItem, (() -> Void)?)] = []
+            func add(_ nodes: [TabLink.Bookmark], indent: String) {
+                for n in nodes where e.count < 300 {
+                    switch n {
+                    case .url(let t, let u): e.append((MenuItem(title: indent + t), { [weak self] in self?.open(u) }))
+                    case .folder(let t, let kids):
+                        e.append((MenuItem(title: indent + t, enabled: false), nil))
+                        add(kids, indent: indent + "    ")
+                    }
+                }
+            }
+            add(tree, indent: "")
+            if e.isEmpty { e.append((MenuItem(title: "(no favorites yet: Ctrl+D adds the page)", enabled: false), nil)) }
+            e.append((.separator, nil))
+            e.append((MenuItem(title: "Manage favorites"), { [weak self] in self?.link?.newTab(url: "chrome://bookmarks") }))
+            self.list(e, under: self.moreRect)
+        }
+    }
+
+    private func open(_ url: String) {
+        if let id = tabs.first(where: \.active)?.id { link?.navigate(id, url: url) } else { link?.newTab(url: url) }
+        onFocusView?()
+    }
+
+    /// The downloads' folder (Downloads\Bromure), in Explorer.
+    func openDownloads() {
+        let home = ProcessInfo.processInfo.environment["USERPROFILE"] ?? NSHomeDirectory()
+        let dir = home + "\\Downloads\\Bromure"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let w = Array(dir.utf16) + [0], verb = Array("open".utf16) + [0]
+        ShellExecuteW(frame, verb, w, nil, nil, SW_SHOWNORMAL)
+    }
+
+    /// The page as a PDF (the guest's Chromium prints it), opened in Windows'
+    /// PDF handler to print. Refused by the guest unless the profile allows
+    /// printing.
+    func printPage() {
+        guard let link, let tab = tabs.first(where: \.active) else { return }
+        let window = frame
+        background({ link.printPDF(tab.id) }) { pdf in
+            guard let pdf else {
+                let t = Array("Bromure".utf16) + [0]
+                let m = Array("This page couldn't be printed (printing may be off for this profile).".utf16) + [0]
+                MessageBoxW(window, m, t, UINT(MB_OK | MB_ICONINFORMATION))
+                return
+            }
+            let dir = Self.printDirectory
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            var name = String(tab.title.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == " " }.prefix(60))
+                .trimmingCharacters(in: .whitespaces)
+            if name.isEmpty { name = "Page" }
+            let path = dir + "\\" + name + ".pdf"
+            guard (try? pdf.write(to: URL(fileURLWithPath: path))) != nil else { return }
+            let w = Array(path.utf16) + [0], verb = Array("open".utf16) + [0]
+            ShellExecuteW(window, verb, w, nil, nil, SW_SHOWNORMAL)
+        }
+    }
+
+    /// Printed pages wait here for the PDF viewer (emptied when the app starts).
+    static var printDirectory: String {
+        (ProcessInfo.processInfo.environment["TEMP"] ?? NSTemporaryDirectory()) + "\\Bromure-print"
+    }
+
+    /// The lock: the site's certificate, in Windows' certificate dialog.
+    func showCertificate() {
+        guard let link, let url = tabs.first(where: \.active)?.url, let u = URL(string: url), u.scheme == "https",
+              let host = u.host else { return }
+        let origin = "https://" + host + (u.port.map { ":\($0)" } ?? "")
+        let window = frame
+        background({ link.certificates(origin: origin) }) { certs in
+            guard !certs.isEmpty else { return }
+            let title = Array(host.utf16) + [0]
+            // One buffer, each certificate at its offset.
+            let all = [UInt8](certs.reduce(Data(), +))
+            let lens = certs.map { UInt32($0.count) }
+            all.withUnsafeBufferPointer { base in
+                var off = 0
+                let ptrs: [UnsafePointer<UInt8>?] = lens.map { l in defer { off += Int(l) }; return base.baseAddress.map { $0 + off } }
+                _ = ptrs.withUnsafeBufferPointer { p in
+                    lens.withUnsafeBufferPointer { l in
+                        title.withUnsafeBufferPointer { t in
+                            bromure_show_certificates(UnsafeMutableRawPointer(window), p.baseAddress, l.baseAddress, Int32(certs.count), t.baseAddress)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Edge's: "page - profile - Bromure".
     private func refreshTitle() {
         let a = tabs.first(where: \.active)
@@ -644,6 +781,9 @@ final class EdgeChrome {
         case "n", "private-window": onNewWindow?()
         case "q": onCloseWindow?()
         case "m": ShowWindow(frame, SW_MINIMIZE)
+        case "p": printPage()
+        case "h", "history": showHistory(atPointer: false)
+        case "bookmarks-manager": link?.newTab(url: "chrome://bookmarks")
         default: return false
         }
         return true
@@ -665,6 +805,12 @@ final class EdgeChrome {
             AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
             Self.append(extra, to: menu, base: 100)
         }
+        AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+        AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+        item(5, "History\tCtrl+H")
+        item(6, "Favorites")
+        item(7, "Downloads")
+        item(4, "Print...\tCtrl+P")
         AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
         item(3, "Close window")
         var pt = POINT(x: moreRect.right, y: moreRect.bottom)
@@ -717,6 +863,10 @@ final class EdgeChrome {
         case 1: newTab()
         case 2: onNewWindow?()
         case 3: onCloseWindow?()
+        case 4: printPage()
+        case 5: showHistory(atPointer: false)
+        case 6: showFavorites()
+        case 7: openDownloads()
         case 100..<200: onSettingsItem?(cmd - 100)
         case 1000..<1800: onProfileItem?(cmd - 1000)
         case 2000..<2800: popupAction?(cmd - 2000)

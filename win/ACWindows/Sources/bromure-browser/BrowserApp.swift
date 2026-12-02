@@ -120,6 +120,8 @@ final class BrowserApp: @unchecked Sendable {
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         scale = BrowserSession.Options.windowsScale()
         if !store.hasProfiles { store.save(settings.firstProfile()) }
+        // Pages printed last time (PDFs left for the viewer).
+        try? FileManager.default.removeItem(atPath: EdgeChrome.printDirectory)
     }
 
     private func options(for profile: BrowserProfile, warm: Bool) -> BrowserSession.Options {

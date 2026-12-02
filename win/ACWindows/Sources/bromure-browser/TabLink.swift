@@ -74,6 +74,75 @@ final class TabLink: @unchecked Sendable {
     func forward(_ id: String) { send(["cmd": "forward", "id": id]) }
     func parkMouse() { send(["cmd": "mouse_park"]) }
 
+    // MARK: Requests (a reply event with the same request_id)
+
+    private var waiting: [String: DispatchSemaphore] = [:]
+    private var replies: [String: [String: Any]] = [:]
+
+    /// Sends `cmd` and waits for its reply (off the window's thread), or nil.
+    func request(_ cmd: [String: Any], timeout: Double) -> [String: Any]? {
+        let id = Foundation.UUID().uuidString
+        var c = cmd
+        c["request_id"] = id
+        let sem = DispatchSemaphore(value: 0)
+        lock.withLock { waiting[id] = sem }
+        send(c)
+        let got = sem.wait(timeout: .now() + timeout) == .success
+        return lock.withLock { () -> [String: Any]? in
+            waiting[id] = nil
+            defer { replies[id] = nil }
+            return got ? replies[id] : nil
+        }
+    }
+
+    /// The tab as a PDF (Page.printToPDF), if the profile allows printing.
+    func printPDF(_ id: String) -> Data? {
+        guard let r = request(["cmd": "print", "id": id], timeout: 30), let b64 = r["data"] as? String, !b64.isEmpty else { return nil }
+        return Data(base64Encoded: b64)
+    }
+
+    /// The site's certificate chain (DER, leaf first).
+    func certificates(origin: String) -> [Data] {
+        let reply = request(["cmd": "get_certificate", "origin": origin], timeout: 10)
+        let certs = reply?["certs"] as? [String] ?? []
+        log("tabs: \(origin)'s certificate: \(reply == nil ? "no reply" : "\(certs.count) in the chain")")
+        return certs.prefix(10).compactMap { Data(base64Encoded: $0) }
+    }
+
+    /// Recently visited and recently closed pages (title, URL).
+    func history() -> (visited: [(String, String)], closed: [(String, String)]) {
+        let r = request(["cmd": "get_history"], timeout: 5) ?? [:]
+        func list(_ k: String) -> [(String, String)] {
+            (r[k] as? [[String: Any]] ?? []).prefix(25).compactMap {
+                guard let u = $0["url"] as? String else { return nil }
+                return (Self.clean($0["title"] as? String ?? u, max: 80), Self.clean(u, max: 4096))
+            }
+        }
+        return (list("recently_visited"), list("recently_closed"))
+    }
+
+    /// A bookmark: a link, or a folder of them.
+    indirect enum Bookmark {
+        case url(String, String)
+        case folder(String, [Bookmark])
+    }
+
+    /// The bookmarks bar's and other bookmarks' trees.
+    func bookmarks() -> [Bookmark] {
+        guard let tree = request(["cmd": "get_bookmarks"], timeout: 5)?["tree"] as? [String: Any] else { return [] }
+        func parse(_ nodes: [[String: Any]], depth: Int) -> [Bookmark] {
+            nodes.prefix(200).compactMap { n in
+                let name = Self.clean(n["name"] as? String ?? "", max: 80)
+                if n["type"] as? String == "url", let u = n["url"] as? String { return .url(name.isEmpty ? u : name, Self.clean(u, max: 4096)) }
+                if n["type"] as? String == "folder", depth < 6 { return .folder(name, parse(n["children"] as? [[String: Any]] ?? [], depth: depth + 1)) }
+                return nil
+            }
+        }
+        let bar = parse(tree["bookmark_bar"] as? [[String: Any]] ?? [], depth: 0)
+        let other = parse(tree["other"] as? [[String: Any]] ?? [], depth: 0)
+        return other.isEmpty ? bar : bar + [.folder("Other favorites", other)]
+    }
+
     private func send(_ obj: [String: Any]) {
         guard var line = try? JSONSerialization.data(withJSONObject: obj) else { return }
         line.append(0x0a)
@@ -104,7 +173,7 @@ final class TabLink: @unchecked Sendable {
                 pending = pending.subdata(in: nl + 1 ..< pending.endIndex)
                 handle(line)
             }
-            if pending.count > 4 << 20 { return }  // a line this long isn't the agent's
+            if pending.count > 96 << 20 { return }  // a line this long isn't the agent's (a PDF can be large)
         }
     }
 
@@ -141,6 +210,13 @@ final class TabLink: @unchecked Sendable {
             onChange?()
         case "shortcut":
             if let key = obj["key"] as? String, key.count <= 32 { onShortcut?(key) }
+        case "pdf", "certificate", "bookmarks", "history":
+            guard let rid = obj["request_id"] as? String else { return }
+            lock.withLock {
+                guard let sem = waiting[rid] else { return }
+                replies[rid] = obj
+                sem.signal()
+            }
         default:
             break
         }
