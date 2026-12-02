@@ -50,6 +50,8 @@ for p in "$PKG"/patches/virglrenderer/*.patch; do
   git -C "$SRC/virglrenderer" apply --check "$p"
   git -C "$SRC/virglrenderer" apply "$p"
 done
+# Hardware video decoding: its Windows backend (003-video-windows.patch builds it).
+cp "$PKG/gpu-worker/virgl_video_mf.c" "$SRC/virglrenderer/src/vrend/virgl_video_mf.c"
 
 PREFIX="$SRC/prefix"
 export PATH="$MSYS/ucrt64/bin:$MSYS/usr/bin:$PATH"
@@ -64,8 +66,9 @@ meson setup --reconfigure "$(W "$SRC/build-epoxy")" "$(W "$SRC/libepoxy")" --pre
 ninja -C "$(W "$SRC/build-epoxy")" install | tail -1
 
 # virglrenderer: MSYS2's options (its defaults: on Windows no EGL/GLX
-# platform; the worker makes WGL contexts and hands them in).
-VOPTS=(--buildtype=release --wrap-mode=nodownload)
+# platform; the worker makes WGL contexts and hands them in), and video
+# (H.264 decoded by the GPU: gpu-worker/virgl_video_mf.c).
+VOPTS=(--buildtype=release --wrap-mode=nodownload -Dvideo=true)
 meson setup --reconfigure "$(W "$SRC/build-virgl")" "$(W "$SRC/virglrenderer")" --prefix="$(W "$PREFIX")" "${VOPTS[@]}" >/dev/null 2>&1 ||
   meson setup "$(W "$SRC/build-virgl")" "$(W "$SRC/virglrenderer")" --prefix="$(W "$PREFIX")" "${VOPTS[@]}"
 ninja -C "$(W "$SRC/build-virgl")" install | tail -1

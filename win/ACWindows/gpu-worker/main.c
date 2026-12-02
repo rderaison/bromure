@@ -693,7 +693,10 @@ int main(void)
     if (!load_virgl() || !init_gl()) return 2;
     p_virgl_set_log_callback(cb_log, NULL, NULL);
     // Any cookie but NULL (it refuses that).
-    if (p_virgl_renderer_init(&g_callbacks, 0, &g_callbacks)) { wlog("virglrenderer init failed"); return 3; }
+    // Video: H.264 decoded by the host GPU (virgl_video_mf.c), offered to the
+    // guest's VA-API (BROMURE_NO_VIDEO_DECODE: not offered).
+    int flags = getenv("BROMURE_NO_VIDEO_DECODE") ? 0 : (1 << 11) /* VIRGL_RENDERER_USE_VIDEO */;
+    if (p_virgl_renderer_init(&g_callbacks, flags, &g_callbacks)) { wlog("virglrenderer init failed"); return 3; }
     int d3d = init_d3d();
     wlog("ready (pid %lu, %s)", GetCurrentProcessId(), d3d ? "GPU presentation" : "no GPU presentation");
     uint8_t *msg = NULL;

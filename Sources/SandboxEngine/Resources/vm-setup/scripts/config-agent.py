@@ -448,9 +448,19 @@ def graphics_backend(cfg):
     stack on Apple's standard VZ device. This is capability evidence, not
     proof that rendering or decoding succeeds. Profile policy takes priority.
     """
-    if (cfg.get("graphicsBackend") == "virgl" and not cfg.get("disableGPU")
-            and virgl_video_device() is not None):
+    if cfg.get("graphicsBackend") != "virgl" or cfg.get("disableGPU"):
+        return "software"
+    if virgl_video_device() is not None:
         return "virgl"
+    # A VM configured as it boots (no warm pool: Windows' first window) can
+    # get here before virtio-gpu has registered its render node: wait for it
+    # a little, on an image that has the VirGL stack.
+    if os.path.isfile("/opt/bromure/mesa-virgl/graphics-build.txt"):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            if virgl_video_device() is not None:
+                return "virgl"
     return "software"
 
 
