@@ -30,6 +30,9 @@ struct DBWireLiveTests {
         var events: [(String, [String: AnyJSON])] = []
         var statements: [(String, String?)] = []
         var dialed: [String] = []
+        /// The route registry sessions register with (as the engine's do).
+        let registry = WireSessionRegistry()
+        let profileID = UUID()
 
         /// Where the proxy dials: the local servers by default.
         let dial: @Sendable (WireDatabaseRoute) throws -> Int32
@@ -39,6 +42,7 @@ struct DBWireLiveTests {
                  try UpstreamPinning.connect([.v4(0x7f00_0001)], port: r.port)
              }) throws {
             self.routes = routes; self.secrets = secrets; self.pins = pins; self.dial = dial
+            registry.setRoutes(routes, for: profileID)
             let caDir = FileManager.default.temporaryDirectory.appendingPathComponent("dbwire-ca-\(UUID().uuidString)")
             certs = CertCache(ca: try BromureCA.loadOrCreate(at: caDir))
             let lfd = socket(AF_INET, SOCK_STREAM, 0)
@@ -73,7 +77,7 @@ struct DBWireLiveTests {
 
         func context() -> WireProxyContext {
             WireProxyContext(
-                profileID: UUID(),
+                profileID: profileID,
                 realSecret: { [secrets] r in secrets[r.fake] },
                 approveCredential: { _ in true },
                 approveWrite: { [weak self] _, _, _ in self?.allowWrites ?? false },
@@ -87,7 +91,10 @@ struct DBWireLiveTests {
                 recordStatement: { [weak self] _, sql, _, refusal in
                     self?.lock.lock(); self?.statements.append((sql, refusal)); self?.lock.unlock()
                 },
-                emit: { [weak self] t, d in self?.lock.lock(); self?.events.append((t, d)); self?.lock.unlock() })
+                emit: { [weak self] t, d in self?.lock.lock(); self?.events.append((t, d)); self?.lock.unlock() },
+                register: { [registry, profileID] route, cut in
+                    registry.register(profileID: profileID, route: route, cut: cut)
+                })
         }
     }
 
@@ -225,6 +232,42 @@ struct DBWireLiveTests {
             stdin: "delete from t where id = $1 \\bind 1 \\g\nselect count(*) from t \\bind \\g\n")
         #expect(out.contains("DELETE blocked by Bromure Guardrails"), "\(out)")
         #expect(out.split(separator: "\n").contains("2"), "\(out)")
+    }
+
+    @Test("Postgres: tightening the credential cuts an open session; reconnecting gets the new mode")
+    func pgEditCutsSession() throws {
+        let h = try pg(.off); defer { h.stop() }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: Self.dir + "/pgc/bin/psql")
+        p.arguments = ["host=127.0.0.1 port=\(h.port) user=x dbname=postgres sslmode=disable", "-X", "-A", "-t"]
+        p.environment = ["PGPASSWORD": "brm-db-fakepgpassword"]
+        let inPipe = Pipe(), outPipe = Pipe()
+        p.standardInput = inPipe; p.standardOutput = outPipe; p.standardError = outPipe
+        try p.run()
+        inPipe.fileHandleForWriting.write(Data("select 'before';\n".utf8))
+        let start = Date()
+        while h.registry.openSessions(for: h.profileID) == 0, Date().timeIntervalSince(start) < 10 { usleep(50_000) }
+        #expect(h.registry.openSessions(for: h.profileID) == 1)
+        // The edit: the same credential, now Read-only.
+        var tightened = h.routes[0]; tightened.mode = .readOnly
+        h.registry.setRoutes([tightened], for: h.profileID)
+        #expect(h.registry.openSessions(for: h.profileID) == 0)
+        usleep(300_000)
+        inPipe.fileHandleForWriting.write(Data("insert into t values (99);\n".utf8))
+        try? inPipe.fileHandleForWriting.close()
+        let deadline = Date().addingTimeInterval(15)
+        while p.isRunning, Date() < deadline { usleep(20_000) }
+        if p.isRunning { p.terminate() }
+        let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(out.contains("before"), "\(out)")
+        #expect(!out.contains("INSERT"), "\(out)")
+        #expect(out.contains("terminated") || out.contains("connection") || out.contains("lost"), "\(out)")
+        // Nothing was written (asked of the server directly: the harness's
+        // own routes are still the old ones, which the registry now refuses).
+        let (_, count) = try Self.run(Self.dir + "/pgc/bin/psql",
+            ["host=127.0.0.1 port=55432 user=admin dbname=postgres sslmode=disable", "-X", "-A", "-t",
+             "-c", "select count(*) from t where id = 99"], env: ["PGPASSWORD": "realpass-123"])
+        #expect(count.trimmingCharacters(in: .whitespacesAndNewlines) == "0", "\(count)")
     }
 
     @Test("Postgres: prompt-before-write asks, and a refusal blocks")

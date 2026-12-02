@@ -379,3 +379,72 @@ struct DBWireDeadlineTests {
         close(sv[1])
     }
 }
+
+/// Finding (CWE-863): existing database sessions kept their Guardrails after
+/// a profile edit — the inspector judged by the route it signed in under.
+@Suite("Database wire proxy: sessions follow credential edits")
+struct WireSessionRegistryTests {
+    final class Cuts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func hit() { lock.lock(); n += 1; lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return n }
+    }
+
+    private func route(_ id: UUID, mode: GuardrailsPolicy.Mode) -> WireDatabaseRoute {
+        WireDatabaseRoute(endpointID: id, engine: .postgres, displayName: "db", host: "db.example.com",
+                          port: 5432, username: "app", fake: "brm-db-x", mode: mode)
+    }
+
+    @Test("tightening or removing a credential cuts its open sessions; an unchanged one stays")
+    func cutsOnChange() {
+        let reg = WireSessionRegistry()
+        let ws = UUID(), a = UUID(), b = UUID()
+        reg.setRoutes([route(a, mode: .off), route(b, mode: .off)], for: ws)
+        let cutA = Cuts(), cutB = Cuts()
+        _ = reg.register(profileID: ws, route: route(a, mode: .off), cut: { cutA.hit() })
+        _ = reg.register(profileID: ws, route: route(b, mode: .off), cut: { cutB.hit() })
+        // An edit that changes nothing about them (another setting saved).
+        reg.setRoutes([route(a, mode: .off), route(b, mode: .off)], for: ws)
+        #expect(cutA.count == 0 && cutB.count == 0)
+        // A goes Read-only: its session is cut, B's isn't.
+        reg.setRoutes([route(a, mode: .readOnly), route(b, mode: .off)], for: ws)
+        #expect(cutA.count == 1 && cutB.count == 0)
+        // B is removed.
+        reg.setRoutes([route(a, mode: .readOnly)], for: ws)
+        #expect(cutB.count == 1)
+        #expect(reg.openSessions(for: ws) == 0)
+        // Teardown of the workspace cuts the rest.
+        let cutC = Cuts()
+        _ = reg.register(profileID: ws, route: route(a, mode: .readOnly), cut: { cutC.hit() })
+        reg.setRoutes([], for: ws)
+        #expect(cutC.count == 1)
+    }
+
+    @Test("a session that signed in under a route an edit has since replaced is cut at once")
+    func staleAtRegistration() {
+        let reg = WireSessionRegistry()
+        let ws = UUID(), a = UUID()
+        reg.setRoutes([route(a, mode: .destructive)], for: ws)
+        let cut = Cuts()
+        _ = reg.register(profileID: ws, route: route(a, mode: .off), cut: { cut.hit() })
+        #expect(cut.count == 1)
+        #expect(reg.openSessions(for: ws) == 0)
+    }
+
+    @Test("a closed session is forgotten, and another workspace's edit leaves it alone")
+    func unregisterAndIsolation() {
+        let reg = WireSessionRegistry()
+        let ws = UUID(), other = UUID(), a = UUID()
+        reg.setRoutes([route(a, mode: .off)], for: ws)
+        reg.setRoutes([route(a, mode: .off)], for: other)
+        let cut = Cuts()
+        let done = reg.register(profileID: ws, route: route(a, mode: .off), cut: { cut.hit() })
+        reg.setRoutes([], for: other)
+        #expect(cut.count == 0 && reg.openSessions(for: ws) == 1)
+        done()
+        #expect(reg.openSessions(for: ws) == 0)
+        reg.setRoutes([], for: ws)
+        #expect(cut.count == 0)
+    }
+}

@@ -82,11 +82,17 @@ extension MitmEngine {
             emit: { type, data in
                 BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: type, eventData: data)
             },
-            register: { route, cut in
+            register: { [weak self] route, cut in
+                // The firewall cuts it when a rule denies its server; the
+                // route registry when its credential changes or goes.
                 let token = EgressConnectionRegistry.shared.register(
                     profileID: profileID, host: route.host, port: route.port, route: "transparent",
                     rule: nil, identity: identity, cut: cut)
-                return { EgressConnectionRegistry.shared.unregister(token) }
+                let unregisterRoute = self?.wireRegistry.register(profileID: profileID, route: route, cut: cut) ?? {}
+                return {
+                    EgressConnectionRegistry.shared.unregister(token)
+                    unregisterRoute()
+                }
             })
     }
 }
