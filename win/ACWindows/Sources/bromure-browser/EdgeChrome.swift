@@ -133,6 +133,12 @@ final class EdgeChrome {
         let name = Array("AppsUseLightTheme".utf16) + [0]
         if RegGetValueW(HKEY_CURRENT_USER, key, name, DWORD(RRF_RT_REG_DWORD), nil, &value, &size) != ERROR_SUCCESS { value = 1 }
         dark = value == 0
+        // BROMURE_THEME=dark|light: the system's choice overridden (tests).
+        switch ProcessInfo.processInfo.environment["BROMURE_THEME"] {
+        case "dark": dark = true
+        case "light": dark = false
+        default: break
+        }
         palette = dark ? .dark : .light
         var on: Int32 = dark ? 1 : 0
         DwmSetWindowAttribute(frame, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &on, DWORD(MemoryLayout<Int32>.size))
