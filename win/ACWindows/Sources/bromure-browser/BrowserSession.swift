@@ -99,6 +99,8 @@ final class BrowserSession: @unchecked Sendable {
     /// when its profile turns them on).
     private var bridges: [JSONLinePort] = []
     private(set) var webcam: Webcam?
+    /// Cloudflare WARP's switch (the guest's warp-agent).
+    private(set) var warp: WarpLink?
     /// The guest's debug shell (BROMURE_DEBUG_CLAUDE only).
     private(set) var debugShell: DebugShell?
     /// "Open in another profile" from the guest (a URL).
@@ -181,6 +183,9 @@ final class BrowserSession: @unchecked Sendable {
         try ls.start(runDir: options.runDir)
         try ph.start(runDir: options.runDir)
         bridges = [ls, ph]
+        let wl = WarpLink(log: { [weak self] in self?.log($0) })
+        try wl.start(runDir: options.runDir)
+        warp = wl
         if DebugShell.enabled {
             let d = DebugShell()
             try d.start(runDir: options.runDir)
@@ -468,6 +473,7 @@ final class BrowserSession: @unchecked Sendable {
         picker?.stop()
         for b in bridges { b.stop() }
         webcam?.stop()
+        warp?.stop()
         debugShell?.stop()
         tabs?.stop()
         sw?.detach(mac: mac)

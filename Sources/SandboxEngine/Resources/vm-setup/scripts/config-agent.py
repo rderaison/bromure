@@ -636,6 +636,14 @@ def write_chrome_env(cfg):
             # the ExtensionSettings policy controls what gets installed.
             if not cfg.get("userExtensionIDs"):
                 extra_flags.append(f"--disable-extensions-except={','.join(extensions)}")
+            else:
+                # Debian's /usr/bin/chromium wrapper otherwise adds
+                # --disable-background-networking and its own
+                # --disable-extensions-except (the --load-extension ones), so
+                # policy-installed Web Store extensions never download. The
+                # wrapper takes this argument (it resets CHROMIUM_FLAGS, so the
+                # environment can't carry it).
+                extra_flags.append("--enable-remote-extensions")
 
     profile_dir = cfg.get("profileDir")
     if profile_dir:

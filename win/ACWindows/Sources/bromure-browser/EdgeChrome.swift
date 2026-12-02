@@ -34,7 +34,7 @@ final class EdgeChrome {
     }
 
     enum Part: Equatable {
-        case none, profile, siteInfo, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
+        case none, profile, siteInfo, vpn, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
     }
 
     /// An item of a menu the app fills (a disabled one is a heading; an
@@ -85,6 +85,14 @@ final class EdgeChrome {
     var profileMenu: (() -> [MenuItem])?
     var onProfileItem: ((Int) -> Void)?
     private var popupAction: ((Int) -> Void)?
+
+    /// Edge's VPN button (a WARP profile's): the state warp-agent reports
+    /// (nil: no button), and its click (WARP on or off).
+    var vpnState: String? {
+        didSet { guard vpnState != oldValue else { return }; layout() }
+    }
+    var onVPN: (() -> Void)?
+    private var vpnRect = RECT()
 
     /// Edge's suggestions under the address field (history, favorites).
     private lazy var suggestions: Suggestions = {
@@ -243,8 +251,10 @@ final class EdgeChrome {
         forwardRect = RECT(left: backRect.right + g, top: y, right: backRect.right + g + b, bottom: y + b)
         refreshRect = RECT(left: forwardRect.right + g, top: y, right: forwardRect.right + g + b, bottom: y + b)
         moreRect = RECT(left: cw - px(8) - b, top: y, right: cw - px(8), bottom: y + b)
+        vpnRect = vpnState == nil ? RECT() : RECT(left: moreRect.left - g - b, top: y, right: moreRect.left - g, bottom: y + b)
+        let rightEdge = vpnState == nil ? moreRect.left : vpnRect.left
         let ph = px(32), py = strip + (px(Self.toolbarHeight) - ph) / 2
-        pillRect = RECT(left: refreshRect.right + px(10), top: py, right: moreRect.left - px(10), bottom: py + ph)
+        pillRect = RECT(left: refreshRect.right + px(10), top: py, right: rightEdge - px(10), bottom: py + ph)
         siteRect = RECT(left: pillRect.left + px(6), top: pillRect.top + px(4), right: pillRect.left + px(32), bottom: pillRect.bottom - px(4))
         let eh = px(18)
         MoveWindow(edit, pillRect.left + px(36), py + (ph - eh) / 2, max(px(40), pillRect.right - pillRect.left - px(48)), eh, true)
@@ -395,6 +405,14 @@ final class EdgeChrome {
             if hover == part { round(dc, r, 4, p.buttonHover) }
             glyph(dc, code, r, p.text)
         }
+        // Edge's VPN button: lit while WARP is connected.
+        if let st = vpnState {
+            if hover == .vpn { round(dc, vpnRect, 4, p.buttonHover) }
+            if st == "connected" { round(dc, RECT(left: vpnRect.left + px(6), top: vpnRect.top + px(6), right: vpnRect.right - px(6),
+                                                  bottom: vpnRect.bottom - px(6)), 6, p.focusRing) }
+            glyph(dc, 0xE705 /* VPN */, vpnRect, st == "connected" ? 0xFFFFFFFF : (st == "connecting" ? p.secondary : p.text),
+                  small: true)
+        }
         // The address pill: a lock for https, an info mark otherwise.
         if editFocused {
             round(dc, pillRect, 16, p.pillFocused, border: p.focusRing, width: 2)
@@ -443,6 +461,7 @@ final class EdgeChrome {
         if inside(forwardRect, x, y) { return .forward }
         if inside(refreshRect, x, y) { return .refresh }
         if inside(moreRect, x, y) { return .more }
+        if inside(vpnRect, x, y) { return .vpn }
         if inside(siteRect, x, y) { return .siteInfo }
         if y < px(Self.stripHeight) { return .caption }
         return .none
@@ -605,6 +624,7 @@ final class EdgeChrome {
         case .forward where !middle: if let activeID { link?.forward(activeID) }
         case .refresh where !middle: if let activeID { link?.reload(activeID) }
         case .more where !middle: showMenu()
+        case .vpn where !middle: onVPN?()
         case .siteInfo where !middle: showCertificate()
         case .tabActions where !middle: showTabsMenu()
         case .profile where !middle:

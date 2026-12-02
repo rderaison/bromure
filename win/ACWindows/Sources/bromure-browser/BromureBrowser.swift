@@ -157,6 +157,8 @@ extension BromureBrowser {
         var tabTest: String?
         @Option(help: .hidden)
         var uploadFile: String?
+        @Option(help: "A profile's settings (by name) instead of the flags.")
+        var profile: String?
 
         func run() async throws {
             // Per-monitor DPI aware: the window's pixels are the display's,
@@ -178,6 +180,12 @@ extension BromureBrowser {
             o.canDownload = downloads
             o.microphone = microphone
             o.webcam = webcam
+            if let name = profile {
+                guard let p = ProfileStore.shared.all().first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+                    throw ValidationError("no profile named \(name)")
+                }
+                o.apply(p)
+            }
             o.nativeChrome = !noNativeTabs
             let session = BrowserSession(o)
             let (closed, closing) = AsyncStream<Void>.makeStream()
