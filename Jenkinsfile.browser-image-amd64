@@ -17,14 +17,18 @@
 //   Verify       a real session from the new image (verify-browser-image.sh):
 //                the guest agents connect, Chromium opens a page over the
 //                network, the GPU, sound and camera devices are there.
+//                SKIP_VERIFY skips it (an agent that can only bake: a
+//                nested VM, or one running as a service).
 //   Publish      publish-browser-image.sh: stage + sign, the artifacts then
 //                the catalog, the origin and CDN smoke tests, and only then
 //                the previous image's deletion.
 //
 // Agent windows-builder (as Jenkinsfile.browser-windows), with for this job:
 //   - the Hyper-V feature, the agent's account in Hyper-V Administrators;
-//   - the agent running on an interactive desktop (logged on, not a service
-//     in session 0): Verify opens the session's window;
+//   - for Verify, the agent running on an interactive desktop (logged on,
+//     not a service in session 0): it opens the session's window. The bake
+//     alone needs neither a desktop nor a GPU, and runs in a Windows VM with
+//     nested virtualization (ExposeVirtualizationExtensions) and ~12 GB of RAM;
 //   - Bromure AC's image in its usual place (%LOCALAPPDATA%\bromure-ac\state\
 //     bromure-ac\image), or AC_IMAGE pointing at one;
 //   - gvproxy (BROMURE_PASST), Python 3, openssl, node 20+ (npm), the Swift
@@ -53,6 +57,8 @@ pipeline {
     parameters {
         booleanParam(name: 'DRY_RUN', defaultValue: false,
             description: 'Build, bake, verify and stage an UNSIGNED preview catalog, but upload and delete nothing.')
+        booleanParam(name: 'SKIP_VERIFY', defaultValue: false,
+            description: 'Skip the session check of the new image (an agent that can only bake: no desktop, or a nested VM). The image is then published unchecked.')
         booleanParam(name: 'KEEP_PREVIOUS', defaultValue: false,
             description: 'Publish the new image but keep the previous browser-images-amd64/<uuid>/ objects.')
         string(name: 'AC_IMAGE', defaultValue: '',
@@ -120,9 +126,14 @@ pipeline {
                     ls -l image-ci/image
                 '''
             }
+            post {
+                // The installer's console: bake.log, or bake.log.failed.
+                always { archiveArtifacts(artifacts: 'image-ci/image/bake.log*', allowEmptyArchive: true) }
+            }
         }
 
         stage('Verify') {
+            when { expression { return !params.SKIP_VERIFY } }
             steps {
                 sh '''
                     set -euo pipefail
@@ -130,7 +141,7 @@ pipeline {
                 '''
             }
             post {
-                always { archiveArtifacts(artifacts: 'image-ci/verify.log, image-ci/image/bake.log', allowEmptyArchive: true) }
+                always { archiveArtifacts(artifacts: 'image-ci/verify.log', allowEmptyArchive: true) }
             }
         }
 
