@@ -11,6 +11,9 @@ struct GuestTab: Equatable {
     var favicon: Data?
     var usingCamera = false
     var usingMicrophone = false
+    /// Whether Back and Forward lead anywhere (nil: the image doesn't say).
+    var canGoBack: Bool?
+    var canGoForward: Bool?
 }
 
 /// Native tabs: the host side of the guest's tab-agent.py (macOS's
@@ -68,6 +71,23 @@ final class TabLink: @unchecked Sendable {
     func close(_ id: String) { send(["cmd": "close", "id": id]) }
     func closeActive() { send(["cmd": "close_active"]) }
     func newTab(url: String = "about:blank") { send(["cmd": "new", "url": url]) }
+    /// Chromium's own Ctrl+D (bookmark this page), allowlisted in the guest.
+    func bookmarkPage() { send(["cmd": "key_chord", "chord": "ctrl+d"]) }
+
+    /// Every bookmarked URL (the star in the address field).
+    func bookmarkedURLs() -> Set<String> {
+        var out = Set<String>()
+        func walk(_ b: [Bookmark]) {
+            for n in b {
+                switch n {
+                case .url(_, let u): out.insert(u)
+                case .folder(_, let c): walk(c)
+                }
+            }
+        }
+        walk(bookmarks())
+        return out
+    }
     func navigate(_ id: String, url: String) { send(["cmd": "navigate", "id": id, "url": url]) }
     func reload(_ id: String) { send(["cmd": "reload", "id": id]) }
     func back(_ id: String) { send(["cmd": "back", "id": id]) }
@@ -194,8 +214,13 @@ final class TabLink: @unchecked Sendable {
                     tabs[i].active = active
                     tabs[i].usingCamera = obj["using_camera"] as? Bool ?? false
                     tabs[i].usingMicrophone = obj["using_microphone"] as? Bool ?? false
+                    if let b = obj["can_go_back"] as? Bool { tabs[i].canGoBack = b }
+                    if let f = obj["can_go_forward"] as? Bool { tabs[i].canGoForward = f }
                 } else {
-                    tabs.append(GuestTab(id: id, title: title, url: url, active: active, favicon: nil))
+                    var t = GuestTab(id: id, title: title, url: url, active: active, favicon: nil)
+                    t.canGoBack = obj["can_go_back"] as? Bool
+                    t.canGoForward = obj["can_go_forward"] as? Bool
+                    tabs.append(t)
                 }
             }
             onChange?()

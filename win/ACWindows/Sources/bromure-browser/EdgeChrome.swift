@@ -36,7 +36,7 @@ final class EdgeChrome {
     }
 
     enum Part: Equatable {
-        case none, profile, favorites, siteInfo, vpn, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
+        case none, profile, favorites, star, siteInfo, vpn, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
     }
 
     /// An item of a menu the app fills (a disabled one is a heading; an
@@ -66,7 +66,10 @@ final class EdgeChrome {
     private(set) var tabs: [GuestTab] = []
     private var hadTabs = false
     private var tabRects: [(id: String, tab: RECT, close: RECT)] = []
-    private var tabActionsRect = RECT(), profileRect = RECT(), favoritesRect = RECT()
+    private var tabActionsRect = RECT(), profileRect = RECT(), favoritesRect = RECT(), starRect = RECT()
+    /// The guest's bookmarked URLs (the star), refreshed as pages change.
+    private var bookmarked = Set<String>()
+    private var bookmarksFetching = false
     private var newTabRect = RECT(), backRect = RECT(), forwardRect = RECT(), refreshRect = RECT(), moreRect = RECT()
     private var pillRect = RECT(), minRect = RECT(), maxRect = RECT(), closeRect = RECT(), siteRect = RECT()
     private var hover: Part = .none
@@ -255,8 +258,11 @@ final class EdgeChrome {
         // Toolbar.
         let b = px(36), y = strip + (px(Self.toolbarHeight) - b) / 2, g = px(4)
         backRect = RECT(left: px(8), top: y, right: px(8) + b, bottom: y + b)
-        forwardRect = RECT(left: backRect.right + g, top: y, right: backRect.right + g + b, bottom: y + b)
-        refreshRect = RECT(left: forwardRect.right + g, top: y, right: forwardRect.right + g + b, bottom: y + b)
+        // Forward shows only when it leads somewhere (Edge's default).
+        let showForward = tabs.first(where: \.active)?.canGoForward ?? true
+        forwardRect = showForward ? RECT(left: backRect.right + g, top: y, right: backRect.right + g + b, bottom: y + b) : RECT()
+        let afterNav = showForward ? forwardRect.right : backRect.right
+        refreshRect = RECT(left: afterNav + g, top: y, right: afterNav + g + b, bottom: y + b)
         moreRect = RECT(left: cw - px(8) - b, top: y, right: cw - px(8), bottom: y + b)
         profileRect = profile == nil ? RECT() : RECT(left: moreRect.left - g - b, top: y, right: moreRect.left - g, bottom: y + b)
         let afterProfile = profile == nil ? moreRect.left : profileRect.left
@@ -266,8 +272,10 @@ final class EdgeChrome {
         let ph = px(32), py = strip + (px(Self.toolbarHeight) - ph) / 2
         pillRect = RECT(left: refreshRect.right + px(10), top: py, right: rightEdge - px(10), bottom: py + ph)
         siteRect = RECT(left: pillRect.left + px(6), top: pillRect.top + px(4), right: pillRect.left + px(32), bottom: pillRect.bottom - px(4))
+        // Edge's star at the field's right end: this page in Favorites.
+        starRect = RECT(left: pillRect.right - px(34), top: pillRect.top + px(2), right: pillRect.right - px(6), bottom: pillRect.bottom - px(2))
         let eh = px(18)
-        MoveWindow(edit, pillRect.left + px(36), py + (ph - eh) / 2, max(px(40), pillRect.right - pillRect.left - px(48)), eh, true)
+        MoveWindow(edit, pillRect.left + px(36), py + (ph - eh) / 2, max(px(40), starRect.left - pillRect.left - px(40)), eh, true)
         layoutTabs(width: cw)
         InvalidateRect(frame, nil, false)
     }
@@ -404,10 +412,13 @@ final class EdgeChrome {
         }
         // Toolbar buttons.
         let activeTab = activeIndex.map { tabs[$0] }
+        let backOff = activeTab?.canGoBack == false
         for (part, r, code) in [(Part.back, backRect, UInt16(0xE72B)), (.forward, forwardRect, 0xE72A),
-                                (.refresh, refreshRect, 0xE72C), (.favorites, favoritesRect, 0xE728), (.more, moreRect, 0xE712)] {
-            if hover == part { round(dc, r, 4, p.buttonHover) }
-            glyph(dc, code, r, p.text)
+                                (.refresh, refreshRect, 0xE72C), (.favorites, favoritesRect, 0xE728), (.more, moreRect, 0xE712)]
+            where r.right > r.left {
+            let off = part == .back && backOff
+            if hover == part && !off { round(dc, r, 4, p.buttonHover) }
+            glyph(dc, code, r, off ? p.separator : p.text)
         }
         // Edge's VPN button: lit while WARP is connected.
         if let st = vpnState {
@@ -427,6 +438,13 @@ final class EdgeChrome {
         if hover == .siteInfo && secure { round(dc, siteRect, 12, p.buttonHover) }
         let lockRect = RECT(left: pillRect.left + px(8), top: pillRect.top, right: pillRect.left + px(32), bottom: pillRect.bottom)
         glyph(dc, secure ? 0xE72E /* Lock */ : 0xE946 /* Info */, lockRect, p.secondary, small: true)
+        // The star: filled (Edge's blue) when the page is a favorite.
+        if let u = activeTab?.url, u.hasPrefix("http") {
+            if hover == .star { round(dc, starRect, 12, p.buttonHover) }
+            let starred = bookmarked.contains(u)
+            glyph(dc, starred ? 0xE735 /* FavoriteStarFill */ : 0xE734 /* FavoriteStar */, starRect,
+                  starred ? p.focusRing : p.secondary, small: true)
+        }
         BitBlt(screen, 0, 0, cw, h, dc, 0, 0, SRCCOPY)
         // Around the page card: the toolbar's colour, and the card's hairline.
         let m = px(Self.cardInset)
@@ -471,6 +489,7 @@ final class EdgeChrome {
         if inside(tabActionsRect, x, y) { return .tabActions }
         if inside(profileRect, x, y) { return .profile }
         if inside(favoritesRect, x, y) { return .favorites }
+        if inside(starRect, x, y) { return .star }
         if inside(backRect, x, y) { return .back }
         if inside(forwardRect, x, y) { return .forward }
         if inside(refreshRect, x, y) { return .refresh }
@@ -642,6 +661,10 @@ final class EdgeChrome {
         case .siteInfo where !middle: showCertificate()
         case .tabActions where !middle: showTabsMenu()
         case .favorites where !middle: showFavorites()
+        case .star where !middle:
+            // Chromium's bookmark dialog (add, or edit/remove when it's one).
+            link?.bookmarkPage()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.refreshBookmarks() }
         case .profile where !middle:
             // Under the button, right-aligned (it's at the toolbar's right, as Edge's).
             popup(profileMenu?() ?? [], base: 1000, x: profileRect.right, y: profileRect.bottom, right: true)
@@ -709,10 +732,30 @@ final class EdgeChrome {
         setAddress(url == "about:blank" ? "" : Self.displayURL(url))
     }
 
+    /// The guest's bookmarks (for the star), fetched off the window's thread.
+    private func refreshBookmarks() {
+        guard let link, !bookmarksFetching else { return }
+        bookmarksFetching = true
+        DispatchQueue.global().async { [weak self] in
+            let set = link.bookmarkedURLs()
+            self?.onWindowThread? { [weak self] in
+                guard let self else { return }
+                self.bookmarksFetching = false
+                if set != self.bookmarked { self.bookmarked = set; InvalidateRect(self.frame, nil, false) }
+            }
+        }
+    }
+
     /// The tabs from the guest changed.
     func refresh() {
         guard let link else { return }
+        let before = tabs.first(where: \.active).map { ($0.url, $0.canGoForward) }
         tabs = link.snapshot
+        let now = tabs.first(where: \.active).map { ($0.url, $0.canGoForward) }
+        if before?.0 != now?.0 || before?.1 != now?.1 {
+            layout()  // Forward comes and goes
+            refreshBookmarks()
+        }
         for (id, c) in icons where !tabs.contains(where: { $0.id == id }) {
             DeleteObject(c.bitmap)
             icons[id] = nil

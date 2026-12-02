@@ -341,6 +341,21 @@ def cdp_simple_post(path):
         conn.close()
 
 
+def _nav_state(t):
+    """(can go back, can go forward) for a page target, or None."""
+    ws = t.get("webSocketDebuggerUrl")
+    if not ws or t.get("type") != "page":
+        return None
+    try:
+        history = cdp_ws_call(ws, "Page.getNavigationHistory", {}, timeout=1)
+    except Exception:
+        return None
+    if not history or history.get("currentIndex") is None:
+        return None
+    idx, n = history["currentIndex"], len(history.get("entries", []))
+    return (idx > 0, idx < n - 1)
+
+
 def cdp_ws_call(ws_url, method, params=None, timeout=3):
     """One-shot WebSocket round-trip to a target. Returns result dict or None.
 
@@ -1526,6 +1541,9 @@ def main():
                 or prev.get("camera") != using_camera
                 or prev.get("microphone") != using_microphone
             )
+            nav = prev.get("nav") if prev else None
+            if changed and (prev is None or prev.get("url") != url):
+                nav = _nav_state(t)
             if changed:
                 link.send({
                     "event": "upsert",
@@ -1536,6 +1554,9 @@ def main():
                     **({'windowId': target_windows.get(tid)} if _shared is not None else {}),
                     "using_camera": using_camera,
                     "using_microphone": using_microphone,
+                    # Whether Back and Forward lead anywhere (the host's
+                    # toolbar shows them as Edge does).
+                    **({"can_go_back": nav[0], "can_go_forward": nav[1]} if nav else {}),
                 })
                 # Record navigations into session history. Fire on URL change
                 # and on title change (the first upsert of a page often lands
@@ -1548,6 +1569,7 @@ def main():
             if url.startswith(("http://", "https://")) and url_origin != prev_origin:
                 schedule_favicon(tid, url, t.get("webSocketDebuggerUrl") or "")
             known[tid] = {
+                "nav": nav,
                 "title": title,
                 "url": url,
                 "active": tid in active_ids,
