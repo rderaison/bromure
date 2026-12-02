@@ -1,12 +1,12 @@
 ---
 title: "Appendix"
-description: "Reference tables: keyboard shortcuts, where Bromure keeps its files and secrets, the host-guest vsock ports, the network endpoints Bromure contacts, and the defaults keys behind its settings."
+description: "Reference tables: keyboard shortcuts, where Bromure Web Browser keeps its files and secrets, the host-guest vsock ports, the network endpoints Bromure Web Browser contacts, and the defaults keys behind its settings."
 order: 17
 ---
 
 # Appendix — Shortcuts, Files, Ports & Defaults
 
-This appendix collects the concrete facts scattered through the rest of the manual into reference tables: keyboard shortcuts, on-disk locations, vsock ports, network endpoints, and defaults keys. Everything here applies to Bromure 5.0.0 (bundle ID `io.bromure.app`, executable `Bromure.app/Contents/MacOS/bromure`). For how the pieces fit together, see [Concepts & Architecture](04-concepts.mdx).
+This appendix collects the concrete facts scattered through the rest of the manual into reference tables: keyboard shortcuts, on-disk locations, vsock ports, network endpoints, and defaults keys. Everything here applies to Bromure Web Browser 5.0.0 (bundle ID `io.bromure.app`, executable `Bromure.app/Contents/MacOS/bromure`). For how the pieces fit together, see [Concepts & Architecture](04-concepts.mdx).
 
 Placeholders used below: `<UUID>` is a profile's identifier and `<id>` a window's session identifier.
 
@@ -61,7 +61,7 @@ Other ⌘ shortcuts are offered to the menu bar first. ⌘Tab and ⌘Space keep 
 |---|---|
 | `/Applications/Bromure.app` | The app |
 | `/Applications/Bromure.app/Contents/MacOS/bromure` | The app's executable, also the command-line tool |
-| `~/Library/Application Support/Bromure/` | Bromure's support folder |
+| `~/Library/Application Support/Bromure/` | Bromure Web Browser's support folder |
 | `…/Bromure/linux-base.img` | The base image's disk |
 | `…/Bromure/vmlinuz`, `…/Bromure/initrd` | The base image's kernel and initial RAM disk |
 | `…/Bromure/image-version` | The installed base image's version |
@@ -120,7 +120,7 @@ The shared clipboard doesn't use vsock; it uses a virtual SPICE agent port attac
 
 ## Network endpoints
 
-For firewall and proxy administrators, these are the addresses Bromure itself contacts from your Mac. Browsing traffic from the guests goes wherever the pages you visit go.
+For firewall and proxy administrators, these are the addresses Bromure Web Browser itself contacts from your Mac. Browsing traffic from the guests goes wherever the pages you visit go.
 
 | Endpoint | Purpose | When |
 |---|---|---|
@@ -137,7 +137,7 @@ The automation server, when you turn it on, listens on `127.0.0.1:9222` by defau
 
 ## Defaults keys
 
-App settings are stored in the UserDefaults domain `io.bromure.app`. You can read one with `defaults read io.bromure.app <key>` and change one with `defaults write io.bromure.app <key> …` while Bromure is closed. Prefer the Settings window for everything it offers.
+App settings are stored in the UserDefaults domain `io.bromure.app`. You can read one with `defaults read io.bromure.app <key>` and change one with `defaults write io.bromure.app <key> …` while Bromure Web Browser is closed. Prefer the Settings window for everything it offers.
 
 ### Keys behind the Settings window
 
@@ -145,7 +145,7 @@ App settings are stored in the UserDefaults domain `io.bromure.app`. You can rea
 |---|---|---|
 | `launch.defaultProfileID` | **General › Open New Windows With** | A profile UUID; empty = **Last Used Profile** (default) |
 | `links.defaultProfileID` | **General › Default Profile for Links** | A profile UUID; empty = **Ask Every Time** (default) |
-| `vm.memoryGB` | **Hardware › Memory** | 1, 2, 3, 4, 8 or 16 (GB). When not set, Bromure uses 2 GB on Macs with less than 18 GB of memory, 3 GB below 36 GB, and 4 GB otherwise |
+| `vm.memoryGB` | **Hardware › Memory** | 1, 2, 3, 4, 8 or 16 (GB). When not set, Bromure Web Browser uses 2 GB on Macs with less than 18 GB of memory, 3 GB below 36 GB, and 4 GB otherwise |
 | `vm.cpuCount` | **Hardware › CPU Cores** | 0 = **Automatic** (default), or a number of cores |
 | `vm.energyMode` | **Hardware › Energy Mode** | `highPower`, `automatic` (default), `lowPower` |
 | `vm.extraKernelOptions` | **Hardware › Kernel Boot Options** | Default `arm64.nosme` |

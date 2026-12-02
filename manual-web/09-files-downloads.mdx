@@ -6,7 +6,7 @@ order: 9
 
 # Files & Downloads
 
-The browser in a Bromure window has no access to your Mac's files, and your Mac has no access to what the browser downloads. Files cross between the two only through a dedicated channel that you turn on per profile, and every file that comes out of the browser waits in a quarantine area until you choose to save it. This chapter explains how uploads and downloads work, the file drawer where downloaded files appear, and the optional VirusTotal scan.
+The browser in a Bromure Web Browser window has no access to your Mac's files, and your Mac has no access to what the browser downloads. Files cross between the two only through a dedicated channel that you turn on per profile, and every file that comes out of the browser waits in a quarantine area until you choose to save it. This chapter explains how uploads and downloads work, the file drawer where downloaded files appear, and the optional VirusTotal scan.
 
 ## Turning file transfer on
 
@@ -20,7 +20,7 @@ File transfer is off by default. Turn it on in the profile's [File Transfer](07-
 | **Block Threats** | Blocks files VirusTotal identifies as malicious. Default: on. |
 | **Block Unscannable Files** | Blocks files VirusTotal couldn't scan. Default: off. |
 
-As with other profile settings, changes apply to windows opened after you save (Bromure offers to restart an open window). When either **File Upload** or **File Download** is on, windows of that profile get the file drawer and its titlebar button.
+As with other profile settings, changes apply to windows opened after you save (Bromure Web Browser offers to restart an open window). When either **File Upload** or **File Download** is on, windows of that profile get the file drawer and its titlebar button.
 
 ## The file drawer
 
@@ -45,7 +45,7 @@ Each downloaded file has a row, newest first, showing:
 ## Downloading files
 
 1. Download a file in the browser as you normally would.
-2. The browser saves it inside the VM. Bromure picks it up and copies it to your Mac, and the file drawer opens with the new row.
+2. The browser saves it inside the VM. Bromure Web Browser picks it up and copies it to your Mac, and the file drawer opens with the new row.
 3. When the row is ready (and, with VirusTotal on, the scan has finished), either:
    - click **Save to Downloads** to copy it to your `~/Downloads` folder, or
    - drag the row to a Finder window or the desktop.
@@ -66,7 +66,7 @@ With **File Upload** on, there are two ways to give a web page a file.
 
 ### With the file picker
 
-When a web page asks you to choose a file (an "Upload" or "Choose file" button), Bromure shows the standard macOS open panel, titled **Upload File**, instead of a Linux file dialog. Choose one file and click **Upload**. The file is copied into the VM and handed to the page as if you had picked it there. If the page accepts only certain types (for example images or PDFs), the panel lets you choose only those.
+When a web page asks you to choose a file (an "Upload" or "Choose file" button), Bromure Web Browser shows the standard macOS open panel, titled **Upload File**, instead of a Linux file dialog. Choose one file and click **Upload**. The file is copied into the VM and handed to the page as if you had picked it there. If the page accepts only certain types (for example images or PDFs), the panel lets you choose only those.
 
 The panel selects one file at a time.
 
@@ -87,17 +87,17 @@ With **Scan Downloads with VirusTotal** on, every downloaded file is checked wit
 3. Paste the key into **VirusTotal API Key** and click **Verify**. A green checkmark means the key works; a red cross means it doesn't (hover over it for the reason).
 4. Click **Save**.
 
-If you try to save the profile with scanning on and no key, Bromure shows **VirusTotal API Key Required** and takes you back to the File Transfer settings.
+If you try to save the profile with scanning on and no key, Bromure Web Browser shows **VirusTotal API Key Required** and takes you back to the File Transfer settings.
 
 ### How a file is scanned
 
-1. Bromure computes the file's SHA-256 hash on your Mac and asks VirusTotal whether it already knows the file. Most common files are recognized this way, and nothing is uploaded.
-2. If VirusTotal doesn't know the file and it is 32 MB or smaller, Bromure uploads it and waits for the analysis, checking every 15 seconds for up to about five minutes.
+1. Bromure Web Browser computes the file's SHA-256 hash on your Mac and asks VirusTotal whether it already knows the file. Most common files are recognized this way, and nothing is uploaded.
+2. If VirusTotal doesn't know the file and it is 32 MB or smaller, Bromure Web Browser uploads it and waits for the analysis, checking every 15 seconds for up to about five minutes.
 3. A file larger than 32 MB that VirusTotal doesn't already know can't be scanned.
 
 A file counts as a threat when at least one engine reports it as malicious or suspicious.
 
-The free VirusTotal service allows four requests per minute, so Bromure spaces its requests 15 seconds apart. Several downloads in a row are scanned one after another.
+The free VirusTotal service allows four requests per minute, so Bromure Web Browser spaces its requests 15 seconds apart. Several downloads in a row are scanned one after another.
 
 > **Privacy:** A hash lookup tells VirusTotal only the file's fingerprint. An upload sends the whole file to VirusTotal, where it may be shared with security researchers. Don't enable scanning for a profile you use for confidential documents you download from private sources.
 

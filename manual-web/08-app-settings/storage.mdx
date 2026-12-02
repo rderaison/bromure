@@ -1,6 +1,6 @@
 ---
 title: "Storage"
-description: "The Storage pane of the Settings window: how much disk the browser base image uses, where Bromure keeps its files, and deleting the base image to start setup over."
+description: "The Storage pane of the Settings window: how much disk the browser base image uses, where Bromure Web Browser keeps its files, and deleting the base image to start setup over."
 order: 8.8
 ---
 
@@ -17,7 +17,7 @@ The **Storage** pane ("Disk usage and base image management") shows the size and
 | Item | Description |
 |---|---|
 | **Disk Usage** | The space taken by the base image: the disk image (`linux-base.img`) plus the kernel and initial RAM disk it boots with. Shows **No base image** when there is none. |
-| **Storage Location** | The folder that holds the base image and Bromure's other data: `~/Library/Application Support/Bromure`. You can select and copy the path. It can't be changed. |
+| **Storage Location** | The folder that holds the base image and Bromure Web Browser's other data: `~/Library/Application Support/Bromure`. You can select and copy the path. It can't be changed. |
 | **Delete Base Image & Reset…** | Deletes the base image so that setup runs again. See below. |
 
 ## What Disk Usage counts
@@ -38,9 +38,9 @@ Each browser window also uses a temporary copy-on-write clone of the base image 
 
 Clicking **Delete Base Image & Reset…** asks **Delete the base image?**: "This will delete the Linux base image. You’ll need to run setup again." Click **Delete** to confirm.
 
-Bromure then closes every browser window, deletes the image files, and shows the setup window on its Welcome screen. Click **Get Started** to download and install a fresh image. Your profiles, their saved browsing data, your enrollments and your settings are kept.
+Bromure Web Browser then closes every browser window, deletes the image files, and shows the setup window on its Welcome screen. Click **Get Started** to download and install a fresh image. Your profiles, their saved browsing data, your enrollments and your settings are kept.
 
-Use it to reclaim the image's space before uninstalling Bromure, or to start over when the image is damaged. To replace the image in one step instead, use **File › Recreate Base Image…**, which rebuilds it straight away. Both are described in [Installation](../02-installation.mdx) and [Troubleshooting](../15-troubleshooting.mdx#recreating-the-base-image).
+Use it to reclaim the image's space before uninstalling Bromure Web Browser, or to start over when the image is damaged. To replace the image in one step instead, use **File › Recreate Base Image…**, which rebuilds it straight away. Both are described in [Installation](../02-installation.mdx) and [Troubleshooting](../15-troubleshooting.mdx#recreating-the-base-image).
 
 > **Note:** Windows closed by a reset are closed without the usual confirmation. Save anything you need from open windows first.
 

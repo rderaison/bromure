@@ -1,18 +1,18 @@
 ---
 title: "Automation"
-description: "Controlling Bromure from other programs: the HTTP automation API and its routes, the Chrome DevTools Protocol proxy for Puppeteer and Playwright, the MCP server and every tool it offers, AppleScript commands with the profile and app setting keys, and the bromure command-line tool."
+description: "Controlling Bromure Web Browser from other programs: the HTTP automation API and its routes, the Chrome DevTools Protocol proxy for Puppeteer and Playwright, the MCP server and every tool it offers, AppleScript commands with the profile and app setting keys, and the bromure command-line tool."
 order: 14
 ---
 
 # Automation
 
-Bromure can be driven by other programs as well as by you. Test suites can open a disposable browser, run a scenario and throw it away; an AI assistant can research the web from an isolated VM instead of your own browser; a script can create profiles or change settings for a whole team. This chapter is the reference for every way in:
+Bromure Web Browser can be driven by other programs as well as by you. Test suites can open a disposable browser, run a scenario and throw it away; an AI assistant can research the web from an isolated VM instead of your own browser; a script can create profiles or change settings for a whole team. This chapter is the reference for every way in:
 
 | Surface | What it is for | Needs |
 |---|---|---|
 | [HTTP API](#the-http-api) | Open, list and close browser windows; read their recorded traffic. | **Enable Automation** on. |
 | [CDP proxy](#the-cdp-proxy) | Drive a window with the Chrome DevTools Protocol, from Puppeteer, Playwright or any CDP client. | **Enable Automation** on. |
-| [MCP server](#the-mcp-server) | Let AI tools such as Claude Code browse through Bromure. | **Enable Automation** on. |
+| [MCP server](#the-mcp-server) | Let AI tools such as Claude Code browse through Bromure Web Browser. | **Enable Automation** on. |
 | [AppleScript](#applescript) | Manage profiles and settings, toggle a window's VPN or recording. | Nothing; always available. |
 | [Command-line tool](#command-line-tool) | Enrollment, image setup, and running the MCP server. | Nothing. |
 
@@ -27,7 +27,7 @@ Two switches decide what automation can do:
 
 > **Warning:** The automation server has no authentication. Any program that can connect to its port can open windows in automation-enabled profiles, run JavaScript in them and read their pages. While the server is on, every open window exposes CDP through it, including windows you opened yourself in profiles that don't allow automation: **Allow Automation** controls which profiles tools can list and open, not which open windows they can reach. Keep the bind address at `127.0.0.1`, and turn the server off when you don't need it.
 
-Windows opened through the API are ordinary Bromure windows: they appear on screen, follow the profile's settings, and are destroyed when closed. Automation also keeps them awake: a window paused by [Energy Mode](08-app-settings/hardware.mdx#energy-mode) resumes as soon as a tool connects to it.
+Windows opened through the API are ordinary Bromure Web Browser windows: they appear on screen, follow the profile's settings, and are destroyed when closed. Automation also keeps them awake: a window paused by [Energy Mode](08-app-settings/hardware.mdx#energy-mode) resumes as soon as a tool connects to it.
 
 ## The HTTP API
 
@@ -114,12 +114,12 @@ On success the status is `201 Created`:
 }
 ```
 
-`webSocketDebuggerUrl` is the browser-level CDP endpoint, already routed through the proxy, when the browser in the VM is ready at once (the usual case, since Bromure keeps a VM pre-booted). If it isn't ready yet, the URL stops at `/cdp/<id>`; see [Finding the WebSocket endpoint](#finding-the-websocket-endpoint).
+`webSocketDebuggerUrl` is the browser-level CDP endpoint, already routed through the proxy, when the browser in the VM is ready at once (the usual case, since Bromure Web Browser keeps a VM pre-booted). If it isn't ready yet, the URL stops at `/cdp/<id>`; see [Finding the WebSocket endpoint](#finding-the-websocket-endpoint).
 
 Things to know:
 
-- **Persistent profiles have one window.** If the profile already has an open window, Bromure returns that window instead of opening another, and navigates it to `url` if you gave one.
-- **Failures** return `400` with `{"error": "Missing 'profile' or 'profileId' field"}` when neither field is present, and `500` with `{"error": "Failed to create session"}` when the profile doesn't exist, doesn't allow automation, or Bromure isn't ready to open windows (for example during setup).
+- **Persistent profiles have one window.** If the profile already has an open window, Bromure Web Browser returns that window instead of opening another, and navigates it to `url` if you gave one.
+- **Failures** return `400` with `{"error": "Missing 'profile' or 'profileId' field"}` when neither field is present, and `500` with `{"error": "Failed to create session"}` when the profile doesn't exist, doesn't allow automation, or Bromure Web Browser isn't ready to open windows (for example during setup).
 
 ### GET /sessions and GET /sessions/:id
 
@@ -263,7 +263,7 @@ await page.goto("https://bromure.io/hello");
 
 ## The MCP server
 
-Bromure includes a [Model Context Protocol](16-glossary.mdx) server so AI tools can browse through isolated Bromure windows. It runs as a subcommand of the Bromure executable, speaks MCP over standard input and output, and calls the HTTP API and the CDP proxy for you. It needs the automation server on.
+Bromure Web Browser includes a [Model Context Protocol](16-glossary.mdx) server so AI tools can browse through isolated Bromure Web Browser windows. It runs as a subcommand of the Bromure Web Browser executable, speaks MCP over standard input and output, and calls the HTTP API and the CDP proxy for you. It needs the automation server on.
 
 ### Setting it up
 
@@ -293,7 +293,7 @@ The subcommand accepts:
 | `--api-url URL` | The automation server to use. Default: `http://127.0.0.1:9222`. Use a numeric IP address, and change it if you changed **API Port**. |
 | `--debug` | Adds development tools (see [below](#development-tools)). |
 
-The server identifies itself as `bromure`. The Bromure app must be running.
+The server identifies itself as `bromure`. The Bromure Web Browser app must be running.
 
 ### How the tools work
 
@@ -345,11 +345,11 @@ These read the window's session recording, so recording must be on for the profi
 
 ### Development tools
 
-Adding `--debug` exposes further tools for inspecting the VM and the app (shell commands, file access, process and network diagnostics, app state). They depend on debug routes that Bromure only serves when it was started with a development environment variable, so they fail in normal use. They exist for developing Bromure itself.
+Adding `--debug` exposes further tools for inspecting the VM and the app (shell commands, file access, process and network diagnostics, app state). They depend on debug routes that Bromure Web Browser only serves when it was started with a development environment variable, so they fail in normal use. They exist for developing Bromure Web Browser itself.
 
 ## AppleScript
 
-Bromure has a scripting dictionary (open it in Script Editor with **File › Open Dictionary…**). It works whether or not the automation server is on. It has no object model: everything is a command addressed to the application.
+Bromure Web Browser has a scripting dictionary (open it in Script Editor with **File › Open Dictionary…**). It works whether or not the automation server is on. It has no object model: everything is a command addressed to the application.
 
 ```applescript
 tell application "Bromure"
@@ -376,7 +376,7 @@ end tell
 | `toggle warp "session-id"` | Connects or disconnects the window's VPN, whichever kind the profile uses, like the VPN button in the title bar. |
 | `toggle trace "session-id"` | Starts or pauses the window's session recording, like the record button. It has no effect when recording is enforced by your organization. |
 | `get trace "session-id"` | Returns the window's recording as JSON, or `[]` if it isn't recording. |
-| `quit` | Quits Bromure without asking for confirmation, even with windows open. |
+| `quit` | Quits Bromure Web Browser without asking for confirmation, even with windows open. |
 
 Profiles are found by name (case-insensitive) or UUID; an unknown profile or session raises an error such as "Profile not found: Research". Session IDs are the `id` values from `get app state`. Changes made with `set profile setting` apply to windows opened afterwards.
 
@@ -431,23 +431,23 @@ A few keys can only be set, not read. They store secrets in the Keychain or mana
 | `automation.port` | [API Port](08-app-settings/automation.mdx) | Integer |
 | `automation.bindAddress` | [Bind Address](08-app-settings/automation.mdx) | `127.0.0.1` or `0.0.0.0` |
 
-Changing `vm.memoryGB`, `vm.cpuCount`, `vm.networkMode`, `vm.bridgedInterface` or `vm.dnsServers` applies to the next window that opens. If windows are open, Bromure asks **Restart sessions?** ("Hardware settings have changed. Restart all browser sessions to apply them?") with **Restart All** and **Later**. `vm.keyboardLayout` and `vm.naturalScrolling` take effect at the next image rebuild (**File › Recreate Base Image…**).
+Changing `vm.memoryGB`, `vm.cpuCount`, `vm.networkMode`, `vm.bridgedInterface` or `vm.dnsServers` applies to the next window that opens. If windows are open, Bromure Web Browser asks **Restart sessions?** ("Hardware settings have changed. Restart all browser sessions to apply them?") with **Restart All** and **Later**. `vm.keyboardLayout` and `vm.naturalScrolling` take effect at the next image rebuild (**File › Recreate Base Image…**).
 
 ## Command-line tool
 
-The Bromure executable is also a command-line tool. It is inside the app bundle:
+The Bromure Web Browser executable is also a command-line tool. It is inside the app bundle:
 
 ```bash
 /Applications/Bromure.app/Contents/MacOS/bromure --help
 ```
 
-Run without a subcommand, it opens Bromure. Each subcommand has its own `--help`. Standard macOS arguments starting with `-Apple` are accepted and passed through, so `bromure -AppleLanguages "(fr)"` opens Bromure in French.
+Run without a subcommand, it opens Bromure Web Browser. Each subcommand has its own `--help`. Standard macOS arguments starting with `-Apple` are accepted and passed through, so `bromure -AppleLanguages "(fr)"` opens Bromure Web Browser in French.
 
 ### Everyday commands
 
 | Command | What it does |
 |---|---|
-| `bromure` or `bromure launch` | Opens the Bromure app, like double-clicking it. Requires macOS 14 or later. |
+| `bromure` or `bromure launch` | Opens the Bromure Web Browser app, like double-clicking it. Requires macOS 14 or later. |
 | `bromure mcp [--api-url URL] [--debug]` | Runs the MCP server on standard input and output. See [The MCP server](#the-mcp-server). |
 | `bromure enroll <code> [--server URL] [--device-name NAME]` | Enrolls this Mac with an organization. See [Enterprise](13-enterprise.mdx#from-the-command-line). |
 | `bromure unenroll [--install ID] [--org SLUG] [--all]` | Removes one enrollment, or all of them with `--all`. |
@@ -459,14 +459,14 @@ Run without a subcommand, it opens Bromure. Each subcommand has its own `--help`
 |---|---|
 | `bromure init [--os linux\|macOS] [--disk-size GB] [--storage-dir PATH] [--build-local]` | Installs the base image from the terminal, with progress in the terminal: downloads the prebuilt image and falls back to building it locally (about 10 minutes) if the download fails. `--build-local` skips the download. `--disk-size` defaults to 5 GB for Linux. `--os macOS` creates a macOS guest image instead, for development. |
 | `bromure setup [--storage-dir PATH]` | Boots a macOS guest image in a window to finish its setup (after `init --os macOS`). |
-| `bromure run [--os linux\|macOS] [--cpus N] [--memory GB] [--width PX] [--height PX] [--no-audio] [--storage-dir PATH]` | Checks that a base image exists, then opens Bromure. Defaults: 2 GB, 1920 × 1080. |
-| `bromure test [--scenario defaults\|privacy\|proxy\|media\|all] [--timeout SECONDS] [--storage-dir PATH]` | Runs Bromure's integration tests in VMs and reports passes and failures. Defaults: `all`, 120 seconds. |
+| `bromure run [--os linux\|macOS] [--cpus N] [--memory GB] [--width PX] [--height PX] [--no-audio] [--storage-dir PATH]` | Checks that a base image exists, then opens Bromure Web Browser. Defaults: 2 GB, 1920 × 1080. |
+| `bromure test [--scenario defaults\|privacy\|proxy\|media\|all] [--timeout SECONDS] [--storage-dir PATH]` | Runs Bromure Web Browser's integration tests in VMs and reports passes and failures. Defaults: `all`, 120 seconds. |
 
 `--storage-dir` points a command at a storage folder other than `~/Library/Application Support/Bromure`.
 
 ### Image publishing commands
 
-These are used to build and verify the images published on `dl.bromure.io`. You don't need them to use Bromure.
+These are used to build and verify the images published on `dl.bromure.io`. You don't need them to use Bromure Web Browser.
 
 | Command | What it does |
 |---|---|
