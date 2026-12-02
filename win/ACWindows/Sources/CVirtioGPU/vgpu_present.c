@@ -120,14 +120,20 @@ static int ensure_texture(bvgpu *g, present_state *p, uint32_t w, uint32_t h)
 
 // A 3D flush (device thread): the worker draws the scanout into the shared
 // texture; without one (no D3D, a failure), the pixels come back to the CPU.
+// The scanout's top rows the window doesn't show (native chrome: Chromium's
+// own tab strip and toolbar, replaced by the window's).
+static uint32_t crop_of(bvgpu *g, uint32_t h) { uint32_t c = g->crop_top; return c < h ? c : 0; }
+
 void vgpu_present_flush(bvgpu *g, resource *r)
 {
     scanout *so = &g->scanouts[0];
     present_state *p = state(g);
     int drawn = 0;
+    uint32_t crop = crop_of(g, so->rect.height);
     if (p && !p->failed && so->resource_id == r->id && so->rect.width && so->rect.height &&
-        ensure_texture(g, p, so->rect.width, so->rect.height)) {
-        drawn = vgpu_virgl_present(g, r->id, p->worker_handle, so->rect.width, so->rect.height, so->rect.x, so->rect.y);
+        ensure_texture(g, p, so->rect.width, so->rect.height - crop)) {
+        drawn = vgpu_virgl_present(g, r->id, p->worker_handle, so->rect.width, so->rect.height - crop, so->rect.x,
+                                   so->rect.y + crop);
         if (drawn) InterlockedExchange(&p->fresh, 1);
         else vgpu_log(g, "present: the worker didn't draw the scanout");
     }
@@ -186,7 +192,8 @@ int bvgpu_present(bvgpu *g, void *hwnd, uint32_t cw, uint32_t ch)
     AcquireSRWLockShared(&g->res_lock);
     scanout *so = &g->scanouts[0];
     resource *r = so->resource_id ? vgpu_find_resource(g, so->resource_id) : NULL;
-    uint32_t w = so->rect.width, h = so->rect.height;
+    uint32_t crop = crop_of(g, so->rect.height);
+    uint32_t w = so->rect.width, h = so->rect.height - crop;
     int is3d = r && r->is_3d;
     if (!r || !w || !h || (!is3d && !r->pixels) || !ensure_chain(g, p, hwnd, w, h)) {
         ReleaseSRWLockShared(&g->res_lock);
@@ -214,10 +221,10 @@ int bvgpu_present(bvgpu *g, void *hwnd, uint32_t cw, uint32_t ch)
         if (!ok && r->pixels) {
             // The worker hasn't drawn this size yet: the CPU copy, if any.
             AcquireSRWLockShared(&g->res_lock);
-            if (r->pixels && r->width >= so->rect.x + w && r->height >= so->rect.y + h) {
+            if (r->pixels && r->width >= so->rect.x + w && r->height >= so->rect.y + crop + h) {
                 D3D11_BOX box = {0, 0, 0, w, h, 1};
                 ID3D11DeviceContext_UpdateSubresource(p->ctx, (ID3D11Resource *)back, 0, &box,
-                                                      r->pixels + (size_t)so->rect.y * r->stride + (size_t)so->rect.x * 4,
+                                                      r->pixels + (size_t)(so->rect.y + crop) * r->stride + (size_t)so->rect.x * 4,
                                                       r->stride, 0);
                 ok = 1;
             }
@@ -226,7 +233,7 @@ int bvgpu_present(bvgpu *g, void *hwnd, uint32_t cw, uint32_t ch)
     } else {
         D3D11_BOX box = {0, 0, 0, w, h, 1};
         ID3D11DeviceContext_UpdateSubresource(p->ctx, (ID3D11Resource *)back, 0, &box,
-                                              r->pixels + (size_t)so->rect.y * r->stride + (size_t)so->rect.x * 4,
+                                              r->pixels + (size_t)(so->rect.y + crop) * r->stride + (size_t)so->rect.x * 4,
                                               r->stride, 0);
         ReleaseSRWLockShared(&g->res_lock);
         ok = 1;

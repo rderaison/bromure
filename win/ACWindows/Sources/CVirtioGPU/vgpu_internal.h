@@ -46,6 +46,7 @@ struct bvgpu {
     void *renderer;             // vgpu_remote.c's state (the worker)
     void *present;              // vgpu_present.c's state
     volatile int want_readback; // a snapshot asked for the pixels
+    volatile uint32_t crop_top; // scanout rows the window hides (native chrome)
     bvgpu_stats stats;
 };
 

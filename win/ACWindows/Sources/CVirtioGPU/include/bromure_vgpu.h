@@ -77,6 +77,10 @@ int bvgpu_present(bvgpu *gpu, void *hwnd, uint32_t cw, uint32_t ch);
 // bvgpu_lock_scanout gives (snapshots, while a window presents on the GPU).
 void bvgpu_request_readback(bvgpu *gpu);
 
+// The top `rows` of scanout 0 aren't shown (native chrome: the window draws
+// its own tab strip and toolbar in place of Chromium's).
+void bvgpu_set_crop_top(bvgpu *gpu, uint32_t rows);
+
 // Counters, for diagnostics.
 typedef struct bvgpu_stats {
     uint64_t commands, flushes, transfers, transfer_bytes, interrupts, errors;

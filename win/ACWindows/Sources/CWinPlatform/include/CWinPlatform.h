@@ -55,6 +55,10 @@ DWORD bromure_vhd_create_dynamic(const wchar_t *path, unsigned long long bytes);
 // (a disk with no parent: ERROR_VHD_INVALID_TYPE or similar).
 DWORD bromure_vhd_parent(const wchar_t *path, wchar_t *out, DWORD chars);
 
+// image.c: a favicon (any format WIC reads; untrusted bytes, at most
+// 4 MiB) as a premultiplied 32-bit top-down DIB of size x size, or NULL.
+HBITMAP bromure_decode_icon(const unsigned char *data, unsigned int len, int size);
+
 // init.c: start-up (the CRT's invalid-parameter handler).
 int bromure_startup_linked(void);
 int bromure_crt_fd_for_handle_dup(unsigned long long h);

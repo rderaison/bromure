@@ -38,6 +38,12 @@ final class BrowserSession: @unchecked Sendable {
         var audio = true
         /// The microphone (an input stream; macOS's enableMicrophone, off by default).
         var microphone = false
+        /// Native tabs (macOS's nativeChrome, on by default): the window draws
+        /// the tab strip and toolbar and hides Chromium's (the top
+        /// `chromeInset` rows of the guest's display).
+        var nativeChrome = true
+        /// macOS's VMConfig.nativeChromeCSSHeight, in device pixels.
+        var chromeInset: UInt32 { nativeChrome ? UInt32((86 * displayScale).rounded()) : 0 }
         /// Booted ahead of its window (the app's warm VM): its config waits
         /// for claim(), as macOS's VMPool hands a pre-booted VM its profile.
         var warm = false
@@ -58,6 +64,7 @@ final class BrowserSession: @unchecked Sendable {
     var window: BrowserWindow?
     private(set) var clipboard: SpiceClipboard?
     private(set) var files: FileTransfer?
+    private(set) var tabs: TabLink?
     private var configServer: Thread?
     private var configFD: Int32 = -1
     private let lock = NSLock()
@@ -108,6 +115,11 @@ final class BrowserSession: @unchecked Sendable {
 
         // The claim-time config (config-agent connects to host port 5000).
         try startConfigServer(path: options.runDir + "/v.sock_5000")
+        if options.nativeChrome {
+            let link = TabLink(log: { [weak self] in self?.log($0) })
+            try link.start(runDir: options.runDir)
+            tabs = link
+        }
         if options.canUpload || options.canDownload {
             let ft = FileTransfer(canUpload: options.canUpload, canDownload: options.canDownload, log: { [weak self] in self?.log($0) })
             try ft.start(runDir: options.runDir)
@@ -150,7 +162,8 @@ final class BrowserSession: @unchecked Sendable {
     }
 
     private func createGPU(host: UnsafeMutableRawPointer) throws {
-        var cfg = bvgpu_config(scanouts: 1, width: options.width, height: options.height, enable_virgl: options.virgl ? 1 : 0)
+        var cfg = bvgpu_config(scanouts: 1, width: options.width, height: options.height + options.chromeInset,
+                               enable_virgl: options.virgl ? 1 : 0)
         var cb = bvgpu_callbacks()
         cb.context = Unmanaged.passUnretained(self).toOpaque()
         cb.scanout_changed = { ctx, scanout, damage in
@@ -170,6 +183,7 @@ final class BrowserSession: @unchecked Sendable {
             throw ValidationErrorText("virtio-gpu: " + String(cString: err))
         }
         gpu = g
+        bvgpu_set_crop_top(g, options.chromeInset)
     }
 
     // MARK: Config
@@ -185,6 +199,8 @@ final class BrowserSession: @unchecked Sendable {
         if let url = options.url { cfg["chromeURL"] = url }
         if options.clipboard { cfg["clipboard"] = true }
         if options.microphone && options.audio { cfg["microphone"] = true }
+        // Native chrome needs tab-agent's DevTools access (macOS: automation on).
+        if options.nativeChrome { cfg["nativeChrome"] = true; cfg["automation"] = true }
         if options.canUpload || options.canDownload { cfg["fileTransfer"] = true }
         return (try? JSONSerialization.data(withJSONObject: cfg)) ?? Data("{}".utf8)
     }
@@ -310,9 +326,11 @@ final class BrowserSession: @unchecked Sendable {
         claimed.signal()
     }
 
+    /// The guest's display for a view of width x height: taller by the
+    /// hidden native-chrome rows.
     func resize(width: UInt32, height: UInt32) {
-        guard let gpu, width >= 320, height >= 200 else { return }
-        bvgpu_set_display(gpu, 0, width & ~7, height, 1)
+        guard let gpu, width >= 320, height >= 120 else { return }
+        bvgpu_set_display(gpu, 0, width & ~7, height + options.chromeInset, 1)
     }
 
     /// The scanout as a BMP (diagnostics), and the device's counters.
@@ -351,6 +369,7 @@ final class BrowserSession: @unchecked Sendable {
         sound = nil
         if configFD >= 0 { Glibc.close(configFD); configFD = -1 }
         files?.stop()
+        tabs?.stop()
         sw?.detach(mac: mac)
         port?.close()
         sw?.stop()

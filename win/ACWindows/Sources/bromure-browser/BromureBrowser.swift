@@ -96,6 +96,9 @@ extension BromureBrowser {
         @Flag(help: "No sound card.")
         var noAudio = false
 
+        @Flag(help: "Chromium's own tab strip and toolbar instead of the window's.")
+        var noNativeTabs = false
+
         @Flag(help: "The microphone: the session gets an audio input.")
         var microphone = false
 
@@ -119,6 +122,8 @@ extension BromureBrowser {
         @Flag(help: .hidden)
         var pasteTest = false
         @Option(help: .hidden)
+        var tabTest: String?
+        @Option(help: .hidden)
         var uploadFile: String?
 
         func run() async throws {
@@ -140,6 +145,7 @@ extension BromureBrowser {
             o.canUpload = uploads
             o.canDownload = downloads
             o.microphone = microphone
+            o.nativeChrome = !noNativeTabs
             let session = BrowserSession(o)
             let (closed, closing) = AsyncStream<Void>.makeStream()
             let window = BrowserWindow(session: session, title: "Bromure", width: o.width, height: o.height) {
@@ -186,6 +192,15 @@ extension BromureBrowser {
                     session.key(29, down: true); session.key(38, down: true); session.key(38, down: false); session.key(29, down: false)
                     try? await Task.sleep(for: .milliseconds(300))
                     session.type("file:///home/chrome/" + (path as NSString).lastPathComponent + "\n")
+                }
+            }
+            if let address = tabTest {
+                Task {
+                    try? await Task.sleep(for: .seconds(max(1, typeAfter)))
+                    // Ctrl+T in the guest (its window manager hands it to the host).
+                    session.key(29, down: true); session.key(20, down: true); session.key(20, down: false); session.key(29, down: false)
+                    try? await Task.sleep(for: .seconds(2))
+                    window.testEnterAddress(address)
                 }
             }
             if pasteTest {

@@ -88,7 +88,7 @@ let package = Package(
         // HCS, HvSocket, virtdisk: the Windows platform's C surface.
         .target(name: "CWinPlatform",
                 linkerSettings: [.linkedLibrary("computecore"), .linkedLibrary("computestorage"),
-                                 .linkedLibrary("virtdisk"), .linkedLibrary("ws2_32"), .linkedLibrary("ole32"),
+                                 .linkedLibrary("windowscodecs"), .linkedLibrary("virtdisk"), .linkedLibrary("ws2_32"), .linkedLibrary("ole32"),
                                  .linkedLibrary("advapi32"), .linkedLibrary("crypt32")]),
         // The POSIX layer for Windows, seen as Glibc by the server's targets
         // (serverDefines): Linux's names and semantics over Winsock and the
@@ -158,13 +158,14 @@ let package = Package(
             dependencies: [
                 "ACWindows",
                 "CVirtioGPU",
+                "CWinPlatform",
                 "WinPOSIX",
                 "CACLinuxShims",
                 "SandboxEngine",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             swiftSettings: serverDefines,
-            linkerSettings: [.linkedLibrary("shell32")]),
+            linkerSettings: [.linkedLibrary("shell32"), .linkedLibrary("msimg32")]),
         .executableTarget(
             name: "bromure-ac",
             dependencies: [

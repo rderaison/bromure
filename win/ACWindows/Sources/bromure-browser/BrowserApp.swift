@@ -14,6 +14,8 @@ struct BrowserSettings: Codable {
     var canDownload = false
     /// The microphone (macOS's enableMicrophone): off by default.
     var microphone = false
+    /// Native tabs (macOS's nativeChrome): on by default.
+    var nativeTabs = true
     var homePage: String?
     var width: UInt32 = 1280
     var height: UInt32 = 800
@@ -34,6 +36,7 @@ struct BrowserSettings: Codable {
         canUpload = try c.decodeIfPresent(Bool.self, forKey: .canUpload) ?? d.canUpload
         canDownload = try c.decodeIfPresent(Bool.self, forKey: .canDownload) ?? d.canDownload
         microphone = try c.decodeIfPresent(Bool.self, forKey: .microphone) ?? d.microphone
+        nativeTabs = try c.decodeIfPresent(Bool.self, forKey: .nativeTabs) ?? d.nativeTabs
         homePage = try c.decodeIfPresent(String.self, forKey: .homePage)
         width = try c.decodeIfPresent(UInt32.self, forKey: .width) ?? d.width
         height = try c.decodeIfPresent(UInt32.self, forKey: .height) ?? d.height
@@ -91,6 +94,7 @@ final class BrowserApp: @unchecked Sendable {
         o.canUpload = settings.canUpload
         o.canDownload = settings.canDownload
         o.microphone = settings.microphone
+        o.nativeChrome = settings.nativeTabs
         o.url = settings.homePage
         o.warm = warm
         return o

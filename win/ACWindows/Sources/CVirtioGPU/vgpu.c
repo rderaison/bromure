@@ -156,6 +156,8 @@ void bvgpu_set_display(bvgpu *g, uint32_t scanout, uint32_t width, uint32_t heig
     vgpu_signal_config(g);
 }
 
+void bvgpu_set_crop_top(bvgpu *g, uint32_t rows) { g->crop_top = rows; }
+
 void bvgpu_get_stats(bvgpu *g, bvgpu_stats *s)
 {
     *s = g->stats;
