@@ -30,8 +30,14 @@ struct DBWireLiveTests {
         var statements: [(String, String?)] = []
         var dialed: [String] = []
 
-        init(routes: [WireDatabaseRoute], secrets: [String: String], pins: Set<String>) throws {
-            self.routes = routes; self.secrets = secrets; self.pins = pins
+        /// Where the proxy dials: the local servers by default.
+        let dial: @Sendable (WireDatabaseRoute) throws -> Int32
+
+        init(routes: [WireDatabaseRoute], secrets: [String: String], pins: Set<String>,
+             dial: @escaping @Sendable (WireDatabaseRoute) throws -> Int32 = { r in
+                 try UpstreamPinning.connect([.v4(0x7f00_0001)], port: r.port)
+             }) throws {
+            self.routes = routes; self.secrets = secrets; self.pins = pins; self.dial = dial
             let caDir = FileManager.default.temporaryDirectory.appendingPathComponent("dbwire-ca-\(UUID().uuidString)")
             certs = CertCache(ca: try BromureCA.loadOrCreate(at: caDir))
             let lfd = socket(AF_INET, SOCK_STREAM, 0)
@@ -71,8 +77,9 @@ struct DBWireLiveTests {
                 approveCredential: { _ in true },
                 approveWrite: { [weak self] _, _, _ in self?.allowWrites ?? false },
                 dialUpstream: { [weak self] r in
-                    self?.lock.lock(); self?.dialed.append(r.host); self?.lock.unlock()
-                    return try UpstreamPinning.connect([.v4(0x7f00_0001)], port: r.port)
+                    guard let self else { throw WireError.closed }
+                    self.lock.lock(); self.dialed.append(r.host); self.lock.unlock()
+                    return try self.dial(r)
                 },
                 guestTLSIdentity: { [certs] h in try certs.identity(for: h) },
                 pinnedFingerprints: { [pins] _ in pins },

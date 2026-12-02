@@ -713,6 +713,7 @@ final class DBWireProxy: @unchecked Sendable {
                     guard pem.contains("BEGIN PUBLIC KEY") else {
                         throw WireError.protocolViolation("unexpected auth data")
                     }
+                    Self.debug("mysql \(route.host): full authentication, RSA-encrypted (\(plugin))")
                     let enc = try MySQLWire.rsaEncryptedPassword(real, scramble: upScramble, publicKeyPEM: pem)
                     try up.write(MySQLWire.encode(enc, seq: upSeq)); upSeq &+= 1
                 default:
