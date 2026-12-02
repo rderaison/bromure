@@ -65,10 +65,17 @@ export class DragFiles {
     this.drop(id);
   }
 
-  /** The finished copy to drag; it goes KEEP_AFTER_DRAG_MS from now. */
-  started(owner: number, id: number): string {
+  /** The finished copy's path. */
+  ready(owner: number, id: number): string {
     const d = this.mine(owner, id);
     if (!d.ready) throw new Error('not downloaded yet');
+    return d.dest;
+  }
+
+  /** The finished copy to drag; it goes KEEP_AFTER_DRAG_MS from now. */
+  started(owner: number, id: number): string {
+    this.ready(owner, id);
+    const d = this.mine(owner, id);
     if (d.timer) clearTimeout(d.timer);
     d.timer = setTimeout(() => this.drop(id), KEEP_AFTER_DRAG_MS);
     d.timer.unref?.();

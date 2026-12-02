@@ -294,11 +294,13 @@ ipcMain.handle('drag:write', (e, id: number, data: Uint8Array) => drags.write(do
 ipcMain.handle('drag:close', (e, id: number) => drags.close(docs.of(e.sender.id), id));
 ipcMain.handle('drag:abort', (e, id: number) => drags.abort(docs.of(e.sender.id), id));
 ipcMain.handle('drag:start', async (e, id: number) => {
-  const file = drags.started(docs.of(e.sender.id), id);
+  const owner = docs.of(e.sender.id);
   // The system's icon for the file's type; the app's when it has none.
-  let icon = await app.getFileIcon(file, { size: 'normal' }).catch(() => null);
+  let icon = await app.getFileIcon(drags.ready(owner, id), { size: 'normal' }).catch(() => null);
   if (!icon || icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, '..', 'build', 'icon.png')).resize({ width: 32, height: 32 });
-  if (!e.sender.isDestroyed()) e.sender.startDrag({ file, icon });
+  // Checked again after the wait: a reload meanwhile released the copy.
+  if (e.sender.isDestroyed() || !docs.isCurrent(e.sender.id, owner)) return;
+  e.sender.startDrag({ file: drags.started(owner, id), icon });
 });
 ipcMain.on('tcp:reset', e => { ownSockets(e.sender); release(docs.reset(e.sender.id)); });
 /** Registered once per webContents. */
@@ -481,8 +483,10 @@ async function checkForUpdates(manual: boolean) {
 ipcMain.on('update:check', () => { checkForUpdates(true); });
 
 app.whenReady().then(() => {
-  drags.sweep();
   if (!PRIMARY) return;
+  // A crashed run's drag copies; only the primary instance owns the folder
+  // (a second or screenshot instance would delete live ones).
+  if (!SHOT) drags.sweep();
   stampStartMenuShortcut();
   // Serve the bundle from app:// (a real origin: IndexedDB/WebCrypto persist,
   // CSP applies) instead of file://.

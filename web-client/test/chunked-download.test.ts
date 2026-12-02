@@ -203,6 +203,15 @@ describe('drag out of the Files pane', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it('sweeps crashed-run copies only in the primary instance', () => {
+    const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.ts'), 'utf8');
+    const ready = main.slice(main.indexOf('app.whenReady().then('));
+    const guard = ready.indexOf('if (!PRIMARY) return;');
+    expect(guard).toBeGreaterThan(-1);
+    expect(ready.indexOf('drags.sweep()')).toBeGreaterThan(guard);
+    expect(ready).toMatch(/if \(!SHOT\) drags\.sweep\(\)/);
+  });
+
   it('never names a copy outside its folder', () => {
     expect(dragFileName('../../etc/passwd')).toBe('passwd');
     expect(dragFileName('a\\..\\b.txt')).toBe('b.txt');
