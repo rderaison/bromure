@@ -101,7 +101,9 @@ enum GuestConfig {
         }
         if config.enableAudio {
             cfg["audio"] = true
-            if config.audioVolume < 100 { cfg["audioVolume"] = config.audioVolume }
+            // Always (macOS sends it only below 100): unset, the guest keeps
+            // WirePlumber's default of 40% (cubic: 6% of the level).
+            cfg["audioVolume"] = min(max(config.audioVolume, 0), 100)
         }
         if config.enableMicrophone { cfg["microphone"] = true }
         if config.blockDownloads { cfg["blockDownloads"] = true }

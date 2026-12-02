@@ -74,6 +74,7 @@ typedef struct io_item {
     vpci_chain chain;           // the writable buffers (no request bytes kept)
     uint8_t *data;
     uint32_t len, pos;
+    uint64_t end;               // tx: where its last frame sits in what Windows was given
     struct io_item *next;
 } io_item;
 
@@ -96,6 +97,8 @@ struct bvsnd {
     HANDLE wake;
     volatile int stopping;
     volatile LONG64 played, captured;
+    int debug, peak;            // BROMURE_DEBUG_SOUND: sample levels logged
+    ULONGLONG peak_at;
     // The profile's devices (endpoint ids); empty: Windows' default.
     wchar_t render_id[512], capture_id[512];
 };
@@ -186,6 +189,7 @@ typedef struct endpoint {
     IAudioClient *client;
     void *service;              // IAudioRenderClient or IAudioCaptureClient
     UINT32 frames, frame_bytes;
+    UINT64 written;             // frames given to Windows since it was opened
     int started;
 } endpoint;
 
@@ -271,30 +275,77 @@ static void run_without_device(bvsnd *s, stream *st, uint32_t ms, uint32_t frame
     }
 }
 
+// Output buffers that were given to a device since closed: back to the
+// guest (their samples are gone with it).
+static void complete_written(bvsnd *s, stream *st, uint32_t frame_bytes)
+{
+    for (;;) {
+        io_item *it = front(s, st);
+        if (!it || it->len - it->pos >= frame_bytes) break;
+        pop(s, st);
+        complete(s, st, it, S_OK_);
+    }
+}
+
+// The guest's samples go to Windows as far ahead as its buffer has room,
+// but each buffer goes back to the guest only once Windows has played it,
+// as hardware reports its position. Completing at copy time drained a
+// small guest ring at once: PipeWire's low-latency streams (Chromium)
+// took that for an underrun and re-prepared every 10 ms, and nothing played.
 static void play(bvsnd *s, stream *st, endpoint *e)
 {
     UINT32 padding = 0;
-    if (FAILED(IAudioClient_GetCurrentPadding(e->client, &padding))) { st->generation++; return; }
+    HRESULT ph = IAudioClient_GetCurrentPadding(e->client, &padding);
+    if (FAILED(ph)) {
+        if (s->debug) slog(s, "sound: padding failed (%08lx)", ph);
+        st->generation++;
+        return;
+    }
+    UINT64 played = e->written - padding;
+    for (;;) {
+        io_item *it = front(s, st);
+        if (!it || it->len - it->pos >= e->frame_bytes || it->end > played) break;
+        pop(s, st);
+        complete(s, st, it, S_OK_);
+    }
     UINT32 room = e->frames - padding;
     while (room) {
-        io_item *it = front(s, st);
+        // The first buffer not yet given to Windows.
+        EnterCriticalSection(&s->lock);
+        io_item *it = st->head;
+        while (it && it->len - it->pos < e->frame_bytes) it = it->next;
+        LeaveCriticalSection(&s->lock);
         if (!it) break;
         UINT32 want = (it->len - it->pos) / e->frame_bytes;
-        if (want) {
-            UINT32 n = want < room ? want : room;
-            BYTE *buf = NULL;
-            if (FAILED(IAudioRenderClient_GetBuffer((IAudioRenderClient *)e->service, n, &buf))) { st->generation++; return; }
-            if (s->muted) memset(buf, 0, (size_t)n * e->frame_bytes);
-            else memcpy(buf, it->data + it->pos, (size_t)n * e->frame_bytes);
-            IAudioRenderClient_ReleaseBuffer((IAudioRenderClient *)e->service, n, 0);
-            it->pos += n * e->frame_bytes;
-            InterlockedAdd64(&s->played, (LONG64)n * e->frame_bytes);
-            room -= n;
+        UINT32 n = want < room ? want : room;
+        BYTE *buf = NULL;
+        HRESULT bh = IAudioRenderClient_GetBuffer((IAudioRenderClient *)e->service, n, &buf);
+        if (FAILED(bh)) {
+            if (s->debug) slog(s, "sound: buffer of %u frames (room %u) failed (%08lx)", n, room, bh);
+            st->generation++;
+            return;
         }
-        if (it->pos + e->frame_bytes > it->len) {
-            pop(s, st);
-            complete(s, st, it, S_OK_);
+        if (s->muted) memset(buf, 0, (size_t)n * e->frame_bytes);
+        else memcpy(buf, it->data + it->pos, (size_t)n * e->frame_bytes);
+        if (s->debug) {
+            // BROMURE_DEBUG_SOUND: the loudest sample, every 2 s.
+            const int16_t *v = (const int16_t *)buf;
+            for (UINT32 k = 0; k < n * e->frame_bytes / 2; k++) {
+                int a = v[k] < 0 ? -v[k] : v[k];
+                if (a > s->peak) s->peak = a;
+            }
+            if (GetTickCount64() >= s->peak_at) {
+                slog(s, "sound: peak %d/32767, padding %u of %u frames, started %d", s->peak, padding, e->frames, e->started);
+                s->peak = 0;
+                s->peak_at = GetTickCount64() + 2000;
+            }
         }
+        IAudioRenderClient_ReleaseBuffer((IAudioRenderClient *)e->service, n, 0);
+        it->pos += n * e->frame_bytes;
+        e->written += n;
+        it->end = e->written;
+        InterlockedAdd64(&s->played, (LONG64)n * e->frame_bytes);
+        room -= n;
     }
 }
 
@@ -356,6 +407,7 @@ static ULONG STDMETHODCALLTYPE n_release(IMMNotificationClient *This)
 }
 static void n_bump(notifier *n)
 {
+    if (n->s->debug) slog(n->s, "sound: Windows' devices changed");
     InterlockedIncrement(&n->st->generation);
     SetEvent(n->s->wake);
 }
@@ -410,6 +462,7 @@ static DWORD WINAPI stream_thread(LPVOID p)
     LONG gen = -1;
     HRESULT last = S_OK;
     ULONGLONG retry = 0;
+    int was_running = 0;
     while (!s->stopping) {
         WaitForSingleObject(s->wake, 10);
         if (s->stopping) break;
@@ -419,18 +472,34 @@ static DWORD WINAPI stream_thread(LPVOID p)
             if (gen == st->generation) InterlockedIncrement(&st->generation);
         }
         if (gen != st->generation) {
+            if (!capture) complete_written(s, st, e.frame_bytes);
             close_endpoint(&e, capture);
             gen = st->generation;
             if (en) open_endpoint(s, en, st, &e, &last);
             else e.frame_bytes = (st->channels ? st->channels : 2) * 2;
         }
         if (!st->running) {
-            if (e.started && e.client) { IAudioClient_Stop(e.client); e.started = 0; }
+            if (was_running) {
+                // Stopped: what Windows still holds is dropped, and every
+                // output buffer goes back (the guest's driver waits for them
+                // all before it lets the stream go, as hardware returns them).
+                was_running = 0;
+                if (e.client) { IAudioClient_Stop(e.client); IAudioClient_Reset(e.client); }
+                e.written = 0;
+                e.started = 0;
+                if (!capture)
+                    for (io_item *it; (it = front(s, st)) != NULL;) { pop(s, st); complete(s, st, it, S_OK_); }
+            }
             continue;
         }
+        was_running = 1;
         if (!e.client) { run_without_device(s, st, 10, e.frame_bytes); continue; }
         if (capture) record(s, st, &e); else play(s, st, &e);
-        if (!e.started) { IAudioClient_Start(e.client); e.started = 1; }
+        if (!e.started) {
+            HRESULT sh = IAudioClient_Start(e.client);
+            if (FAILED(sh)) slog(s, "sound: %s didn't start (%08lx)", capture ? "input" : "output", sh);
+            e.started = 1;
+        }
     }
     close_endpoint(&e, capture);
     if (nc) {
@@ -508,7 +577,10 @@ static int control(bvsnd *s, const vpci_chain *c, uint8_t *reply, uint32_t cap)
     case R_PCM_PREPARE: case R_PCM_START: case R_PCM_STOP: case R_PCM_RELEASE: {
         stream *st = pcm_stream(s, c);
         if (!st) return status_reply(reply, S_BAD_MSG);
-        if (code == R_PCM_PREPARE) InterlockedIncrement(&st->generation);
+        if (code == R_PCM_PREPARE) {
+            if (s->debug) slog(s, "sound: guest prepared stream %u", (unsigned)(st - s->streams));
+            InterlockedIncrement(&st->generation);
+        }
         else if (code == R_PCM_START) InterlockedExchange(&st->running, 1);
         else InterlockedExchange(&st->running, 0);
         if (code == R_PCM_RELEASE) flush_stream(s, st, S_OK_);
@@ -638,6 +710,7 @@ bvsnd *bvsnd_create(void *hdv_host, int microphone, void (*log)(void *, const ch
     if (!s) return NULL;
     s->log = log;
     s->log_ctx = context;
+    s->debug = getenv("BROMURE_DEBUG_SOUND") != NULL;
     s->nstreams = microphone ? 2 : 1;
     s->streams[0] = (stream){.direction = DIR_OUTPUT, .channels = 2, .rate = RATE_48000};
     s->streams[1] = (stream){.direction = DIR_INPUT, .channels = 1, .rate = RATE_48000};
