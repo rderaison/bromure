@@ -20,7 +20,7 @@
 # valid, timestamped). The updater runs only setups signed by the publisher
 # that signed the running program.
 #
-# BROMURE_GVPROXY: the gvproxy.exe to ship (default: Bromure AC's).
+# BROMURE_GVPROXY: the gvproxy.exe to ship (default: the build's, fetch-gvproxy.py).
 # MAKENSIS: makensis.exe (default: NSIS's usual place).
 # BROMURE_SIGN_SCRIPT: another signer, `script <file>` (tests).
 # BROMURE_SKIP_BUILD=1: the release build there is (re-packaging).
@@ -94,7 +94,7 @@ cp "$REL/bromure-browser.exe" "$REL/bromure-gpu.exe" "$OUT/"
 cp "$REL/"*.dll "$OUT/"                       # virglrenderer, ONNX Runtime, WebView2's loader, their DLLs
 RT="$(dirname "$(command -v swiftCore.dll)")"  # the Swift runtime (and the MSVC one beside it)
 cp "$RT/"*.dll "$OUT/"
-GV="${BROMURE_GVPROXY:-$LOCALAPPDATA/bromure-ac/tools/gvproxy-0.9.1/gvproxy.exe}"
+GV="${BROMURE_GVPROXY:-$REL/gvproxy.exe}"
 [ -f "$GV" ] || die "no gvproxy at $GV (set BROMURE_GVPROXY)"
 cp "$GV" "$OUT/gvproxy.exe"
 cp "$PKG/.build/onnxruntime/LICENSE-onnxruntime.txt" "$OUT/"

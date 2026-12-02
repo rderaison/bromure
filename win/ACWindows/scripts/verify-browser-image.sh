@@ -7,7 +7,8 @@
 #   win/ACWindows/scripts/verify-browser-image.sh <bromure-browser.exe> <image dir> [log]
 #
 # The session is a window: run on an interactive desktop (the Jenkins agent
-# logged on, not a service in session 0). gvproxy: BROMURE_PASST.
+# logged on, not a service in session 0). gvproxy: beside the program (the
+# build fetches it), or BROMURE_PASST.
 # Exit 0 when every check passes, 1 with the failed checks listed.
 set -euo pipefail
 

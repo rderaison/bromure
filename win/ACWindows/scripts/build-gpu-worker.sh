@@ -28,6 +28,9 @@ cp "$PKG/.build/onnxruntime/bin/"*.dll "$OUT/"
 # WebView2's loader and the pages of the app's own windows (settings, launch picker).
 python -I "$PKG/scripts/fetch-webview2.py" "$(cygpath -w "$PKG/.build/webview2")" >/dev/null
 cp "$PKG/.build/webview2/bin/WebView2Loader.dll" "$OUT/"
+# gvproxy: every VM's network (sessions, the image bake); found beside the program.
+python -I "$PKG/scripts/fetch-gvproxy.py" "$(cygpath -w "$PKG/.build/gvproxy")" >/dev/null
+cp "$PKG/.build/gvproxy/gvproxy.exe" "$OUT/"
 rm -rf "$OUT/ui" && cp -r "$PKG/ui" "$OUT/ui"
 OPT=/Od; [ "$CONFIG" = release ] && OPT=/O2
 MSYS_NO_PATHCONV=1 clang-cl /nologo -fuse-ld=lld $OPT /Z7 /W3 -D_CRT_SECURE_NO_WARNINGS \
