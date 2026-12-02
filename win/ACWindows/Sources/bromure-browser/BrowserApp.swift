@@ -43,6 +43,24 @@ struct BrowserSettings: Codable {
         warmPool = try c.decodeIfPresent(Bool.self, forKey: .warmPool) ?? d.warmPool
     }
 
+    func save() {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try? enc.encode(self).write(to: URL(fileURLWithPath: Self.path))
+    }
+
+    /// The "..." menu's switches (key paths and their titles).
+    static let toggles: [(String, WritableKeyPath<BrowserSettings, Bool>)] = [
+        ("Share the clipboard", \.clipboard),
+        ("Allow uploads (drop files on the window)", \.canUpload),
+        ("Allow downloads (to Downloads/Bromure)", \.canDownload),
+        ("Sound", \.audio),
+        ("Microphone", \.microphone),
+        ("GPU acceleration", \.gpu),
+        ("Native tabs", \.nativeTabs),
+        ("Keep a session ready", \.warmPool),
+    ]
+
     static func load() -> BrowserSettings {
         let url = URL(fileURLWithPath: path)
         if let data = try? Data(contentsOf: url), let s = try? JSONDecoder().decode(BrowserSettings.self, from: data) {
@@ -60,7 +78,7 @@ struct BrowserSettings: Codable {
 /// The app: browser windows, each a disposable session, one VM kept warm
 /// for the next. Ends when its last window closes.
 final class BrowserApp: @unchecked Sendable {
-    let settings: BrowserSettings
+    private(set) var settings: BrowserSettings
     let imageDir: String
     private let scale: Double
     private let lock = NSLock()
@@ -146,6 +164,22 @@ final class BrowserApp: @unchecked Sendable {
         }
         window.onNewWindow = { [weak self] in
             Task { try? await self?.openWindow() }
+        }
+        window.settingsToggles = { [weak self] in
+            guard let s = self?.lock.withLock({ self?.settings }) else { return [] }
+            return BrowserSettings.toggles.map { EdgeChrome.MenuToggle(title: $0.0, on: s[keyPath: $0.1]) }
+        }
+        window.onToggle = { [weak self] i in
+            guard let self, i < BrowserSettings.toggles.count else { return }
+            let kp = BrowserSettings.toggles[i].1
+            let s = lock.withLock { () -> BrowserSettings in
+                self.settings[keyPath: kp].toggle()
+                return self.settings
+            }
+            s.save()
+            // The warm VM was made with the old settings: a fresh one.
+            let stale = lock.withLock { () -> BrowserSession? in defer { self.warm = nil }; return self.warm }
+            Task { await stale?.stop(); self.prepareWarm() }
         }
         s.window = window
         lock.withLock { open.append(window) }

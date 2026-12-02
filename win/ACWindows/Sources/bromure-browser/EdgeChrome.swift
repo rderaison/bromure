@@ -1,0 +1,644 @@
+import CWinPlatform
+import Foundation
+import WinSDK
+
+/// The browser window's native chrome, drawn after Microsoft Edge (macOS
+/// draws Safari's): tabs in the title bar (a custom frame that keeps Windows'
+/// resize borders, shadow, snap layouts and caption-button behaviour), Edge's
+/// caption buttons, rounded tabs whose feet flow into the toolbar, a toolbar
+/// with back, forward, refresh, a pill-shaped address field and the "..."
+/// menu, Segoe Fluent Icons, light or dark with the system.
+///
+/// Owned by BrowserWindow, on its thread: it lays out the guest's view and
+/// the address field and handles the frame's chrome messages.
+final class EdgeChrome {
+    // Geometry, in DIPs (Edge's).
+    static let stripHeight = 40.0, toolbarHeight = 44.0
+    static var height: Double { stripHeight + toolbarHeight }
+
+    struct Palette {
+        let frame, frameInactive, tab, hoverTab, text, textInactive, secondary, separator, pill, pillBorder, pillFocused,
+            focusRing, buttonHover, closeHover, toolbarLine, tabActions: UInt32
+        // Sampled from Edge (light: its default blue frame; dark: its dark theme).
+        static let light = Palette(frame: 0xFFD3E3FD, frameInactive: 0xFFE9EFF8, tab: 0xFFFFFFFF, hoverTab: 0xFFE4EDFD,
+                                   text: 0xFF1B1B1B, textInactive: 0xFF3B3B3B, secondary: 0xFF5C5C5C, separator: 0xFF9FB2CF,
+                                   pill: 0xFFFFFFFF, pillBorder: 0xFFD1D1D1, pillFocused: 0xFFFFFFFF, focusRing: 0xFF0F6CBD,
+                                   buttonHover: 0xFFEBEBEB, closeHover: 0xFFC42B1C, toolbarLine: 0xFFE8E8E8,
+                                   tabActions: 0xFFEDF4FE)
+        static let dark = Palette(frame: 0xFF1C1C1C, frameInactive: 0xFF202020, tab: 0xFF2F2F2F, hoverTab: 0xFF292929,
+                                  text: 0xFFFFFFFF, textInactive: 0xFFD0D0D0, secondary: 0xFFC5C5C5, separator: 0xFF4A4A4A,
+                                  pill: 0xFF1F1F1F, pillBorder: 0xFF474747, pillFocused: 0xFF1F1F1F, focusRing: 0xFF4CC2FF,
+                                  buttonHover: 0xFF3B3B3B, closeHover: 0xFFC42B1C, toolbarLine: 0xFF3A3A3A,
+                                  tabActions: 0xFF2B2B2B)
+    }
+
+    enum Part: Equatable {
+        case none, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
+    }
+
+    struct MenuToggle { let title: String; let on: Bool }
+
+    private let frame: HWND
+    private let view: HWND
+    let edit: HWND
+    private weak var link: TabLink?
+    private var scale: Double
+    private var palette = Palette.light
+    private var dark = false
+    private var active = true
+    private var font: HFONT?, iconFont: HFONT?, smallIconFont: HFONT?
+    private(set) var tabs: [GuestTab] = []
+    private var hadTabs = false
+    private var tabRects: [(id: String, tab: RECT, close: RECT)] = []
+    private var tabActionsRect = RECT()
+    private var newTabRect = RECT(), backRect = RECT(), forwardRect = RECT(), refreshRect = RECT(), moreRect = RECT()
+    private var pillRect = RECT(), minRect = RECT(), maxRect = RECT(), closeRect = RECT()
+    private var hover: Part = .none
+    private var pressed: Part = .none
+    private var editFocused = false
+    private var icons: [String: (data: Data, bitmap: HBITMAP)] = [:]
+    private var tracking = false
+
+    // What the window does for the chrome.
+    var onNewWindow: (() -> Void)?
+    var onCloseWindow: (() -> Void)?
+    var onFocusView: (() -> Void)?
+    var onTitle: ((String) -> Void)?
+    /// The "..." menu's settings (they apply to new windows) and their switch.
+    var settingsToggles: (() -> [MenuToggle])?
+    var onToggle: ((Int) -> Void)?
+
+    init(frame: HWND, view: HWND, link: TabLink?) {
+        self.frame = frame
+        self.view = view
+        self.link = link
+        scale = Double(GetDpiForWindow(frame)) / 96
+        let ecls = Array("EDIT".utf16) + [0], empty: [WCHAR] = [0]
+        edit = CreateWindowExW(0, ecls, empty, DWORD(WS_CHILD | WS_VISIBLE) | DWORD(ES_AUTOHSCROLL), 0, 0, 100, 20, frame,
+                               nil, GetModuleHandleW(nil), nil)!
+        readTheme()
+        makeFonts()
+        // The title bar is ours: the frame keeps its borders, DWM its shadow.
+        var margins = MARGINS(cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0)
+        DwmExtendFrameIntoClientArea(frame, &margins)
+        SetWindowPos(frame, nil, 0, 0, 0, 0, UINT(SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+    }
+
+    deinit {
+        for f in [font, iconFont, smallIconFont] { if let f { DeleteObject(f) } }
+        for (_, c) in icons { DeleteObject(c.bitmap) }
+    }
+
+    // MARK: Theme, fonts
+
+    private func readTheme() {
+        var value: DWORD = 1, size = DWORD(MemoryLayout<DWORD>.size)
+        let key = Array("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize".utf16) + [0]
+        let name = Array("AppsUseLightTheme".utf16) + [0]
+        if RegGetValueW(HKEY_CURRENT_USER, key, name, DWORD(RRF_RT_REG_DWORD), nil, &value, &size) != ERROR_SUCCESS { value = 1 }
+        dark = value == 0
+        palette = dark ? .dark : .light
+        var on: Int32 = dark ? 1 : 0
+        DwmSetWindowAttribute(frame, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &on, DWORD(MemoryLayout<Int32>.size))
+    }
+
+    func px(_ dip: Double) -> Int32 { Int32((dip * scale).rounded()) }
+    var height: Int32 { px(Self.height) }
+
+    private func makeFonts() {
+        for f in [font, iconFont, smallIconFont] { if let f { DeleteObject(f) } }
+        func make(_ face: String, _ size: Double) -> HFONT? {
+            let f = Array(face.utf16) + [0]
+            return CreateFontW(-px(size), 0, 0, 0, FW_NORMAL, 0, 0, 0, DWORD(DEFAULT_CHARSET), DWORD(OUT_DEFAULT_PRECIS),
+                               DWORD(CLIP_DEFAULT_PRECIS), DWORD(CLEARTYPE_QUALITY), DWORD(DEFAULT_PITCH), f)
+        }
+        let text = Self.fontExists("Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI"
+        let icon = Self.fontExists("Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets"
+        font = make(text, 12)
+        iconFont = make(icon, 16)
+        smallIconFont = make(icon, 10)
+        SendMessageW(edit, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: Int(bitPattern: UnsafeRawPointer(font)))), 1)
+    }
+
+    private static func fontExists(_ name: String) -> Bool {
+        let dc = GetDC(nil)
+        defer { ReleaseDC(nil, dc) }
+        var lf = LOGFONTW()
+        lf.lfCharSet = BYTE(DEFAULT_CHARSET)
+        withUnsafeMutableBytes(of: &lf.lfFaceName) { p in
+            let u = Array(name.utf16.prefix(31))
+            for (i, c) in u.enumerated() { p.storeBytes(of: c, toByteOffset: i * 2, as: UInt16.self) }
+        }
+        var found = false
+        withUnsafeMutablePointer(to: &found) { fp in
+            _ = EnumFontFamiliesExW(dc, &lf, { _, _, _, lp in
+                UnsafeMutablePointer<Bool>(bitPattern: Int(lp))?.pointee = true
+                return 0
+            }, LPARAM(Int(bitPattern: fp)), 0)
+        }
+        return found
+    }
+
+    // MARK: Layout
+
+    func layout() {
+        var r = RECT()
+        GetClientRect(frame, &r)
+        let cw = r.right, ch = r.bottom, top = height
+        MoveWindow(view, 0, top, cw, max(1, ch - top), true)
+        let strip = px(Self.stripHeight)
+        // Caption buttons: Edge's (46 x the strip).
+        let bw = px(46)
+        closeRect = RECT(left: cw - bw, top: 0, right: cw, bottom: strip)
+        maxRect = RECT(left: cw - 2 * bw, top: 0, right: cw - bw, bottom: strip)
+        minRect = RECT(left: cw - 3 * bw, top: 0, right: cw - 2 * bw, bottom: strip)
+        // Toolbar.
+        let b = px(36), y = strip + (px(Self.toolbarHeight) - b) / 2, g = px(4)
+        backRect = RECT(left: px(8), top: y, right: px(8) + b, bottom: y + b)
+        forwardRect = RECT(left: backRect.right + g, top: y, right: backRect.right + g + b, bottom: y + b)
+        refreshRect = RECT(left: forwardRect.right + g, top: y, right: forwardRect.right + g + b, bottom: y + b)
+        moreRect = RECT(left: cw - px(8) - b, top: y, right: cw - px(8), bottom: y + b)
+        let ph = px(32), py = strip + (px(Self.toolbarHeight) - ph) / 2
+        pillRect = RECT(left: refreshRect.right + px(10), top: py, right: moreRect.left - px(10), bottom: py + ph)
+        let eh = px(18)
+        MoveWindow(edit, pillRect.left + px(36), py + (ph - eh) / 2, max(px(40), pillRect.right - pillRect.left - px(48)), eh, true)
+        layoutTabs(width: cw)
+        InvalidateRect(frame, nil, false)
+    }
+
+    private func layoutTabs(width: Int32) {
+        let n = Int32(max(tabs.count, 1))
+        // Edge's tab actions button, then the tabs.
+        let ts = px(28), tsy = px(6)
+        tabActionsRect = RECT(left: px(8), top: tsy, right: px(8) + ts, bottom: tsy + ts)
+        let left = tabActionsRect.right + px(8), right = minRect.left - px(40)  // room to drag the window
+        let newW = px(36)
+        let tabW = min(px(240), max(px(48), (right - left - newW) / n))
+        var x = left
+        let top = px(8), bottom = px(Self.stripHeight)
+        tabRects = tabs.map { t in
+            let r = RECT(left: x, top: top, right: x + tabW, bottom: bottom)
+            let cs = px(24), cy = r.top + (r.bottom - r.top - cs) / 2
+            let c = RECT(left: r.right - px(8) - cs, top: cy, right: r.right - px(8), bottom: cy + cs)
+            x += tabW
+            return (t.id, r, c)
+        }
+        let ns = px(28), ny = top + (bottom - top - ns) / 2
+        newTabRect = RECT(left: x + px(6), top: ny, right: x + px(6) + ns, bottom: ny + ns)
+    }
+
+    // MARK: Painting
+
+    private func colorref(_ argb: UInt32) -> COLORREF {
+        COLORREF((argb >> 16) & 0xff) | COLORREF((argb >> 8) & 0xff) << 8 | COLORREF(argb & 0xff) << 16
+    }
+
+    private func fillRect(_ dc: HDC?, _ r: RECT, _ argb: UInt32) {
+        bromure_fill_round_rect(dc, Float(r.left), Float(r.top), Float(r.right - r.left), Float(r.bottom - r.top), 0, argb, 0, 0)
+    }
+
+    private func round(_ dc: HDC?, _ r: RECT, _ radius: Double, _ argb: UInt32, border: UInt32 = 0, width: Double = 0) {
+        bromure_fill_round_rect(dc, Float(r.left), Float(r.top), Float(r.right - r.left), Float(r.bottom - r.top),
+                                Float(radius * scale), argb, border, Float(width * scale))
+    }
+
+    private func text(_ dc: HDC?, _ s: String, _ r: RECT, _ argb: UInt32, font f: HFONT?, flags: Int32) {
+        let old = SelectObject(dc, f)
+        SetTextColor(dc, colorref(argb))
+        var rr = r
+        var w = Array(s.utf16) + [0]
+        DrawTextW(dc, &w, -1, &rr, UINT(flags))
+        SelectObject(dc, old)
+    }
+
+    private func glyph(_ dc: HDC?, _ code: UInt16, _ r: RECT, _ argb: UInt32, small: Bool = false) {
+        text(dc, String(utf16CodeUnits: [code], count: 1), r, argb, font: small ? smallIconFont : iconFont,
+             flags: DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX)
+    }
+
+    func paint() {
+        var ps = PAINTSTRUCT()
+        let screen = BeginPaint(frame, &ps)
+        defer { EndPaint(frame, &ps) }
+        var cr = RECT()
+        GetClientRect(frame, &cr)
+        let cw = cr.right, h = height, strip = px(Self.stripHeight)
+        guard cw > 0 else { return }
+        let dc = CreateCompatibleDC(screen)
+        let bmp = CreateCompatibleBitmap(screen, cw, h)
+        let oldBmp = SelectObject(dc, bmp)
+        SetBkMode(dc, TRANSPARENT)
+        let p = palette
+        // The title bar (the tab strip), the toolbar under it.
+        fillRect(dc, RECT(left: 0, top: 0, right: cw, bottom: strip), active ? p.frame : p.frameInactive)
+        fillRect(dc, RECT(left: 0, top: strip, right: cw, bottom: h), p.tab)
+        fillRect(dc, RECT(left: 0, top: h - 1, right: cw, bottom: h), p.toolbarLine)
+        // Tabs: the active one joins the toolbar; hovered ones get a soft
+        // background; separators between the others.
+        let activeIndex = tabs.firstIndex(where: \.active)
+        for (i, t) in tabs.enumerated() where i < tabRects.count {
+            let r = tabRects[i].tab
+            if i == activeIndex {
+                bromure_fill_tab(dc, Float(r.left), Float(r.top), Float(r.right - r.left), Float(r.bottom - r.top),
+                                 Float(8 * scale), p.tab)
+            } else if hover == .tab(i) || hover == .tabClose(i) {
+                round(dc, RECT(left: r.left + px(2), top: r.top + px(2), right: r.right - px(2), bottom: r.bottom - px(4)),
+                      6, p.hoverTab)
+            } else if i + 1 != activeIndex, i + 1 < tabs.count, hover != .tab(i + 1), hover != .tabClose(i + 1) {
+                fillRect(dc, RECT(left: r.right - 1, top: r.top + px(9), right: r.right, bottom: r.bottom - px(9)), p.separator)
+            }
+            // Favicon (or a page glyph), title, close.
+            var x = r.left + px(12)
+            let s = px(16), iy = r.top + (r.bottom - r.top - s) / 2
+            if let icon = icon(for: t) {
+                let mem = CreateCompatibleDC(dc)
+                let old = SelectObject(mem, icon)
+                AlphaBlend(dc, x, iy, s, s, mem, 0, 0, s, s,
+                           BLENDFUNCTION(BlendOp: BYTE(AC_SRC_OVER), BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: BYTE(AC_SRC_ALPHA)))
+                SelectObject(mem, old)
+                DeleteDC(mem)
+            } else {
+                glyph(dc, 0xE7C3 /* Page */, RECT(left: x, top: iy, right: x + s, bottom: iy + s), p.secondary, small: true)
+            }
+            x += s + px(8)
+            let closeVisible = r.right - r.left > px(90) || i == activeIndex
+            let titleRight = closeVisible ? tabRects[i].close.left - px(2) : r.right - px(8)
+            var label = t.title.isEmpty ? (t.url.isEmpty || t.url == "about:blank" ? "New tab" : t.url) : t.title
+            if t.usingCamera || t.usingMicrophone { label = "\u{25CF} " + label }
+            text(dc, label, RECT(left: x, top: r.top, right: titleRight, bottom: r.bottom),
+                 i == activeIndex ? p.text : p.textInactive, font: font,
+                 flags: DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX)
+            if closeVisible {
+                let c = tabRects[i].close
+                if hover == .tabClose(i) { round(dc, c, 4, p.buttonHover) }
+                glyph(dc, 0xE8BB /* ChromeClose */, c, p.secondary, small: true)
+            }
+        }
+        round(dc, tabActionsRect, 6, hover == .tabActions ? p.hoverTab : p.tabActions)
+        glyph(dc, 0xE70D /* ChevronDown */, tabActionsRect, p.text, small: true)
+        if hover == .newTab { round(dc, newTabRect, 4, p.hoverTab) }
+        glyph(dc, 0xE710 /* Add */, newTabRect, p.text)
+        // Caption buttons.
+        let zoomed = IsZoomed(frame)
+        for (part, r, code) in [(Part.minimize, minRect, UInt16(0xE921)), (.maximize, maxRect, zoomed ? 0xE923 : 0xE922),
+                                (.close, closeRect, 0xE8BB)] {
+            let hot = hover == part
+            if hot { fillRect(dc, r, part == .close ? p.closeHover : p.buttonHover) }
+            glyph(dc, code, r, hot && part == .close ? 0xFFFFFFFF : (active ? p.text : p.textInactive), small: true)
+        }
+        // Toolbar buttons.
+        let activeTab = activeIndex.map { tabs[$0] }
+        for (part, r, code) in [(Part.back, backRect, UInt16(0xE72B)), (.forward, forwardRect, 0xE72A),
+                                (.refresh, refreshRect, 0xE72C), (.more, moreRect, 0xE712)] {
+            if hover == part { round(dc, r, 4, p.buttonHover) }
+            glyph(dc, code, r, p.text)
+        }
+        // The address pill: a lock for https, an info mark otherwise.
+        if editFocused {
+            round(dc, pillRect, 16, p.pillFocused, border: p.focusRing, width: 2)
+        } else {
+            round(dc, pillRect, 16, p.pill, border: p.pillBorder, width: 1)
+        }
+        let secure = activeTab?.url.lowercased().hasPrefix("https://") == true
+        let lockRect = RECT(left: pillRect.left + px(8), top: pillRect.top, right: pillRect.left + px(32), bottom: pillRect.bottom)
+        glyph(dc, secure ? 0xE72E /* Lock */ : 0xE946 /* Info */, lockRect, p.secondary, small: true)
+        BitBlt(screen, 0, 0, cw, h, dc, 0, 0, SRCCOPY)
+        SelectObject(dc, oldBmp)
+        DeleteObject(bmp)
+        DeleteDC(dc)
+    }
+
+    /// The tab's favicon at 16 DIP, decoded (WIC) when its bytes change.
+    private func icon(for t: GuestTab) -> HBITMAP? {
+        guard let data = t.favicon else { return nil }
+        if let c = icons[t.id], c.data == data { return c.bitmap }
+        if let old = icons[t.id] { DeleteObject(old.bitmap) }
+        icons[t.id] = nil
+        let bmp = data.withUnsafeBytes { p -> HBITMAP? in
+            bromure_decode_icon(p.baseAddress?.assumingMemoryBound(to: UInt8.self), UInt32(p.count), px(16))
+        }
+        if let bmp { icons[t.id] = (data, bmp) }
+        return bmp
+    }
+
+    // MARK: Hit testing
+
+    private func inside(_ r: RECT, _ x: Int32, _ y: Int32) -> Bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
+
+    func part(at x: Int32, _ y: Int32) -> Part {
+        if inside(closeRect, x, y) { return .close }
+        if inside(maxRect, x, y) { return .maximize }
+        if inside(minRect, x, y) { return .minimize }
+        for (i, t) in tabRects.enumerated() where inside(t.tab, x, y) {
+            let closeVisible = t.tab.right - t.tab.left > px(90) || (i < tabs.count && tabs[i].active)
+            return closeVisible && inside(t.close, x, y) ? .tabClose(i) : .tab(i)
+        }
+        if inside(newTabRect, x, y) { return .newTab }
+        if inside(tabActionsRect, x, y) { return .tabActions }
+        if inside(backRect, x, y) { return .back }
+        if inside(forwardRect, x, y) { return .forward }
+        if inside(refreshRect, x, y) { return .refresh }
+        if inside(moreRect, x, y) { return .more }
+        if y < px(Self.stripHeight) { return .caption }
+        return .none
+    }
+
+    private func clientPoint(_ lp: LPARAM, screen: Bool) -> (Int32, Int32) {
+        var pt = POINT(x: Int32(Int16(truncatingIfNeeded: lp & 0xffff)), y: Int32(Int16(truncatingIfNeeded: (lp >> 16) & 0xffff)))
+        if screen { ScreenToClient(frame, &pt) }
+        return (pt.x, pt.y)
+    }
+
+    private func setHover(_ p: Part) {
+        guard p != hover else { return }
+        hover = p
+        var r = RECT(left: 0, top: 0, right: 0, bottom: height)
+        var cr = RECT()
+        GetClientRect(frame, &cr)
+        r.right = cr.right
+        InvalidateRect(frame, &r, false)
+    }
+
+    private func track(nonclient: Bool) {
+        guard !tracking else { return }
+        var tme = TRACKMOUSEEVENT(cbSize: DWORD(MemoryLayout<TRACKMOUSEEVENT>.size),
+                                  dwFlags: DWORD(TME_LEAVE) | (nonclient ? DWORD(TME_NONCLIENT) : 0), hwndTrack: frame, dwHoverTime: 0)
+        tracking = TrackMouseEvent(&tme)
+    }
+
+    // MARK: Messages
+
+    func handle(_ msg: UINT, _ wp: WPARAM, _ lp: LPARAM) -> LRESULT? {
+        switch Int32(msg) {
+        case WM_NCCALCSIZE where wp != 0:
+            // No system title bar; the borders stay (and, maximized, the
+            // part of the frame Windows puts off-screen is taken back).
+            guard let params = UnsafeMutablePointer<NCCALCSIZE_PARAMS>(bitPattern: Int(lp)) else { return nil }
+            let top = params.pointee.rgrc.0.top
+            _ = DefWindowProcW(frame, msg, wp, lp)
+            params.pointee.rgrc.0.top = top
+            if IsZoomed(frame) {
+                let dpi = GetDpiForWindow(frame)
+                params.pointee.rgrc.0.top += GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+            }
+            return 0
+        case WM_NCHITTEST:
+            let hit = DefWindowProcW(frame, msg, wp, lp)
+            guard hit == LRESULT(HTCLIENT) else { return hit }
+            let (x, y) = clientPoint(lp, screen: true)
+            if !IsZoomed(frame) && y < px(5) { return LRESULT(HTTOP) }
+            switch part(at: x, y) {
+            case .close: return LRESULT(HTCLOSE)
+            case .maximize: return LRESULT(HTMAXBUTTON)  // Windows 11's snap layouts
+            case .minimize: return LRESULT(HTMINBUTTON)
+            case .caption: return LRESULT(HTCAPTION)
+            default: return LRESULT(HTCLIENT)
+            }
+        case WM_NCMOUSEMOVE:
+            let (x, y) = clientPoint(lp, screen: true)
+            let p = part(at: x, y)
+            setHover([.minimize, .maximize, .close].contains(p) ? p : .none)
+            track(nonclient: true)
+            return 0
+        case WM_NCLBUTTONDOWN where [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].contains(Int32(wp)):
+            pressed = Int32(wp) == HTMINBUTTON ? .minimize : Int32(wp) == HTMAXBUTTON ? .maximize : .close
+            return 0
+        case WM_NCLBUTTONUP where [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].contains(Int32(wp)):
+            let p: Part = Int32(wp) == HTMINBUTTON ? .minimize : Int32(wp) == HTMAXBUTTON ? .maximize : .close
+            defer { pressed = .none }
+            guard p == pressed else { return 0 }
+            switch p {
+            case .minimize: ShowWindow(frame, SW_MINIMIZE)
+            case .maximize: ShowWindow(frame, IsZoomed(frame) ? SW_RESTORE : SW_MAXIMIZE)
+            default: PostMessageW(frame, UINT(WM_CLOSE), 0, 0)
+            }
+            return 0
+        case WM_MOUSEMOVE:
+            let (x, y) = clientPoint(lp, screen: false)
+            setHover(part(at: x, y))
+            track(nonclient: false)
+            return 0
+        case 0x02A3, 0x02A2:  // WM_MOUSELEAVE, WM_NCMOUSELEAVE
+            tracking = false
+            setHover(.none)
+            return 0
+        case WM_LBUTTONDOWN, WM_MBUTTONUP:
+            let (x, y) = clientPoint(lp, screen: false)
+            click(part(at: x, y), middle: msg == UINT(WM_MBUTTONUP))
+            return 0
+        case WM_PAINT:
+            paint()
+            return 0
+        case WM_ERASEBKGND:
+            return 1
+        case WM_SIZE:
+            layout()
+            return 0
+        case WM_ACTIVATE:
+            active = (wp & 0xffff) != 0
+            InvalidateRect(frame, nil, false)
+            return nil
+        case WM_COMMAND where lp == LPARAM(Int(bitPattern: UnsafeRawPointer(edit))):
+            let code = Int32((wp >> 16) & 0xffff)
+            if code == EN_SETFOCUS || code == EN_KILLFOCUS {
+                editFocused = code == EN_SETFOCUS
+                if editFocused { PostMessageW(edit, UINT(EM_SETSEL), 0, -1) }
+                InvalidateRect(frame, nil, false)
+            }
+            return 0
+        case WM_COMMAND where lp == 0:
+            menuCommand(Int(wp & 0xffff))
+            return 0
+        case WM_CTLCOLOREDIT:
+            let dc = HDC(OpaquePointer(bitPattern: UInt(wp)))
+            let bg = editFocused ? palette.pillFocused : palette.pill
+            SetBkColor(dc, colorref(bg))
+            SetTextColor(dc, colorref(palette.text))
+            return LRESULT(Int(bitPattern: UnsafeRawPointer(Self.brush(colorref(bg)))))
+        case WM_SETTINGCHANGE:
+            readTheme()
+            InvalidateRect(frame, nil, false)
+            InvalidateRect(edit, nil, true)
+            return nil
+        case WM_DPICHANGED:
+            scale = Double(Int(wp & 0xffff)) / 96
+            makeFonts()
+            return nil  // the window resizes itself
+        default:
+            return nil
+        }
+    }
+
+    private static var brushes: [COLORREF: HBRUSH] = [:]
+    private static func brush(_ c: COLORREF) -> HBRUSH {
+        if let b = brushes[c] { return b }
+        let b = CreateSolidBrush(c)!
+        brushes[c] = b
+        return b
+    }
+
+    // MARK: Actions
+
+    private func click(_ p: Part, middle: Bool) {
+        let activeID = tabs.first(where: \.active)?.id
+        switch p {
+        case .tab(let i) where i < tabs.count:
+            if middle { link?.close(tabs[i].id) } else { link?.activate(tabs[i].id); onFocusView?() }
+        case .tabClose(let i) where i < tabs.count:
+            link?.close(tabs[i].id)
+        case .newTab where !middle: newTab()
+        case .back where !middle: if let activeID { link?.back(activeID) }
+        case .forward where !middle: if let activeID { link?.forward(activeID) }
+        case .refresh where !middle: if let activeID { link?.reload(activeID) }
+        case .more where !middle: showMenu()
+        case .tabActions where !middle: showTabsMenu()
+        default: break
+        }
+    }
+
+    func newTab() {
+        link?.newTab()
+        focusAddress()
+    }
+
+    func focusAddress() {
+        SetFocus(edit)
+        SendMessageW(edit, UINT(EM_SETSEL), 0, -1)
+    }
+
+    private func addressText() -> String {
+        let n = GetWindowTextLengthW(edit)
+        var buf = [WCHAR](repeating: 0, count: Int(n) + 1)
+        GetWindowTextW(edit, &buf, n + 1)
+        return String(decodingCString: buf, as: UTF16.self)
+    }
+
+    /// The address field's text to the active tab (a new one if none).
+    func go() {
+        let url = Self.normalizedURL(addressText())
+        guard !url.isEmpty else { return }
+        if let id = tabs.first(where: \.active)?.id { link?.navigate(id, url: url) } else { link?.newTab(url: url) }
+        onFocusView?()
+    }
+
+    func cancelEdit() {
+        showActiveURL(force: true)
+        onFocusView?()
+    }
+
+    func setAddress(_ s: String) {
+        var w = Array(s.utf16) + [0]
+        SetWindowTextW(edit, &w)
+    }
+
+    /// What was typed, as a URL: as it is with a scheme, https:// for what
+    /// looks like a host, else a search.
+    static func normalizedURL(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "" }
+        let lower = s.lowercased()
+        if ["http://", "https://", "about:", "chrome://", "file://", "data:"].contains(where: { lower.hasPrefix($0) }) { return s }
+        if !s.contains(" ") && (s.contains(".") || lower.hasPrefix("localhost")) && !s.hasSuffix(".") { return "https://" + s }
+        return "https://duckduckgo.com/?q=" + (s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s)
+    }
+
+    private func showActiveURL(force: Bool) {
+        guard force || GetFocus() != edit else { return }
+        let url = tabs.first(where: \.active)?.url ?? ""
+        setAddress(url == "about:blank" ? "" : url)
+    }
+
+    /// The tabs from the guest changed.
+    func refresh() {
+        guard let link else { return }
+        tabs = link.snapshot
+        for (id, c) in icons where !tabs.contains(where: { $0.id == id }) {
+            DeleteObject(c.bitmap)
+            icons[id] = nil
+        }
+        if !tabs.isEmpty { hadTabs = true }
+        // Every tab closed: the window goes too (as on macOS).
+        if hadTabs && tabs.isEmpty { onCloseWindow?(); return }
+        showActiveURL(force: false)
+        let a = tabs.first(where: \.active)
+        onTitle?(a.map { ($0.title.isEmpty ? $0.url : $0.title) + " - Bromure" } ?? "Bromure")
+        var cr = RECT()
+        GetClientRect(frame, &cr)
+        layoutTabs(width: cr.right)
+        InvalidateRect(frame, nil, false)
+    }
+
+    /// The guest's browser shortcuts (Openbox grabs them in native-chrome
+    /// mode; tab-agent passes them on).
+    func shortcut(_ key: String) -> Bool {
+        let activeID = tabs.first(where: \.active)?.id
+        switch key {
+        case "t": newTab()
+        case "w": link?.closeActive()
+        case "l": focusAddress()
+        case "r": if let activeID { link?.reload(activeID) }
+        case "[": if let activeID { link?.back(activeID) }
+        case "]": if let activeID { link?.forward(activeID) }
+        case "n", "private-window": onNewWindow?()
+        case "q": onCloseWindow?()
+        case "m": ShowWindow(frame, SW_MINIMIZE)
+        default: return false
+        }
+        return true
+    }
+
+    // MARK: The "..." menu (Edge's "Settings and more")
+
+    private func showMenu() {
+        guard let menu = CreatePopupMenu() else { return }
+        defer { DestroyMenu(menu) }
+        func item(_ id: UInt, _ title: String, checked: Bool = false, enabled: Bool = true) {
+            var t = Array(title.utf16) + [0]
+            AppendMenuW(menu, UINT(MF_STRING) | (checked ? UINT(MF_CHECKED) : 0) | (enabled ? 0 : UINT(MF_GRAYED)), UINT_PTR(id), &t)
+        }
+        item(1, "New tab\tCtrl+T")
+        item(2, "New window\tCtrl+N")
+        let toggles = settingsToggles?() ?? []
+        if !toggles.isEmpty {
+            AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+            item(9, "For new windows:", enabled: false)
+            for (i, t) in toggles.enumerated() { item(UInt(100 + i), t.title, checked: t.on) }
+        }
+        AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+        item(3, "Close window")
+        var pt = POINT(x: moreRect.right, y: moreRect.bottom)
+        ClientToScreen(frame, &pt)
+        // The choice comes back as WM_COMMAND (menuCommand).
+        TrackPopupMenu(menu, UINT(TPM_RIGHTALIGN | TPM_TOPALIGN), pt.x, pt.y, 0, frame, nil)
+    }
+
+    /// Edge's tab actions menu: the open tabs (and a new one).
+    private func showTabsMenu() {
+        guard let menu = CreatePopupMenu() else { return }
+        defer { DestroyMenu(menu) }
+        for (i, t) in tabs.enumerated().prefix(100) {
+            let label = t.title.isEmpty ? (t.url.isEmpty ? "New tab" : t.url) : t.title
+            var w = Array(String(label.prefix(80)).replacingOccurrences(of: "&", with: "&&").utf16) + [0]
+            AppendMenuW(menu, UINT(MF_STRING) | (t.active ? UINT(MF_CHECKED) : 0), UINT_PTR(200 + i), &w)
+        }
+        AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+        var nt = Array("New tab\tCtrl+T".utf16) + [0]
+        AppendMenuW(menu, UINT(MF_STRING), 1, &nt)
+        var pt = POINT(x: tabActionsRect.left, y: tabActionsRect.bottom)
+        ClientToScreen(frame, &pt)
+        TrackPopupMenu(menu, UINT(TPM_LEFTALIGN | TPM_TOPALIGN), pt.x, pt.y, 0, frame, nil)
+    }
+
+    private func menuCommand(_ cmd: Int) {
+        switch cmd {
+        case 200..<300 where cmd - 200 < tabs.count:
+            link?.activate(tabs[cmd - 200].id)
+            onFocusView?()
+        case 1: newTab()
+        case 2: onNewWindow?()
+        case 3: onCloseWindow?()
+        case 100..<200: onToggle?(cmd - 100)
+        default: break
+        }
+    }
+}

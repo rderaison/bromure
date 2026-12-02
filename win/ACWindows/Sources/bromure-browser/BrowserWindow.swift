@@ -1,5 +1,4 @@
 import CVirtioGPU
-import CWinPlatform
 import Foundation
 import WinSDK
 
@@ -35,19 +34,15 @@ final class BrowserWindow: @unchecked Sendable {
     private static let shortcutMessage = UINT(WM_APP + 3)
     private var ownClipboardSequence: DWORD = 0
 
-    // Native chrome.
+    // Native chrome (Edge's look): EdgeChrome draws it.
     private var nativeChrome: Bool { session?.options.nativeChrome == true }
-    private var scale = 1.0
-    private var font: HFONT?
-    private var shownTabs: [GuestTab] = []
-    private var hadTabs = false
-    private var tabRects: [(id: String, tab: RECT, close: RECT)] = []
-    private var plusRect = RECT(), backRect = RECT(), forwardRect = RECT(), reloadRect = RECT()
+    private var chrome: EdgeChrome?
     private let shortcutsLock = NSLock()
     private var shortcuts: [String] = []
     private var trackingLeave = false
-    /// Decoded favicons, by tab (the bytes they came from, to notice a change).
-    private var icons: [String: (data: Data, bitmap: HBITMAP)] = [:]
+    /// The "..." menu's settings (the app's), passed to the chrome.
+    var settingsToggles: (() -> [EdgeChrome.MenuToggle])?
+    var onToggle: ((Int) -> Void)?
 
     init(session: BrowserSession, title: String, width: UInt32, height: UInt32, onClose: @escaping () -> Void) {
         self.session = session
@@ -156,37 +151,47 @@ final class BrowserWindow: @unchecked Sendable {
 
     private func wide(_ s: String) -> [WCHAR] { Array(s.utf16) + [0] }
 
-    private var chromeHeight: Int32 { nativeChrome ? Int32((76 * scale).rounded()) : 0 }
+    private var chromeHeight: Int32 { chrome?.height ?? 0 }
 
     private func run() {
         let instance = GetModuleHandleW(nil)
         Self.register("BromureBrowserWindow", style: UINT(CS_HREDRAW | CS_VREDRAW))
         Self.register("BromureBrowserView", style: UINT(CS_OWNDC))
-        scale = Double(GetDpiForSystem()) / 96
+        let scale = Double(GetDpiForSystem()) / 96
+        let top = nativeChrome ? Int32((EdgeChrome.height * scale).rounded()) : 0
         // A view of the initial size, the chrome above it.
-        var r = RECT(left: 0, top: 0, right: initialWidth, bottom: initialHeight + chromeHeight)
+        var r = RECT(left: 0, top: 0, right: initialWidth, bottom: initialHeight + top)
         let style = DWORD(WS_OVERLAPPEDWINDOW) | DWORD(WS_CLIPCHILDREN)
         AdjustWindowRect(&r, style, false)
         let cls = wide("BromureBrowserWindow"), t = wide(title)
-        hwnd = CreateWindowExW(0, cls, t, style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
+        hwnd = CreateWindowExW(0, cls, t, style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
+                               r.bottom - r.top - (nativeChrome ? GetSystemMetrics(SM_CYCAPTION) : 0),
                                nil, nil, instance, nil)
         guard let hwnd else { return }
         let me = LONG_PTR(Int(bitPattern: Unmanaged.passRetained(self).toOpaque()))
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, me)
-        scale = Double(GetDpiForWindow(hwnd)) / 96
         if nativeChrome {
             let vcls = wide("BromureBrowserView"), empty = wide("")
-            surface = CreateWindowExW(0, vcls, empty, DWORD(WS_CHILD | WS_VISIBLE), 0, chromeHeight, initialWidth,
-                                      initialHeight, hwnd, nil, instance, nil)
+            surface = CreateWindowExW(0, vcls, empty, DWORD(WS_CHILD | WS_VISIBLE), 0, top, initialWidth, initialHeight,
+                                      hwnd, nil, instance, nil)
             if let surface { SetWindowLongPtrW(surface, GWLP_USERDATA, me) }
-            let ecls = wide("EDIT")
-            edit = CreateWindowExW(0, ecls, empty, DWORD(WS_CHILD | WS_VISIBLE) | DWORD(ES_AUTOHSCROLL), 0, 0, 100, 20,
-                                   hwnd, nil, instance, nil)
-            makeFont()
-            session?.tabs?.onChange = { [weak self] in self?.tabsChanged() }
-            session?.tabs?.onShortcut = { [weak self] in self?.shortcut($0) }
-            layout()
-            refreshTabs()  // a warm VM's tabs may be known already
+            if let surface {
+                let c = EdgeChrome(frame: hwnd, view: surface, link: session?.tabs)
+                c.onNewWindow = { [weak self] in self?.onNewWindow?() }
+                c.onCloseWindow = { [weak self] in self?.close() }
+                c.onFocusView = { [weak self] in if let s = self?.surface { SetFocus(s) } }
+                c.onTitle = { [weak self] t in
+                    if let h = self?.hwnd { var w = Array(t.utf16) + [0]; SetWindowTextW(h, &w) }
+                }
+                c.settingsToggles = settingsToggles
+                c.onToggle = onToggle
+                chrome = c
+                edit = c.edit
+                session?.tabs?.onChange = { [weak self] in self?.tabsChanged() }
+                session?.tabs?.onShortcut = { [weak self] in self?.shortcut($0) }
+                c.layout()
+                c.refresh()  // a warm VM's tabs may be known already
+            }
         } else {
             surface = hwnd
         }
@@ -207,13 +212,13 @@ final class BrowserWindow: @unchecked Sendable {
         while GetMessageW(&msg, nil, 0, 0) {
             // The address field's Enter and Escape.
             if let edit, msg.hwnd == edit, msg.message == UINT(WM_KEYDOWN) {
-                if msg.wParam == WPARAM(VK_RETURN) { go(); continue }
-                if msg.wParam == WPARAM(VK_ESCAPE) { showActiveURL(force: true); SetFocus(surface); continue }
+                if msg.wParam == WPARAM(VK_RETURN) { chrome?.go(); continue }
+                if msg.wParam == WPARAM(VK_ESCAPE) { chrome?.cancelEdit(); continue }
             }
             TranslateMessage(&msg)
             DispatchMessageW(&msg)
         }
-        if let font { DeleteObject(font) }
+        chrome = nil
         Unmanaged.passUnretained(self).release()  // the user data's reference
     }
 
@@ -228,6 +233,7 @@ final class BrowserWindow: @unchecked Sendable {
     private func handle(_ w: HWND, _ msg: UINT, _ wp: WPARAM, _ lp: LPARAM) -> LRESULT {
         if w == surface, let r = handleView(w, msg, wp, lp) { return r }
         if w == hwnd, let r = handleFrame(w, msg, wp, lp) { return r }
+        if w == hwnd, w != surface, let chrome, let r = chrome.handle(msg, wp, lp) { return r }
         return DefWindowProcW(w, msg, wp, lp)
     }
 
@@ -312,40 +318,24 @@ final class BrowserWindow: @unchecked Sendable {
         }
     }
 
-    /// The frame: the chrome, the window's life, the clipboard and drops.
+    /// The frame: the window's life, the clipboard and drops (the chrome's
+    /// own messages go to EdgeChrome).
     private func handleFrame(_ w: HWND, _ msg: UINT, _ wp: WPARAM, _ lp: LPARAM) -> LRESULT? {
         switch Int32(msg) {
-        case WM_PAINT where nativeChrome:
-            paintChrome(w)
-            return 0
-        case WM_ERASEBKGND where nativeChrome:
-            return 1
-        case WM_SIZE where nativeChrome:
-            layout()
-            return 0
         case WM_SETFOCUS where nativeChrome:
             if let surface { SetFocus(surface) }
             return 0
-        case WM_LBUTTONDOWN where nativeChrome, WM_MBUTTONUP where nativeChrome:
-            chromeClick(x: Int32(Int16(truncatingIfNeeded: lp & 0xffff)), y: Int32(Int16(truncatingIfNeeded: (lp >> 16) & 0xffff)),
-                        middle: msg == UINT(WM_MBUTTONUP))
-            return 0
-        case WM_CTLCOLOREDIT where nativeChrome:
-            let dc = HDC(OpaquePointer(bitPattern: UInt(wp)))
-            SetBkColor(dc, Self.rgb(241, 243, 244))
-            SetTextColor(dc, Self.rgb(32, 33, 36))
-            return LRESULT(Int(bitPattern: UnsafeRawPointer(Self.brush(241, 243, 244))))
         case Int32(BrowserWindow.testAddressMessage):
-            focusAddress()
-            if let edit { var t = wide(testAddress); SetWindowTextW(edit, &t) }
-            go()
+            chrome?.focusAddress()
+            chrome?.setAddress(testAddress)
+            chrome?.go()
             return 0
         case Int32(BrowserWindow.tabsChangedMessage):
-            refreshTabs()
+            chrome?.refresh()
             return 0
         case Int32(BrowserWindow.shortcutMessage):
             let keys = shortcutsLock.withLock { () -> [String] in defer { shortcuts = [] }; return shortcuts }
-            for k in keys { runShortcut(k) }
+            for k in keys where chrome?.shortcut(k) != true { session?.log("tabs: shortcut \(k) not handled on Windows") }
             return 0
         case WM_SYSCOMMAND where (wp & 0xfff0) == Self.newWindowCommand:
             onNewWindow?()
@@ -377,8 +367,7 @@ final class BrowserWindow: @unchecked Sendable {
             return 0
         case WM_DPICHANGED:
             // Moved to a display of another scale: the size Windows suggests.
-            scale = Double(Int(wp & 0xffff)) / 96
-            makeFont()
+            _ = chrome?.handle(msg, wp, lp)
             if let r = UnsafePointer<RECT>(bitPattern: Int(lp))?.pointee {
                 SetWindowPos(w, nil, r.left, r.top, r.right - r.left, r.bottom - r.top, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
             }
@@ -432,268 +421,6 @@ final class BrowserWindow: @unchecked Sendable {
         } else {
             SetStretchBltMode(dc, HALFTONE)
             StretchDIBits(dc, 0, 0, cw, ch, 0, 0, Int32(sw), Int32(h), start, &bi, UINT(DIB_RGB_COLORS), SRCCOPY)
-        }
-    }
-
-    // MARK: Native chrome
-
-    private static func rgb(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> COLORREF {
-        COLORREF(r) | COLORREF(g) << 8 | COLORREF(b) << 16
-    }
-
-    /// Solid brushes, kept for the process (a handful of colours).
-    private static var brushes: [COLORREF: HBRUSH] = [:]
-    private static let brushLock = NSLock()
-    private static func brush(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> HBRUSH {
-        let c = rgb(r, g, b)
-        return brushLock.withLock {
-            if let b = brushes[c] { return b }
-            let b = CreateSolidBrush(c)!
-            brushes[c] = b
-            return b
-        }
-    }
-
-    private func px(_ dip: Double) -> Int32 { Int32((dip * scale).rounded()) }
-
-    private func makeFont() {
-        if let font { DeleteObject(font) }
-        let face = wide("Segoe UI")
-        font = CreateFontW(-px(12), 0, 0, 0, FW_NORMAL, 0, 0, 0, DWORD(DEFAULT_CHARSET), DWORD(OUT_DEFAULT_PRECIS),
-                           DWORD(CLIP_DEFAULT_PRECIS), DWORD(CLEARTYPE_QUALITY), DWORD(DEFAULT_PITCH), face)
-        if let edit, let font { SendMessageW(edit, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: Int(bitPattern: UnsafeRawPointer(font)))), 1) }
-    }
-
-    /// The chrome's geometry: tabs in the top row, the toolbar below.
-    private func layout() {
-        guard let hwnd, nativeChrome else { return }
-        let (cw, ch) = size(of: hwnd)
-        let top = chromeHeight, tabRow = px(36)
-        if let surface { MoveWindow(surface, 0, top, cw, max(1, ch - top), true) }
-        let row = RECT(left: 0, top: tabRow, right: cw, bottom: top)
-        let b = px(28), gap = px(4), y0 = row.top + (row.bottom - row.top - b) / 2
-        backRect = RECT(left: px(8), top: y0, right: px(8) + b, bottom: y0 + b)
-        forwardRect = RECT(left: backRect.right + gap, top: y0, right: backRect.right + gap + b, bottom: y0 + b)
-        reloadRect = RECT(left: forwardRect.right + gap, top: y0, right: forwardRect.right + gap + b, bottom: y0 + b)
-        let fieldLeft = reloadRect.right + px(10), fieldH = px(22)
-        if let edit {
-            MoveWindow(edit, fieldLeft + px(10), row.top + (row.bottom - row.top - fieldH) / 2,
-                       max(px(40), cw - fieldLeft - px(28)), fieldH, true)
-        }
-        layoutTabs(width: cw)
-        InvalidateRect(hwnd, nil, false)
-    }
-
-    private func layoutTabs(width: Int32) {
-        let n = Int32(max(shownTabs.count, 1)), plusW = px(32)
-        let tabW = min(px(240), max(px(60), (width - px(8) - plusW - px(8)) / n))
-        var x = px(8)
-        let top = px(6), bottom = px(36)
-        tabRects = shownTabs.map { t in
-            let r = RECT(left: x, top: top, right: x + tabW, bottom: bottom)
-            let c = RECT(left: r.right - px(26), top: r.top + (r.bottom - r.top - px(18)) / 2 + px(1),
-                         right: r.right - px(8), bottom: r.top + (r.bottom - r.top - px(18)) / 2 + px(19))
-            x += tabW
-            return (t.id, r, c)
-        }
-        plusRect = RECT(left: x + px(4), top: top + px(3), right: x + px(4) + px(26), bottom: bottom - px(3))
-    }
-
-    private func paintChrome(_ w: HWND) {
-        var ps = PAINTSTRUCT()
-        let screen = BeginPaint(w, &ps)
-        defer { EndPaint(w, &ps) }
-        let (cw, _) = size(of: w)
-        let h = chromeHeight
-        // Drawn off-screen, then copied (no flicker).
-        let dc = CreateCompatibleDC(screen)
-        let bmp = CreateCompatibleBitmap(screen, cw, h)
-        let oldBmp = SelectObject(dc, bmp)
-        let oldFont = SelectObject(dc, font)
-        SetBkMode(dc, TRANSPARENT)
-        var all = RECT(left: 0, top: 0, right: cw, bottom: h)
-        FillRect(dc, &all, Self.brush(222, 225, 230))
-        var toolbar = RECT(left: 0, top: px(36), right: cw, bottom: h)
-        FillRect(dc, &toolbar, Self.brush(255, 255, 255))
-        var line = RECT(left: 0, top: h - 1, right: cw, bottom: h)
-        FillRect(dc, &line, Self.brush(218, 220, 224))
-        // Tabs.
-        for (i, t) in shownTabs.enumerated() where i < tabRects.count {
-            var r = tabRects[i].tab
-            if t.active {
-                FillRect(dc, &r, Self.brush(255, 255, 255))
-            } else if i + 1 < shownTabs.count, !shownTabs[i + 1].active {
-                var sep = RECT(left: r.right - 1, top: r.top + px(8), right: r.right, bottom: r.bottom - px(8))
-                FillRect(dc, &sep, Self.brush(170, 174, 180))
-            }
-            var textLeft = r.left + px(12)
-            if let icon = icon(for: t) {
-                let s = px(16), iy = r.top + (r.bottom - r.top - s) / 2
-                let mem = CreateCompatibleDC(dc)
-                let old = SelectObject(mem, icon)
-                let blend = BLENDFUNCTION(BlendOp: BYTE(AC_SRC_OVER), BlendFlags: 0, SourceConstantAlpha: 255,
-                                          AlphaFormat: BYTE(AC_SRC_ALPHA))
-                AlphaBlend(dc, textLeft, iy, s, s, mem, 0, 0, s, s, blend)
-                SelectObject(mem, old)
-                DeleteDC(mem)
-                textLeft += s + px(8)
-            }
-            var text = RECT(left: textLeft, top: r.top, right: tabRects[i].close.left - px(4), bottom: r.bottom)
-            var label = t.title.isEmpty ? (t.url.isEmpty || t.url == "about:blank" ? "New Tab" : t.url) : t.title
-            if t.usingCamera || t.usingMicrophone { label = "\u{25CF} " + label }  // a recording dot
-            SetTextColor(dc, t.active ? Self.rgb(32, 33, 36) : Self.rgb(70, 72, 76))
-            var wl = wide(label)
-            DrawTextW(dc, &wl, -1, &text, UINT(DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX))
-            var close = tabRects[i].close
-            var x = wide("\u{2715}")
-            SetTextColor(dc, Self.rgb(95, 99, 104))
-            DrawTextW(dc, &x, -1, &close, UINT(DT_SINGLELINE | DT_VCENTER | DT_CENTER))
-        }
-        var plus = plusRect
-        var p = wide("+")
-        SetTextColor(dc, Self.rgb(60, 64, 67))
-        DrawTextW(dc, &p, -1, &plus, UINT(DT_SINGLELINE | DT_VCENTER | DT_CENTER))
-        // Toolbar buttons and the address field's box.
-        for (r, glyph) in [(backRect, "\u{2190}"), (forwardRect, "\u{2192}"), (reloadRect, "\u{21BB}")] {
-            var rr = r
-            var g = wide(glyph)
-            DrawTextW(dc, &g, -1, &rr, UINT(DT_SINGLELINE | DT_VCENTER | DT_CENTER))
-        }
-        if let edit {
-            var er = RECT()
-            GetWindowRect(edit, &er)
-            var tl = POINT(x: er.left, y: er.top)
-            ScreenToClient(w, &tl)
-            var field = RECT(left: tl.x - px(10), top: tl.y - px(3), right: cw - px(10), bottom: tl.y + (er.bottom - er.top) + px(3))
-            let pen = SelectObject(dc, GetStockObject(NULL_PEN))
-            let old = SelectObject(dc, Self.brush(241, 243, 244))
-            RoundRect(dc, field.left, field.top, field.right, field.bottom, px(28), px(28))
-            SelectObject(dc, old)
-            SelectObject(dc, pen)
-            _ = field
-        }
-        BitBlt(screen, 0, 0, cw, h, dc, 0, 0, SRCCOPY)
-        SelectObject(dc, oldFont)
-        SelectObject(dc, oldBmp)
-        DeleteObject(bmp)
-        DeleteDC(dc)
-    }
-
-    /// The tab's favicon at 16 pt, decoded (WIC) when its bytes change.
-    private func icon(for t: GuestTab) -> HBITMAP? {
-        guard let data = t.favicon else { return nil }
-        if let c = icons[t.id], c.data == data { return c.bitmap }
-        if let old = icons[t.id] { DeleteObject(old.bitmap) }
-        icons[t.id] = nil
-        let bmp = data.withUnsafeBytes { p -> HBITMAP? in
-            bromure_decode_icon(p.baseAddress?.assumingMemoryBound(to: UInt8.self), UInt32(p.count), px(16))
-        }
-        if let bmp { icons[t.id] = (data, bmp) }
-        return bmp
-    }
-
-    private func inside(_ r: RECT, _ x: Int32, _ y: Int32) -> Bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
-
-    private func chromeClick(x: Int32, y: Int32, middle: Bool) {
-        guard let link = session?.tabs else { return }
-        let active = shownTabs.first(where: \.active)?.id
-        for (i, t) in tabRects.enumerated() where inside(t.tab, x, y) {
-            if middle || inside(t.close, x, y) { link.close(t.id) }
-            else if i < shownTabs.count { link.activate(t.id); if let surface { SetFocus(surface) } }
-            return
-        }
-        if middle { return }
-        if inside(plusRect, x, y) { newTab(); return }
-        if let active {
-            if inside(backRect, x, y) { link.back(active) }
-            else if inside(forwardRect, x, y) { link.forward(active) }
-            else if inside(reloadRect, x, y) { link.reload(active) }
-        }
-    }
-
-    private func newTab() {
-        session?.tabs?.newTab()
-        focusAddress()
-    }
-
-    private func focusAddress() {
-        guard let edit else { return }
-        SetFocus(edit)
-        SendMessageW(edit, UINT(EM_SETSEL), 0, -1)
-    }
-
-    private func editText() -> String {
-        guard let edit else { return "" }
-        let n = GetWindowTextLengthW(edit)
-        var buf = [WCHAR](repeating: 0, count: Int(n) + 1)
-        GetWindowTextW(edit, &buf, n + 1)
-        return String(decodingCString: buf, as: UTF16.self)
-    }
-
-    /// The address field's text to the active tab (a new one if none).
-    private func go() {
-        guard let link = session?.tabs else { return }
-        let url = Self.normalizedURL(editText())
-        guard !url.isEmpty else { return }
-        if let active = shownTabs.first(where: \.active)?.id { link.navigate(active, url: url) } else { link.newTab(url: url) }
-        if let surface { SetFocus(surface) }
-    }
-
-    /// What was typed, as a URL: as it is with a scheme, https:// for what
-    /// looks like a host, else a search.
-    static func normalizedURL(_ raw: String) -> String {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.isEmpty { return "" }
-        let lower = s.lowercased()
-        if ["http://", "https://", "about:", "chrome://", "file://", "data:"].contains(where: { lower.hasPrefix($0) }) { return s }
-        let hostish = !s.contains(" ") && (s.contains(".") || lower.hasPrefix("localhost")) && !s.hasSuffix(".")
-        if hostish { return "https://" + s }
-        let q = s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s
-        return "https://duckduckgo.com/?q=" + q
-    }
-
-    private func showActiveURL(force: Bool) {
-        guard let edit, force || GetFocus() != edit else { return }
-        let url = shownTabs.first(where: \.active)?.url ?? ""
-        var w = wide(url == "about:blank" ? "" : url)
-        SetWindowTextW(edit, &w)
-    }
-
-    private func refreshTabs() {
-        guard let link = session?.tabs, let hwnd else { return }
-        shownTabs = link.snapshot
-        for (id, c) in icons where !shownTabs.contains(where: { $0.id == id }) {
-            DeleteObject(c.bitmap)
-            icons[id] = nil
-        }
-        if !shownTabs.isEmpty { hadTabs = true }
-        // Every tab closed: the window goes too (as on macOS).
-        if hadTabs && shownTabs.isEmpty { close(); return }
-        showActiveURL(force: false)
-        let active = shownTabs.first(where: \.active)
-        var t = wide(active.map { ($0.title.isEmpty ? $0.url : $0.title) + " - Bromure" } ?? title)
-        SetWindowTextW(hwnd, &t)
-        layoutTabs(width: size(of: hwnd).0)
-        var r = RECT(left: 0, top: 0, right: size(of: hwnd).0, bottom: chromeHeight)
-        InvalidateRect(hwnd, &r, false)
-    }
-
-    /// The guest's browser shortcuts (Openbox grabs them in native-chrome
-    /// mode and tab-agent passes them on): the host's chrome answers them.
-    private func runShortcut(_ key: String) {
-        guard let link = session?.tabs else { return }
-        let active = shownTabs.first(where: \.active)?.id
-        switch key {
-        case "t": newTab()
-        case "w": link.closeActive()
-        case "l": focusAddress()
-        case "r": if let active { link.reload(active) }
-        case "[": if let active { link.back(active) }
-        case "]": if let active { link.forward(active) }
-        case "n", "private-window": onNewWindow?()
-        case "q": close()
-        case "m": if let hwnd { ShowWindow(hwnd, SW_MINIMIZE) }
-        default: session?.log("tabs: shortcut \(key) not handled on Windows")
         }
     }
 

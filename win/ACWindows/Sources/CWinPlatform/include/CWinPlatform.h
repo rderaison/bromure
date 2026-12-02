@@ -59,6 +59,14 @@ DWORD bromure_vhd_parent(const wchar_t *path, wchar_t *out, DWORD chars);
 // 4 MiB) as a premultiplied 32-bit top-down DIB of size x size, or NULL.
 HBITMAP bromure_decode_icon(const unsigned char *data, unsigned int len, int size);
 
+// draw.c: anti-aliased shapes (GDI+) for the browser's native chrome.
+// Colors are 0xAARRGGBB. A rounded rectangle (radius r; a border when
+// border > 0), and a tab: rounded top corners and feet that curve out into
+// what's below it (Edge's and Chromium's tab shape).
+void bromure_fill_round_rect(HDC dc, float x, float y, float w, float h, float r, unsigned argb,
+                             unsigned border_argb, float border);
+void bromure_fill_tab(HDC dc, float x, float y, float w, float h, float r, unsigned argb);
+
 // init.c: start-up (the CRT's invalid-parameter handler).
 int bromure_startup_linked(void);
 int bromure_crt_fd_for_handle_dup(unsigned long long h);
