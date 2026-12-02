@@ -1,0 +1,164 @@
+// Jenkinsfile.browser-image-amd64 — bake the Windows browser image (amd64:
+// Ubuntu + Chromium, the VHDX that Bromure (web) for Windows boots each
+// session from) weekly and publish it to the CDN the app downloads it from
+// on its first run (win/ACWindows/Sources/bromure-browser/ImageDownload.swift):
+//
+//   https://dl.bromure.io/browser-images-amd64/img-catalog.json   (signed, 1 s TTL)
+//   https://dl.bromure.io/browser-images-amd64/<uuid>/{base.vhdx,vmlinuz,initrd}.gz
+//
+// The Windows sibling of Jenkinsfile.browser-image (macOS's arm64 image):
+// same bucket and signing key, its own prefix and catalog domain separator
+// (bromure-browser-amd64-img-catalog-v1), so neither catalog can be replayed
+// on the other channel. Steps:
+//   Build        bromure-browser (win/ACWindows), from this checkout: the
+//                program that bakes is this commit's, as the guest scripts.
+//   Bake         `bromure-browser image build`: Bromure AC's image as the
+//                installer VM runs this checkout's vm-setup/setup.sh.
+//   Verify       a real session from the new image (verify-browser-image.sh):
+//                the guest agents connect, Chromium opens a page over the
+//                network, the GPU, sound and camera devices are there.
+//   Publish      publish-browser-image.sh: stage + sign, the artifacts then
+//                the catalog, the origin and CDN smoke tests, and only then
+//                the previous image's deletion.
+//
+// Agent windows-builder (as Jenkinsfile.browser-windows), with for this job:
+//   - the Hyper-V feature, the agent's account in Hyper-V Administrators;
+//   - the agent running on an interactive desktop (logged on, not a service
+//     in session 0): Verify opens the session's window;
+//   - Bromure AC's image in its usual place (%LOCALAPPDATA%\bromure-ac\state\
+//     bromure-ac\image), or AC_IMAGE pointing at one;
+//   - gvproxy (BROMURE_PASST), Python 3, openssl, node 20+ (npm), the Swift
+//     toolchain and MSVC as win/ACWindows/scripts/env.sh expects them;
+//   - ~40 GB free in the workspace (the image, its staging and the build).
+// Credentials (Publish only): DO_SPACES_KEY / DO_SPACES_SECRET, and
+// SPARKLE_PRIVATE_KEY (signs the catalog; the app refuses an unsigned one).
+pipeline {
+    agent { label 'windows-builder' }
+
+    triggers {
+        // Weekly, Monday early morning, an hour after the arm64 image's
+        // window so the multi-GB publishes don't share the uplink.
+        cron('H 5 * * 1')
+    }
+
+    options {
+        // Build (~15 min cold) + bake (~6 min) + verify (~1 min) + gzip +
+        // multi-GB upload + up to 1 h of CDN polling.
+        timeout(time: 3, unit: 'HOURS')
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timestamps()
+    }
+
+    parameters {
+        booleanParam(name: 'DRY_RUN', defaultValue: false,
+            description: 'Build, bake, verify and stage an UNSIGNED preview catalog, but upload and delete nothing.')
+        booleanParam(name: 'KEEP_PREVIOUS', defaultValue: false,
+            description: 'Publish the new image but keep the previous browser-images-amd64/<uuid>/ objects.')
+        string(name: 'AC_IMAGE', defaultValue: '',
+            description: 'The installer image (Bromure AC\'s image directory). Empty: its usual place for the agent\'s user.')
+    }
+
+    environment {
+        CI = 'true'
+        npm_config_fund = 'false'
+        npm_config_audit = 'false'
+        npm_config_update_notifier = 'false'
+        DO_SPACES_ENDPOINT    = 'https://nyc3.digitaloceanspaces.com'
+        DO_SPACES_REGION      = 'nyc3'
+        DO_SPACES_BUCKET      = 'bromure-dl'
+        DO_SPACES_PUBLIC_BASE = 'https://dl.bromure.io'
+        EXE = 'win/ACWindows/.build/x86_64-unknown-windows-msvc/release/bromure-browser.exe'
+    }
+
+    stages {
+        stage('Preflight') {
+            steps {
+                sh '''
+                    set -euo pipefail
+                    [ -n "${BROMURE_PASST:-}" ] && [ -f "$BROMURE_PASST" ] \
+                        || { echo "BROMURE_PASST must name gvproxy.exe on this agent"; exit 1; }
+                    ac="${AC_IMAGE:-$LOCALAPPDATA/bromure-ac/state/bromure-ac/image}"
+                    for f in base.img vmlinuz initrd.img; do
+                        [ -s "$ac/$f" ] || { echo "no installer image at $ac (missing $f): install Bromure AC's image or set AC_IMAGE"; exit 1; }
+                    done
+                    hcsdiag list >/dev/null 2>&1 || { echo "Hyper-V's compute service isn't usable by this account"; exit 1; }
+                    for t in python openssl node npm curl; do command -v "$t" >/dev/null || { echo "missing $t"; exit 1; }; done
+                    rm -rf image-ci
+                '''
+            }
+        }
+
+        stage('Install release-tool deps') {
+            when { expression { return !params.DRY_RUN } }
+            steps {
+                // tools/spaces-put.mjs and spaces-delete.mjs: npm ci from the
+                // lockfile once every pinned version is at least 12 h old
+                // (the release pipelines' install).
+                sh '''
+                    set -euo pipefail
+                    (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
+                '''
+            }
+        }
+
+        stage('Build') {
+            steps {
+                sh 'bash win/ACWindows/scripts/build.sh -c release --product bromure-browser'
+            }
+        }
+
+        stage('Bake') {
+            steps {
+                sh '''
+                    set -euo pipefail
+                    ac="${AC_IMAGE:-$LOCALAPPDATA/bromure-ac/state/bromure-ac/image}"
+                    "$EXE" image build \
+                        --output "$(cygpath -w "$WORKSPACE/image-ci/image")" \
+                        --installer "$(cygpath -w "$ac")" \
+                        --vm-setup "$(cygpath -w "$WORKSPACE/Sources/SandboxEngine/Resources/vm-setup")"
+                    ls -l image-ci/image
+                '''
+            }
+        }
+
+        stage('Verify') {
+            steps {
+                sh '''
+                    set -euo pipefail
+                    bash win/ACWindows/scripts/verify-browser-image.sh "$EXE" "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/verify.log"
+                '''
+            }
+            post {
+                always { archiveArtifacts(artifacts: 'image-ci/verify.log, image-ci/image/bake.log', allowEmptyArchive: true) }
+            }
+        }
+
+        stage('Publish') {
+            steps {
+                script {
+                    if (params.DRY_RUN) {
+                        sh 'bash win/ACWindows/scripts/publish-browser-image.sh "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/cdn"'
+                        archiveArtifacts(artifacts: 'image-ci/cdn/browser-images-amd64/img-catalog.json')
+                    } else {
+                        withCredentials([
+                            string(credentialsId: 'DO_SPACES_KEY',       variable: 'DO_SPACES_KEY'),
+                            string(credentialsId: 'DO_SPACES_SECRET',    variable: 'DO_SPACES_SECRET'),
+                            string(credentialsId: 'SPARKLE_PRIVATE_KEY', variable: 'SPARKLE_PRIVATE_KEY')
+                        ]) {
+                            sh 'bash win/ACWindows/scripts/publish-browser-image.sh "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/cdn"'
+                        }
+                        archiveArtifacts(artifacts: 'image-ci/cdn/browser-images-amd64/img-catalog.json')
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            // The image and its staging are several GB: never kept between runs.
+            sh 'rm -rf "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/cdn" || true'
+        }
+    }
+}
