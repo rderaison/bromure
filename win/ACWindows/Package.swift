@@ -168,13 +168,15 @@ let package = Package(
             ],
             swiftSettings: serverDefines,
             linkerSettings: [.linkedLibrary("shell32"), .linkedLibrary("msimg32"), .linkedLibrary("comdlg32"), .linkedLibrary("crypt32"), .linkedLibrary("bcrypt"),
-                             // Common Controls 6: today's look for dialogs' and the Open
-                             // dialog's controls (an embedded manifest).
                              // A GUI program: no console window from the Start menu
                              // (console.c attaches the terminal's for the CLI).
+                             // Common Controls 6: today's look for dialogs' and the Open
+                             // dialog's controls (an embedded manifest). Its icon
+                             // (assets/bromure-browser.res, from assets/bromure.rc).
                              .unsafeFlags(["-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", "/ENTRY:mainCRTStartup",
                                            "-Xlinker", "/MANIFEST:EMBED", "-Xlinker",
-                                           "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"])]),
+                                           "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'",
+                                           "-Xlinker", Context.packageDirectory + "/assets/bromure-browser.res"])]),
         .executableTarget(
             name: "bromure-ac",
             dependencies: [

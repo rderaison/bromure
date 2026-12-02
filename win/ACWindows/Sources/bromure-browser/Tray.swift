@@ -74,7 +74,12 @@ final class Tray: @unchecked Sendable {
         hwnd = h
         Self.lock.withLock { Self.instances[Int(bitPattern: UnsafeRawPointer(h))] = self }
         taskbarCreated = RegisterWindowMessageW(Array("TaskbarCreated".utf16) + [0])
-        icon = Self.makeIcon()
+        // Bromure's icon (the program's resource 1) at the tray's size; a
+        // drawn one if the program has none.
+        let s = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem())
+        icon = LoadImageW(GetModuleHandleW(nil), UnsafePointer<WCHAR>(bitPattern: 1), UINT(IMAGE_ICON), s, s, 0)
+            .map { HICON(OpaquePointer($0)) }
+            ?? Self.makeIcon()
         addIcon()
         var msg = MSG()
         while GetMessageW(&msg, nil, 0, 0) {

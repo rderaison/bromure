@@ -14,16 +14,18 @@ checked on the real window or the guest's behaviour:
 | | |
 |---|---|
 | Image | `bromure-browser image build`: the amd64 browser image, built locally in about 6 minutes, from the same `vm-setup/setup.sh` as macOS (patched Mesa VirGL included) |
-| App | `bromure-browser` (no subcommand; `--profile NAME`): browser windows, one disposable VM each; a VM kept booted for the next window (Chromium on screen 0.6 s after a window opens; 7.3 s from a cold boot); New window from the "..." menu, the system menu, Ctrl+N or Ctrl+Alt+Shift+N |
+| App | `bromure-browser` (no subcommand; `--profile NAME`): browser windows, one disposable VM each; a VM kept booted for the next window (Chromium on screen 0.6 s after a window opens; 7.3 s from a cold boot); New window from the "..." menu, the system menu, Ctrl+N or Ctrl+Alt+Shift+N. A GUI program (its command line still prints in a terminal); it stays in the notification area with no window open (macOS: the Dock), and a second launch opens its window in the running one. The first run builds the browser image if there's none (from Bromure AC's image) |
+| Native tabs | Edge's look (light and dark with the system): tabs in the title bar, Edge's caption buttons (snap layouts), the profile's avatar, tab actions, a pill address field whose lock opens Windows' certificate dialog on the site's chain, and "...": new tab/window, History, Favorites, Downloads, Print (the page as a PDF, to Windows' PDF handler), the profile's settings |
 | Profiles | macOS's `Profile` model and files (`%LOCALAPPDATA%\bromure\profiles\<UUID>\profile.json`, the same layout and JSON). Each window runs one, shown as Edge shows its profile (an avatar at the left of the title bar, its name in the title). The avatar's menu opens a window as another profile, makes, renames, recolours or deletes one, and edits what the menus don't switch ("Profile settings...": home page, identity, proxy, VPN); the "..." menu switches its settings (sharing, uploads/downloads, sound, microphone, camera, GPU, WebGL, ad and malware blocking, phishing warning, link sender, native tabs, kept and encrypted data) for its next windows. The guest's config is built from it as on macOS (`GuestConfig.swift`, a port of VMPool.applyConfig: VPNs, proxy, root CAs, extensions, user agent, locale...). New profiles take Chrome on Windows' identity. A profile that keeps its data has a disk (`profile.vhdx`, 20 GB dynamic) attached as SCSI LUN 1, LUKS-encrypted when asked, its key protected with DPAPI (macOS: the Keychain) |
 | Graphics | a virtio-gpu emulated in the session process (HDV); 3D through VirGL in a sandboxed renderer process; scanouts shared as D3D11 textures and presented with a DXGI flip swap chain. WebGL Aquarium at 60 fps on the host GPU |
 | Sound | a virtio-snd emulated the same way, to WASAPI (paced by the real devices); the microphone as its input stream when enabled (off by default, as on macOS) |
 | Input | keyboard and wheel (uinput agent, vsock 5822), pointer (the image's `pointer-agent.py`, 5821), live resize, Windows' display scale (in quarters: 1.25, 1.5, ...) |
-| Native tabs | as on macOS (on by default): the window draws the tab strip (titles, favicons, close, new tab) and toolbar (back, forward, reload, address field) from the guest's `tab-agent.py` (vsock 5810), and crops Chromium's own (the guest's display is 86 CSS px taller than the view). The guest's Ctrl+T/W/L/R/[/]/N reach the host through Openbox, as macOS's ⌘ chords do |
+| Native tabs (mechanics) | as on macOS (on by default): the window draws the tab strip (titles, favicons, close, new tab) and toolbar (back, forward, reload, address field) from the guest's `tab-agent.py` (vsock 5810), and crops Chromium's own (the guest's display is 86 CSS px taller than the view). The guest's Ctrl+T/W/L/R/[/]/N reach the host through Openbox, as macOS's ⌘ chords do |
 | Clipboard | text, both ways, through the guest's spice-vdagentd (its port relayed over vsock 5823); off unless enabled, as on macOS |
 | Files | downloads to `Downloads\Bromure` with a Mark of the Web; uploads through Windows' Open dialog when a page's file input opens (macOS's FilePickerBridge, port 5600), or dropped on the window (onto the page under the pointer); each direction off unless enabled, as on macOS |
 | Camera | Media Foundation's source reader (YUYV at the session's size) for the image's webcam-agent / v4l2loopback (port 5400), only while Chrome has the camera open; off by default, as on macOS. `BROMURE_TEST_CAMERA=1`: a test pattern |
 | Bridges | link sender (port 5300: "open in another profile" asks which), phishing analysis (5950, relayed to the analysis server) |
+| Installer | `scripts/package-browser.sh VERSION`: a release build laid out with the Swift/MSVC runtimes, the renderer, gvproxy and vm-setup (`dist/bromure-browser-x64`), and `installer/BromureBrowser.nsi`'s setup: per machine, Start menu, turns Hyper-V on if needed and adds the user to Hyper-V Administrators. Bromure's icon is the program's resource (`assets/`) |
 | Debugging | `BROMURE_DEBUG_CLAUDE=1`: the image's shell agent (5800) as on macOS; `run --guest-cmd CMD` runs a command in the guest and logs its output |
 | Network | the AC server's switch and uplink (gvproxy) |
 
@@ -110,9 +112,10 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
 1. **virglrenderer from source**, pinned and patched like the macOS recipe
    (llvm-mingw or MSYS2 in CI), instead of MSYS2's binaries; ANGLE/D3D11 as the
    GL backend for hosts whose OpenGL driver is poor.
-2. A settings window for the profile fields the menus don't reach (VPN,
-   proxy, root CAs, extensions, home page, user agent), the tray, an
-   installer.
+2. The profile fields no window reaches yet: IKEv2 and OpenVPN, root CAs,
+   extensions, locale (macOS's profile editor has them); an address-bar
+   suggestion list (history and favorites are menus for now); code signing
+   and auto-update for the installer (the web client's NSIS updater).
 3. Webcam effects (macOS's background blur, face swap) and a camera check on
    a host that has one.
 4. **Published amd64 images**: a `browser-images/` amd64 catalog and the

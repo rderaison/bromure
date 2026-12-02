@@ -1,0 +1,3 @@
+// The browser's resources: its icon (Bromure's, Resources/AppIcon.png at 16-256 px).
+// Rebuilt with: llvm-rc /fo assets/bromure-browser.res assets/bromure.rc
+1 ICON "bromure.ico"

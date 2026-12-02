@@ -157,6 +157,8 @@ final class BrowserWindow: @unchecked Sendable {
             wc.lpfnWndProc = wndProc
             wc.hInstance = instance
             wc.hCursor = LoadCursorW(nil, UnsafePointer<WCHAR>(bitPattern: 32512))  // IDC_ARROW
+            // Bromure's icon (the program's resource 1).
+            wc.hIcon = LoadIconW(GetModuleHandleW(nil), UnsafePointer<WCHAR>(bitPattern: 1))
             wc.lpszClassName = c.baseAddress
             RegisterClassExW(&wc)  // fails harmlessly for later windows
         }
