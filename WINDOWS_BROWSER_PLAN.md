@@ -118,19 +118,16 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
 
 1. ANGLE/D3D11 as virglrenderer's GL backend, for hosts whose OpenGL driver
    is poor.
-2. A Windows build agent in CI (there is none: every pipeline runs on
-   macosx-builder or kube-builder-a) to run `scripts/package-browser.sh
-   --require-sign X.Y.Z` with the ESIGNER_* credentials, and to publish the
-   setup with its feed (`dist/latest.json`) to
-   `dl.bromure.io/releases-browser-windows/`. Signing itself is in place:
-   Bromure Client's and the Sidecar's (SSL.com eSigner through pinned jsign,
-   `sidecar/scripts/esign.sh`) for the program, the renderer, the uninstaller
-   and the setup, each checked by Windows (valid, timestamped); its plumbing
-   was run with a stand-in signer (the eSigner credentials aren't here).
+2. A Windows build agent in CI, `windows-builder` (none exists: every
+   pipeline runs on macosx-builder or kube-builder-a), for
+   `Jenkinsfile.browser-windows`: the release build, signed with the
+   ESIGNER_* credentials (SIGN), the setup and its feed to
+   `dl.bromure.io/releases-browser-windows/` (PUSH_RELEASE), the amd64 image
+   baked, signed with SPARKLE_PRIVATE_KEY and published to
+   `browser-images-amd64/` (PUSH_IMAGE). Its header lists what the agent
+   needs. Retiring the previous image's uuid (as the arm64 publisher does) is
+   still to add.
 3. A camera check on a host that has one (the effects and face swap ran
    on still pictures: `BROMURE_TEST_CAMERA=<image>`).
-4. Publishing the amd64 image from CI: bake (`bromure-browser image build`),
-   `scripts/make-browser-catalog.py` with the Sparkle key, upload of the
-   staging directory (catalog last) to `dl.bromure.io/browser-images-amd64/`.
-5. A microphone check on a host that has one (this one has no capture
+4. A microphone check on a host that has one (this one has no capture
    device: the input stream's fallback is what ran).

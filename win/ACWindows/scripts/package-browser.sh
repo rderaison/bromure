@@ -6,7 +6,8 @@
 #   win/ACWindows/scripts/package-browser.sh [--require-sign] [VERSION]
 # Out: win/ACWindows/dist/bromure-browser-x64/,
 #      win/ACWindows/dist/BromureBrowser-<VERSION>-x64-setup.exe,
-#      win/ACWindows/dist/latest.json (the update feed, Updater.swift).
+#      win/ACWindows/dist/latest-<VERSION>.json (the update feed, Updater.swift;
+#      published as releases-browser-windows/latest.json).
 #
 # Signing is Bromure Client's and the Sidecar's (web-client/scripts/
 # installer-win.sh is the reference): Authenticode with SSL.com eSigner
@@ -124,5 +125,5 @@ fi
 # BROMURE_RELEASE_BASE: where the setup is published (the feed's default URL's place).
 BASE="${BROMURE_RELEASE_BASE:-https://dl.bromure.io/releases-browser-windows}"
 SUM=$(sha256sum "$PKG/dist/$SETUP" | cut -d' ' -f1)
-printf '{"version": "%s", "url": "%s/%s", "sha256": "%s"}\n' "$VERSION" "$BASE" "$SETUP" "$SUM" > "$PKG/dist/latest.json"
-ls -la "$PKG/dist/$SETUP" "$PKG/dist/latest.json"
+printf '{"version": "%s", "url": "%s/%s", "sha256": "%s"}\n' "$VERSION" "$BASE" "$SETUP" "$SUM" > "$PKG/dist/latest-$VERSION.json"
+ls -la "$PKG/dist/$SETUP" "$PKG/dist/latest-$VERSION.json"

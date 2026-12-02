@@ -1,0 +1,195 @@
+// Jenkinsfile.browser-windows — build Bromure (web) for Windows (win/ACWindows,
+// the bromure-browser product) on a Windows agent: the release build and its
+// layout, Authenticode signing (SSL.com eSigner through jsign, as Bromure
+// Client and the Sidecar: win/ACWindows/scripts/package-browser.sh reuses
+// sidecar/scripts/esign.sh), the per-machine NSIS setup and its update feed,
+// and optionally:
+//
+//   PUSH_RELEASE  the setup and the feed the installed app reads (Updater.swift)
+//     https://dl.bromure.io/releases-browser-windows/BromureBrowser-x64-setup.exe  (stable link)
+//     https://dl.bromure.io/releases-browser-windows/latest.json                   (update feed)
+//   PUSH_IMAGE    the amd64 browser image, baked on the agent and published in
+//                 macOS's catalog format on its own channel (ImageDownload.swift):
+//     https://dl.bromure.io/browser-images-amd64/img-catalog.json   (signed, 1 s TTL)
+//     https://dl.bromure.io/browser-images-amd64/<uuid>/{base.vhdx,vmlinuz,initrd}.gz
+//
+// Archived: win/ACWindows/dist/BromureBrowser-<ver>-x64-setup.exe and
+// latest-<ver>.json. No secrets live here: signing and upload use Jenkins
+// credentials by id.
+//
+// Agent windows-builder (Windows 11 Pro or Server, x64), which doesn't exist
+// yet: Git for Windows (its bash runs `sh`), the Swift toolchain and the MSVC
+// CRT as win/ACWindows/scripts/env.sh expects them, MSYS2's UCRT64 gcc, meson,
+// ninja and python-yaml (virglrenderer from source), Python 3, NSIS 3.08+,
+// a JDK 11+ (jsign), node + npm (the upload tools), gvproxy (BROMURE_GVPROXY),
+// and for PUSH_IMAGE the Hyper-V feature with the agent's account in Hyper-V
+// Administrators and Bromure AC's image in its usual place (the bake's
+// installer VM).
+// Credentials (only when used):
+//   ESIGNER_USERNAME / ESIGNER_PASSWORD / ESIGNER_CREDENTIAL_ID /
+//   ESIGNER_TOTP_SECRET  secret-text credentials, SSL.com eSigner — SIGN
+//   (the same ones Jenkinsfile.client-windows and the Sidecar's use)
+//   DO_SPACES_KEY / DO_SPACES_SECRET — PUSH_RELEASE, PUSH_IMAGE
+//   SPARKLE_PRIVATE_KEY — PUSH_IMAGE (signs the image catalog, as
+//   Jenkinsfile.browser-image's)
+pipeline {
+    agent { label 'windows-builder' }
+
+    parameters {
+        string(
+            name: 'VERSION',
+            defaultValue: '',
+            description: 'The release version, X.Y.Z (the setup\'s and the update feed\'s).'
+        )
+        booleanParam(
+            name: 'SIGN',
+            defaultValue: false,
+            description: 'Authenticode-sign the program, the renderer, the uninstaller and the setup (SSL.com eSigner via jsign; ESIGNER_* credentials). Unsigned builds never update and make SmartScreen warn.'
+        )
+        booleanParam(
+            name: 'PUSH_RELEASE',
+            defaultValue: false,
+            description: 'Upload the setup and the update feed to DigitalOcean Spaces (releases-browser-windows/). Installed copies offer the update within 12 hours. Needs SIGN.'
+        )
+        booleanParam(
+            name: 'PUSH_IMAGE',
+            defaultValue: false,
+            description: 'Bake the amd64 browser image on the agent and publish it (browser-images-amd64/), its catalog signed with SPARKLE_PRIVATE_KEY. New installations download it on their first run.'
+        )
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        CI = 'true'
+        npm_config_fund = 'false'
+        npm_config_audit = 'false'
+        npm_config_update_notifier = 'false'
+    }
+
+    stages {
+        stage('Check') {
+            steps {
+                script {
+                    if (!(params.VERSION ==~ /^\d+\.\d+\.\d+$/)) {
+                        error("VERSION must be X.Y.Z, got '${params.VERSION}'")
+                    }
+                    // Installed copies run what the feed names (after a yes, and
+                    // only when it's signed by their own publisher): never an
+                    // unsigned build.
+                    if (params.PUSH_RELEASE && !params.SIGN) {
+                        error('PUSH_RELEASE needs SIGN: an unsigned setup is not published to the update feed')
+                    }
+                    echo "Building Bromure (web) for Windows ${params.VERSION}${params.SIGN ? ', signed' : ', UNSIGNED'}"
+                }
+                // A clean output: nothing from an earlier build is archived.
+                sh 'rm -rf win/ACWindows/dist'
+            }
+        }
+
+        stage('Build & package') {
+            steps {
+                script {
+                    if (params.SIGN) {
+                        // package-browser.sh hands these to jsign through the
+                        // environment only (never argv or the log).
+                        withCredentials([
+                            string(credentialsId: 'ESIGNER_USERNAME',      variable: 'ESIGNER_USERNAME'),
+                            string(credentialsId: 'ESIGNER_PASSWORD',      variable: 'ESIGNER_PASSWORD'),
+                            string(credentialsId: 'ESIGNER_CREDENTIAL_ID', variable: 'ESIGNER_CREDENTIAL_ID'),
+                            string(credentialsId: 'ESIGNER_TOTP_SECRET',   variable: 'ESIGNER_TOTP_SECRET')
+                        ]) {
+                            sh 'bash win/ACWindows/scripts/package-browser.sh --require-sign "$VERSION"'
+                        }
+                    } else {
+                        sh 'bash win/ACWindows/scripts/package-browser.sh "$VERSION"'
+                    }
+                }
+                sh 'ls -l win/ACWindows/dist'
+                archiveArtifacts(
+                    artifacts: 'win/ACWindows/dist/*-setup.exe, win/ACWindows/dist/latest-*.json',
+                    fingerprint: true
+                )
+            }
+        }
+
+        stage('Release') {
+            when { expression { return params.PUSH_RELEASE } }
+            environment {
+                DO_SPACES_ENDPOINT    = 'https://nyc3.digitaloceanspaces.com'
+                DO_SPACES_REGION      = 'nyc3'
+                DO_SPACES_BUCKET      = 'bromure-dl'
+                DO_SPACES_PUBLIC_BASE = 'https://dl.bromure.io'
+            }
+            steps {
+                withCredentials([
+                    string(credentialsId: 'DO_SPACES_KEY',    variable: 'DO_SPACES_KEY'),
+                    string(credentialsId: 'DO_SPACES_SECRET', variable: 'DO_SPACES_SECRET')
+                ]) {
+                    sh '''
+                        set -euo pipefail
+                        (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
+                        v="$VERSION"
+                        # The setup first: the feed must never name a file that isn't there yet.
+                        node tools/release-upload.mjs --product bromure-browser-windows-x64 \
+                            --file "win/ACWindows/dist/BromureBrowser-$v-x64-setup.exe" --version "$v"
+                        node tools/release-upload.mjs --product bromure-browser-windows-feed \
+                            --file "win/ACWindows/dist/latest-$v.json" --version "$v"
+                    '''
+                }
+            }
+        }
+
+        stage('Image') {
+            when { expression { return params.PUSH_IMAGE } }
+            environment {
+                DO_SPACES_ENDPOINT    = 'https://nyc3.digitaloceanspaces.com'
+                DO_SPACES_REGION      = 'nyc3'
+                DO_SPACES_BUCKET      = 'bromure-dl'
+                DO_SPACES_PUBLIC_BASE = 'https://dl.bromure.io'
+            }
+            steps {
+                withCredentials([
+                    string(credentialsId: 'DO_SPACES_KEY',       variable: 'DO_SPACES_KEY'),
+                    string(credentialsId: 'DO_SPACES_SECRET',    variable: 'DO_SPACES_SECRET'),
+                    string(credentialsId: 'SPARKLE_PRIVATE_KEY', variable: 'SPARKLE_PRIVATE_KEY')
+                ]) {
+                    sh '''
+                        set -euo pipefail
+                        img="$WORKSPACE/browser-image" staging="$WORKSPACE/browser-image-cdn"
+                        rm -rf "$img" "$staging"
+                        exe=win/ACWindows/.build/x86_64-unknown-windows-msvc/release/bromure-browser.exe
+                        "$exe" image build --output "$(cygpath -w "$img")"
+                        # Staged and signed (Ed25519, this channel's domain separator).
+                        python -I win/ACWindows/scripts/make-browser-catalog.py "$(cygpath -w "$img")" "$(cygpath -w "$staging")"
+                        (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
+                        cd "$staging"
+                        # The artifacts first (immutable per uuid), the catalog last
+                        # (a 1 s TTL, as the arm64 channel's): it must never name a
+                        # file that isn't there yet.
+                        for f in browser-images-amd64/*/*.gz; do
+                            node "$WORKSPACE/tools/spaces-put.mjs" "$f" "$f" application/gzip
+                        done
+                        node "$WORKSPACE/tools/spaces-put.mjs" browser-images-amd64/img-catalog.json \
+                            browser-images-amd64/img-catalog.json application/json "public, max-age=1, must-revalidate"
+                        # Smoke test: the CDN serves the new catalog.
+                        uuid=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['image']['uuid'])" browser-images-amd64/img-catalog.json)
+                        curl -fsSL -H 'Cache-Control: no-cache' "$DO_SPACES_PUBLIC_BASE/browser-images-amd64/img-catalog.json" | grep -q "$uuid" \
+                            || { echo "ERROR: the CDN doesn't serve the new catalog ($uuid)"; exit 1; }
+                        echo "published browser image $uuid"
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            // The baked image and its staging are large; the archive has the setup.
+            sh 'rm -rf "$WORKSPACE/browser-image" "$WORKSPACE/browser-image-cdn" || true'
+        }
+    }
+}
