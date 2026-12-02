@@ -1,8 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+// posture.ts's hook pulls in the app store (it needs a browser `location`);
+// postureOf itself doesn't.
+vi.mock('../src/app/store', () => ({ useRemote: () => null }));
 import {
   DB_ENGINE_ORDER, configuredLocally, dbEffectivePort, dbUsable, modeSlot, newDatabaseEndpoint, setDatabaseField,
 } from '../src/features/editor/categories/CredentialsModel';
 import { traceTitleURL } from '../src/features/security/trace/title';
+import { postureOf } from '../src/features/security/posture';
 
 // Postgres / MySQL credential brokering (main 1ee5613f..ec7ae4d9): a database
 // credential can now be a wire-protocol server, brokered by the host's
@@ -73,5 +78,17 @@ describe('trace records from the database proxy', () => {
     expect(traceTitleURL({ host: 'db.example.com', port: 5432, path: 'SELECT * FROM users WHERE id = $1' }))
       .toBe('db.example.com:5432  SELECT * FROM users WHERE id = $1');
     expect(traceTitleURL({ host: 'api.example.com', port: 443, path: '/v1/x?y=1' })).toBe('https://api.example.com/v1/x?y=1');
+    expect(traceTitleURL({ host: 'db', port: 3306, path: '/* app:report */ SELECT 1' })).toBe('db:3306  /* app:report */ SELECT 1');
+  });
+});
+
+describe('Security overview posture', () => {
+  // It read `httpDatabases[].mode`, a key the profile never has: a workspace
+  // whose only write policy was a database's (now every new Postgres/MySQL
+  // entry's "Prompt before write") showed Guardrails as off.
+  it('counts a database endpoint\'s write policy as Guardrails', () => {
+    const row = { id: 'W', name: 'w' };
+    expect(postureOf({ httpDatabases: [pg()] }, row).guardrails).toBe(true);
+    expect(postureOf({ httpDatabases: [pg({ guardrail: 'off' })] }, row).guardrails).toBe(false);
   });
 });
