@@ -44,6 +44,16 @@ final class FileTransfer: @unchecked Sendable {
 
     let canUpload: Bool, canDownload: Bool
     private let log: (String) -> Void
+    /// Downloads scanned before they're kept (macOS's file drawer): the
+    /// claimed profile's VirusTotal settings, asked at each download.
+    struct ScanPolicy {
+        var scanner: VirusTotal
+        var blockThreats: Bool
+        var blockUnscannable: Bool
+    }
+    var scanPolicy: (() -> ScanPolicy?)?
+    /// Something to tell the user (a download kept or blocked after its scan).
+    var notice: ((String, String, Bool) -> Void)?
     private let lock = NSLock()
     private var listenFD: Int32 = -1
     private var guestFD: Int32 = -1
@@ -137,19 +147,65 @@ final class FileTransfer: @unchecked Sendable {
                 guard let c = current else { continue }
                 try? c.handle.close()
                 current = nil
-                let dest = Self.unique(downloadsDir + "/" + c.name)
-                do {
-                    try FileManager.default.moveItem(atPath: c.temp, toPath: dest)
-                    Self.markOfTheWeb(dest)
-                    log("files: \(c.name) (\(c.got) bytes) saved to \(dest)")
-                } catch {
-                    log("files: \(c.name): \(error)")
-                    try? FileManager.default.removeItem(atPath: c.temp)
+                if let policy = scanPolicy?() {
+                    // Kept hidden (its .part name) until VirusTotal answers.
+                    let (name, temp, size) = (c.name, c.temp, c.got)
+                    log("files: \(name) (\(size) bytes): scanning with VirusTotal")
+                    Task { await self.scanned(name: name, temp: temp, size: size, policy: policy) }
+                } else {
+                    keep(name: c.name, temp: c.temp, size: c.got)
                 }
             default:
                 break  // file lists aren't used here
             }
         }
+    }
+
+    private func keep(name: String, temp: String, size: UInt64) {
+        let dest = Self.unique(downloadsDir + "/" + name)
+        do {
+            try FileManager.default.moveItem(atPath: temp, toPath: dest)
+            Self.markOfTheWeb(dest)
+            log("files: \(name) (\(size) bytes) saved to \(dest)")
+        } catch {
+            log("files: \(name): \(error)")
+            try? FileManager.default.removeItem(atPath: temp)
+        }
+    }
+
+    /// macOS's rules: a threat is deleted when Block Threats is on; a file
+    /// that couldn't be scanned (too large, rate-limited, unknown) when Block
+    /// Unscannable is; anything else is kept.
+    private func scanned(name: String, temp: String, size: UInt64, policy: ScanPolicy) async {
+        do {
+            switch try await policy.scanner.scan(temp, name: name) {
+            case .threat(let positives, let total):
+                log("files: \(name): VirusTotal: \(positives)/\(total) engines flag it")
+                if policy.blockThreats {
+                    try? FileManager.default.removeItem(atPath: temp)
+                    notice?("Download blocked", "\(name) was flagged by \(positives) of \(total) VirusTotal engines and was deleted.", true)
+                    return
+                }
+                notice?("Threat downloaded", "\(name) was flagged by \(positives) of \(total) VirusTotal engines.", true)
+            case .clean:
+                log("files: \(name): VirusTotal: clean")
+            case .pending:
+                log("files: \(name): VirusTotal: still analysing")
+                if policy.blockUnscannable {
+                    try? FileManager.default.removeItem(atPath: temp)
+                    notice?("Download blocked", "\(name) couldn't be scanned in time and was deleted (Block Unscannable Files).", true)
+                    return
+                }
+            }
+        } catch {
+            log("files: \(name): VirusTotal: \(error)")
+            if policy.blockUnscannable {
+                try? FileManager.default.removeItem(atPath: temp)
+                notice?("Download blocked", "\(name) couldn't be scanned (\(error)) and was deleted (Block Unscannable Files).", true)
+                return
+            }
+        }
+        keep(name: name, temp: temp, size: size)
     }
 
     /// A file name for the host: no directories, no reserved characters or

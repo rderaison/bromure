@@ -44,6 +44,7 @@ final class Tray: @unchecked Sendable {
     }
 
     func start() {
+        Self.lock.withLock { Self.current = self }
         let t = Thread { [self] in run() }
         t.name = "tray"
         t.start()
@@ -87,6 +88,28 @@ final class Tray: @unchecked Sendable {
             TranslateMessage(&msg)
             DispatchMessageW(&msg)
         }
+    }
+
+    private static weak var current: Tray?
+
+    /// A Windows notification from the tray icon (a download blocked...); a
+    /// message box without one.
+    static func notify(title: String, text: String, warning: Bool) {
+        guard let t = lock.withLock({ current }), let h = t.hwnd else {
+            FirstRun.message(title + "\n\n" + text, icon: warning ? MB_ICONWARNING : MB_ICONINFORMATION)
+            return
+        }
+        var nid = t.notifyData()
+        nid.uFlags = UINT(NIF_INFO)
+        nid.dwInfoFlags = DWORD(warning ? NIIF_WARNING : NIIF_INFO)
+        withUnsafeMutableBytes(of: &nid.szInfoTitle) { p in
+            for (i, c) in Array(title.utf16.prefix(63)).enumerated() { p.storeBytes(of: c, toByteOffset: i * 2, as: UInt16.self) }
+        }
+        withUnsafeMutableBytes(of: &nid.szInfo) { p in
+            for (i, c) in Array(text.utf16.prefix(255)).enumerated() { p.storeBytes(of: c, toByteOffset: i * 2, as: UInt16.self) }
+        }
+        nid.hWnd = h
+        Shell_NotifyIconW(DWORD(NIM_MODIFY), &nid)
     }
 
     private func notifyData() -> NOTIFYICONDATAW {

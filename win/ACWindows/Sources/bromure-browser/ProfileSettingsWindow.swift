@@ -101,7 +101,7 @@ final class ProfileSettingsWindow: @unchecked Sendable {
     }
 
     static var features: [String: Bool] {
-        ["virusTotal": false, "networkIsolation": false, "keyboardLayout": false, "passkeys": false,
+        ["virusTotal": true, "networkIsolation": true, "keyboardLayout": false, "passkeys": false,
          "automation": false, "recording": false]
     }
 
@@ -149,7 +149,15 @@ final class ProfileSettingsWindow: @unchecked Sendable {
                 self?.reply(w, m, ["ok": ok])
             }
         case "verifyVirusTotal":
-            reply(w, m, ["ok": false, "error": "Not available in this version."])
+            let key = m["key"] as? String ?? ""
+            Task {
+                do {
+                    try await VirusTotal.validate(key)
+                    self.reply(w, m, ["ok": true])
+                } catch {
+                    self.reply(w, m, ["ok": false, "error": "\(error)"])
+                }
+            }
         case "downloadModels":
             Task {
                 do {

@@ -88,6 +88,8 @@ final class BrowserSession: @unchecked Sendable {
     private(set) var sound: OpaquePointer?
     private var passt: PasstUplink?
     private var sw: InterimSwitch?
+    /// The profile's Network Isolation, between the switch and the uplink.
+    private var filter: FilteredUplink?
     private var port: DgramPort?
     private let mac = "52:54:00:b0:\(String(format: "%02x:%02x", UInt8.random(in: 0...255), UInt8.random(in: 0...255)))"
     var window: BrowserWindow?
@@ -151,7 +153,10 @@ final class BrowserSession: @unchecked Sendable {
         // The network: the uplink behind a switch of our own (its DHCP).
         let passt = try await PasstUplink.start(PasstUplink.Config(logPath: options.runDir + "/passt.log"))
         self.passt = passt
-        let sw = InterimSwitch(uplink: passt, mtu: { _ in 1500 })
+        let filter = FilteredUplink(passt)
+        filter.log = { [weak self] in self?.log($0) }
+        self.filter = filter
+        let sw = InterimSwitch(uplink: filter, mtu: { _ in 1500 })
         self.sw = sw
         let (port, peer) = try DgramPort.pair(name: "browser")
         self.port = port
@@ -167,6 +172,13 @@ final class BrowserSession: @unchecked Sendable {
         }
         if options.canUpload || options.canDownload {
             let ft = FileTransfer(canUpload: options.canUpload, canDownload: options.canDownload, log: { [weak self] in self?.log($0) })
+            // The claimed profile's VirusTotal settings (a warm VM gets its profile at claim).
+            ft.scanPolicy = { [weak self] in
+                guard let s = self?.options.profile?.settings, s.virusTotalEnabled,
+                      let key = s.virusTotalAPIKey, !key.isEmpty else { return nil }
+                return .init(scanner: VirusTotal(key: key), blockThreats: s.blockThreats, blockUnscannable: s.blockUnscannable)
+            }
+            ft.notice = { title, text, warning in Tray.notify(title: title, text: text, warning: warning) }
             try ft.start(runDir: options.runDir)
             files = ft
             // The guest's extension takes <input type=file> whenever file
@@ -288,7 +300,13 @@ final class BrowserSession: @unchecked Sendable {
             let key = p.settings.encryptOnDisk ? (try? ProfileStore.shared.diskKey(for: p)) : nil
             host.profileDisk = ("scsi-lun:1", "/home/chrome/." + p.id.uuidString, key)
         }
-        let cfg = GuestConfig.build(profile.settings.toVMConfig(profileID: options.profile?.id), host: host)
+        let vm = profile.settings.toVMConfig(profileID: options.profile?.id)
+        // Its network isolation applies from now (the claimed profile's).
+        filter?.set(FilteredUplink.policy(for: vm))
+        if vm.isolateFromLAN || vm.allowedPorts != nil {
+            log("network: isolated from the local network: \(vm.isolateFromLAN); ports: \(vm.allowedPorts ?? "any")")
+        }
+        let cfg = GuestConfig.build(vm, host: host)
         return (try? JSONSerialization.data(withJSONObject: cfg)) ?? Data("{}".utf8)
     }
 
