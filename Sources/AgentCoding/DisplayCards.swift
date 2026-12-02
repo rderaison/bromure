@@ -136,7 +136,7 @@ struct DisplayFileReader {
             }
         }()
         let partial = folder.appendingPathComponent(
-            "." + name + "." + UUID().uuidString.prefix(8) + ".bromure-download")
+            DisplayDownloads.partialName(suffix: "bromure-download"))
         let fd = open(partial.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
         guard fd >= 0 else { throw DownloadError.cantWrite }
         let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -476,8 +476,22 @@ final class DisplayDownloads: ObservableObject {
     nonisolated static func candidate(_ name: String, _ n: Int) -> String {
         guard n > 1 else { return name }
         let ext = (name as NSString).pathExtension
-        let stem = (name as NSString).deletingPathExtension
-        return ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
+        var stem = (name as NSString).deletingPathExtension
+        func make() -> String { ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)" }
+        // " 2" must not push a name that fits past the 255-byte limit of a
+        // path component: shorten the stem (whole characters) instead.
+        while make().utf8.count > maxComponentBytes, !stem.isEmpty { stem.removeLast() }
+        return make()
+    }
+
+    /// A path component's limit on APFS / HFS+ and most file systems.
+    nonisolated static let maxComponentBytes = 255
+
+    /// A transfer's private file beside its destination: short and of a
+    /// fixed form, so it fits wherever the file's own name does (a name
+    /// built from the file's would not, for a long one).
+    nonisolated static func partialName(suffix: String) -> String {
+        ".bromure-" + UUID().uuidString.prefix(8).lowercased() + "." + suffix
     }
 }
 

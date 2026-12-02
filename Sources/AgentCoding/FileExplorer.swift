@@ -676,7 +676,7 @@ final class FileExplorerModel {
             // one removes only its own partial file — never the copy another
             // has returned (Finding CWE-362).
             let partial = local.deletingLastPathComponent().appendingPathComponent(
-                "." + local.lastPathComponent + "." + UUID().uuidString.prefix(8) + ".part")
+                DisplayDownloads.partialName(suffix: "part"))
             let fd = open(partial.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
             guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)

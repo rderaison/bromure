@@ -147,14 +147,10 @@ enum OffMainCopy {
             // Copy to a private name first, then claim the visible one with
             // an exclusive rename: a name another save took meanwhile is
             // never shared or replaced.
-            let partial = folder.appendingPathComponent(
-                "." + src.lastPathComponent + "." + UUID().uuidString.prefix(8) + ".part")
+            let partial = folder.appendingPathComponent(DisplayDownloads.partialName(suffix: "part"))
             try copier(src, partial)
-            let stem = src.deletingPathExtension().lastPathComponent
-            let ext = src.pathExtension
             for n in 1...10_000 {
-                let name = n == 1 ? src.lastPathComponent : (ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
-                let dst = folder.appendingPathComponent(name)
+                let dst = folder.appendingPathComponent(DisplayDownloads.candidate(src.lastPathComponent, n))
 #if os(macOS) || os(iOS)
                 if renamex_np(partial.path, dst.path, UInt32(RENAME_EXCL)) == 0 { return dst }
                 if errno == EEXIST { continue }

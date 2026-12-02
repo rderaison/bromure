@@ -312,3 +312,71 @@ struct FilesPaneConcurrentDownloadTests {
         #expect(try Data(contentsOf: ub) == blob)
     }
 }
+
+/// Finding: a file whose name is valid but long (241–255 bytes) couldn't be
+/// saved — the transfer's temporary name was built from it, 15 bytes longer,
+/// past the 255-byte limit of a path component.
+@MainActor
+@Suite("Long file names")
+struct LongFileNameTests {
+    private let longName = String(repeating: "n", count: 246) + ".txt"   // 250 bytes
+
+    private func tempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("long-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test("a long name is saved, and a taken one gets a numbered name that still fits")
+    func save() async throws {
+        let src = try tempDir(), dst = try tempDir()
+        defer { try? FileManager.default.removeItem(at: src); try? FileManager.default.removeItem(at: dst) }
+        let file = src.appendingPathComponent(longName)
+        try Data("x".utf8).write(to: file)
+        let a = try await OffMainCopy.copyToFreeName(file, in: dst)
+        #expect(a.lastPathComponent == longName)
+        let b = try await OffMainCopy.copyToFreeName(file, in: dst)
+        #expect(b.lastPathComponent != longName)
+        #expect(b.lastPathComponent.utf8.count <= 255)
+        #expect(b.lastPathComponent.hasSuffix(" 2.txt"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dst.path).count == 2)
+    }
+
+    @Test("a numbered name is cut on whole characters, keeping the extension")
+    func candidate() {
+        let multibyte = String(repeating: "é", count: 125) + ".md"     // 253 bytes
+        let c = DisplayDownloads.candidate(multibyte, 12)
+        #expect(c.utf8.count <= 255)
+        #expect(c.hasSuffix(" 12.md"))
+        #expect(c.hasPrefix("é"))
+        #expect(DisplayDownloads.candidate("short.txt", 3) == "short 3.txt")
+        #expect(DisplayDownloads.candidate("short.txt", 1) == "short.txt")
+    }
+
+    @Test("a long-named file sent by an agent downloads under its name")
+    func sentFile() async throws {
+        let blob = Data("payload".utf8)
+        let reader = DisplayFileReader(read: { _, _ in nil }, op: { _ in
+            ["data": blob.base64EncodedString(), "size": blob.count, "eof": true]
+        })
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dest = try await reader.download("/x", to: .unique(folder: dir, name: longName)) { _, _ in }
+        #expect(dest.lastPathComponent == longName)
+        #expect(try Data(contentsOf: dest) == blob)
+    }
+
+    @Test("a long-named file downloads from the machine")
+    func download() async throws {
+        let blob = Data("payload".utf8)
+        let m = FileExplorerModel()
+        m.execProvider = { _, _, _ in "" }
+        m.fileOpProvider = { _, op in
+            ["data": blob.base64EncodedString(), "size": blob.count, "eof": true]
+        }
+        m.setLocation(profileID: UUID(), cwd: "/home/ubuntu/proj", repoRoot: nil)
+        let local = try await m.download(longName)
+        #expect(local.lastPathComponent == longName)
+        #expect(try Data(contentsOf: local) == blob)
+    }
+}
