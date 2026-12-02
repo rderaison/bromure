@@ -41,6 +41,7 @@ static const GUID kIID_IMMDeviceEnumerator = {0xA95664D2, 0x9614, 0x4F35, {0xA7,
 static const GUID kIID_IAudioClient = {0x1CB9AD4C, 0xDBFA, 0x4c32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
 static const GUID kIID_IAudioRenderClient = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
 static const GUID kIID_IAudioCaptureClient = {0xC8ADBD64, 0xE71E, 0x48a0, {0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17}};
+static const GUID kIID_IMMNotificationClient = {0x7991EEC9, 0x7E89, 0x4D85, {0x83, 0x90, 0x6C, 0x70, 0x3C, 0xEC, 0x60, 0xC0}};
 
 // virtio_snd.h
 enum {
@@ -197,7 +198,7 @@ static void close_endpoint(endpoint *e, int capture)
     memset(e, 0, sizeof *e);
 }
 
-static int open_endpoint(bvsnd *s, IMMDeviceEnumerator *en, stream *st, endpoint *e)
+static int open_endpoint(bvsnd *s, IMMDeviceEnumerator *en, stream *st, endpoint *e, HRESULT *last)
 {
     int capture = st->direction == DIR_INPUT;
     WAVEFORMATEX wfx = {0};
@@ -219,12 +220,18 @@ static int open_endpoint(bvsnd *s, IMMDeviceEnumerator *en, stream *st, endpoint
     if (SUCCEEDED(hr))
         hr = IAudioClient_GetService(e->client, capture ? &kIID_IAudioCaptureClient : &kIID_IAudioRenderClient, &e->service);
     if (FAILED(hr)) {
-        slog(s, "sound: %s %u Hz x%u unavailable (%08lx)", capture ? "input" : "output", wfx.nSamplesPerSec,
-             wfx.nChannels, hr);
+        // Said once per outcome (it's retried every few seconds).
+        if (hr != *last)
+            slog(s, "sound: %s %u Hz x%u unavailable (%08lx)", capture ? "input" : "output", wfx.nSamplesPerSec,
+                 wfx.nChannels, hr);
+        if (hr != *last && hr == (HRESULT)0x80070490)
+            slog(s, "sound: (no %s device is connected or enabled; retrying)", capture ? "recording" : "playback");
+        *last = hr;
         close_endpoint(e, capture);
         e->frame_bytes = wfx.nBlockAlign;
         return 0;
     }
+    *last = S_OK;
     slog(s, "sound: %s %u Hz, %u channel(s), 16-bit", capture ? "input" : "output", wfx.nSamplesPerSec, wfx.nChannels);
     return 1;
 }
@@ -304,6 +311,59 @@ static void record(bvsnd *s, stream *st, endpoint *e)
     }
 }
 
+// Windows' default device changing (headphones plugged in, another output
+// chosen, the monitor's speakers waking): the stream moves to it.
+typedef struct notifier {
+    const IMMNotificationClientVtbl *vtbl;
+    LONG refs;
+    bvsnd *s;
+    stream *st;
+} notifier;
+
+static HRESULT STDMETHODCALLTYPE n_qi(IMMNotificationClient *This, REFIID riid, void **out)
+{
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &kIID_IMMNotificationClient)) {
+        *out = This;
+        InterlockedIncrement(&((notifier *)This)->refs);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE n_addref(IMMNotificationClient *This) { return InterlockedIncrement(&((notifier *)This)->refs); }
+static ULONG STDMETHODCALLTYPE n_release(IMMNotificationClient *This)
+{
+    LONG n = InterlockedDecrement(&((notifier *)This)->refs);
+    if (!n) free(This);
+    return n;
+}
+static void n_bump(notifier *n)
+{
+    InterlockedIncrement(&n->st->generation);
+    SetEvent(n->s->wake);
+}
+static HRESULT STDMETHODCALLTYPE n_state(IMMNotificationClient *This, LPCWSTR id, DWORD state)
+{
+    (void)id, (void)state;
+    n_bump((notifier *)This);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE n_added(IMMNotificationClient *This, LPCWSTR id) { (void)This, (void)id; return S_OK; }
+static HRESULT STDMETHODCALLTYPE n_removed(IMMNotificationClient *This, LPCWSTR id) { (void)This, (void)id; return S_OK; }
+static HRESULT STDMETHODCALLTYPE n_default(IMMNotificationClient *This, EDataFlow flow, ERole role, LPCWSTR id)
+{
+    (void)id;
+    notifier *n = (notifier *)This;
+    if (role == eConsole && flow == (n->st->direction == DIR_INPUT ? eCapture : eRender)) n_bump(n);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE n_prop(IMMNotificationClient *This, LPCWSTR id, const PROPERTYKEY key)
+{
+    (void)This, (void)id, (void)key;
+    return S_OK;
+}
+static const IMMNotificationClientVtbl notifier_vtbl = {n_qi, n_addref, n_release, n_state, n_added, n_removed, n_default, n_prop};
+
 typedef struct thread_arg { bvsnd *s; stream *st; } thread_arg;
 
 static DWORD WINAPI stream_thread(LPVOID p)
@@ -317,16 +377,34 @@ static DWORD WINAPI stream_thread(LPVOID p)
     IMMDeviceEnumerator *en = NULL;
     HRESULT hr = CoCreateInstance(&kCLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &kIID_IMMDeviceEnumerator, (void **)&en);
     if (FAILED(hr)) slog(s, "sound: no audio endpoints (%08lx)", hr);
+    notifier *nc = NULL;
+    if (en && (nc = calloc(1, sizeof *nc))) {
+        nc->vtbl = &notifier_vtbl;
+        nc->refs = 1;
+        nc->s = s;
+        nc->st = st;
+        if (FAILED(IMMDeviceEnumerator_RegisterEndpointNotificationCallback(en, (IMMNotificationClient *)nc))) {
+            free(nc);
+            nc = NULL;
+        }
+    }
     endpoint e = {0};
     e.frame_bytes = capture ? 2 : 4;
     LONG gen = -1;
+    HRESULT last = S_OK;
+    ULONGLONG retry = 0;
     while (!s->stopping) {
         WaitForSingleObject(s->wake, 10);
         if (s->stopping) break;
+        // No device while playing: tried again every 2 s (one may come).
+        if (!e.client && st->running && en && GetTickCount64() >= retry) {
+            retry = GetTickCount64() + 2000;
+            if (gen == st->generation) InterlockedIncrement(&st->generation);
+        }
         if (gen != st->generation) {
             close_endpoint(&e, capture);
             gen = st->generation;
-            if (en) open_endpoint(s, en, st, &e);
+            if (en) open_endpoint(s, en, st, &e, &last);
             else e.frame_bytes = (st->channels ? st->channels : 2) * 2;
         }
         if (!st->running) {
@@ -338,6 +416,10 @@ static DWORD WINAPI stream_thread(LPVOID p)
         if (!e.started) { IAudioClient_Start(e.client); e.started = 1; }
     }
     close_endpoint(&e, capture);
+    if (nc) {
+        IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(en, (IMMNotificationClient *)nc);
+        n_release((IMMNotificationClient *)nc);
+    }
     if (en) IMMDeviceEnumerator_Release(en);
     CoUninitialize();
     return 0;
