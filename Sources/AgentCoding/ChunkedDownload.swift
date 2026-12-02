@@ -117,3 +117,52 @@ extension FileHandle {
         try write(contentsOf: data)
     }
 }
+
+/// Copying a downloaded file to where the user wants it — a drop's
+/// destination, ~/Downloads — off the main actor: a large file, or a slow
+/// external or network volume, would otherwise freeze the app for the
+/// whole copy.
+enum OffMainCopy {
+    /// What does the copying (tests watch which thread it runs on).
+    nonisolated(unsafe) static var copier: @Sendable (URL, URL) throws -> Void = {
+        try FileManager.default.copyItem(at: $0, to: $1)
+    }
+
+    static func copy(_ src: URL, to dst: URL) async throws {
+        let copier = copier
+        try await Task.detached(priority: .userInitiated) { try copier(src, dst) }.value
+    }
+
+    /// Copy `src` into `folder` under its name, or "name 2", "name 3" … if
+    /// taken. The name is claimed by the copy itself (it never replaces a
+    /// file), so two saves of one file at once land under two names.
+    static func copyToFreeName(_ src: URL, in folder: URL) async throws -> URL {
+        let copier = copier
+        return try await Task.detached(priority: .userInitiated) {
+            // Copy to a private name first, then claim the visible one with
+            // an exclusive rename: a name another save took meanwhile is
+            // never shared or replaced.
+            let partial = folder.appendingPathComponent(
+                "." + src.lastPathComponent + "." + UUID().uuidString.prefix(8) + ".part")
+            try copier(src, partial)
+            let stem = src.deletingPathExtension().lastPathComponent
+            let ext = src.pathExtension
+            for n in 1...10_000 {
+                let name = n == 1 ? src.lastPathComponent : (ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
+                let dst = folder.appendingPathComponent(name)
+#if os(macOS) || os(iOS)
+                if renamex_np(partial.path, dst.path, UInt32(RENAME_EXCL)) == 0 { return dst }
+                if errno == EEXIST { continue }
+#else
+                if !FileManager.default.fileExists(atPath: dst.path), rename(partial.path, dst.path) == 0 { return dst }
+                if FileManager.default.fileExists(atPath: dst.path) { continue }
+#endif
+                try? FileManager.default.removeItem(at: partial)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try? FileManager.default.removeItem(at: partial)
+            throw CocoaError(.fileWriteFileExists)
+        }.value
+    }
+}
+

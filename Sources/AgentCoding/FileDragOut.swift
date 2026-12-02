@@ -59,7 +59,8 @@ final class FilePromiseDrag: NSObject, NSFilePromiseProviderDelegate, NSDragging
     /// the receiver asked (a new path in the folder it was dropped on).
     static func deliver(_ fetch: @MainActor () async throws -> URL, to url: URL) async throws {
         let local = try await fetch()
-        try FileManager.default.copyItem(at: local, to: url)
+        // Off the main actor: the destination may be large or slow.
+        try await OffMainCopy.copy(local, to: url)
     }
 
     // MARK: NSDraggingSource

@@ -708,15 +708,8 @@ final class FileExplorerModel {
                 let local = try await download(relPath)
                 let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
                     ?? FileManager.default.temporaryDirectory
-                var dst = downloads.appendingPathComponent(local.lastPathComponent)
-                var n = 2
-                while FileManager.default.fileExists(atPath: dst.path) {
-                    let stem = local.deletingPathExtension().lastPathComponent
-                    let ext = local.pathExtension
-                    dst = downloads.appendingPathComponent(ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
-                    n += 1
-                }
-                try FileManager.default.copyItem(at: local, to: dst)
+                // Off the main actor, under the first free name the copy itself claims.
+                let dst = try await OffMainCopy.copyToFreeName(local, in: downloads)
 #if os(macOS)
                 NSWorkspace.shared.activateFileViewerSelecting([dst])
 #endif
