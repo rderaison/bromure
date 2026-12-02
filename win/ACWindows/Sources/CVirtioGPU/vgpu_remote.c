@@ -12,7 +12,9 @@
 #include <windows.h>
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
+#include <aclapi.h>
 #include <sddl.h>
+#include <userenv.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +77,49 @@ static HANDLE low_integrity_token(bvgpu *g)
     return dup;
 }
 
+// The worker's AppContainer (no capabilities: no network, none of the
+// user's files or devices), its directory readable by it. NULL if Windows
+// won't make one (then a low-integrity token).
+static PSID app_container(bvgpu *g, const wchar_t *dir)
+{
+    static const wchar_t *name = L"Bromure.GpuRenderer";
+    PSID sid = NULL;
+    HRESULT hr = CreateAppContainerProfile(name, L"Bromure GPU renderer", L"The browser's VirGL renderer", NULL, 0, &sid);
+    if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) hr = DeriveAppContainerSidFromAppContainerName(name, &sid);
+    if (FAILED(hr)) { vgpu_log(g, "worker: no AppContainer (%08lx)", hr); return NULL; }
+    // Read and execute on the renderer's directory (its exe and DLLs),
+    // granted once.
+    PACL old = NULL, acl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD e = GetNamedSecurityInfoW(dir, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &sd);
+    int granted = 0;
+    if (e == ERROR_SUCCESS && old) {
+        ACL_SIZE_INFORMATION info;
+        GetAclInformation(old, &info, sizeof info, AclSizeInformation);
+        for (DWORD i = 0; i < info.AceCount && !granted; ++i) {
+            ACCESS_ALLOWED_ACE *ace;
+            if (GetAce(old, i, (void **)&ace) && ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+                EqualSid((PSID)&ace->SidStart, sid))
+                granted = 1;
+        }
+    }
+    if (!granted) {
+        EXPLICIT_ACCESSW ea = {0};
+        ea.grfAccessPermissions = GENERIC_READ | GENERIC_EXECUTE;
+        ea.grfAccessMode = GRANT_ACCESS;
+        ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+        ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+        ea.Trustee.ptstrName = (LPWSTR)sid;
+        if (SetEntriesInAclW(1, &ea, old, &acl) == ERROR_SUCCESS)
+            e = SetNamedSecurityInfoW((LPWSTR)dir, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL);
+        if (acl) LocalFree(acl);
+        if (e != ERROR_SUCCESS) vgpu_log(g, "worker: can't grant the AppContainer its directory (%lu)", e);
+    }
+    if (sd) LocalFree(sd);
+    return sid;
+}
+
 static int spawn(bvgpu *g, worker *w)
 {
     wchar_t dir[MAX_PATH], exe[MAX_PATH], dll[MAX_PATH];
@@ -96,13 +141,18 @@ static int spawn(bvgpu *g, worker *w)
     SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
 
-    // Only the three pipe ends are inherited.
+    // Only the three pipe ends are inherited; the AppContainer, if any.
+    int unsandboxed = getenv("BROMURE_GPU_NO_SANDBOX") != NULL;
+    PSID container = unsandboxed || getenv("BROMURE_GPU_NO_APPCONTAINER") ? NULL : app_container(g, dir);
+    SECURITY_CAPABILITIES caps = {0};
+    caps.AppContainerSid = container;
     SIZE_T size = 0;
-    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    InitializeProcThreadAttributeList(NULL, 2, 0, &size);
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = malloc(size);
-    InitializeProcThreadAttributeList(attrs, 1, 0, &size);
+    InitializeProcThreadAttributeList(attrs, 2, 0, &size);
     HANDLE inherit[3] = {in_r, out_w, err_w};
     UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof inherit, NULL, NULL);
+    if (container) UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof caps, NULL, NULL);
     STARTUPINFOEXW si = {0};
     si.StartupInfo.cb = sizeof si;
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -128,11 +178,12 @@ static int spawn(bvgpu *g, worker *w)
     wchar_t cmdline[MAX_PATH + 4];
     _snwprintf(cmdline, MAX_PATH + 4, L"\"%ls\"", exe);
     DWORD flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
-    HANDLE token = getenv("BROMURE_GPU_NO_SANDBOX") ? NULL : low_integrity_token(g);
+    HANDLE token = unsandboxed || container ? NULL : low_integrity_token(g);
     BOOL ok = token ? CreateProcessAsUserW(token, exe, cmdline, NULL, NULL, TRUE, flags, NULL, dir, &si.StartupInfo, &w->pi)
                     : CreateProcessW(exe, cmdline, NULL, NULL, TRUE, flags, NULL, dir, &si.StartupInfo, &w->pi);
     DWORD err = GetLastError();
     if (token) CloseHandle(token);
+    if (container) FreeSid(container);
     DeleteProcThreadAttributeList(attrs);
     free(attrs);
     CloseHandle(in_r);
@@ -148,7 +199,8 @@ static int spawn(bvgpu *g, worker *w)
     w->to = in_w;
     w->from = out_r;
     w->log = err_r;
-    vgpu_log(g, "virgl: renderer worker pid %lu (%s)", w->pi.dwProcessId, token ? "low integrity, in a job" : "unsandboxed");
+    vgpu_log(g, "virgl: renderer worker pid %lu (%s)", w->pi.dwProcessId,
+             container ? "AppContainer without capabilities, in a job" : token ? "low integrity, in a job" : "unsandboxed");
     return 1;
 }
 

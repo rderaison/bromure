@@ -54,8 +54,11 @@ identity from them; otherwise the VM won't start, 0xC0350005).
 
 `gpu-worker/main.c` is `bromure-gpu.exe`, the renderer (macOS: the renderer
 XPC worker): virglrenderer on host OpenGL (WGL, core profile, one share
-group), at low integrity in a job object (killed with its parent; one
-process; no clipboard, other processes' windows or system settings). Frames
+group), in an AppContainer with no capabilities (no network, none of the
+user's files or devices; its directory is granted read and execute) and a
+job object (killed with its parent; one process; no clipboard, other
+processes' windows or system settings). Without an AppContainer it runs at
+low integrity (`BROMURE_GPU_NO_APPCONTAINER=1` forces that). Frames
 go GL → `WGL_NV_DX_interop2` (a private texture: this Intel driver refuses to
 register shared keyed-mutex ones) → D3D11 copy into the shared texture. It's
 plain C built by `scripts/build-gpu-worker.sh` (SwiftPM links its executables
@@ -94,15 +97,13 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
 1. **virglrenderer from source**, pinned and patched like the macOS recipe
    (llvm-mingw or MSYS2 in CI), instead of MSYS2's binaries; ANGLE/D3D11 as the
    GL backend for hosts whose OpenGL driver is poor.
-2. **An AppContainer for the renderer** (no network capability), beyond low
-   integrity and the job, once the GL ICD is checked to load there.
-3. **Profiles** (macOS's: persistent profile disks, proxy and VPN, per-profile
+2. **Profiles** (macOS's: persistent profile disks, proxy and VPN, per-profile
    settings), a settings UI, the tray, an installer.
-4. **Capture**: microphone (virtio-snd input stream from WASAPI capture) and
+3. **Capture**: microphone (virtio-snd input stream from WASAPI capture) and
    webcam (the image's webcam-agent fed from Media Foundation), both off by
    default.
-5. **Published amd64 images**: a `browser-images/` amd64 catalog and the
+4. **Published amd64 images**: a `browser-images/` amd64 catalog and the
    download path; a local bake needs the agentic-coding image installed.
-6. **Fractional display scales** (xinitrc's arithmetic takes whole numbers).
-7. Host: the AC server's VhdxCache leaves a converted VHDX per image version
+5. **Fractional display scales** (xinitrc's arithmetic takes whole numbers).
+6. Host: the AC server's VhdxCache leaves a converted VHDX per image version
    (about 70 GB on this host); old ones no workspace uses should go.

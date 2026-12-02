@@ -147,7 +147,8 @@ let package = Package(
                 cSettings: [.define("_CRT_SECURE_NO_WARNINGS")],
                 linkerSettings: [.linkedLibrary("vmdevicehost"), .linkedLibrary("computecore"), .linkedLibrary("d3d11"),
                                  .linkedLibrary("dxgi"), .linkedLibrary("dxguid"), .linkedLibrary("advapi32"),
-                                 .linkedLibrary("gdi32"), .linkedLibrary("user32"), .linkedLibrary("ole32")]),
+                                 .linkedLibrary("gdi32"), .linkedLibrary("user32"), .linkedLibrary("ole32"),
+                                 .linkedLibrary("userenv")]),
         // (The VirGL renderer worker, bromure-gpu.exe, is plain C built by
         // scripts/build-gpu-worker.sh: SwiftPM links its executables with
         // the Swift runtime.)
