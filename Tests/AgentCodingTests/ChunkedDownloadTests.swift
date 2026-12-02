@@ -203,16 +203,20 @@ struct FileDragOutTests {
     func copyOffMain() async throws {
         final class Probe: @unchecked Sendable {
             var onMain: Bool?
-            var mainRanDuringCopy = false
             var copying = false
+            /// The main actor answered while the copy was in progress.
+            let mainAnswered = DispatchSemaphore(value: 0)
+            var mainRanDuringCopy = false
+            var done = false
         }
         let probe = Probe()
-        let saved = OffMainCopy.copier
-        defer { OffMainCopy.copier = saved }
-        OffMainCopy.copier = { src, dst in
+        // A slow volume: the copy waits (bounded) for the main actor to run
+        // while it is in progress — which it never could if the copy held
+        // the main thread.
+        let slowCopier: @Sendable (URL, URL) throws -> Void = { src, dst in
             probe.onMain = Thread.isMainThread
             probe.copying = true
-            Thread.sleep(forTimeInterval: 0.3)   // a slow volume
+            probe.mainRanDuringCopy = probe.mainAnswered.wait(timeout: .now() + 5) == .success
             probe.copying = false
             try FileManager.default.copyItem(at: src, to: dst)
         }
@@ -221,14 +225,16 @@ struct FileDragOutTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let src = dir.appendingPathComponent("src.bin")
         try Data("payload".utf8).write(to: src)
-        // The main actor gets to run while the copy is in progress.
         let ticker = Task { @MainActor in
-            for _ in 0..<40 {
-                if probe.copying { probe.mainRanDuringCopy = true }
+            for _ in 0..<1000 where !probe.done {
+                if probe.copying { probe.mainAnswered.signal(); return }
                 try? await Task.sleep(nanoseconds: 10_000_000)
             }
         }
-        try await FilePromiseDrag.deliver({ src }, to: dir.appendingPathComponent("out.bin"))
+        try await OffMainCopy.$copier.withValue(slowCopier) {
+            try await FilePromiseDrag.deliver({ src }, to: dir.appendingPathComponent("out.bin"))
+        }
+        probe.done = true
         await ticker.value
         #expect(probe.onMain == false)
         #expect(probe.mainRanDuringCopy)
@@ -299,6 +305,59 @@ struct FilesPaneConcurrentDownloadTests {
         // No partial files left beside it.
         let siblings = try FileManager.default.contentsOfDirectory(atPath: first.deletingLastPathComponent().path)
         #expect(siblings == ["big.bin"])
+    }
+
+    /// Finding (CWE-362): a save's copy, now off the main actor, reads the
+    /// cache file while a second download of the same file may run — which
+    /// used to truncate and rewrite that file in place. Downloads now fill a
+    /// file of their own and rename it over the cache entry: the copy in
+    /// progress keeps reading the file it opened.
+    @Test("a second download of the file doesn't disturb a slow copy of the first")
+    func copyReadsAStableFile() async throws {
+        let first = Data((0..<(7 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 &* 3) })
+        let second = Data((0..<(7 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 &* 5 &+ 1) })
+        final class Current: @unchecked Sendable { var blob = Data() }
+        let current = Current()
+        current.blob = first
+        let m = FileExplorerModel()
+        m.execProvider = { _, _, _ in "" }
+        m.fileOpProvider = { _, op in
+            guard op["op"] as? String == "read" else { return [:] }
+            let blob = current.blob
+            let off = Int((op["offset"] as? Int64) ?? Int64((op["offset"] as? Int) ?? 0))
+            let len = min((op["length"] as? Int) ?? 0, blob.count - off)
+            return ["data": blob.subdata(in: off..<(off + len)).base64EncodedString(),
+                    "size": blob.count, "eof": off + len >= blob.count]
+        }
+        m.setLocation(profileID: UUID(), cwd: "/home/ubuntu/proj", repoRoot: nil)
+        let local = try await m.download("shared.bin")
+
+        // A slow destination: the copy opens its source, then takes its time.
+        final class Gate: @unchecked Sendable { let opened = DispatchSemaphore(value: 0) }
+        let gate = Gate()
+        let slowCopier: @Sendable (URL, URL) throws -> Void = { src, dst in
+            let h = try FileHandle(forReadingFrom: src)
+            defer { try? h.close() }
+            gate.opened.signal()
+            Thread.sleep(forTimeInterval: 0.3)
+            let data = try h.readToEnd() ?? Data()
+            try data.write(to: dst)
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("save-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        async let saved1 = OffMainCopy.$copier.withValue(slowCopier) {
+            try await OffMainCopy.copyToFreeName(local, in: dir)
+        }
+        // While it copies, the same file is downloaded again (changed meanwhile).
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async { gate.opened.wait(); c.resume() }
+        }
+        current.blob = second
+        let again = try await m.download("shared.bin")
+        let out = try await saved1
+        #expect(try Data(contentsOf: out) == first)      // whole, unmixed
+        #expect(try Data(contentsOf: again) == second)
     }
 
     @Test("two downloads of one file at once both deliver the whole file")
