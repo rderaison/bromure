@@ -496,6 +496,31 @@ struct WireSessionRegistryTests {
     }
     final class Registry { let reg = WireSessionRegistry() }
 
+    /// Finding (CWE-362): a Postgres login that fell back on the default
+    /// database, waiting on approval while the default was edited, signed in
+    /// to the old database and registered as current.
+    @Test("a login that used the old default database is cut; one that named its own isn't")
+    func defaultDatabaseChangedMidLogin() {
+        let reg = WireSessionRegistry()
+        let ws = UUID(), a = UUID()
+        var old = route(a, mode: .off); old.database = "app"
+        var edited = old; edited.database = "app_v2"
+        reg.setRoutes([edited], for: ws)          // the edit lands mid-login
+        let fellBack = Cuts(), named = Cuts()
+        _ = reg.register(profileID: ws, route: old, usesDefaultDatabase: true, cut: { fellBack.hit() })
+        _ = reg.register(profileID: ws, route: old, usesDefaultDatabase: false, cut: { named.hit() })
+        #expect(fellBack.count == 1)
+        #expect(named.count == 0)
+        // Open sessions aren't cut by the edit itself (they chose their
+        // database at sign-in).
+        let open = Cuts()
+        let reg2 = WireSessionRegistry()
+        reg2.setRoutes([old], for: ws)
+        _ = reg2.register(profileID: ws, route: old, usesDefaultDatabase: true, cut: { open.hit() })
+        reg2.setRoutes([edited], for: ws)
+        #expect(open.count == 0)
+    }
+
     @Test("a session that signed in under a route an edit has since replaced is cut at once")
     func staleAtRegistration() {
         let reg = WireSessionRegistry()
