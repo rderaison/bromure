@@ -183,13 +183,13 @@ function SSHEditor() {
         <div className="edc-hrow">
           <div className="ed-headline">Imported SSH keys</div>
           <div style={{ flex: 1 }} />
-          {/* The key file and the host's ssh-agent live on the server Mac: no
+          {/* The key file and the host's ssh-agent live on the server: no
               route reaches them from a client (the macOS fat client disables these too). */}
-          <Button variant="borderless" icon="plus" disabled title="Import a key file on the server Mac (not available from a remote client)">Import…</Button>
-          <Button variant="borderless" icon="key.radiowaves.forward" disabled title="Pick keys from the server Mac's ssh-agent (not available from a remote client)">From host agent…</Button>
+          <Button variant="borderless" icon="plus" disabled title="Import a key file on the server (not available from a remote client)">Import…</Button>
+          <Button variant="borderless" icon="key.radiowaves.forward" disabled title="Pick keys from the server's ssh-agent (not available from a remote client)">From host agent…</Button>
         </div>
-        <Caption>Point bromure at any existing SSH private key (RSA, ed25519, ecdsa) — encrypted ones included. The key is loaded into the per-workspace bromure ssh-agent at every session launch; passphrases are stored in the macOS Keychain.</Caption>
-        <Caption>A key that can't be copied — on a YubiKey, in gpg-agent, Secretive or 1Password — can be picked from that ssh-agent instead. The VM sees only the keys you pick, and their signatures are made by the agent on your Mac.</Caption>
+        <Caption>Point bromure at any existing SSH private key (RSA, ed25519, ecdsa) — encrypted ones included. The key is loaded into the per-workspace bromure ssh-agent at every session launch; passphrases are stored in the server's keychain.</Caption>
+        <Caption>A key that can't be copied — on a YubiKey, in gpg-agent, Secretive or 1Password — can be picked from that ssh-agent instead. The VM sees only the keys you pick, and their signatures are made by the agent on the server.</Caption>
         {keys.length === 0
           ? <CaptionTertiary className="edc-emptyline" style={{ padding: '10px 0' }}>No imported keys.</CaptionTertiary>
           : keys.map(k => {
@@ -201,8 +201,8 @@ function SSHEditor() {
                 <div className="edc-vstack grow" style={{ gap: 1 }}>
                   <div className="edc-hrow" style={{ gap: 6 }}>
                     <span className="ed-callout">{k.label}</span>
-                    {k.hostAgentSocket != null && <span className="edc-tiny tertiary" title="Signed by the ssh-agent on your Mac; never copied.">{socketName(k.hostAgentSocket)}</span>}
-                    {k.hasPassphrase && <span className="tertiary" title="Passphrase is in your macOS Keychain."><SF name="lock.fill" size={10} /></span>}
+                    {k.hostAgentSocket != null && <span className="edc-tiny tertiary" title="Signed by the ssh-agent on the server; never copied.">{socketName(k.hostAgentSocket)}</span>}
+                    {k.hasPassphrase && <span className="tertiary" title="Passphrase is in the server's keychain."><SF name="lock.fill" size={10} /></span>}
                   </div>
                   <div className="edc-tiny mono tertiary truncate">{line}</div>
                 </div>
@@ -241,7 +241,7 @@ function AWSEditor() {
       </div>
       {mode === 'staticKeys' ? (
         <>
-          <Caption md>Access key + secret from IAM → Users → Security credentials. The real secret never reaches the VM at all — `~/.aws/config` points at a `credential_process` helper that vends the real access key with a *fake* secret, so the SDK signs a doomed request. The host's MITM proxy strips that signature and re-signs with the real material before the request leaves your Mac. `aws`, terraform, boto3 etc. work out of the box; if anything bypasses the proxy, AWS rejects with InvalidSignatureException — fail-closed.</Caption>
+          <Caption md>Access key + secret from IAM → Users → Security credentials. The real secret never reaches the VM at all — `~/.aws/config` points at a `credential_process` helper that vends the real access key with a *fake* secret, so the SDK signs a doomed request. The host's MITM proxy strips that signature and re-signs with the real material before the request leaves the server. `aws`, terraform, boto3 etc. work out of the box; if anything bypasses the proxy, AWS rejects with InvalidSignatureException — fail-closed.</Caption>
           {row('Access key ID', <Field value={a.accessKeyID ?? ''} onChange={v => set('accessKeyID', v)} placeholder="AKIA…" />)}
           {row('Secret access key', <Field secure value={a.secretAccessKey ?? ''} onChange={v => set('secretAccessKey', v)} placeholder="•••• ••••" />)}
           {row('Session token', <Field secure value={a.sessionToken ?? ''} onChange={v => set('sessionToken', v)} placeholder="Optional — STS only" />)}

@@ -237,8 +237,8 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
   const recents = recentStarts(st);
   const folders = recentFolders(st, profileID).slice(0, 4);
   const footnote = isMac
-    ? 'Runs in an isolated machine of its own. Nothing on your Mac is touched.'
-    : 'Runs in an isolated machine of its own on your Mac, not on this device.';
+    ? 'Runs in an isolated machine of its own on the server. Nothing on your Mac is touched.'
+    : 'Runs in an isolated machine of its own on the server, not on this device.';
 
   return (
     <div className="ns" onKeyDown={e => { if (e.key === 'Escape' && !popover && !folderPicker && !editingPresets) onCancel(); }}>
@@ -250,7 +250,7 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
             <SF name="desktopcomputer" size={30} weight={300} className="ns-first-icon" />
             <div className="ns-first-body">
               <div className="ns-first-title">Set up your first machine</div>
-              <div className="ns-first-text">An isolated Linux machine with the agents and keys you choose. Sessions run inside it — nothing on your Mac is touched.</div>
+              <div className="ns-first-text">An isolated Linux machine with the agents and keys you choose. {isMac ? 'Sessions run inside it, on the server — nothing on your Mac is touched.' : 'Sessions run inside it, on the server — nothing on this device is touched.'}</div>
               <Button variant="prominent" size="large" icon="plus" onClick={() => openSurface('new-machine')}>Create a machine</Button>
             </div>
           </div>

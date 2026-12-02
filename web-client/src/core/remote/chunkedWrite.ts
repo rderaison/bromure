@@ -177,7 +177,7 @@ export async function replaceGuestFile(open: () => ReadableStream<Uint8Array>, d
  *  Mirrors FolderUpload.guestTooOld. */
 export class GuestTooOld extends Error {
   constructor(dest: string) {
-    super(`Couldn't upload ${dest.slice(dest.lastIndexOf('/') + 1)}: the Bromure running this workspace is too old to replace files safely, so nothing was changed. Update Bromure on that Mac, restart the workspace's VM, and try again.`);
+    super(`Couldn't upload ${dest.slice(dest.lastIndexOf('/') + 1)}: the Bromure running this workspace is too old to replace files safely, so nothing was changed. Update Bromure on that server, restart the workspace's VM, and try again.`);
     this.name = 'GuestTooOld';
   }
 }
