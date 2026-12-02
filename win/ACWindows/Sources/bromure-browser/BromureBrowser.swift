@@ -1,12 +1,22 @@
 import ACWindows
 import ArgumentParser
+import CVirtioGPU
 import Foundation
 import SandboxEngine
 import WinSDK
 
-/// The Bromure (web) browser on Windows. For now: its guest image's bake
-/// (`image build`) and a session (`run`).
+/// A GUI program (no console window from the Start menu) whose command line
+/// still prints in the terminal it's run from.
 @main
+enum Entry {
+    static func main() async {
+        bromure_console_for_cli()
+        await BromureBrowser.main()
+    }
+}
+
+/// The Bromure (web) browser on Windows: the app (windows of sessions), its
+/// guest image's bake (`image build`) and a single session (`run`).
 struct BromureBrowser: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bromure-browser",
@@ -30,8 +40,15 @@ struct BromureBrowser: AsyncParsableCommand {
                 Tray.forward(to: running, profile: profile)
                 return
             }
+            guard await FirstRun.ensureImage(image) else { return }
             let app = BrowserApp(settings: BrowserSettings.load(), imageDir: image)
-            try await app.run(profileName: profile)
+            do {
+                try await app.run(profileName: profile)
+            } catch {
+                // A GUI program: no console for ArgumentParser's message.
+                FirstRun.message("Bromure couldn't open a window:\n\n\(error)")
+                throw error
+            }
         }
     }
 
@@ -271,6 +288,9 @@ enum BrowserPaths {
     /// vm-setup in the source tree this runs from, or above the current directory.
     static func findVMSetup() -> String? {
         let rel = "Sources/SandboxEngine/Resources/vm-setup"
+        // Installed: beside the program.
+        let beside = (CommandLine.arguments[0] as NSString).deletingLastPathComponent.replacingOccurrences(of: "\\", with: "/")
+        if FileManager.default.fileExists(atPath: beside + "/vm-setup/setup.sh") { return beside + "/vm-setup" }
         var candidates = [FileManager.default.currentDirectoryPath]
         candidates.append((CommandLine.arguments[0] as NSString).deletingLastPathComponent)
         for start in candidates {
