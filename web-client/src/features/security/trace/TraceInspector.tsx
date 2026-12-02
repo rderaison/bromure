@@ -13,6 +13,7 @@ import { Checkbox, PopUp, Segmented, cx, useTooltip } from '../../../ui/kit';
 import { redactLegacy } from '../model';
 import { parseConversation, type Block, type Conversation, type Message } from './conversation';
 import './trace.css';
+import { traceTitleURL } from './title';
 
 /** The native window: 1000×600 content, min 900×560 (+32 pt titlebar). */
 export const TRACE_WINDOW = { width: 1000, height: 632, minWidth: 900, minHeight: 592 };
@@ -258,7 +259,7 @@ function Detail({ rec, fetchBody, profileName }: {
       <div className="trace-header">
         <div className="trace-title-row">
           <span className="trace-title-method">{rec.method}</span>
-          <span className="trace-title-url selectable">https://{rec.host}{rec.path}</span>
+          <span className="trace-title-url selectable">{traceTitleURL(rec)}</span>
           <span style={{ flex: 1 }} />
           <span className="trace-title-code" style={{ color: statusColor(rec.statusCode) }}>{rec.statusCode}</span>
         </div>
