@@ -50,7 +50,36 @@ final class BrowserSession: @unchecked Sendable {
         /// File transfer (macOS's canUpload / canDownload: off by default).
         var canUpload = false
         var canDownload = false
+        /// The camera (macOS's enableWebcam: off by default).
+        var webcam = false
         var verbose = false
+        /// The profile the session runs (macOS's: its settings make the
+        /// guest's config; a persistent one has its disk).
+        var profile: BrowserProfile?
+
+        /// The options a profile's settings give (the devices it needs;
+        /// GuestConfig takes the rest from it).
+        mutating func apply(_ p: BrowserProfile) {
+            profile = p
+            let s = p.settings
+            virgl = s.enableGPU && s.enableMetalRenderer
+            clipboard = s.enableClipboardSharing
+            audio = s.enableAudio
+            microphone = s.enableMicrophone && s.enableAudio
+            canUpload = s.canUpload
+            canDownload = s.canDownload
+            nativeChrome = s.nativeChrome
+            webcam = s.enableWebcam
+        }
+
+        /// Whether a VM booted for `self` (a warm one) can serve `other`:
+        /// the same devices and no disk of its own.
+        func hardwareMatches(_ other: Options) -> Bool {
+            virgl == other.virgl && audio == other.audio && microphone == other.microphone
+                && nativeChrome == other.nativeChrome && clipboard == other.clipboard
+                && canUpload == other.canUpload && canDownload == other.canDownload && webcam == other.webcam
+                && other.profile?.settings.persistent != true
+        }
     }
 
     private(set) var options: Options
@@ -64,6 +93,16 @@ final class BrowserSession: @unchecked Sendable {
     var window: BrowserWindow?
     private(set) var clipboard: SpiceClipboard?
     private(set) var files: FileTransfer?
+    /// The guest's file-picker requests (with file transfer on).
+    private(set) var picker: FilePicker?
+    /// The link sender's and phishing guard's ports (the guest uses them
+    /// when its profile turns them on).
+    private var bridges: [JSONLinePort] = []
+    private(set) var webcam: Webcam?
+    /// The guest's debug shell (BROMURE_DEBUG_CLAUDE only).
+    private(set) var debugShell: DebugShell?
+    /// "Open in another profile" from the guest (a URL).
+    var onOpenInProfile: ((String) -> Void)?
     private(set) var tabs: TabLink?
     private var configServer: Thread?
     private var configFD: Int32 = -1
@@ -102,6 +141,10 @@ final class BrowserSession: @unchecked Sendable {
         c.memoryMiB = options.memoryMiB
         c.serialLog = options.runDir + "/console.log"
         c.macAddress = mac
+        // A persistent profile's disk: the second SCSI disk (sdb).
+        if let p = options.profile, p.settings.persistent {
+            c.extraDisks = [.init(path: try ProfileStore.shared.diskPath(for: p))]
+        }
 
         // The network: the uplink behind a switch of our own (its DHCP).
         let passt = try await PasstUplink.start(PasstUplink.Config(logPath: options.runDir + "/passt.log"))
@@ -124,6 +167,29 @@ final class BrowserSession: @unchecked Sendable {
             let ft = FileTransfer(canUpload: options.canUpload, canDownload: options.canDownload, log: { [weak self] in self?.log($0) })
             try ft.start(runDir: options.runDir)
             files = ft
+            // The guest's extension takes <input type=file> whenever file
+            // transfer is on: it gets the Open dialog, or "cancelled".
+            let fp = FilePicker(log: { [weak self] in self?.log($0) })
+            if options.canUpload { fp.send = { [weak ft] in ft?.upload($0) } }
+            fp.wake = { [weak self] in self?.window?.pickerWaiting() }
+            try fp.start(runDir: options.runDir)
+            picker = fp
+        }
+
+        let ls = LinkSender.port(log: { [weak self] in self?.log($0) }) { [weak self] url in self?.onOpenInProfile?(url) }
+        let ph = PhishingAnalysis.port(log: { [weak self] in self?.log($0) })
+        try ls.start(runDir: options.runDir)
+        try ph.start(runDir: options.runDir)
+        bridges = [ls, ph]
+        if DebugShell.enabled {
+            let d = DebugShell()
+            try d.start(runDir: options.runDir)
+            debugShell = d
+        }
+        if options.webcam {
+            let cam = Webcam(log: { [weak self] in self?.log($0) })
+            try cam.start(runDir: options.runDir)
+            webcam = cam
         }
 
         let vm = HcsMachine(config: c)
@@ -189,19 +255,29 @@ final class BrowserSession: @unchecked Sendable {
     // MARK: Config
 
     private func configJSON() -> Data {
-        var cfg: [String: Any] = [
-            "currentTime": Int(Date().timeIntervalSince1970),
-            "fileTransfer": false,
-            "webcam": false,
-            "displayScale": options.displayScale,
-        ]
-        cfg["graphicsBackend"] = options.virgl ? "virgl" : "software"
-        if let url = options.url { cfg["chromeURL"] = url }
-        if options.clipboard { cfg["clipboard"] = true }
-        if options.microphone && options.audio { cfg["microphone"] = true }
-        // Native chrome needs tab-agent's DevTools access (macOS: automation on).
-        if options.nativeChrome { cfg["nativeChrome"] = true; cfg["automation"] = true }
-        if options.canUpload || options.canDownload { cfg["fileTransfer"] = true }
+        var profile = options.profile ?? BrowserProfile(name: "Session")
+        if options.profile == nil {
+            // Flags instead of a profile (`run`): the same settings, from them.
+            profile.settings.enableGPU = true
+            profile.settings.enableMetalRenderer = options.virgl
+            profile.settings.enableClipboardSharing = options.clipboard
+            profile.settings.enableAudio = options.audio
+            profile.settings.enableMicrophone = options.microphone
+            profile.settings.canUpload = options.canUpload
+            profile.settings.canDownload = options.canDownload
+            profile.settings.nativeChrome = options.nativeChrome
+            profile.settings.enableWebcam = options.webcam
+        }
+        var host = GuestConfig.Host()
+        host.graphicsBackend = options.virgl ? "virgl" : "software"
+        host.displayScale = options.displayScale
+        host.nativeChrome = options.nativeChrome
+        host.url = options.url
+        if let p = options.profile, p.settings.persistent {
+            let key = p.settings.encryptOnDisk ? (try? ProfileStore.shared.diskKey(for: p)) : nil
+            host.profileDisk = ("scsi-lun:1", "/home/chrome/." + p.id.uuidString, key)
+        }
+        let cfg = GuestConfig.build(profile.settings.toVMConfig(profileID: options.profile?.id), host: host)
         return (try? JSONSerialization.data(withJSONObject: cfg)) ?? Data("{}".utf8)
     }
 
@@ -320,8 +396,9 @@ final class BrowserSession: @unchecked Sendable {
 
     /// A warm session's window: its size, then the config (the guest starts
     /// its browser).
-    func claim(width: UInt32, height: UInt32, url: String?) {
+    func claim(width: UInt32, height: UInt32, url: String?, profile: BrowserProfile? = nil) {
         if let url { options.url = url }
+        if let profile { options.profile = profile }
         resize(width: width, height: height)
         claimed.signal()
     }
@@ -369,6 +446,10 @@ final class BrowserSession: @unchecked Sendable {
         sound = nil
         if configFD >= 0 { Glibc.close(configFD); configFD = -1 }
         files?.stop()
+        picker?.stop()
+        for b in bridges { b.stop() }
+        webcam?.stop()
+        debugShell?.stop()
         tabs?.stop()
         sw?.detach(mac: mac)
         port?.close()

@@ -32,6 +32,16 @@ final class BrowserWindow: @unchecked Sendable {
     private static let guestClipboardMessage = UINT(WM_APP + 1)
     private static let tabsChangedMessage = UINT(WM_APP + 2)
     private static let shortcutMessage = UINT(WM_APP + 3)
+    private static let pickerMessage = UINT(WM_APP + 5)
+    private static let performMessage = UINT(WM_APP + 6)
+    private let performLock = NSLock()
+    private var performQueue: [(EdgeChrome?) -> Void] = []
+
+    /// Runs `block` on this window's thread, with its chrome (if it has one).
+    func perform(_ block: @escaping (EdgeChrome?) -> Void) {
+        performLock.withLock { performQueue.append(block) }
+        if let hwnd { PostMessageW(hwnd, Self.performMessage, 0, 0) }
+    }
     private var ownClipboardSequence: DWORD = 0
 
     // Native chrome (Edge's look): EdgeChrome draws it.
@@ -40,9 +50,9 @@ final class BrowserWindow: @unchecked Sendable {
     private let shortcutsLock = NSLock()
     private var shortcuts: [String] = []
     private var trackingLeave = false
-    /// The "..." menu's settings (the app's), passed to the chrome.
-    var settingsToggles: (() -> [EdgeChrome.MenuToggle])?
-    var onToggle: ((Int) -> Void)?
+    /// The app's part of the chrome (its menus, the profile), set up on
+    /// the window's thread when the chrome is made.
+    var configureChrome: ((EdgeChrome) -> Void)?
 
     init(session: BrowserSession, title: String, width: UInt32, height: UInt32, onClose: @escaping () -> Void) {
         self.session = session
@@ -77,6 +87,9 @@ final class BrowserWindow: @unchecked Sendable {
     func repaint() { if let surface { InvalidateRect(surface, nil, false) } }
 
     /// The guest's tabs changed (TabLink's thread).
+    /// The guest asks for a file: the Open dialog, on this window's thread.
+    func pickerWaiting() { if let hwnd { PostMessageW(hwnd, Self.pickerMessage, 0, 0) } }
+
     func tabsChanged() { if let hwnd { PostMessageW(hwnd, Self.tabsChangedMessage, 0, 0) } }
 
     /// A browser shortcut the guest's window manager bounced to the host.
@@ -183,8 +196,7 @@ final class BrowserWindow: @unchecked Sendable {
                 c.onTitle = { [weak self] t in
                     if let h = self?.hwnd { var w = Array(t.utf16) + [0]; SetWindowTextW(h, &w) }
                 }
-                c.settingsToggles = settingsToggles
-                c.onToggle = onToggle
+                configureChrome?(c)
                 chrome = c
                 edit = c.edit
                 session?.tabs?.onChange = { [weak self] in self?.tabsChanged() }
@@ -340,6 +352,13 @@ final class BrowserWindow: @unchecked Sendable {
         case WM_SYSCOMMAND where (wp & 0xfff0) == Self.newWindowCommand:
             onNewWindow?()
             return 0
+        case Int32(BrowserWindow.performMessage):
+            let blocks = performLock.withLock { () -> [(EdgeChrome?) -> Void] in defer { performQueue = [] }; return performQueue }
+            for b in blocks { b(chrome) }
+            return 0
+        case Int32(BrowserWindow.pickerMessage):
+            session?.picker?.runPending(owner: w)
+            return 0
         case WM_DROPFILES:
             // Files dropped on the window go to the guest (file-agent puts them in its home folder).
             let drop = HDROP(OpaquePointer(bitPattern: UInt(wp)))
@@ -351,8 +370,15 @@ final class BrowserWindow: @unchecked Sendable {
                 DragQueryFileW(drop, i, &buf, len + 1)
                 paths.append(String(decodingCString: buf, as: UTF16.self))
             }
+            // Where it landed, on the guest's display (the page under it gets the drop).
+            var pt = POINT()
+            DragQueryPoint(drop, &pt)
             DragFinish(drop)
             session?.files?.upload(paths)
+            let top = chrome?.height ?? 0
+            if pt.y >= top {
+                session?.picker?.drop(paths, x: Int(pt.x), y: Int(pt.y - top) + Int(session?.options.chromeInset ?? 0))
+            }
             return 0
         case WM_CLIPBOARDUPDATE:
             // Ours (the guest's text, just set) isn't offered back.

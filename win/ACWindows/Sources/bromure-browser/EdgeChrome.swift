@@ -33,12 +33,25 @@ final class EdgeChrome {
     }
 
     enum Part: Equatable {
-        case none, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
+        case none, profile, tab(Int), tabClose(Int), newTab, tabActions, back, forward, refresh, more, minimize, maximize, close, caption
     }
 
-    struct MenuToggle { let title: String; let on: Bool }
+    /// An item of a menu the app fills (a disabled one is a heading; an
+    /// empty title, a separator).
+    struct MenuItem {
+        var title: String
+        var checked = false
+        var enabled = true
+        static let separator = MenuItem(title: "")
+    }
+
+    /// The window's profile, as Edge shows it: an avatar at the far left
+    /// of the title bar, and its name in the window's title.
+    struct ProfileBadge { var name: String; var color: UInt32 }
 
     private let frame: HWND
+    /// The window (an owner for the app's prompts).
+    var window: HWND { frame }
     private let view: HWND
     let edit: HWND
     private weak var link: TabLink?
@@ -50,7 +63,7 @@ final class EdgeChrome {
     private(set) var tabs: [GuestTab] = []
     private var hadTabs = false
     private var tabRects: [(id: String, tab: RECT, close: RECT)] = []
-    private var tabActionsRect = RECT()
+    private var tabActionsRect = RECT(), profileRect = RECT()
     private var newTabRect = RECT(), backRect = RECT(), forwardRect = RECT(), refreshRect = RECT(), moreRect = RECT()
     private var pillRect = RECT(), minRect = RECT(), maxRect = RECT(), closeRect = RECT()
     private var hover: Part = .none
@@ -64,9 +77,26 @@ final class EdgeChrome {
     var onCloseWindow: (() -> Void)?
     var onFocusView: (() -> Void)?
     var onTitle: ((String) -> Void)?
-    /// The "..." menu's settings (they apply to new windows) and their switch.
-    var settingsToggles: (() -> [MenuToggle])?
-    var onToggle: ((Int) -> Void)?
+    /// The "..." menu's settings part, and the profile button's menu
+    /// (filled by the app; the choice comes back by index).
+    var settingsMenu: (() -> [MenuItem])?
+    var onSettingsItem: ((Int) -> Void)?
+    var profileMenu: (() -> [MenuItem])?
+    var onProfileItem: ((Int) -> Void)?
+    private var popupAction: ((Int) -> Void)?
+
+    /// A menu of the app's items at the mouse pointer; the choice to `action`.
+    func popupAtCursor(_ items: [MenuItem], action: @escaping (Int) -> Void) {
+        var pt = POINT()
+        GetCursorPos(&pt)
+        ScreenToClient(frame, &pt)
+        popupAction = action
+        popup(items, base: 2000, x: pt.x, y: pt.y, right: false)
+    }
+
+    var profile: ProfileBadge? {
+        didSet { var cr = RECT(); GetClientRect(frame, &cr); layoutTabs(width: cr.right); refreshTitle(); InvalidateRect(frame, nil, false) }
+    }
 
     init(frame: HWND, view: HWND, link: TabLink?) {
         self.frame = frame
@@ -168,9 +198,16 @@ final class EdgeChrome {
 
     private func layoutTabs(width: Int32) {
         let n = Int32(max(tabs.count, 1))
-        // Edge's tab actions button, then the tabs.
+        // Edge's profile button, its tab actions button, then the tabs.
         let ts = px(28), tsy = px(6)
-        tabActionsRect = RECT(left: px(8), top: tsy, right: px(8) + ts, bottom: tsy + ts)
+        var x0 = px(8)
+        if profile != nil {
+            profileRect = RECT(left: x0, top: tsy, right: x0 + ts, bottom: tsy + ts)
+            x0 = profileRect.right + px(4)
+        } else {
+            profileRect = RECT()
+        }
+        tabActionsRect = RECT(left: x0, top: tsy, right: x0 + ts, bottom: tsy + ts)
         let left = tabActionsRect.right + px(8), right = minRect.left - px(40)  // room to drag the window
         let newW = px(36)
         let tabW = min(px(240), max(px(48), (right - left - newW) / n))
@@ -274,6 +311,15 @@ final class EdgeChrome {
                 glyph(dc, 0xE8BB /* ChromeClose */, c, p.secondary, small: true)
             }
         }
+        if let badge = profile {
+            if hover == .profile { round(dc, profileRect, 6, p.hoverTab) }
+            let d = px(20), r = profileRect
+            let a = RECT(left: r.left + (r.right - r.left - d) / 2, top: r.top + (r.bottom - r.top - d) / 2,
+                         right: r.left + (r.right - r.left - d) / 2 + d, bottom: r.top + (r.bottom - r.top - d) / 2 + d)
+            round(dc, a, 10, badge.color)
+            text(dc, String(badge.name.prefix(1)).uppercased(), a, 0xFFFFFFFF, font: font,
+                 flags: DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX)
+        }
         round(dc, tabActionsRect, 6, hover == .tabActions ? p.hoverTab : p.tabActions)
         glyph(dc, 0xE70D /* ChevronDown */, tabActionsRect, p.text, small: true)
         if hover == .newTab { round(dc, newTabRect, 4, p.hoverTab) }
@@ -335,6 +381,7 @@ final class EdgeChrome {
         }
         if inside(newTabRect, x, y) { return .newTab }
         if inside(tabActionsRect, x, y) { return .tabActions }
+        if inside(profileRect, x, y) { return .profile }
         if inside(backRect, x, y) { return .back }
         if inside(forwardRect, x, y) { return .forward }
         if inside(refreshRect, x, y) { return .refresh }
@@ -492,6 +539,8 @@ final class EdgeChrome {
         case .refresh where !middle: if let activeID { link?.reload(activeID) }
         case .more where !middle: showMenu()
         case .tabActions where !middle: showTabsMenu()
+        case .profile where !middle:
+            popup(profileMenu?() ?? [], base: 1000, x: profileRect.left, y: profileRect.bottom, right: false)
         default: break
         }
     }
@@ -560,12 +609,20 @@ final class EdgeChrome {
         // Every tab closed: the window goes too (as on macOS).
         if hadTabs && tabs.isEmpty { onCloseWindow?(); return }
         showActiveURL(force: false)
-        let a = tabs.first(where: \.active)
-        onTitle?(a.map { ($0.title.isEmpty ? $0.url : $0.title) + " - Bromure" } ?? "Bromure")
+        refreshTitle()
         var cr = RECT()
         GetClientRect(frame, &cr)
         layoutTabs(width: cr.right)
         InvalidateRect(frame, nil, false)
+    }
+
+    /// Edge's: "page - profile - Bromure".
+    private func refreshTitle() {
+        let a = tabs.first(where: \.active)
+        var parts = a.map { [$0.title.isEmpty ? $0.url : $0.title] } ?? []
+        if let profile { parts.append(profile.name) }
+        parts.append("Bromure")
+        onTitle?(parts.joined(separator: " - "))
     }
 
     /// The guest's browser shortcuts (Openbox grabs them in native-chrome
@@ -598,11 +655,10 @@ final class EdgeChrome {
         }
         item(1, "New tab\tCtrl+T")
         item(2, "New window\tCtrl+N")
-        let toggles = settingsToggles?() ?? []
-        if !toggles.isEmpty {
+        let extra = settingsMenu?() ?? []
+        if !extra.isEmpty {
             AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
-            item(9, "For new windows:", enabled: false)
-            for (i, t) in toggles.enumerated() { item(UInt(100 + i), t.title, checked: t.on) }
+            Self.append(extra, to: menu, base: 100)
         }
         AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
         item(3, "Close window")
@@ -610,6 +666,25 @@ final class EdgeChrome {
         ClientToScreen(frame, &pt)
         // The choice comes back as WM_COMMAND (menuCommand).
         TrackPopupMenu(menu, UINT(TPM_RIGHTALIGN | TPM_TOPALIGN), pt.x, pt.y, 0, frame, nil)
+    }
+
+    private static func append(_ items: [MenuItem], to menu: HMENU, base: Int) {
+        for (i, it) in items.enumerated().prefix(800) {
+            if it.title.isEmpty { AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil); continue }
+            var t = Array(it.title.replacingOccurrences(of: "&", with: "&&").utf16) + [0]
+            AppendMenuW(menu, UINT(MF_STRING) | (it.checked ? UINT(MF_CHECKED) : 0) | (it.enabled ? 0 : UINT(MF_GRAYED)),
+                        UINT_PTR(base + i), &t)
+        }
+    }
+
+    /// A menu of the app's items under (x, y), in client coordinates.
+    private func popup(_ items: [MenuItem], base: Int, x: Int32, y: Int32, right: Bool) {
+        guard !items.isEmpty, let menu = CreatePopupMenu() else { return }
+        defer { DestroyMenu(menu) }
+        Self.append(items, to: menu, base: base)
+        var pt = POINT(x: x, y: y)
+        ClientToScreen(frame, &pt)
+        TrackPopupMenu(menu, UINT(right ? TPM_RIGHTALIGN : TPM_LEFTALIGN) | UINT(TPM_TOPALIGN), pt.x, pt.y, 0, frame, nil)
     }
 
     /// Edge's tab actions menu: the open tabs (and a new one).
@@ -637,7 +712,9 @@ final class EdgeChrome {
         case 1: newTab()
         case 2: onNewWindow?()
         case 3: onCloseWindow?()
-        case 100..<200: onToggle?(cmd - 100)
+        case 100..<200: onSettingsItem?(cmd - 100)
+        case 1000..<1800: onProfileItem?(cmd - 1000)
+        case 2000..<2800: popupAction?(cmd - 2000)
         default: break
         }
     }

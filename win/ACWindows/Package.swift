@@ -148,7 +148,8 @@ let package = Package(
                 linkerSettings: [.linkedLibrary("vmdevicehost"), .linkedLibrary("computecore"), .linkedLibrary("d3d11"),
                                  .linkedLibrary("dxgi"), .linkedLibrary("dxguid"), .linkedLibrary("advapi32"),
                                  .linkedLibrary("gdi32"), .linkedLibrary("user32"), .linkedLibrary("ole32"),
-                                 .linkedLibrary("userenv")]),
+                                 .linkedLibrary("userenv"), .linkedLibrary("mfplat"), .linkedLibrary("mf"),
+                                 .linkedLibrary("mfreadwrite"), .linkedLibrary("mfuuid")]),
         // (The VirGL renderer worker, bromure-gpu.exe, is plain C built by
         // scripts/build-gpu-worker.sh: SwiftPM links its executables with
         // the Swift runtime.)
@@ -165,7 +166,7 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             swiftSettings: serverDefines,
-            linkerSettings: [.linkedLibrary("shell32"), .linkedLibrary("msimg32")]),
+            linkerSettings: [.linkedLibrary("shell32"), .linkedLibrary("msimg32"), .linkedLibrary("comdlg32"), .linkedLibrary("crypt32"), .linkedLibrary("bcrypt")]),
         .executableTarget(
             name: "bromure-ac",
             dependencies: [

@@ -68,12 +68,36 @@ def mount_profile_disk(cfg):
     if not mount_point:
         return
 
-    # Ensure kernel modules and mount point exist (on-boot.sh may not have run yet)
-    run("modprobe virtiofs 2>/dev/null")
     run("modprobe loop 2>/dev/null")
-    os.makedirs("/mnt/share", exist_ok=True)
-    run("mount -t virtiofs share /mnt/share", check=True)
-    disk_path = "/mnt/share/profile.img"
+    device = cfg.get("profileDiskDevice")
+    if device:
+        # Windows hosts attach the profile's disk itself (a SCSI disk), not a
+        # file on a virtiofs share; losetup and mount -o loop take a block
+        # device as well, so the rest is the same. "scsi-lun:N": the SCSI
+        # disk at that LUN (the scan can name sdX out of order).
+        if device.startswith("scsi-lun:"):
+            lun = device.split(":", 1)[1]
+            found = None
+            for _ in range(50):
+                for d in sorted(os.listdir("/sys/block")):
+                    link = f"/sys/block/{d}/device"
+                    if d.startswith("sd") and os.path.exists(link) \
+                            and os.path.basename(os.path.realpath(link)).split(":")[-1] == lun:
+                        found = "/dev/" + d
+                if found:
+                    break
+                time.sleep(0.1)
+            if not found:
+                print(f"[config-agent] profile disk: no SCSI disk at LUN {lun}", flush=True)
+                return
+            device = found
+        disk_path = device
+    else:
+        # Ensure kernel modules and mount point exist (on-boot.sh may not have run yet)
+        run("modprobe virtiofs 2>/dev/null")
+        os.makedirs("/mnt/share", exist_ok=True)
+        run("mount -t virtiofs share /mnt/share", check=True)
+        disk_path = "/mnt/share/profile.img"
 
     if disk_key:
         # Encrypted: LUKS

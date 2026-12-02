@@ -1,0 +1,97 @@
+import ACWindows
+import CVirtioGPU
+import Foundation
+import Glibc
+
+/// macOS's WebcamBridge (port 5400): the guest's webcam-agent dials the host
+/// when Chrome opens its camera; the host captures (Media Foundation) only
+/// while it's connected and sends a 12-byte header (width, height, fps:
+/// u32 LE), then each frame as size (u32 LE) + YUYV. The size is fixed for
+/// the session: it's in the guest's config (WEBCAM_WIDTH/HEIGHT).
+final class Webcam: @unchecked Sendable {
+    let width: UInt32, height: UInt32
+    private let log: (String) -> Void
+    private var listenFD: Int32 = -1
+    private let lock = NSLock()
+    private var guestFD: Int32 = -1
+    /// Whether the guest is using the camera (a tab shows it).
+    var onStreaming: ((Bool) -> Void)?
+
+    init(width: UInt32 = 1280, height: UInt32 = 720, log: @escaping (String) -> Void) {
+        self.width = width
+        self.height = height
+        self.log = log
+    }
+
+    static var available: Bool { bromure_cam_available() != 0 }
+
+    func start(runDir: String) throws {
+        let fd = try GuestPortListener.listen(path: runDir + "/v.sock_5400")
+        listenFD = fd
+        let t = Thread { [self] in
+            while true {
+                let c = Glibc.accept(fd, nil, nil)
+                if c < 0 { return }
+                stream(c)
+                Glibc.close(c)
+            }
+        }
+        t.name = "webcam"
+        t.start()
+    }
+
+    func stop() {
+        if listenFD >= 0 { Glibc.close(listenFD); listenFD = -1 }
+        lock.withLock { if guestFD >= 0 { Glibc.shutdown(guestFD, Int32(SHUT_RDWR)) } }
+    }
+
+    private func write(_ fd: Int32, _ p: UnsafeRawPointer, _ n: Int) -> Bool {
+        var off = 0
+        while off < n {
+            let w = Glibc.write(fd, p + off, n - off)
+            if w <= 0 { return false }
+            off += w
+        }
+        return true
+    }
+
+    /// One guest connection: capture until it goes.
+    private func stream(_ fd: Int32) {
+        var header = [width.littleEndian, height.littleEndian, UInt32(30).littleEndian]
+        guard header.withUnsafeBytes({ write(fd, $0.baseAddress!, 12) }) else { return }
+        lock.withLock { guestFD = fd }
+        defer { lock.withLock { guestFD = -1 } }
+        let done = DispatchSemaphore(value: 0)
+        final class Ctx { let cam: Webcam; let fd: Int32; let done: DispatchSemaphore; var failed = false
+            init(_ c: Webcam, _ f: Int32, _ d: DispatchSemaphore) { cam = c; fd = f; done = d } }
+        let ctx = Ctx(self, fd, done)
+        let me = Unmanaged.passRetained(ctx)
+        defer { me.release() }
+        guard let cam = bromure_cam_start(width, height, { p, data, size in
+            let c = Unmanaged<Ctx>.fromOpaque(p!).takeUnretainedValue()
+            guard !c.failed, let data else { return }
+            var n = size.littleEndian
+            if !withUnsafeBytes(of: &n, { c.cam.write(c.fd, $0.baseAddress!, 4) }) || !c.cam.write(c.fd, data, Int(size)) {
+                c.failed = true
+                c.done.signal()
+            }
+        }, me.toOpaque()) else {
+            log("webcam: no camera could be opened")
+            return
+        }
+        log("webcam: streaming \(width)x\(height) to the guest")
+        onStreaming?(true)
+        // Until the guest disconnects (it closes when Chrome lets go): a
+        // read returns 0, or a write fails.
+        let watcher = Thread {
+            var b: UInt8 = 0
+            while Glibc.read(fd, &b, 1) > 0 {}
+            done.signal()
+        }
+        watcher.start()
+        done.wait()
+        bromure_cam_stop(cam)
+        onStreaming?(false)
+        log("webcam: the guest stopped")
+    }
+}

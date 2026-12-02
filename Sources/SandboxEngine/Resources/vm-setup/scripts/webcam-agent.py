@@ -128,7 +128,12 @@ def main():
     while not os.path.exists(VIDEO_DEV):
         time.sleep(5)
 
-    # Read camera resolution from chrome-env (written by config-agent)
+    # Read camera resolution from chrome-env (written by config-agent). The
+    # device can exist before the session's config does (v4l2loopback is in
+    # /etc/modules, loaded at boot): wait for the config, or the device gets
+    # the 640x480 default while the host sends its own size.
+    while not read_chrome_env("WEBCAM"):
+        time.sleep(2)
     width = int(read_chrome_env("WEBCAM_WIDTH", "640"))
     height = int(read_chrome_env("WEBCAM_HEIGHT", "480"))
     log(f"host camera: {width}x{height}")

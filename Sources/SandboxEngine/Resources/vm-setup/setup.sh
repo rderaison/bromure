@@ -1091,6 +1091,8 @@ fi
 # ---------------------------------------------------------------------------
 
 cat "$SCRIPT_DIR/configs/modules" >> /mnt/etc/modules
+mkdir -p /mnt/etc/modprobe.d
+install_config configs/modprobe-v4l2loopback.conf /mnt/etc/modprobe.d/v4l2loopback.conf 644
 
 # ---------------------------------------------------------------------------
 # Swap file (256 MB) — activated via the fstab entry. Small on purpose: the

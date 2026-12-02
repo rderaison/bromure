@@ -16,14 +16,17 @@ struct BromureBrowser: AsyncParsableCommand {
 
     struct App: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "The browser: windows of disposable sessions (settings: %LOCALAPPDATA%/bromure/settings.json).")
+            abstract: "The browser: windows of disposable sessions (profiles: %LOCALAPPDATA%/bromure/profiles).")
 
         @Option(help: "The browser image's directory.")
         var image: String = BrowserPaths.imageDir
 
+        @Option(help: "The profile of the first window (by name; default: the one used last).")
+        var profile: String?
+
         func run() async throws {
             let app = BrowserApp(settings: BrowserSettings.load(), imageDir: image)
-            try await app.run()
+            try await app.run(profileName: profile)
         }
     }
 
@@ -102,6 +105,9 @@ extension BromureBrowser {
         @Flag(help: "The microphone: the session gets an audio input.")
         var microphone = false
 
+        @Flag(help: "The camera (BROMURE_TEST_CAMERA=1: a test pattern instead).")
+        var webcam = false
+
         @Flag(help: "Files dropped on the window go into the session.")
         var uploads = false
 
@@ -119,6 +125,10 @@ extension BromureBrowser {
         var resizeTo: String?
         @Option(help: .hidden)
         var clickAt: String?
+        /// With BROMURE_DEBUG_CLAUDE: a command for the guest's shell agent
+        /// (after --type-after + 5 s), its output logged.
+        @Option(help: .hidden)
+        var guestCmd: String?
         @Flag(help: .hidden)
         var pasteTest = false
         @Option(help: .hidden)
@@ -145,6 +155,7 @@ extension BromureBrowser {
             o.canUpload = uploads
             o.canDownload = downloads
             o.microphone = microphone
+            o.webcam = webcam
             o.nativeChrome = !noNativeTabs
             let session = BrowserSession(o)
             let (closed, closing) = AsyncStream<Void>.makeStream()
@@ -169,6 +180,13 @@ extension BromureBrowser {
                 Task {
                     try? await Task.sleep(for: .seconds(max(1, typeAfter)))
                     if p.count == 2 { session.resize(width: p[0], height: p[1]) }
+                }
+            }
+            if let cmd = guestCmd {
+                Task {
+                    try? await Task.sleep(for: .seconds(max(1, typeAfter) + 5))
+                    let out = session.debugShell?.run(cmd) ?? "(no debug shell: set BROMURE_DEBUG_CLAUDE)"
+                    session.log("guest $ \(cmd)\n\(out)")
                 }
             }
             if let c = clickAt {
