@@ -421,6 +421,43 @@ struct WireSessionRegistryTests {
         #expect(cutC.count == 1)
     }
 
+    /// Finding: renaming a credential cut its open sessions — the display
+    /// name took part in the "did it change" comparison.
+    @Test("renaming a credential (or its URL's default database) leaves its sessions open")
+    func renameKeepsSessions() {
+        let reg = WireSessionRegistry()
+        let ws = UUID(), a = UUID()
+        let original = route(a, mode: .readOnly)
+        reg.setRoutes([original], for: ws)
+        let cut = Cuts()
+        _ = reg.register(profileID: ws, route: original, cut: { cut.hit() })
+        var renamed = original
+        renamed.displayName = "Production (read replica)"
+        renamed.database = "reporting"
+        reg.setRoutes([renamed], for: ws)
+        #expect(cut.count == 0 && reg.openSessions(for: ws) == 1)
+        // A session that signed in under the old name, registering after the
+        // rename, is the same session too.
+        let late = Cuts()
+        _ = reg.register(profileID: ws, route: original, cut: { late.hit() })
+        #expect(late.count == 0)
+        // Anything the session depends on still cuts it.
+        for change: (inout WireDatabaseRoute) -> Void in [
+            { $0.mode = .off }, { $0.host = "other.example.com" }, { $0.port = 6543 },
+            { $0.username = "admin" }, { $0.fake = "brm-db-new" }, { $0.tls = .disabled },
+            { $0.requireApproval = true },
+        ] {
+            let r = Registry()
+            r.reg.setRoutes([original], for: ws)
+            let c = Cuts()
+            _ = r.reg.register(profileID: ws, route: original, cut: { c.hit() })
+            var changed = original; change(&changed)
+            r.reg.setRoutes([changed], for: ws)
+            #expect(c.count == 1)
+        }
+    }
+    final class Registry { let reg = WireSessionRegistry() }
+
     @Test("a session that signed in under a route an edit has since replaced is cut at once")
     func staleAtRegistration() {
         let reg = WireSessionRegistry()

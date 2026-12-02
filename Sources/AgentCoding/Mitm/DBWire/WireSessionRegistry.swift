@@ -21,12 +21,14 @@ final class WireSessionRegistry: @unchecked Sendable {
     }
 
     /// Replace the workspace's routes; cut every open session whose route
-    /// isn't among them any more (changed in any way, or removed).
+    /// isn't among them any more — its credential removed, or changed in
+    /// anything the session depends on (`WireDatabaseRoute.sameSession`; a
+    /// rename isn't).
     func setRoutes(_ new: [WireDatabaseRoute], for profileID: UUID) {
         lock.lock()
         routes[profileID] = new.isEmpty ? nil : new
         var stale: [@Sendable () -> Void] = []
-        for (token, s) in sessions[profileID] ?? [:] where !new.contains(s.route) {
+        for (token, s) in sessions[profileID] ?? [:] where !new.contains(where: { $0.sameSession(as: s.route) }) {
             stale.append(s.cut)
             sessions[profileID]?[token] = nil
         }
@@ -41,7 +43,7 @@ final class WireSessionRegistry: @unchecked Sendable {
     func register(profileID: UUID, route: WireDatabaseRoute,
                   cut: @escaping @Sendable () -> Void) -> () -> Void {
         lock.lock()
-        guard (routes[profileID] ?? []).contains(route) else {
+        guard (routes[profileID] ?? []).contains(where: { $0.sameSession(as: route) }) else {
             lock.unlock()
             cut()
             return {}
