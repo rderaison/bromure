@@ -31,7 +31,20 @@ public enum SQLClassifier {
 
     /// Classify a whole query string (one or more statements).
     public static func classify(_ sql: String, dialect: Dialect) -> Verdict {
-        let statements = split(sql, dialect: dialect)
+        // Whether a backslash escapes a quote is session state the proxy
+        // doesn't track (MySQL's NO_BACKSLASH_ESCAPES, Postgres's
+        // standard_conforming_strings): a text that ends its strings
+        // elsewhere under the other setting is judged both ways, and the
+        // worse reading decides.
+        let primary = classify(statements: split(sql, dialect: dialect, backslashEscapes: dialect == .mysql), dialect)
+        guard sql.contains("\\") else { return primary }
+        let other = classify(statements: split(sql, dialect: dialect, backslashEscapes: dialect != .mysql), dialect)
+        var worst = rank(other.kind) > rank(primary.kind) ? other : primary
+        worst.unlocksReadOnly = primary.unlocksReadOnly || other.unlocksReadOnly
+        return worst
+    }
+
+    private static func classify(statements: [[String]], _ dialect: Dialect) -> Verdict {
         var worst = Verdict(kind: .read, operation: "empty", unlocksReadOnly: false)
         var first = true
         for words in statements where !words.isEmpty {
@@ -183,7 +196,8 @@ public enum SQLClassifier {
     /// `unlocksReadOnly`, but never count as keywords); quoted identifiers and
     /// comments contribute nothing. MySQL's executable comments (`/*! … */`,
     /// `/*+ … */` hints are plain comments) are code.
-    static func split(_ sql: String, dialect: Dialect) -> [[String]] {
+    static func split(_ sql: String, dialect: Dialect, backslashEscapes: Bool? = nil) -> [[String]] {
+        let plainBackslash = backslashEscapes ?? (dialect == .mysql)
         let s = Array(sql.unicodeScalars)
         var out: [[String]] = []
         var cur: [String] = []
@@ -200,7 +214,10 @@ public enum SQLClassifier {
             let c = s[i]
             let next: Unicode.Scalar? = i + 1 < n ? s[i + 1] : nil
             // Comments.
-            if c == "-", next == "-" {
+            // MySQL needs whitespace (or the end) after `--`: `1--1` is
+            // arithmetic there, and what follows is code.
+            if c == "-", next == "-",
+               dialect == .postgres || i + 2 >= n || s[i + 2].properties.isWhitespace || s[i + 2].value < 0x20 {
                 flushWord()
                 while i < n, s[i] != "\n" { i += 1 }
                 continue
@@ -212,10 +229,12 @@ public enum SQLClassifier {
             }
             if c == "/", next == "*" {
                 flushWord()
-                if dialect == .mysql, i + 2 < n, s[i + 2] == "!" {
-                    // Executable comment: its body is code. Skip the marker
-                    // and the optional version number, drop the closing `*/`.
-                    i += 3
+                if dialect == .mysql, i + 2 < n,
+                   s[i + 2] == "!" || (s[i + 2] == "M" && i + 3 < n && s[i + 3] == "!") {
+                    // Executable comment (MySQL `/*!`, MariaDB `/*M!`): its
+                    // body is code. Skip the marker and the optional version
+                    // number, drop the closing `*/`.
+                    i += s[i + 2] == "!" ? 3 : 4
                     while i < n, ("0"..."9").contains(s[i]) { i += 1 }
                     continue
                 }
@@ -236,11 +255,12 @@ public enum SQLClassifier {
             if c == "'" || (dialect == .mysql && c == "\"") {
                 flushWord()
                 let quote = c
-                // Postgres E'…' strings honour backslash escapes; MySQL's
-                // always do (unless NO_BACKSLASH_ESCAPES, where a stray
-                // backslash only makes us end the literal late).
+                // Postgres E'…' strings honour backslash escapes; plain
+                // strings do per `plainBackslash` (MySQL by default,
+                // Postgres with standard_conforming_strings off) — `classify`
+                // reads a text with backslashes both ways.
                 let prev = cur.last
-                let backslash = dialect == .mysql || prev == "E"
+                let backslash = plainBackslash || prev == "E"
                 if dialect == .postgres, prev == "E" { cur.removeLast() }
                 var lit = ""
                 i += 1

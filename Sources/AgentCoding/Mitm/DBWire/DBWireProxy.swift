@@ -49,6 +49,8 @@ struct WireProxyContext: @unchecked Sendable {
 final class DBWireProxy: @unchecked Sendable {
     let ctx: WireProxyContext
     let routes: [WireDatabaseRoute]
+    /// How long a handshake step (guest sign-in, upstream sign-in) may take.
+    nonisolated(unsafe) static var handshakeDeadline: Double = 30
     /// Largest statement the proxy holds to inspect.
     static let maxInspected = 128 * 1024 * 1024
 
@@ -61,7 +63,8 @@ final class DBWireProxy: @unchecked Sendable {
     /// Serve one guest connection. Takes ownership of `appFD`.
     func run(appFD: Int32) async {
         let fdBox = FDBox(appFD)
-        defer { fdBox.close() }
+        defer { fdBox.disarm(); fdBox.close() }
+        fdBox.arm()
         switch routes[0].engine {
         case .postgres: await runPostgres(fdBox)
         case .mysql:    await runMySQL(fdBox)
@@ -76,6 +79,28 @@ final class DBWireProxy: @unchecked Sendable {
         init(_ fd: Int32) { fds = [fd] }
         var guest: Int32 { lock.lock(); defer { lock.unlock() }; return fds[0] }
         func add(_ fd: Int32) { lock.lock(); fds.append(fd); lock.unlock() }
+        /// Close one of the upstream fds (a probe connection given up).
+        func remove(_ fd: Int32) {
+            lock.lock()
+            let had = fds.dropFirst().contains(fd)
+            fds = [fds[0]] + fds.dropFirst().filter { $0 != fd }
+            lock.unlock()
+            if had { Darwin.close(fd) }
+        }
+        private var generation = 0
+        /// Cut the connection unless `disarm` (or another `arm`) comes
+        /// first: a guest or server that stalls mid-handshake can't hold a
+        /// worker forever. (Socket timeouts would make SecureTransport spin
+        /// on errSSLWouldBlock instead.)
+        func arm(_ seconds: Double = DBWireProxy.handshakeDeadline) {
+            lock.lock(); generation += 1; let g = generation; lock.unlock()
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
+                guard let self else { return }
+                self.lock.lock(); let due = self.generation == g; self.lock.unlock()
+                if due { self.shutdownAll() }
+            }
+        }
+        func disarm() { lock.lock(); generation += 1; lock.unlock() }
         func shutdownAll() {
             lock.lock(); let all = fds; lock.unlock()
             for fd in all where fd >= 0 { Darwin.shutdown(fd, SHUT_RDWR) }
@@ -221,9 +246,13 @@ final class DBWireProxy: @unchecked Sendable {
                 fail("password authentication failed for user \"\(guestUser)\"", code: "28P01")
                 return
             }
-            if route.requireApproval, !(await ctx.approveCredential(route)) {
-                fail("Bromure: use of this database credential was denied", code: "28000")
-                return
+            if route.requireApproval {
+                fds.disarm()
+                guard await ctx.approveCredential(route) else {
+                    fail("Bromure: use of this database credential was denied", code: "28000")
+                    return
+                }
+                fds.arm()
             }
             guard let real = ctx.realSecret(route) else {
                 fail("Bromure: the password for \(route.displayName) isn't available on this Mac", code: "28000")
@@ -327,8 +356,17 @@ final class DBWireProxy: @unchecked Sendable {
             // AuthenticationOk to the guest, then the server's own startup
             // tail (ParameterStatus, BackendKeyData, ReadyForQuery).
             try guestEnd.write(PGWire.authOK().encoded)
+            var cancelKey: String?
             while true {
                 let m = try PGWire.readMessage(upReader)
+                if m.type == UInt8(ascii: "K"), m.body.count >= 8 {
+                    // A CancelRequest arrives on a connection of its own;
+                    // this is how it finds its server again.
+                    let k = CancelKeys.key(profileID: ctx.profileID, pid: m.body.be32(at: 0),
+                                           secret: Data(m.body.dropFirst(4)))
+                    Self.cancelKeys.remember(k, route: route)
+                    cancelKey = k
+                }
                 try guestEnd.write(m.encoded)
                 if m.type == UInt8(ascii: "E") { return }
                 if m.type == UInt8(ascii: "Z") { break }
@@ -336,6 +374,8 @@ final class DBWireProxy: @unchecked Sendable {
             loginEvent(route, guestUser: guestUser, database: database, tls: upTLS)
             let unregister = ctx.register(route) { fds.shutdownAll() }
             defer { unregister() }
+            defer { if let k = cancelKey { Self.cancelKeys.forget(k) } }
+            fds.disarm()
 
             await relay(guest: guestEnd, guestLeftover: reader.takeLeftover(),
                         upstream: up, upstreamLeftover: upReader.takeLeftover(),
@@ -364,7 +404,10 @@ final class DBWireProxy: @unchecked Sendable {
     /// A CancelRequest arrives on its own connection; pass it to the server
     /// (over TLS when the credential uses it — servers accept one there).
     private func forwardPostgresCancel(pid: UInt32, key: Data) throws {
-        let route = routes[0]
+        // Only to the server that issued this key: an unknown key goes
+        // nowhere (it would hand one server's secret to another).
+        guard let route = Self.cancelKeys.route(CancelKeys.key(profileID: ctx.profileID, pid: pid, secret: key)),
+              routes.contains(where: { $0.endpointID == route.endpointID }) else { return }
         let fd = try ctx.dialUpstream(route)
         defer { Darwin.close(fd) }
         var end = WireEnd(client: PlaintextClientStream(fd: fd), fd: fd)
@@ -384,6 +427,19 @@ final class DBWireProxy: @unchecked Sendable {
         try end.write(PGWire.encodeCancel(pid: pid, key: key))
         _ = try? end.read(1)
         _ = tlsStream
+    }
+
+    /// BackendKeyData of the live sessions → the server that issued it.
+    static let cancelKeys = CancelKeys()
+    final class CancelKeys: @unchecked Sendable {
+        private let lock = NSLock()
+        private var routes: [String: WireDatabaseRoute] = [:]
+        static func key(profileID: UUID, pid: UInt32, secret: Data) -> String {
+            "\(profileID.uuidString)|\(pid)|\(secret.base64EncodedString())"
+        }
+        func remember(_ k: String, route: WireDatabaseRoute) { lock.lock(); routes[k] = route; lock.unlock() }
+        func forget(_ k: String) { lock.lock(); routes[k] = nil; lock.unlock() }
+        func route(_ k: String) -> WireDatabaseRoute? { lock.lock(); defer { lock.unlock() }; return routes[k] }
     }
 
     /// Reads the guest's Postgres messages; holds back and judges the ones
@@ -465,21 +521,23 @@ final class DBWireProxy: @unchecked Sendable {
         func failGuest(_ msg: String, code: UInt16 = 1045, state: String = "28000") {
             _ = try? guestEnd.write(MySQLWire.encode(MySQLWire.err(code: code, state: state, message: msg), seq: seq))
         }
-        // The guest's greeting needs the server's (version, capabilities),
-        // so the upstream connection comes first. Every route on this
-        // address is the same server, so the first one's host is dialed.
+        // The guest's greeting needs a server's version and capabilities,
+        // so a first upstream connection comes before the guest says which
+        // credential it holds. It is only a probe: the real password goes
+        // to the matched credential's own server (dialed afresh below when
+        // that's another one).
         let first = routes[0]
-        let upFD: Int32
+        var upFD: Int32
         do { upFD = try ctx.dialUpstream(first) } catch {
             failGuest("Bromure could not connect to \(first.host):\(first.port): \(error)", code: 2003, state: "HY000")
             return
         }
         fds.add(upFD)
         do {
-            let rawUp = WireEnd(client: PlaintextClientStream(fd: upFD), fd: upFD)
-            let rawUpReader = WireReader(rawUp)
-            let greetPacket = try MySQLWire.readPacket(rawUpReader)
-            let server = try MySQLWire.Greeting.parse(greetPacket.payload)
+            var rawUp = WireEnd(client: PlaintextClientStream(fd: upFD), fd: upFD)
+            var rawUpReader = WireReader(rawUp)
+            var greetPacket = try MySQLWire.readPacket(rawUpReader)
+            var server = try MySQLWire.Greeting.parse(greetPacket.payload)
             guard server.capabilities & MySQLWire.required == MySQLWire.required else {
                 failGuest("Bromure: \(first.host) speaks a MySQL protocol the proxy doesn't support", code: 2027, state: "HY000")
                 return
@@ -538,13 +596,41 @@ final class DBWireProxy: @unchecked Sendable {
                 failGuest("Access denied for user '\(hello.user)'")
                 return
             }
-            if route.requireApproval, !(await ctx.approveCredential(route)) {
-                failGuest("Bromure: use of this database credential was denied")
-                return
+            var waited = false
+            if route.requireApproval {
+                fds.disarm()
+                guard await ctx.approveCredential(route) else {
+                    failGuest("Bromure: use of this database credential was denied")
+                    return
+                }
+                fds.arm()
+                waited = true
             }
             guard let real = ctx.realSecret(route) else {
                 failGuest("Bromure: the password for \(route.displayName) isn't available on this Mac")
                 return
+            }
+            // Another server than the probe's (or a probe that idled through
+            // an approval prompt, which the server may have timed out): dial
+            // the matched credential's own server. It must speak everything
+            // the guest already agreed to.
+            if route.host != first.host || route.port != first.port || waited {
+                fds.remove(upFD)
+                do { upFD = try ctx.dialUpstream(route) } catch {
+                    failGuest("Bromure could not connect to \(route.host):\(route.port): \(error)", code: 2003, state: "HY000")
+                    return
+                }
+                fds.add(upFD)
+                rawUp = WireEnd(client: PlaintextClientStream(fd: upFD), fd: upFD)
+                rawUpReader = WireReader(rawUp)
+                greetPacket = try MySQLWire.readPacket(rawUpReader)
+                server = try MySQLWire.Greeting.parse(greetPacket.payload)
+                let agreed = hello.capabilities & ours.capabilities & ~MySQLWire.ssl
+                guard server.capabilities & MySQLWire.required == MySQLWire.required,
+                      agreed & ~server.capabilities == 0 else {
+                    failGuest("Bromure: \(route.host) doesn't support the protocol options the client chose", code: 2027, state: "HY000")
+                    return
+                }
             }
 
             // Upstream authentication with the real password.
@@ -649,6 +735,7 @@ final class DBWireProxy: @unchecked Sendable {
             loginEvent(route, guestUser: hello.user, database: hello.database ?? "", tls: upTLS)
             let unregister = ctx.register(route) { fds.shutdownAll() }
             defer { unregister() }
+            fds.disarm()
 
             await relay(guest: guestEnd, guestLeftover: reader.takeLeftover(),
                         upstream: up, upstreamLeftover: upReader.takeLeftover(),
@@ -723,7 +810,7 @@ final class DBWireProxy: @unchecked Sendable {
         private static func inspected(_ cmd: UInt8) -> Bool {
             [MySQLWire.comQuery, MySQLWire.comStmtPrepare, MySQLWire.comChangeUser, MySQLWire.comBinlogDump,
              MySQLWire.comBinlogDumpGTID, MySQLWire.comRegisterSlave, MySQLWire.comTableDump,
-             MySQLWire.comResetConnection, MySQLWire.comCloneOrBulk].contains(cmd)
+             MySQLWire.comResetConnection, MySQLWire.comClone].contains(cmd)
         }
 
         private func refuse(_ reason: String, operation: String) -> Data {
@@ -752,12 +839,10 @@ final class DBWireProxy: @unchecked Sendable {
                                   operation: "RESET CONNECTION")
                 }
                 return MySQLWire.encode(payload, seq: 0)
-            case MySQLWire.comCloneOrBulk:
-                // COM_CLONE on MySQL, COM_STMT_BULK_EXECUTE on MariaDB (which
-                // runs a statement prepared — and judged — before).
-                return MySQLWire.encode(payload, seq: 0)
             default:
-                return refuse("Bromure: replication commands aren't allowed on a brokered connection",
+                // Replication (binlog dump, register replica, table dump)
+                // and COM_CLONE (a copy of the whole instance).
+                return refuse("Bromure: replication and clone commands aren't allowed on a brokered connection",
                               operation: "REPLICATION")
             }
         }

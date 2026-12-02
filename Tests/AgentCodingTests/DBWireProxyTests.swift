@@ -46,8 +46,27 @@ struct SQLClassifierTests {
         #expect(kind("SELECT $tag$ ; DROP TABLE t; $tag$") == .read)
         #expect(kind("SELECT E'it\\'s; DROP TABLE t'") == .read)
         #expect(kind("SELECT `delete` FROM t", .mysql) == .read)
-        #expect(kind("SELECT 'a\\'; DROP TABLE t; -- '", .mysql) == .read)
+        #expect(kind("SELECT 'it\\'s' AS s", .mysql) == .read)
         #expect(kind("SELECT 1 # DROP TABLE t", .mysql) == .read)
+    }
+
+    @Test("A backslash before a quote is read both ways: escape modes are session state")
+    func backslashModes() {
+        // NO_BACKSLASH_ESCAPES (MySQL) / standard_conforming_strings = off
+        // (Postgres) end the string elsewhere: the worse reading decides.
+        let smuggle = "SELECT 'a\\'; SET SESSION TRANSACTION READ WRITE; DROP TABLE t; --'"
+        let v = SQLClassifier.classify(smuggle, dialect: .mysql)
+        #expect(v.kind == .destructive && v.unlocksReadOnly)
+        #expect(kind("SELECT 'a\\'; DROP TABLE t; --'", .postgres) == .destructive)
+        #expect(kind("SELECT 'a\\'; DROP TABLE t; -- '", .mysql) == .destructive)
+    }
+
+    @Test("MySQL's -- needs a space to be a comment")
+    func mysqlDashDash() {
+        #expect(kind("SELECT 1 --x; DROP TABLE t", .mysql) == .destructive)
+        #expect(kind("SELECT 1--1; DELETE FROM t", .mysql) == .destructive)
+        #expect(kind("SELECT 1 -- x; DROP TABLE t", .mysql) == .read)
+        #expect(kind("SELECT 1 --x; DROP TABLE t", .postgres) == .read)
     }
 
     @Test("MySQL executable comments are code")
@@ -55,6 +74,7 @@ struct SQLClassifierTests {
         #expect(kind("SELECT 1 /*! ; DROP TABLE t */", .mysql) == .destructive)
         #expect(kind("SELECT 1 /*!50000 ; DELETE FROM t */", .mysql) == .destructive)
         #expect(kind("SELECT /*+ MAX_EXECUTION_TIME(1000) */ * FROM t", .mysql) == .read)
+        #expect(kind("SELECT 1 /*M!100100 ; DROP TABLE t */", .mysql) == .destructive)
     }
 
     @Test("COPY reads to the client and writes otherwise")

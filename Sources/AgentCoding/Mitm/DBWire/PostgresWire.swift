@@ -248,7 +248,7 @@ struct SCRAMClient {
               let iterStr = attrs["i"], let iterations = Int(iterStr), iterations > 0
         else { throw WireError.authFailed("malformed SCRAM server-first message") }
         // A hostile server could ask for billions of rounds to wedge the proxy.
-        guard iterations <= 10_000_000 else { throw WireError.authFailed("SCRAM iteration count too high") }
+        guard iterations <= 1_000_000 else { throw WireError.authFailed("SCRAM iteration count too high") }
 
         let salted = try Self.pbkdf2(password: Self.saslPrep(password), salt: salt, iterations: iterations)
         let clientKey = Self.hmac(salted, "Client Key")

@@ -63,7 +63,9 @@ enum MySQLWire {
     static let comStmtFetch: UInt8 = 0x1c
     static let comBinlogDumpGTID: UInt8 = 0x1e
     static let comResetConnection: UInt8 = 0x1f
-    static let comCloneOrBulk: UInt8 = 0x20
+    /// COM_CLONE (MySQL 8 clone plugin). MariaDB's COM_STMT_BULK_EXECUTE
+    /// is 0xFA and runs a statement judged when it was prepared.
+    static let comClone: UInt8 = 0x20
 
     static let maxPayload = 0xFF_FFFF
 

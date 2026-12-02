@@ -28,6 +28,7 @@ struct DBWireLiveTests {
         let lock = NSLock()
         var events: [(String, [String: AnyJSON])] = []
         var statements: [(String, String?)] = []
+        var dialed: [String] = []
 
         init(routes: [WireDatabaseRoute], secrets: [String: String], pins: Set<String>) throws {
             self.routes = routes; self.secrets = secrets; self.pins = pins
@@ -69,7 +70,10 @@ struct DBWireLiveTests {
                 realSecret: { [secrets] r in secrets[r.fake] },
                 approveCredential: { _ in true },
                 approveWrite: { [weak self] _, _, _ in self?.allowWrites ?? false },
-                dialUpstream: { r in try UpstreamPinning.connect([.v4(0x7f00_0001)], port: r.port) },
+                dialUpstream: { [weak self] r in
+                    self?.lock.lock(); self?.dialed.append(r.host); self?.lock.unlock()
+                    return try UpstreamPinning.connect([.v4(0x7f00_0001)], port: r.port)
+                },
                 guestTLSIdentity: { [certs] h in try certs.identity(for: h) },
                 pinnedFingerprints: { [pins] _ in pins },
                 recordStatement: { [weak self] _, sql, _, refusal in
@@ -151,6 +155,21 @@ struct DBWireLiveTests {
         #expect(out.trimmingCharacters(in: .whitespacesAndNewlines) == "t")   // upstream TLS too
     }
 
+    @Test("A guest that stalls mid-handshake is cut at the deadline")
+    func handshakeDeadline() throws {
+        let h = try pg(.off); defer { h.stop() }
+        let saved = DBWireProxy.handshakeDeadline
+        DBWireProxy.handshakeDeadline = 0.5
+        defer { DBWireProxy.handshakeDeadline = saved }
+        let fd = try UpstreamPinning.connect([.v4(0x7f00_0001)], port: h.port)
+        defer { close(fd) }
+        let start = Date()
+        var b: UInt8 = 0
+        let n = recv(fd, &b, 1, 0)   // we never send a startup packet
+        #expect(n <= 0)
+        #expect(Date().timeIntervalSince(start) < 5)
+    }
+
     @Test("Postgres: a wrong password is refused before any upstream connection")
     func pgWrongPassword() throws {
         let h = try pg(.off); defer { h.stop() }
@@ -169,6 +188,10 @@ struct DBWireLiveTests {
         (rc, out) = try psql(h, "show default_transaction_read_only")
         #expect(out.trimmingCharacters(in: .whitespacesAndNewlines) == "on", "\(out)")
         // A function with a side effect the text can't show: the server says no.
+        // RESET ALL / DISCARD ALL go back to the session's startup value.
+        (rc, out) = try psql(h, "show default_transaction_read_only",
+                             extra: ["-c", "reset all", "-c", "discard all"])
+        #expect(out.split(separator: "\n").last == "on", "\(out)")
         // Startup options can't turn it off either.
         (rc, out) = try Self.run(Self.dir + "/pgc/bin/psql",
             ["host=127.0.0.1 port=\(h.port) user=x dbname=postgres sslmode=disable options='-c default_transaction_read_only=off'",
@@ -249,6 +272,25 @@ struct DBWireLiveTests {
         let (rc, out) = try mysql(h, "select count(*) from t")
         #expect(rc == 0, "\(out)")
         #expect(out.split(separator: "\n").last == "2", "\(out)")
+    }
+
+    @Test("MySQL: the real password goes to the matched credential's own server, not the probe's")
+    func myRedial() throws {
+        // Two credentials on one address: the probe dials the first, the
+        // guest proves the second's fake, the proxy dials the second.
+        let decoy = WireDatabaseRoute(endpointID: UUID(), engine: .mysql, displayName: "decoy",
+                                      host: "decoy.invalid", port: 53306, username: "nobody",
+                                      fake: "brm-db-decoyfake", tls: .disabled)
+        let real = WireDatabaseRoute(endpointID: UUID(), engine: .mysql, displayName: "real",
+                                     host: "localhost", port: 53306, username: "app", database: "appdb",
+                                     fake: "brm-db-fakemysqlpassword", tls: .required)
+        let h = try Harness(routes: [decoy, real],
+                            secrets: ["brm-db-decoyfake": "x", "brm-db-fakemysqlpassword": "mysql-real-pw"],
+                            pins: [try Self.fingerprint(Self.dir + "/mydata/server-cert.pem")])
+        defer { h.stop() }
+        let (rc, out) = try mysql(h, "select count(*) from t")
+        #expect(rc == 0, "\(out)")
+        #expect(h.dialed == ["decoy.invalid", "localhost"], "\(h.dialed)")
     }
 
     @Test("MySQL: a wrong password is refused")
