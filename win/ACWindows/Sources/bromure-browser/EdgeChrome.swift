@@ -373,7 +373,7 @@ final class EdgeChrome {
                 SelectObject(mem, old)
                 DeleteDC(mem)
             } else {
-                glyph(dc, 0xE7C3 /* Page */, RECT(left: x, top: iy, right: x + s, bottom: iy + s), p.secondary, small: true)
+                glyph(dc, 0xE774 /* Globe: Edge's icon for a site without one */, RECT(left: x, top: iy, right: x + s, bottom: iy + s), p.secondary, small: true)
             }
             x += s + px(8)
             let closeVisible = r.right - r.left > px(90) || i == activeIndex
