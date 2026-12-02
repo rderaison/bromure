@@ -71,7 +71,7 @@ An orange warning appears when a policy has nothing to apply to — a Kubernetes
 
 > **Note:** For ClickHouse, if no SQL text is visible in the request, **Read-only** blocks it (it can't be proven a read) while **Block destructive** lets it through.
 
-> **Note:** For PostgreSQL and MySQL, every statement in a query counts, and the most dangerous one decides. Writes hidden in a read are writes too: a `WITH … DELETE`, an `EXPLAIN ANALYZE UPDATE`, MySQL's `/*! … */` comments. Text the classifier can't see, such as what a function does, is covered only in **Read-only**, where the server enforces read-only too.
+> **Note:** For PostgreSQL and MySQL, every statement in a query counts, and the most dangerous one decides. Writes hidden in a read are writes too: a `WITH … DELETE`, an `EXPLAIN ANALYZE UPDATE`, MySQL's `/*! … */` comments. Code inside a statement is judged by what it runs: a Postgres `DO` block or function body, a MySQL `PREPARE … FROM '…'`, including inside a `CREATE EVENT`, `TRIGGER` or `PROCEDURE` body. SQL the classifier can't see at all, such as `PREPARE … FROM @variable`, dynamic `EXECUTE` in a function body, or `CALL` of a stored procedure, counts as a write and is blocked in **Block destructive**. What an existing function does when a `SELECT` calls it is covered only in **Read-only**, where the server enforces read-only too.
 
 ### The write dialog
 

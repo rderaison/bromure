@@ -300,6 +300,17 @@ struct DBWireLiveTests {
         #expect(h.dialed == ["decoy.invalid", "localhost"], "\(h.dialed)")
     }
 
+    @Test("MySQL: Block destructive refuses a DELETE through SQL-level PREPARE from a variable")
+    func myPrepareBypass() throws {
+        let h = try my(.destructive); defer { h.stop() }
+        let (_, out) = try Self.run(Self.dir + "/my/bin/mysql",
+            ["-h127.0.0.1", "-P\(h.port)", "-uwhoever", "-pbrm-db-fakemysqlpassword", "--ssl-mode=DISABLED",
+             "-N", "-B", "--force", "appdb"],
+            stdin: "set @q = 'delete from t';\nprepare p from @q;\nexecute p;\nselect count(*) from t;\n")
+        #expect(out.contains("blocked by Bromure Guardrails"), "\(out)")
+        #expect(out.split(separator: "\n").contains("2"), "\(out)")
+    }
+
     @Test("MySQL: a wrong password is refused")
     func myWrongPassword() throws {
         let h = try my(.off); defer { h.stop() }
