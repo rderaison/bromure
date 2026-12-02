@@ -141,13 +141,13 @@ static void display_info(bvgpu *g, const struct virtio_gpu_ctrl_hdr *hdr, uint8_
     struct virtio_gpu_resp_display_info *r = (struct virtio_gpu_resp_display_info *)reply;
     memset(r, 0, sizeof *r);
     reply_hdr(hdr, reply, reply_len, VIRTIO_GPU_RESP_OK_DISPLAY_INFO);
-    EnterCriticalSection(&g->lock);
+    EnterCriticalSection(&g->display_lock);
     for (uint32_t i = 0; i < g->config.scanouts; ++i) {
         r->pmodes[i].r.width = g->displays[i].width;
         r->pmodes[i].r.height = g->displays[i].height;
         r->pmodes[i].enabled = g->displays[i].enabled;
     }
-    LeaveCriticalSection(&g->lock);
+    LeaveCriticalSection(&g->display_lock);
     *reply_len = sizeof *r;
 }
 

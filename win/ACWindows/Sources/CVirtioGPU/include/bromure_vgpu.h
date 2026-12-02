@@ -46,8 +46,13 @@ typedef struct bvgpu_config {
 // ("<instance guid>": {...}): the caller puts it in VirtualMachine.Devices.FlexibleIov.
 const char *bvgpu_flexible_iov_json(void);
 
-// `compute_system` is an HCS_SYSTEM. Returns NULL on failure (see `error`).
-bvgpu *bvgpu_create(void *compute_system, const bvgpu_config *config, const bvgpu_callbacks *callbacks,
+// The VM's device host (HDV): one per compute system, made between
+// HcsCreateComputeSystem and its start, for every emulated device (the
+// GPU, the sound card). Returns 0 or an HRESULT.
+int bromure_hdv_host(void *compute_system, void **host);
+
+// `hdv_host` from bromure_hdv_host. Returns NULL on failure (see `error`).
+bvgpu *bvgpu_create(void *hdv_host, const bvgpu_config *config, const bvgpu_callbacks *callbacks,
                     char *error, int error_size);
 void bvgpu_destroy(bvgpu *gpu);
 

@@ -25,12 +25,15 @@ final class BrowserSession: @unchecked Sendable {
         var clipboard = false
         /// The guest's device scale (Windows' display scale, rounded: the guest takes whole numbers).
         var displayScale = 1
+        /// The sound card (virtio-snd to WASAPI).
+        var audio = true
         var verbose = false
     }
 
     let options: Options
     private(set) var machine: HcsMachine?
     private(set) var gpu: OpaquePointer?
+    private(set) var sound: OpaquePointer?
     private var passt: PasstUplink?
     private var sw: InterimSwitch?
     private var port: DgramPort?
@@ -89,10 +92,16 @@ final class BrowserSession: @unchecked Sendable {
 
         let vm = HcsMachine(config: c)
         await vm.setInitrdAdapter { try BrowserBootAdapter.initrd(original: $0, dest: $1) }
-        let entry = String(cString: bvgpu_flexible_iov_json())
-        let entries = try JSONSerialization.jsonObject(with: Data(("{" + entry + "}").utf8)) as! [String: Any]
+        var json = String(cString: bvgpu_flexible_iov_json())
+        if options.audio { json += "," + String(cString: bvsnd_flexible_iov_json()) }
+        let entries = try JSONSerialization.jsonObject(with: Data(("{" + json + "}").utf8)) as! [String: Any]
         await vm.addEmulatedDevice(entries: entries) { [self] sys in
-            try self.createGPU(system: sys)
+            // One device host for the VM, then its devices.
+            var host: UnsafeMutableRawPointer?
+            let hr = bromure_hdv_host(UnsafeMutableRawPointer(try sys.rawHandle()), &host)
+            guard hr == 0, let host else { throw ValidationErrorText("HDV device host: \(String(UInt32(bitPattern: hr), radix: 16))") }
+            try self.createGPU(host: host)
+            if self.options.audio { self.createSound(host: host) }
         }
         machine = vm
         log("starting the VM")
@@ -107,7 +116,16 @@ final class BrowserSession: @unchecked Sendable {
         }
     }
 
-    private func createGPU(system: HcsSystem) throws {
+    private func createSound(host: UnsafeMutableRawPointer) {
+        var err = [CChar](repeating: 0, count: 256)
+        sound = bvsnd_create(host, { ctx, line in
+            let s = Unmanaged<BrowserSession>.fromOpaque(ctx!).takeUnretainedValue()
+            s.log(String(cString: line!))
+        }, Unmanaged.passUnretained(self).toOpaque(), &err, Int32(err.count))
+        if sound == nil { log("sound: " + String(cString: err) + " (no audio)") }
+    }
+
+    private func createGPU(host: UnsafeMutableRawPointer) throws {
         var cfg = bvgpu_config(scanouts: 1, width: options.width, height: options.height, enable_virgl: options.virgl ? 1 : 0)
         var cb = bvgpu_callbacks()
         cb.context = Unmanaged.passUnretained(self).toOpaque()
@@ -124,8 +142,7 @@ final class BrowserSession: @unchecked Sendable {
             s.log("gpu: " + String(cString: line!))
         }
         var err = [CChar](repeating: 0, count: 256)
-        let h = try system.rawHandle()
-        guard let g = bvgpu_create(UnsafeMutableRawPointer(h), &cfg, &cb, &err, Int32(err.count)) else {
+        guard let g = bvgpu_create(host, &cfg, &cb, &err, Int32(err.count)) else {
             throw ValidationErrorText("virtio-gpu: " + String(cString: err))
         }
         gpu = g
@@ -295,6 +312,8 @@ final class BrowserSession: @unchecked Sendable {
         if let vm = machine { _ = await vm.stop(timeout: .seconds(10)) }
         if let gpu { bvgpu_destroy(gpu) }
         gpu = nil
+        if let sound { log("sound: \(bvsnd_played_bytes(sound) / 1024) KiB played"); bvsnd_destroy(sound) }
+        sound = nil
         if configFD >= 0 { Glibc.close(configFD); configFD = -1 }
         sw?.detach(mac: mac)
         port?.close()

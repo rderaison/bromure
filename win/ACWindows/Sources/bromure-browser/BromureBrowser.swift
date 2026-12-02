@@ -79,6 +79,9 @@ extension BromureBrowser {
         @Flag(help: "Share the clipboard (text) with the session.")
         var clipboard = false
 
+        @Flag(help: "No sound card.")
+        var noAudio = false
+
         @Option(help: "Write the screen to this BMP every 10 seconds (diagnostics).")
         var snapshot: String?
 
@@ -107,6 +110,7 @@ extension BromureBrowser {
             o.url = url
             o.virgl = virgl
             o.clipboard = clipboard
+            o.audio = !noAudio
             let session = BrowserSession(o)
             let (closed, closing) = AsyncStream<Void>.makeStream()
             let window = BrowserWindow(session: session, title: "Bromure", width: o.width, height: o.height) {

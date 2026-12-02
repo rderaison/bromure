@@ -1,4 +1,4 @@
-// Internal state of the virtio-gpu device (vgpu.c, vgpu_cmd.c, vgpu_virgl.c).
+// Internal state of the virtio-gpu (vgpu.c, vgpu_cmd.c, vgpu_remote.c, vgpu_present.c).
 #ifndef BROMURE_VGPU_INTERNAL_H
 #define BROMURE_VGPU_INTERNAL_H
 
@@ -7,14 +7,7 @@
 #include <hypervdevicevirtualization.h>
 #include <stdint.h>
 #include "bromure_vgpu.h"
-
-typedef struct vqueue {
-    uint16_t size, msix_vector, enabled, notify_off;
-    uint64_t desc, driver, device_area;
-    uint16_t last_avail, used_idx;
-} vqueue;
-
-typedef struct msix_entry { uint32_t addr_lo, addr_hi, data, control; } msix_entry;
+#include "vpci.h"
 
 typedef struct backing_entry { uint64_t addr; uint32_t length; uint64_t start; } backing_entry;
 
@@ -41,23 +34,11 @@ enum { VGPU_MAX_REPLY = 64 * 1024, VGPU_RES_BUCKETS = 256 };
 struct bvgpu {
     bvgpu_config config;
     bvgpu_callbacks cb;
-    HDV_HOST host;
-    HDV_DEVICE device;
-    HANDLE thread, wake;
-    volatile int stopping;
-    CRITICAL_SECTION lock;      // the transport's state (config space, BAR0, queues' registers)
-    uint32_t cfg[64];           // PCI configuration space (256 bytes)
-    uint64_t device_features, driver_features;
-    uint32_t device_feature_select, driver_feature_select;
-    uint16_t config_msix_vector, queue_select;
-    uint8_t status, config_generation, isr;
-    vqueue queues[2];
-    msix_entry msix[3];
-    uint32_t msix_pending;
+    vpci *pci;                  // the transport (vpci.c)
     uint32_t events_read, num_capsets;
+    CRITICAL_SECTION display_lock;  // displays[]: the window asks, the guest reads
     display displays[BVGPU_MAX_SCANOUTS];
-    // The GPU (worker thread).
-    uint8_t *request, *reply;
+    // The GPU (the transport's worker thread).
     SRWLOCK res_lock;
     resource *resources[VGPU_RES_BUCKETS];
     scanout scanouts[BVGPU_MAX_SCANOUTS];
@@ -84,8 +65,6 @@ int vgpu_backing_write(bvgpu *g, resource *r, uint64_t offset, const void *src, 
 int vgpu_virgl_available(bvgpu *g);
 void vgpu_virgl_shutdown(bvgpu *g);
 void vgpu_poll(bvgpu *g);
-// A 3D command: fills reply (a header and maybe data); returns 0 when the
-// reply waits for a fence (the worker answers it later).
 void vgpu_virgl_readback(bvgpu *g, resource *r);
 int vgpu_virgl_present(bvgpu *g, uint32_t res, HANDLE worker_handle, uint32_t w, uint32_t h, uint32_t sx, uint32_t sy);
 HANDLE vgpu_virgl_process(bvgpu *g);
@@ -95,6 +74,7 @@ void vgpu_present_flush(bvgpu *g, resource *r);
 void vgpu_present_destroy(bvgpu *g);
 
 const uint8_t *vgpu_virgl_cursor(bvgpu *g, uint32_t id, uint32_t *w, uint32_t *h);
+// A 3D command: fills reply (a header and maybe data).
 int vgpu_virgl_command(bvgpu *g, uint32_t type, const uint8_t *req, uint32_t req_len, uint8_t *reply, uint32_t *reply_len);
 
 #endif

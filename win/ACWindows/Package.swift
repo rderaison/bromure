@@ -141,13 +141,13 @@ let package = Package(
         // A quick check of the POSIX layer on its own.
         .executableTarget(name: "winposix-selftest", dependencies: ["WinPOSIX", "CWinPlatform"],
                           swiftSettings: serverDefines),
-        // The browser's virtio-gpu, emulated in-process over HDV (see the header).
+        // The browser's virtio devices (GPU, sound), emulated in-process over HDV.
         .target(name: "CVirtioGPUWire"),
         .target(name: "CVirtioGPU", dependencies: ["CVirtioGPUWire"],
                 cSettings: [.define("_CRT_SECURE_NO_WARNINGS")],
                 linkerSettings: [.linkedLibrary("vmdevicehost"), .linkedLibrary("computecore"), .linkedLibrary("d3d11"),
                                  .linkedLibrary("dxgi"), .linkedLibrary("dxguid"), .linkedLibrary("advapi32"),
-                                 .linkedLibrary("gdi32"), .linkedLibrary("user32")]),
+                                 .linkedLibrary("gdi32"), .linkedLibrary("user32"), .linkedLibrary("ole32")]),
         // (The VirGL renderer worker, bromure-gpu.exe, is plain C built by
         // scripts/build-gpu-worker.sh: SwiftPM links its executables with
         // the Swift runtime.)
