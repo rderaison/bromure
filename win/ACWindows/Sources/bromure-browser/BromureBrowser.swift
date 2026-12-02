@@ -11,7 +11,21 @@ struct BromureBrowser: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bromure-browser",
         abstract: "Bromure: disposable browser sessions in Hyper-V VMs.",
-        subcommands: [Image.self, Run.self])
+        subcommands: [App.self, Image.self, Run.self],
+        defaultSubcommand: App.self)
+
+    struct App: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "The browser: windows of disposable sessions (settings: %LOCALAPPDATA%/bromure/settings.json).")
+
+        @Option(help: "The browser image's directory.")
+        var image: String = BrowserPaths.imageDir
+
+        func run() async throws {
+            let app = BrowserApp(settings: BrowserSettings.load(), imageDir: image)
+            try await app.run()
+        }
+    }
 
     struct Image: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "The browser's guest image.",
@@ -117,7 +131,7 @@ extension BromureBrowser {
                 closing.yield()
             }
             session.window = window
-            try await session.start()
+            do { try await session.start() } catch { await session.stop(); throw error }
             window.show()
             if let text = type {
                 let delay = typeAfter

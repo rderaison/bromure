@@ -6,7 +6,7 @@ import WinSDK
 /// device's BGRA copy) and sends the mouse, keyboard and wheel to the guest.
 /// It owns a thread of its own with the window's message loop.
 final class BrowserWindow: @unchecked Sendable {
-    private weak var session: BrowserSession?
+    private(set) weak var session: BrowserSession?
     private var hwnd: HWND?
     private var thread: Thread?
     private var buttons = 0
@@ -15,7 +15,9 @@ final class BrowserWindow: @unchecked Sendable {
     private let title: String
     private let initialWidth: Int32, initialHeight: Int32
     private var closed: (() -> Void)?
-    fileprivate static var current: BrowserWindow?
+    /// The app's "New window" (the system menu, Ctrl+Alt+Shift+N).
+    var onNewWindow: (() -> Void)?
+    private static let newWindowCommand: WPARAM = 0x0100
 
     init(session: BrowserSession, title: String, width: UInt32, height: UInt32, onClose: @escaping () -> Void) {
         self.session = session
@@ -39,6 +41,8 @@ final class BrowserWindow: @unchecked Sendable {
     func guestClipboardArrived() {
         if let hwnd { PostMessageW(hwnd, Self.guestClipboardMessage, 0, 0) }
     }
+
+    func close() { if let hwnd { PostMessageW(hwnd, UINT(WM_CLOSE), 0, 0) } }
 
     func repaint() { if let hwnd { InvalidateRect(hwnd, nil, false) } }
 
@@ -86,15 +90,18 @@ final class BrowserWindow: @unchecked Sendable {
     // MARK: Window thread
 
     private func run() {
-        BrowserWindow.current = self
         let instance = GetModuleHandleW(nil)
         let className = Array("BromureBrowserWindow".utf16) + [0]
         className.withUnsafeBufferPointer { cls in
             var wc = WNDCLASSEXW()
             wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
             wc.style = UINT(CS_HREDRAW | CS_VREDRAW | CS_OWNDC)  // OWNDC: the GPU presenter's GL
+            // Each window finds its object in its user data (windows live on
+            // threads of their own).
             wc.lpfnWndProc = { hwnd, msg, wp, lp in
-                BrowserWindow.current?.handle(hwnd!, msg, wp, lp) ?? DefWindowProcW(hwnd, msg, wp, lp)
+                let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+                guard p != 0, let raw = UnsafeRawPointer(bitPattern: Int(p)) else { return DefWindowProcW(hwnd, msg, wp, lp) }
+                return Unmanaged<BrowserWindow>.fromOpaque(raw).takeUnretainedValue().handle(hwnd!, msg, wp, lp)
             }
             wc.hInstance = instance
             wc.hCursor = LoadCursorW(nil, UnsafePointer<WCHAR>(bitPattern: 32512))  // IDC_ARROW
@@ -111,6 +118,12 @@ final class BrowserWindow: @unchecked Sendable {
             }
         }
         guard let hwnd else { return }
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, LONG_PTR(Int(bitPattern: Unmanaged.passRetained(self).toOpaque())))
+        if onNewWindow != nil, let menu = GetSystemMenu(hwnd, false) {
+            AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+            let label = Array("New window\tCtrl+Alt+Shift+N".utf16) + [0]
+            label.withUnsafeBufferPointer { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(Self.newWindowCommand), $0.baseAddress) }
+        }
         if let clipboard = session?.clipboard {
             AddClipboardFormatListener(hwnd)
             clipboard.hostChanged(WindowsClipboard.text(owner: hwnd))
@@ -122,6 +135,7 @@ final class BrowserWindow: @unchecked Sendable {
             TranslateMessage(&msg)
             DispatchMessageW(&msg)
         }
+        Unmanaged.passUnretained(self).release()  // the user data's reference
     }
 
     private func clientSize() -> (Int32, Int32) {
@@ -176,8 +190,17 @@ final class BrowserWindow: @unchecked Sendable {
             let d = Int16(truncatingIfNeeded: (wp >> 16) & 0xffff)
             session?.wheel(dy: 0, dx: Int(d))
             return 0
+        case WM_SYSCOMMAND where (wp & 0xfff0) == Self.newWindowCommand:
+            onNewWindow?()
+            return 0
         case WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP:
             let down = msg == UINT(WM_KEYDOWN) || msg == UINT(WM_SYSKEYDOWN)
+            // The app's own shortcut, not the guest's.
+            if down, wp == WPARAM(UInt8(ascii: "N")), GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0,
+               GetKeyState(VK_MENU) < 0, let onNewWindow {
+                onNewWindow()
+                return 0
+            }
             let scan = Int((lp >> 16) & 0xff), extended = (lp >> 24) & 1 != 0
             if let code = Self.linuxKey(scan: scan, extended: extended, vk: Int(wp)) {
                 session?.key(code, down: down)

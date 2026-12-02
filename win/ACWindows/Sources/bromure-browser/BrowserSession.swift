@@ -27,10 +27,13 @@ final class BrowserSession: @unchecked Sendable {
         var displayScale = 1
         /// The sound card (virtio-snd to WASAPI).
         var audio = true
+        /// Booted ahead of its window (the app's warm VM): its config waits
+        /// for claim(), as macOS's VMPool hands a pre-booted VM its profile.
+        var warm = false
         var verbose = false
     }
 
-    let options: Options
+    private(set) var options: Options
     private(set) var machine: HcsMachine?
     private(set) var gpu: OpaquePointer?
     private(set) var sound: OpaquePointer?
@@ -43,6 +46,7 @@ final class BrowserSession: @unchecked Sendable {
     private var configServer: Thread?
     private var configFD: Int32 = -1
     private let lock = NSLock()
+    private let claimed = DispatchSemaphore(value: 0)
     private var pointerFD: Int32 = -1
     private var inputFD: Int32 = -1
 
@@ -179,6 +183,7 @@ final class BrowserSession: @unchecked Sendable {
         guard rc == 0, Glibc.listen(fd, 4) == 0 else { throw ValidationErrorText("config socket bind: errno \(errno)") }
         configFD = fd
         let t = Thread { [self] in
+            if options.warm { claimed.wait() }
             while true {
                 let c = Glibc.accept(fd, nil, nil)
                 if c < 0 { return }
@@ -273,6 +278,14 @@ final class BrowserSession: @unchecked Sendable {
             if shift { key(42, down: false) }
             Thread.sleep(forTimeInterval: 0.02)
         }
+    }
+
+    /// A warm session's window: its size, then the config (the guest starts
+    /// its browser).
+    func claim(width: UInt32, height: UInt32, url: String?) {
+        if let url { options.url = url }
+        resize(width: width, height: height)
+        claimed.signal()
     }
 
     func resize(width: UInt32, height: UInt32) {
