@@ -52,8 +52,11 @@ enum ChunkedDownload {
         // read actually returns.
         let step = Int64(first.data.count)
         let size = first.size ?? done
-        // The read that ended at `size` said end-of-file: nothing past it.
+        // The read that ended at `size` said end-of-file: nothing past it —
+        // unless another read, answered later, saw the file bigger (an
+        // append between the two): then read on from `size` regardless.
         var sawEnd = false
+        var largestSize = size
         if size > done {
             var next = done
             try await withThrowingTaskGroup(of: (Int64, Chunk).self) { group in
@@ -76,6 +79,7 @@ enum ChunkedDownload {
                     }
                     try write(offset, c.data)
                     done += Int64(c.data.count)
+                    if let seen = c.size { largestSize = max(largestSize, seen) }
                     if offset + Int64(c.data.count) == size, c.eof { sawEnd = true }
                     await progress(done, size)
                     launch()
@@ -85,6 +89,7 @@ enum ChunkedDownload {
 
         // Past the size the first read saw: a file still growing (a log) is
         // read on to its end, one chunk at a time, as before.
+        if largestSize > size { sawEnd = false }
         while !sawEnd {
             try Task.checkCancellation()
             let c = try await read(done, chunk)

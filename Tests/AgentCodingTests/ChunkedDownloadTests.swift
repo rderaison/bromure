@@ -22,6 +22,8 @@ struct ChunkedDownloadTests {
         private(set) var reads = 0
         /// Called (under no lock) before answering a read at an offset.
         var onRead: ((Int64) -> Void)?
+        /// Extra delay (ns) for a read at an offset.
+        var delayFor: ((Int64) -> UInt64)?
 
         init(size: Int, latencyMs: UInt64 = 0, cap: Int? = nil) {
             bytes = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
@@ -33,6 +35,7 @@ struct ChunkedDownloadTests {
             lock.lock(); inFlight += 1; maxInFlight = max(maxInFlight, inFlight); reads += 1; lock.unlock()
             defer { lock.lock(); inFlight -= 1; lock.unlock() }
             if latency > 0 { try await Task.sleep(nanoseconds: latency) }
+            if let d = delayFor?(offset), d > 0 { try await Task.sleep(nanoseconds: d) }
             onRead?(offset)
             lock.lock(); defer { lock.unlock() }
             let n = min(cap ?? length, length)
@@ -104,6 +107,23 @@ struct ChunkedDownloadTests {
         }
         let got = try await download(f, chunk: 1000, parallel: 1)
         #expect(got == f.bytes && got.count == 4500)
+    }
+
+    /// Finding (CWE-362): the read ending at the first size answered "eof"
+    /// before an append; an earlier read, answered after it, saw the file
+    /// bigger — and the download stopped without the appended bytes.
+    @Test("an append seen by any read is read, even when the last chunk said end-of-file first")
+    func appendRacesTheEnd() async throws {
+        let f = FakeFile(size: 4000)
+        // The read at 1000 answers last, after the file grew; the one at
+        // 3000 (the end) answers first, before it did.
+        f.delayFor = { $0 == 1000 ? 50_000_000 : 0 }
+        f.onRead = { offset in
+            if offset == 1000 { f.bytes.append(Data(repeating: 0xAB, count: 700)) }
+        }
+        let got = try await download(f, chunk: 1000, parallel: 4)
+        #expect(got.count == 4700)
+        #expect(got == f.bytes)
     }
 
     @Test("a file that shrinks or changes size under the reads fails instead of coming out stitched")
