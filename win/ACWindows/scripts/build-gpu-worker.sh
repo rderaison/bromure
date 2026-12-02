@@ -10,8 +10,16 @@ PKG="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-debug}"
 OUT="$PKG/.build/x86_64-unknown-windows-msvc/$CONFIG"
 mkdir -p "$OUT" "$PKG/.build/virgl"
-if [ ! -f "$PKG/.build/virgl/libvirglrenderer-1.dll" ]; then
-  python "$PKG/scripts/fetch-virgl.py" "$(cygpath -w "$PKG/.build/virgl")"
+# virglrenderer: built from source (pinned, scripts/build-virgl.sh) when
+# MSYS2's UCRT64 toolchain is there, else MSYS2's pinned binaries.
+# BROMURE_VIRGL_BINARIES=1: the binaries anyway.
+if [ ! -f "$PKG/.build/virgl/libvirglrenderer-1.dll" ] || [ ! -f "$PKG/.build/virgl/.from-source" -a -z "${BROMURE_VIRGL_BINARIES:-}" -a -x "${MSYS2_ROOT:-/c/msys64}/ucrt64/bin/meson.exe" ]; then
+  if [ -z "${BROMURE_VIRGL_BINARIES:-}" ] && [ -x "${MSYS2_ROOT:-/c/msys64}/ucrt64/bin/meson.exe" ]; then
+    bash "$PKG/scripts/build-virgl.sh" "$PKG/.build/virgl"
+    touch "$PKG/.build/virgl/.from-source"
+  else
+    python "$PKG/scripts/fetch-virgl.py" "$(cygpath -w "$PKG/.build/virgl")"
+  fi
 fi
 cp "$PKG/.build/virgl/"*.dll "$OUT/"
 OPT=/Od; [ "$CONFIG" = release ] && OPT=/O2

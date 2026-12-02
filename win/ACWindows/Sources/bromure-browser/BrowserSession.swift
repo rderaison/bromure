@@ -265,6 +265,7 @@ final class BrowserSession: @unchecked Sendable {
             // Flags instead of a profile (`run`): the same settings, from them.
             profile.settings.enableGPU = true
             profile.settings.enableMetalRenderer = options.virgl
+            profile.settings.enableWebGL = options.virgl  // 3D: WebGL too (run --virgl, as before profiles)
             profile.settings.enableClipboardSharing = options.clipboard
             profile.settings.enableAudio = options.audio
             profile.settings.enableMicrophone = options.microphone

@@ -71,8 +71,13 @@ register shared keyed-mutex ones) → D3D11 copy into the shared texture. It's
 plain C built by `scripts/build-gpu-worker.sh` (SwiftPM links its executables
 with the Swift runtime), which `build.sh` runs with `bromure-browser`.
 
-virglrenderer comes from MSYS2's UCRT64 build (`scripts/fetch-virgl.py`,
-SHA-256 pinned in `scripts/virgl-packages.sha256`).
+virglrenderer is built from source (`scripts/build-virgl.sh`, run by
+`build-gpu-worker.sh`): upstream virglrenderer 1.3.0 and libepoxy 1.5.10 at
+pinned commits, with MSYS2's two Windows patches (`patches/virglrenderer/`),
+by MSYS2's UCRT64 gcc/meson/ninja (and python-yaml). Without MSYS2 (or with
+`BROMURE_VIRGL_BINARIES=1`) it takes MSYS2's binaries of the same versions
+(`scripts/fetch-virgl.py`, SHA-256 pinned in `scripts/virgl-packages.sha256`).
+macOS's own patches (UTM's fork, ANGLE/Metal) don't apply to the WGL path.
 
 Debugging: `BROMURE_VGPU_TRACE=1` (every control command and the transfers
 inside VirGL submits), `BROMURE_GPU_NO_SANDBOX=1` (the worker at the user's
@@ -109,9 +114,8 @@ integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
 
 ## Next
 
-1. **virglrenderer from source**, pinned and patched like the macOS recipe
-   (llvm-mingw or MSYS2 in CI), instead of MSYS2's binaries; ANGLE/D3D11 as the
-   GL backend for hosts whose OpenGL driver is poor.
+1. ANGLE/D3D11 as virglrenderer's GL backend, for hosts whose OpenGL driver
+   is poor.
 2. Code signing and auto-update for the installer (the web client's NSIS
    updater has both; they need the release signing keys and the CDN).
 3. Webcam effects (macOS's background blur, face swap) and a camera check on
