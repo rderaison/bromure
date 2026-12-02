@@ -97,9 +97,15 @@ enum ClaudePermissionMode {
               spec.authMode == .token || spec.authMode == .subscription,
               !profile.bedrockEnabled, profile.claudeGatewayBaseURL == nil
         else { return false }
+        // The environment Claude Code ends up with: the guest exports every
+        // usable entry in order (SessionDisk's proxy.env), so for a name
+        // given twice the last entry wins — classify that one, not each.
+        var effective: [String: String] = [:]
         for env in profile.environmentVariables where env.isUsable {
-            let name = env.name.trimmingCharacters(in: .whitespaces)
-            let value = env.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            effective[env.name.trimmingCharacters(in: .whitespaces)] = env.value
+        }
+        for (name, raw) in effective {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             switch name {
             case "ANTHROPIC_BASE_URL":
                 guard !value.isEmpty else { continue }
@@ -140,19 +146,18 @@ enum ClaudePermissionMode {
 
     /// `defaultMode` after the seed, and the record to keep. Bromure's own
     /// value (`current` equal to the record, or unset) follows `desired`;
-    /// any other is the user's and stays. A home with no record was seeded
-    /// by an earlier build, which always wrote `auto`: an `auto` there is
-    /// taken as Bromure's.
+    /// any other is the user's and stays. A home with no record (an earlier
+    /// build's) can't tell that build's `auto` seed from a user who chose
+    /// `auto`, so a mode already set there is the user's.
     static func reconcile(current: Any?, record: String??, desired: String)
         -> (mode: Any?, owned: String?) {
         let ours: Bool
         if current == nil || current is NSNull {
             ours = true
-        } else if let record {
-            ours = record != nil && (current as? String) == record
-                && (record == auto || record == bypass)
+        } else if let record, let record {
+            ours = (current as? String) == record && (record == auto || record == bypass)
         } else {
-            ours = (current as? String) == auto
+            ours = false
         }
         return ours ? (desired, desired) : (current, nil)
     }
