@@ -8,22 +8,25 @@ with virglrenderer on ANGLE/Metal; `tools/gpu/README.md`).
 
 ## Status (2026-12-01)
 
-Working end to end on an Intel Core Ultra 7 / Windows 11 host:
+Working end to end on an Intel Core Ultra 7 / Windows 11 host, each piece
+checked on the real window or the guest's behaviour:
 
-- **Image, built locally:** `bromure-browser image build` makes the amd64
-  browser image in about 6 minutes (`%LOCALAPPDATA%\bromure\browser-image`:
-  `base.vhdx`, `vmlinuz`, `initrd.img`), with the same `vm-setup/setup.sh` as
-  macOS, including the patched Mesa VirGL stack (`gpu/build-guest-graphics.sh`).
-- **Session:** `bromure-browser run [--virgl] [--url U]` boots it in an HCS VM
-  and shows Chromium in a window. Network (the AC server's switch + uplink),
-  claim-time config (config-agent on vsock 5000), keyboard, pointer, wheel and
-  live resize work.
-- **Graphics driver:** a virtio-gpu emulated in the host process (below). 2D
-  shows the browser on Mesa's software renderer; `--virgl` runs Chromium's GL
-  on the host GPU: WebGL Aquarium at 60 fps with 500 fish, Chromium in its
-  own VirGL contexts.
+| | |
+|---|---|
+| Image | `bromure-browser image build`: the amd64 browser image, built locally in about 6 minutes, from the same `vm-setup/setup.sh` as macOS (patched Mesa VirGL included) |
+| App | `bromure-browser` (no subcommand): browser windows, one disposable VM each; a VM kept booted for the next window (Chromium on screen 0.6 s after a window opens; 7.3 s from a cold boot); settings in `%LOCALAPPDATA%\bromure\settings.json`; New window from the system menu or Ctrl+Alt+Shift+N |
+| Graphics | a virtio-gpu emulated in the session process (HDV); 3D through VirGL in a sandboxed renderer process; scanouts shared as D3D11 textures and presented with a DXGI flip swap chain. WebGL Aquarium at 60 fps on the host GPU |
+| Sound | a virtio-snd emulated the same way, to WASAPI (paced by the real output) |
+| Input | keyboard and wheel (uinput agent, vsock 5822), pointer (the image's `pointer-agent.py`, 5821), live resize, display scale (whole numbers) |
+| Clipboard | text, both ways, through the guest's spice-vdagentd (its port relayed over vsock 5823); off unless enabled, as on macOS |
+| Files | downloads to `Downloads\Bromure` with a Mark of the Web; files dropped on the window into the guest; each direction off unless enabled, as on macOS |
+| Network | the AC server's switch and uplink (gvproxy) |
 
-## The graphics driver: a virtio-gpu over HDV
+`bromure-browser run` opens one session with flags instead of settings
+(`--virgl --clipboard --uploads --downloads --no-audio --url U`), plus test
+hooks; `--snapshot file.bmp` writes the screen every 10 s.
+
+## The graphics driver
 
 HCS has no virtio-gpu and no custom-device API like macOS 27's
 `VZCustomVirtioDevice`. It has the **Host Device Virtualization** API
@@ -31,57 +34,75 @@ HCS has no virtio-gpu and no custom-device API like macOS 27's
 PCI device for a compute system. The VM document names it
 (`Devices.FlexibleIov.{instance}: {EmulatorId: <class>, HostingModel: "External"}`;
 "ExternalRestricted" fails Initialize, "Internal" wants a registered COM
-emulator), and `HdvInitializeDeviceHost` + `HdvCreateDeviceInstance` between
-`HcsCreateComputeSystem` and start supply its callbacks. The guest sees it on
-a Hyper-V virtual PCI bus (`pci-hyperv`, in Ubuntu's modules-extra), and the
-stock `virtio-pci` and `virtio_gpu` drivers bind to it.
+emulator), and `HdvInitializeDeviceHost` (once per VM) +
+`HdvCreateDeviceInstance` (per device) between `HcsCreateComputeSystem` and
+its start supply the callbacks. The guest sees each device on a Hyper-V
+virtual PCI bus (`pci-hyperv`, in Ubuntu's modules-extra); the stock
+`virtio-pci`, `virtio_gpu` and `virtio_snd` drivers bind to them. Two devices'
+instance GUIDs must differ in their leading fields (vPCI takes the bus's
+identity from them; otherwise the VM won't start, 0xC0350005).
 
 `win/ACWindows/Sources/CVirtioGPU`:
 
 | file | what |
 |---|---|
-| `vgpu.c` | virtio 1.x modern PCI transport: config-space capabilities, BAR0 (common cfg, ISR, device cfg, notify, MSI-X table and PBA), split virtqueues read and written with `HdvRead/WriteGuestMemory`, interrupts with `HdvDeliverGuestInterrupt`; a worker thread drains the control and cursor queues |
-| `vgpu_cmd.c` | virtio-gpu 2D: resources with guest backing copied into host BGRA copies, scanouts, flushes, EDID, cursor |
-| `vgpu_virgl.c` | VirGL: virglrenderer on host OpenGL (WGL, core profile, one share group); capsets, contexts, 3D resources, transfers, submits, fences; guest memory is never handed to the renderer (each 3D resource's backing is a host shadow synced on transfers, as the macOS worker's immutable copies) |
+| `vpci.c` | the virtio 1.x PCI transport: config-space capabilities, BAR0 (common cfg, ISR, device cfg, notify, MSI-X), split virtqueues through `HdvRead/WriteGuestMemory`, interrupts through `HdvDeliverGuestInterrupt`, a worker thread; requests a device may complete later |
+| `vgpu.c`, `vgpu_cmd.c` | virtio-gpu: 2D resources (guest backing copied into host BGRA copies), scanouts, flushes, EDID, cursor |
+| `vgpu_remote.c` | VirGL: the renderer worker's client. The worker never sees guest memory: this side reads the bytes a command needs (transfers, the transfers inside command streams) and sends copies, and writes back what the worker returns (`CVirtioGPUWire/include/vgpu_wire.h`) |
+| `vgpu_present.c` | presentation: a keyed-mutex D3D11 texture shared with the worker (NT handle), drawn into a flip-model swap chain; 2D frames uploaded to it |
+| `vsnd.c` | virtio-snd: one output stream (S16, 44.1/48 kHz) to WASAPI |
 
-virglrenderer comes from MSYS2's UCRT64 build for now (`scripts/fetch-virgl.py`,
-digests pinned in `scripts/virgl-packages.sha256`), loaded at run time from
-`BROMURE_VIRGL_DIR` or beside the executable; without it the device offers 2D.
+`gpu-worker/main.c` is `bromure-gpu.exe`, the renderer (macOS: the renderer
+XPC worker): virglrenderer on host OpenGL (WGL, core profile, one share
+group), at low integrity in a job object (killed with its parent; one
+process; no clipboard, other processes' windows or system settings). Frames
+go GL → `WGL_NV_DX_interop2` (a private texture: this Intel driver refuses to
+register shared keyed-mutex ones) → D3D11 copy into the shared texture. It's
+plain C built by `scripts/build-gpu-worker.sh` (SwiftPM links its executables
+with the Swift runtime), which `build.sh` runs with `bromure-browser`.
 
-Debugging: `BROMURE_VGPU_TRACE=1` logs every control command and the transfers
-inside VirGL submits; `run --snapshot <file.bmp>` writes the screen every 10 s.
+virglrenderer comes from MSYS2's UCRT64 build (`scripts/fetch-virgl.py`,
+SHA-256 pinned in `scripts/virgl-packages.sha256`).
+
+Debugging: `BROMURE_VGPU_TRACE=1` (every control command and the transfers
+inside VirGL submits), `BROMURE_GPU_NO_SANDBOX=1` (the worker at the user's
+integrity), `BROMURE_KEEP_SESSION=1` (keep the run directory).
 
 ## Other pieces
 
 - `BrowserImageBake.swift`: the installer VM is the agentic-coding image (it
-  already boots on HCS with networking), its `bromure.setup=` boot mode
-  (HyperVBootAdapter) runs `setup.sh` onto a second SCSI disk, through the bake's
-  package proxy. `setup.sh` takes `DEB_ARCH` and `TARGET_DISK` (macOS defaults
-  unchanged), uses apt when the installer isn't Alpine, labels the root file
-  system, adds Hyper-V's storage drivers to the amd64 initramfs, and accepts a
-  kernel that ships v4l2loopback (Ubuntu amd64 does).
-- `BrowserBootAdapter.swift`: keyboard and wheel over vsock 5822 into a uinput
-  device (HCS VMs have no host-injectable keyboard); the pointer uses the
-  image's `pointer-agent.py` (5821), the custom-GPU path's protocol on macOS.
-- `HcsMachine`: emulated devices (`addEmulatedDevice`), a per-VM initrd adapter,
-  and base images that are already VHDX.
-- `bromure-browser` (`Sources/bromure-browser`): CLI, `BrowserSession` (VM,
-  network, config, input), `BrowserWindow` (Win32, GDI presentation).
+  boots on HCS with networking); its `bromure.setup=` boot mode
+  (HyperVBootAdapter) runs `setup.sh` onto a second SCSI disk through the
+  bake's package proxy. `setup.sh` takes `DEB_ARCH` and `TARGET_DISK` (macOS
+  defaults unchanged), uses apt when the installer isn't Alpine, labels the
+  root file system, adds Hyper-V's storage drivers to the amd64 initramfs,
+  probes the network with curl when there's no wget, and accepts a kernel
+  that ships v4l2loopback (Ubuntu amd64 does).
+- `BrowserBootAdapter.swift`: what Hyper-V lacks for the browser, carried in
+  the appended initrd: the keyboard/wheel uinput agent (5822) and the SPICE
+  agent port relay (5823). HyperVBootAdapter installs units from appended
+  archives.
+- `HcsMachine`: emulated devices (`addEmulatedDevice`), a per-VM initrd
+  adapter, base images that are already VHDX.
+- `Sources/bromure-browser`: `BrowserApp` (windows, warm VM, settings),
+  `BrowserSession` (VM, network, devices, config, input), `BrowserWindow`
+  (Win32, DPI, drag and drop, clipboard listener), `SpiceClipboard`,
+  `FileTransfer`.
 
 ## Next
 
-1. **Presentation without readback:** a 3D scanout is read back to the CPU on
-   every flush and blitted with GDI. Present the scanout texture with GL (or
-   D3D11 via WGL_NV_DX_interop) in the window, as macOS presents Metal textures.
-2. **Renderer isolation:** run virglrenderer in a separate low-privilege
-   process (AppContainer, no network or user files), as macOS's XPC worker,
-   with the device forwarding immutable command copies to it.
-3. **virglrenderer from source:** pinned and patched like the macOS recipe
-   (and ANGLE/D3D11 as the alternative GL backend for hosts with poor GL drivers).
-4. **The app:** profiles, the warm VM pool, session lifecycle, clipboard,
-   file transfer, downloads, audio, webcam, HiDPI scaling, native chrome. The
-   macOS UI is AppKit; Windows needs its own (Win32/WinUI).
-5. **Published images:** an amd64 `browser-images/` catalog and the download
-   path, instead of a local bake (which today needs the AC image installed).
-6. Host-side fixes noticed on the way: the VhdxCache leaves a converted
-   VHDX per AC image version (about 70 GB on this host); clean old ones.
+1. **virglrenderer from source**, pinned and patched like the macOS recipe
+   (llvm-mingw or MSYS2 in CI), instead of MSYS2's binaries; ANGLE/D3D11 as the
+   GL backend for hosts whose OpenGL driver is poor.
+2. **An AppContainer for the renderer** (no network capability), beyond low
+   integrity and the job, once the GL ICD is checked to load there.
+3. **Profiles** (macOS's: persistent profile disks, proxy and VPN, per-profile
+   settings), a settings UI, the tray, an installer.
+4. **Capture**: microphone (virtio-snd input stream from WASAPI capture) and
+   webcam (the image's webcam-agent fed from Media Foundation), both off by
+   default.
+5. **Published amd64 images**: a `browser-images/` amd64 catalog and the
+   download path; a local bake needs the agentic-coding image installed.
+6. **Fractional display scales** (xinitrc's arithmetic takes whole numbers).
+7. Host: the AC server's VhdxCache leaves a converted VHDX per image version
+   (about 70 GB on this host); old ones no workspace uses should go.
