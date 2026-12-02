@@ -215,7 +215,7 @@ final class BrowserApp: @unchecked Sendable {
         // Ctrl+N: the chooser, this profile preselected (as macOS's Cmd+N).
         window.onNewWindow = { [weak self] in self?.choose(selected: profile.id) }
         window.configureChrome = { [weak self, weak s, weak window] chrome in
-            self?.configure(chrome, profileID: profile.id)
+            self?.configure(chrome, profileID: profile.id, session: s)
             // A WARP profile: Edge's VPN button, WARP's state and switch.
             // (BROMURE_TEST_VPN_BUTTON: the button for any profile, to test it.)
             let test = ProcessInfo.processInfo.environment["BROMURE_TEST_VPN_BUTTON"] != nil
@@ -250,11 +250,13 @@ final class BrowserApp: @unchecked Sendable {
 
     // MARK: The window's chrome: the profile button and the settings
 
-    private func configure(_ chrome: EdgeChrome, profileID: Foundation.UUID) {
+    private func configure(_ chrome: EdgeChrome, profileID: Foundation.UUID, session: BrowserSession?) {
         guard let p = store.profile(profileID) else { return }
         chrome.profile = .init(name: p.name, color: profileARGB(p.color))
-        chrome.settingsMenu = { [weak self] in self?.settingsItems(profileID) ?? [] }
-        chrome.onSettingsItem = { [weak self, weak chrome] i in self?.settingsChosen(i, profileID, owner: chrome?.window) }
+        chrome.settingsMenu = { [weak self, weak session] in self?.settingsItems(profileID, session: session) ?? [] }
+        chrome.onSettingsItem = { [weak self, weak chrome, weak session] i in
+            self?.settingsChosen(i, profileID, owner: chrome?.window, session: session)
+        }
         chrome.profileMenu = { [weak self] in self?.profileItems(profileID).map(\.0) ?? [] }
         chrome.onProfileItem = { [weak self, weak chrome] i in
             guard let self, let chrome else { return }
@@ -263,12 +265,21 @@ final class BrowserApp: @unchecked Sendable {
         }
     }
 
-    private func settingsItems(_ id: Foundation.UUID) -> [EdgeChrome.MenuItem] {
-        [.init(title: "Settings..."), .separator, .init(title: "Keep a session ready", checked: settings.warmPool)]
+    private func settingsItems(_ id: Foundation.UUID, session: BrowserSession?) -> [EdgeChrome.MenuItem] {
+        var items: [EdgeChrome.MenuItem] = [.init(title: "Settings..."), .separator, .init(title: "Keep a session ready", checked: settings.warmPool)]
+        // Session Recording (macOS: the title bar's record and view buttons).
+        if let r = session?.recording, r.enabled {
+            items += [.separator, .init(title: "Record requests", checked: r.isRecording), .init(title: "View recording...")]
+        }
+        return items
     }
 
-    private func settingsChosen(_ i: Int, _ id: Foundation.UUID, owner: HWND?) {
+    private func settingsChosen(_ i: Int, _ id: Foundation.UUID, owner: HWND?, session: BrowserSession?) {
         switch i {
+        case 4:
+            if let r = session?.recording { r.setRecording(!r.isRecording) }
+        case 5:
+            session?.recording?.showViewer(owner: owner)
         case 0:
             openSettings(id, owner: owner)
         case 2:
@@ -386,6 +397,7 @@ final class BrowserApp: @unchecked Sendable {
     }
 
     private func closed(_ s: BrowserSession) async {
+        s.recording?.finish()  // save or discard what it recorded
         await s.stop()
         let id = s.options.profile?.id
         let (last, still) = lock.withLock { () -> (Bool, Bool) in

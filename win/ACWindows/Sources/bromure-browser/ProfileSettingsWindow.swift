@@ -120,7 +120,7 @@ final class ProfileSettingsWindow: @unchecked Sendable {
 
     static var features: [String: Bool] {
         ["virusTotal": true, "networkIsolation": true, "keyboardLayout": true, "passkeys": true,
-         "automation": false, "recording": false]
+         "automation": false, "recording": true]
     }
 
     private var diskExists: Bool {

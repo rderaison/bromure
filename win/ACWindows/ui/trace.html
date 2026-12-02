@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Session recording</title>
+<link rel="stylesheet" href="fluent.css">
+<link rel="stylesheet" href="trace.css">
+<script src="bridge.js"></script>
+<script src="trace.js" defer></script>
+</head>
+<body>
+<header id="bar"></header>
+<div id="split">
+  <div id="list"><table><thead><tr><th class="t">Time</th><th class="m">Method</th><th class="s">Status</th><th class="h">Host</th><th class="p">Path</th><th class="k">Type</th><th class="d">Duration</th></tr></thead><tbody id="rows"></tbody></table></div>
+  <aside id="detail"></aside>
+</div>
+</body>
+</html>

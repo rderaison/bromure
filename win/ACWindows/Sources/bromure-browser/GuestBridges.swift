@@ -17,9 +17,12 @@ final class JSONLinePort: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private let lock = NSLock()
     private var clients: Set<Int32> = []
+    /// The longest message a client may send (a trace event can carry a body).
+    private let maxMessage: Int
 
-    init(port: Int, name: String, log: @escaping (String) -> Void,
+    init(port: Int, name: String, maxMessage: Int = 256 << 10, log: @escaping (String) -> Void,
          onMessage: @escaping ([String: Any], @escaping Reply) -> Void) {
+        self.maxMessage = maxMessage
         self.port = port
         self.name = name
         self.log = log
@@ -74,7 +77,7 @@ final class JSONLinePort: @unchecked Sendable {
             let n = Glibc.read(fd, &chunk, chunk.count)
             if n <= 0 { return }
             buf.append(contentsOf: chunk[0..<n])
-            if buf.count > 256 << 10 { log("\(name): an oversized message; disconnecting"); return }
+            if buf.count > maxMessage { log("\(name): an oversized message; disconnecting"); return }
             while let nl = buf.firstIndex(of: 10) {
                 let line = buf[buf.startIndex..<nl]
                 buf = Data(buf[(nl + 1)...])

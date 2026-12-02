@@ -101,6 +101,7 @@ final class BrowserSession: @unchecked Sendable {
     /// when its profile turns them on).
     private var bridges: [JSONLinePort] = []
     private var passkeys: Passkeys?
+    private(set) var recording: SessionRecording?
     private(set) var webcam: Webcam?
     /// Cloudflare WARP's switch (the guest's warp-agent).
     private(set) var warp: WarpLink?
@@ -204,7 +205,12 @@ final class BrowserSession: @unchecked Sendable {
         let cp = pk.port()
         try cp.start(runDir: options.runDir)
         passkeys = pk
-        bridges = [ls, ph, cp]
+        // Session Recording: the guest's trace agent (on only for a profile that records).
+        let rec = SessionRecording(title: options.profile?.name ?? "Bromure", log: { [weak self] in self?.log($0) })
+        let tp = rec.port()
+        try tp.start(runDir: options.runDir)
+        recording = rec
+        bridges = [ls, ph, cp, tp]
         let wl = WarpLink(log: { [weak self] in self?.log($0) })
         try wl.start(runDir: options.runDir)
         warp = wl
@@ -319,6 +325,7 @@ final class BrowserSession: @unchecked Sendable {
             let c = Array((profile.settings.microphoneDeviceID ?? "").utf16) + [0]
             bvsnd_set_devices(sound, r, c)
         }
+        recording?.configure(enabled: vm.traceLevel != .disabled, autoStart: profile.settings.traceAutoStart)
         // Its network isolation applies from now (the claimed profile's).
         filter?.set(FilteredUplink.policy(for: vm))
         if vm.isolateFromLAN || vm.allowedPorts != nil {
