@@ -262,3 +262,53 @@ struct DBWireProtocolTests {
         #expect(plan.wireDatabaseURLExports.first?.1.hasPrefix("postgres://app:brm-db-") == true)
     }
 }
+
+/// Finding: the handshake deadline checked "still due" under the lock, then
+/// cut the sockets after releasing it — a `disarm` in between let a live,
+/// signed-in session be shut down. The check and the cut are now one step,
+/// and `disarm` says whether the deadline got there first.
+@Suite("Database wire proxy: handshake deadline")
+struct DBWireDeadlineTests {
+    @Test("once disarm reports the connection alive, the deadline never cuts it")
+    func disarmWinsOrLoses() {
+        var alive = 0, expired = 0
+        for i in 0..<300 {
+            var sv: [Int32] = [-1, -1]
+            #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &sv) == 0)
+            var one: Int32 = 1   // a send on a cut socket fails, not SIGPIPE
+            setsockopt(sv[0], SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            let box = DBWireProxy.FDBox(sv[0])
+            box.arm(0.0005)
+            // Race the timer: disarm around when it fires.
+            usleep(useconds_t(i % 3 == 0 ? 0 : 400 + (i % 7) * 50))
+            let ok = box.disarm()
+            usleep(5_000)   // well past the deadline
+            var b: UInt8 = 7
+            let sent = withUnsafePointer(to: &b) { send(sv[0], $0, 1, 0) }
+            if ok {
+                alive += 1
+                #expect(sent == 1, "iteration \(i): disarmed alive, then cut")
+            } else {
+                expired += 1
+                #expect(sent < 0, "iteration \(i): reported expired but still open")
+            }
+            box.close()
+            close(sv[1])
+        }
+        #expect(alive + expired == 300)
+    }
+
+    @Test("a deadline nobody disarms cuts the connection")
+    func expires() {
+        var sv: [Int32] = [-1, -1]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &sv) == 0)
+        let box = DBWireProxy.FDBox(sv[0])
+        box.arm(0.01)
+        usleep(100_000)
+        var b: UInt8 = 0
+        #expect(recv(sv[1], &b, 1, 0) == 0)   // the peer sees the shutdown
+        #expect(!box.disarm())
+        box.close()
+        close(sv[1])
+    }
+}
