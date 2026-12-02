@@ -137,6 +137,30 @@ struct SQLClassifierTests {
         // A parameter's DEFAULT isn't the routine body.
         #expect(!blocked("CREATE FUNCTION f(a text DEFAULT 'DROP TABLE t') RETURNS text LANGUAGE sql AS $$SELECT a$$",
                          .postgres))
+        // MySQL PREPARE is non-reserved: a column named prepare is read,
+        // in every mode. Only where a statement starts is it dynamic SQL.
+        for mode in GuardrailsPolicy.Mode.allCases {
+            #expect(SQLClassifier.blockReason(v("SELECT prepare FROM t", .mysql), mode: mode, label: "DB") == nil,
+                    "\(mode)")
+            #expect(SQLClassifier.blockReason(v("SELECT a, prepare FROM t WHERE prepare > 1", .mysql),
+                                              mode: mode, label: "DB") == nil, "\(mode)")
+        }
+        #expect(blocked("BEGIN NOT ATOMIC IF x THEN PREPARE p FROM @q; END IF; END", .mysql))
+        // MariaDB compound statements outside a program: BEGIN NOT ATOMIC.
+        #expect(blocked("BEGIN NOT ATOMIC PREPARE p FROM @q; EXECUTE p; END", .mysql))
+        #expect(blocked("BEGIN NOT ATOMIC EXECUTE IMMEDIATE @q; END", .mysql))
+        #expect(blocked("SELECT 1; BEGIN NOT ATOMIC PREPARE p FROM @q; END", .mysql))
+        #expect(blocked("CREATE PROCEDURE p() PREPARE s FROM @q", .mysql))
+        #expect(blocked("CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW PREPARE s FROM @q", .mysql))
+        #expect(blocked("CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW FOLLOWS h PREPARE s FROM @q", .mysql))
+        #expect(blocked("DECLARE CONTINUE HANDLER FOR SQLEXCEPTION PREPARE s FROM @q", .mysql))
+        #expect(blocked("ALTER EVENT e DO EXECUTE IMMEDIATE @q", .mysql))
+        // PL/pgSQL EXECUTE likewise: dynamic only where it runs a string.
+        #expect(!blocked("DO $$BEGIN PERFORM t.execute FROM t; END$$", .postgres))
+        #expect(blocked("CREATE FUNCTION f() RETURNS SETOF t LANGUAGE plpgsql AS $$BEGIN RETURN QUERY EXECUTE q; END$$",
+                        .postgres))
+        #expect(blocked("DO $$DECLARE r record; BEGIN FOR r IN EXECUTE q LOOP NULL; END LOOP; END$$", .postgres))
+        #expect(blocked("DO $$DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE q; END$$", .postgres))
         // Not in read-only either, nor without asking.
         for mode in [GuardrailsPolicy.Mode.readOnly, .promptOnWrite] {
             #expect(SQLClassifier.blockReason(v("PREPARE p FROM @q", .mysql), mode: mode, label: "DB") != nil)

@@ -113,6 +113,41 @@ public enum SQLClassifier {
         "BY", "ON", "AS", "DECLARE", "TRUNCATE", "DROP", "ALTER", "DESCRIBE", "DESC",
     ]
 
+    /// Words after which a MySQL statement starts inside a stored program:
+    /// compound statements, IF / CASE branches, loops, an event's `DO`, a
+    /// trigger's `FOR EACH ROW`, MariaDB's `BEGIN NOT ATOMIC` (a compound
+    /// statement outside any stored program).
+    private static let mysqlBodyStarts: Set<String> = ["BEGIN", "ATOMIC", "THEN", "ELSE", "LOOP", "REPEAT", "DO", "ROW"]
+
+    /// Whether the word at `i` of a MySQL statement is where a statement
+    /// starts — so a PREPARE / EXECUTE there runs one. A routine, trigger or
+    /// event definition is judged whole: a one-statement body follows its
+    /// head with nothing to mark the start (`CREATE PROCEDURE p() PREPARE …`).
+    private static func mysqlStatementStart(_ words: [String], at i: Int) -> Bool {
+        if i == 0 { return true }
+        if mysqlBodyStarts.contains(words[i - 1]) { return true }
+        // FOR EACH ROW FOLLOWS|PRECEDES other_trigger <statement>
+        if i >= 2, words[i - 2] == "FOLLOWS" || words[i - 2] == "PRECEDES" { return true }
+        if words[0] == "CREATE" || words[0] == "ALTER",
+           words.contains(where: { ["PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"].contains($0) }) {
+            return true
+        }
+        // DECLARE … HANDLER FOR <conditions> <statement>: the condition list
+        // has no end marker the lexer keeps; failing closed, anything after it.
+        if let h = words.firstIndex(of: "HANDLER"), h < i,
+           let f = words[(h + 1)...].firstIndex(of: "FOR"), f < i {
+            return true
+        }
+        return false
+    }
+
+    /// Whether a PL/pgSQL EXECUTE at `i` runs dynamic SQL: a statement of its
+    /// own (`BEGIN`/`THEN`/`ELSE`/`LOOP`/a `;` before it), or the source of
+    /// `RETURN QUERY EXECUTE`, `FOR r IN EXECUTE`, `OPEN c FOR EXECUTE`.
+    private static func plpgsqlExecutePosition(_ words: [String], at i: Int) -> Bool {
+        i == 0 || ["BEGIN", "THEN", "ELSE", "LOOP", "QUERY", "IN", "FOR"].contains(words[i - 1])
+    }
+
     private static func embeddedCode(_ words: [String], dialect: Dialect, inBody: Bool) -> [EmbeddedCode] {
         /// The literal at `i`: adjacent literals concatenate (MySQL), and a
         /// charset introducer (`N'…'`, `_utf8mb4'…'`) is skipped.
@@ -135,9 +170,9 @@ public enum SQLClassifier {
         switch dialect {
         case .mysql:
             // PREPARE name FROM '…' | @var ; EXECUTE IMMEDIATE '…' | @var
-            // (MariaDB) — wherever they are: a CREATE EVENT / TRIGGER /
-            // PROCEDURE body shares its first statement with the CREATE.
-            for (i, w) in words.enumerated() {
+            // (MariaDB) — where a statement can start: PREPARE is a
+            // non-reserved word, so `SELECT prepare FROM t` reads a column.
+            for (i, w) in words.enumerated() where mysqlStatementStart(words, at: i) {
                 var source: Int?
                 if w == "PREPARE", let from = words[(i + 1)...].firstIndex(of: "FROM") { source = from + 1 }
                 if w == "EXECUTE", i + 1 < words.count, words[i + 1] == "IMMEDIATE" { source = i + 2 }
@@ -161,8 +196,9 @@ public enum SQLClassifier {
             }
             // Inside a body, EXECUTE runs a string: a literal is read as
             // SQL, anything else (format(), a variable) can't be seen.
+            // EXECUTE is non-reserved too: only where PL/pgSQL takes one.
             if inBody {
-                for (i, w) in words.enumerated() where w == "EXECUTE" {
+                for (i, w) in words.enumerated() where w == "EXECUTE" && plpgsqlExecutePosition(words, at: i) {
                     if let text = literal(at: i + 1) { out.append(.text(text, asBody: false)) }
                     else { out.append(.hidden("dynamic SQL")) }
                 }
