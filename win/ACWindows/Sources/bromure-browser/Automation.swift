@@ -227,8 +227,40 @@ final class AutomationServer: @unchecked Sendable {
         text = text.replacingOccurrences(of: " \(path) ", with: " \(inner.isEmpty ? "/" : inner) ")
         text = text.replacingOccurrences(of: "(?i)\r\nHost: [^\r\n]+", with: "\r\nHost: 127.0.0.1:9222", options: .regularExpression)
         text = text.replacingOccurrences(of: "(?i)\r\nOrigin: [^\r\n]*", with: "", options: .regularExpression)
+        // A plain request is this connection's only one (each is bridged to a
+        // DevTools connection of its own): Chromium closes after answering,
+        // so a keep-alive client (Node's fetch and WebSocket) opens a new one
+        // for its next request instead of sending it down this bridge.
+        if text.range(of: "(?i)\r\nupgrade: *websocket", options: .regularExpression) == nil {
+            text = text.replacingOccurrences(of: "(?i)\r\nConnection: [^\r\n]*", with: "", options: .regularExpression)
+            text = text.replacingOccurrences(of: "\r\n\r\n", with: "\r\nConnection: close\r\n\r\n",
+                                             range: text.range(of: "\r\n\r\n"))
+        }
         guard write(g, Data(text.utf8)) else { Glibc.close(g); reply(c, 502, ["error": "Failed to send to CDP"]); return }
-        // Bytes both ways (HTTP answers and WebSockets alike).
+        if text.range(of: "(?i)\r\nupgrade: *websocket", options: .regularExpression) == nil {
+            // A plain request: its answer (marked Connection: close, so a
+            // keep-alive client doesn't reuse this socket), then both closed.
+            var buf = [UInt8](repeating: 0, count: 65536)
+            var head = Data(), headDone = false
+            while true {
+                let n = Glibc.read(g, &buf, buf.count)
+                if n <= 0 { break }
+                if headDone { if !write(c, Data(buf[0..<n])) { break }; continue }
+                head.append(contentsOf: buf[0..<n])
+                guard let end = head.range(of: Data("\r\n\r\n".utf8)) else { continue }
+                headDone = true
+                var h = String(decoding: head[head.startIndex..<end.lowerBound], as: UTF8.self)
+                h = h.replacingOccurrences(of: "(?i)\r\nConnection: [^\r\n]*", with: "", options: .regularExpression)
+                var out = Data((h + "\r\nConnection: close\r\n\r\n").utf8)
+                out.append(head[end.upperBound...])
+                if !write(c, out) { break }
+            }
+            if !headDone, !head.isEmpty { _ = write(c, head) }
+            Glibc.close(g)
+            Glibc.close(c)
+            return
+        }
+        // A WebSocket: bytes both ways until either side closes.
         let back = Thread { [self] in pump(from: g, to: c) }
         back.start()
         pump(from: c, to: g)
