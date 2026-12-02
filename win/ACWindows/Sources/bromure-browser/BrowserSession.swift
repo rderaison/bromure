@@ -1,0 +1,286 @@
+import ACWindows
+import CVirtioGPU
+import Foundation
+import Glibc
+import SandboxEngine
+import WinSDK
+
+/// One disposable browser session: a VM from the browser image (a
+/// differencing disk over its base, thrown away after), its own network
+/// (the switch behind the uplink, as a workspace's), the virtio-gpu the
+/// window presents, the guest's input agents, and the claim-time config
+/// config-agent.py waits for (vsock 5000).
+final class BrowserSession: @unchecked Sendable {
+    struct Options {
+        var imageDir: String
+        var runDir: String
+        var width: UInt32 = 1280
+        var height: UInt32 = 800
+        var cpus = 4
+        var memoryMiB = 4096
+        var url: String?
+        var softwareGL = true
+        var virgl = false
+        var verbose = false
+    }
+
+    let options: Options
+    private(set) var machine: HcsMachine?
+    private(set) var gpu: OpaquePointer?
+    private var passt: PasstUplink?
+    private var sw: InterimSwitch?
+    private var port: DgramPort?
+    private let mac = "52:54:00:b0:\(String(format: "%02x:%02x", UInt8.random(in: 0...255), UInt8.random(in: 0...255)))"
+    var window: BrowserWindow?
+    private var configServer: Thread?
+    private var configFD: Int32 = -1
+    private let lock = NSLock()
+    private var pointerFD: Int32 = -1
+    private var inputFD: Int32 = -1
+
+    init(_ options: Options) { self.options = options }
+
+    func log(_ s: String) {
+        let line = "[session] \(s)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+
+    // MARK: Start
+
+    func start() async throws {
+        let fm = FileManager.default
+        let img = options.imageDir
+        for f in ["base.vhdx", "vmlinuz", "initrd.img"] where !fm.fileExists(atPath: img + "/" + f) {
+            throw ValidationErrorText("the browser image has no \(f) in \(img): run `bromure-browser image build`")
+        }
+        try? fm.removeItem(atPath: options.runDir)
+        try fm.createDirectory(atPath: options.runDir, withIntermediateDirectories: true)
+
+        var c = MachineConfig(
+            name: "bromure-browser",
+            kernel: img + "/vmlinuz", initrd: img + "/initrd.img",
+            cmdline: "console=ttyS0 root=LABEL=root rootfstype=ext4 rw net.ifnames=0 quiet",
+            baseImage: img + "/base.vhdx", overlay: options.runDir + "/system.img",
+            vsockCID: 3, runDirectory: options.runDir)
+        c.cpus = options.cpus
+        c.memoryMiB = options.memoryMiB
+        c.serialLog = options.runDir + "/console.log"
+        c.macAddress = mac
+
+        // The network: the uplink behind a switch of our own (its DHCP).
+        let passt = try await PasstUplink.start(PasstUplink.Config(logPath: options.runDir + "/passt.log"))
+        self.passt = passt
+        let sw = InterimSwitch(uplink: passt, mtu: { _ in 1500 })
+        self.sw = sw
+        let (port, peer) = try DgramPort.pair(name: "browser")
+        self.port = port
+        sw.attach(port, mac: mac)
+        c.network = .datagram(peerFD: peer)
+
+        // The claim-time config (config-agent connects to host port 5000).
+        try startConfigServer(path: options.runDir + "/v.sock_5000")
+
+        let vm = HcsMachine(config: c)
+        await vm.setInitrdAdapter { try BrowserBootAdapter.initrd(original: $0, dest: $1) }
+        let entry = String(cString: bvgpu_flexible_iov_json())
+        let entries = try JSONSerialization.jsonObject(with: Data(("{" + entry + "}").utf8)) as! [String: Any]
+        await vm.addEmulatedDevice(entries: entries) { [self] sys in
+            try self.createGPU(system: sys)
+        }
+        machine = vm
+        log("starting the VM")
+        try await vm.start()
+        log("VM running; waiting for the guest's input agents")
+        Task { await self.connectInput() }
+    }
+
+    private func createGPU(system: HcsSystem) throws {
+        var cfg = bvgpu_config(scanouts: 1, width: options.width, height: options.height, enable_virgl: options.virgl ? 1 : 0)
+        var cb = bvgpu_callbacks()
+        cb.context = Unmanaged.passUnretained(self).toOpaque()
+        cb.scanout_changed = { ctx, scanout, damage in
+            let s = Unmanaged<BrowserSession>.fromOpaque(ctx!).takeUnretainedValue()
+            s.window?.scanoutChanged(scanout: scanout, damage: damage)
+        }
+        cb.cursor_changed = { ctx, scanout, x, y, image, hx, hy in
+            let s = Unmanaged<BrowserSession>.fromOpaque(ctx!).takeUnretainedValue()
+            s.window?.cursorChanged(image: image, hotX: hx, hotY: hy)
+        }
+        cb.log = { ctx, line in
+            let s = Unmanaged<BrowserSession>.fromOpaque(ctx!).takeUnretainedValue()
+            s.log("gpu: " + String(cString: line!))
+        }
+        var err = [CChar](repeating: 0, count: 256)
+        let h = try system.rawHandle()
+        guard let g = bvgpu_create(UnsafeMutableRawPointer(h), &cfg, &cb, &err, Int32(err.count)) else {
+            throw ValidationErrorText("virtio-gpu: " + String(cString: err))
+        }
+        gpu = g
+    }
+
+    // MARK: Config
+
+    private func configJSON() -> Data {
+        var cfg: [String: Any] = [
+            "currentTime": Int(Date().timeIntervalSince1970),
+            "fileTransfer": false,
+            "webcam": false,
+            "displayScale": 1,
+        ]
+        cfg["graphicsBackend"] = options.virgl ? "virgl" : "software"
+        if let url = options.url { cfg["chromeURL"] = url }
+        return (try? JSONSerialization.data(withJSONObject: cfg)) ?? Data("{}".utf8)
+    }
+
+    /// Serves config-agent's one request: a length-prefixed JSON object.
+    private func startConfigServer(path: String) throws {
+        try? FileManager.default.removeItem(atPath: path)
+        let fd = Glibc.socket(Glibc.AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        guard fd >= 0 else { throw ValidationErrorText("config socket: errno \(errno)") }
+        var addr = Glibc.sockaddr_un()
+        addr.sun_family = sa_family_t(Glibc.AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { throw ValidationErrorText("socket path too long: \(path)") }
+        withUnsafeMutableBytes(of: &addr.sun_path) { p in p.copyBytes(from: bytes); p[bytes.count] = 0 }
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: Glibc.sockaddr.self, capacity: 1) { Glibc.bind(fd, $0, socklen_t(MemoryLayout<Glibc.sockaddr_un>.size)) }
+        }
+        guard rc == 0, Glibc.listen(fd, 4) == 0 else { throw ValidationErrorText("config socket bind: errno \(errno)") }
+        configFD = fd
+        let t = Thread { [self] in
+            while true {
+                let c = Glibc.accept(fd, nil, nil)
+                if c < 0 { return }
+                let body = configJSON()
+                var len = UInt32(body.count).bigEndian
+                var msg = Data(bytes: &len, count: 4)
+                msg.append(body)
+                msg.withUnsafeBytes { p in _ = Glibc.write(c, p.baseAddress, p.count) }
+                var ok = [UInt8](repeating: 0, count: 8)
+                let n = Glibc.read(c, &ok, ok.count)
+                log("config delivered (\(body.count) bytes); guest said \(n > 0 ? String(decoding: ok[0..<n], as: UTF8.self) : "nothing")")
+                Glibc.close(c)
+            }
+        }
+        t.name = "config-server"
+        t.start()
+        configServer = t
+    }
+
+    // MARK: Input
+
+    /// Connects to the guest's pointer (5821) and keyboard (5822) agents,
+    /// retrying while the guest boots.
+    private func connectInput() async {
+        guard machine != nil else { return }
+        for attempt in 0..<600 {
+            let rid = (try? String(contentsOfFile: options.runDir + "/hcs.runtime-id", encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let rid {
+                if lock.withLock({ pointerFD }) < 0 {
+                    let fd = HvSocket.connect(vm: rid, port: 5821, timeoutMs: 1000)
+                    if fd >= 0 { lock.withLock { pointerFD = fd }; log("pointer agent connected") }
+                }
+                if lock.withLock({ inputFD }) < 0 {
+                    let fd = HvSocket.connect(vm: rid, port: 5822, timeoutMs: 1000)
+                    if fd >= 0 { lock.withLock { inputFD = fd }; log("keyboard agent connected") }
+                }
+            }
+            if lock.withLock({ pointerFD >= 0 && inputFD >= 0 }) { return }
+            if attempt % 30 == 29 { log("still waiting for the input agents (\(attempt + 1)s)") }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private func send(_ fdKey: KeyPath<BrowserSession, Int32>, _ line: String) {
+        lock.lock()
+        let fd = self[keyPath: fdKey]
+        lock.unlock()
+        guard fd >= 0 else { return }
+        let bytes = Array(line.utf8)
+        let n = bytes.withUnsafeBytes { Glibc.write(fd, $0.baseAddress, $0.count) }
+        if n < 0 {
+            lock.lock()
+            if fdKey == \BrowserSession.pointerFD { pointerFD = -1 } else { inputFD = -1 }
+            lock.unlock()
+            Glibc.close(fd)
+            Task { await self.connectInput() }
+        }
+    }
+
+    func pointer(x: Double, y: Double, buttons: Int) {
+        send(\.pointerFD, String(format: "{\"x\":%.6f,\"y\":%.6f,\"buttons\":%d}\n", x, y, buttons))
+    }
+
+    func key(_ code: Int, down: Bool) { send(\.inputFD, "\(down ? "d" : "u") \(code)\n") }
+    func wheel(dy: Int, dx: Int) { send(\.inputFD, "w \(dy) \(dx)\n") }
+    func releaseKeys() { send(\.inputFD, "r\n") }
+
+    /// Types `text` (ASCII letters, digits, a few symbols) as key presses, for tests.
+    func type(_ text: String) {
+        let row1 = Array("1234567890"), keys1 = Array(2...11)
+        let letters: [Character: Int] = ["q": 16, "w": 17, "e": 18, "r": 19, "t": 20, "y": 21, "u": 22, "i": 23, "o": 24,
+                                         "p": 25, "a": 30, "s": 31, "d": 32, "f": 33, "g": 34, "h": 35, "j": 36, "k": 37,
+                                         "l": 38, "z": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49, "m": 50,
+                                         ".": 52, "/": 53, " ": 57, "-": 12, "\n": 28]
+        for ch in text {
+            var code: Int?
+            var shift = false
+            if let i = row1.firstIndex(of: ch) { code = keys1[i] }
+            else if let c = letters[Character(ch.lowercased())] { code = c; shift = ch.isUppercase }
+            else if ch == ":" { code = 39; shift = true }
+            guard let code else { continue }
+            if shift { key(42, down: true) }
+            key(code, down: true)
+            key(code, down: false)
+            if shift { key(42, down: false) }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+    }
+
+    func resize(width: UInt32, height: UInt32) {
+        guard let gpu, width >= 320, height >= 200 else { return }
+        bvgpu_set_display(gpu, 0, width & ~7, height, 1)
+    }
+
+    /// The scanout as a BMP (diagnostics), and the device's counters.
+    func snapshot(to path: String) {
+        guard let gpu else { return }
+        var st = bvgpu_stats()
+        bvgpu_get_stats(gpu, &st)
+        log("gpu stats: status \(st.status) features \(String(st.features_low, radix: 16)) commands \(st.commands) transfers \(st.transfers) (\(st.transfer_bytes / 1024) KiB) flushes \(st.flushes) interrupts \(st.interrupts) errors \(st.errors)")
+        var pixels: UnsafePointer<UInt8>?
+        var w: UInt32 = 0, h: UInt32 = 0, stride: UInt32 = 0
+        let shown = bvgpu_lock_scanout(gpu, 0, &pixels, &w, &h, &stride) != 0
+        defer { bvgpu_unlock_scanout(gpu, 0) }
+        guard shown, let pixels else { log("snapshot: the scanout shows nothing"); return }
+        var d = Data()
+        func le32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        func le16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        let size = w * h * 4
+        d.append(contentsOf: [0x42, 0x4d]); le32(54 + size); le32(0); le32(54)
+        le32(40); le32(w); le32(UInt32(bitPattern: -Int32(h))); le16(1); le16(32); le32(0); le32(size); le32(2835); le32(2835); le32(0); le32(0)
+        for y in 0..<Int(h) { d.append(pixels + y * Int(stride), count: Int(w) * 4) }
+        try? d.write(to: URL(fileURLWithPath: path))
+        log("snapshot: \(w)x\(h) to \(path)")
+    }
+
+    // MARK: Stop
+
+    func stop() async {
+        if let vm = machine { _ = await vm.stop(timeout: .seconds(10)) }
+        if let gpu { bvgpu_destroy(gpu) }
+        gpu = nil
+        if configFD >= 0 { Glibc.close(configFD); configFD = -1 }
+        sw?.detach(mac: mac)
+        port?.close()
+        sw?.stop()
+        await passt?.close()
+        try? FileManager.default.removeItem(atPath: options.runDir + "/system.vhdx")
+    }
+}
+
+struct ValidationErrorText: Error, CustomStringConvertible {
+    let description: String
+    init(_ d: String) { description = d }
+}

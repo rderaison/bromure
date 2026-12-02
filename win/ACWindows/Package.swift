@@ -141,6 +141,23 @@ let package = Package(
         // A quick check of the POSIX layer on its own.
         .executableTarget(name: "winposix-selftest", dependencies: ["WinPOSIX", "CWinPlatform"],
                           swiftSettings: serverDefines),
+        // The browser's virtio-gpu, emulated in-process over HDV (see the header).
+        .target(name: "CVirtioGPU",
+                cSettings: [.define("_CRT_SECURE_NO_WARNINGS")],
+                linkerSettings: [.linkedLibrary("vmdevicehost"), .linkedLibrary("computecore"), .linkedLibrary("opengl32"),
+                                 .linkedLibrary("gdi32"), .linkedLibrary("user32")]),
+        // The Bromure (web) browser on Windows: its image bake and sessions.
+        .executableTarget(
+            name: "bromure-browser",
+            dependencies: [
+                "ACWindows",
+                "CVirtioGPU",
+                "WinPOSIX",
+                "CACLinuxShims",
+                "SandboxEngine",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ],
+            swiftSettings: serverDefines),
         .executableTarget(
             name: "bromure-ac",
             dependencies: [

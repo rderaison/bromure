@@ -30,7 +30,16 @@ UBUNTU_RELEASE="${5:-noble}"
 BUILD_MODE="${6:-user}"
 CURSOR_SIZE=$((DISPLAY_SCALE * 24))
 
-UBUNTU_MIRROR="${UBUNTU_MIRROR:-http://ports.ubuntu.com/ubuntu-ports}"
+# The target's architecture and disk. macOS (and the arm64 publish job)
+# keep the defaults; the Windows build (HCS) bakes amd64 onto the
+# installer VM's second SCSI disk. Ubuntu's amd64 packages live on
+# archive.ubuntu.com, every other architecture on ports.ubuntu.com.
+DEB_ARCH="${DEB_ARCH:-arm64}"
+TARGET_DISK="${TARGET_DISK:-/dev/vda}"
+case "$DEB_ARCH" in
+    amd64|i386) UBUNTU_MIRROR="${UBUNTU_MIRROR:-http://archive.ubuntu.com/ubuntu}" ;;
+    *)          UBUNTU_MIRROR="${UBUNTU_MIRROR:-http://ports.ubuntu.com/ubuntu-ports}" ;;
+esac
 
 # Parse layout:variant format (e.g. "ch:fr" → layout="ch", variant="fr")
 case "$KB_LAYOUT_SPEC" in
@@ -120,11 +129,20 @@ fi
 # straight to the listener; must not recurse through the proxy).
 NET_PROBE="http://dl-cdn.alpinelinux.org/alpine/"
 [ -n "$PROXIED" ] && NET_PROBE="$ALPINE_REPO_BASE/alpine/"
+# wget in the Alpine installer; an Ubuntu installer (the Windows build)
+# may have only curl.
+net_probe() {
+    if command -v wget >/dev/null 2>&1; then
+        http_proxy= https_proxy= wget -q -O /dev/null --spider "$NET_PROBE" 2>/dev/null
+    else
+        http_proxy= https_proxy= curl -fsS -o /dev/null --max-time 5 "$NET_PROBE" 2>/dev/null
+    fi
+}
 for i in $(seq 1 30); do
-    http_proxy= https_proxy= wget -q -O /dev/null --spider "$NET_PROBE" 2>/dev/null && break
+    net_probe && break
     sleep 1
 done
-http_proxy= https_proxy= wget -q -O /dev/null --spider "$NET_PROBE" 2>/dev/null || {
+net_probe || {
     echo "SANDBOX_SETUP_FAILED: no network connectivity — check your internet connection"
     exit 1
 }
@@ -138,11 +156,28 @@ http_proxy= https_proxy= wget -q -O /dev/null --spider "$NET_PROBE" 2>/dev/null 
 # and busybox wget's proxy/TLS support isn't dependable.
 # ---------------------------------------------------------------------------
 
+# The installer's own packages: apk in the Alpine netboot installer;
+# apt-get where the installer is an Ubuntu VM (the Windows build).
+installer_add() {
+    if command -v apk >/dev/null 2>&1; then
+        apk add "$@"
+    else
+        _debs=""
+        for _p in "$@"; do
+            case "$_p" in xz) _p=xz-utils ;; esac
+            _debs="$_debs $_p"
+        done
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $_debs             || { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $_debs; }
+    fi
+}
+
 modprobe ext4
-retry apk add e2fsprogs wget ca-certificates debootstrap tar xz zstd
-mkfs.ext4 -q -F /dev/vda
+retry installer_add e2fsprogs wget ca-certificates debootstrap tar xz zstd
+# Labelled: a boot that doesn't see the disk as vda (Hyper-V's SCSI) finds
+# its root by label.
+mkfs.ext4 -q -F -L root "$TARGET_DISK"
 mkdir -p /mnt
-mount -t ext4 /dev/vda /mnt
+mount -t ext4 "$TARGET_DISK" /mnt
 
 # ---------------------------------------------------------------------------
 # debootstrap Ubuntu onto the target disk. Whole-disk ext4, no partition
@@ -153,7 +188,7 @@ mount -t ext4 /dev/vda /mnt
 
 echo "SANDBOX_STEP_START:Installing Ubuntu base system"
 retry debootstrap \
-    --arch=arm64 \
+    --arch="$DEB_ARCH" \
     --variant=minbase \
     --include=ca-certificates,curl,gnupg,locales,tzdata \
     --components=main,universe \
@@ -185,6 +220,7 @@ mkdir -p /mnt/tmp
     echo "BROMURE_PROXY=$([ -n "$PROXIED" ] && echo "$ALPINE_REPO_BASE")"
     echo "LOCALE=$LOCALE"
     echo "BUILD_MODE=$BUILD_MODE"
+    echo "DEB_ARCH=$DEB_ARCH"
 } > /mnt/tmp/bromure-build.env
 
 # Bind-mount for chroot. The netboot's /dev is a bare devtmpfs from the
@@ -358,7 +394,7 @@ log "adding xtradeb PPA (native Chromium debs)"
 install -d -m 0755 /etc/apt/keyrings
 retry sh -c 'curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x5301FA4FD93244FBC6F6149982BB6851C64F6880" \
     | gpg --dearmor > /etc/apt/keyrings/xtradeb.gpg'
-echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/xtradeb.gpg] https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) main" \
+echo "deb [arch=$DEB_ARCH signed-by=/etc/apt/keyrings/xtradeb.gpg] https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) main" \
     > /etc/apt/sources.list.d/xtradeb.list
 cat > /etc/apt/preferences.d/xtradeb <<'EOP'
 Package: *
@@ -560,7 +596,11 @@ systemctl enable bromure-onboot.service bromure-config-agent.service \
 # initramfs: make sure the virtio boot path is present, then rebuild.
 # ---------------------------------------------------------------------------
 
-for m in virtio_blk virtio_pci virtio_console ext4; do
+# amd64 also boots under Hyper-V (the Windows host): its SCSI disk and
+# VMBus in the initramfs too.
+_initramfs_modules="virtio_blk virtio_pci virtio_console ext4"
+[ "$DEB_ARCH" = amd64 ] && _initramfs_modules="$_initramfs_modules hv_vmbus hv_storvsc"
+for m in $_initramfs_modules; do
     grep -qx "$m" /etc/initramfs-tools/modules 2>/dev/null || echo "$m" >> /etc/initramfs-tools/modules
 done
 update-initramfs -u -k "$KVER" || update-initramfs -c -k "$KVER"
@@ -579,45 +619,52 @@ update-initramfs -u -k "$KVER" || update-initramfs -c -k "$KVER"
 # copied a prebuilt .ko in rather than building in place.)
 # ---------------------------------------------------------------------------
 
-log "building v4l2loopback (dkms)"
-V4L2_OK=true
-# zstd: this kernel's modules are all .ko.zst, and dkms 3.x shells out
-# to the `zstd` CLI to compress what it builds. Without it the install
-# silently produces no usable module ("zstd: command not found", then an
-# empty updates/dkms). It's a build-time tool only — modprobe/kmod
-# decompress zstd modules on their own — so it's purged with the rest of
-# the toolchain below.
-apt-get install -y -q --no-install-recommends \
-    dkms "linux-headers-$KVER" gcc make zstd || V4L2_OK=false
-if [ "$V4L2_OK" = "true" ]; then
-    apt-get install -y -q --no-install-recommends v4l2loopback-dkms || V4L2_OK=false
-fi
-V4L2_KO=$(ls "/lib/modules/$KVER/updates/dkms/v4l2loopback.ko"* 2>/dev/null | head -1)
-if [ -n "$V4L2_KO" ]; then
-    cp "$V4L2_KO" "/tmp/v4l2loopback.ko.stash"
+# Some kernels ship it already (Ubuntu's amd64 modules-extra): then
+# there's nothing to build (and dkms would refuse to replace it).
+if find "/lib/modules/$KVER/kernel" -name 'v4l2loopback.ko*' 2>/dev/null | grep -q .; then
+    log "v4l2loopback ships with $KVER"
     log "V4L2LOOPBACK_INSTALLED_OK"
 else
-    V4L2_OK=false
-    log "warning: v4l2loopback module missing — webcam sharing will not work"
+    log "building v4l2loopback (dkms)"
+    V4L2_OK=true
+    # zstd: this kernel's modules are all .ko.zst, and dkms 3.x shells out
+    # to the `zstd` CLI to compress what it builds. Without it the install
+    # silently produces no usable module ("zstd: command not found", then an
+    # empty updates/dkms). It's a build-time tool only — modprobe/kmod
+    # decompress zstd modules on their own — so it's purged with the rest of
+    # the toolchain below.
+    apt-get install -y -q --no-install-recommends \
+        dkms "linux-headers-$KVER" gcc make zstd || V4L2_OK=false
+    if [ "$V4L2_OK" = "true" ]; then
+        apt-get install -y -q --no-install-recommends v4l2loopback-dkms || V4L2_OK=false
+    fi
+    V4L2_KO=$(ls "/lib/modules/$KVER/updates/dkms/v4l2loopback.ko"* 2>/dev/null | head -1)
+    if [ -n "$V4L2_KO" ]; then
+        cp "$V4L2_KO" "/tmp/v4l2loopback.ko.stash"
+        log "V4L2LOOPBACK_INSTALLED_OK"
+    else
+        V4L2_OK=false
+        log "warning: v4l2loopback module missing — webcam sharing will not work"
+    fi
+    if [ "$BUILD_MODE" = "foss" ] && [ "$V4L2_OK" != "true" ]; then
+        fail "v4l2loopback dkms build failed for $KVER — a distribution build must not degrade"
+    fi
+    apt-get purge -y -q "linux-headers-*" gcc make dkms v4l2loopback-dkms zstd >/dev/null 2>&1 || true
+    apt-get autoremove -y -q >/dev/null 2>&1 || true
+    # Restore the stashed module now that the toolchain (and the dkms
+    # bookkeeping that would delete it) is gone. Gzip it so it matches how
+    # depmod/modprobe expect compressed modules on Ubuntu and to save space.
+    if [ -f /tmp/v4l2loopback.ko.stash ]; then
+        mkdir -p "/lib/modules/$KVER/updates"
+        case "$V4L2_KO" in
+            *.zst) cp /tmp/v4l2loopback.ko.stash "/lib/modules/$KVER/updates/v4l2loopback.ko.zst" ;;
+            *.gz)  cp /tmp/v4l2loopback.ko.stash "/lib/modules/$KVER/updates/v4l2loopback.ko.gz" ;;
+            *)     cp /tmp/v4l2loopback.ko.stash "/lib/modules/$KVER/updates/v4l2loopback.ko" ;;
+        esac
+        rm -f /tmp/v4l2loopback.ko.stash
+    fi
+    depmod "$KVER"
 fi
-if [ "$BUILD_MODE" = "foss" ] && [ "$V4L2_OK" != "true" ]; then
-    fail "v4l2loopback dkms build failed for $KVER — a distribution build must not degrade"
-fi
-apt-get purge -y -q "linux-headers-*" gcc make dkms v4l2loopback-dkms zstd >/dev/null 2>&1 || true
-apt-get autoremove -y -q >/dev/null 2>&1 || true
-# Restore the stashed module now that the toolchain (and the dkms
-# bookkeeping that would delete it) is gone. Gzip it so it matches how
-# depmod/modprobe expect compressed modules on Ubuntu and to save space.
-if [ -f /tmp/v4l2loopback.ko.stash ]; then
-    mkdir -p "/lib/modules/$KVER/updates"
-    case "$V4L2_KO" in
-        *.zst) cp /tmp/v4l2loopback.ko.stash "/lib/modules/$KVER/updates/v4l2loopback.ko.zst" ;;
-        *.gz)  cp /tmp/v4l2loopback.ko.stash "/lib/modules/$KVER/updates/v4l2loopback.ko.gz" ;;
-        *)     cp /tmp/v4l2loopback.ko.stash "/lib/modules/$KVER/updates/v4l2loopback.ko" ;;
-    esac
-    rm -f /tmp/v4l2loopback.ko.stash
-fi
-depmod "$KVER"
 
 # ---------------------------------------------------------------------------
 # Image slimming. The guest is a single-purpose disposable browser VM, so
@@ -703,6 +750,8 @@ install_config configs/sysctl-warp.conf    /mnt/etc/sysctl.d/warp.conf
 # Network
 install_config configs/network-interfaces /mnt/etc/network/interfaces
 install_config configs/fstab              /mnt/etc/fstab
+# A root not on vda (the Windows build's SCSI disk) by its label.
+[ "$TARGET_DISK" = /dev/vda ] || sed -i 's|^/dev/vda |LABEL=root |' /mnt/etc/fstab
 # Pin the virtio NIC to eth0 regardless of the booting app's cmdline
 # (net.ifnames=0 or not) — see the .link file's header.
 mkdir -p /mnt/etc/systemd/network
@@ -995,7 +1044,7 @@ install_config configs/com.bromure.trace.json \
 echo "SANDBOX_STEP_START:Downloading popular domains list"
 TRANCO_URL="https://tranco-list.eu/top-1m.csv.zip"
 TRANCO_ZIP="/tmp/tranco-top-1m.csv.zip"
-apk add unzip || true
+installer_add unzip || true
 if wget -q -O "$TRANCO_ZIP" "$TRANCO_URL"; then
     unzip -o -q "$TRANCO_ZIP" -d /tmp/
     # Extract top 10,000 domains (CSV format: rank,domain), build JSON array

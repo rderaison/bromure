@@ -1,9 +1,10 @@
 #!/bin/sh
-# Run as root in Ubuntu ARM64. System Mesa remains the software fallback.
+# Run as root in Ubuntu (arm64 for macOS, amd64 for Windows). System Mesa
+# remains the software fallback.
 set -eu
 assets=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 [ "$(id -u)" = 0 ]
-[ "$(dpkg --print-architecture)" = arm64 ]
+case "$(dpkg --print-architecture)" in arm64|amd64) ;; *) exit 1 ;; esac
 export DEBIAN_FRONTEND=noninteractive
 apt-get install -y -q --no-install-recommends build-essential pkg-config python3-venv flex bison \
     libdrm-dev libexpat1-dev libx11-dev libxext-dev libxfixes-dev libxcb-dri3-dev \
@@ -35,7 +36,8 @@ ninja -C "$build/build" -j "${BROMURE_GPU_BUILD_JOBS:-6}"
 meson install --no-rebuild -C "$build/build"
 facade=/opt/bromure/chromium-vaapi
 mkdir -p "$facade/licenses"
-cp -L /usr/lib/aarch64-linux-gnu/libva.so.2 "$facade/libbromure-va.so.2"
+multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+cp -L "/usr/lib/$multiarch/libva.so.2" "$facade/libbromure-va.so.2"
 patchelf --set-soname libbromure-va.so.2 "$facade/libbromure-va.so.2"
 cc -shared -fPIC -O2 -Wall -Wextra -Werror "$assets/chromium-virgl-vaapi.c" \
     -o "$facade/libva.so.2" -Wl,-soname,libva.so.2 -Wl,--no-as-needed \

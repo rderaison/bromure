@@ -139,6 +139,10 @@ public final class HcsSystem: @unchecked Sendable {
         return HcsSystem(id: id, handle: system)
     }
 
+    /// The handle, for APIs that take one directly (HDV's device host).
+    // @port-skip linux-only: windows-only: HCS handle
+    public func rawHandle() throws -> HCS_SYSTEM { try current() }
+
     // @port-skip linux-only: windows-only: HCS handle
     private func current() throws -> HCS_SYSTEM {
         lock.lock()

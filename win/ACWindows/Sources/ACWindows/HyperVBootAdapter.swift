@@ -103,6 +103,16 @@ enum HyperVBootAdapter {
         cp /bromure-hv/bromure-hv-shares.service /bromure-hv/bromure-hv-net.service /run/systemd/system/
         ln -sf ../bromure-hv-shares.service /run/systemd/system/local-fs.target.wants/bromure-hv-shares.service
         ln -sf ../bromure-hv-net.service /run/systemd/system/sysinit.target.wants/bromure-hv-net.service
+        # More units an appended archive brings (BrowserBootAdapter's input agent).
+        if [ -d /bromure-hv/units ]; then
+            mkdir -p /run/systemd/system/multi-user.target.wants
+            for u in /bromure-hv/units/*.service; do
+                [ -e "$u" ] || continue
+                cp "$u" /run/systemd/system/
+                ln -sf "../${u##*/}" "/run/systemd/system/multi-user.target.wants/${u##*/}"
+            done
+            cp /bromure-hv/*.py /run/bromure-hv/ 2>/dev/null
+        fi
         # A bake's postinstall boot (bromure.postinstall): its target and
         # service; the image's own machine-id kept (systemd would commit a
         # new one into the image every workspace starts from) and a
@@ -272,9 +282,31 @@ enum HyperVBootAdapter {
             while [ $i -lt 90 ] && ! ip -4 -o addr show dev eth0 2>/dev/null | grep -q 'inet '; do sleep 1; i=$((i + 1)); done
             root=$(findmnt -no SOURCE /)
             dev=$(echo "$root" | sed 's/[0-9]*$//')
-            BROMURE_POSTINSTALL_LIVE=1 TARGET_DEV="$dev" ALPINE_REPO_BASE="$repo" sh /tmp/setup/postinstall.sh
-            rc=$?
-            [ $rc -eq 0 ] || echo "SANDBOX_POSTINSTALL_FAILED: postinstall.sh exited $rc"
+            setup_args=""
+            for arg in $(cat /proc/cmdline); do
+                case "$arg" in bromure.setup=*) setup_args=$(echo "${arg#bromure.setup=}" | tr ',' ' ') ;; esac
+            done
+            if [ -n "$setup_args" ]; then
+                # A browser image bake (BrowserImageBake): this image is
+                # the installer, and setup.sh builds the new image on the
+                # disk that isn't this boot's root (its console markers,
+                # SANDBOX_SETUP_DONE, are what the host waits for).
+                target=""
+                for d in /dev/sd?; do [ "$d" = "$dev" ] || { target=$d; break; }; done
+                if [ -z "$target" ]; then
+                    echo "SANDBOX_SETUP_FAILED: no target disk"
+                    rc=1
+                else
+                    echo "bromure-hv: setup.sh $setup_args onto $target"
+                    TARGET_DISK="$target" DEB_ARCH=amd64 ALPINE_REPO_BASE="$repo" sh /tmp/setup/setup.sh $setup_args
+                    rc=$?
+                    [ $rc -eq 0 ] || echo "SANDBOX_SETUP_FAILED: setup.sh exited $rc"
+                fi
+            else
+                BROMURE_POSTINSTALL_LIVE=1 TARGET_DEV="$dev" ALPINE_REPO_BASE="$repo" sh /tmp/setup/postinstall.sh
+                rc=$?
+                [ $rc -eq 0 ] || echo "SANDBOX_POSTINSTALL_FAILED: postinstall.sh exited $rc"
+            fi
             # The image's machine-id back, past the copy systemd mounted on
             # /etc/machine-id, and this boot's journal directory gone.
             if [ -e /run/bromure-hv/machine-id.orig ]; then

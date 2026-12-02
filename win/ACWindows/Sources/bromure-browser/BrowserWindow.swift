@@ -1,0 +1,260 @@
+import CVirtioGPU
+import Foundation
+import WinSDK
+
+/// The session's window: presents the virtio-gpu's scanout (GDI blit of the
+/// device's BGRA copy) and sends the mouse, keyboard and wheel to the guest.
+/// It owns a thread of its own with the window's message loop.
+final class BrowserWindow: @unchecked Sendable {
+    private weak var session: BrowserSession?
+    private var hwnd: HWND?
+    private var thread: Thread?
+    private var buttons = 0
+    private var cursor: HCURSOR?
+    private var pendingResize: (UInt32, UInt32)?
+    private let title: String
+    private let initialWidth: Int32, initialHeight: Int32
+    private var closed: (() -> Void)?
+    fileprivate static var current: BrowserWindow?
+
+    init(session: BrowserSession, title: String, width: UInt32, height: UInt32, onClose: @escaping () -> Void) {
+        self.session = session
+        self.title = title
+        self.initialWidth = Int32(width)
+        self.initialHeight = Int32(height)
+        self.closed = onClose
+    }
+
+    func show() {
+        let t = Thread { [self] in run() }
+        t.name = "browser-window"
+        t.start()
+        thread = t
+    }
+
+    // MARK: From the device (worker thread)
+
+    func scanoutChanged(scanout: UInt32, damage: bvgpu_rect) {
+        guard scanout == 0, let hwnd else { return }
+        InvalidateRect(hwnd, nil, false)
+    }
+
+    func cursorChanged(image: UnsafePointer<UInt8>?, hotX: UInt32, hotY: UInt32) {
+        guard let image, let hwnd else { return }
+        // A 64x64 BGRA cursor: an icon from a 32-bit DIB with alpha.
+        var bi = BITMAPV5HEADER()
+        bi.bV5Size = DWORD(MemoryLayout<BITMAPV5HEADER>.size)
+        bi.bV5Width = 64
+        bi.bV5Height = -64
+        bi.bV5Planes = 1
+        bi.bV5BitCount = 32
+        bi.bV5Compression = DWORD(BI_BITFIELDS)
+        bi.bV5RedMask = 0x00ff_0000
+        bi.bV5GreenMask = 0x0000_ff00
+        bi.bV5BlueMask = 0x0000_00ff
+        bi.bV5AlphaMask = 0xff00_0000
+        var bits: UnsafeMutableRawPointer?
+        let dc = GetDC(nil)
+        let color = withUnsafePointer(to: &bi) {
+            $0.withMemoryRebound(to: BITMAPINFO.self, capacity: 1) { CreateDIBSection(dc, $0, UINT(DIB_RGB_COLORS), &bits, nil, 0) }
+        }
+        ReleaseDC(nil, dc)
+        guard let color, let bits else { return }
+        memcpy(bits, image, 64 * 64 * 4)
+        let mask = CreateBitmap(64, 64, 1, 1, nil)
+        var info = ICONINFO(fIcon: false, xHotspot: DWORD(hotX), yHotspot: DWORD(hotY), hbmMask: mask, hbmColor: color)
+        let icon = CreateIconIndirect(&info)
+        DeleteObject(color)
+        DeleteObject(mask)
+        let old = cursor
+        cursor = icon
+        if old != nil { DestroyIcon(old) }
+        // Applied by the window's thread on its next WM_SETCURSOR.
+        PostMessageW(hwnd, UINT(WM_SETCURSOR), WPARAM(UInt(bitPattern: Int(bitPattern: hwnd))), LPARAM(HTCLIENT))
+    }
+
+    // MARK: Window thread
+
+    private func run() {
+        BrowserWindow.current = self
+        let instance = GetModuleHandleW(nil)
+        let className = Array("BromureBrowserWindow".utf16) + [0]
+        className.withUnsafeBufferPointer { cls in
+            var wc = WNDCLASSEXW()
+            wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
+            wc.style = UINT(CS_HREDRAW | CS_VREDRAW)
+            wc.lpfnWndProc = { hwnd, msg, wp, lp in
+                BrowserWindow.current?.handle(hwnd!, msg, wp, lp) ?? DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            wc.hInstance = instance
+            wc.hCursor = LoadCursorW(nil, UnsafePointer<WCHAR>(bitPattern: 32512))  // IDC_ARROW
+            wc.lpszClassName = cls.baseAddress
+            RegisterClassExW(&wc)
+            // A client area of the initial size.
+            var r = RECT(left: 0, top: 0, right: initialWidth, bottom: initialHeight)
+            let style = DWORD(WS_OVERLAPPEDWINDOW)
+            AdjustWindowRect(&r, style, false)
+            let t = Array(title.utf16) + [0]
+            hwnd = t.withUnsafeBufferPointer { tp in
+                CreateWindowExW(0, cls.baseAddress, tp.baseAddress, style, CW_USEDEFAULT, CW_USEDEFAULT,
+                                r.right - r.left, r.bottom - r.top, nil, nil, instance, nil)
+            }
+        }
+        guard let hwnd else { return }
+        ShowWindow(hwnd, SW_SHOW)
+        UpdateWindow(hwnd)
+        var msg = MSG()
+        while GetMessageW(&msg, nil, 0, 0) {
+            TranslateMessage(&msg)
+            DispatchMessageW(&msg)
+        }
+    }
+
+    private func clientSize() -> (Int32, Int32) {
+        var r = RECT()
+        GetClientRect(hwnd, &r)
+        return (r.right - r.left, r.bottom - r.top)
+    }
+
+    private func handle(_ hwnd: HWND, _ msg: UINT, _ wp: WPARAM, _ lp: LPARAM) -> LRESULT {
+        switch Int32(msg) {
+        case WM_PAINT:
+            paint(hwnd)
+            return 0
+        case WM_ERASEBKGND:
+            return 1
+        case WM_SIZE:
+            let w = UInt32(lp & 0xffff), h = UInt32((lp >> 16) & 0xffff)
+            if w > 0 && h > 0 {
+                pendingResize = (w, h)
+                SetTimer(hwnd, 1, 250, nil)
+            }
+            return 0
+        case WM_TIMER:
+            KillTimer(hwnd, 1)
+            if let (w, h) = pendingResize { session?.resize(width: w, height: h) }
+            pendingResize = nil
+            return 0
+        case WM_SETCURSOR:
+            if (lp & 0xffff) == HTCLIENT, let cursor {
+                SetCursor(cursor)
+                return 1
+            }
+        case WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP:
+            var b = 0
+            if wp & WPARAM(MK_LBUTTON) != 0 { b |= 1 }
+            if wp & WPARAM(MK_RBUTTON) != 0 { b |= 2 }
+            if wp & WPARAM(MK_MBUTTON) != 0 { b |= 4 }
+            if b != 0 && buttons == 0 { SetCapture(hwnd) }
+            if b == 0 && buttons != 0 { ReleaseCapture() }
+            buttons = b
+            let x = Int16(truncatingIfNeeded: lp & 0xffff), y = Int16(truncatingIfNeeded: (lp >> 16) & 0xffff)
+            let (w, h) = clientSize()
+            if w > 0 && h > 0 {
+                session?.pointer(x: Double(x) / Double(max(1, w - 1)), y: Double(y) / Double(max(1, h - 1)), buttons: b)
+            }
+            return 0
+        case WM_MOUSEWHEEL:
+            let d = Int16(truncatingIfNeeded: (wp >> 16) & 0xffff)
+            session?.wheel(dy: Int(d), dx: 0)
+            return 0
+        case WM_MOUSEHWHEEL:
+            let d = Int16(truncatingIfNeeded: (wp >> 16) & 0xffff)
+            session?.wheel(dy: 0, dx: Int(d))
+            return 0
+        case WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP:
+            let down = msg == UINT(WM_KEYDOWN) || msg == UINT(WM_SYSKEYDOWN)
+            let scan = Int((lp >> 16) & 0xff), extended = (lp >> 24) & 1 != 0
+            if let code = Self.linuxKey(scan: scan, extended: extended, vk: Int(wp)) {
+                session?.key(code, down: down)
+            }
+            return 0  // keep Alt/F10 from opening the window menu
+        case WM_KILLFOCUS:
+            session?.releaseKeys()
+            return 0
+        case WM_CLOSE:
+            DestroyWindow(hwnd)
+            return 0
+        case WM_DESTROY:
+            closed?()
+            closed = nil
+            PostQuitMessage(0)
+            return 0
+        default:
+            break
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp)
+    }
+
+    private func paint(_ hwnd: HWND) {
+        var ps = PAINTSTRUCT()
+        let dc = BeginPaint(hwnd, &ps)
+        defer { EndPaint(hwnd, &ps) }
+        let (cw, ch) = clientSize()
+        guard let gpu = session?.gpu else {
+            FillRect(dc, &ps.rcPaint, HBRUSH(OpaquePointer(GetStockObject(BLACK_BRUSH))))
+            return
+        }
+        var pixels: UnsafePointer<UInt8>?
+        var w: UInt32 = 0, h: UInt32 = 0, stride: UInt32 = 0
+        let shown = bvgpu_lock_scanout(gpu, 0, &pixels, &w, &h, &stride) != 0
+        defer { bvgpu_unlock_scanout(gpu, 0) }
+        guard shown, let pixels, w > 0, h > 0 else {
+            FillRect(dc, &ps.rcPaint, HBRUSH(OpaquePointer(GetStockObject(BLACK_BRUSH))))
+            return
+        }
+        var bi = BITMAPINFO()
+        bi.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+        bi.bmiHeader.biWidth = LONG(stride / 4)
+        bi.bmiHeader.biHeight = -LONG(h)
+        bi.bmiHeader.biPlanes = 1
+        bi.bmiHeader.biBitCount = 32
+        bi.bmiHeader.biCompression = DWORD(BI_RGB)
+        // 1:1 when the guest follows the window (it does after a resize);
+        // scaled to fit meanwhile.
+        if Int32(w) == cw && Int32(h) == ch {
+            SetDIBitsToDevice(dc, 0, 0, w, h, 0, 0, 0, h, pixels, &bi, UINT(DIB_RGB_COLORS))
+        } else {
+            SetStretchBltMode(dc, HALFTONE)
+            StretchDIBits(dc, 0, 0, cw, ch, 0, 0, Int32(w), Int32(h), pixels, &bi, UINT(DIB_RGB_COLORS), SRCCOPY)
+        }
+    }
+
+    /// Windows' set-1 scan codes to Linux key codes (evdev): the same
+    /// numbers for the main block, a table for the E0-prefixed keys.
+    static func linuxKey(scan: Int, extended: Bool, vk: Int) -> Int? {
+        if vk == Int(VK_PAUSE) { return 119 }
+        if extended {
+            switch scan {
+            case 0x1c: return 96   // keypad Enter
+            case 0x1d: return 97   // right Ctrl
+            case 0x35: return 98   // keypad /
+            case 0x37: return 99   // PrintScreen
+            case 0x38: return 100  // right Alt (AltGr)
+            case 0x47: return 102  // Home
+            case 0x48: return 103  // Up
+            case 0x49: return 104  // PageUp
+            case 0x4b: return 105  // Left
+            case 0x4d: return 106  // Right
+            case 0x4f: return 107  // End
+            case 0x50: return 108  // Down
+            case 0x51: return 109  // PageDown
+            case 0x52: return 110  // Insert
+            case 0x53: return 111  // Delete
+            case 0x5b: return 125  // left Windows (Meta)
+            case 0x5c: return 126  // right Windows
+            case 0x5d: return 127  // Menu
+            default: return nil
+            }
+        }
+        switch scan {
+        case 0x01...0x58: return scan
+        case 0x70: return 93   // Katakana/Hiragana
+        case 0x73: return 89   // RO
+        case 0x79: return 92   // Henkan
+        case 0x7b: return 94   // Muhenkan
+        case 0x7d: return 124  // Yen
+        default: return nil
+        }
+    }
+}

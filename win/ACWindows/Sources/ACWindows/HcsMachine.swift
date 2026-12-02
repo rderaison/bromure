@@ -76,6 +76,12 @@ public actor HcsMachine {
     private var relayScan: Task<Void, Never>?
     private var console: Thread?
     private var runtimeID: String?
+    /// Devices emulated in this process (HDV): their FlexibleIov entries in
+    /// the document, and what creates them between create and start.
+    private var flexibleIov: [String: Any] = [:]
+    private var onCreated: ((HcsSystem) throws -> Void)?
+    /// What makes the boot's initrd from the image's (default: HyperVBootAdapter's).
+    private var initrdAdapter: (String, String) throws -> String = { try HyperVBootAdapter.initrd(original: $0, dest: $1) }
 
     /// What an older Linux build resumed on (the daemon clears a leftover).
     static let liveMemoryFile = "vm.mem.live"
@@ -91,6 +97,25 @@ public actor HcsMachine {
     // @port-skip linux-only: windows-only: see HcsMachine
     public static func adopt(config: MachineConfig, pid: Int32) async throws -> HcsMachine {
         throw MachineError.notRunning
+    }
+
+    /// The initrd the boot uses, made from the image's (`original`) at `dest`.
+    // @port-skip linux-only: windows-only: see HcsMachine
+    public func setInitrdAdapter(_ adapter: @escaping (_ original: String, _ dest: String) throws -> String) {
+        initrdAdapter = adapter
+    }
+
+    /// A device this process emulates (HDV, e.g. the browser's virtio-gpu):
+    /// `entries` go into the document's Devices.FlexibleIov, and `create`
+    /// runs once the system exists, before it starts.
+    // @port-skip linux-only: windows-only: see HcsMachine
+    public func addEmulatedDevice(entries: [String: Any], create: @escaping (HcsSystem) throws -> Void) {
+        flexibleIov.merge(entries) { _, b in b }
+        let previous = onCreated
+        onCreated = { sys in
+            try previous?(sys)
+            try create(sys)
+        }
     }
 
     // @port-skip linux-only: windows-only: see HcsMachine
@@ -144,10 +169,17 @@ public actor HcsMachine {
             // (ImageTrust). Grants an older build placed on them go.
             for f in [config.kernel] + (config.initrd.map { [$0] } ?? []) { Hcs.revokeAccess(vmID: id, path: f) }
             let initrd = try config.initrd.map {
-                try HyperVBootAdapter.initrd(original: $0, dest: config.runDirectory + "/initrd-hyperv.img")
+                try initrdAdapter($0, config.runDirectory + "/initrd-hyperv.img")
             }
             let kernel = try Self.copyIfNewer(config.kernel, to: config.runDirectory + "/vmlinuz")
-            let doc = try Self.document(config, disks: disks, consolePipe: pipe, initrd: initrd, kernel: kernel)
+            var doc = try Self.document(config, disks: disks, consolePipe: pipe, initrd: initrd, kernel: kernel)
+            if !flexibleIov.isEmpty, var obj = try JSONSerialization.jsonObject(with: doc) as? [String: Any],
+               var vm = obj["VirtualMachine"] as? [String: Any], var devices = vm["Devices"] as? [String: Any] {
+                devices["FlexibleIov"] = flexibleIov
+                vm["Devices"] = devices
+                obj["VirtualMachine"] = vm
+                doc = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+            }
             try doc.write(to: URL(fileURLWithPath: config.runDirectory + "/hcs.json"))
             let sys = try HcsSystem.create(id: id, document: String(decoding: doc, as: UTF8.self))
             system = sys
@@ -157,6 +189,7 @@ public actor HcsMachine {
                 try Hcs.grantAccess(vmID: id, path: path)
             }
             if let saved = config.restoreFrom { try Hcs.grantAccess(vmID: id, path: saved + "/vm.hcs") }
+            try onCreated?(sys)
             try sys.setEventHandler { [weak self] e in
                 guard let self else { return }
                 Task { await self.event(e) }
@@ -514,6 +547,8 @@ actor VhdxCache {
         // parent it was made over, so an image update makes a new base
         // beside the old, which its existing children keep using.
         let fm = FileManager.default
+        // Already a VHDX (an image built on Windows): attached as it is.
+        if raw.lowercased().hasSuffix(".vhdx") { return raw }
         guard let a = try? fm.attributesOfItem(atPath: raw), let size = (a[.size] as? NSNumber)?.uint64Value,
               let mtime = a[.modificationDate] as? Date else {
             let legacy = MachineConfig.vhdxPath(raw)

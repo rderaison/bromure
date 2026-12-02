@@ -1,0 +1,179 @@
+import ACWindows
+import ArgumentParser
+import Foundation
+import SandboxEngine
+
+/// The Bromure (web) browser on Windows. For now: its guest image's bake
+/// (`image build`) and a session (`run`).
+@main
+struct BromureBrowser: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "bromure-browser",
+        abstract: "Bromure: disposable browser sessions in Hyper-V VMs.",
+        subcommands: [Image.self, Run.self])
+
+    struct Image: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "The browser's guest image.",
+                                                        subcommands: [Build.self])
+    }
+
+    struct Build: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Build the browser image locally (amd64), in an installer VM.")
+
+        @Option(help: "Where the image goes.")
+        var output: String = BrowserPaths.imageDir
+
+        @Option(help: "The installer image (the agentic-coding image's directory: base.img, vmlinuz, initrd.img, cmdline).")
+        var installer: String = BrowserPaths.acImageDir
+
+        @Option(help: "The browser's vm-setup directory (Sources/SandboxEngine/Resources/vm-setup).")
+        var vmSetup: String?
+
+        @Option(help: "The image's disk size, GiB.")
+        var diskGiB: Int = 12
+
+        @Flag(help: "Copy the installer's console to stdout.")
+        var verbose = false
+
+        func run() async throws {
+            guard let setup = vmSetup ?? BrowserPaths.findVMSetup() else {
+                throw ValidationError("no vm-setup found: pass --vm-setup")
+            }
+            var o = BrowserImageBake.Options(outputDir: output, installerImageDir: installer, vmSetupDir: setup,
+                                             imageVersion: LinuxImageVersion.current)
+            o.diskGiB = diskGiB
+            let verbose = self.verbose
+            let t0 = Date()
+            try await BrowserImageBake.bake(o, progress: { line in
+                print("[\(Int(Date().timeIntervalSince(t0)))s] \(line)")
+                fflush(stdout)
+            }, output: { data in
+                if verbose { FileHandle.standardOutput.write(data) }
+            })
+        }
+    }
+}
+
+extension BromureBrowser {
+    struct Run: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Open a disposable browser session in a window.")
+
+        @Option(help: "The browser image's directory.")
+        var image: String = BrowserPaths.imageDir
+
+        @Option(help: "The window's initial size.")
+        var width: UInt32 = 1280
+        @Option var height: UInt32 = 800
+
+        @Option(help: "The page to open.")
+        var url: String?
+
+        @Option(help: "Close the session after this many seconds (0: when the window closes).")
+        var seconds: Int = 0
+
+        @Flag(help: "3D through VirGL (virglrenderer on the host's OpenGL).")
+        var virgl = false
+
+        @Option(help: "Write the screen to this BMP every 10 seconds (diagnostics).")
+        var snapshot: String?
+
+        @Option(help: .hidden)
+        var typeAfter: Int = 0
+        @Option(help: .hidden)
+        var type: String?
+        @Option(help: .hidden)
+        var resizeTo: String?
+        @Option(help: .hidden)
+        var clickAt: String?
+
+        func run() async throws {
+            let id = String(UInt32.random(in: 0...UInt32.max), radix: 16)
+            var o = BrowserSession.Options(imageDir: image, runDir: BrowserPaths.localAppData + "/bromure/s/" + id)
+            o.width = width
+            o.height = height
+            o.url = url
+            o.virgl = virgl
+            let session = BrowserSession(o)
+            let (closed, closing) = AsyncStream<Void>.makeStream()
+            let window = BrowserWindow(session: session, title: "Bromure", width: width, height: height) {
+                closing.yield()
+            }
+            session.window = window
+            try await session.start()
+            window.show()
+            if let text = type {
+                let delay = typeAfter
+                Task {
+                    try? await Task.sleep(for: .seconds(delay))
+                    // Ctrl+L, then the text.
+                    session.key(29, down: true); session.key(38, down: true); session.key(38, down: false); session.key(29, down: false)
+                    try? await Task.sleep(for: .milliseconds(300))
+                    session.type(text)
+                }
+            }
+            if let r = resizeTo {
+                let p = r.split(separator: "x").compactMap { UInt32($0) }
+                Task {
+                    try? await Task.sleep(for: .seconds(max(1, typeAfter)))
+                    if p.count == 2 { session.resize(width: p[0], height: p[1]) }
+                }
+            }
+            if let c = clickAt {
+                let p = c.split(separator: ",").compactMap { Double($0) }
+                Task {
+                    try? await Task.sleep(for: .seconds(max(1, typeAfter)))
+                    guard p.count == 2 else { return }
+                    session.pointer(x: p[0], y: p[1], buttons: 0)
+                    try? await Task.sleep(for: .milliseconds(100))
+                    session.pointer(x: p[0], y: p[1], buttons: 1)
+                    try? await Task.sleep(for: .milliseconds(80))
+                    session.pointer(x: p[0], y: p[1], buttons: 0)
+                }
+            }
+            if let snapshot {
+                Task { while true { try? await Task.sleep(for: .seconds(10)); session.snapshot(to: snapshot) } }
+            }
+            if seconds > 0 {
+                Task { try? await Task.sleep(for: .seconds(seconds)); closing.yield() }
+            }
+            for await _ in closed { break }
+            session.log("closing the session")
+            await session.stop()
+        }
+    }
+}
+
+/// The browser's directories on Windows.
+enum BrowserPaths {
+    static var localAppData: String {
+        ProcessInfo.processInfo.environment["LOCALAPPDATA"].map { $0.replacingOccurrences(of: "\\", with: "/") }
+            ?? NSHomeDirectory() + "/AppData/Local"
+    }
+    static var imageDir: String { localAppData + "/bromure/browser-image" }
+    static var acImageDir: String { localAppData + "/bromure-ac/state/bromure-ac/image" }
+
+    /// vm-setup in the source tree this runs from, or above the current directory.
+    static func findVMSetup() -> String? {
+        let rel = "Sources/SandboxEngine/Resources/vm-setup"
+        var candidates = [FileManager.default.currentDirectoryPath]
+        candidates.append((CommandLine.arguments[0] as NSString).deletingLastPathComponent)
+        for start in candidates {
+            var dir = start.replacingOccurrences(of: "\\", with: "/")
+            for _ in 0..<10 {
+                let p = dir + "/" + rel
+                if FileManager.default.fileExists(atPath: p + "/setup.sh") { return p }
+                let up = (dir as NSString).deletingLastPathComponent
+                if up == dir { break }
+                dir = up
+            }
+        }
+        return nil
+    }
+}
+
+/// LinuxImageManager.imageVersion (macOS); the Windows build's own stamp
+/// until that file builds here.
+enum LinuxImageVersion {
+    static let current = "504"
+}
