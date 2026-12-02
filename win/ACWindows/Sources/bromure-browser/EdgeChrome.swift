@@ -373,7 +373,7 @@ final class EdgeChrome {
                 SelectObject(mem, old)
                 DeleteDC(mem)
             } else {
-                glyph(dc, 0xE774 /* Globe: Edge's icon for a site without one */, RECT(left: x, top: iy, right: x + s, bottom: iy + s), p.secondary, small: true)
+                glyph(dc, 0xE774 /* Globe: Edge's icon for a site without one */, RECT(left: x, top: iy, right: x + s, bottom: iy + s), p.text)
             }
             x += s + px(8)
             let closeVisible = r.right - r.left > px(90) || i == activeIndex
@@ -443,7 +443,7 @@ final class EdgeChrome {
             if hover == .star { round(dc, starRect, 12, p.buttonHover) }
             let starred = bookmarked.contains(u)
             glyph(dc, starred ? 0xE735 /* FavoriteStarFill */ : 0xE734 /* FavoriteStar */, starRect,
-                  starred ? p.focusRing : p.secondary, small: true)
+                  starred ? p.focusRing : p.text)
         }
         BitBlt(screen, 0, 0, cw, h, dc, 0, 0, SRCCOPY)
         // Around the page card: the toolbar's colour, and the card's hairline.

@@ -304,11 +304,13 @@ extension BromureBrowser {
             o.canDownload = downloads
             o.microphone = microphone
             o.webcam = webcam
+            var badge: EdgeChrome.ProfileBadge?
             if let name = profile {
                 guard let p = ProfileStore.shared.all().first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
                     throw ValidationError("no profile named \(name)")
                 }
                 o.apply(p)
+                badge = .init(name: p.name, color: profileARGB(p.color))
             }
             o.nativeChrome = !noNativeTabs
             let session = BrowserSession(o)
@@ -317,6 +319,8 @@ extension BromureBrowser {
                 closing.yield()
             }
             session.window = window
+            // The profile's avatar on the toolbar, as the app shows it.
+            if let badge { window.configureChrome = { $0.profile = badge } }
             do { try await session.start() } catch { await session.stop(); throw error }
             window.show()
             if let text = type {
