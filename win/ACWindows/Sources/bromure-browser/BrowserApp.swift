@@ -260,9 +260,58 @@ final class BrowserApp: @unchecked Sendable {
         } else {
             return
         }
-        // The warm VM was made for the old settings: a fresh one.
+        refreshWarm()
+    }
+
+    /// The warm VM was made for the old settings: a fresh one.
+    private func refreshWarm() {
         let stale = lock.withLock { () -> BrowserSession? in defer { warm = nil }; return warm }
         Task { await stale?.stop(); self.prepareWarm() }
+    }
+
+    /// The identities offered (macOS's presets, Chrome on Windows first; the
+    /// guest's own Linux one is the empty string).
+    private static let identities: [(String, String)] = [
+        ("Chrome on Windows", ProfileSettings.windowsUserAgent),
+        ("Chrome on macOS", ProfileSettings.defaultUserAgent),
+        ("Chromium on Linux (the guest's own)", ""),
+    ]
+    private static let vpnModes: [(String, SandboxEngine.VPNMode)] = [
+        ("None", .none), ("Cloudflare WARP", .cloudflareWarp), ("WireGuard", .wireGuard),
+    ]
+
+    /// macOS's profile editor, for what the menus don't switch: the home
+    /// page, the browser's identity, a proxy, a VPN (WARP or WireGuard).
+    func editSettings(_ id: Foundation.UUID, owner: HWND?) {
+        guard var p = store.profile(id) else { return }
+        let s = p.settings
+        var identity = Self.identities.firstIndex { $0.1 == s.userAgent } ?? Self.identities.count
+        var idNames = Self.identities.map(\.0)
+        if identity == Self.identities.count { idNames.append("Custom (kept)") }
+        let vpn = Self.vpnModes.firstIndex { $0.1 == s.vpnMode } ?? 0
+        guard let v = Form.run(owner: owner, title: "\(p.name): settings", fields: [
+            .text("Home page", s.homePage),
+            .choice("Identifies as", idNames, identity),
+            .note("Proxy (empty: none):"),
+            .text("Proxy host", s.proxyHost),
+            .text("Proxy port", s.proxyPort > 0 ? String(s.proxyPort) : ""),
+            .text("Proxy user", s.proxyUsername),
+            .secret("Proxy password", s.proxyPassword),
+            .choice("VPN", Self.vpnModes.map(\.0), vpn),
+            .multiline("WireGuard configuration", s.wireGuardConfig),
+            .note("Changes apply to the profile's next windows."),
+        ]) else { return }
+        p.settings.homePage = EdgeChrome.normalizedURL(v[0].text).isEmpty ? s.homePage : EdgeChrome.normalizedURL(v[0].text)
+        identity = v[1].index
+        if identity >= 0, identity < Self.identities.count { p.settings.userAgent = Self.identities[identity].1 }
+        p.settings.proxyHost = v[3].text.trimmingCharacters(in: .whitespaces)
+        p.settings.proxyPort = Int(v[4].text.trimmingCharacters(in: .whitespaces)) ?? 0
+        p.settings.proxyUsername = v[5].text
+        p.settings.proxyPassword = v[6].text
+        if v[7].index >= 0, v[7].index < Self.vpnModes.count { p.settings.vpnMode = Self.vpnModes[v[7].index].1 }
+        p.settings.wireGuardConfig = v[8].text
+        store.save(p)
+        refreshWarm()
     }
 
     /// Persistent data turned off while windows of the profile were open.
@@ -291,6 +340,9 @@ final class BrowserApp: @unchecked Sendable {
             guard let name = Prompt.ask(owner: chrome.window, title: "New profile", label: "Its name:") else { return }
             let np = self.store.create(name: name, color: next)
             Task { try? await self.openWindow(profile: np) }
+        }))
+        items.append((.init(title: "Profile settings..."), { [weak self] chrome in
+            self?.editSettings(id, owner: chrome.window)
         }))
         items.append((.init(title: "Rename this profile..."), { [weak self] chrome in
             guard let self, var cur = self.store.profile(id),

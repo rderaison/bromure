@@ -108,7 +108,12 @@ final class EdgeChrome {
                                nil, GetModuleHandleW(nil), nil)!
         readTheme()
         makeFonts()
-        // The title bar is ours: the frame keeps its borders, DWM its shadow.
+    }
+
+    /// Takes the title bar (the frame keeps its borders, DWM its shadow):
+    /// once the window routes its messages here, as the frame change sends
+    /// WM_NCCALCSIZE at once.
+    func takeTitleBar() {
         var margins = MARGINS(cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0)
         DwmExtendFrameIntoClientArea(frame, &margins)
         SetWindowPos(frame, nil, 0, 0, 0, 0, UINT(SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))

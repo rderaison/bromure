@@ -198,6 +198,7 @@ final class BrowserWindow: @unchecked Sendable {
                 }
                 configureChrome?(c)
                 chrome = c
+                c.takeTitleBar()
                 edit = c.edit
                 session?.tabs?.onChange = { [weak self] in self?.tabsChanged() }
                 session?.tabs?.onShortcut = { [weak self] in self?.shortcut($0) }
