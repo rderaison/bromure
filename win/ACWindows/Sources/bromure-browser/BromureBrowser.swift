@@ -273,6 +273,8 @@ extension BromureBrowser {
         /// (after --type-after + 5 s), its output logged.
         @Option(help: .hidden)
         var guestCmd: String?
+        @Option(help: .hidden)
+        var automationPort: UInt16 = 0
         @Flag(help: .hidden)
         var pasteTest = false
         @Option(help: .hidden)
@@ -333,6 +335,18 @@ extension BromureBrowser {
                     try? await Task.sleep(for: .seconds(max(1, typeAfter)))
                     if p.count == 2 { session.resize(width: p[0], height: p[1]) }
                 }
+            }
+            // The automation API on this one session (tests).
+            if automationPort > 0 {
+                let srv = AutomationServer(port: automationPort)
+                srv.log = { session.log($0) }
+                srv.profiles = { ProfileStore.shared.all() }
+                srv.sessions = {
+                    let p = session.options.profile
+                    return [.init(id: session.automationID, profileName: p?.name ?? "Session", profileID: p?.id.uuidString ?? "",
+                                  cdp: session.cdp, trace: session.recording)]
+                }
+                _ = srv.start()
             }
             if let cmd = guestCmd {
                 Task {

@@ -95,6 +95,7 @@ final class ProfileSettingsWindow: @unchecked Sendable {
                 "windowsUserAgent": ProfileSettings.windowsUserAgent,
                 "caSummaries": summaries,
                 "devices": Self.devices,
+                "automationEnabled": BrowserSettings.load().automation == true,
                 // What this build of the Windows app does (the page shows
                 // only those settings).
                 "features": Self.features,
@@ -120,7 +121,7 @@ final class ProfileSettingsWindow: @unchecked Sendable {
 
     static var features: [String: Bool] {
         ["virusTotal": true, "networkIsolation": true, "keyboardLayout": true, "passkeys": true,
-         "automation": false, "recording": true]
+         "automation": true, "recording": true]
     }
 
     private var diskExists: Bool {

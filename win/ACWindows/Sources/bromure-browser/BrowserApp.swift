@@ -25,6 +25,9 @@ struct BrowserSettings: Codable {
     /// Cloudflare WARP's terms and the phishing analysis, accepted once (macOS:
     /// warpEULAAccepted, phishingConsentAccepted).
     var warpEULAAccepted: Bool?
+    /// The automation server (macOS: automation.enabled, automation.port).
+    var automation: Bool?
+    var automationPort: UInt16?
     var phishingConsentAccepted: Bool?
 
     static var path: String { BrowserPaths.localAppData + "/bromure/settings.json" }
@@ -142,9 +145,17 @@ final class BrowserApp: @unchecked Sendable {
             t.onQuit = { [weak self] in self?.quit() }
             t.profiles = { [weak self] in self?.store.all().map(\.name) ?? [] }
             t.onCheckUpdates = { [weak self] in Task { await self?.checkForUpdate(asked: true) } }
+            t.automationOn = { [weak self] in self?.settings.automation == true }
+            t.onToggleAutomation = { [weak self] in
+                guard let self else { return }
+                self.settings.automation = !(self.settings.automation ?? false)
+                self.settings.save()
+                self.updateAutomation()
+            }
             t.start()
             tray = t
         }
+        updateAutomation()
         if let profileName {
             try await openWindow(profile: profile(named: profileName))
         } else {
@@ -183,7 +194,8 @@ final class BrowserApp: @unchecked Sendable {
 
     /// A new window of a profile (the one used last if none): the warm VM
     /// if it can serve it, else a fresh boot.
-    func openWindow(profile: BrowserProfile? = nil, url: String? = nil) async throws {
+    @discardableResult
+    func openWindow(profile: BrowserProfile? = nil, url: String? = nil) async throws -> BrowserSession {
         var profile = profile ?? store.mostRecent
         profile.lastUsedAt = Date()
         store.save(profile)
@@ -246,6 +258,7 @@ final class BrowserApp: @unchecked Sendable {
         if o.warm { s.claim(width: o.width, height: o.height, url: url, profile: profile) }
         window.show()
         prepareWarm()
+        return s
     }
 
     // MARK: The window's chrome: the profile button and the settings
@@ -416,6 +429,43 @@ final class BrowserApp: @unchecked Sendable {
     }
 
     private var updating = false
+
+    // MARK: Automation
+
+    private var automationServer: AutomationServer?
+
+    /// The automation server on or off, as the setting says.
+    func updateAutomation() {
+        if settings.automation == true, automationServer == nil {
+            let srv = AutomationServer(port: settings.automationPort ?? 9222)
+            srv.log = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
+            srv.profiles = { [weak self] in self?.store.all() ?? [] }
+            srv.sessions = { [weak self] in
+                guard let self else { return [] }
+                return self.lock.withLock { self.open }.compactMap { w in
+                    guard let s = w.session, let p = s.options.profile else { return nil }
+                    return .init(id: s.automationID, profileName: p.name, profileID: p.id.uuidString, cdp: s.cdp, trace: s.recording)
+                }
+            }
+            srv.create = { [weak self] p, url in
+                guard let self, let s = try? await self.openWindow(profile: p, url: url) else { return nil }
+                return .init(id: s.automationID, profileName: p.name, profileID: p.id.uuidString, cdp: s.cdp, trace: s.recording)
+            }
+            srv.destroy = { [weak self] id in
+                guard let self, let w = self.lock.withLock({ self.open.first { $0.session?.automationID == id } }) else { return false }
+                w.close()
+                return true
+            }
+            if srv.start() { automationServer = srv } else {
+                FirstRun.message("The automation server couldn't listen on 127.0.0.1:\(srv.port) (another program uses it).")
+                settings.automation = false
+                settings.save()
+            }
+        } else if settings.automation != true, let srv = automationServer {
+            srv.stop()
+            automationServer = nil
+        }
+    }
 
     /// A newer release: asked, downloaded, its publisher checked, installed
     /// (the app quits; the installer opens it again). `asked`: from the

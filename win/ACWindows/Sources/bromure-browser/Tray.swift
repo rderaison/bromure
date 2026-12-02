@@ -18,6 +18,9 @@ final class Tray: @unchecked Sendable {
     /// The menu's profiles (names).
     var profiles: (() -> [String])?
     var onCheckUpdates: (() -> Void)?
+    /// The automation server's switch (macOS: Settings > Automation).
+    var automationOn: (() -> Bool)?
+    var onToggleAutomation: (() -> Void)?
 
     private var hwnd: HWND?
     private var icon: HICON?
@@ -150,7 +153,7 @@ final class Tray: @unchecked Sendable {
             return 1
         case UINT(WM_COMMAND) where lp == 0:
             let id = Int(wp & 0xffff)
-            if id == 1 { onQuit?() } else if id == 2 { onOpen?(nil) } else if id == 3 { onCheckUpdates?() } else if id >= 100, let names = profiles?(), id - 100 < names.count {
+            if id == 1 { onQuit?() } else if id == 2 { onOpen?(nil) } else if id == 3 { onCheckUpdates?() } else if id == 4 { onToggleAutomation?() } else if id >= 100, let names = profiles?(), id - 100 < names.count {
                 onOpen?(names[id - 100])
             }
             return 0
@@ -183,6 +186,7 @@ final class Tray: @unchecked Sendable {
             for (i, n) in names.enumerated().prefix(100) { item(100 + i, "New window as " + n) }
         }
         AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+        item(4, "Automation server (127.0.0.1:9222)", flags: automationOn?() == true ? MF_CHECKED : 0)
         item(3, "Check for updates")
         item(1, "Quit Bromure")
         var pt = POINT()

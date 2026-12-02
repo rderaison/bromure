@@ -836,6 +836,8 @@ function advanced() {
   const out = [...pageHeader("Advanced", "Additional options for power users")];
   if (f.automation) {
     out.push(toggleCard("Allow Automation", "Let external tools (Claude Code, Puppeteer, Playwright) create browser sessions and control this profile remotely. When turned off, this profile is hidden from the automation API.", "settings.allowAutomation", { glyph: 0xE943 }));
+    if (s.allowAutomation && !S.env.automationEnabled)
+      out.push(infobar("warning", "The automation server is currently off. Turn it on from Bromure’s icon in the notification area (Automation server)."));
   }
   if (f.recording) {
     const levels = [[0, "Disabled"], [1, "Basic — URLs only"], [2, "Headers — URLs + headers + POST data"], [3, "Full — URLs + headers + response bodies"]];

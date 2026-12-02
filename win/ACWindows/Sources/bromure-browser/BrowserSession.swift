@@ -101,6 +101,9 @@ final class BrowserSession: @unchecked Sendable {
     /// when its profile turns them on).
     private var bridges: [JSONLinePort] = []
     private var passkeys: Passkeys?
+    /// The automation API's id for this session, and its DevTools connections.
+    let automationID = UUID().uuidString
+    private(set) var cdp: CDPPool?
     private(set) var recording: SessionRecording?
     private(set) var webcam: Webcam?
     /// Cloudflare WARP's switch (the guest's warp-agent).
@@ -211,6 +214,10 @@ final class BrowserSession: @unchecked Sendable {
         try tp.start(runDir: options.runDir)
         recording = rec
         bridges = [ls, ph, cp, tp]
+        // DevTools for the automation API (the guest's cdp-agent's pool).
+        let pool = CDPPool()
+        try pool.start(runDir: options.runDir)
+        cdp = pool
         let wl = WarpLink(log: { [weak self] in self?.log($0) })
         try wl.start(runDir: options.runDir)
         warp = wl
@@ -565,6 +572,7 @@ final class BrowserSession: @unchecked Sendable {
         webcam?.stop()
         warp?.stop()
         debugShell?.stop()
+        cdp?.stop()
         tabs?.stop()
         sw?.detach(mac: mac)
         port?.close()
