@@ -111,3 +111,59 @@ struct ChunkedDownloadTests {
         }
     }
 }
+
+#if os(macOS)
+/// Dragging a file out of the Files pane: the drop is a file promise the
+/// Finder fulfils by asking for the file at a path of its choosing.
+@MainActor
+@Suite("Files pane drag-out")
+struct FileDragOutTests {
+    @Test("a drop downloads the file from the machine to where it was dropped")
+    func deliversToDrop() async throws {
+        let blob = Data((0..<(13 * 1024 * 1024 + 5)).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let m = FileExplorerModel()
+        m.execProvider = { _, _, _ in "" }
+        m.fileOpProvider = { _, op in
+            guard op["op"] as? String == "read" else { return [:] }
+            let off = Int((op["offset"] as? Int64) ?? Int64((op["offset"] as? Int) ?? 0))
+            let len = min((op["length"] as? Int) ?? 0, blob.count - off)
+            return ["data": blob.subdata(in: off..<(off + len)).base64EncodedString(),
+                    "size": blob.count, "eof": off + len >= blob.count]
+        }
+        m.setLocation(profileID: UUID(), cwd: "/home/ubuntu/proj", repoRoot: nil)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dest = dir.appendingPathComponent("config.yaml")
+        let fetch = try #require(m.downloader(for: "deploy/config.yaml"))
+        try await FilePromiseDrag.deliver(fetch, to: dest)
+        #expect(try Data(contentsOf: dest) == blob)
+    }
+
+    /// Finding (CWE-362): the file was fetched from whatever machine the
+    /// pane showed when the receiver asked — possibly long after the drop.
+    @Test("a drag's file comes from the machine it was dragged from, even after the pane moves on")
+    func pinnedAtDragStart() async throws {
+        let a = UUID(), b = UUID()
+        final class Seen: @unchecked Sendable { var machines: [UUID] = [] }
+        let seen = Seen()
+        let m = FileExplorerModel()
+        m.execProvider = { _, _, _ in "" }
+        m.fileOpProvider = { pid, op in
+            seen.machines.append(pid)
+            let body = Data((pid == a ? "from A" : "from B").utf8)
+            return ["data": body.base64EncodedString(), "size": body.count, "eof": true]
+        }
+        m.setLocation(profileID: a, cwd: "/home/ubuntu/proj", repoRoot: nil)
+        let fetch = try #require(m.downloader(for: "notes.txt"))   // the drag starts
+        m.setLocation(profileID: b, cwd: "/home/ubuntu/proj", repoRoot: nil)   // the pane moves on
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dest = dir.appendingPathComponent("notes.txt")
+        try await FilePromiseDrag.deliver(fetch, to: dest)         // the receiver asks
+        #expect(String(decoding: try Data(contentsOf: dest), as: UTF8.self) == "from A")
+        #expect(seen.machines.allSatisfy { $0 == a })
+    }
+}
+#endif
