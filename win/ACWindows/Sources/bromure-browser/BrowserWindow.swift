@@ -32,6 +32,8 @@ final class BrowserWindow: @unchecked Sendable {
         thread = t
     }
 
+    func repaint() { if let hwnd { InvalidateRect(hwnd, nil, false) } }
+
     // MARK: From the device (worker thread)
 
     func scanoutChanged(scanout: UInt32, damage: bvgpu_rect) {
@@ -82,7 +84,7 @@ final class BrowserWindow: @unchecked Sendable {
         className.withUnsafeBufferPointer { cls in
             var wc = WNDCLASSEXW()
             wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
-            wc.style = UINT(CS_HREDRAW | CS_VREDRAW)
+            wc.style = UINT(CS_HREDRAW | CS_VREDRAW | CS_OWNDC)  // OWNDC: the GPU presenter's GL
             wc.lpfnWndProc = { hwnd, msg, wp, lp in
                 BrowserWindow.current?.handle(hwnd!, msg, wp, lp) ?? DefWindowProcW(hwnd, msg, wp, lp)
             }
@@ -191,6 +193,8 @@ final class BrowserWindow: @unchecked Sendable {
         let dc = BeginPaint(hwnd, &ps)
         defer { EndPaint(hwnd, &ps) }
         let (cw, ch) = clientSize()
+        // A 3D scanout straight from its GPU texture; else the BGRA copy.
+        if let gpu = session?.gpu, bvgpu_present(gpu, UnsafeMutableRawPointer(hwnd), UInt32(cw), UInt32(ch)) != 0 { return }
         guard let gpu = session?.gpu else {
             FillRect(dc, &ps.rcPaint, HBRUSH(OpaquePointer(GetStockObject(BLACK_BRUSH))))
             return

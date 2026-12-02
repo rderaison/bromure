@@ -62,6 +62,16 @@ int bvgpu_lock_scanout(bvgpu *gpu, uint32_t scanout, const uint8_t **pixels, uin
                        uint32_t *height, uint32_t *stride);
 void bvgpu_unlock_scanout(bvgpu *gpu, uint32_t scanout);
 
+// Draws scanout 0 into `hwnd` (client size cw x ch) on the GPU when it shows
+// a 3D resource: call from the window's thread, on WM_PAINT. Returns 0 when
+// it didn't (a 2D scanout, no renderer): the caller blits the BGRA pixels.
+// The window class needs CS_OWNDC.
+int bvgpu_present(bvgpu *gpu, void *hwnd, uint32_t cw, uint32_t ch);
+
+// The next 3D flush also reads the scanout back into the BGRA copy
+// bvgpu_lock_scanout gives (snapshots, while a window presents on the GPU).
+void bvgpu_request_readback(bvgpu *gpu);
+
 // Counters, for diagnostics.
 typedef struct bvgpu_stats {
     uint64_t commands, flushes, transfers, transfer_bytes, interrupts, errors;

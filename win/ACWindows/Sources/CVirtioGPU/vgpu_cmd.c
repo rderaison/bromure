@@ -406,10 +406,11 @@ void vgpu_command(bvgpu *g, unsigned queue, const uint8_t *req, uint32_t req_len
         uint32_t id = ((const struct virtio_gpu_resource_unref *)req)->resource_id;
         resource *r = vgpu_find_resource(g, id);
         if (!r) { reply_hdr(hdr, reply, reply_len, VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID); break; }
-        if (r->is_3d) vgpu_virgl_command(g, hdr->type, req, req_len, reply, reply_len);
+        // Under the lock: the presenter may be drawing its texture.
         AcquireSRWLockExclusive(&g->res_lock);
         for (uint32_t i = 0; i < BVGPU_MAX_SCANOUTS; ++i)
             if (g->scanouts[i].resource_id == id) g->scanouts[i].resource_id = 0;
+        if (r->is_3d) vgpu_virgl_command(g, hdr->type, req, req_len, reply, reply_len);
         unlink_resource(g, id);
         ReleaseSRWLockExclusive(&g->res_lock);
         reply_hdr(hdr, reply, reply_len, VIRTIO_GPU_RESP_OK_NODATA);

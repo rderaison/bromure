@@ -145,6 +145,11 @@ int vgpu_virgl_available(bvgpu *g)
 #define WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB 0x0002
 typedef HGLRC(WINAPI *PFNWGLCREATECONTEXTATTRIBSARBPROC)(HDC, HGLRC, const int *);
 static PFNWGLCREATECONTEXTATTRIBSARBPROC p_wglCreateContextAttribsARB;
+static void *(WINAPI *p_glFenceSync)(unsigned, unsigned);
+static void (WINAPI *p_glWaitSync)(void *, unsigned, unsigned long long);
+static void (WINAPI *p_glDeleteSync)(void *);
+static void (WINAPI *p_glFlush)(void);
+static int (WINAPI *p_wglSwapIntervalEXT)(int);
 
 static HGLRC create_context(virgl_state *s, HGLRC share, int major, int minor, int compat)
 {
@@ -188,6 +193,11 @@ static int init_wgl(bvgpu *g, virgl_state *s)
     typedef const unsigned char *(WINAPI *GetString)(unsigned);
     GetString gs = (GetString)(void *)GetProcAddress(GetModuleHandleW(L"opengl32.dll"), "glGetString");
     if (gs) vgpu_log(g, "virgl: host OpenGL %s on %s", gs(0x1F02), gs(0x1F01));
+    p_glFenceSync = (void *(WINAPI *)(unsigned, unsigned))(void *)wglGetProcAddress("glFenceSync");
+    p_glWaitSync = (void (WINAPI *)(void *, unsigned, unsigned long long))(void *)wglGetProcAddress("glWaitSync");
+    p_glDeleteSync = (void (WINAPI *)(void *))(void *)wglGetProcAddress("glDeleteSync");
+    p_glFlush = (void (WINAPI *)(void))(void *)GetProcAddress(GetModuleHandleW(L"opengl32.dll"), "glFlush");
+    p_wglSwapIntervalEXT = (int (WINAPI *)(int))(void *)wglGetProcAddress("wglSwapIntervalEXT");
     return 1;
 }
 
@@ -537,6 +547,8 @@ int vgpu_virgl_command(bvgpu *g, uint32_t type, const uint8_t *req, uint32_t req
         if (!r) { p_virgl_renderer_resource_unref(c->resource_id); hdr_reply(req, reply, reply_len, VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY); return 1; }
         r->id = c->resource_id; r->format = c->format; r->width = c->width; r->height = c->height;
         r->is_3d = 1;
+        struct virgl_renderer_resource_info info;
+        if (!p_virgl_renderer_resource_get_info((int)r->id, &info)) { r->tex_id = info.tex_id; r->y0top = info.flags & 1; }
         AcquireSRWLockExclusive(&g->res_lock);
         r->next = g->resources[r->id % VGPU_RES_BUCKETS];
         g->resources[r->id % VGPU_RES_BUCKETS] = r;
@@ -646,7 +658,16 @@ int vgpu_virgl_command(bvgpu *g, uint32_t type, const uint8_t *req, uint32_t req
     case VIRTIO_GPU_CMD_RESOURCE_FLUSH: {
         const struct virtio_gpu_resource_flush *f = (const void *)req;
         resource *r = vgpu_find_resource(g, f->resource_id);
-        if (r && r->is_3d) readback(g, r);
+        if (r && r->is_3d) {
+            if (g->gl_presenting && p_glFenceSync) {
+                // The presenter waits on this before sampling the texture.
+                void *fence = p_glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
+                p_glFlush();
+                void *old = InterlockedExchangePointer(&g->scanout_fence, fence);
+                if (old) p_glDeleteSync(old);
+            }
+            if (!g->gl_presenting || g->want_readback) { readback(g, r); g->want_readback = 0; }
+        }
         hdr_reply(req, reply, reply_len, VIRTIO_GPU_RESP_OK_NODATA);
         return 1;
     }
@@ -664,3 +685,116 @@ const uint8_t *vgpu_virgl_cursor(bvgpu *g, uint32_t id, uint32_t *w, uint32_t *h
     if (!s || !s->initialized) return NULL;
     return p_virgl_renderer_get_cursor_data(id, w, h);
 }
+
+// ---------------------------------------------------------------------------
+// Presentation: a 3D scanout drawn from the renderer's own texture into the
+// window, on the window's thread with a context in the renderer's share
+// group (macOS presents the worker's Metal textures the same way). No pixel
+// leaves the GPU.
+// ---------------------------------------------------------------------------
+
+#define GL_TEXTURE_2D 0x0DE1
+#define GL_QUADS 0x0007
+#define GL_COLOR_BUFFER_BIT 0x00004000
+#define GL_TEXTURE_MIN_FILTER 0x2801
+#define GL_TEXTURE_MAG_FILTER 0x2800
+#define GL_LINEAR 0x2601
+#define GL_NEAREST 0x2600
+#define GL_TIMEOUT_IGNORED 0xFFFFFFFFFFFFFFFFull
+
+typedef struct presenter { HWND hwnd; HDC dc; HGLRC ctx; int failed; } presenter;
+static presenter g_presenter;
+
+static void (WINAPI *gl_Viewport)(int, int, int, int);
+static void (WINAPI *gl_ClearColor)(float, float, float, float);
+static void (WINAPI *gl_Clear)(unsigned);
+static void (WINAPI *gl_Enable)(unsigned);
+static void (WINAPI *gl_Disable)(unsigned);
+static void (WINAPI *gl_BindTexture)(unsigned, unsigned);
+static void (WINAPI *gl_TexParameteri)(unsigned, unsigned, int);
+static void (WINAPI *gl_Begin)(unsigned);
+static void (WINAPI *gl_End)(void);
+static void (WINAPI *gl_TexCoord2f)(float, float);
+static void (WINAPI *gl_Vertex2f)(float, float);
+static void (WINAPI *gl_Color4f)(float, float, float, float);
+static void (WINAPI *gl_LoadIdentity)(void);
+static void (WINAPI *gl_MatrixMode)(unsigned);
+
+static int presenter_ready(bvgpu *g, HWND hwnd)
+{
+    virgl_state *s = g->renderer;
+    presenter *p = &g_presenter;
+    if (p->failed) return 0;
+    if (p->hwnd == hwnd && p->ctx) return wglMakeCurrent(p->dc, p->ctx);
+    HMODULE gl = GetModuleHandleW(L"opengl32.dll");
+#define GLF(var, name) *(FARPROC *)&var = GetProcAddress(gl, name)
+    GLF(gl_Viewport, "glViewport"); GLF(gl_ClearColor, "glClearColor"); GLF(gl_Clear, "glClear");
+    GLF(gl_Enable, "glEnable"); GLF(gl_Disable, "glDisable"); GLF(gl_BindTexture, "glBindTexture");
+    GLF(gl_TexParameteri, "glTexParameteri"); GLF(gl_Begin, "glBegin"); GLF(gl_End, "glEnd");
+    GLF(gl_TexCoord2f, "glTexCoord2f"); GLF(gl_Vertex2f, "glVertex2f"); GLF(gl_Color4f, "glColor4f");
+    GLF(gl_LoadIdentity, "glLoadIdentity"); GLF(gl_MatrixMode, "glMatrixMode");
+    p->hwnd = hwnd;
+    p->dc = GetDC(hwnd);
+    PIXELFORMATDESCRIPTOR pfd = {sizeof pfd, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
+                                 PFD_TYPE_RGBA, 32, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 24, 8, 0, PFD_MAIN_PLANE};
+    int pf = ChoosePixelFormat(p->dc, &pfd);
+    if (!pf || !SetPixelFormat(p->dc, pf, &pfd)) { vgpu_log(g, "present: pixel format failed"); p->failed = 1; return 0; }
+    // A compatibility context (fixed-function drawing), sharing the
+    // renderer's objects.
+    p->ctx = create_context(s, s->root, 3, 0, 1);
+    if (!p->ctx || !wglMakeCurrent(p->dc, p->ctx)) { vgpu_log(g, "present: no shared context"); p->failed = 1; return 0; }
+    if (p_wglSwapIntervalEXT) p_wglSwapIntervalEXT(0);
+    vgpu_log(g, "present: drawing 3D scanouts from the GPU");
+    return 1;
+}
+
+int bvgpu_present(bvgpu *g, void *hwnd_, uint32_t cw, uint32_t ch)
+{
+    virgl_state *s = g->renderer;
+    if (!s || !s->initialized || !cw || !ch) return 0;
+    HWND hwnd = hwnd_;
+    AcquireSRWLockShared(&g->res_lock);
+    scanout *so = &g->scanouts[0];
+    resource *r = so->resource_id ? vgpu_find_resource(g, so->resource_id) : NULL;
+    if (!r || !r->is_3d || !r->tex_id) {
+        ReleaseSRWLockShared(&g->res_lock);
+        return 0;
+    }
+    if (!presenter_ready(g, hwnd)) {
+        ReleaseSRWLockShared(&g->res_lock);
+        g->gl_presenting = 0;
+        return 0;
+    }
+    g->gl_presenting = 1;
+    void *fence = InterlockedExchangePointer(&g->scanout_fence, NULL);
+    if (fence) { p_glWaitSync(fence, 0, GL_TIMEOUT_IGNORED); p_glDeleteSync(fence); }
+    gl_Viewport(0, 0, (int)cw, (int)ch);
+    gl_ClearColor(0, 0, 0, 1);
+    gl_Clear(GL_COLOR_BUFFER_BIT);
+    gl_MatrixMode(0x1701 /* GL_PROJECTION */); gl_LoadIdentity();
+    gl_MatrixMode(0x1700 /* GL_MODELVIEW */); gl_LoadIdentity();
+    gl_Enable(GL_TEXTURE_2D);
+    gl_BindTexture(GL_TEXTURE_2D, r->tex_id);
+    int scaled = cw != so->rect.width || ch != so->rect.height;
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, scaled ? GL_LINEAR : GL_NEAREST);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, scaled ? GL_LINEAR : GL_NEAREST);
+    // The scanout's crop of the texture; row 0 is the picture's top unless
+    // the resource is flagged otherwise.
+    float u0 = (float)so->rect.x / r->width, u1 = (float)(so->rect.x + so->rect.width) / r->width;
+    float v0 = (float)so->rect.y / r->height, v1 = (float)(so->rect.y + so->rect.height) / r->height;
+    if (r->y0top) { float t = 1 - v0; v0 = 1 - v1; v1 = t; float tmp = v0; v0 = v1; v1 = tmp; }
+    gl_Color4f(1, 1, 1, 1);
+    gl_Begin(GL_QUADS);
+    gl_TexCoord2f(u0, v0); gl_Vertex2f(-1, 1);
+    gl_TexCoord2f(u1, v0); gl_Vertex2f(1, 1);
+    gl_TexCoord2f(u1, v1); gl_Vertex2f(1, -1);
+    gl_TexCoord2f(u0, v1); gl_Vertex2f(-1, -1);
+    gl_End();
+    gl_BindTexture(GL_TEXTURE_2D, 0);
+    gl_Disable(GL_TEXTURE_2D);
+    ReleaseSRWLockShared(&g->res_lock);
+    SwapBuffers(g_presenter.dc);
+    return 1;
+}
+
+void bvgpu_request_readback(bvgpu *g) { g->want_readback = 1; }

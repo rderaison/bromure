@@ -25,6 +25,7 @@ typedef struct resource {
     uint32_t nbacking;
     uint64_t backing_size;
     int is_3d;
+    uint32_t tex_id, y0top;     // 3D: the renderer's GL texture (presentation)
     struct resource *next;
 } resource;
 
@@ -63,6 +64,9 @@ struct bvgpu {
     scanout scanouts[BVGPU_MAX_SCANOUTS];
     int virgl;                  // negotiated
     void *renderer;             // vgpu_virgl.c's state
+    void *scanout_fence;        // GLsync after the last 3D flush (the presenter waits on it)
+    volatile int gl_presenting; // a window presents 3D scanouts itself: no readback
+    volatile int want_readback; // a snapshot asked for the pixels
     bvgpu_stats stats;
 };
 

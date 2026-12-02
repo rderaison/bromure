@@ -246,6 +246,10 @@ final class BrowserSession: @unchecked Sendable {
     /// The scanout as a BMP (diagnostics), and the device's counters.
     func snapshot(to path: String) {
         guard let gpu else { return }
+        // A GPU-presented scanout's pixels come back with the next flush.
+        bvgpu_request_readback(gpu)
+        window?.repaint()
+        Thread.sleep(forTimeInterval: 0.5)
         var st = bvgpu_stats()
         bvgpu_get_stats(gpu, &st)
         log("gpu stats: status \(st.status) features \(String(st.features_low, radix: 16)) commands \(st.commands) transfers \(st.transfers) (\(st.transfer_bytes / 1024) KiB) flushes \(st.flushes) interrupts \(st.interrupts) errors \(st.errors)")
