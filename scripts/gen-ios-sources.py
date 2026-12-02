@@ -54,6 +54,7 @@ SHARED = [
     "Mitm/MintedCredential.swift",  # the record Profile.swift stores (the mint engine stays mac-only)
     "Mitm/SecretsVault.swift",
     "Mitm/SessionTokenPlan.swift",
+    "Mitm/DBWire/WireDatabaseRoute.swift",  # the route SessionTokenPlan builds (the proxy stays mac-only)
     "SubscriptionTokenSwapState.swift",
     "Mitm/ConsentCredentialID.swift",
     "FatForward.swift",

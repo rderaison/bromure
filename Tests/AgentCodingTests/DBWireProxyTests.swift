@@ -1,0 +1,244 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+@Suite("Database wire proxy: SQL classification")
+struct SQLClassifierTests {
+    private func kind(_ sql: String, _ d: SQLClassifier.Dialect = .postgres) -> GuardrailsConfig.AWSKind {
+        SQLClassifier.classify(sql, dialect: d).kind
+    }
+
+    @Test("Reads, writes and destructive statements")
+    func basics() {
+        #expect(kind("SELECT * FROM users WHERE id = 1") == .read)
+        #expect(kind("  /* hi */ -- c\n select 1") == .read)
+        #expect(kind("SHOW search_path") == .read)
+        #expect(kind("BEGIN; SELECT 1; COMMIT") == .read)
+        #expect(kind("SET search_path TO app") == .read)
+        #expect(kind("INSERT INTO t VALUES (1)") == .otherWrite)
+        #expect(kind("UPDATE t SET a = 1") == .otherWrite)
+        #expect(kind("CREATE TABLE x (id int)") == .otherWrite)
+        #expect(kind("DELETE FROM t") == .destructive)
+        #expect(kind("drop table t") == .destructive)
+        #expect(kind("TRUNCATE t") == .destructive)
+        #expect(kind("ALTER TABLE t DROP COLUMN a") == .destructive)
+        #expect(kind("ALTER TABLE t ADD COLUMN a int") == .otherWrite)
+        #expect(kind("VACUUM") == .otherWrite)
+        #expect(kind("EXECUTE stmt") == .otherWrite)
+    }
+
+    @Test("Writes hidden inside reads are found")
+    func hidden() {
+        #expect(kind("WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d") == .destructive)
+        #expect(kind("EXPLAIN ANALYZE UPDATE t SET a = 1") == .otherWrite)
+        #expect(kind("SELECT * INTO backup FROM t") == .otherWrite)
+        #expect(kind("SELECT * FROM t FOR UPDATE") == .otherWrite)
+        #expect(kind("SELECT 1; DROP TABLE t") == .destructive)
+        #expect(kind("PREPARE p AS DELETE FROM t") == .destructive)
+    }
+
+    @Test("Keywords in literals, identifiers and comments don't count")
+    func literals() {
+        #expect(kind("SELECT 'DROP TABLE t; DELETE' AS s") == .read)
+        #expect(kind("SELECT \"delete\" FROM t") == .read)
+        #expect(kind("SELECT 1 -- DROP TABLE t") == .read)
+        #expect(kind("SELECT $$ DELETE FROM t $$") == .read)
+        #expect(kind("SELECT $tag$ ; DROP TABLE t; $tag$") == .read)
+        #expect(kind("SELECT E'it\\'s; DROP TABLE t'") == .read)
+        #expect(kind("SELECT `delete` FROM t", .mysql) == .read)
+        #expect(kind("SELECT 'a\\'; DROP TABLE t; -- '", .mysql) == .read)
+        #expect(kind("SELECT 1 # DROP TABLE t", .mysql) == .read)
+    }
+
+    @Test("MySQL executable comments are code")
+    func mysqlExecutableComments() {
+        #expect(kind("SELECT 1 /*! ; DROP TABLE t */", .mysql) == .destructive)
+        #expect(kind("SELECT 1 /*!50000 ; DELETE FROM t */", .mysql) == .destructive)
+        #expect(kind("SELECT /*+ MAX_EXECUTION_TIME(1000) */ * FROM t", .mysql) == .read)
+    }
+
+    @Test("COPY reads to the client and writes otherwise")
+    func copy() {
+        #expect(kind("COPY t TO STDOUT") == .read)
+        #expect(kind("COPY (SELECT a FROM t) TO STDOUT WITH CSV") == .read)
+        #expect(kind("COPY t FROM STDIN") == .otherWrite)
+        #expect(kind("COPY t TO '/tmp/x'") == .otherWrite)
+        #expect(kind("COPY (DELETE FROM t RETURNING *) TO STDOUT") == .destructive)
+    }
+
+    @Test("Leaving read-only is spotted, whatever the spelling")
+    func unlocks() {
+        func u(_ s: String, _ d: SQLClassifier.Dialect = .postgres) -> Bool {
+            SQLClassifier.classify(s, dialect: d).unlocksReadOnly
+        }
+        #expect(u("SET default_transaction_read_only = off"))
+        #expect(u("SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE"))
+        #expect(u("BEGIN READ WRITE"))
+        #expect(u("START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE"))
+        #expect(u("SELECT set_config('default_transaction_read_only', 'off', false)"))
+        #expect(u("SET SESSION TRANSACTION READ WRITE", .mysql))
+        #expect(u("SET @@SESSION.transaction_read_only = 0", .mysql))
+        #expect(u("SET tx_read_only = 0", .mysql))
+        #expect(!u("SELECT 'read write'"))   // a literal of other words isn't a setting
+        #expect(!u("BEGIN"))
+        #expect(!u("SET search_path TO app"))
+        #expect(!u("SHOW default_transaction_read_only"))
+        #expect(!u("SELECT current_setting('transaction_read_only')"))
+        #expect(!u("SELECT @@transaction_read_only", .mysql))
+    }
+
+    @Test("Modes decide")
+    func modes() {
+        let read = SQLClassifier.classify("SELECT 1", dialect: .postgres)
+        let write = SQLClassifier.classify("INSERT INTO t VALUES (1)", dialect: .postgres)
+        let drop = SQLClassifier.classify("DROP TABLE t", dialect: .postgres)
+        let unlock = SQLClassifier.classify("SET default_transaction_read_only = off", dialect: .postgres)
+        #expect(SQLClassifier.blockReason(drop, mode: .off, label: "Postgres") == nil)
+        #expect(SQLClassifier.blockReason(read, mode: .readOnly, label: "Postgres") == nil)
+        #expect(SQLClassifier.blockReason(write, mode: .readOnly, label: "Postgres") != nil)
+        #expect(SQLClassifier.blockReason(unlock, mode: .readOnly, label: "Postgres") != nil)
+        #expect(SQLClassifier.blockReason(unlock, mode: .destructive, label: "Postgres") == nil)
+        #expect(SQLClassifier.blockReason(write, mode: .destructive, label: "Postgres") == nil)
+        #expect(SQLClassifier.blockReason(drop, mode: .destructive, label: "Postgres") != nil)
+        #expect(SQLClassifier.blockReason(write, mode: .promptOnWrite, label: "Postgres") != nil)
+    }
+}
+
+@Suite("Database wire proxy: protocol pieces")
+struct DBWireProtocolTests {
+    @Test("SCRAM-SHA-256 matches RFC 7677's example")
+    func scramVector() throws {
+        var c = SCRAMClient(password: "pencil", clientNonce: "rOprNGfwEbeRWgbNEkqO")
+        #expect(c.clientFirst(user: "user") == "n,,n=user,r=rOprNGfwEbeRWgbNEkqO")
+        let final = try c.clientFinal(serverFirst:
+            "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096")
+        #expect(final == "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=")
+        try c.verifyServerFinal("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+        #expect(throws: WireError.self) { try c.verifyServerFinal("v=AAAA") }
+    }
+
+    @Test("SCRAM refuses a server nonce that doesn't extend ours, and absurd iteration counts")
+    func scramGuards() {
+        var c = SCRAMClient(password: "p", clientNonce: "abc")
+        _ = c.clientFirst()
+        #expect(throws: WireError.self) { try c.clientFinal(serverFirst: "r=xyz123,s=AAAA,i=4096") }
+        #expect(throws: WireError.self) { try c.clientFinal(serverFirst: "r=abcdef,s=AAAA,i=999999999") }
+    }
+
+    @Test("Postgres md5 password")
+    func md5() {
+        // md5(md5("secret" + "bob") + salt) with salt 01 02 03 04.
+        let v = PGWire.md5Password(user: "bob", password: "secret", salt: Data([1, 2, 3, 4]))
+        #expect(v.hasPrefix("md5") && v.count == 35)
+        #expect(v != PGWire.md5Password(user: "bob", password: "secret", salt: Data([1, 2, 3, 5])))
+    }
+
+    @Test("Postgres startup packets round-trip")
+    func startup() throws {
+        let enc = PGWire.encodeStartup(params: [("user", "a"), ("database", "b")])
+        let parsed = try PGWire.parseStartupBody(enc.dropFirst(4))
+        #expect(parsed == .startup(major: 3, minor: 0, params: [("user", "a"), ("database", "b")]))
+        #expect(try PGWire.parseStartupBody(PGWire.encodeSSLRequest().dropFirst(4)) == .ssl)
+        let cancel = PGWire.encodeCancel(pid: 42, key: Data([9, 9, 9, 9]))
+        #expect(try PGWire.parseStartupBody(cancel.dropFirst(4)) == .cancel(pid: 42, key: Data([9, 9, 9, 9])))
+    }
+
+    @Test("A blocked Parse keeps its name and parameter types")
+    func replaceParse() throws {
+        var body = Data(); body.appendCString("s1"); body.appendCString("DELETE FROM t WHERE id = $1")
+        body.appendBE16(1); body.appendBE32(23)
+        let m = PGWire.Message(type: UInt8(ascii: "P"), body: body)
+        let r = PGWire.replacingQuery(m, with: "SELECT 1")
+        let q = try #require(PGWire.queryText(r))
+        #expect(q.statement == "s1" && q.sql == "SELECT 1")
+        #expect(r.body.suffix(6) == body.suffix(6))
+    }
+
+    @Test("The raising statement quotes the message safely")
+    func raising() {
+        let s = PGWire.raisingStatement("it's $bromure$ bad")
+        #expect(s.contains("'its bromure bad'") || s.contains("'it''s bromure bad'"))
+        #expect(s.components(separatedBy: "$bromure$").count == 3)
+        let m = MySQLWire.raisingStatement("it's \\ bad")
+        #expect(m.contains("'it''s  bad'"))
+    }
+
+    @Test("MySQL greeting and handshake response round-trip")
+    func mysqlHandshake() throws {
+        let g = MySQLWire.Greeting(serverVersion: "8.4.0", connectionID: 7, scramble: MySQLWire.makeScramble(),
+                                   capabilities: MySQLWire.relayable | MySQLWire.ssl, charset: 255,
+                                   status: 2, authPlugin: "caching_sha2_password")
+        let back = try MySQLWire.Greeting.parse(g.encode())
+        #expect(back.scramble == g.scramble && back.capabilities == g.capabilities)
+        #expect(back.authPlugin == "caching_sha2_password" && back.serverVersion == "8.4.0")
+
+        let r = MySQLWire.HandshakeResponse(
+            capabilities: MySQLWire.relayable, maxPacket: 1 << 24, charset: 255, user: "app",
+            authResponse: Data(repeating: 7, count: 32), database: "appdb",
+            authPlugin: "caching_sha2_password", attributes: MySQLWire.lenencInt(0))
+        let rb = try MySQLWire.HandshakeResponse.parse(r.encode())
+        #expect(rb.user == "app" && rb.database == "appdb" && rb.authResponse == r.authResponse)
+        #expect(rb.authPlugin == "caching_sha2_password")
+        #expect(MySQLWire.HandshakeResponse.isSSLRequest(r.encodeSSLRequest()))
+    }
+
+    @Test("MySQL packets split at 16 MiB")
+    func split() {
+        let big = Data(repeating: 1, count: MySQLWire.maxPayload + 10)
+        let enc = MySQLWire.encode(big, seq: 0)
+        #expect(enc.count == big.count + 8)
+        #expect(enc[3] == 0 && enc[MySQLWire.maxPayload + 4 + 3] == 1)
+        // An exact multiple ends with an empty packet.
+        let exact = MySQLWire.encode(Data(repeating: 1, count: MySQLWire.maxPayload), seq: 0)
+        #expect(exact.count == MySQLWire.maxPayload + 8)
+    }
+
+    @Test("A route is matched by address, snooped name or resolution — on its port")
+    func matching() {
+        let a = WireDatabaseRoute(endpointID: UUID(), engine: .postgres, displayName: "a", host: "db.example.com",
+                                  port: 5432, username: "u", fake: "f1")
+        let b = WireDatabaseRoute(endpointID: UUID(), engine: .postgres, displayName: "b", host: "10.0.0.9",
+                                  port: 5432, username: "u", fake: "f2")
+        let none: (String, Int) -> [String] = { _, _ in [] }
+        #expect(WireDatabaseRoute.matching([a, b], destIP: "10.0.0.9", destPort: 5432, snoopedNames: [], resolve: none) == [b])
+        #expect(WireDatabaseRoute.matching([a, b], destIP: "1.2.3.4", destPort: 5432,
+                                           snoopedNames: ["DB.example.com."], resolve: none) == [a])
+        #expect(WireDatabaseRoute.matching([a, b], destIP: "1.2.3.4", destPort: 6543, snoopedNames: ["db.example.com"],
+                                           resolve: none).isEmpty)
+        #expect(WireDatabaseRoute.matching([a, b], destIP: "5.6.7.8", destPort: 5432, snoopedNames: [],
+                                           resolve: { h, _ in h == "db.example.com" ? ["5.6.7.8"] : [] }) == [a])
+    }
+
+    @Test("Read-only drops startup settings that would undo it, in any spelling")
+    func startupReadOnly() {
+        #expect(DBWireProxy.touchesReadOnly("default_transaction_read_only", value: ""))
+        #expect(DBWireProxy.touchesReadOnly("options", value: "-c DEFAULT_TRANSACTION_READ_ONLY=off"))
+        #expect(DBWireProxy.touchesReadOnly("options", value: "--default-transaction-read-only=off"))
+        #expect(!DBWireProxy.touchesReadOnly("options", value: "-c search_path=app"))
+        #expect(!DBWireProxy.touchesReadOnly("application_name", value: ""))
+    }
+
+    @Test("Connection URL carries the fake, encoded")
+    func url() {
+        let r = WireDatabaseRoute(endpointID: UUID(), engine: .mysql, displayName: "x", host: "db.example.com",
+                                  port: 3306, username: "a@b", database: "app", fake: "brm-db-xyz")
+        #expect(r.connectionURL == "mysql://a%40b:brm-db-xyz@db.example.com:3306/app")
+    }
+
+    @Test("A wire credential's fake is scoped to host:port, exported, and routed")
+    func plan() {
+        var p = Profile(name: "t", tool: .claude, authMode: .token)
+        p.httpDatabases = [HTTPDatabaseEndpoint(name: "prod", engine: .postgres, host: "DB.example.com", auth: .basic,
+                                                username: "app", secret: "real-secret", envVars: ["PGPASSWORD"],
+                                                guardrail: .readOnly, urlEnvVar: "DATABASE_URL")]
+        let plan = p.makeTokenPlan(salt: Data(repeating: 1, count: 32), claudeSubscriptionAvailable: false)
+        let route = try? #require(plan.wireDatabaseRoutes.first)
+        #expect(route?.host == "db.example.com" && route?.port == 5432 && route?.mode == .readOnly)
+        let entry = plan.tokenMap().entries.first { $0.real == "real-secret" }
+        #expect(entry?.host == "db.example.com:5432")
+        #expect(entry?.fake == route?.fake)
+        #expect(plan.tokenMap().entries.filter { $0.real.contains("real-secret") }.count == 1)  // no Basic blob
+        #expect(plan.httpDatabaseEnvExports.map(\.0) == ["PGPASSWORD"])
+        #expect(plan.wireDatabaseURLExports.first?.1.hasPrefix("postgres://app:brm-db-") == true)
+    }
+}

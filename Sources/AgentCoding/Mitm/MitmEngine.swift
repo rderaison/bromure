@@ -138,6 +138,24 @@ public final class MitmEngine {
         if prior != config.egressPolicy { EgressReportDeduper.shared.reset(profileID: profileID) }
         EgressConnectionRegistry.shared.applyPolicy(profileID: profileID, policy: config.egressPolicy)
     }
+    // Brokered Postgres / MySQL servers per workspace (the database proxy).
+    private let wireDatabasesLock = NSLock()
+    nonisolated(unsafe) private var wireDatabases: [UUID: [WireDatabaseRoute]] = [:]
+
+    /// Set the workspace's brokered database servers, and have the switch
+    /// divert their ports to the proxy.
+    public nonisolated func setWireDatabases(_ routes: [WireDatabaseRoute], for profileID: UUID) {
+        wireDatabasesLock.lock()
+        wireDatabases[profileID] = routes.isEmpty ? nil : routes
+        wireDatabasesLock.unlock()
+        VMNetSwitch.shared.setProfileInterceptPorts(
+            Set(routes.map { UInt16(truncatingIfNeeded: $0.port) }), for: profileID)
+    }
+    public nonisolated func wireDatabases(for profileID: UUID) -> [WireDatabaseRoute] {
+        wireDatabasesLock.lock(); defer { wireDatabasesLock.unlock() }
+        return wireDatabases[profileID] ?? []
+    }
+
     public nonisolated func guardrailsConfig(for profileID: UUID) -> GuardrailsConfig? {
         guardrailsLock.lock(); defer { guardrailsLock.unlock() }
         return guardrailsConfigs[profileID]
@@ -536,6 +554,26 @@ public final class MitmEngine {
                     dst: destIP, dport: UInt16(truncatingIfNeeded: destPort))
             }
 
+            // A brokered Postgres / MySQL server: the database proxy signs in
+            // with the real password. Decided before any peek — both
+            // protocols would stall or misread behind a TLS ClientHello peek.
+            let dbRoutes = self.wireDatabases(for: profileID).filter { $0.port == destPort }
+            if !dbRoutes.isEmpty {
+                let matched = WireDatabaseRoute.matching(
+                    dbRoutes, destIP: destIP, destPort: destPort,
+                    snoopedNames: VMNetSwitch.shared.hostnames(forIP: destIP),
+                    resolve: { host, port in UpstreamPinning.resolve(host, port: port).map { "\($0)" } })
+                if matched.isEmpty {
+                    // Another server on a database port: as before the proxy
+                    // existed, it goes out untouched.
+                    MitmPassthrough.splice(appFD: appFD, destIP: destIP, destPort: destPort)
+                } else {
+                    await DBWireProxy(context: self.wireProxyContext(profileID: profileID, identity: identity),
+                                      routes: matched).run(appFD: appFD)
+                }
+                return
+            }
+
             // Plain HTTP (:80) — no TLS. Peek the Host header to identify the
             // destination (the switch has no SNI for cleartext), apply the egress
             // policy, then MiTM as cleartext (or splice on passthrough / non-HTTP).
@@ -811,6 +849,7 @@ public final class MitmEngine {
         // Kill this workspace's signing oracle along with its key maps.
         terminateSSHAgent(for: profileID)
         clearGuardrailsConfig(for: profileID)
+        setWireDatabases([], for: profileID)
         clearSupplyChainPolicy(for: profileID)
         clearFusionEngaged(for: profileID)
         clearRouting(for: profileID)

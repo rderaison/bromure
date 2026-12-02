@@ -3735,7 +3735,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // engine + (user-specified) host + per-endpoint mode.
         let databases = profile.httpDatabases.compactMap { db -> GuardrailsConfig.DBGuardrail? in
             let host = db.host.lowercased().trimmingCharacters(in: .whitespaces)
-            guard !host.isEmpty, db.guardrail != .off else { return nil }
+            // Postgres / MySQL modes are enforced by the database proxy.
+            guard !host.isEmpty, db.guardrail != .off, !db.engine.isWire else { return nil }
             return GuardrailsConfig.DBGuardrail(engine: db.engine, host: host, mode: db.guardrail)
         }
         let g = profile.guardrails
@@ -13092,6 +13093,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
         var kubeYAML: String?
         if let engine = mitmEngine {
+            // Brokered Postgres / MySQL servers follow the edit too.
+            engine.setWireDatabases(plan.wireDatabaseRoutes, for: profile.id)
             // Full map = profile plan + kubeconfig bearer/exec swaps, the
             // same composition the launch path builds.
             var fresh = plan.tokenMap()
@@ -13832,6 +13835,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     consentDisplayName: swap.consentDisplayName))
             }
             engine.swapper.setMap(tokenMap, for: profile.id)
+            // Postgres / MySQL credentials: the database proxy brokers them.
+            engine.setWireDatabases(plan.wireDatabaseRoutes, for: profile.id)
 
             // Client identities for upstream mTLS (kubectl → API server),
             // each cluster's own CA (private API-server certs don't chain to

@@ -578,11 +578,43 @@ public struct DockerRegistryCredential: Codable, Equatable, Sendable, Identifiab
 public struct HTTPDatabaseEndpoint: Codable, Equatable, Sendable, Identifiable {
     public enum Engine: String, Codable, CaseIterable, Sendable {
         case mongoDataAPI, clickHouse, elasticsearch
+        /// Wire-protocol servers: brokered by the host's database proxy
+        /// (`DBWireProxy`), not the HTTP token swap.
+        case postgres, mysql
         public var displayName: String {
             switch self {
             case .mongoDataAPI:  return "MongoDB (Data API)"
             case .clickHouse:    return "ClickHouse"
             case .elasticsearch: return "Elasticsearch"
+            case .postgres:      return "PostgreSQL"
+            case .mysql:         return "MySQL"
+            }
+        }
+        /// Spoken over its own wire protocol (Postgres, MySQL) rather than HTTPS.
+        public var isWire: Bool { self == .postgres || self == .mysql }
+        public var defaultPort: Int? {
+            switch self {
+            case .postgres: return 5432
+            case .mysql:    return 3306
+            default:        return nil
+            }
+        }
+    }
+    /// How the database proxy reaches a wire-protocol server.
+    public enum WireTLS: String, Codable, CaseIterable, Sendable {
+        /// TLS with a certificate this Mac trusts (or one pinned in
+        /// Guardrails); the connection fails without it. The default.
+        case required
+        /// TLS when the server offers it, plaintext otherwise.
+        case preferred
+        /// Plaintext (a local or dev server). The password crosses the
+        /// network as the server's auth method allows.
+        case disabled
+        public var displayName: String {
+            switch self {
+            case .required:  return NSLocalizedString("Required", comment: "Database TLS mode")
+            case .preferred: return NSLocalizedString("If available", comment: "Database TLS mode")
+            case .disabled:  return NSLocalizedString("Off", comment: "Database TLS mode")
             }
         }
     }
@@ -621,22 +653,42 @@ public struct HTTPDatabaseEndpoint: Codable, Equatable, Sendable, Identifiable {
     /// destructive / Read-only).
     public var guardrail: GuardrailsPolicy.Mode
     public var requireApproval: Bool
+    /// Wire engines: the server's port (nil = the engine's default).
+    public var port: Int?
+    /// Wire engines: the default database, for the connection URL.
+    public var database: String
+    /// Wire engines: how the proxy reaches the server.
+    public var tls: WireTLS
+    /// Wire engines: an env var that receives a full connection URL
+    /// (`postgres://user:<fake>@host:port/db`), e.g. `DATABASE_URL`.
+    public var urlEnvVar: String
 
     public init(id: UUID = UUID(), name: String = "", engine: Engine = .clickHouse,
                 host: String = "", auth: AuthKind = .basic, username: String = "",
                 secret: String = "", envVars: [String] = [],
-                guardrail: GuardrailsPolicy.Mode = .promptOnWrite, requireApproval: Bool = false) {
+                guardrail: GuardrailsPolicy.Mode = .promptOnWrite, requireApproval: Bool = false,
+                port: Int? = nil, database: String = "", tls: WireTLS = .required,
+                urlEnvVar: String = "") {
         self.id = id; self.name = name; self.engine = engine; self.host = host
         self.auth = auth; self.username = username; self.secret = secret
         self.envVars = envVars; self.guardrail = guardrail; self.requireApproval = requireApproval
+        self.port = port; self.database = database; self.tls = tls; self.urlEnvVar = urlEnvVar
     }
 
     public var isUsable: Bool {
         !host.trimmingCharacters(in: .whitespaces).isEmpty && !secret.isEmpty
+            && (!engine.isWire || (!username.trimmingCharacters(in: .whitespaces).isEmpty && effectivePort != nil))
+    }
+
+    /// The port a wire engine's server listens on.
+    public var effectivePort: Int? {
+        if let port { return (1...65535).contains(port) ? port : nil }
+        return engine.defaultPort
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, engine, host, auth, username, secret, envVars, guardrail, requireApproval
+        case port, database, tls, urlEnvVar
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -650,6 +702,10 @@ public struct HTTPDatabaseEndpoint: Codable, Equatable, Sendable, Identifiable {
         envVars = try c.decodeIfPresent([String].self, forKey: .envVars) ?? []
         guardrail = try c.decodeIfPresent(GuardrailsPolicy.Mode.self, forKey: .guardrail) ?? .off
         requireApproval = try c.decodeIfPresent(Bool.self, forKey: .requireApproval) ?? false
+        port = try c.decodeIfPresent(Int.self, forKey: .port)
+        database = try c.decodeIfPresent(String.self, forKey: .database) ?? ""
+        tls = try c.decodeIfPresent(WireTLS.self, forKey: .tls) ?? .required
+        urlEnvVar = try c.decodeIfPresent(String.self, forKey: .urlEnvVar) ?? ""
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -663,6 +719,10 @@ public struct HTTPDatabaseEndpoint: Codable, Equatable, Sendable, Identifiable {
         if !envVars.isEmpty { try c.encode(envVars, forKey: .envVars) }
         if guardrail != .off { try c.encode(guardrail, forKey: .guardrail) }
         if requireApproval { try c.encode(true, forKey: .requireApproval) }
+        if let port { try c.encode(port, forKey: .port) }
+        if !database.isEmpty { try c.encode(database, forKey: .database) }
+        if tls != .required { try c.encode(tls, forKey: .tls) }
+        if !urlEnvVar.isEmpty { try c.encode(urlEnvVar, forKey: .urlEnvVar) }
     }
 }
 

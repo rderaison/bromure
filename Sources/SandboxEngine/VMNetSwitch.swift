@@ -100,6 +100,9 @@ public final class VMNetSwitch: @unchecked Sendable {
     /// to it instead of the vmnet uplink. Guarded by `lock`.
     private var interceptor: VMNetTCPInterceptor?
     private var interceptPorts: Set<UInt16> = []
+    /// Extra TCP ports diverted for one workspace only — the database ports
+    /// its brokered Postgres / MySQL credentials use. Guarded by `lock`.
+    private var profileInterceptPorts: [UUID: Set<UInt16>] = [:]
 
     /// Egress firewall. Per-VM `EgressPolicy` (set at `attachPort`) decides
     /// allow/deny for each new off-subnet flow; the observer is fired once per new
@@ -1045,6 +1048,15 @@ public final class VMNetSwitch: @unchecked Sendable {
         self.interceptPorts = interceptor == nil ? [] : ports
     }
 
+    /// Divert `ports` too for the VMs attached to `profileID` (empty clears).
+    /// Used for the database proxy: a workspace with a brokered Postgres
+    /// server on :5432 hands those flows to the interceptor, others keep the
+    /// native path.
+    public func setProfileInterceptPorts(_ ports: Set<UInt16>, for profileID: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        profileInterceptPorts[profileID] = ports.isEmpty ? nil : ports
+    }
+
     /// Register the egress firewall observer — fired once per new off-subnet
     /// destination a session VM opens (allowed or denied), for the Security Logs
     /// window + cloud upload.
@@ -1367,7 +1379,8 @@ public final class VMNetSwitch: @unchecked Sendable {
         let inspected = pid != nil && (interceptor != nil || (policy?.isActive ?? false))
         // An OpenShell policy inspects its L7 endpoints on whatever port they
         // use, not only 80/443.
-        let ports = interceptor == nil ? interceptPorts : interceptPorts.union(policy?.inspectedPorts ?? [])
+        var ports = interceptor == nil ? interceptPorts : interceptPorts.union(policy?.inspectedPorts ?? [])
+        if interceptor != nil, let pid, let extra = profileInterceptPorts[pid] { ports.formUnion(extra) }
         return (pid, policy, interceptor, ports, inspected)
     }
 

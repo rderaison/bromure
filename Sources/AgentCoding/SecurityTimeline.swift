@@ -1888,6 +1888,18 @@ public final class SecurityTimeline {
             return row(NSLocalizedString("Credential used", comment: "Security Timeline engine"), "SSH key “\(label)”\(knd)",
                        NSLocalizedString("signed", comment: "Security Timeline decision"), .allowed)
 
+        case "credential.db_login":
+            // The database proxy signed in to a Postgres / MySQL server with
+            // the real password on the agent's behalf.
+            let engine = str(d, "engine") ?? "Database"
+            let name = str(d, "name").flatMap { $0.isEmpty ? nil : $0 }
+            let user = str(d, "user") ?? ""
+            let host = str(d, "host") ?? ""
+            let who = user.isEmpty ? host : "\(user)@\(host)"
+            let cond = name.map { "\(engine) “\($0)” (\(who))" } ?? "\(engine) \(who)"
+            return row(NSLocalizedString("Credential used", comment: "Security Timeline engine"), cond,
+                       NSLocalizedString("signed in", comment: "Security Timeline decision"), .allowed)
+
         case "credential.aws_sign":
             let svc = str(d, "service") ?? "aws"
             let method = str(d, "method") ?? ""

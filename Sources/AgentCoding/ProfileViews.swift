@@ -2511,6 +2511,8 @@ struct ProfileEditorView: View {
         case .docker:       dockerRegistriesSubsection
         case .database:
             VStack(alignment: .leading, spacing: 18) {
+                databaseGroupEditor(.postgres)
+                databaseGroupEditor(.mysql)
                 databaseGroupEditor(.mongoDataAPI)
                 databaseGroupEditor(.clickHouse)
                 databaseGroupEditor(.elasticsearch)
@@ -3306,6 +3308,10 @@ struct ProfileEditorView: View {
             return "ClickHouse HTTP-interface endpoints (self-hosted or Cloud). The real credential stays on the host; a fake rides in the VM. Guardrails classify the SQL: DROP/TRUNCATE/DELETE (and ALTER…DELETE) are destructive, INSERT/CREATE are writes, SELECT/SHOW are reads."
         case .elasticsearch:
             return "Elasticsearch endpoints. The real credential stays on the host. Guardrails classify by method + path: DELETE and _delete_by_query are destructive, _search/_count/_msearch are reads, _bulk/index/_update are writes."
+        case .postgres:
+            return "PostgreSQL servers. The agent connects to the real host with a fake password; Bromure signs in with the real one, records each statement in the trace, and applies the Guardrails mode: DROP/TRUNCATE/DELETE are destructive, INSERT/UPDATE/CREATE are writes, SELECT is a read. Read-only also makes the server enforce it."
+        case .mysql:
+            return "MySQL and MariaDB servers. The agent connects to the real host with a fake password; Bromure signs in with the real one, records each statement in the trace, and applies the Guardrails mode. Read-only also makes the server enforce it."
         }
     }
 
@@ -3354,6 +3360,14 @@ struct ProfileEditorView: View {
         case .mongoDataAPI:  auth = .apiKey   // Mongo Data API: `api-key` header
         case .clickHouse:    auth = .basic    // ClickHouse: HTTP Basic (user/pass)
         case .elasticsearch: auth = .basic    // Elastic: Basic or ApiKey
+        case .postgres:
+            draft.httpDatabases.append(HTTPDatabaseEndpoint(
+                engine: engine, auth: .basic, envVars: ["PGPASSWORD"], urlEnvVar: "DATABASE_URL"))
+            return
+        case .mysql:
+            draft.httpDatabases.append(HTTPDatabaseEndpoint(
+                engine: engine, auth: .basic, envVars: ["MYSQL_PWD"], urlEnvVar: "DATABASE_URL"))
+            return
         }
         draft.httpDatabases.append(
             HTTPDatabaseEndpoint(engine: engine, auth: auth))
@@ -7409,6 +7423,8 @@ private struct DatabaseEndpointRow: View {
         case .mongoDataAPI:  return "data.mongodb-api.com"
         case .clickHouse:    return "myhost.clickhouse.cloud:8443 or self-hosted host"
         case .elasticsearch: return "my-deployment.es.io"
+        case .postgres:      return "db.example.com"
+        case .mysql:         return "db.example.com"
         }
     }
     private var secretPrompt: String {
@@ -7423,7 +7439,16 @@ private struct DatabaseEndpointRow: View {
         case .mongoDataAPI:  return "MONGODB_API_KEY"
         case .clickHouse:    return "CLICKHOUSE_PASSWORD"
         case .elasticsearch: return "ELASTIC_PASSWORD"
+        case .postgres:      return "PGPASSWORD"
+        case .mysql:         return "MYSQL_PWD"
         }
+    }
+
+    private var portText: Binding<String> {
+        Binding(
+            get: { endpoint.port.map(String.init) ?? "" },
+            set: { endpoint.port = Int($0.trimmingCharacters(in: .whitespaces)) }
+        )
     }
 
     var body: some View {
@@ -7451,21 +7476,53 @@ private struct DatabaseEndpointRow: View {
                     .textFieldStyle(.roundedBorder)
                     .disableAutocorrection(true)
                     .labelsHidden()
-                credFieldHint("The hostname the agent connects to — no https:// or path. Both the credential swap and Guardrails scope to this host, so self-hosted instances work.")
+                credFieldHint(endpoint.engine.isWire
+                    ? "The server's hostname, as the agent connects to it. Bromure always signs in to this name, whatever address the agent dials."
+                    : "The hostname the agent connects to — no https:// or path. Both the credential swap and Guardrails scope to this host, so self-hosted instances work.")
             }
 
-            VStack(alignment: .leading, spacing: 3) {
-                credFieldLabel("Authentication")
-                Picker("", selection: $endpoint.auth) {
-                    ForEach(HTTPDatabaseEndpoint.AuthKind.allCases, id: \.self) { a in
-                        Text(a.displayName).tag(a)
+            if endpoint.engine.isWire {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        credFieldLabel("Port")
+                        TextField("", text: portText,
+                                  prompt: Text(endpoint.engine.defaultPort.map(String.init) ?? ""))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                            .labelsHidden()
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        credFieldLabel("Database (optional)")
+                        TextField("", text: $endpoint.database, prompt: Text("app"))
+                            .textFieldStyle(.roundedBorder)
+                            .disableAutocorrection(true)
+                            .labelsHidden()
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        credFieldLabel("TLS to the server")
+                        Picker("", selection: $endpoint.tls) {
+                            ForEach(HTTPDatabaseEndpoint.WireTLS.allCases, id: \.self) { t in
+                                Text(t.displayName).tag(t)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    credFieldLabel("Authentication")
+                    Picker("", selection: $endpoint.auth) {
+                        ForEach(HTTPDatabaseEndpoint.AuthKind.allCases, id: \.self) { a in
+                            Text(a.displayName).tag(a)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
             }
 
-            if endpoint.auth == .basic {
+            if endpoint.auth == .basic || endpoint.engine.isWire {
                 VStack(alignment: .leading, spacing: 3) {
                     credFieldLabel("Username")
                     TextField("", text: $endpoint.username, prompt: Text("default"))
@@ -7508,6 +7565,17 @@ private struct DatabaseEndpointRow: View {
                     .disableAutocorrection(true)
                     .labelsHidden()
                 credFieldHint("Variable(s) the fake secret is exported under in the VM — comma-separated for more than one. Reference these from your code / connection string.")
+            }
+
+            if endpoint.engine.isWire {
+                VStack(alignment: .leading, spacing: 3) {
+                    credFieldLabel("Connection URL variable (optional)")
+                    TextField("", text: $endpoint.urlEnvVar, prompt: Text("DATABASE_URL"))
+                        .textFieldStyle(.roundedBorder)
+                        .disableAutocorrection(true)
+                        .labelsHidden()
+                    credFieldHint("Receives a full connection URL (user, fake password, host, port, database).")
+                }
             }
 
         }

@@ -71,6 +71,12 @@ extension Profile {
         let plan = makeTokenPlan(salt: Data())
         let scopes = Array(Set(plan.credentialHostScopes)).sorted()
         groups.append(("credentials", scopes.flatMap(Self.domainEndpoints)))
+        // Postgres / MySQL servers, on their own ports.
+        if !plan.wireDatabaseRoutes.isEmpty {
+            groups.append(("databases", plan.wireDatabaseRoutes.map {
+                OpenShellPolicy.ProviderEndpoint(host: $0.host, ports: [UInt16(truncatingIfNeeded: $0.port)])
+            }))
+        }
 
         // Kubernetes API servers from imported kubeconfigs (their ports vary,
         // and 6443 would otherwise hit the control-plane-port block).
