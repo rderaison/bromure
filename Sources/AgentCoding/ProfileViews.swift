@@ -3334,6 +3334,7 @@ struct ProfileEditorView: View {
                     if let idx = draft.httpDatabases.firstIndex(where: { $0.id == db.id }) {
                         DatabaseEndpointRow(
                             endpoint: $draft.httpDatabases[idx],
+                            sharedNames: HTTPDatabaseEndpoint.sharedNames(of: db, in: draft.httpDatabases),
                             onRemove: { draft.httpDatabases.removeAll { $0.id == db.id } }
                         )
                         Divider()
@@ -3360,13 +3361,8 @@ struct ProfileEditorView: View {
         case .mongoDataAPI:  auth = .apiKey   // Mongo Data API: `api-key` header
         case .clickHouse:    auth = .basic    // ClickHouse: HTTP Basic (user/pass)
         case .elasticsearch: auth = .basic    // Elastic: Basic or ApiKey
-        case .postgres:
-            draft.httpDatabases.append(HTTPDatabaseEndpoint(
-                engine: engine, auth: .basic, envVars: ["PGPASSWORD"], urlEnvVar: "DATABASE_URL"))
-            return
-        case .mysql:
-            draft.httpDatabases.append(HTTPDatabaseEndpoint(
-                engine: engine, auth: .basic, envVars: ["MYSQL_PWD"], urlEnvVar: "DATABASE_URL"))
+        case .postgres, .mysql:
+            draft.httpDatabases.append(.newWire(engine: engine, existing: draft.httpDatabases))
             return
         }
         draft.httpDatabases.append(
@@ -7403,6 +7399,8 @@ private struct HTTPSCredentialRow: View {
 
 private struct DatabaseEndpointRow: View {
     @Binding var endpoint: HTTPDatabaseEndpoint
+    /// Variables another endpoint exports too (only one reaches the VM).
+    var sharedNames: [String] = []
     var onRemove: () -> Void
 
     @State private var revealSecret: Bool = false
@@ -7576,6 +7574,14 @@ private struct DatabaseEndpointRow: View {
                         .labelsHidden()
                     credFieldHint("Receives a full connection URL (user, fake password, host, port, database).")
                 }
+            }
+
+            if !sharedNames.isEmpty {
+                Label(String(format: NSLocalizedString("Another endpoint also exports %@. Only one value reaches the VM: give this endpoint its own name.", comment: "database endpoint"),
+                             sharedNames.joined(separator: ", ")),
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
 
         }

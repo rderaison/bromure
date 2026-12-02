@@ -366,6 +366,38 @@ struct DBWireProtocolTests {
         #expect(plan.httpDatabaseEnvExports.map(\.0) == ["PGPASSWORD"])
         #expect(plan.wireDatabaseURLExports.first?.1.hasPrefix("postgres://app:brm-db-") == true)
     }
+
+    // Regression: every new Postgres / MySQL endpoint defaulted to
+    // DATABASE_URL, both URLs were exported, and the later one won — code
+    // meant for the first database reached the second.
+    @Test("New wire endpoints get their own variables")
+    func newWireNames() {
+        let pg = HTTPDatabaseEndpoint.newWire(engine: .postgres, existing: [])
+        #expect(pg.envVars == ["PGPASSWORD"] && pg.urlEnvVar == "DATABASE_URL")
+        let my = HTTPDatabaseEndpoint.newWire(engine: .mysql, existing: [pg])
+        #expect(my.envVars == ["MYSQL_PWD"] && my.urlEnvVar == "DATABASE_URL_2")
+        let pg2 = HTTPDatabaseEndpoint.newWire(engine: .postgres, existing: [pg, my])
+        #expect(pg2.envVars.isEmpty && pg2.urlEnvVar == "DATABASE_URL_3")
+        #expect(HTTPDatabaseEndpoint.sharedNames(of: pg, in: [pg, my, pg2]).isEmpty)
+        var clash = my; clash.urlEnvVar = "DATABASE_URL"
+        #expect(HTTPDatabaseEndpoint.sharedNames(of: clash, in: [pg, clash]) == ["DATABASE_URL"])
+    }
+
+    @Test("Two endpoints on one variable: the first keeps it, exported once")
+    func clashingExports() {
+        var p = Profile(name: "t", tool: .claude, authMode: .token)
+        p.httpDatabases = [
+            HTTPDatabaseEndpoint(name: "a", engine: .postgres, host: "a.example.com", auth: .basic, username: "app",
+                                 secret: "secret-a", envVars: ["PGPASSWORD"], urlEnvVar: "DATABASE_URL"),
+            HTTPDatabaseEndpoint(name: "b", engine: .mysql, host: "b.example.com", auth: .basic, username: "app",
+                                 secret: "secret-b", envVars: ["PGPASSWORD"], urlEnvVar: "DATABASE_URL"),
+        ]
+        let plan = p.makeTokenPlan(salt: Data(repeating: 1, count: 32), claudeSubscriptionAvailable: false)
+        #expect(plan.wireDatabaseURLExports.map(\.0) == ["DATABASE_URL"])
+        #expect(plan.wireDatabaseURLExports.first?.1.contains("@a.example.com:5432") == true)
+        #expect(plan.httpDatabaseEnvExports.map(\.0) == ["PGPASSWORD"])
+        #expect(plan.wireDatabaseRoutes.count == 2)
+    }
 }
 
 /// Finding: the handshake deadline checked "still due" under the lock, then

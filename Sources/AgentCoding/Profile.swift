@@ -675,6 +675,38 @@ public struct HTTPDatabaseEndpoint: Codable, Equatable, Sendable, Identifiable {
         self.port = port; self.database = database; self.tls = tls; self.urlEnvVar = urlEnvVar
     }
 
+    /// A new Postgres / MySQL endpoint beside `existing`. It exports the
+    /// engine's password variable and a `DATABASE_URL` — each only while no
+    /// other endpoint exports that name: two rows on one name would both be
+    /// written to the session's environment and the later one would win, so
+    /// code meant for the first database would reach the second. A taken URL
+    /// variable becomes `DATABASE_URL_2`, `_3`, …; a taken password variable
+    /// is left out (the URL carries the password).
+    public static func newWire(engine: Engine, existing: [HTTPDatabaseEndpoint]) -> HTTPDatabaseEndpoint {
+        let taken = Set(existing.flatMap { e in
+            (e.envVars + [e.urlEnvVar]).map { $0.trimmingCharacters(in: .whitespaces) }
+        })
+        let password = engine == .mysql ? "MYSQL_PWD" : "PGPASSWORD"
+        var url = "DATABASE_URL", n = 2
+        while taken.contains(url) { url = "DATABASE_URL_\(n)"; n += 1 }
+        return HTTPDatabaseEndpoint(engine: engine, auth: .basic,
+                                    envVars: taken.contains(password) ? [] : [password], urlEnvVar: url)
+    }
+
+    /// The names `endpoint` exports that another endpoint in `all` exports
+    /// too: only one of them reaches the session (the editor warns).
+    public static func sharedNames(of endpoint: HTTPDatabaseEndpoint, in all: [HTTPDatabaseEndpoint]) -> [String] {
+        let others = Set(all.filter { $0.id != endpoint.id }.flatMap(\.exportedNames))
+        var seen = Set<String>()
+        return endpoint.exportedNames.filter { others.contains($0) && seen.insert($0).inserted }
+    }
+
+    /// The variable names this endpoint exports into the session.
+    public var exportedNames: [String] {
+        (envVars + (engine.isWire ? [urlEnvVar] : []))
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
     public var isUsable: Bool {
         !host.trimmingCharacters(in: .whitespaces).isEmpty && !secret.isEmpty
             && (!engine.isWire || (!username.trimmingCharacters(in: .whitespaces).isEmpty && effectivePort != nil))

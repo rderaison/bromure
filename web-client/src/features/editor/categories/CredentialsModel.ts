@@ -309,13 +309,33 @@ export function setDatabaseField(d: Doc, id: string, key: string, v: unknown, is
 export const WIRE_TLS = [
   { value: 'required', label: 'Required' }, { value: 'preferred', label: 'If available' }, { value: 'disabled', label: 'Off' },
 ];
+/** The variable names an endpoint exports into the session (HTTPDatabaseEndpoint.exportedNames). */
+export function dbExportedNames(e: Doc): string[] {
+  const names = [...(Array.isArray(e.envVars) ? e.envVars : []), ...(isWireEngine(e.engine) ? [e.urlEnvVar ?? ''] : [])];
+  return names.map(n => String(n).trim()).filter(Boolean);
+}
+/** The names `e` exports that another endpoint in `all` exports too: only
+ *  one of them reaches the session (HTTPDatabaseEndpoint.sharedNames). */
+export function dbSharedNames(e: Doc, all: Doc[]): string[] {
+  const others = new Set(all.filter(x => x.id !== e.id).flatMap(dbExportedNames));
+  return [...new Set(dbExportedNames(e).filter(n => others.has(n)))];
+}
 /** A new endpoint (ProfileEditorView.addDatabase). Wire engines sign in with
- *  a username + password, export it under the engine's own variable, and
- *  start on "Ask before writes". */
-export function newDatabaseEndpoint(engine: DBEngine): Doc {
+ *  a username + password and start on "Ask before writes". They export the
+ *  engine's password variable and a DATABASE_URL, each only while no other
+ *  endpoint in `existing` exports that name (HTTPDatabaseEndpoint.newWire):
+ *  both would be written to the session and the later would win, sending
+ *  code meant for one database to the other. A taken URL variable becomes
+ *  DATABASE_URL_2, _3, …; a taken password variable is left out. */
+export function newDatabaseEndpoint(engine: DBEngine, existing: Doc[] = []): Doc {
   const base = { id: uuid(), name: '', engine, host: '', username: '', secret: '' };
-  if (engine === 'postgres') return { ...base, auth: 'basic', envVars: ['PGPASSWORD'], urlEnvVar: 'DATABASE_URL', guardrail: 'promptOnWrite' };
-  if (engine === 'mysql') return { ...base, auth: 'basic', envVars: ['MYSQL_PWD'], urlEnvVar: 'DATABASE_URL', guardrail: 'promptOnWrite' };
+  if (engine === 'postgres' || engine === 'mysql') {
+    const taken = new Set(existing.flatMap(x => [...(Array.isArray(x.envVars) ? x.envVars : []), x.urlEnvVar ?? ''].map(n => String(n).trim())));
+    const password = engine === 'mysql' ? 'MYSQL_PWD' : 'PGPASSWORD';
+    let url = 'DATABASE_URL';
+    for (let n = 2; taken.has(url); n++) url = `DATABASE_URL_${n}`;
+    return { ...base, auth: 'basic', envVars: taken.has(password) ? [] : [password], urlEnvVar: url, guardrail: 'promptOnWrite' };
+  }
   return { ...base, auth: engine === 'mongoDataAPI' ? 'apiKey' : 'basic', envVars: [], guardrail: 'off' };
 }
 

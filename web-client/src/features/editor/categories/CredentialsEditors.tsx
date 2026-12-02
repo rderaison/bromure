@@ -12,7 +12,7 @@ import { useEditor } from '../ctx';
 import { val, type Doc } from '../model';
 import { Caption, CaptionTertiary, Field, HostListField, MD, TextArea, Toggle } from '../ui';
 import {
-  DB_ENGINES, DB_ENGINE_ORDER, WIRE_TLS, isWireEngine, newDatabaseEndpoint, setDatabaseField, isBitbucket, isGitHub, isGitLab, opReference, uuid, type DBEngine, type EditorType,
+  DB_ENGINES, DB_ENGINE_ORDER, WIRE_TLS, isWireEngine, newDatabaseEndpoint, dbSharedNames, setDatabaseField, isBitbucket, isGitHub, isGitLab, opReference, uuid, type DBEngine, type EditorType,
 } from './CredentialsModel';
 
 /** A mutable array field on the (cloned) draft — never the shared default. */
@@ -504,7 +504,8 @@ function DatabaseSection({ engine }: { engine: DBEngine }) {
         : matching.map(db => <React.Fragment key={db.id}><DatabaseRow id={db.id} /><div className="ed-divider" /></React.Fragment>)}
       <div className="edc-hrow">
         <Button variant="borderless" icon="plus" onClick={() => update(d => {
-          arr(d, 'httpDatabases').push(newDatabaseEndpoint(engine));
+          const all = arr(d, 'httpDatabases');
+          all.push(newDatabaseEndpoint(engine, all));
         })}>Add</Button>
       </div>
     </div>
@@ -517,6 +518,7 @@ function DatabaseRow({ id }: { id: string }) {
   const set = (k: string, v: any) => update(d => setDatabaseField(d, id, k, v));
   const engine = e.engine as DBEngine;
   const wire = isWireEngine(engine);
+  const shared = dbSharedNames(e, val<Doc[]>(doc, 'httpDatabases'));
   /** Optional fields stay out of the JSON at their default (HTTPDatabaseEndpoint.encode). */
   const setOpt = (k: string, v: unknown, isDefault: boolean) => update(d => setDatabaseField(d, id, k, v, isDefault));
   const hostPrompt = { postgres: 'db.example.com', mysql: 'db.example.com', mongoDataAPI: 'data.mongodb-api.com', clickHouse: 'myhost.clickhouse.cloud:8443 or self-hosted host', elasticsearch: 'my-deployment.es.io' }[engine] ?? '';
@@ -583,6 +585,11 @@ function DatabaseRow({ id }: { id: string }) {
           <Label>Connection URL variable (optional)</Label>
           <Field value={e.urlEnvVar ?? ''} onChange={v => setOpt('urlEnvVar', v.trim(), v.trim() === '')} placeholder="DATABASE_URL" />
           <Hint>Receives a full connection URL (user, fake password, host, port, database).</Hint>
+        </div>
+      )}
+      {shared.length > 0 && (
+        <div className="edc-fhint" style={{ color: 'var(--orange)' }}>
+          <SF name="exclamationmark.triangle.fill" size={10} /> Another endpoint also exports {shared.join(', ')}. Only one value reaches the VM: give this endpoint its own name.
         </div>
       )}
     </div>
