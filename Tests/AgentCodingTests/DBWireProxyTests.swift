@@ -137,6 +137,20 @@ struct SQLClassifierTests {
         // A parameter's DEFAULT isn't the routine body.
         #expect(!blocked("CREATE FUNCTION f(a text DEFAULT 'DROP TABLE t') RETURNS text LANGUAGE sql AS $$SELECT a$$",
                          .postgres))
+        // Postgres: `call` is a non-reserved word — a column may be named
+        // that. It is a procedure call only where a statement starts.
+        #expect(!blocked("CREATE TABLE t (call integer)", .postgres))
+        #expect(!blocked("SELECT t.call FROM t", .postgres))
+        #expect(v("SELECT t.call FROM t", .postgres).kind == .read)
+        #expect(SQLClassifier.blockReason(v("SELECT call FROM t", .postgres), mode: .readOnly, label: "DB") == nil)
+        #expect(blocked("CALL cleanup()", .postgres))
+        #expect(blocked("DO $$BEGIN CALL p(); END$$", .postgres))
+        #expect(blocked("DO $$BEGIN IF x THEN CALL p(); ELSE CALL q(); END IF; END$$", .postgres))
+        #expect(blocked("DO $$BEGIN LOOP CALL p(); END LOOP; END$$", .postgres))
+        #expect(blocked("DO $$BEGIN PERFORM 1; CALL p(); END$$", .postgres))
+        #expect(blocked("CREATE PROCEDURE r() LANGUAGE sql BEGIN ATOMIC CALL p(); END", .postgres))
+        // MySQL: reserved there, so still failing closed outside name positions.
+        #expect(blocked("CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW CALL purge()", .mysql))
         // Not in read-only either, nor without asking.
         for mode in [GuardrailsPolicy.Mode.readOnly, .promptOnWrite] {
             #expect(SQLClassifier.blockReason(v("PREPARE p FROM @q", .mysql), mode: mode, label: "DB") != nil)
