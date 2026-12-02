@@ -69,6 +69,12 @@ struct BromureBrowser: AsyncParsableCommand {
             let p = profile.flatMap { n in store.all().first { $0.name == n } } ?? store.mostRecent
             let (done, finish) = AsyncStream<Void>.makeStream()
             var settings = BrowserSettings.load()
+            if window == "devices" {
+                // Windows' cameras, microphones and speakers, as the settings list them.
+                let data = try JSONSerialization.data(withJSONObject: ProfileSettingsWindow.devices, options: [.prettyPrinted, .sortedKeys])
+                print(String(decoding: data, as: UTF8.self))
+                return
+            }
             if window == "picker" {
                 LaunchPicker.show(store: store, selected: p.id, host: .init(
                     edit: { id, owner in

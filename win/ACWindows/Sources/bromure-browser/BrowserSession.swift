@@ -208,6 +208,7 @@ final class BrowserSession: @unchecked Sendable {
             let size = Webcam.size(s?.webcamQuality ?? .medium)
             let cam = Webcam(width: UInt32(size.width), height: UInt32(size.height), effects: s?.webcamEffects ?? WebcamEffects(),
                              log: { [weak self] in self?.log($0) })
+            cam.setDevice(s?.webcamDeviceID)
             try cam.start(runDir: options.runDir)
             webcam = cam
         }
@@ -301,6 +302,13 @@ final class BrowserSession: @unchecked Sendable {
             host.profileDisk = ("scsi-lun:1", "/home/chrome/." + p.id.uuidString, key)
         }
         let vm = profile.settings.toVMConfig(profileID: options.profile?.id)
+        // The claimed profile's devices (a warm VM's were the defaults).
+        webcam?.setDevice(profile.settings.webcamDeviceID)
+        if let sound {
+            let r = Array((profile.settings.speakerDeviceID ?? "").utf16) + [0]
+            let c = Array((profile.settings.microphoneDeviceID ?? "").utf16) + [0]
+            bvsnd_set_devices(sound, r, c)
+        }
         // Its network isolation applies from now (the claimed profile's).
         filter?.set(FilteredUplink.policy(for: vm))
         if vm.isolateFromLAN || vm.allowedPorts != nil {

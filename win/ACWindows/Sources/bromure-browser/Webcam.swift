@@ -26,6 +26,10 @@ final class Webcam: @unchecked Sendable {
 
     deinit { if let faceSwap { bromure_faceswap_destroy(faceSwap) } }
 
+    /// The camera to open (bromure_cam_list's symbolic link); nil: the first.
+    private var deviceID: String?
+    func setDevice(_ id: String?) { lock.withLock { deviceID = (id?.isEmpty ?? true) ? nil : id } }
+
     init(width: UInt32 = 1280, height: UInt32 = 720, effects: WebcamEffects = WebcamEffects(), log: @escaping (String) -> Void) {
         self.width = width
         self.height = height
@@ -86,7 +90,10 @@ final class Webcam: @unchecked Sendable {
         let ctx = Ctx(self, fd, done)
         let me = Unmanaged.passRetained(ctx)
         defer { me.release() }
-        guard let cam = bromure_cam_start(width, height, { p, data, size in
+        // The profile's camera (its symbolic link), else the first one.
+        let device = lock.withLock { deviceID }
+        let wdev: [UInt16]? = device.map { Array($0.utf16) + [0] }
+        guard let cam = (wdev ?? [0]).withUnsafeBufferPointer({ dp in bromure_cam_start(width, height, wdev == nil ? nil : dp.baseAddress, { p, data, size in
             let c = Unmanaged<Ctx>.fromOpaque(p!).takeUnretainedValue()
             guard !c.failed, let data else { return }
             var n = size.littleEndian
@@ -94,7 +101,7 @@ final class Webcam: @unchecked Sendable {
                 c.failed = true
                 c.done.signal()
             }
-        }, me.toOpaque()) else {
+        }, me.toOpaque()) }) else {
             log("webcam: no camera could be opened")
             return
         }

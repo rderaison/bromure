@@ -12,6 +12,8 @@
 #include <wincodec.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <wchar.h>
 
 struct bromure_cam {
     IMFSourceReader *reader;
@@ -87,8 +89,9 @@ done:
     return out;
 }
 
-/// The first video capture device's source, or NULL.
-static IMFMediaSource *open_source(void) {
+/// The video capture device whose symbolic link is `device` (the first one
+/// when it's NULL or gone), or NULL.
+static IMFMediaSource *open_source(const wchar_t *device) {
     IMFAttributes *attr = NULL;
     IMFActivate **devs = NULL;
     UINT32 n = 0;
@@ -96,7 +99,16 @@ static IMFMediaSource *open_source(void) {
     if (FAILED(MFCreateAttributes(&attr, 1))) return NULL;
     IMFAttributes_SetGUID(attr, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
     if (SUCCEEDED(MFEnumDeviceSources(attr, &devs, &n)) && n > 0) {
-        IMFActivate_ActivateObject(devs[0], &IID_IMFMediaSource, (void **)&src);
+        UINT32 pick = 0;
+        for (UINT32 i = 0; device && *device && i < n; i++) {
+            WCHAR *link = NULL;
+            UINT32 len = 0;
+            if (SUCCEEDED(IMFActivate_GetAllocatedString(devs[i], &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &link, &len))) {
+                if (_wcsicmp(link, device) == 0) pick = i;
+                CoTaskMemFree(link);
+            }
+        }
+        IMFActivate_ActivateObject(devs[pick], &IID_IMFMediaSource, (void **)&src);
     }
     for (UINT32 i = 0; i < n; i++) IMFActivate_Release(devs[i]);
     CoTaskMemFree(devs);
@@ -104,11 +116,42 @@ static IMFMediaSource *open_source(void) {
     return src;
 }
 
+int bromure_cam_list(wchar_t *out, int cap) {
+    InitOnceExecuteOnce(&mf_once, mf_start, NULL, NULL);
+    IMFAttributes *attr = NULL;
+    IMFActivate **devs = NULL;
+    UINT32 n = 0;
+    int used = 0;
+    if (cap > 0) out[0] = 0;
+    if (FAILED(MFCreateAttributes(&attr, 1))) return 0;
+    IMFAttributes_SetGUID(attr, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
+    if (SUCCEEDED(MFEnumDeviceSources(attr, &devs, &n))) {
+        for (UINT32 i = 0; i < n; i++) {
+            WCHAR *name = NULL, *link = NULL;
+            UINT32 len = 0;
+            IMFActivate_GetAllocatedString(devs[i], &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &name, &len);
+            IMFActivate_GetAllocatedString(devs[i], &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &link, &len);
+            if (name && link) {
+                int need = (int)(wcslen(name) + wcslen(link) + 2);
+                if (used + need < cap) {
+                    used += swprintf(out + used, cap - used, L"%ls\t%ls\n", name, link);
+                }
+            }
+            CoTaskMemFree(name);
+            CoTaskMemFree(link);
+            IMFActivate_Release(devs[i]);
+        }
+        CoTaskMemFree(devs);
+    }
+    IMFAttributes_Release(attr);
+    return used;
+}
+
 int bromure_cam_available(void) {
     InitOnceExecuteOnce(&mf_once, mf_start, NULL, NULL);
     if (test_pattern()) return 1;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    IMFMediaSource *s = open_source();
+    IMFMediaSource *s = open_source(NULL);
     if (!s) return 0;
     IMFMediaSource_Shutdown(s);
     IMFMediaSource_Release(s);
@@ -252,7 +295,7 @@ static DWORD WINAPI cam_thread(LPVOID p) {
     return 0;
 }
 
-bromure_cam *bromure_cam_start(uint32_t width, uint32_t height, bromure_cam_frame cb, void *ctx) {
+bromure_cam *bromure_cam_start(uint32_t width, uint32_t height, const wchar_t *device, bromure_cam_frame cb, void *ctx) {
     InitOnceExecuteOnce(&mf_once, mf_start, NULL, NULL);
     struct bromure_cam *c = calloc(1, sizeof *c);
     if (!c) return NULL;
@@ -266,7 +309,7 @@ bromure_cam *bromure_cam_start(uint32_t width, uint32_t height, bromure_cam_fram
     if (!c->frame) { DeleteCriticalSection(&c->lock); free(c); return NULL; }
     if (!c->pattern) {
         CoInitializeEx(NULL, COINIT_MULTITHREADED);
-        c->source = open_source();
+        c->source = open_source(device);
         IMFAttributes *attr = NULL;
         IMFMediaType *type = NULL;
         HRESULT hr = c->source ? MFCreateAttributes(&attr, 2) : E_FAIL;

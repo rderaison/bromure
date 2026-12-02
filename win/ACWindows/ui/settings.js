@@ -286,6 +286,18 @@ function performance_() {
 
 // --- Media ----------------------------------------------------------------------------
 let previewStream = null, meterTimer = null;
+// The chosen device's stream (matched by its name: the page's ids aren't
+// Windows'), else the default one.
+async function streamFor(kind, name, constraints) {
+  const first = await navigator.mediaDevices.getUserMedia({ [kind]: constraints });
+  if (!name) return first;
+  const want = (await navigator.mediaDevices.enumerateDevices())
+    .find((d) => d.kind === (kind === "video" ? "videoinput" : "audioinput") && d.label === name);
+  const current = first.getTracks()[0] && first.getTracks()[0].getSettings().deviceId;
+  if (!want || want.deviceId === current) return first;
+  first.getTracks().forEach((t) => t.stop());
+  return navigator.mediaDevices.getUserMedia({ [kind]: { ...(constraints === true ? {} : constraints), deviceId: { exact: want.deviceId } } });
+}
 function stopPreviews() {
   if (previewStream) { previewStream.getTracks().forEach((t) => t.stop()); previewStream = null; }
   if (meterTimer) { cancelAnimationFrame(meterTimer); meterTimer = null; }
@@ -293,7 +305,7 @@ function stopPreviews() {
 function cameraPreview(effects) {
   const box = h("div.preview", h("div.none", icon(0xE714), h("span", "Starting the camera…")));
   const video = h("video", { autoplay: true, muted: true, playsInline: true });
-  navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } }).then((stream) => {
+  streamFor("video", S.ui.cameraName, { width: 1280, height: 720 }).then((stream) => {
     previewStream = stream;
     video.srcObject = stream;
     box.replaceChildren(video);
@@ -304,7 +316,7 @@ function cameraPreview(effects) {
 function micMeter() {
   const bar = h("div");
   const m = h("div.meter", bar);
-  navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+  streamFor("audio", S.ui.micName, true).then((stream) => {
     previewStream = stream;
     const ctx = new AudioContext();
     const an = ctx.createAnalyser();
@@ -332,6 +344,14 @@ function media() {
   });
   const volLabel = h("span", { style: { width: "40px", textAlign: "right" } }, s.audioVolume + "%");
   const hasEffects = !!(s.webcamEffects && (s.webcamEffects.cityName || s.webcamEffects.displayName || s.webcamEffects.logoPNGData || s.webcamEffects.faceSwapEnabled));
+  // macOS's device pickers: Windows' devices ("Default": Windows' choice).
+  const devs = S.env.devices || {};
+  const picker = (path, list) => comboFor(path, [["", "Default"], null, ...(list || []).map((d) => [d.id, d.name])],
+    { width: 280, map: { get: (v) => v || "", set: (v) => v || null } });
+  const nameOf = (list, id) => ((list || []).find((d) => d.id === id) || {}).name;
+  S.ui.cameraName = nameOf(devs.cameras, s.webcamDeviceID);
+  S.ui.micName = nameOf(devs.microphones, s.microphoneDeviceID);
+  const speaker = subRow(h("div", "Speaker"), picker("settings.speakerDeviceID", devs.speakers));
   return [
     ...pageHeader("Media", "Audio and device sharing"),
     group(
@@ -340,13 +360,20 @@ function media() {
     group(
       toggleCard("Share Webcam", "Let websites in this browser access your PC’s camera for video calls and meetings.", "settings.enableWebcam", { glyph: 0xE714 }),
       s.enableWebcam ? sub(cameraPreview(false)) : null,
+      s.enableWebcam ? subRow(h("div", "Camera"), picker("settings.webcamDeviceID", devs.cameras)) : null,
       s.enableWebcam ? subRow(h("div", "Quality"), h("div.row",
         comboFor("settings.webcamQuality", QUALITIES, { width: 220 }),
         h("button.btn", { onclick: openEffects }, icon(0xE7E6), "Effects…", hasEffects ? h("span.dot", { style: { background: "var(--accent)", width: "6px", height: "6px" } }) : null))) : null),
     group(
       toggleCard("Share Microphone", "Let websites in this browser access your PC’s microphone for calls and voice input.", "settings.enableMicrophone", { glyph: 0xE720 }),
-      s.enableMicrophone ? subRow(h("div", "Input level"), micMeter()) : null),
-  ];
+      s.enableMicrophone ? subRow(h("div", "Microphone"), picker("settings.microphoneDeviceID", devs.microphones)) : null,
+      s.enableMicrophone ? subRow(h("div", "Input level"), micMeter()) : null,
+      s.enableMicrophone ? speaker : null),
+    // Neither shared: the speaker on its own (as macOS).
+    !s.enableWebcam && !s.enableMicrophone
+      ? card("Speaker", "Choose which speaker to use for audio output.", picker("settings.speakerDeviceID", devs.speakers), { glyph: 0xE7F5 })
+      : null,
+  ].filter(Boolean);
 }
 
 // The camera's effects (macOS's WebcamEffectsView): previews, then the effects.
@@ -424,7 +451,7 @@ async function openEffects() {
   };
   const a = mk(true, "What you see"), b = mk(false, "What they see");
   previews.append(a.wrap, b.wrap);
-  navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } }).then((st_) => {
+  streamFor("video", S.ui.cameraName, { width: 1280, height: 720 }).then((st_) => {
     stream = st_;
     for (const x of [a, b]) { x.v.srcObject = st_; x.box.replaceChildren(x.v, overlayCanvas(x.v)); }
   }).catch(() => {

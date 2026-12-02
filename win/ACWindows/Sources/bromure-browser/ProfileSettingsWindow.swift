@@ -1,3 +1,4 @@
+import CVirtioGPU
 import CWebView
 import Foundation
 import SandboxEngine
@@ -93,11 +94,28 @@ final class ProfileSettingsWindow: @unchecked Sendable {
                 "macUserAgent": ProfileSettings.defaultUserAgent,
                 "windowsUserAgent": ProfileSettings.windowsUserAgent,
                 "caSummaries": summaries,
+                "devices": Self.devices,
                 // What this build of the Windows app does (the page shows
                 // only those settings).
                 "features": Self.features,
             ] as [String: Any],
         ]
+    }
+
+    /// Windows' cameras, microphones and speakers ([{name, id}]).
+    static var devices: [String: Any] {
+        func parse(_ fill: (UnsafeMutablePointer<WCHAR>, Int32) -> Int32) -> [[String: String]] {
+            var buf = [WCHAR](repeating: 0, count: 32768)
+            let n = buf.withUnsafeMutableBufferPointer { fill($0.baseAddress!, Int32($0.count)) }
+            let text = String(decoding: buf[0..<Int(max(0, n))], as: UTF16.self)
+            return text.split(separator: "\n").compactMap { line in
+                let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+                return parts.count == 2 ? ["name": parts[0], "id": parts[1]] : nil
+            }
+        }
+        return ["cameras": parse { bromure_cam_list($0, $1) },
+                "microphones": parse { bvsnd_list(1, $0, $1) },
+                "speakers": parse { bvsnd_list(0, $0, $1) }]
     }
 
     static var features: [String: Bool] {

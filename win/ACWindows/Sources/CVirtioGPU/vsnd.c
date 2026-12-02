@@ -96,6 +96,8 @@ struct bvsnd {
     HANDLE wake;
     volatile int stopping;
     volatile LONG64 played, captured;
+    // The profile's devices (endpoint ids); empty: Windows' default.
+    wchar_t render_id[512], capture_id[512];
 };
 
 static void slog(bvsnd *s, const char *fmt, ...)
@@ -209,7 +211,22 @@ static int open_endpoint(bvsnd *s, IMMDeviceEnumerator *en, stream *st, endpoint
     wfx.nBlockAlign = (WORD)(wfx.nChannels * 2);
     wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
     e->frame_bytes = wfx.nBlockAlign;
-    HRESULT hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, capture ? eCapture : eRender, eConsole, &e->dev);
+    // The profile's device when there is one and it's there; else Windows' default.
+    wchar_t want[512];
+    EnterCriticalSection(&s->lock);
+    wcscpy_s(want, 512, capture ? s->capture_id : s->render_id);
+    LeaveCriticalSection(&s->lock);
+    HRESULT hr = E_FAIL;
+    if (want[0]) {
+        hr = IMMDeviceEnumerator_GetDevice(en, want, &e->dev);
+        DWORD state = 0;
+        if (SUCCEEDED(hr) && (FAILED(IMMDevice_GetState(e->dev, &state)) || state != DEVICE_STATE_ACTIVE)) {
+            IMMDevice_Release(e->dev);
+            e->dev = NULL;
+            hr = E_FAIL;
+        }
+    }
+    if (FAILED(hr)) hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, capture ? eCapture : eRender, eConsole, &e->dev);
     if (SUCCEEDED(hr)) hr = IMMDevice_Activate(e->dev, &kIID_IAudioClient, CLSCTX_ALL, NULL, (void **)&e->client);
     // Windows converts from the mix format (rate, channels, float).
     if (SUCCEEDED(hr))
@@ -564,6 +581,55 @@ static void log_line(void *ctx, const char *line)
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+
+void bvsnd_set_devices(bvsnd *s, const wchar_t *render, const wchar_t *capture)
+{
+    EnterCriticalSection(&s->lock);
+    wcscpy_s(s->render_id, 512, render ? render : L"");
+    wcscpy_s(s->capture_id, 512, capture ? capture : L"");
+    LeaveCriticalSection(&s->lock);
+    for (uint32_t i = 0; i < s->nstreams; ++i) InterlockedIncrement(&s->streams[i].generation);
+    SetEvent(s->wake);
+}
+
+// PKEY_Device_FriendlyName
+static const PROPERTYKEY kFriendlyName = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+
+int bvsnd_list(int capture, wchar_t *out, int cap)
+{
+    int used = 0;
+    if (cap > 0) out[0] = 0;
+    HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator *en = NULL;
+    IMMDeviceCollection *list = NULL;
+    if (SUCCEEDED(CoCreateInstance(&kCLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &kIID_IMMDeviceEnumerator, (void **)&en)) &&
+        SUCCEEDED(IMMDeviceEnumerator_EnumAudioEndpoints(en, capture ? eCapture : eRender,
+                                                      getenv("BROMURE_TEST_ALL_AUDIO_DEVICES") ? DEVICE_STATEMASK_ALL : DEVICE_STATE_ACTIVE, &list))) {
+        UINT n = 0;
+        IMMDeviceCollection_GetCount(list, &n);
+        for (UINT i = 0; i < n; i++) {
+            IMMDevice *d = NULL;
+            IPropertyStore *ps = NULL;
+            LPWSTR id = NULL;
+            PROPVARIANT name;
+            PropVariantInit(&name);
+            if (SUCCEEDED(IMMDeviceCollection_Item(list, i, &d)) && SUCCEEDED(IMMDevice_GetId(d, &id)) &&
+                SUCCEEDED(IMMDevice_OpenPropertyStore(d, STGM_READ, &ps)) &&
+                SUCCEEDED(IPropertyStore_GetValue(ps, &kFriendlyName, &name)) && name.vt == VT_LPWSTR) {
+                int need = (int)(wcslen(name.pwszVal) + wcslen(id) + 2);
+                if (used + need < cap) used += swprintf(out + used, cap - used, L"%ls\t%ls\n", name.pwszVal, id);
+            }
+            PropVariantClear(&name);
+            if (ps) IPropertyStore_Release(ps);
+            CoTaskMemFree(id);
+            if (d) IMMDevice_Release(d);
+        }
+    }
+    if (list) IMMDeviceCollection_Release(list);
+    if (en) IMMDeviceEnumerator_Release(en);
+    if (SUCCEEDED(co)) CoUninitialize();
+    return used;
+}
 
 bvsnd *bvsnd_create(void *hdv_host, int microphone, void (*log)(void *, const char *), void *context, char *error,
                     int error_size)
