@@ -3726,7 +3726,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             || p.gitHTTPSCredentials.contains { $0.requireApproval }
             || p.manualTokens.contains { $0.requireApproval }
             || p.dockerRegistries.contains { $0.requireApproval }
-            || p.httpDatabases.contains { $0.requireApproval }
+            || p.httpDatabases.contains { $0.requireApproval && $0.isUsable }
             || p.kubeconfigs.contains { $0.requireApproval }
             || p.importedSSHKeys.contains { $0.requireApproval }
             || p.awsCredentials.requireApproval

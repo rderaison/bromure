@@ -24,6 +24,17 @@ struct WireDatabasePostureTests {
         #expect(ACAppDelegate.guardrailsRestrict(profile(.mysql, mode: .readOnly)))
         #expect(!ACAppDelegate.guardrailsRestrict(profile(.postgres, mode: .off)))
         #expect(!ACAppDelegate.guardrailsRestrict(profile(.postgres, mode: .readOnly, usable: false)))
+        // A password of only spaces or newlines: the session plan drops it.
+        var blank = profile(.mysql, mode: .readOnly)
+        blank.httpDatabases[0].secret = " \n\t "
+        #expect(!blank.httpDatabases[0].isUsable)
+        #expect(!ACAppDelegate.guardrailsRestrict(blank))
+        // "Ask before use" on a credential that can't be used doesn't count either.
+        var ask = profile(.postgres, mode: .off, usable: false)
+        ask.httpDatabases[0].requireApproval = true
+        #expect(!ACAppDelegate.guardrailsRestrict(ask))
+        ask.httpDatabases[0].secret = "s3cret"
+        #expect(ACAppDelegate.guardrailsRestrict(ask))
     }
 
     @Test("the Database credential subtitle names Postgres and MySQL")

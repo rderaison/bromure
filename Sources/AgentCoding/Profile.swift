@@ -707,8 +707,12 @@ public struct HTTPDatabaseEndpoint: Codable, Equatable, Sendable, Identifiable {
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
+    /// The session plan's test too: a password of only spaces or newlines
+    /// is trimmed away there, leaving no route (Finding: "Whitespace-only
+    /// database password falsely lights Guardrails in Security Overview").
     public var isUsable: Bool {
-        !host.trimmingCharacters(in: .whitespaces).isEmpty && !secret.isEmpty
+        !host.trimmingCharacters(in: .whitespaces).isEmpty
+            && !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (!engine.isWire || (!username.trimmingCharacters(in: .whitespaces).isEmpty && effectivePort != nil))
     }
 
