@@ -15651,23 +15651,27 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// in the slug), by the tab's marker cwd otherwise. No tab roster
     /// needed for the slug path — it works for detached sessions and
     /// clones alike.
+    /// Whether a transcript was kept.
+    @discardableResult
     func pullAutomationTranscript(profileID: Profile.ID, branch: String, runID: UUID,
-                                  tool: Profile.Tool = .claude) async {
+                                  tool: Profile.Tool = .claude) async -> Bool {
         // Slug validity (branchSlug(for:at:) plus the guest's -N suffix) is
         // checked by taskTranscriptCommand — nil means nothing to splice.
         guard let cmd = CodingTaskEngine.taskTranscriptCommand(branch: branch,
                                                                agent: tool)
-        else { return }
+        else { return false }
         do {
             let out = try await guestExec(profileID: profileID, command: cmd, timeout: 60)
             guard !out.isEmpty else {
                 BACDebug.log("automation", "no transcript found in guest for \(branch)")
-                return
+                return false
             }
             try AutomationRunArchive.saveTranscript(Data(out.utf8), runID: runID)
             BACDebug.log("automation", "transcript for \(branch) archived (\(out.count) bytes)")
+            return true
         } catch {
             BACDebug.log("automation", "transcript pull for \(branch) failed: \(error)")
+            return false
         }
     }
 

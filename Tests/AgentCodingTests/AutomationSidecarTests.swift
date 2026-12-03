@@ -246,4 +246,32 @@ struct AutomationSidecarTests {
             #expect(try Self.src(caller).contains("sidecarIDs:"), "\(caller) doesn't tell the editor which workspaces are Sidecar Macs")
         }
     }
+
+    // Finding: "Sidecar completion archives non-Claude tabs without
+    // preserving their output". A finished run's session was archived (its
+    // window killed) even when no transcript was kept -- every non-Claude
+    // Sidecar run, whose /transcript is a 404 -- so its output was gone.
+
+    @Test("a finished run's session is put away only when asked to and its output was kept")
+    func closeOnlyWhenKept() {
+        typealias E = ScheduledAutomationEngine
+        #expect(E.closesFinishedRun(closeWhenDone: true, transcriptKept: true))
+        #expect(!E.closesFinishedRun(closeWhenDone: true, transcriptKept: false))
+        #expect(!E.closesFinishedRun(closeWhenDone: false, transcriptKept: true))
+    }
+
+    @Test("both finish paths check what was kept before closing; a disposable clone still goes")
+    func closeWiring() throws {
+        let engine = try Self.src("Sources/AgentCoding/ScheduledAutomations.swift")
+        let sidecarGate = try #require(engine.range(of: "closesFinishedRun(closeWhenDone: closeWhenDone, transcriptKept: kept)"))
+        let archive = try #require(engine.range(of: "/archive\", [:])"))
+        #expect(sidecarGate.lowerBound < archive.lowerBound)
+        #expect(engine.contains("kept = (try? AutomationRunArchive.saveTranscript(data, runID: runID)) != nil"))
+        #expect(engine.contains("let data = Data(base64Encoded: b64),\n               !data.isEmpty {"))   // an empty one isn't output kept
+        let vmGate = try #require(engine.range(of: "transcriptKept: kept || cloneID != nil"))
+        let vmClose = try #require(engine.range(of: "delegate.archiveFinishedSession(profileID: profileID, worktreeBranch: branch)"))
+        #expect(vmGate.lowerBound < vmClose.lowerBound)
+        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        #expect(app.contains("tool: Profile.Tool = .claude) async -> Bool {"))
+    }
 }
