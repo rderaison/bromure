@@ -275,6 +275,9 @@ final class FileExplorerModel {
 
     /// Injected by the window: runs a command in a profile's guest.
     var execProvider: GuestExecProvider?
+    /// The machine's own guarded type (an attached Sidecar's or a remote
+    /// server's `/type`), tried before typing step by step over exec.
+    var typeProvider: ((Profile.ID, PaneTarget, String) async -> RemoteTypeResult)?
 
     /// Newest-wins guards: a stale refresh/detail load for a previous repo or
     /// file must not clobber the current one.
@@ -370,8 +373,13 @@ final class FileExplorerModel {
         // commands); the drafts stay otherwise.
         // A menu or dialog up in the tab holds it too (`held`), and a type
         // that didn't go through is no success: the drafts stay.
-        let out = await PaneTypeGuard.runType(target: target, text: msg) { [weak self] in
-            try? await self?.exec($0, timeout: 25)
+        let out: String?
+        if let profileID, let typeProvider, case .output(let o) = await typeProvider(profileID, target, msg) {
+            out = o
+        } else {
+            out = await PaneTypeGuard.runType(target: target, text: msg) { [weak self] in
+                try? await self?.exec($0, timeout: 25)
+            }
         }
         guard let out, PaneTypeGuard.typed(in: out) else { return false }
         reviewDrafts.removeAll()

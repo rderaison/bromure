@@ -167,3 +167,72 @@ struct SidecarForegroundTypingTests {
         #expect(group.contains("tpgid == pgid"))
     }
 }
+
+/// The other typing paths -- delegation and Switchboard messages, steering,
+/// delegation notices, the Files pane's review, the fat client's task send
+/// and the iOS composer -- typed step by step over /exec too, so on a
+/// Windows Sidecar they hit the same cut. They try the machine's (or the
+/// server's) own /type first now.
+@Suite("Every typing path tries the machine's own /type first")
+struct MachineTypeEverywhereTests {
+    private static func src(_ p: String) throws -> String {
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
+    }
+
+    private final class Calls: @unchecked Sendable {
+        var execs: [String] = []
+        var types = 0
+    }
+
+    @Test("typeWhenFree takes the machine's answer and doesn't paste over exec")
+    func typeWhenFreeUsesRoute() async {
+        let c = Calls()
+        let r = await CodingTaskEngine.typeWhenFreeResult(exec: { cmd in c.execs.append(cmd); return "" },
+                                                          type: { t, _ in
+            c.types += 1
+            #expect(t.foreground == .agent)
+            return .output(PaneTypeGuard.typedMarker)
+        }, target: .index(2), text: "hello", patience: 0)
+        #expect(r == .typed)
+        #expect(c.types == 1)
+        #expect(!c.execs.contains { $0.contains("paste-buffer") })
+    }
+
+    @Test("a machine without the route: typed step by step, as before")
+    func typeWhenFreeFallsBack() async {
+        let c = Calls()
+        _ = await CodingTaskEngine.typeWhenFreeResult(exec: { cmd in c.execs.append(cmd); return "" },
+                                                      type: { _, _ in c.types += 1; return .unsupported },
+                                                      target: .index(2), text: "hello", patience: 0)
+        #expect(c.types == 1)
+        #expect(c.execs.contains { $0.contains("paste-buffer") || $0.contains("load-buffer") || $0.contains("send-keys") })
+    }
+
+    @Test("a held answer from the route is held, not retyped step by step")
+    func typeWhenFreeHeld() async {
+        let c = Calls()
+        let r = await CodingTaskEngine.typeWhenFreeResult(exec: { cmd in c.execs.append(cmd); return "" },
+                                                          type: { _, _ in c.types += 1; return .output(PaneTypeGuard.heldMarker) },
+                                                          target: .index(2), text: "hello", patience: 0)
+        #expect(r == .menuOpen)
+        #expect(!c.execs.contains { $0.contains("paste-buffer") })
+    }
+
+    @Test("callers hand the route in")
+    func wiring() throws {
+        let tasks = try Self.src("Sources/AgentCoding/CodingTasks.swift")
+        #expect(tasks.contains("type: { t, line in await delegate.typeOnMachine(profileID: profileID, target: t, text: line) }"))
+        #expect(try Self.src("Sources/AgentCoding/Switchboard.swift").contains("await delegate?.typeOnMachine(profileID: s.profileID, target: t, text: text)"))
+        #expect(try Self.src("Sources/AgentCoding/DelegationEngine.swift").contains("await delegate.typeOnMachine(profileID: s.profileID, target: agentTarget, text: line)"))
+        #expect(try Self.src("Sources/AgentCoding/FileExplorer.swift").contains("case .output(let o) = await typeProvider(profileID, target, msg)"))
+        #expect(try Self.src("Sources/AgentCoding/UnifiedSessionWindow.swift").contains("acDelegate?.typeOnMachine(profileID: id, target: target, text: text)"))
+        let fat = try Self.src("Sources/AgentCoding/FatClientController.swift")
+        #expect(fat.contains("self?.controller.typeIntoPane(id, target: target, text: text)"))
+        #expect(fat.contains("await self.controller.typeIntoPane(profileID, target: target, text: text)"))
+        #expect(try Self.src("ios/BromureRemote/Sources/BromureRemote/WorkspaceScreen.swift")
+            .contains("await controller.typeIntoPane(profileID, target: target, text: text)"))
+        #expect(try Self.src("ios/BromureRemote/Sources/BromureRemote/WorkspaceScreen.swift")
+            .components(separatedBy: "await controller?.typeIntoPane(id, target: target, text: text)").count - 1 == 2)
+    }
+}
