@@ -2318,6 +2318,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if lastStagedProfiles[profileID] != nil {
             lastStagedProfiles[profileID]?.mintedCredentials = p.mintedCredentials
         }
+        // A minted AWS / DigitalOcean key makes that service managed, and a
+        // write policy applies only to a managed service
+        // (`enforcedGuardrails`): a workspace that started with none had the
+        // policy off in the proxy's snapshot, so push it now, not at the
+        // next launch.
+        if runningSessions[profileID] != nil {
+            mitmEngine?.setGuardrailsConfig(Self.makeGuardrailsConfig(for: p), for: profileID)
+        }
     }
 
     /// The workspace's notes (markdown), saved: the dashboard's in-place

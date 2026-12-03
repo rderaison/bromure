@@ -8778,8 +8778,12 @@ public extension Profile {
         }
         let forgeHosts = gitHTTPSCredentials.filter(\.isUsable).map { $0.host.lowercased() }
         if !forgeHosts.contains(where: { $0 == "github.com" || $0.hasSuffix(".github.com") }) { g.github = .off }
-        if !forgeHosts.contains(where: { $0 == "gitlab.com" || $0.hasPrefix("gitlab.") }) { g.gitlab = .off }
-        if !forgeHosts.contains(where: { $0 == "bitbucket.org" }) { g.bitbucket = .off }
+        // The pane's mapping (`guardrailModeBinding`), widened to every host
+        // the proxy's own match covers (`gitForgeBlockReason`).
+        if !forgeHosts.contains(where: { $0 == "gitlab.com" || $0.hasSuffix(".gitlab.com") || $0.hasPrefix("gitlab.") }) {
+            g.gitlab = .off
+        }
+        if !forgeHosts.contains(where: { $0 == "bitbucket.org" || $0.hasSuffix(".bitbucket.org") }) { g.bitbucket = .off }
         return g
     }
 

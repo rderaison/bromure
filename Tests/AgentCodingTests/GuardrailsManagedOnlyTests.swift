@@ -58,6 +58,10 @@ import Testing
         let g = p.enforcedGuardrails()
         #expect(g.github == .promptOnWrite)
         #expect(g.gitlab == .off && g.bitbucket == .off)
+        p.gitHTTPSCredentials = [GitHTTPSCredential(host: "api.gitlab.com", token: "glpat_x"),
+                                 GitHTTPSCredential(host: "api.bitbucket.org", token: "b")]
+        #expect(p.enforcedGuardrails().gitlab == .promptOnWrite)
+        #expect(p.enforcedGuardrails().bitbucket == .promptOnWrite)
         // A host with no token isn't a usable credential.
         p.gitHTTPSCredentials = [GitHTTPSCredential(host: "github.com", token: "")]
         #expect(p.enforcedGuardrails().github == .off)
