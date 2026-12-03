@@ -2302,9 +2302,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Squelch on or off for a workspace: saved, and in force from its next
     /// model request (the proxy reads `SquelchSettings`, kept by `profiles`).
     /// Keep a credential the VM minted (`MintedCredential`) in its
-    /// workspace's configuration, dropping ones long expired. No live
-    /// refresh: the proxy registered it already, and nothing in the guest's
-    /// environment changes.
+    /// workspace's configuration, dropping ones long expired. The guest's
+    /// environment isn't refreshed (the proxy registered the key already);
+    /// only the guardrails are re-pushed, below.
     func saveMintedCredential(_ minted: MintedCredential, profileID: Profile.ID) {
         guard let i = profiles.firstIndex(where: { $0.id == profileID }) else { return }
         var p = profiles[i]
