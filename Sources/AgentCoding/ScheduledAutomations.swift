@@ -2766,9 +2766,15 @@ final class ScheduledAutomationEngine {
             // Host copy FIRST: automation-finish removes an empty run's
             // worktree (with the guest-side transcript in it), and a
             // clone-first run's whole VM is destroyed moments later.
-            await delegate.pullAutomationTranscript(
+            let kept = await delegate.pullAutomationTranscript(
                 profileID: profileID, branch: branch, runID: runID, tool: tool)
-            guard closeWhenDone else { return }
+            // A disposable clone goes whatever was kept (it is the point of
+            // one); the workspace's own tab is put away only when its output
+            // was kept, else it stays up to read.
+            guard Self.closesFinishedRun(closeWhenDone: closeWhenDone, transcriptKept: kept || cloneID != nil) else {
+                if closeWhenDone { BACDebug.log("automation", "run \(branch): no transcript kept — tab left open") }
+                return
+            }
             // The run's session is put away with its tab, not left as Ended.
             delegate.archiveFinishedSession(profileID: profileID, worktreeBranch: branch)
             _ = delegate.automationWorktreeCommand(
@@ -2884,13 +2890,27 @@ final class ScheduledAutomationEngine {
             // The Stop hook's last lines land in the transcript first.
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let machine = self?.delegate?.attachedMachines[machineID] else { return }
+            var kept = false
             if let r = await machine.control("GET", "/agent-sessions/\(sid.uuidString)/transcript", nil),
-               r.status == 200, let b64 = r.json["transcript"] as? String, let data = Data(base64Encoded: b64) {
-                try? AutomationRunArchive.saveTranscript(data, runID: runID)
+               r.status == 200, let b64 = r.json["transcript"] as? String, let data = Data(base64Encoded: b64),
+               !data.isEmpty {
+                kept = (try? AutomationRunArchive.saveTranscript(data, runID: runID)) != nil
             }
-            guard closeWhenDone else { return }
+            // Closing the session kills its window, and with it the only
+            // copy of the output when none was kept here (an agent the
+            // Sidecar has no transcript for): it stays open then.
+            guard Self.closesFinishedRun(closeWhenDone: closeWhenDone, transcriptKept: kept) else {
+                if closeWhenDone { BACDebug.log("automation", "Sidecar run \(sid): no transcript kept — session left open") }
+                return
+            }
             _ = await machine.control("POST", "/agent-sessions/\(sid.uuidString)/archive", [:])
         }
+    }
+
+    /// A finished run's session is put away (its window killed) only when
+    /// asked to and its output was kept on the host first.
+    nonisolated static func closesFinishedRun(closeWhenDone: Bool, transcriptKept: Bool) -> Bool {
+        closeWhenDone && transcriptKept
     }
 
     /// Fire every enabled "After automation" automation chained to
