@@ -468,7 +468,7 @@ extension VM {
 
 // @port-skip linux-only: Linux CLI group for the guest image (macOS: the app's Rebuild Base Image)
 struct Image: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Manage the guest image.", subcommands: [Install.self, Bake.self, Info.self, Verify.self])
+    static let configuration = CommandConfiguration(abstract: "Manage the guest image.", subcommands: [Install.self, Bake.self, Info.self, Verify.self, BakeBrowser.self])
 
     /// `image info`: macOS's `info`, the base image's version, sizes and path.
     struct Info: AsyncParsableCommand {
@@ -689,6 +689,81 @@ struct Image: AsyncParsableCommand {
             func secs(_ d: Duration) -> String { String(format: "%.0f s", Double(d.components.seconds)) }
             print("baked \(o.outputDir): kernel \(r.kernelRelease), setup.sh \(secs(r.setup)), total \(secs(r.total)); "
                   + "base.img \(mib(r.imageBytes)) apparent, \(mib(r.imageAllocatedBytes)) allocated")
+        }
+    }
+}
+
+extension Image {
+    /// The Bromure (web) browser's Windows image (amd64), baked here under
+    /// Firecracker: Jenkinsfile.browser-image-amd64's bake. Hidden: a
+    /// publisher's tool, not a server's.
+    // @port-skip linux-only: the Windows browser image's bake on a Linux host (Windows: bromure-browser image build)
+    struct BakeBrowser: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "bake-browser",
+            abstract: "Bake Bromure (web)'s Windows guest image (amd64) under Firecracker/KVM from the browser's vm-setup.",
+            shouldDisplay: false)
+        @Option(help: "Output directory: base.vhdx, vmlinuz, initrd.img, kernel-release, image-version, bake.log.")
+        var out: String
+        @Option(name: .customLong("vm-setup"), help: "The browser's vm-setup directory.")
+        var vmSetup = "Sources/SandboxEngine/Resources/vm-setup"
+        @Option(name: .customLong("image-version"), help: "Stamp for image-version. Default: LinuxImageManager.imageVersion from the repo.")
+        var imageVersion: String?
+        @Option(help: "Download cache (the Alpine installer).") var cache: String?
+        @Option(help: "Installer vCPUs.") var cpus = 6
+        @Option(name: .customLong("memory-mib"), help: "Installer memory (MiB).") var memoryMiB = 6144
+        @Option(name: .customLong("disk-gib"), help: "The image's disk (GiB).") var diskGiB = 12
+        @Option(name: .customLong("build-mode"), help: "setup.sh's BUILD_MODE (foss: redistributable).") var buildMode = "foss"
+        @Option(name: .customLong("ubuntu-mirror"), help: "Ubuntu mirror. Default: setup.sh's for amd64.") var ubuntuMirror: String?
+        @Option(name: .customLong("alpine-releases"), help: "Alpine netboot releases URL (HTTPS). Default: dl-cdn's.")
+        var alpineReleases: String?
+        @Option(name: .customLong("qemu-img"), help: "qemu-img, for the VHDX.") var qemuImg = "/usr/bin/qemu-img"
+        @Flag(name: .customLong("keep-raw"), help: "Also leave the raw disk as base.img (a boot check's).") var keepRaw = false
+        @Flag(name: [.short, .long], help: "Echo the installer's serial console.") var verbose = false
+
+        // @port-skip linux-only: see BakeBrowser
+        func run() async throws {
+            _ = acl_unblock_term_signals()
+            let env = ProcessInfo.processInfo.environment
+            let setup = (vmSetup as NSString).standardizingPath
+            guard FileManager.default.fileExists(atPath: setup + "/setup.sh") else {
+                throw ValidationError("no setup.sh in \(setup) (run from the repository root, or pass --vm-setup)")
+            }
+            var version = imageVersion
+            if version == nil {
+                // vm-setup lives in Sources/SandboxEngine/Resources/; the stamp in Sources/SandboxEngine/.
+                let manager = ((setup as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+                    + "/LinuxImageManager.swift"
+                let src = (try? String(contentsOfFile: manager, encoding: .utf8)) ?? ""
+                if let r = src.range(of: #"static let imageVersion = "[^"]+""#, options: .regularExpression) {
+                    version = String(src[r].split(separator: "\"")[1])
+                }
+            }
+            guard let version else { throw ValidationError("no --image-version and no LinuxImageManager.swift next to vm-setup") }
+            var o = BrowserImageFirecrackerBake.Options(
+                outputDir: (out as NSString).standardizingPath, vmSetupDir: setup, imageVersion: version,
+                cacheDir: cache ?? (env["XDG_CACHE_HOME"] ?? NSHomeDirectory() + "/.cache") + "/bromure-ac/bake")
+            o.cpus = cpus
+            o.memoryMiB = memoryMiB
+            o.diskGiB = diskGiB
+            o.buildMode = buildMode
+            o.ubuntuMirror = ubuntuMirror
+            o.alpineReleasesBase = alpineReleases
+            o.qemuImg = qemuImg
+            o.keepRaw = keepRaw
+            let bar = ProgressBar(verbose: verbose)
+            let r: InterimBake.Result
+            do {
+                r = try await BrowserImageFirecrackerBake.bake(o, progress: { bar.step("bake", $0) }, output: { bar.output($0) })
+            } catch {
+                bar.finish(ok: false)
+                throw error
+            }
+            bar.finish(ok: true)
+            let size = ((try? FileManager.default.attributesOfItem(atPath: o.outputDir + "/base.vhdx"))?[.size] as? NSNumber)?.uint64Value ?? 0
+            print(String(format: "baked the browser image %@ in %@: kernel %@, setup.sh %.0f s, total %.0f s; base.vhdx %.0f MiB",
+                         version, o.outputDir, r.kernelRelease, Double(r.setup.components.seconds),
+                         Double(r.total.components.seconds), Double(size) / 1_048_576))
         }
     }
 }

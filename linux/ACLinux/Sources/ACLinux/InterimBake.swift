@@ -92,6 +92,26 @@ public enum InterimBake {
         /// The bundled catalog, for an image older than image-state.json
         /// (its steps count as applied: Daemon.appliedPostinstallSteps).
         public var baseline: ImageCatalog?
+        /// Another product's setup.sh in place of AC's: Bromure (web)'s,
+        /// for its Windows image (`bromure-ac image bake-browser`). nil: AC's
+        /// (`setup.sh DISPLAY_SCALE`, its root on vda2).
+        public var foreignSetup: ForeignSetup?
+        // @port-skip linux-only: see Options.foreignSetup
+        public struct ForeignSetup: Sendable {
+            /// setup.sh's environment, before ALPINE_REPO_BASE (the bake's).
+            public var environment: [String: String]
+            /// setup.sh's arguments.
+            public var arguments: [String]
+            /// The finished root file system's device in the installer
+            /// (the boot files are copied out of it).
+            public var rootDevice: String
+            // @port-skip linux-only: see Options.foreignSetup
+            public init(environment: [String: String], arguments: [String], rootDevice: String) {
+                self.environment = environment
+                self.arguments = arguments
+                self.rootDevice = rootDevice
+            }
+        }
         // @port-skip linux-only: interim bake options
         public init(outputDir: String, cacheDir: String, vmSetupDir: String, imageVersion: String) {
             self.outputDir = outputDir
@@ -130,6 +150,11 @@ public enum InterimBake {
         // with customize false).
         var o = o
         if o.amend { o.customizeScript = nil }
+        // Another product's image is setup.sh's alone: none of AC's steps.
+        if o.foreignSetup != nil,
+           o.amend || o.downloaded != nil || !o.postinstallSteps.isEmpty || o.customizeScript != nil {
+            throw BakeError.staging("another product's setup.sh runs alone: no amend, download, catalog steps or customize script")
+        }
         // The package proxy holds two sockets per guest connection, and the
         // catalog's npm installs open hundreds at once: over a shell's 1024
         // open files (the daemon has raised its own already). Out of
@@ -233,7 +258,8 @@ public enum InterimBake {
         // 3. The setup share, the catalog's postinstall steps and an empty
         // target disk.
         let setup = work + "/setup"
-        try stageSetup(from: o.vmSetupDir, to: setup, alpineRepoBase: o.alpineCDN)
+        try stageSetup(from: o.vmSetupDir, to: setup, alpineRepoBase: o.alpineCDN,
+                       rewritesProxyLine: o.foreignSetup == nil)
         let postinstall = work + "/postinstall"
         let steps = try stagePostinstall(o.postinstallSteps, to: postinstall)
         if let script = o.customizeScript { try stageCustomize(script, to: postinstall) }
@@ -515,8 +541,7 @@ public enum InterimBake {
         // postinstall.sh alone (macOS: runPostinstall's own installer boot).
         if !o.amend, o.downloaded == nil {
             progress("Installer: running setup.sh…")
-            let mirror = o.ubuntuMirror.map { "UBUNTU_MIRROR='\($0)' " } ?? ""
-            con.send("\(mirror)ALPINE_REPO_BASE='\(o.alpineCDN)' sh /tmp/setup/setup.sh \(o.displayScale)")
+            con.send(setupCommand(o))
             try await con.buffer.wait(for: "SANDBOX_SETUP_DONE", timeout: o.setupTimeout.seconds,
                                       failures: ["SANDBOX_SETUP_FAILED:", "Kernel panic", "Internal error: Oops"])
         }
@@ -540,12 +565,26 @@ public enum InterimBake {
                                       failures: ["\nSANDBOX_POSTINSTALL_FAILED:", "Kernel panic", "Internal error: Oops"])
         }
         progress("Installer: copying the kernel and initrd out…")
-        con.send("mkdir -p /mnt && mount -o ro /dev/vda2 /mnt && cp -L /mnt/boot/vmlinuz /tmp/out/vmlinuz && cp -L /mnt/boot/initrd.img /tmp/out/initrd.img && ls /mnt/lib/modules > /tmp/out/kernel-release && umount /mnt && sync && echo EXTRACT_\"OK\"")
+        con.send("mkdir -p /mnt && mount -o ro \(o.foreignSetup?.rootDevice ?? "/dev/vda2") /mnt && cp -L /mnt/boot/vmlinuz /tmp/out/vmlinuz && cp -L /mnt/boot/initrd.img /tmp/out/initrd.img && ls /mnt/lib/modules > /tmp/out/kernel-release && umount /mnt && sync && echo EXTRACT_\"OK\"")
         try await con.buffer.wait(for: "EXTRACT_OK", timeout: 120, failures: ["No such file", "mount:"])
         // A reboot, not a poweroff: Firecracker (reboot=k) exits on it; x86
         // has no ACPI poweroff it would see.
         con.send("reboot")
         return t
+    }
+
+    /// The line that runs setup.sh: AC's (`setup.sh DISPLAY_SCALE`), or
+    /// another product's (Options.foreignSetup), its values single-quoted.
+    // @port-skip linux-only: see runInstaller
+    static func setupCommand(_ o: Options) -> String {
+        func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let mirror = o.ubuntuMirror.map { "UBUNTU_MIRROR=\(q($0)) " } ?? ""
+        guard let f = o.foreignSetup else {
+            return "\(mirror)ALPINE_REPO_BASE=\(q(o.alpineCDN)) sh /tmp/setup/setup.sh \(o.displayScale)"
+        }
+        let env = f.environment.sorted { $0.key < $1.key }.map { "\($0.key)=\(q($0.value)) " }.joined()
+        return "\(env)\(mirror)ALPINE_REPO_BASE=\(q(o.alpineCDN)) sh /tmp/setup/setup.sh "
+            + f.arguments.map(q).joined(separator: " ")
     }
 
     /// A copy of vm-setup for the `setup` share. One rewrite, asserted:
@@ -555,11 +594,13 @@ public enum InterimBake {
     /// request to dl-cdn.alpinelinux.org as a forward proxy and fails. Same
     /// condition as the outer half here, until setup.sh fixes it.
     // @port-skip linux-only: interim bake staging (workaround for setup.sh's BROMURE_PROXY with no proxy)
-    static func stageSetup(from src: String, to dst: String, alpineRepoBase: String) throws {
+    /// Another product's setup.sh (`rewritesProxyLine` false) is copied as is.
+    static func stageSetup(from src: String, to dst: String, alpineRepoBase: String,
+                           rewritesProxyLine: Bool = true) throws {
         let fm = FileManager.default
         try? fm.removeItem(atPath: dst)
         try fm.copyItem(atPath: src, toPath: dst)
-        guard alpineRepoBase == "http://dl-cdn.alpinelinux.org" else { return }
+        guard rewritesProxyLine, alpineRepoBase == "http://dl-cdn.alpinelinux.org" else { return }
         let path = dst + "/setup.sh"
         let s = try String(contentsOfFile: path, encoding: .utf8)
         let from = "    echo \"BROMURE_PROXY=$ALPINE_REPO_BASE\"\n"
