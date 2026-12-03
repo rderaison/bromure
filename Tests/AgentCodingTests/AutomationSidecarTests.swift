@@ -103,4 +103,111 @@ struct AutomationSidecarTests {
         let body = sessions[startRun.lowerBound...].prefix(1500)
         #expect(!body.contains("extraArgs"))
     }
+
+    // Finding: "Sidecar automation runs never complete or fire downstream
+    // automations". A Sidecar run was recorded launched and nothing followed
+    // its session there: no completedAt, no chain, no transcript, no close.
+
+    @Test("a Sidecar session's status: done only after working, a question isn't an end, an ended session is")
+    func runState() {
+        typealias E = ScheduledAutomationEngine
+        // Claude: the Sidecar's hooks report working/done.
+        #expect(E.machineRunState(sawWorking: false, status: .done, alive: true, ended: false, hooked: true) == .waiting)
+        #expect(E.machineRunState(sawWorking: false, status: .working, alive: true, ended: false, hooked: true) == .working)
+        #expect(E.machineRunState(sawWorking: true, status: .done, alive: true, ended: false, hooked: true) == .finished)
+        #expect(E.machineRunState(sawWorking: true, status: .needsInput, alive: true, ended: false, hooked: true) == .waiting)
+        #expect(E.machineRunState(sawWorking: true, status: .working, alive: false, ended: false, hooked: true) == .exited)   // crashed, no Stop
+        // Others: the Sidecar shows them "done" throughout; their process is the signal.
+        #expect(E.machineRunState(sawWorking: true, status: .done, alive: true, ended: false, hooked: false) == .working)
+        #expect(E.machineRunState(sawWorking: false, status: .done, alive: false, ended: false, hooked: false) == .waiting)
+        #expect(E.machineRunState(sawWorking: true, status: .done, alive: false, ended: false, hooked: false) == .exited)
+        #expect(E.machineRunState(sawWorking: false, status: nil, alive: nil, ended: true, hooked: false) == .finished)
+        #expect(E.hasSidecarHooks(.claude) && !E.hasSidecarHooks(.codex) && !E.hasSidecarHooks(.kimi))
+        let sid = UUID()
+        let r = E.machineRunResult(status: 200, json: ["ok": true, "id": sid.uuidString, "branch": "wt/x"],
+                                   machine: "Studio", detail: "d")
+        #expect(r.sessionID == sid)
+    }
+
+    @Test("a Sidecar run is followed to its end across polls and a restart, and stamped done once")
+    @MainActor func followed() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("auto-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let machine = UUID(), sid = UUID()
+        var store = ScheduledAutomationStore(fileURL: file)
+        let a = ScheduledAutomation(profileID: machine)
+        store.upsert(a)
+        var run = AutomationRunRecord(automationID: a.id, firedAt: Date(), outcome: .launched,
+                                      detail: "d", branchSlug: "nightly-261203-0900-abcd", tool: .claude)
+        run.machineSessionID = sid
+        store.record(run)
+        var engine = ScheduledAutomationEngine(store: store, delegate: nil)
+        var completed: [UUID] = []
+        engine.onRunCompleted = { completed.append($0.id) }
+        func poll(_ status: AgentStatus?, ended: Bool = false, on m: UUID? = nil) {
+            engine.machinePolled(m ?? machine) { $0 == sid ? (status, true, ended) : nil }
+        }
+        func unlisted() { engine.machinePolled(machine) { _ in nil } }
+        poll(.done)                     // the agent starting
+        #expect(store.runs.first?.completedAt == nil)
+        poll(.working, on: UUID())      // another Mac's report: not this run's
+        #expect(store.runs.first?.machineSawWorking == nil)
+        poll(.working)
+        #expect(store.runs.first?.machineSawWorking == true)
+        poll(.needsInput)
+        #expect(store.runs.first?.completedAt == nil)
+
+        // A restart: the run and what was seen of it come back from disk.
+        store = ScheduledAutomationStore(fileURL: file)
+        engine = ScheduledAutomationEngine(store: store, delegate: nil)
+        engine.onRunCompleted = { completed.append($0.id) }
+        #expect(store.runs.first?.machineSessionID == sid)
+        unlisted()                      // not listed this time: waited on
+        #expect(store.runs.first?.completedAt == nil)
+        poll(.done)
+        #expect(store.runs.first?.completedAt != nil)
+        poll(.done, ended: true)
+        #expect(completed == [run.id])
+    }
+
+    @Test("an agent without Sidecar hooks finishes when its process exits, or its session ends")
+    @MainActor func unhooked() {
+        func setup(_ tool: Profile.Tool) -> (ScheduledAutomationStore, ScheduledAutomationEngine, UUID) {
+            let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("auto-\(UUID().uuidString).json"))
+            let machine = UUID()
+            let a = ScheduledAutomation(profileID: machine)
+            store.upsert(a)
+            var run = AutomationRunRecord(automationID: a.id, firedAt: Date(), outcome: .launched,
+                                          detail: "d", tool: tool)
+            run.machineSessionID = UUID()
+            store.record(run)
+            return (store, ScheduledAutomationEngine(store: store, delegate: nil), machine)
+        }
+        let (store, engine, machine) = setup(.codex)
+        engine.machinePolled(machine) { _ in (.done, nil, false) }    // not up yet
+        engine.machinePolled(machine) { _ in (.done, false, false) }  // not seen alive: not an exit
+        #expect(store.runs.first?.completedAt == nil)
+        engine.machinePolled(machine) { _ in (.done, true, false) }   // its "done" isn't a turn's end
+        #expect(store.runs.first?.completedAt == nil)
+        engine.machinePolled(machine) { _ in (.done, false, false) }  // gone once: a failed scan looks the same
+        #expect(store.runs.first?.completedAt == nil)
+        engine.machinePolled(machine) { _ in (.done, true, false) }   // it was there after all
+        engine.machinePolled(machine) { _ in (.done, false, false) }
+        #expect(store.runs.first?.completedAt == nil)
+        engine.machinePolled(machine) { _ in (.done, false, false) }  // gone twice in a row: exited
+        #expect(store.runs.first?.completedAt != nil)
+
+        let (s2, e2, m2) = setup(.omp)
+        e2.machinePolled(m2) { _ in (nil, nil, true) }
+        #expect(s2.runs.first?.completedAt != nil)
+    }
+
+    @Test("the app hands every Sidecar poll to the engine")
+    func pollWiring() throws {
+        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        #expect(app.contains("self.scheduledAutomationEngine.machinePolled(m.id)"))
+        let links = try Self.src("Sources/AgentCoding/MachineLinks.swift")
+        #expect(links.contains("onPolled?()"))
+    }
 }

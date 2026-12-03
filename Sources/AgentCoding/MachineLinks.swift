@@ -683,6 +683,9 @@ final class AttachedMachine {
     /// Something shown changed (connection, roster, sessions): the app
     /// refreshes its sidebar.
     var onChange: (() -> Void)?
+    /// After every /state read, changed or not: an automation run here
+    /// follows its session's status (ScheduledAutomationEngine.machinePolled).
+    var onPolled: (() -> Void)?
     /// Session ids that belong to someone else (this host's own, other
     /// machines'): a machine listing one is lying — it would have that
     /// session's commands routed to it — and the entry is dropped.
@@ -775,6 +778,7 @@ final class AttachedMachine {
             sessionIDs: Set(sessions.compactMap { ($0["id"] as? String)?.uppercased() }),
             connected: true))
         if !wasConnected || sessionStore.sessions != before { onChange?() }
+        onPolled?()
     }
 
     /// The sessions a machine lists, as this host takes them: each one its

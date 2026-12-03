@@ -3026,6 +3026,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                                    engine: { [weak self] in self?.delegationEngine })
                     }
                     m.onChange = { [weak self] in self?.refreshSidebar() }
+                    m.onPolled = { [weak self, weak m] in
+                        guard let self, let m else { return }
+                        self.scheduledAutomationEngine.machinePolled(m.id) { [weak m] sid in
+                            guard let m, let s = m.sessionStore.session(sid) else { return nil }
+                            return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded)
+                        }
+                    }
                     // A session id this host (or another machine) owns can't
                     // be claimed by this one.
                     m.foreignSessionIDs = { [weak self, weak m] in
