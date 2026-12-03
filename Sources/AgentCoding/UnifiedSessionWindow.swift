@@ -3499,7 +3499,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         automationHosting?.removeFromSuperview()
         let view = AutomationEditorView(
             store: delegate.scheduledAutomationStore,
-            profiles: delegate.profiles,
+            // Bromure Sidecar Macs run automations too (as the fat client lists them).
+            profiles: delegate.profiles + delegate.attachedMachines.values
+                .sorted { $0.shownName.localizedStandardCompare($1.shownName) == .orderedAscending }
+                .map(\.profile),
             toolSpecs: { [weak delegate] p in delegate?.readyToolSpecs(for: p) ?? p.allToolSpecs },
             listFolders: { [weak delegate] pid, path in await delegate?.listGuestFolders(profileID: pid, path: path) },
             editing: id,

@@ -4558,3 +4558,8 @@
 "Run the agent on this item without the prompt-injection screen" = "Run the agent on this item without the prompt-injection screen";
 
 "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again.";
+"This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac" = "This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac";
+"The Mac isn't connected" = "The Mac isn't connected";
+"Update Bromure Sidecar on %@ to run automations there" = "Update Bromure Sidecar on %@ to run automations there";
+"The Mac refused the run (%d)" = "The Mac refused the run (%d)";
+"The Mac didn't answer" = "The Mac didn't answer";

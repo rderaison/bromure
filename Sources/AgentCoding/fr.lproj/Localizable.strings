@@ -4524,3 +4524,8 @@
 "Run the agent on this item without the prompt-injection screen" = "Lancer l’agent sur cet élément sans le filtre anti-injection de prompt";
 
 "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "Le filtre anti-injection de prompt l’a bloqué (%@). Son texte vient de l’extérieur, et l’agent le lirait comme ses instructions. Ne l’exécutez que si vous lui faites confiance. Si le texte change avant l’exécution, il est filtré à nouveau.";
+"This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac" = "Cette automatisation a besoin d’un espace de travail en machine virtuelle (un clone de l’espace de travail, ou une surveillance de dépôt) et ne peut pas s’exécuter sur un Mac avec Bromure Sidecar";
+"The Mac isn't connected" = "Le Mac n’est pas connecté";
+"Update Bromure Sidecar on %@ to run automations there" = "Mettez à jour Bromure Sidecar sur %@ pour y exécuter des automatisations";
+"The Mac refused the run (%d)" = "Le Mac a refusé l’exécution (%d)";
+"The Mac didn't answer" = "Le Mac n’a pas répondu";

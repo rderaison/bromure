@@ -1,0 +1,106 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+/// Board: "Automations don't work with sidecar workspaces". An automation
+/// aimed at a Bromure Sidecar Mac (an attached machine, not one of this app's
+/// VM workspaces) failed every fire with "The workspace no longer exists":
+/// the engine only looked among the VM workspaces. It now starts the run
+/// through the Sidecar's `/agent-sessions/run`.
+@Suite("Automations on a Bromure Sidecar Mac")
+struct AutomationSidecarTests {
+    private static func src(_ p: String) throws -> String {
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
+    }
+
+    private func automation() -> ScheduledAutomation {
+        var a = ScheduledAutomation(profileID: UUID())
+        a.name = "Nightly deps"
+        a.prompt = "Update the dependencies"
+        a.repoPath = " ~/src/app "
+        return a
+    }
+
+    @Test("a fire on a connected Mac asks for a run in the folder, on the fire's branch, with the unattended directives")
+    func request() throws {
+        let a = automation()
+        let body = try ScheduledAutomationEngine.machineRun(a, connected: true, slug: "nightly-deps-261203-0900-abcd",
+                                                            prompt: a.prompt).get()
+        #expect(body["tool"] as? String == a.tool.rawValue)
+        #expect(body["cwd"] as? String == "~/src/app")
+        #expect(body["slug"] as? String == "nightly-deps-261203-0900-abcd")
+        #expect(body["name"] as? String == "Nightly deps")
+        let message = try #require(body["message"] as? String)
+        #expect(message.hasPrefix("Update the dependencies"))
+        #expect(message.contains(ScheduledAutomationEngine.automationDirectives))
+    }
+
+    @Test("a Mac that isn't connected skips the fire; what needs a VM fails it")
+    func refused() {
+        var a = automation()
+        guard case .failure(let off) = ScheduledAutomationEngine.machineRun(a, connected: false, slug: "s", prompt: "p")
+        else { Issue.record("an unconnected Mac ran it"); return }
+        #expect(off.outcome == .skipped)
+        for change in [{ (x: inout ScheduledAutomation) in x.cloneWorkspaceFirst = true },
+                       { $0.cloneURL = "https://github.com/o/r.git" },
+                       { $0.watchID = UUID() }] {
+            a = automation()
+            change(&a)
+            guard case .failure(let r) = ScheduledAutomationEngine.machineRun(a, connected: true, slug: "s", prompt: "p")
+            else { Issue.record("a VM-only automation was sent to a Mac"); continue }
+            #expect(r.outcome == .failed)
+        }
+        a = automation()
+        a.cloneURL = "  "
+        #expect((try? ScheduledAutomationEngine.machineRun(a, connected: true, slug: "s", prompt: "p").get()) != nil)
+    }
+
+    @Test("the Mac's answer becomes the run record: its branch, an old Sidecar, a refusal, silence")
+    func answers() {
+        typealias E = ScheduledAutomationEngine
+        let made = E.machineRunResult(status: 200, json: ["ok": true, "branch": "wt/nightly-2"], machine: "Studio", detail: "d")
+        #expect(made == .init(outcome: .launched, detail: "d", branchSlug: "nightly-2"))
+        let plain = E.machineRunResult(status: 200, json: ["ok": true], machine: "Studio", detail: "d")
+        #expect(plain == .init(outcome: .launched, detail: "d", branchSlug: nil))
+        let old = E.machineRunResult(status: 404, json: ["error": "Not available on a native machine"], machine: "Studio", detail: "d")
+        #expect(old.outcome == .failed && old.detail.contains("Studio") && old.detail.contains("Sidecar"))
+        let bad = E.machineRunResult(status: 400, json: ["error": "No folder /Users/x/src on this Mac"], machine: "Studio", detail: "d")
+        #expect(bad == .init(outcome: .failed, detail: "No folder /Users/x/src on this Mac"))
+        #expect(E.machineRunResult(status: 500, json: [:], machine: "Studio", detail: "d").outcome == .failed)
+        #expect(E.machineRunResult(status: nil, json: [:], machine: "Studio", detail: "d").outcome == .failed)
+    }
+
+    @Test("the slug sent is one the Sidecar takes: no empty suffix dash, no doubled dash, bounded")
+    func slug() {
+        typealias E = ScheduledAutomationEngine
+        let base = E.branchSlug(for: "Nightly deps", at: Date())
+        #expect(E.machineSlug(base, suffix: nil) == base)
+        #expect(E.machineSlug(base, suffix: "") == base)   // a chain fire's empty suffix
+        #expect(E.machineSlug("abc--261203-0900-abcd", suffix: "ENG-12") == "abc-261203-0900-abcd-eng-12")
+        let long = E.machineSlug(base, suffix: "commit-" + String(repeating: "f", count: 200))
+        #expect(long.count <= 128 && !long.hasSuffix("-"))
+        #expect(E.machineSlug("--", suffix: "é") == "automation")
+        for s in [base, long, E.machineSlug("x", suffix: "pr12")] {
+            #expect(s.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" })
+            #expect(!s.contains("--") && !s.hasPrefix("-") && !s.hasSuffix("-"))
+        }
+    }
+
+    @Test("the engine finds a Sidecar Mac before calling the workspace gone, and the Sidecar routes /run ahead of its per-session calls")
+    func wiring() throws {
+        let engine = try Self.src("Sources/AgentCoding/ScheduledAutomations.swift")
+        let dispatch = try #require(engine.range(of: "let machine = delegate.attachedMachines[a.profileID]"))
+        let gone = try #require(engine.range(of: "guard delegate.profile(for: a.profileID) != nil else {"))
+        #expect(dispatch.lowerBound < gone.lowerBound)
+        let server = try Self.src("Sources/AgentHost/ControlServer.swift")
+        let run = try #require(server.range(of: "case (\"POST\", \"/agent-sessions/run\"):"))
+        let perSession = try #require(server.range(of: "case (\"POST\", let p) where p.hasPrefix(\"/agent-sessions/\"):"))
+        #expect(run.lowerBound < perSession.lowerBound)
+        // The Mac's own approval setting applies: the run adds no flags.
+        let sessions = try Self.src("Sources/AgentHost/Sessions.swift")
+        let startRun = try #require(sessions.range(of: "func startRun("))
+        let body = sessions[startRun.lowerBound...].prefix(1500)
+        #expect(!body.contains("extraArgs"))
+    }
+}

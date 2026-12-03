@@ -12,6 +12,8 @@ Automations are what turn the app from an interactive tool into an unattended on
 
 > **Note:** When the repository path you give an automation is a git repository, each run gets its own worktree. When it is not, the run opens a plain agent tab at that path instead — the automation still works, it just has no branch to merge.
 
+> **Note:** An automation can also run on [This Mac](06f1-this-mac.mdx) or another Mac running Bromure Sidecar. Pick it under **Workspace** like a VM. The run starts on a new branch of the folder, the same as on a VM. The agent runs unsandboxed, and it asks for approvals according to that agent's [Approvals](06f1-this-mac.mdx#approvals) setting on that Mac; an automation never raises it. Leave it at *Ask Before Acting* and the run waits for you. A fire while the Mac isn't connected is recorded as skipped. **Run in a disposable clone of the workspace**, repository watches, and **Start the workspace if needed** need a VM, so they don't apply there.
+
 ## The automation board
 
 Automations live on a kanban board. In the sidebar, the **Automations** section sits below Sessions and Tasks, above Virtual Machines. Its header shows how many automations you have, a red badge counting runs that need your attention (failed or blocked runs not yet dismissed, plus live runs waiting on you), and a **+** that creates an automation (**New automation**). Under it, one line sums up the fleet — how many runs are working and when the next one fires, for example *1 running · next Sun 02:30* — or reads **Open the board** when there is nothing to report.

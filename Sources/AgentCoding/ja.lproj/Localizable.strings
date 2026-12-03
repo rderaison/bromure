@@ -4524,3 +4524,8 @@
 "Run the agent on this item without the prompt-injection screen" = "プロンプトインジェクションの検査なしでこの項目にエージェントを実行します";
 
 "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "プロンプトインジェクションの検査がブロックしました（%@）。このテキストは外部から来たもので、エージェントはそれを指示として読みます。信頼できる場合のみ実行してください。実行前にテキストが変わった場合は、再度検査されます。";
+"This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac" = "このオートメーションには仮想マシンのワークスペース（ワークスペースのクローン、またはリポジトリ監視）が必要なため、Bromure Sidecar の Mac では実行できません";
+"The Mac isn't connected" = "Mac が接続されていません";
+"Update Bromure Sidecar on %@ to run automations there" = "%@ の Bromure Sidecar をアップデートすると、そこでオートメーションを実行できます";
+"The Mac refused the run (%d)" = "Mac が実行を拒否しました（%d）";
+"The Mac didn't answer" = "Mac から応答がありません";

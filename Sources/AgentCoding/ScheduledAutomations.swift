@@ -1765,8 +1765,10 @@ final class ScheduledAutomationEngine {
             store.setPollState(next, for: a.id)
         }
 
+        // A Bromure Sidecar Mac is a target too: its stand-in workspace.
         guard let delegate,
-              let profile = delegate.profile(for: a.profileID) else {
+              let profile = delegate.profile(for: a.profileID)
+                ?? delegate.attachedMachines[a.profileID]?.profile else {
             next.lastError = NSLocalizedString("The workspace no longer exists",
                                                comment: "poll status")
             return
@@ -2112,6 +2114,14 @@ final class ScheduledAutomationEngine {
         let hold = holdLaunch(a.id, itemKey)
         var handedOver = false
         defer { if !handedOver { releaseLaunch(a.id, hold) } }
+        // A Bromure Sidecar Mac (an attached machine): no VM, its own path.
+        if delegate.profile(for: a.profileID) == nil, let machine = delegate.attachedMachines[a.profileID] {
+            handedOver = true
+            fireOnMachine(a, machine, now: now, promptOverride: promptOverride,
+                          detailOverride: detailOverride, slugSuffix: slugSuffix,
+                          itemKey: itemKey, hold: hold)
+            return
+        }
         guard delegate.profile(for: a.profileID) != nil else {
             store.record(AutomationRunRecord(
                 automationID: a.id, firedAt: now, outcome: .failed,
@@ -2264,6 +2274,105 @@ final class ScheduledAutomationEngine {
             self.store.record(AutomationRunRecord(
                 automationID: a.id, firedAt: now, outcome: .failed, detail: why,
                 itemKey: itemKey))
+        }
+    }
+
+    /// A fire on a Bromure Sidecar Mac: its control API starts the agent on
+    /// a new branch `wt/<slug>` of the folder (or in the folder, when it
+    /// isn't a repository) — the VM guest's `run`. The agent asks for
+    /// approval as that Mac's own setting says: an automation doesn't turn
+    /// it up on an unsandboxed machine. What needs a VM (a clone of the
+    /// workspace, a repository watch's checkout and review tools) is refused.
+    private func fireOnMachine(_ a: ScheduledAutomation, _ machine: AttachedMachine, now: Date,
+                               promptOverride: String?, detailOverride: String?,
+                               slugSuffix: String?, itemKey: String?, hold: String) {
+        func record(_ r: MachineRunResult) {
+            BACDebug.log("automation", "“\(a.name)” on \(machine.name): \(r.detail)")
+            store.record(AutomationRunRecord(
+                automationID: a.id, firedAt: now, outcome: r.outcome, detail: r.detail,
+                branchSlug: r.branchSlug, itemKey: itemKey, tool: a.tool))
+        }
+        let slug = Self.machineSlug(Self.branchSlug(for: a.name, at: now), suffix: slugSuffix)
+        let body: [String: Any]
+        switch Self.machineRun(a, connected: machine.connected, slug: slug, prompt: promptOverride ?? a.prompt) {
+        case .failure(let refused):
+            record(refused)
+            releaseLaunch(a.id, hold)
+            return
+        case .success(let b): body = b
+        }
+        Task { [weak self] in
+            let r = await machine.control("POST", "/agent-sessions/run", body, timeout: 60)
+            guard let self else { return }
+            defer { self.releaseLaunch(a.id, hold) }
+            record(Self.machineRunResult(status: r?.status, json: r?.json ?? [:], machine: machine.name,
+                                         detail: detailOverride ?? slug))
+        }
+    }
+
+    /// What a fire on a Sidecar Mac came to: a run record's outcome.
+    struct MachineRunResult: Error, Equatable {
+        var outcome: AutomationRunRecord.Outcome
+        var detail: String
+        var branchSlug: String? = nil
+    }
+
+    /// The branch slug a Sidecar takes (Worktrees.isBranchSlug): lowercase
+    /// ASCII letters, digits and single inner dashes, at most 128.
+    nonisolated static func machineSlug(_ base: String, suffix: String?) -> String {
+        var out = "", lastDash = true
+        for ch in (base + "-" + (suffix ?? "")).lowercased().unicodeScalars {
+            if ("a"..."z").contains(ch) || ("0"..."9").contains(ch) { out.unicodeScalars.append(ch); lastDash = false }
+            else if !lastDash { out.append("-"); lastDash = true }
+        }
+        let t = String(out.prefix(128)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return t.isEmpty ? "automation" : t
+    }
+
+    /// The Sidecar's `/agent-sessions/run` request for a fire, or why there's
+    /// none: what needs a VM, or a Mac that isn't connected.
+    nonisolated static func machineRun(_ a: ScheduledAutomation, connected: Bool, slug: String,
+                                       prompt: String) -> Result<[String: Any], MachineRunResult> {
+        let hasCheckout = !(a.cloneURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        guard a.watchID == nil, !a.cloneWorkspaceFirst, !hasCheckout else {
+            return .failure(.init(outcome: .failed, detail: NSLocalizedString(
+                "This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac",
+                comment: "failed automation run")))
+        }
+        guard connected else {
+            return .failure(.init(outcome: .skipped, detail: NSLocalizedString(
+                "The Mac isn't connected", comment: "skipped automation run")))
+        }
+        return .success([
+            "tool": a.tool.rawValue,
+            "cwd": a.repoPath.trimmingCharacters(in: .whitespaces),
+            "slug": slug, "name": a.name,
+            "message": withAutomationDirectives(prompt),
+        ])
+    }
+
+    /// The Sidecar's answer to `/agent-sessions/run` as a run record.
+    nonisolated static func machineRunResult(status: Int?, json: [String: Any], machine: String,
+                                             detail: String) -> MachineRunResult {
+        switch status {
+        case 200?:
+            // The branch it made ("-2"… when the name was taken); none when
+            // the folder isn't a repository.
+            let branch = (json["branch"] as? String).map { $0.hasPrefix("wt/") ? String($0.dropFirst(3)) : $0 }
+            return .init(outcome: .launched, detail: detail, branchSlug: branch)
+        case 404? where (json["error"] as? String) == "Not available on a native machine":
+            // A Sidecar from before automations: the call fell to its
+            // per-session route.
+            return .init(outcome: .failed, detail: String(format: NSLocalizedString(
+                "Update Bromure Sidecar on %@ to run automations there",
+                comment: "failed automation run"), machine))
+        case let status?:
+            return .init(outcome: .failed, detail: (json["error"] as? String)
+                ?? String(format: NSLocalizedString("The Mac refused the run (%d)",
+                                                    comment: "failed automation run"), status))
+        case nil:
+            return .init(outcome: .failed, detail: NSLocalizedString(
+                "The Mac didn't answer", comment: "failed automation run"))
         }
     }
 
