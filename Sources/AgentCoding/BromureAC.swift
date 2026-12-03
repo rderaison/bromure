@@ -3998,7 +3998,21 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // Staging, settling and confirming can take ~20 s there.
         guard let r = await m.control("POST", "/vms/\(profileID.uuidString)/type",
                                       ["target": targetJSON, "text": text], timeout: 75) else { return .output(nil) }
-        return Self.machineTypeResult(status: r.status, json: r.json)
+        return await Self.confirmMachineType(Self.machineTypeResult(status: r.status, json: r.json),
+                                             target: target) { [weak self] cmd in
+            try? await self?.guestExec(profileID: profileID, command: cmd, timeout: 20)
+        }
+    }
+
+    /// The Sidecar calls its Enter taken once the screen moved at all (a
+    /// spinner, the status line); for an agent, the input box decides --
+    /// emptied, or the Enter again, else unconfirmed -- as runType does
+    /// (`confirmTaken`), so a message left in the box isn't reported sent.
+    nonisolated static func confirmMachineType(_ result: RemoteTypeResult, target: PaneTarget,
+                                               pause: UInt64 = 700_000_000,
+                                               exec: (String) async -> String?) async -> RemoteTypeResult {
+        guard case .output(let out?) = result, target.foreground == .agent else { return result }
+        return .output(await PaneTypeGuard.confirmTaken(target: target, out: out, exec: exec, pause: pause))
     }
 
     /// A Sidecar's /type answer: its guard's markers, or `.unsupported` when
