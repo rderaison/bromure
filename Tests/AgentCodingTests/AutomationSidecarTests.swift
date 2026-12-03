@@ -354,4 +354,20 @@ struct AutomationSidecarTests {
         let server = try Self.src("Sources/AgentHost/ControlServer.swift")
         #expect(server.contains("engine.transcript(id, exact: true)"))
     }
+
+    @Test("the Windows Sidecar answers /transcript-exact too, with no newest-file fallback, and both Sidecars resolve symlinks")
+    func exactOnBothSidecars() throws {
+        let routes = try Self.src("sidecar/internal/control/routes.go")
+        #expect(routes.contains("e.TranscriptExact(id)"))
+        #expect(routes.contains("\"exact\": true"))
+        let go = try Self.src("sidecar/internal/sessions/commands.go")
+        let pick = try #require(go.range(of: "func PickTranscript("))
+        let body = go[pick.lowerBound...].prefix(900)
+        let stop = try #require(body.range(of: "if exact {\n\t\treturn \"\"\n\t}"))
+        let newest = try #require(body.range(of: "newest(dir, \".jsonl\")"))
+        #expect(stop.lowerBound < newest.lowerBound)
+        #expect(go.contains("filepath.EvalSymlinks(p)"))
+        let mac = try Self.src("Sources/AgentHost/TranscriptFile.swift")
+        #expect(mac.contains("resolvingSymlinksInPath()"))
+    }
 }
