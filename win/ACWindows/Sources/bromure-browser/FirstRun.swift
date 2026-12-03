@@ -23,7 +23,7 @@ enum FirstRun {
         if imageReady(dir) {
             if ImagePersonalize.done(dir) { return true }
             // Built by hand: left as it is. In use by a running Bromure: not now.
-            if !FileManager.default.fileExists(atPath: dir + "/image-uuid") || Tray.running() != nil { return true }
+            if !FileManager.default.fileExists(atPath: dir + "/image-uuid") || AppInstance.running() != nil { return true }
         }
         // Opened again while it's setting up: the first one carries on.
         let name = Array("Local\\BromureBrowserSetup".utf16) + [0]

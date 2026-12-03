@@ -25,6 +25,8 @@ final class ProfileSettingsWindow: @unchecked Sendable {
     private static let lock = NSLock()
     private static var open: [Foundation.UUID: ProfileSettingsWindow] = [:]
 
+    static var isOpen: Bool { lock.withLock { !open.isEmpty } }
+
     let id: Foundation.UUID
     private let store: ProfileStore
     private let host: Host

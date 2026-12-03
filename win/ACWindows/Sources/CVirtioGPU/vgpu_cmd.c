@@ -311,8 +311,6 @@ static void set_scanout(bvgpu *g, const struct virtio_gpu_set_scanout *s, const 
         damage.width = s->r.width;
         damage.height = s->r.height;
     }
-    vgpu_log(g, "scanout %u: resource %u %ux%u+%u+%u", s->scanout_id, s->resource_id, s->r.width, s->r.height,
-             s->r.x, s->r.y);
     scanout_changed(g, s->scanout_id, damage);
     reply_hdr(hdr, reply, reply_len, VIRTIO_GPU_RESP_OK_NODATA);
 }

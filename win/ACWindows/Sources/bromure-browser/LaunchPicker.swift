@@ -3,7 +3,7 @@ import SandboxEngine
 import WinSDK
 
 /// The profile chooser Bromure shows before a session boots (macOS's
-/// LaunchPickerView: at launch, Ctrl+N, the tray's New window): pick a
+/// LaunchPickerView: at launch, Ctrl+N, Bromure opened again): pick a
 /// profile, or make one; Open boots it. No network choice: Windows
 /// sessions share the PC's connection (no bridging).
 /// ui/picker.html in a frameless WebWindow, the brand band its caption.
@@ -16,6 +16,8 @@ final class LaunchPicker: @unchecked Sendable {
 
     private static let lock = NSLock()
     private static var current: LaunchPicker?
+
+    static var isOpen: Bool { lock.withLock { current != nil } }
 
     private let store: ProfileStore
     private let host: Host

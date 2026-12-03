@@ -11,9 +11,6 @@ struct BrowserSettings: Codable {
     var height: UInt32 = 800
     /// Keep a VM booted for the next window (macOS's warm pool).
     var warmPool = true
-    /// Keep running in the notification area with no window open (macOS:
-    /// the app stays in the Dock).
-    var stayInTray = true
     // The settings a single-profile build kept here: the first profile
     // starts from them.
     var gpu: Bool?, clipboard: Bool?, audio: Bool?, canUpload: Bool?, canDownload: Bool?, microphone: Bool?
@@ -94,14 +91,18 @@ final class BrowserApp: @unchecked Sendable {
     private var doomed: Set<Foundation.UUID> = []
     private let store = ProfileStore.shared
     private let (finished, finish) = AsyncStream<Void>.makeStream()
-    private var tray: Tray?
+    private let instance = AppInstance()
     private var quitting = false
+    /// What keeps the app with no window for now (one about to open, an
+    /// update being installed), and whether it's ending.
+    private var holds = 0
+    private var ended = false
 
     /// Closes every window and ends the app.
     func quit() {
-        let none = lock.withLock { () -> Bool in quitting = true; return windows == 0 }
+        lock.withLock { quitting = true }
         for w in lock.withLock({ open }) { w.close() }
-        if none { finish.yield() }
+        idleCheck()
     }
 
     init(settings: BrowserSettings, imageDir: String) {
@@ -129,32 +130,25 @@ final class BrowserApp: @unchecked Sendable {
         n.flatMap { n in store.all().first { $0.name.caseInsensitiveCompare(n) == .orderedSame } }
     }
 
-    /// Runs until Quit (the tray's), or the last window closes when the app
-    /// doesn't stay in the tray.
+    /// Runs until Quit, or the last window closes.
     func run(profileName: String? = nil) async throws {
-        if settings.stayInTray {
-            let t = Tray()
-            t.onOpen = { [weak self] name in
-                guard let self else { return }
-                if let name {
-                    Task { try? await self.openWindow(profile: self.profile(named: name)) }
-                } else {
-                    self.choose()
+        // A second launch: its window opens here.
+        instance.onOpen = { [weak self] name in
+            guard let self, self.hold() else { return false }
+            guard let name else {
+                self.choose()
+                self.release()
+                return true
+            }
+            Task {
+                defer { self.release() }
+                do { try await self.openWindow(profile: self.profile(named: name)) } catch {
+                    FirstRun.message("Bromure couldn't open a window:\n\n\(error)")
                 }
             }
-            t.onQuit = { [weak self] in self?.quit() }
-            t.profiles = { [weak self] in self?.store.all().map(\.name) ?? [] }
-            t.onCheckUpdates = { [weak self] in Task { await self?.checkForUpdate(asked: true) } }
-            t.automationOn = { [weak self] in self?.settings.automation == true }
-            t.onToggleAutomation = { [weak self] in
-                guard let self else { return }
-                self.settings.automation = !(self.settings.automation ?? false)
-                self.settings.save()
-                self.updateAutomation()
-            }
-            t.start()
-            tray = t
+            return true
         }
+        instance.start()
         updateAutomation()
         if let profileName {
             try await openWindow(profile: profile(named: profileName))
@@ -183,13 +177,14 @@ final class BrowserApp: @unchecked Sendable {
             Task { try? await Task.sleep(for: .seconds(t)); self.quit() }
         }
         for await _ in finished { break }
-        tray?.stop()
+        // A VM still booting ahead is waited for, so that it stops too.
+        await lock.withLock { warming }?.value
         let spare = lock.withLock { () -> BrowserSession? in
             defer { warm = nil }
             return warm
         }
-        warming?.cancel()
         await spare?.stop()
+        instance.stop()  // last: a launch meanwhile, or the installer, waits for this
     }
 
     /// A new window of a profile (the one used last if none): the warm VM
@@ -201,7 +196,8 @@ final class BrowserApp: @unchecked Sendable {
         store.save(profile)
         var wanted = options(for: profile, warm: false)
         if let url { wanted.url = url }
-        let (spare, n) = lock.withLock { () -> (BrowserSession?, Int) in
+        let (spare, n) = try lock.withLock { () -> (BrowserSession?, Int) in
+            guard !ended else { throw ValidationErrorText("Bromure is quitting") }
             windows += 1
             guard let w = warm, w.options.hardwareMatches(wanted) else { return (nil, windows) }
             warm = nil
@@ -216,6 +212,7 @@ final class BrowserApp: @unchecked Sendable {
             do { try await s.start() } catch {
                 await s.stop()
                 lock.withLock { windows -= 1 }
+                idleCheck()
                 throw error
             }
             s.log("window \(n) (\(profile.name)): a fresh VM")
@@ -284,10 +281,28 @@ final class BrowserApp: @unchecked Sendable {
         if let r = session?.recording, r.enabled {
             items += [.separator, .init(title: "Record requests", checked: r.isRecording), .init(title: "View recording...")]
         }
+        // Last: settingsChosen finds them from the end.
+        items += [.separator,
+                  .init(title: "Automation server (127.0.0.1:\(settings.automationPort ?? 9222))", checked: settings.automation == true),
+                  .init(title: "Check for updates"), .init(title: "Quit Bromure")]
         return items
     }
 
     private func settingsChosen(_ i: Int, _ id: Foundation.UUID, owner: HWND?, session: BrowserSession?) {
+        switch i - settingsItems(id, session: session).count {
+        case -3:
+            settings.automation = !(settings.automation ?? false)
+            settings.save()
+            updateAutomation()
+            return
+        case -2:
+            Task { await checkForUpdate(asked: true) }
+            return
+        case -1:
+            quit()
+            return
+        default: break
+        }
         switch i {
         case 4:
             if let r = session?.recording { r.setRecording(!r.isRecording) }
@@ -317,6 +332,8 @@ final class BrowserApp: @unchecked Sendable {
         let preferred = selected
             ?? settings.launchProfileID.flatMap(Foundation.UUID.init(uuidString:)).flatMap { store.profile($0)?.id }
             ?? store.mostRecent.id
+        guard hold() else { return }
+        defer { release() }
         LaunchPicker.show(store: store, selected: preferred, host: .init(
             edit: { [weak self] id, owner in self?.openSettings(id, owner: owner) },
             suggestedColor: { [weak self] in
@@ -324,11 +341,11 @@ final class BrowserApp: @unchecked Sendable {
                 return colors[(self?.store.all().count ?? 0) % colors.count]
             })) { [weak self] p in
             guard let self else { return }
-            if let p {
+            if let p, self.hold() {
                 Task {
+                    defer { self.release() }
                     do { try await self.openWindow(profile: p) } catch {
                         FirstRun.message("Bromure couldn't open a window:\n\n\(error)")
-                        self.idleCheck()
                     }
                 }
             } else {
@@ -337,9 +354,26 @@ final class BrowserApp: @unchecked Sendable {
         }
     }
 
-    /// Nothing open and nowhere to stay (no tray): the app ends.
+    /// The last window closed (the chooser's and the settings' are windows
+    /// too): the app ends.
     private func idleCheck() {
-        if lock.withLock({ windows == 0 }) && tray == nil { finish.yield() }
+        let end = lock.withLock { () -> Bool in
+            guard !ended, windows == 0, holds == 0 else { return false }
+            guard quitting || !(LaunchPicker.isOpen || ProfileSettingsWindow.isOpen) else { return false }
+            ended = true
+            return true
+        }
+        if end { finish.yield() }
+    }
+
+    /// The app stays until `release`. False: it's ending.
+    private func hold() -> Bool {
+        lock.withLock { if !ended { holds += 1 }; return !ended }
+    }
+
+    private func release() {
+        lock.withLock { holds -= 1 }
+        idleCheck()
     }
 
     func isActive(_ id: Foundation.UUID) -> Bool {
@@ -364,7 +398,8 @@ final class BrowserApp: @unchecked Sendable {
                 if what == "warp" { self.settings.warpEULAAccepted = true } else { self.settings.phishingConsentAccepted = true }
                 self.settings.save()
             },
-            saved: { [weak self] p in self?.saved(p) }), owner: owner, category: category)
+            saved: { [weak self] p in self?.saved(p) },
+            closed: { [weak self] in self?.idleCheck() }), owner: owner, category: category)
     }
 
     /// A profile saved: its open windows' profile button, the picker, the warm VM.
@@ -413,10 +448,10 @@ final class BrowserApp: @unchecked Sendable {
         s.recording?.finish()  // save or discard what it recorded
         await s.stop()
         let id = s.options.profile?.id
-        let (last, still) = lock.withLock { () -> (Bool, Bool) in
+        let still = lock.withLock { () -> Bool in
             windows -= 1
             open.removeAll { $0.session === s }
-            return (windows == 0, open.contains { $0.session?.options.profile?.id == id })
+            return open.contains { $0.session?.options.profile?.id == id }
         }
         if let id, !still {
             if lock.withLock({ doomed.remove(id) }) != nil {
@@ -425,7 +460,7 @@ final class BrowserApp: @unchecked Sendable {
                 store.deleteData(id)
             }
         }
-        if last && (quitting || tray == nil) { finish.yield() }
+        idleCheck()
     }
 
     private var updating = false
@@ -469,7 +504,7 @@ final class BrowserApp: @unchecked Sendable {
 
     /// A newer release: asked, downloaded, its publisher checked, installed
     /// (the app quits; the installer opens it again). `asked`: from the
-    /// tray, so "no update" and failures are said too.
+    /// menu, so "no update" and failures are said too.
     func checkForUpdate(asked: Bool) async {
         guard lock.withLock({ () -> Bool in defer { updating = true }; return !updating }) else { return }
         defer { lock.withLock { updating = false } }
@@ -485,6 +520,8 @@ final class BrowserApp: @unchecked Sendable {
             let t = Array("Bromure".utf16) + [0]
             let q = Array("Bromure \(r.version) is available (you have \(current)). Install it now?\n\nYour windows close; Bromure opens again after.".utf16) + [0]
             guard MessageBoxW(nil, q, t, UINT(MB_OKCANCEL | MB_ICONQUESTION)) == IDOK else { return }
+            guard hold() else { return }
+            defer { release() }
             let setup = try await Updater.download(r, own: CommandLine.arguments[0])
             if Updater.install(setup) { quit() } else { FirstRun.message("The update's installer didn't start.") }
         } catch {
@@ -499,7 +536,7 @@ final class BrowserApp: @unchecked Sendable {
         guard settings.warmPool else { return }
         let p = store.mostRecent
         guard !p.isPersistent else { return }
-        if lock.withLock({ warm != nil || warming != nil }) { return }
+        if lock.withLock({ ended || warm != nil || warming != nil }) { return }
         warming = Task { [self] in
             let s = BrowserSession(options(for: p, warm: true))
             do {

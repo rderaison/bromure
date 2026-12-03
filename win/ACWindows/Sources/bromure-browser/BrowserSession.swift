@@ -185,7 +185,7 @@ final class BrowserSession: @unchecked Sendable {
                       let key = s.virusTotalAPIKey, !key.isEmpty else { return nil }
                 return .init(scanner: VirusTotal(key: key), blockThreats: s.blockThreats, blockUnscannable: s.blockUnscannable)
             }
-            ft.notice = { title, text, warning in Tray.notify(title: title, text: text, warning: warning) }
+            ft.notice = { title, text, warning in AppInstance.notify(title: title, text: text, warning: warning) }
             try ft.start(runDir: options.runDir)
             files = ft
             // The guest's extension takes <input type=file> whenever file

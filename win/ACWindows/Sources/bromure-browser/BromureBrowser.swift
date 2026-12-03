@@ -38,11 +38,8 @@ struct BromureBrowser: AsyncParsableCommand {
         var profile: String?
 
         func run() async throws {
-            // Running already (in the notification area): it opens the window.
-            if let running = Tray.running() {
-                Tray.forward(to: running, profile: profile)
-                return
-            }
+            // Running already: it opens the window (unless it's quitting).
+            if let running = AppInstance.running(), AppInstance.forward(to: running, profile: profile) { return }
             // Hyper-V first: every session is a VM (no download for nothing).
             guard await HyperVCheck.ensure() else { return }
             guard await FirstRun.ensureImage(image) else { return }

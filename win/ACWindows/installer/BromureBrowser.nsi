@@ -103,12 +103,12 @@ Section "-${APPNAME}" SecMain
       Goto wait_app
     ${EndIf}
   ${EndIf}
-  ; A running copy keeps its files open: it has to quit first (its tray window).
+  ; A running copy keeps its files open: it has to quit first (its hidden window).
   check_running:
   FindWindow $0 "BromureBrowserTray"
   ${If} $0 != 0
     ; Silent (an update): no one to answer, so give up rather than retry forever.
-    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "Bromure is running. Quit it (its icon in the notification area: Quit Bromure), then Retry." /SD IDCANCEL IDRETRY check_running
+    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "Bromure is running. Close its windows, then Retry." /SD IDCANCEL IDRETRY check_running
     Abort
   ${EndIf}
 
@@ -143,7 +143,7 @@ FunctionEnd
 Section "Uninstall"
   FindWindow $0 "BromureBrowserTray"
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "Bromure is running. Quit it first (its icon in the notification area: Quit Bromure)." /SD IDOK
+    MessageBox MB_ICONSTOP "Bromure is running. Close its windows first." /SD IDOK
     Abort
   ${EndIf}
   SetShellVarContext current
