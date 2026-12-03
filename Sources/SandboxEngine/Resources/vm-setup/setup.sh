@@ -750,8 +750,12 @@ install_config configs/sysctl-warp.conf    /mnt/etc/sysctl.d/warp.conf
 # Network
 install_config configs/network-interfaces /mnt/etc/network/interfaces
 install_config configs/fstab              /mnt/etc/fstab
-# A root not on vda (the Windows build's SCSI disk) by its label.
-[ "$TARGET_DISK" = /dev/vda ] || sed -i 's|^/dev/vda |LABEL=root |' /mnt/etc/fstab
+# A root not on vda (the Windows build's SCSI disk) by its label; an amd64
+# image always (Windows boots it from Hyper-V's SCSI, sda, wherever it was
+# baked: a Linux host bakes it on Firecracker's vda).
+if [ "$TARGET_DISK" != /dev/vda ] || [ "$DEB_ARCH" = amd64 ]; then
+    sed -i 's|^/dev/vda |LABEL=root |' /mnt/etc/fstab
+fi
 # Pin the virtio NIC to eth0 regardless of the booting app's cmdline
 # (net.ifnames=0 or not) — see the .link file's header.
 mkdir -p /mnt/etc/systemd/network
