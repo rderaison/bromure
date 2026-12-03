@@ -8754,6 +8754,35 @@ public enum CredentialEditorType: String, CaseIterable, Identifiable, Sendable {
 }
 
 public extension Profile {
+    /// The write policies the proxy enforces: the stored ones, except a
+    /// service this workspace holds no usable credential for is off. The
+    /// AWS / DigitalOcean / git-forge policies match on the host alone, so
+    /// without this a workspace with no AWS key still prompted on every
+    /// write to *.amazonaws.com — each upload to a presigned S3 URL another
+    /// service handed out — and the Guardrails pane, which lists only
+    /// configured credentials, showed no control for it. The stored mode is
+    /// kept: add the credential and its policy applies. Kubernetes, Docker and
+    /// databases already apply only to the hosts their credentials name.
+    func enforcedGuardrails() -> GuardrailsPolicy {
+        var g = guardrails
+        // A key the proxy minted (an STS AssumeRole the VM made through
+        // Bromure) is a managed credential too: an AWS one signs for any AWS
+        // host (no host list).
+        let minted = mintedCredentials.filter { !$0.secret.isEmpty }
+        if !awsCredentials.isUsable, !minted.contains(where: { $0.kind == .sigV4 && $0.hosts.isEmpty }) {
+            g.aws = .off
+        }
+        if digitalOceanToken.isEmpty,
+           !minted.contains(where: { $0.hosts.contains { GuardrailsConfig.isDigitalOceanHost($0) } }) {
+            g.digitalOcean = .off
+        }
+        let forgeHosts = gitHTTPSCredentials.filter(\.isUsable).map { $0.host.lowercased() }
+        if !forgeHosts.contains(where: { $0 == "github.com" || $0.hasSuffix(".github.com") }) { g.github = .off }
+        if !forgeHosts.contains(where: { $0 == "gitlab.com" || $0.hasPrefix("gitlab.") }) { g.gitlab = .off }
+        if !forgeHosts.contains(where: { $0 == "bitbucket.org" }) { g.bitbucket = .off }
+        return g
+    }
+
     /// Every credential that is actually configured (produces a swap), in
     /// category order. The single list the Credentials and Guardrails panes
     /// consume, using the same usability predicates as `makeTokenPlan`.

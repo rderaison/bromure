@@ -3746,7 +3746,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             guard !host.isEmpty, db.guardrail != .off, !db.engine.isWire else { return nil }
             return GuardrailsConfig.DBGuardrail(engine: db.engine, host: host, mode: db.guardrail)
         }
-        let g = profile.guardrails
+        let g = profile.enforcedGuardrails()
         var config = GuardrailsConfig(kubernetes: g.kubernetes, kubeHosts: kubeHosts,
                                       aws: g.aws,
                                       digitalOcean: g.digitalOcean,
