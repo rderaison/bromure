@@ -1,0 +1,83 @@
+/* First-run setup (macOS's MainView: the brand rail with the stages, then the
+   current step). 720 x 460, Bromure's blue rather than Windows' accent. */
+:root {
+  --accent: #5866fe; --accent-hover: #6a76fe; --accent-pressed: #7a85fe; --on-accent: #fff;
+  --brand-text: #5866fe; --red: #c42b1c;
+}
+:root.dark {
+  --accent: #5866fe; --accent-hover: #6a76fe; --accent-pressed: #7a85fe; --on-accent: #fff;
+  --brand-text: #93aeff; --red: #ff99a4;
+}
+body { display: flex; background: #fff; }
+:root.dark body { background: #202020; }
+
+/* --- The rail --- */
+#rail {
+  position: relative; width: 216px; flex-shrink: 0; height: 100%; padding: 48px 24px 22px; overflow: hidden;
+  display: flex; flex-direction: column; color: #fff; background: linear-gradient(#5866fe, #4a57ed); app-region: drag;
+}
+:root.dark #rail { background: linear-gradient(#33497b, #1c274c); }
+#rings { position: absolute; inset: 0; width: 100%; height: 100%; }
+#brand { position: relative; display: flex; align-items: center; gap: 9px; font-size: 17px; font-weight: 600; margin-bottom: 34px; }
+#brand svg { width: 24px; height: 19px; fill: #fff; }
+#steps { position: relative; list-style: none; margin: 0; padding: 0; flex: 1; }
+#steps li { position: relative; height: 40px; padding-left: 30px; font-size: 13px; line-height: 18px; color: rgba(255, 255, 255, .55); transition: color .3s; }
+#steps li.done, #steps li.current, #steps li.failed { color: #fff; }
+#steps li.current, #steps li.failed { font-weight: 600; }
+#steps li:not(:last-child)::after {
+  content: ""; position: absolute; left: 8px; top: 18px; width: 1.5px; height: 22px; background: rgba(255, 255, 255, .22); transition: background .3s;
+}
+#steps li.done::after { background: rgba(255, 255, 255, .7); }
+.dot {
+  position: absolute; left: 0; top: 0; width: 18px; height: 18px; border-radius: 9px; border: 1.5px solid rgba(255, 255, 255, .4);
+  display: flex; align-items: center; justify-content: center; font-size: 9px;
+}
+.current .dot { border-color: #fff; }
+.current .dot::before { content: ""; width: 8px; height: 8px; border-radius: 4px; background: #fff; animation: pulse .9s ease-in-out infinite alternate; }
+.done .dot, .failed .dot { background: #fff; border-color: #fff; color: #5866fe; }
+.failed .dot { color: #c42b1c; font-weight: 700; font-size: 12px; }
+@keyframes pulse { from { transform: scale(.6); opacity: .6; } }
+#promise { position: relative; display: flex; gap: 8px; font-size: 12px; line-height: 16px; color: rgba(255, 255, 255, .78); }
+#promise .icon { font-size: 14px; padding-top: 1px; }
+
+/* --- The pane --- */
+#pane { position: relative; flex: 1; min-width: 0; padding: 48px 36px 26px; display: flex; flex-direction: column; }
+#drag { position: absolute; left: 0; right: 92px; top: 0; height: 32px; app-region: drag; }
+.caption-btn {
+  position: absolute; top: 0; right: 0; width: 46px; height: 32px; border: none; background: transparent; color: var(--text);
+  display: flex; align-items: center; justify-content: center; font-size: 10px;
+}
+#min { right: 46px; }
+.caption-btn:hover { background: var(--subtle-hover); }
+#close:hover { background: #c42b1c; color: #fff; }
+#eyebrow { font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: .8px; text-transform: uppercase; color: var(--brand-text); }
+#eyebrow.error { color: var(--red); }
+#title { font-family: "Segoe UI Variable Display", "Segoe UI"; font-size: 25px; line-height: 32px; margin-top: 6px; }
+#subtitle { margin: 6px 0 0; font-size: 13px; line-height: 19px; color: var(--text-2); }
+#content { flex: 1; min-height: 0; padding-top: 26px; animation: in .35s cubic-bezier(0, 0, 0, 1); }
+@keyframes in { from { opacity: 0; transform: translateY(8px); } }
+#footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+#footer .btn { font-size: 14px; min-height: 34px; padding: 0 18px; flex-shrink: 0; }
+#footer .end { margin-left: auto; }
+
+.feature { display: flex; gap: 14px; margin-bottom: 15px; }
+.feature .glyph {
+  width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  font-size: 15px; color: var(--brand-text); background: color-mix(in srgb, var(--brand-text) 12%, transparent);
+}
+.feature .name { font-size: 13px; line-height: 17px; font-weight: 600; }
+.feature .about { font-size: 12px; line-height: 16px; color: var(--text-2); margin-top: 1px; }
+
+#percent { font-family: "Segoe UI Variable Display", "Segoe UI"; font-size: 46px; line-height: 54px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#percent small { font-size: 20px; color: var(--text-2); margin-left: 3px; }
+#bar { height: 8px; border-radius: 4px; margin: 8px 0 10px; overflow: hidden; background: color-mix(in srgb, var(--text) 9%, transparent); }
+#fill { height: 100%; width: 0; min-width: 8px; border-radius: 4px; background: linear-gradient(90deg, #93aeff, #5866fe); transition: width .4s ease-out; }
+#bar.busy #fill { width: 30%; transition: none; animation: sweep 1.6s linear infinite; }
+@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+#status { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 16px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+#error {
+  max-height: 150px; overflow-y: auto; padding: 12px; border-radius: 8px; user-select: text; cursor: text; word-break: break-word; white-space: pre-wrap;
+  font: 12px/17px "Cascadia Mono", Consolas, monospace;
+  background: color-mix(in srgb, var(--red) 6%, transparent); border: 1px solid color-mix(in srgb, var(--red) 20%, transparent);
+}
+@media (prefers-reduced-motion: reduce) { .current .dot::before, #content { animation: none; } }

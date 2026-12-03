@@ -86,6 +86,10 @@ def main():
     for f in ("base.vhdx", "vmlinuz", "initrd.img", "image-version"):
         if not os.path.isfile(os.path.join(image, f)):
             sys.exit(f"make-browser-catalog: {image} has no {f}")
+    # Google Chrome and Cloudflare WARP aren't ours to distribute: each PC adds
+    # them to its own copy (ImagePersonalize.swift, which leaves this stamp).
+    if os.path.exists(os.path.join(image, "personalized")):
+        sys.exit(f"make-browser-catalog: {image} was personalized (Google Chrome, Cloudflare WARP): never published")
     key = os.environ.get("SPARKLE_PRIVATE_KEY")
     if not key and not unsigned:
         sys.exit("make-browser-catalog: SPARKLE_PRIVATE_KEY is required (or --allow-unsigned for local tests)")

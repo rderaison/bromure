@@ -62,7 +62,7 @@ struct BromureBrowser: AsyncParsableCommand {
     struct UI: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Show the launch picker or a profile's settings.",
                                                         shouldDisplay: false)
-        @Argument(help: "picker, settings, devices or hyperv")
+        @Argument(help: "picker, settings, devices, hyperv or setup")
         var window: String
         @Option(help: "The profile (by name; default: the one used last).")
         var profile: String?
@@ -83,6 +83,11 @@ struct BromureBrowser: AsyncParsableCommand {
             if window == "hyperv" {
                 // The page Hyper-V's absence shows (BROMURE_TEST_HYPERV=disabled, ...).
                 print(await HyperVCheck.ensure() ? "usable" : "closed")
+                return
+            }
+            if window == "setup" {
+                // First-run setup (--category welcome, progress, personalize or error).
+                await FirstRun.preview(category)
                 return
             }
             if window == "picker" {
@@ -144,7 +149,21 @@ struct BromureBrowser: AsyncParsableCommand {
 
     struct Image: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "The browser's guest image.",
-                                                        subcommands: [Build.self, Download.self, VerifyCatalog.self])
+                                                        subcommands: [Build.self, Download.self, Personalize.self, VerifyCatalog.self])
+    }
+
+    /// Setup's Personalize stage by hand (tests).
+    struct Personalize: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Add what the published image can't carry (Google Chrome, Cloudflare WARP).",
+                                                        shouldDisplay: false)
+        @Argument(help: "The image's directory.") var image: String
+
+        func run() async throws {
+            try await ImagePersonalize.run(image.replacingOccurrences(of: "\\", with: "/")) { f, s in
+                print("\(Int(f * 100))% \(s)")
+                fflush(stdout)
+            }
+        }
     }
 
     /// The published image (BROMURE_IMAGE_CATALOG_BASE: another catalog

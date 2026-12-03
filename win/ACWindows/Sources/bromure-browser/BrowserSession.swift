@@ -221,8 +221,7 @@ final class BrowserSession: @unchecked Sendable {
         try pool.start(runDir: options.runDir)
         cdp = pool
         let wl = WarpLink(log: { [weak self] in self?.log($0) })
-        try wl.start(runDir: options.runDir)
-        warp = wl
+        warp = wl  // started once the guest has its config (startConfigServer)
         if DebugShell.enabled {
             let d = DebugShell()
             try d.start(runDir: options.runDir)
@@ -360,6 +359,7 @@ final class BrowserSession: @unchecked Sendable {
         guard rc == 0, Glibc.listen(fd, 4) == 0 else { throw ValidationErrorText("config socket bind: errno \(errno)") }
         configFD = fd
         let t = Thread { [self] in
+            var warpStarted = false
             if options.warm { claimed.wait() }
             while true {
                 let c = Glibc.accept(fd, nil, nil)
@@ -373,6 +373,12 @@ final class BrowserSession: @unchecked Sendable {
                 let n = Glibc.read(c, &ok, ok.count)
                 log("config delivered (\(body.count) bytes); guest said \(n > 0 ? String(decoding: ok[0..<n], as: UTF8.self) : "nothing")")
                 Glibc.close(c)
+                // warp-agent looks for the config's WARP marker once, when it
+                // first reaches the host: never before the config is there.
+                if n > 0, !warpStarted, let warp {
+                    warpStarted = true
+                    do { try warp.start(runDir: options.runDir) } catch { log("warp: \(error)") }
+                }
             }
         }
         t.name = "config-server"

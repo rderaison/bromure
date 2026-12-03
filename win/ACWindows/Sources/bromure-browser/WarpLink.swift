@@ -87,6 +87,9 @@ final class WarpLink: @unchecked Sendable {
                 guard let msg = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                       let type = msg["type"] as? String else { continue }
                 if type == "status", let s = msg["state"] as? String, s.count < 32 {
+                    if s != state || s == "error" {
+                        log("warp: " + s + ((msg["error"] as? String).map { " (" + String($0.prefix(300)) + ")" } ?? ""))
+                    }
                     update(s)
                 } else if type == "enable" || type == "disable" {
                     if msg["ok"] as? Bool == false { log("warp: \(type) failed: \(msg["error"] as? String ?? "?")") }

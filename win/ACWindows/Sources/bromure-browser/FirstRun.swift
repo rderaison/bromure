@@ -1,11 +1,12 @@
 import ACWindows
 import Foundation
+import SandboxEngine
 import WinSDK
 
-/// What the app does before its first window when it can't open one: no
-/// browser image yet (offered to be built here, from the agentic-coding
-/// image, with a progress window), or an error worth a message (a GUI
-/// program has no console to print it to).
+/// What the app does before its first window: the browser image's setup
+/// (ui/setup.html, macOS's MainView: the welcome, the download with its
+/// stages, what went wrong), or an error worth a message (a GUI program has
+/// no console to print it to).
 enum FirstRun {
     static func message(_ text: String, title: String = "Bromure", icon: Int32 = MB_ICONERROR) {
         let t = Array(title.utf16) + [0], m = Array(text.utf16) + [0]
@@ -16,108 +17,159 @@ enum FirstRun {
         ["base.vhdx", "vmlinuz", "initrd.img"].allSatisfy { FileManager.default.fileExists(atPath: dir + "/" + $0) }
     }
 
-    /// True when there's an image to run (there was, or it was just built).
+    /// True when there's an image to run (there was, or setup just got it).
+    /// A published image without its personalization (Chrome, WARP) gets that first.
     static func ensureImage(_ dir: String) async -> Bool {
-        if imageReady(dir) { return true }
-        // The published image first (signed catalog, checked downloads).
-        if let img = await ImageDownload.available() {
-            let gb = String(format: "%.1f", Double(ImageDownload.bytes(img)) / 1e9)
-            let t = Array("Bromure".utf16) + [0]
-            let q = Array("Bromure needs its browser image (\(img.description), \(img.version)). Download it now?\n\nAbout \(gb) GB, once.".utf16) + [0]
-            guard MessageBoxW(nil, q, t, UINT(MB_OKCANCEL | MB_ICONQUESTION)) == IDOK else { return false }
-            let progress = ProgressWindow(title: "Bromure: downloading the browser image")
-            do {
-                try await ImageDownload.download(img, to: dir, progress: { progress.set($0) })
-                progress.close()
-                return imageReady(dir)
-            } catch {
-                progress.close()
-                message("The browser image couldn't be downloaded:\n\n\(error)")
-                return false
+        if imageReady(dir) {
+            if ImagePersonalize.done(dir) { return true }
+            // Built by hand: left as it is. In use by a running Bromure: not now.
+            if !FileManager.default.fileExists(atPath: dir + "/image-uuid") || Tray.running() != nil { return true }
+        }
+        // Opened again while it's setting up: the first one carries on.
+        let name = Array("Local\\BromureBrowserSetup".utf16) + [0]
+        let mutex = CreateMutexW(nil, true, name)
+        if GetLastError() == DWORD(ERROR_ALREADY_EXISTS) {
+            if let mutex { CloseHandle(mutex) }
+            return false
+        }
+        defer { if let mutex { CloseHandle(mutex) } }
+        return await Setup(dir).run()
+    }
+
+    /// The window on its own, at a made-up point (screenshots, tests).
+    static func preview(_ what: String) async {
+        // "live": the real setup, of this account's image directory, and no
+        // browser window after it.
+        if what == "live" {
+            print(await Setup(BrowserPaths.imageDir).run() ? "ready" : "closed")
+            return
+        }
+        _ = await Setup("", preview: what).run()
+    }
+
+    private final class Setup: @unchecked Sendable {
+        let dir: String
+        let preview: String?
+        private let window = WebWindow(.init(title: "Bromure", page: "setup.html", width: 720, height: 460,
+                                             resizable: false, captionless: true))
+        private let lock = NSLock()
+        private var finished = false
+        private var working = false
+        private var fraction = 0.0
+
+        init(_ dir: String, preview: String? = nil) {
+            self.dir = dir
+            self.preview = preview
+        }
+
+        func run() async -> Bool {
+            await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+                let finish: @Sendable (Bool) -> Void = { [self] ok in
+                    let first = lock.withLock { () -> Bool in defer { finished = true }; return !finished }
+                    if first { done.resume(returning: ok) }
+                }
+                window.onClose = { finish(false) }
+                window.onMessage = { [self] w, m in
+                    switch m["type"] as? String {
+                    case "start": begin(finish)
+                    case "skip":  // without Chrome and WARP, this time
+                        finish(FirstRun.imageReady(dir))
+                        w.close()
+                    case "quit":
+                        finish(false)
+                        w.close()
+                    case "minimize":
+                        if let h = w.hwnd { ShowWindow(h, SW_MINIMIZE) }
+                    default: break
+                    }
+                }
+                switch preview {
+                case "progress": send(0.21, stage: "download", "Downloading the browser image…", "312 MB of 894 MB")
+                case "personalize": send(0.92, stage: "personalize", "Installing Google Chrome and Cloudflare WARP…", "")
+                case "error": window.send(["type": "failed", "stage": "download", "canSkip": false,
+                                           "message": "The Internet connection appears to be offline."])
+                case "skip": window.send(["type": "failed", "stage": "personalize", "canSkip": true,
+                                          "message": "Cloudflare WARP couldn't be downloaded."])
+                case nil where FirstRun.imageReady(dir): begin(finish)
+                default: window.send(["type": "welcome"])
+                }
+                window.show()
             }
         }
-        let installer = BrowserPaths.acImageDir
-        guard FileManager.default.fileExists(atPath: installer + "/base.img"), let setup = BrowserPaths.findVMSetup() else {
-            message("Bromure has no browser image yet, and none can be built here: building one needs Bromure AC's "
-                    + "image (in \(installer)).\n\nInstall Bromure AC, then open Bromure again.", icon: MB_ICONINFORMATION)
-            return false
+
+        private func send(_ f: Double?, stage: String, _ status: String, _ detail: String) {
+            var m: [String: Any] = ["type": "progress", "stage": stage, "status": status, "detail": detail]
+            if let f { m["fraction"] = f }
+            window.send(m)
         }
-        let t = Array("Bromure".utf16) + [0]
-        let q = Array(("Bromure needs its browser image. Build it now?\n\nIt takes about 6 minutes, and about 4 GB in "
-                       + dir.replacingOccurrences(of: "/", with: "\\") + ".").utf16) + [0]
-        guard MessageBoxW(nil, q, t, UINT(MB_OKCANCEL | MB_ICONQUESTION)) == IDOK else { return false }
-        let progress = ProgressWindow(title: "Bromure: building the browser image")
-        var o = BrowserImageBake.Options(outputDir: dir, installerImageDir: installer, vmSetupDir: setup,
-                                         imageVersion: LinuxImageVersion.current)
-        o.diskGiB = 12
-        do {
-            try await BrowserImageBake.bake(o, progress: { progress.set($0) }, output: { _ in })
-            progress.close()
-            return imageReady(dir)
-        } catch {
-            progress.close()
-            message("The browser image couldn't be built:\n\n\(error)")
-            return false
+
+        /// Forward only: a step's own percentage never moves the bar back.
+        private func advance(_ f: Double, stage: String, _ status: String, _ detail: String = "") {
+            let at = lock.withLock { () -> Double in fraction = max(fraction, min(1, f)); return fraction }
+            send(at, stage: stage, status, detail)
         }
-    }
-}
 
-/// A small window with a line of progress, on its own thread.
-final class ProgressWindow: @unchecked Sendable {
-    private var hwnd: HWND?
-    private var label: HWND?
-    private let ready = DispatchSemaphore(value: 0)
-
-    init(title: String) {
-        let t = Thread { [self] in run(title) }
-        t.start()
-        ready.wait()
-    }
-
-    func set(_ text: String) {
-        guard let label else { return }
-        var w = Array(text.utf16) + [0]
-        SendMessageW(label, UINT(WM_SETTEXT), 0, LPARAM(Int(bitPattern: UnsafeRawPointer(&w))))
-    }
-
-    func close() {
-        if let hwnd { PostMessageW(hwnd, UINT(WM_CLOSE), 0, 0) }
-    }
-
-    private func run(_ title: String) {
-        let cls = Array("BromureProgress".utf16) + [0]
-        var wc = WNDCLASSEXW()
-        wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
-        wc.hInstance = GetModuleHandleW(nil)
-        wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW)
-        wc.hCursor = LoadCursorW(nil, UnsafePointer<WCHAR>(bitPattern: 32514))  // IDC_WAIT
-        wc.lpfnWndProc = { h, msg, wp, lp in
-            if msg == UINT(WM_CLOSE) { DestroyWindow(h); return 0 }
-            if msg == UINT(WM_DESTROY) { PostQuitMessage(0); return 0 }
-            return DefWindowProcW(h, msg, wp, lp)
+        private func begin(_ finish: @escaping @Sendable (Bool) -> Void) {
+            guard preview == nil else { return }
+            let go = lock.withLock { () -> Bool in
+                if working || finished { return false }
+                working = true
+                fraction = 0
+                return true
+            }
+            guard go else { return }
+            Task { [self] in
+                var stage = "download"
+                do {
+                    let had = FirstRun.imageReady(dir)
+                    if !had {
+                        send(nil, stage: stage, "Looking for the browser image…", "")
+                        guard let img = await ImageDownload.available() else {
+                            throw ValidationErrorText("The browser image couldn't be reached.")
+                        }
+                        let total = img.disk.compressedBytes
+                        try await ImageDownload.download(img, to: dir) { [self] line in
+                            let p = Self.place(line)
+                            let detail = p.part > 0 ? "\(Self.size(Int64(Double(total) * p.part))) of \(Self.size(total))" : ""
+                            advance(p.fraction, stage: p.stage, p.status, detail)
+                        }
+                    }
+                    stage = "personalize"
+                    if !ImagePersonalize.done(dir) {
+                        let from = had ? 0.0 : 0.8
+                        try await ImagePersonalize.run(dir) { [self] f, status in
+                            advance(from + (1 - from) * f, stage: "personalize", status)
+                        }
+                    }
+                    stage = "launch"
+                    advance(1, stage: stage, "Starting Bromure…")
+                    finish(true)
+                    window.close()
+                } catch {
+                    lock.withLock { working = false }
+                    FileHandle.standardError.write(Data("setup (\(stage)): \(error)\n".utf8))
+                    window.send(["type": "failed", "stage": stage, "message": "\(error)",
+                                 "canSkip": FirstRun.imageReady(dir)])
+                }
+            }
         }
-        cls.withUnsafeBufferPointer { wc.lpszClassName = $0.baseAddress; _ = RegisterClassExW(&wc) }
-        let dpi = GetDpiForSystem()
-        func px(_ v: Int32) -> Int32 { v * Int32(dpi) / 96 }
-        let t = Array(title.utf16) + [0]
-        let w = px(460), h = px(130)
-        let x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2, y = (GetSystemMetrics(SM_CYSCREEN) - h) / 3
-        hwnd = CreateWindowExW(0, cls, t, DWORD(WS_OVERLAPPED) | DWORD(WS_CAPTION), x, y, w, h, nil, nil, GetModuleHandleW(nil), nil)
-        var ncm = NONCLIENTMETRICSW()
-        ncm.cbSize = UINT(MemoryLayout<NONCLIENTMETRICSW>.size)
-        _ = SystemParametersInfoForDpi(UINT(SPI_GETNONCLIENTMETRICS), ncm.cbSize, &ncm, 0, dpi)
-        let font = CreateFontIndirectW(&ncm.lfMessageFont)
-        let st = Array("STATIC".utf16) + [0], start = Array("Starting...".utf16) + [0]
-        label = CreateWindowExW(0, st, start, DWORD(WS_CHILD | WS_VISIBLE) | DWORD(SS_LEFT), px(16), px(24), px(420), px(40),
-                                hwnd, nil, GetModuleHandleW(nil), nil)
-        SendMessageW(label, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: Int(bitPattern: UnsafeRawPointer(font)))), 1)
-        ShowWindow(hwnd, SW_SHOW)
-        ready.signal()
-        var msg = MSG()
-        while GetMessageW(&msg, nil, 0, 0) {
-            TranslateMessage(&msg)
-            DispatchMessageW(&msg)
+
+        private static func size(_ n: Int64) -> String {
+            n >= 1_000_000_000 ? String(format: "%.2f GB", Double(n) / 1e9) : "\(n / 1_000_000) MB"
         }
-        if let font { DeleteObject(font) }
+
+        /// Where a line of ImageFetch's progress is, in the whole setup
+        /// (`part`: how much of the download is there).
+        static func place(_ line: String) -> (stage: String, fraction: Double, status: String, part: Double) {
+            var pct = 0.0
+            if line.hasSuffix("%"), let n = line.split(whereSeparator: { !$0.isNumber }).last.flatMap({ Double($0) }) {
+                pct = min(1, n / 100)
+            }
+            if line.contains("vmlinuz") || line.contains("initrd") { return ("install", 0.78, "Finishing the browser image…", 0) }
+            if line.hasPrefix("Downloading") { return ("download", 0.6 * pct, "Downloading the browser image…", pct) }
+            if line.hasPrefix("Verifying") { return ("install", 0.6, "Checking the download…", 0) }
+            if line.hasPrefix("Expanding") { return ("install", 0.62 + 0.15 * pct, "Unpacking the browser image…", 0) }
+            return ("install", 0.8, "Finishing the browser image…", 0)
+        }
     }
 }
