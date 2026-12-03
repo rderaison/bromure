@@ -8832,7 +8832,7 @@ public enum CredentialEditorType: String, CaseIterable, Identifiable, Sendable {
         case .twilio:       return "Account/API-key SID + secret — HTTP Basic on the wire"
         case .kubernetes:   return "A cluster context (token, client cert, or exec plugin)"
         case .docker:       return "Registry login for Docker Hub, ghcr.io, and others"
-        case .database:     return "MongoDB Data API, ClickHouse, or Elasticsearch"
+        case .database:     return "PostgreSQL, MySQL, MongoDB Data API, ClickHouse, or Elasticsearch"
         case .manual:       return "Any other token — you choose the env var and host(s)"
         }
     }
