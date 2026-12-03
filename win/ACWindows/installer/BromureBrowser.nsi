@@ -2,16 +2,20 @@
 ; scripts/package-browser.sh, from dist/bromure-browser-x64/ as it lays it out:
 ;   makensis -DVERSION=1.2.3 installer/BromureBrowser.nsi
 ;
-; Per machine, as an administrator: Bromure runs its sessions in Hyper-V VMs,
-; so it needs the Hyper-V feature (turned on here if it isn't; a restart
-; follows) and its user in Hyper-V Administrators (added here; it applies
-; from the next sign-in). The browser image isn't in the installer: the app
-; builds it on its first run. Profiles and the image, in the user's
-; %LOCALAPPDATA%\bromure, stay through an update and an uninstall.
+; Per user, without administrator rights, as Bromure Client for Windows
+; (web-client/installer/BromureClient.nsi): in %LOCALAPPDATA%\Programs\Bromure,
+; so the app's updater (Updater.swift) replaces it in place, silently (/S
+; /UPDATE: it waits for the app to quit, installs, opens it again), with no
+; elevation prompt. Hyper-V, which Bromure's sessions run in, isn't set up
+; here: the app checks it at launch (HyperVCheck.swift) and turns it on, or
+; allows the account, in one click, as an administrator only then. The
+; browser image isn't in the installer: the app downloads it on its first
+; run. Profiles and the image, in %LOCALAPPDATA%\bromure, stay through an
+; update and an uninstall.
 
 Unicode true
 ManifestDPIAware true
-RequestExecutionLevel admin
+RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
@@ -23,13 +27,11 @@ SetCompressor /SOLID lzma
 ; Windows separators, and "*" (makensis on Windows finds nothing for "/*.*").
 !define DISTDIR "..\dist\bromure-browser-x64"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\BromureBrowser"
-; Hyper-V Administrators (a well-known SID: its name is localized).
-!define HVADMINS "S-1-5-32-578"
 
 Name "${APPNAME}"
 OutFile "../dist/BromureBrowser-${VERSION}-x64-setup.exe"
 ; A fixed folder, no directory page: the uninstaller removes it whole.
-InstallDir "$PROGRAMFILES64\${APPNAME}"
+InstallDir "$LOCALAPPDATA\Programs\${APPNAME}"
 BrandingText "${APPNAME} ${VERSION}"
 
 VIProductVersion "${VERSION}.0"
@@ -57,7 +59,9 @@ VIAddVersionKey "LegalCopyright" "Bromure"
 !define MUI_ICON "../assets/bromure.ico"
 !define MUI_UNICON "../assets/bromure.ico"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_TEXT "Bromure is installed. Open it from the Start menu.$\r$\n$\r$\nIts first window builds the browser image (about 6 minutes, once)."
+!define MUI_FINISHPAGE_TEXT "Bromure is installed. Open it from the Start menu.$\r$\n$\r$\nIts first start downloads the browser image (once), and checks that Hyper-V is ready."
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
+!define MUI_FINISHPAGE_RUN_TEXT "Open Bromure"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -66,7 +70,6 @@ VIAddVersionKey "LegalCopyright" "Bromure"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-Var HyperVChanged
 Var Updating
 
 Function .onInit
@@ -104,7 +107,8 @@ Section "-${APPNAME}" SecMain
   check_running:
   FindWindow $0 "BromureBrowserTray"
   ${If} $0 != 0
-    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "Bromure is running. Quit it (its icon in the notification area: Quit Bromure), then Retry." IDRETRY check_running
+    ; Silent (an update): no one to answer, so give up rather than retry forever.
+    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "Bromure is running. Quit it (its icon in the notification area: Quit Bromure), then Retry." /SD IDCANCEL IDRETRY check_running
     Abort
   ${EndIf}
 
@@ -112,52 +116,23 @@ Section "-${APPNAME}" SecMain
   File /r "${DISTDIR}\*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  SetShellVarContext all
+  SetShellVarContext current
   CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
 
-  WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${APPNAME}"
-  WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKLM "${UNINSTKEY}" "Publisher" "Bromure"
-  WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\${EXE}"
-  WriteRegStr HKLM "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "${UNINSTKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegDWORD HKLM "${UNINSTKEY}" "NoModify" 1
-  WriteRegDWORD HKLM "${UNINSTKEY}" "NoRepair" 1
+  WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${APPNAME}"
+  WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "Bromure"
+  WriteRegStr HKCU "${UNINSTKEY}" "URLInfoAbout" "https://bromure.io"
+  WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\${EXE}"
+  WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINSTKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINSTKEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
 
-  ; Hyper-V: its compute service (vmcompute) is what Bromure's VMs run on.
-  StrCpy $HyperVChanged "0"
-  nsExec::ExecToStack 'sc.exe query vmcompute'
-  Pop $0
-  ${If} $0 != 0
-    MessageBox MB_YESNO|MB_ICONQUESTION "Bromure runs its sessions in Hyper-V virtual machines, which aren't turned on.$\r$\n$\r$\nTurn Hyper-V on now? (Windows Pro, Enterprise or Education; a restart follows.)" IDNO hv_done
-    DetailPrint "Turning Hyper-V on..."
-    nsExec::ExecToLog 'dism.exe /online /enable-feature /featurename:Microsoft-Hyper-V-All /all /norestart'
-    Pop $0
-    ${If} $0 == 0
-    ${OrIf} $0 == 3010
-      StrCpy $HyperVChanged "1"
-      SetRebootFlag true
-    ${Else}
-      MessageBox MB_ICONEXCLAMATION "Hyper-V couldn't be turned on (DISM: $0). Bromure needs it: turn it on in Windows Features, then open Bromure."
-    ${EndIf}
-  hv_done:
-  ${EndIf}
-
-  ; The user who installs uses it: Hyper-V Administrators lets them run VMs
-  ; without elevation (from their next sign-in).
-  DetailPrint "Adding $%USERDOMAIN%\$%USERNAME% to Hyper-V Administrators..."
-  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -Command "try { Add-LocalGroupMember -SID '${HVADMINS}' -Member '$%USERDOMAIN%\$%USERNAME%' -ErrorAction Stop; exit 0 } catch [Microsoft.PowerShell.Commands.MemberExistsException] { exit 0 } catch { Write-Output $$_.Exception.Message; exit 1 }"`
-  Pop $0
-  ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "$%USERNAME% couldn't be added to Hyper-V Administrators. Bromure then needs to run as an administrator."
-  ${ElseIf} $HyperVChanged == "0"
-    DetailPrint "Hyper-V Administrators applies from the next sign-in."
-  ${EndIf}
-
-  ; An update: Bromure again, as the signed-in user (through Explorer, not
-  ; this elevated installer).
+  ; An update: Bromure again (this installer runs as the user).
   ${If} $Updating == "1"
-    Exec '"$WINDIR\explorer.exe" "$INSTDIR\${EXE}"'
+    Exec '"$INSTDIR\${EXE}"'
   ${EndIf}
 SectionEnd
 
@@ -168,13 +143,24 @@ FunctionEnd
 Section "Uninstall"
   FindWindow $0 "BromureBrowserTray"
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "Bromure is running. Quit it first (its icon in the notification area: Quit Bromure)."
+    MessageBox MB_ICONSTOP "Bromure is running. Quit it first (its icon in the notification area: Quit Bromure)." /SD IDOK
     Abort
   ${EndIf}
-  SetShellVarContext all
+  SetShellVarContext current
   Delete "$SMPROGRAMS\${APPNAME}.lnk"
-  RMDir /r "$INSTDIR"
-  DeleteRegKey HKLM "${UNINSTKEY}"
+  ; Recursive, so only when this really is the app's folder (as Bromure
+  ; Client's uninstaller).
+  ${If} ${FileExists} "$INSTDIR\${EXE}"
+    RMDir /r "$INSTDIR"
+    ; This uninstaller runs from a copy in %TEMP%, but its own file here is
+    ; still open for a moment: the folder goes a few seconds later (hidden).
+    ${If} ${FileExists} "$INSTDIR\*.*"
+      ; From %TEMP%: a process's current folder can't be removed.
+      SetOutPath "$TEMP"
+      ExecShell "" "$SYSDIR\cmd.exe" '/c ping -n 4 127.0.0.1 >nul & rd /s /q "$INSTDIR"' SW_HIDE
+    ${EndIf}
+  ${EndIf}
+  DeleteRegKey HKCU "${UNINSTKEY}"
   ; Profiles, kept browsing data and the browser image stay in each user's
   ; %LOCALAPPDATA%\bromure (as macOS keeps ~/Library/Application Support/Bromure).
 SectionEnd

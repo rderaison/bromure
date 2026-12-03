@@ -2,8 +2,9 @@
 // the bromure-browser product) on a Windows agent: the release build and its
 // layout, Authenticode signing (SSL.com eSigner through jsign, as Bromure
 // Client and the Sidecar: win/ACWindows/scripts/package-browser.sh reuses
-// sidecar/scripts/esign.sh), the per-machine NSIS setup and its update feed,
-// and optionally:
+// sidecar/scripts/esign.sh), the per-user NSIS setup (as Bromure Client's: no
+// administrator rights, so the app's updater replaces it in place, silently)
+// and its update feed, and optionally:
 //
 //   PUSH_RELEASE  the setup and the feed the installed app reads (Updater.swift)
 //     https://dl.bromure.io/releases-browser-windows/BromureBrowser-x64-setup.exe  (stable link)
@@ -16,8 +17,8 @@
 // latest-<ver>.json. No secrets live here: signing and upload use Jenkins
 // credentials by id.
 //
-// Agent windows-builder (Windows 11 Pro or Server, x64), which doesn't exist
-// yet: Git for Windows (its bash.exe runs the steps: GIT_BASH), the Swift toolchain and the MSVC
+// Agent windows-builder (Windows 11 Pro or Server, x64; no Hyper-V needed:
+// nothing here starts a VM): Git for Windows (its bash.exe runs the steps: GIT_BASH), the Swift toolchain and the MSVC
 // CRT as win/ACWindows/scripts/env.sh expects them, MSYS2's UCRT64 gcc, meson,
 // ninja and python-yaml (virglrenderer from source), Python 3, NSIS 3.08+,
 // a JDK 11+ (jsign), node + npm (the upload tools).
@@ -89,6 +90,51 @@ pipeline {
                     echo "Building Bromure (web) for Windows ${params.VERSION}${params.SIGN ? ', signed' : ', UNSIGNED'}"
                     // A clean output: nothing from an earlier build is archived.
                     bash 'rm -rf win/ACWindows/dist'
+                }
+            }
+        }
+
+        stage('Preflight') {
+            steps {
+                script {
+                    // Everything the build, signing and upload need on the agent,
+                    // checked before the long build; every missing piece named at
+                    // once, with how to get it.
+                    withEnv(["NEED_SIGN=${params.SIGN}", "NEED_PUSH=${params.PUSH_RELEASE}"]) {
+                        bash '''
+                            set -uo pipefail
+                            missing=()
+                            need() { missing+=("$1"); }
+                            if ! ( . win/ACWindows/scripts/env.sh >/dev/null 2>&1 && command -v swift >/dev/null && swift --version >/dev/null 2>&1 ); then
+                                need "the Swift toolchain, the Windows SDK and MSVC as win/ACWindows/scripts/env.sh finds them (swift.org's Windows installer; Visual Studio Build Tools with the C++ workload)"
+                            fi
+                            msys="${MSYS2_ROOT:-/c/msys64}"
+                            gone=""
+                            for t in gcc meson ninja; do [ -x "$msys/ucrt64/bin/$t.exe" ] || gone="$gone $t"; done
+                            [ -z "$gone" ] || need "MSYS2's UCRT64$gone in $msys, for virglrenderer (pacman -S mingw-w64-ucrt-x86_64-{gcc,meson,ninja,pkgconf,python-yaml}; MSYS2_ROOT elsewhere)"
+                            command -v python >/dev/null || need "Python 3 (python on the PATH)"
+                            nsis="${MAKENSIS:-/c/Program Files (x86)/NSIS/makensis.exe}"
+                            if [ -x "$nsis" ]; then
+                                v=$("$nsis" -VERSION | tr -d 'v\\r')
+                                awk -v v="$v" 'BEGIN { split(v, p, "."); exit !(p[1] > 3 || (p[1] == 3 && p[2] + 0 >= 8)) }' \\
+                                    || need "NSIS 3.08 or later (found $v: signing the uninstaller needs 3.08)"
+                            else
+                                need "NSIS 3.08+ (makensis at $nsis; MAKENSIS elsewhere)"
+                            fi
+                            if [ "$NEED_SIGN" = true ]; then
+                                "${JAVA:-java}" -version >/dev/null 2>&1 || need "a JDK 11+ for jsign (java on the PATH, or JAVA)"
+                            fi
+                            if [ "$NEED_PUSH" = true ]; then
+                                command -v node >/dev/null && command -v npm >/dev/null || need "node 20+ and npm (the upload tools)"
+                            fi
+                            if [ ${#missing[@]} -gt 0 ]; then
+                                echo "This agent is missing:"
+                                printf '  - %s\\n' "${missing[@]}"
+                                exit 1
+                            fi
+                            echo "agent ready: Swift, MSVC and the SDK, MSYS2 UCRT64, Python, makensis $v"
+                        '''
+                    }
                 }
             }
         }

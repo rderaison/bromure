@@ -10,6 +10,9 @@ import WinSDK
 @main
 enum Entry {
     static func main() async {
+        // The terminal it was run from; else (the Start menu, Explorer, an
+        // update's relaunch) a log file (bromure/logs/bromure.log in %LOCALAPPDATA%):
+        // with no stderr at all, the first log line would trap.
         bromure_console_for_cli()
         await BromureBrowser.main()
     }

@@ -31,14 +31,14 @@ enum Updater {
         return t.isEmpty ? nil : t
     }
 
-    /// The installed version (the installer's Add/Remove Programs entry);
-    /// nil for a copy that isn't installed.
+    /// The installed version (the installer's Add/Remove Programs entry,
+    /// per user); nil for a copy that isn't installed.
     static var installedVersion: String? {
         let key = Array("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BromureBrowser".utf16) + [0]
         let name = Array("DisplayVersion".utf16) + [0]
         var buf = [WCHAR](repeating: 0, count: 64)
         var size = DWORD(buf.count * 2)
-        guard RegGetValueW(HKEY_LOCAL_MACHINE, key, name, DWORD(RRF_RT_REG_SZ) | DWORD(RRF_SUBKEY_WOW6464KEY), nil, &buf, &size)
+        guard RegGetValueW(HKEY_CURRENT_USER, key, name, DWORD(RRF_RT_REG_SZ), nil, &buf, &size)
                 == ERROR_SUCCESS else { return nil }
         return String(decodingCString: buf, as: UTF16.self)
     }
@@ -146,12 +146,13 @@ enum Updater {
         return path
     }
 
-    /// Runs the installer silently (it asks for elevation: it installs per
-    /// machine; it waits for this app to quit, replaces it and opens it again).
+    /// Runs the installer silently, as this user (it installs per user: no
+    /// elevation prompt); it waits for this app to quit, replaces it in place
+    /// and opens it again.
     static func install(_ path: String) -> Bool {
-        let verb = Array("runas".utf16) + [0], file = Array(path.replacingOccurrences(of: "/", with: "\\").utf16) + [0]
+        let file = Array(path.replacingOccurrences(of: "/", with: "\\").utf16) + [0]
         let args = Array("/S /UPDATE".utf16) + [0]
-        let r = ShellExecuteW(nil, verb, file, args, nil, SW_SHOWNORMAL)
+        let r = ShellExecuteW(nil, nil, file, args, nil, SW_SHOWNORMAL)
         return Int(bitPattern: UnsafeRawPointer(r)) > 32
     }
 }
