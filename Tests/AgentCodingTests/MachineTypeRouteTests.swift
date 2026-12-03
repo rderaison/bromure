@@ -57,3 +57,69 @@ struct MachineTypeRouteTests {
         #expect(routes.contains("\"typeRoute\": true, \"output\": e.TypeRoute(target, text)"))
     }
 }
+
+/// Finding: "Sidecar typing can mark an unsent chat message as delivered".
+/// The Sidecar's /type answered OK once its screen moved at all after the
+/// Enter, and the Mac took that as sent; the message could still sit in the
+/// agent's input box. The box decides now, as on the step-by-step path.
+@Suite("A Sidecar's typed message is confirmed by the input box")
+struct MachineTypeConfirmTests {
+    // An input box still holding the paste (omp's chip), and one emptied.
+    private let stuck = """
+     π > ⬢ model > 📁 ~/x > ⑂ main ▶──────────15%─────────────────╎──────┃─────────128K─
+    ╰─ 📄 #1
+    """
+    private let empty = """
+     π > ⬢ model > 📁 ~/x > ⑂ main ▶──────────22%─────────────────╎──────┃─────────128K─
+    ╰─
+    """
+
+    private final class Probe {
+        var screens: [String]; var enters = 0
+        init(_ s: [String]) { screens = s }
+        func exec(_ cmd: String) -> String? {
+            if cmd.contains("capture-pane -p -e") { return screens.count > 1 ? screens.removeFirst() : screens.first }
+            if cmd.contains("send-keys") { enters += 1; return PaneTypeGuard.typedMarker }
+            return ""
+        }
+    }
+
+    private func outcome(_ r: RemoteTypeResult) -> ChatQueueStore.Outcome? {
+        if case .output(let o) = r { return ChatQueueStore.Outcome.of(o) }
+        return nil
+    }
+
+    @Test("the Sidecar's OK with the message still in the box: Enter again, then unconfirmed, never sent")
+    func stillInTheBox() async {
+        #expect(PaneTypeGuard.boxHolds(stuck) && !PaneTypeGuard.boxHolds(empty))
+        let p = Probe([stuck])
+        let r = await ACAppDelegate.confirmMachineType(.output(PaneTypeGuard.typedMarker), target: .index(3), pause: 0) { p.exec($0) }
+        #expect(outcome(r) == .unconfirmed)
+        #expect(p.enters == 2)
+    }
+
+    @Test("an emptied box confirms it; a second Enter that empties it does too")
+    func taken() async {
+        let p = Probe([empty])
+        #expect(outcome(await ACAppDelegate.confirmMachineType(.output(PaneTypeGuard.typedMarker), target: .index(3), pause: 0) { p.exec($0) }) == .typed)
+        #expect(p.enters == 0)
+        let q = Probe([stuck, empty])
+        #expect(outcome(await ACAppDelegate.confirmMachineType(.output(PaneTypeGuard.typedMarker), target: .index(3), pause: 0) { q.exec($0) }) == .typed)
+        #expect(q.enters == 1)
+    }
+
+    @Test("a refusal, a hold, an older Sidecar, and a shell target pass through unprobed")
+    func passThrough() async {
+        let p = Probe([stuck])
+        let held = await ACAppDelegate.confirmMachineType(.output(PaneTypeGuard.heldMarker), target: .index(3), pause: 0) { p.exec($0) }
+        #expect(outcome(held) == .held)
+        if case .output = await ACAppDelegate.confirmMachineType(.unsupported, target: .index(3), pause: 0, exec: { p.exec($0) }) {
+            Issue.record("an older Sidecar's answer was taken as typed")
+        }
+        var shell = PaneTarget.index(3)
+        shell.foreground = .shell
+        let cmd = await ACAppDelegate.confirmMachineType(.output(PaneTypeGuard.typedMarker), target: shell, pause: 0) { p.exec($0) }
+        #expect(outcome(cmd) == .typed)
+        #expect(p.enters == 0)
+    }
+}
