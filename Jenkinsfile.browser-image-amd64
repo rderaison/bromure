@@ -11,9 +11,17 @@
 // (bromure-browser-amd64-img-catalog-v1), so neither catalog can be replayed
 // on the other channel. Steps:
 //   Build        bromure-browser (win/ACWindows), from this checkout: the
-//                program that bakes is this commit's, as the guest scripts.
-//   Bake         `bromure-browser image build`: Bromure AC's image as the
-//                installer VM runs this checkout's vm-setup/setup.sh.
+//                program that bakes is this commit's, as the guest scripts;
+//                and bromure-ac, only to download the bootstrap below.
+//   Bootstrap    the Linux VM the bake runs setup.sh in (Hyper-V can't boot
+//                Alpine's installer, so Windows has no from-scratch Linux):
+//                Bromure AC's published amd64 image, downloaded into the
+//                workspace and checked (`bromure-ac image install
+//                --download-only --no-agent-clis --out`: its signed catalog,
+//                the disk's SHA-256). Nothing of it is in the browser image,
+//                and nothing is installed on the agent. AC_IMAGE: one there is.
+//   Bake         `bromure-browser image build`: the bootstrap VM runs this
+//                checkout's vm-setup/setup.sh onto a new disk, the image.
 //   Verify       a real session from the new image (verify-browser-image.sh):
 //                the guest agents connect, Chromium opens a page over the
 //                network, the GPU, sound and camera devices are there.
@@ -29,13 +37,12 @@
 //     not a service in session 0): it opens the session's window. The bake
 //     alone needs neither a desktop nor a GPU, and runs in a Windows VM with
 //     nested virtualization (ExposeVirtualizationExtensions) and ~12 GB of RAM;
-//   - Bromure AC's image in its usual place (%LOCALAPPDATA%\bromure-ac\state\
-//     bromure-ac\image), or AC_IMAGE pointing at one;
 //   - Git for Windows (its bash.exe runs the steps: GIT_BASH, default
 //     C:\Program Files\Git\bin\bash.exe; nothing needed on the PATH);
 //   - Python 3, openssl, node 20+ (npm), the Swift
 //     toolchain and MSVC as win/ACWindows/scripts/env.sh expects them;
-//   - ~40 GB free in the workspace (the image, its staging and the build).
+//   - ~60 GB free in the workspace (the bootstrap, the image, its staging,
+//     the build).
 // Credentials (Publish only): DO_SPACES_KEY / DO_SPACES_SECRET, and
 // SPARKLE_PRIVATE_KEY (signs the catalog; the app refuses an unsigned one).
 // Steps run in Git for Windows' bash, by its full path through `bat`, as the
@@ -77,7 +84,7 @@ pipeline {
         booleanParam(name: 'KEEP_PREVIOUS', defaultValue: false,
             description: 'Publish the new image but keep the previous browser-images-amd64/<uuid>/ objects.')
         string(name: 'AC_IMAGE', defaultValue: '',
-            description: 'The installer image (Bromure AC\'s image directory). Empty: its usual place for the agent\'s user.')
+            description: 'A bootstrap image directory there is (Bromure AC\'s image: base.img, vmlinuz, initrd.img, cmdline). Empty: the published one is downloaded into the workspace.')
     }
 
     environment {
@@ -99,13 +106,14 @@ pipeline {
                 script {
                     bash '''
                         set -euo pipefail
-                        ac="${AC_IMAGE:-$LOCALAPPDATA/bromure-ac/state/bromure-ac/image}"
-                        for f in base.img vmlinuz initrd.img; do
-                            [ -s "$ac/$f" ] || { echo "no installer image at $ac (missing $f): install Bromure AC's image or set AC_IMAGE"; exit 1; }
-                        done
+                        if [ -n "${AC_IMAGE:-}" ]; then
+                            for f in base.img vmlinuz initrd.img cmdline; do
+                                [ -s "$AC_IMAGE/$f" ] || { echo "AC_IMAGE: $AC_IMAGE has no $f"; exit 1; }
+                            done
+                        fi
                         hcsdiag list >/dev/null 2>&1 || { echo "Hyper-V's compute service isn't usable by this account"; exit 1; }
                         for t in python openssl node npm curl; do command -v "$t" >/dev/null || { echo "missing $t"; exit 1; }; done
-                        rm -rf image-ci
+                        rm -rf image-ci/image image-ci/cdn image-ci/installer
                     '''
                 }
             }
@@ -130,6 +138,30 @@ pipeline {
             steps {
                 script {
                     bash 'bash win/ACWindows/scripts/build.sh -c release --product bromure-browser'
+                    if (!params.AC_IMAGE) {
+                        bash 'bash win/ACWindows/scripts/build.sh -c release --product bromure-ac'
+                    }
+                }
+            }
+        }
+
+        stage('Bootstrap') {
+            when { expression { return !params.AC_IMAGE } }
+            steps {
+                script {
+                    // Download and check only: no install steps (no agent
+                    // CLIs, no customize script), no fallback to a local
+                    // bake, into the workspace (nothing on the agent).
+                    bash '''
+                        set -euo pipefail
+                        ac=win/ACWindows/.build/x86_64-unknown-windows-msvc/release/bromure-ac.exe
+                        "$ac" image install --download-only --no-agent-clis \
+                            --out "$(cygpath -w "$WORKSPACE/image-ci/installer")"
+                        for f in base.img vmlinuz initrd.img cmdline; do
+                            [ -s "image-ci/installer/$f" ] || { echo "the bootstrap download has no $f"; ls -l image-ci/installer; exit 1; }
+                        done
+                        ls -l image-ci/installer
+                    '''
                 }
             }
         }
@@ -139,7 +171,7 @@ pipeline {
                 script {
                     bash '''
                         set -euo pipefail
-                        ac="${AC_IMAGE:-$LOCALAPPDATA/bromure-ac/state/bromure-ac/image}"
+                        ac="${AC_IMAGE:-$WORKSPACE/image-ci/installer}"
                         "$EXE" image build \
                             --output "$(cygpath -w "$WORKSPACE/image-ci/image")" \
                             --installer "$(cygpath -w "$ac")" \
@@ -193,8 +225,9 @@ pipeline {
     post {
         always {
             script {
-                // The image and its staging are several GB: never kept between runs.
-                bash 'rm -rf "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/cdn" || true'
+                // The bootstrap, the image and its staging are several GB:
+                // never kept between runs.
+                bash 'rm -rf "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/cdn" "$WORKSPACE/image-ci/installer" || true'
             }
         }
     }
