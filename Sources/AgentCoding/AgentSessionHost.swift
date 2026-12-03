@@ -23,6 +23,9 @@ protocol AgentSessionHost: CheckoutRemovalHost {
     func unattendedLaunchRefusal(_ id: Profile.ID) -> String?
     /// The workspace's live tab roster; nil while it isn't attached here.
     func tabsModel(for id: Profile.ID) -> TabsModel?
+    /// The workspace's guest is mid in-place reboot: its roster is the
+    /// previous tmux server's until the new one reports.
+    func rebootInProgress(for id: Profile.ID) -> Bool
     /// Whether the agent in tab `window` is working (nil: unknown).
     func chatIsWorking(profileID: Profile.ID, window: Int) -> Bool?
     /// Close tab `index` of the workspace (the agent in it with it).
@@ -59,4 +62,6 @@ struct GuestMemoryReport {
 extension AgentSessionHost {
     /// A host that doesn't track its guests' memory lets every start through.
     func guestMemoryReport(for id: Profile.ID) -> GuestMemoryReport? { nil }
+    /// A host without in-place reboots never has one under way.
+    func rebootInProgress(for id: Profile.ID) -> Bool { false }
 }

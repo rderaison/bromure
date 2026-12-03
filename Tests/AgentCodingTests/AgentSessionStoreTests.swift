@@ -103,6 +103,54 @@ struct AgentSessionStoreTests {
         #expect(store.session(s.id)?.endedAt == nil)
     }
 
+    /// Finding: stale window ids after a guest reboot kept a new session
+    /// from binding. Mid-reboot the pane keeps the old tmux server's tabs;
+    /// they're not a live roster, so a launch isn't bound to one of them —
+    /// it binds the new server's tab once that server reports.
+    @Test("a launch doesn't bind to the previous tmux server's frozen tabs")
+    func launchIgnoresFrozenRoster() {
+        let ws = UUID()
+        let store = tempStore()
+        let delta = launching(ws, "Delta", cwd: "~/delta", baseline: 0)
+        store.upsert(delta)
+        // The frozen roster: the old server's shell and an old agent.
+        store.reconcile(entries: [entry(ws, tabs: [(0, "shell", nil), (5, "claude", nil)], live: false)])
+        #expect(store.session(delta.id)?.windowIndex == nil)
+        #expect(store.session(delta.id)?.launchingSince != nil)
+        // The new server reports: its shell at 0, the launched tab at 1.
+        store.reconcile(entries: [entry(ws, tabs: [(0, "shell", nil), (1, "claude", "~/delta")], live: true)])
+        #expect(store.session(delta.id)?.windowIndex == 1)
+    }
+
+    #if os(macOS)
+    @MainActor
+    @Test("a pane mid-reboot isn't a live roster, and its tabs don't count toward a launch baseline")
+    func rebootingPaneIsNotLive() {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pane-reboot-\(UUID().uuidString)", isDirectory: true)
+        let delegate = ACAppDelegate(
+            imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp), headless: true)
+        let pane = SessionPane(profile: Profile(name: "w", tool: .claude, authMode: .token), acDelegate: delegate)
+        pane.model.tabs = [TabsModel.Tab(label: "claude", index: 4, windowID: "@30")]
+        pane.model.rosterLive = true
+        #expect(AgentSessionEngine.baselineTabs(pane).count == 1)
+        pane.rebootRequested = true
+        #expect(!pane.model.rosterLive)
+        #expect(AgentSessionEngine.baselineTabs(pane).isEmpty)
+        pane.rebootRequested = false
+        #expect(AgentSessionEngine.baselineTabs(pane).count == 1)
+    }
+    #endif
+
+    @Test("a model mid-reboot adds no tabs to a launch baseline")
+    func rebootingModelAddsNoBaseline() {
+        let model = TabsModel()
+        model.tabs = [TabsModel.Tab(label: "claude", index: 4, windowID: "@30")]
+        #expect(AgentSessionEngine.baselineTabs(model, rebooting: false).count == 1)
+        #expect(AgentSessionEngine.baselineTabs(model, rebooting: true).isEmpty)
+        #expect(AgentSessionEngine.baselineTabs(nil, rebooting: false).isEmpty)
+    }
+
     @Test("twins on one window collapse to the richest, oldest one")
     func twinsCollapse() {
         let ws = UUID()

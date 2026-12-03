@@ -275,10 +275,13 @@ public struct SessionTokenPlan: Sendable {
     /// SessionDisk can export the fakes under the user-named variables.
     public var httpDatabaseEnvExports: [(String, String)] {
         var out: [(String, String)] = []
+        var seen = Set<String>()
         for e in entries {
             if case .httpDatabase(_, _, let envVars, let isPrimary) = e.purpose,
                isPrimary {
-                for v in envVars where !v.isEmpty { out.append((v, e.fakeValue)) }
+                // One export per name, the first endpoint's (as with the
+                // connection URLs): a later one would override it.
+                for v in envVars where !v.isEmpty && seen.insert(v).inserted { out.append((v, e.fakeValue)) }
             }
         }
         return out
@@ -804,7 +807,12 @@ public extension Profile {
                 wireRoutes.append(route)
                 let url = route.connectionURL
                 let urlVar = db.urlEnvVar.trimmingCharacters(in: .whitespaces)
-                if urlVar.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil {
+                // One export per name: a second endpoint on the same name
+                // would be written after the first and win, sending code
+                // meant for the first database to the other. The first row
+                // keeps it (the editor flags the clash).
+                if urlVar.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil,
+                   !wireURLs.contains(where: { $0.0 == urlVar }) {
                     wireURLs.append((urlVar, url))
                 }
                 continue

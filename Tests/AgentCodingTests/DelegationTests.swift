@@ -477,6 +477,21 @@ struct DelegationTests {
         #expect(text(tooDeep).contains("nest"))
     }
 
+    @Test("a session may hold 64 open delegations, not more")
+    func openLimit() async {
+        #expect(DelegationEngine.maxOpenChildren == 64)
+        let f = fixture()
+        for i in 0..<DelegationEngine.maxOpenChildren {
+            let resp = parse(await f.server.handle(line: call("delegate", [
+                "title": "task \(i)", "brief": "go", "worktree": false]), branch: "w3"))
+            #expect(!isError(resp), "delegation \(i): \(text(resp))")
+        }
+        let over = parse(await f.server.handle(line: call("delegate", [
+            "title": "one too many", "brief": "no", "worktree": false]), branch: "w3"))
+        #expect(isError(over))
+        #expect(text(over).contains("64 open delegations"))
+    }
+
     @Test("typed notices are one line, recognisable, and carry short ids")
     func notices() {
         #expect(DelegationNotice.oneLine("a\n\n  b\tc   d") == "a b c d")

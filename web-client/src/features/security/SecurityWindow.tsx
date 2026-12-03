@@ -426,7 +426,7 @@ function fwActionable(e: SecEvent) {
   const isIP = (s?: string) => !!s && /^\d{1,3}(\.\d{1,3}){3}$/.test(s);
   return (!!fw.host && !isIP(fw.host)) || isIP(fw.ip ?? fw.host);
 }
-const REMOTE_FW_HELP = 'Change this workspace\'s firewall rules in its settings on the Mac that runs it.';
+const REMOTE_FW_HELP = 'Change this workspace\'s firewall rules in its settings on the server that runs it.';
 
 function conditionHelp(e: SecEvent) {
   const base = e.firewall?.aliases.length ? `${e.condition}\nAlso seen as: ${e.firewall.aliases.join(', ')}` : e.condition;
@@ -533,7 +533,7 @@ function TimelineTable({ rows, onLineage }: { rows: SecEvent[]; onLineage: (e: S
  *  host's rows show it disabled, with why in the tooltip. */
 function RowAction({ e }: { e: SecEvent }) {
   if (e.package) {
-    return <span className="sec-row-action" title="Change this workspace's trusted packages in its settings on the Mac that runs it.">Allow…</span>;
+    return <span className="sec-row-action" title="Change this workspace's trusted packages in its settings on the server that runs it.">Allow…</span>;
   }
   if (!fwActionable(e)) return null;
   const fw = e.firewall!;

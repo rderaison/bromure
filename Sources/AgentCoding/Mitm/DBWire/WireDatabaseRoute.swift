@@ -35,6 +35,16 @@ public struct WireDatabaseRoute: Sendable, Equatable {
 
     var label: String { engine == .postgres ? "Postgres" : "MySQL" }
 
+    /// Whether a session signed in under `self` is still signed in under
+    /// `other`: the same credential, server, user, password, TLS and
+    /// Guardrails. The display name (and the URL's default database) are
+    /// labels — renaming a credential doesn't make its open sessions stale.
+    func sameSession(as other: WireDatabaseRoute) -> Bool {
+        endpointID == other.endpointID && engine == other.engine && host == other.host
+            && port == other.port && username == other.username && fake == other.fake
+            && tls == other.tls && mode == other.mode && requireApproval == other.requireApproval
+    }
+
     /// The token-map scope of this server's fake: `host:port`
     /// (`[v6]:port` for an IPv6 literal).
     public var scope: String { Self.scope(host: host, port: port) }

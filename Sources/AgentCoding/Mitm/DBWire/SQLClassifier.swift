@@ -24,8 +24,14 @@ public enum SQLClassifier {
         /// The text tries to switch the session's read-only mode off (or to
         /// reach a setting that does). Refused in Read-only mode, whatever `kind`.
         public var unlocksReadOnly: Bool
+        /// The statement runs SQL the classifier can't see: dynamic SQL from
+        /// a variable (`PREPARE p FROM @q`, `EXECUTE IMMEDIATE @q`, PL/pgSQL
+        /// `EXECUTE format(…)`), or a stored procedure (`CALL`). Never a read,
+        /// and refused in Block destructive, which can't vouch for it.
+        public var opaque: Bool = false
         public static func == (a: Verdict, b: Verdict) -> Bool {
             a.kind == b.kind && a.operation == b.operation && a.unlocksReadOnly == b.unlocksReadOnly
+                && a.opaque == b.opaque
         }
     }
 
@@ -39,25 +45,182 @@ public enum SQLClassifier {
         let primary = classify(statements: split(sql, dialect: dialect, backslashEscapes: dialect == .mysql), dialect)
         guard sql.contains("\\") else { return primary }
         let other = classify(statements: split(sql, dialect: dialect, backslashEscapes: dialect != .mysql), dialect)
-        var worst = rank(other.kind) > rank(primary.kind) ? other : primary
-        worst.unlocksReadOnly = primary.unlocksReadOnly || other.unlocksReadOnly
-        return worst
+        return merge(primary, other)
     }
 
-    private static func classify(statements: [[String]], _ dialect: Dialect) -> Verdict {
+    /// The worse of two verdicts; flags from either.
+    private static func merge(_ a: Verdict, _ b: Verdict) -> Verdict {
+        var w = rank(b.kind) > rank(a.kind) ? b : a
+        w.unlocksReadOnly = a.unlocksReadOnly || b.unlocksReadOnly
+        w.opaque = a.opaque || b.opaque
+        if w.opaque, w.kind == .read { w.kind = .otherWrite }
+        return w
+    }
+
+    /// How deep code inside code (a DO block's `EXECUTE '…'`) is followed.
+    private static let maxNesting = 4
+
+    private static func classify(statements: [[String]], _ dialect: Dialect,
+                                 inBody: Bool = false, depth: Int = 0) -> Verdict {
         var worst = Verdict(kind: .read, operation: "empty", unlocksReadOnly: false)
         var first = true
         for words in statements where !words.isEmpty {
-            let v = classify(words: words, dialect: dialect)
-            if first || rank(v.kind) > rank(worst.kind) {
-                worst = Verdict(kind: v.kind, operation: v.operation,
-                                unlocksReadOnly: worst.unlocksReadOnly || v.unlocksReadOnly)
-            } else if v.unlocksReadOnly {
-                worst.unlocksReadOnly = true
+            var v = classify(words: words, dialect: dialect)
+            for code in embeddedCode(words, dialect: dialect, inBody: inBody) {
+                switch code {
+                case .text(let body, let asBody):
+                    if depth >= maxNesting {
+                        v = merge(v, Verdict(kind: .otherWrite, operation: "nested code", unlocksReadOnly: false,
+                                             opaque: true))
+                    } else {
+                        // Read both ways when a backslash could end a string
+                        // elsewhere (see `classify(_:dialect:)`).
+                        var inner = classify(statements: split(body, dialect: dialect), dialect,
+                                             inBody: asBody, depth: depth + 1)
+                        if body.contains("\\") {
+                            inner = merge(inner, classify(
+                                statements: split(body, dialect: dialect, backslashEscapes: dialect != .mysql),
+                                dialect, inBody: asBody, depth: depth + 1))
+                        }
+                        v = merge(v, inner)
+                    }
+                case .hidden(let operation):
+                    v = merge(v, Verdict(kind: .otherWrite, operation: operation, unlocksReadOnly: false,
+                                         opaque: true))
+                }
             }
+            if first { worst = v } else { worst = merge(worst, v) }
             first = false
         }
         return worst
+    }
+
+    /// SQL a statement runs that its own words don't show.
+    private enum EmbeddedCode {
+        /// A literal that is executed: its text, and whether it is a
+        /// procedural body (where `EXECUTE` is dynamic SQL).
+        case text(String, asBody: Bool)
+        /// Code that can't be seen at all (from a variable, a procedure).
+        case hidden(String)
+    }
+
+    /// Postgres: words a statement can follow inside a body (PL/pgSQL
+    /// `BEGIN … END`, `IF … THEN … ELSE`, loops, and SQL-standard `BEGIN
+    /// ATOMIC`). After `;` a statement is the next one's lead.
+    private static let pgStatementStarts: Set<String> = ["BEGIN", "ATOMIC", "THEN", "ELSE", "LOOP"]
+
+    /// MySQL: words after which `CALL` is a name (a variable, a table, a column),
+    /// not a procedure call. Anywhere else it is a call — trigger bodies
+    /// (`FOR EACH ROW [FOLLOWS t] CALL p()`), handlers, events: failing
+    /// closed, a name in an unusual place reads as a call.
+    private static let callAsName: Set<String> = [
+        "SET", "INTO", "UPDATE", "FROM", "JOIN", "TABLE", "SELECT", "WHERE", "AND", "OR",
+        "BY", "ON", "AS", "DECLARE", "TRUNCATE", "DROP", "ALTER", "DESCRIBE", "DESC",
+    ]
+
+    /// Words after which a MySQL statement starts inside a stored program:
+    /// compound statements, IF / CASE branches, loops, an event's `DO`, a
+    /// trigger's `FOR EACH ROW`, MariaDB's `BEGIN NOT ATOMIC` (a compound
+    /// statement outside any stored program).
+    private static let mysqlBodyStarts: Set<String> = ["BEGIN", "ATOMIC", "THEN", "ELSE", "LOOP", "REPEAT", "DO", "ROW"]
+
+    /// Whether the word at `i` of a MySQL statement is where a statement
+    /// starts — so a PREPARE / EXECUTE there runs one. A routine, trigger or
+    /// event definition is judged whole: a one-statement body follows its
+    /// head with nothing to mark the start (`CREATE PROCEDURE p() PREPARE …`).
+    private static func mysqlStatementStart(_ words: [String], at i: Int) -> Bool {
+        if i == 0 { return true }
+        if mysqlBodyStarts.contains(words[i - 1]) { return true }
+        // FOR EACH ROW FOLLOWS|PRECEDES other_trigger <statement>
+        if i >= 2, words[i - 2] == "FOLLOWS" || words[i - 2] == "PRECEDES" { return true }
+        if words[0] == "CREATE" || words[0] == "ALTER",
+           words.contains(where: { ["PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"].contains($0) }) {
+            return true
+        }
+        // DECLARE … HANDLER FOR <conditions> <statement>: the condition list
+        // has no end marker the lexer keeps; failing closed, anything after it.
+        if let h = words.firstIndex(of: "HANDLER"), h < i,
+           let f = words[(h + 1)...].firstIndex(of: "FOR"), f < i {
+            return true
+        }
+        return false
+    }
+
+    /// Whether a PL/pgSQL EXECUTE at `i` runs dynamic SQL: a statement of its
+    /// own (`BEGIN`/`THEN`/`ELSE`/`LOOP`/a `;` before it), or the source of
+    /// `RETURN QUERY EXECUTE`, `FOR r IN EXECUTE`, `OPEN c FOR EXECUTE`.
+    private static func plpgsqlExecutePosition(_ words: [String], at i: Int) -> Bool {
+        i == 0 || ["BEGIN", "THEN", "ELSE", "LOOP", "QUERY", "IN", "FOR"].contains(words[i - 1])
+    }
+
+    private static func embeddedCode(_ words: [String], dialect: Dialect, inBody: Bool) -> [EmbeddedCode] {
+        /// The literal at `i`: adjacent literals concatenate (MySQL), and a
+        /// charset introducer (`N'…'`, `_utf8mb4'…'`) is skipped.
+        func literal(at start: Int) -> String? {
+            var i = start
+            if i < words.count, words[i] == "N" || words[i].hasPrefix("_"),
+               i + 1 < words.count, words[i + 1].hasPrefix("'") { i += 1 }
+            var text: String?
+            while i < words.count, words[i].hasPrefix("'") {
+                text = (text ?? "") + words[i].dropFirst()
+                i += 1
+            }
+            return text
+        }
+        var out: [EmbeddedCode] = []
+        let lead = words[0]
+        for (i, w) in words.enumerated() where w == "CALL" {
+            let call: Bool
+            switch dialect {
+            case .mysql:
+                // CALL is reserved in MySQL: it is a name only after a word
+                // that takes one; anywhere else, failing closed, a call.
+                call = i == 0 || !callAsName.contains(words[i - 1])
+            case .postgres:
+                // CALL is non-reserved in Postgres (a column may be named
+                // `call`): it is a call only where a statement starts.
+                call = i == 0 || pgStatementStarts.contains(words[i - 1])
+            }
+            if call { out.append(.hidden("call")) }
+        }
+        switch dialect {
+        case .mysql:
+            // PREPARE name FROM '…' | @var ; EXECUTE IMMEDIATE '…' | @var
+            // (MariaDB) — where a statement can start: PREPARE is a
+            // non-reserved word, so `SELECT prepare FROM t` reads a column.
+            for (i, w) in words.enumerated() where mysqlStatementStart(words, at: i) {
+                var source: Int?
+                if w == "PREPARE", let from = words[(i + 1)...].firstIndex(of: "FROM") { source = from + 1 }
+                if w == "EXECUTE", i + 1 < words.count, words[i + 1] == "IMMEDIATE" { source = i + 2 }
+                guard let source else { continue }
+                if let text = literal(at: source) { out.append(.text(text, asBody: false)) }
+                else { out.append(.hidden("dynamic SQL")) }
+            }
+        case .postgres:
+            // DO [LANGUAGE x] '…' — the block is code. CREATE [OR REPLACE]
+            // FUNCTION / PROCEDURE … AS '…' — the literals after AS are
+            // (not a parameter's DEFAULT '…').
+            if lead == "DO" {
+                for w in words.dropFirst() where w.hasPrefix("'") {
+                    out.append(.text(String(w.dropFirst()), asBody: true))
+                }
+            } else if lead == "CREATE", words.contains("FUNCTION") || words.contains("PROCEDURE"),
+                      let asIndex = words.firstIndex(of: "AS") {
+                for w in words[(asIndex + 1)...] where w.hasPrefix("'") {
+                    out.append(.text(String(w.dropFirst()), asBody: true))
+                }
+            }
+            // Inside a body, EXECUTE runs a string: a literal is read as
+            // SQL, anything else (format(), a variable) can't be seen.
+            // EXECUTE is non-reserved too: only where PL/pgSQL takes one.
+            if inBody {
+                for (i, w) in words.enumerated() where w == "EXECUTE" && plpgsqlExecutePosition(words, at: i) {
+                    if let text = literal(at: i + 1) { out.append(.text(text, asBody: false)) }
+                    else { out.append(.hidden("dynamic SQL")) }
+                }
+            }
+        }
+        return out
     }
 
     /// The reason a statement is refused under `mode`, nil if it may run.
@@ -75,8 +238,13 @@ public enum SQLClassifier {
         case .promptOnWrite:
             return v.kind == .read ? nil : "\(label) \(v.operation.uppercased()) blocked by Bromure Guardrails"
         case .destructive:
-            return v.kind == .destructive
-                ? "\(label) \(v.operation.uppercased()) blocked by Bromure Guardrails (destructive)" : nil
+            if v.kind == .destructive {
+                return "\(label) \(v.operation.uppercased()) blocked by Bromure Guardrails (destructive)"
+            }
+            if v.opaque {
+                return "\(label) \(v.operation.uppercased()) blocked by Bromure Guardrails: what it runs can't be checked for deletes"
+            }
+            return nil
         }
     }
 
@@ -106,7 +274,7 @@ public enum SQLClassifier {
     /// only as a leading keyword.
     private static let writeWords: Set<String> = [
         "INSERT", "UPDATE", "MERGE", "CREATE", "ALTER", "GRANT", "REVOKE", "INTO",
-        "COPY", "CALL", "DO", "LOCK", "VACUUM", "REINDEX", "CLUSTER", "REFRESH",
+        "COPY", "DO", "LOCK", "VACUUM", "REINDEX", "CLUSTER", "REFRESH",
         "COMMENT", "SECURITY", "IMPORT", "LOAD", "RENAME", "OPTIMIZE", "REPAIR",
         "INSTALL", "UNINSTALL", "FLUSH", "KILL", "PURGE", "CHECKPOINT", "NOTIFY",
     ]

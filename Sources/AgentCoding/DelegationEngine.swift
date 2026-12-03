@@ -234,7 +234,7 @@ final class DelegationEngine {
     /// A child may delegate in turn, this deep.
     static let maxDepth = 3
     /// Open delegations one session may have at once.
-    static let maxOpenChildren = 8
+    static let maxOpenChildren = 64
     static let defaultWait: TimeInterval = 50
     /// A blocking call (wait, request, ask) returns by this, empty-handed
     /// if nothing came, for the agent to call again: MCP clients give up

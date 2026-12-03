@@ -21,8 +21,9 @@ import Crypto
 /// two rows) and MySQL on 127.0.0.1:53306 (user app / mysql-real-pw, table
 /// appdb.t with two rows).
 @Suite("Database wire proxy: live servers", .serialized,
-       .enabled(if: ProcessInfo.processInfo.environment["BROMURE_DBWIRE_LIVE"] != nil))
+       .enabled(if: DBWireTestGates.runsLocal(ProcessInfo.processInfo.environment)))
 struct DBWireLiveTests {
+    /// The local suite's directory: its clients and its servers' certificates.
     static let dir = ProcessInfo.processInfo.environment["BROMURE_DBWIRE_LIVE"] ?? ""
 
     /// A local listener that hands each connection to a `DBWireProxy`.
@@ -38,6 +39,9 @@ struct DBWireLiveTests {
         var events: [(String, [String: AnyJSON])] = []
         var statements: [(String, String?)] = []
         var dialed: [String] = []
+        /// The route registry sessions register with (as the engine's do).
+        let registry = WireSessionRegistry()
+        let profileID = UUID()
 
         /// Where the proxy dials: the local servers by default.
         let dial: @Sendable (WireDatabaseRoute) throws -> Int32
@@ -47,6 +51,7 @@ struct DBWireLiveTests {
                  try UpstreamPinning.connect([.v4(0x7f00_0001)], port: r.port)
              }) throws {
             self.routes = routes; self.secrets = secrets; self.pins = pins; self.dial = dial
+            registry.setRoutes(routes, for: profileID)
             let caDir = FileManager.default.temporaryDirectory.appendingPathComponent("dbwire-ca-\(UUID().uuidString)")
             certs = CertCache(ca: try BromureCA.loadOrCreate(at: caDir))
             let lfd = tcpSocket()
@@ -81,7 +86,7 @@ struct DBWireLiveTests {
 
         func context() -> WireProxyContext {
             WireProxyContext(
-                profileID: UUID(),
+                profileID: profileID,
                 realSecret: { [secrets] r in secrets[r.fake] },
                 approveCredential: { _ in true },
                 approveWrite: { [weak self] _, _, _ in self?.allowWrites ?? false },
@@ -95,7 +100,10 @@ struct DBWireLiveTests {
                 recordStatement: { [weak self] _, sql, _, refusal in
                     self?.lock.lock(); self?.statements.append((sql, refusal)); self?.lock.unlock()
                 },
-                emit: { [weak self] t, d in self?.lock.lock(); self?.events.append((t, d)); self?.lock.unlock() })
+                emit: { [weak self] t, d in self?.lock.lock(); self?.events.append((t, d)); self?.lock.unlock() },
+                register: { [registry, profileID] route, usesDefault, cut in
+                    registry.register(profileID: profileID, route: route, usesDefaultDatabase: usesDefault, cut: cut)
+                })
         }
     }
 
@@ -233,6 +241,42 @@ struct DBWireLiveTests {
         #expect(out.split(separator: "\n").contains("2"), "\(out)")
     }
 
+    @Test("Postgres: tightening the credential cuts an open session; reconnecting gets the new mode")
+    func pgEditCutsSession() throws {
+        let h = try pg(.off); defer { h.stop() }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: Self.dir + "/pgc/bin/psql")
+        p.arguments = ["host=127.0.0.1 port=\(h.port) user=x dbname=postgres sslmode=disable", "-X", "-A", "-t"]
+        p.environment = ["PGPASSWORD": "brm-db-fakepgpassword"]
+        let inPipe = Pipe(), outPipe = Pipe()
+        p.standardInput = inPipe; p.standardOutput = outPipe; p.standardError = outPipe
+        try p.run()
+        inPipe.fileHandleForWriting.write(Data("select 'before';\n".utf8))
+        let start = Date()
+        while h.registry.openSessions(for: h.profileID) == 0, Date().timeIntervalSince(start) < 10 { usleep(50_000) }
+        #expect(h.registry.openSessions(for: h.profileID) == 1)
+        // The edit: the same credential, now Read-only.
+        var tightened = h.routes[0]; tightened.mode = .readOnly
+        h.registry.setRoutes([tightened], for: h.profileID)
+        #expect(h.registry.openSessions(for: h.profileID) == 0)
+        usleep(300_000)
+        inPipe.fileHandleForWriting.write(Data("insert into t values (99);\n".utf8))
+        try? inPipe.fileHandleForWriting.close()
+        let deadline = Date().addingTimeInterval(15)
+        while p.isRunning, Date() < deadline { usleep(20_000) }
+        if p.isRunning { p.terminate() }
+        let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(out.contains("before"), "\(out)")
+        #expect(!out.contains("INSERT"), "\(out)")
+        #expect(out.contains("terminated") || out.contains("connection") || out.contains("lost"), "\(out)")
+        // Nothing was written (asked of the server directly: the harness's
+        // own routes are still the old ones, which the registry now refuses).
+        let (_, count) = try Self.run(Self.dir + "/pgc/bin/psql",
+            ["host=127.0.0.1 port=55432 user=admin dbname=postgres sslmode=disable", "-X", "-A", "-t",
+             "-c", "select count(*) from t where id = 99"], env: ["PGPASSWORD": "realpass-123"])
+        #expect(count.trimmingCharacters(in: .whitespacesAndNewlines) == "0", "\(count)")
+    }
+
     @Test("Postgres: prompt-before-write asks, and a refusal blocks")
     func pgPrompt() throws {
         let h = try pg(.promptOnWrite); defer { h.stop() }
@@ -307,6 +351,17 @@ struct DBWireLiveTests {
         #expect(h.dialed == ["decoy.invalid", "localhost"], "\(h.dialed)")
     }
 
+    @Test("MySQL: Block destructive refuses a DELETE through SQL-level PREPARE from a variable")
+    func myPrepareBypass() throws {
+        let h = try my(.destructive); defer { h.stop() }
+        let (_, out) = try Self.run(Self.dir + "/my/bin/mysql",
+            ["-h127.0.0.1", "-P\(h.port)", "-uwhoever", "-pbrm-db-fakemysqlpassword", "--ssl-mode=DISABLED",
+             "-N", "-B", "--force", "appdb"],
+            stdin: "set @q = 'delete from t';\nprepare p from @q;\nexecute p;\nselect count(*) from t;\n")
+        #expect(out.contains("blocked by Bromure Guardrails"), "\(out)")
+        #expect(out.split(separator: "\n").contains("2"), "\(out)")
+    }
+
     @Test("MySQL: a wrong password is refused")
     func myWrongPassword() throws {
         let h = try my(.off); defer { h.stop() }
@@ -363,3 +418,51 @@ extension DBWireLiveTests {
     }
 }
 
+/// Which live database suites run, from the environment. Each suite has its
+/// own switch: the remote matrix (`BROMURE_DBWIRE_TARGETS`) needs only the
+/// client binaries (`BROMURE_DBWIRE_CLIENTS`), not the local servers the
+/// local suite (`BROMURE_DBWIRE_LIVE`) talks to.
+enum DBWireTestGates {
+    /// The local-server suite: `BROMURE_DBWIRE_LIVE` names the directory
+    /// with the clients and the local servers' certificates.
+    static func runsLocal(_ env: [String: String]) -> Bool {
+        env["BROMURE_DBWIRE_LIVE"] != nil
+    }
+    /// The remote matrix: a targets file, and somewhere to find the clients.
+    static func runsRemote(_ env: [String: String]) -> Bool {
+        env["BROMURE_DBWIRE_TARGETS"] != nil && !clientDir(env).isEmpty
+    }
+    /// Where `pgc/bin/psql` and `my/bin/mysql` are: `BROMURE_DBWIRE_CLIENTS`,
+    /// else the local suite's directory.
+    static func clientDir(_ env: [String: String]) -> String {
+        env["BROMURE_DBWIRE_CLIENTS"] ?? env["BROMURE_DBWIRE_LIVE"] ?? ""
+    }
+}
+
+@Suite("Database wire proxy: live test switches")
+struct DBWireTestGateTests {
+    @Test("a remote-only run doesn't start the local-server suite")
+    func remoteOnly() {
+        let env = ["BROMURE_DBWIRE_TARGETS": "/t.json", "BROMURE_DBWIRE_CLIENTS": "/clients"]
+        #expect(DBWireTestGates.runsRemote(env))
+        #expect(!DBWireTestGates.runsLocal(env))
+        #expect(DBWireTestGates.clientDir(env) == "/clients")
+    }
+
+    @Test("each suite runs on its own switch, and nothing runs by default")
+    func switches() {
+        #expect(!DBWireTestGates.runsLocal([:]) && !DBWireTestGates.runsRemote([:]))
+        let local = ["BROMURE_DBWIRE_LIVE": "/dir"]
+        #expect(DBWireTestGates.runsLocal(local) && !DBWireTestGates.runsRemote(local))
+        // Both asked for: both run; the remote matrix may reuse the local clients.
+        let both = ["BROMURE_DBWIRE_LIVE": "/dir", "BROMURE_DBWIRE_TARGETS": "/t.json"]
+        #expect(DBWireTestGates.runsLocal(both) && DBWireTestGates.runsRemote(both))
+        #expect(DBWireTestGates.clientDir(both) == "/dir")
+        // Both, with the remote clients elsewhere: each suite keeps its tree.
+        let apart = ["BROMURE_DBWIRE_LIVE": "/dir", "BROMURE_DBWIRE_TARGETS": "/t.json",
+                     "BROMURE_DBWIRE_CLIENTS": "/clients"]
+        #expect(DBWireTestGates.runsLocal(apart) && DBWireTestGates.clientDir(apart) == "/clients")
+        // A targets file and no clients anywhere: nothing to run it with.
+        #expect(!DBWireTestGates.runsRemote(["BROMURE_DBWIRE_TARGETS": "/t.json"]))
+    }
+}

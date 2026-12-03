@@ -46,7 +46,7 @@ export function ReconnectingVeil() {
       {hostKey ? <>
         <SF name="exclamationmark.shield" size={34} color="var(--orange)" />
         <div className="veil-status-title">“{label}” presented a different host key</div>
-        <div className="veil-status-text">Its identity no longer matches the one this device trusted. If the remote Mac was reinstalled, connect to it again from Connect to Remote Bromure… to review the new key; otherwise someone may be intercepting the connection.</div>
+        <div className="veil-status-text">Its identity no longer matches the one this device trusted. If the server was reinstalled, connect to it again from Connect to Remote Bromure… to review the new key; otherwise someone may be intercepting the connection.</div>
       </> : needsKey ? <>
         <SF name="key.slash" size={34} color="var(--label-secondary)" />
         <div className="veil-status-title">“{label}” didn't accept this device's key</div>
@@ -65,12 +65,12 @@ function KeyHint() {
   const cmd = `bromure-ac remote key add '${key ?? '<generating key…>'}'`;
   return (
     <div className="veil-keyhint">
-      <div className="veil-status-text" style={{ textAlign: 'left' }}>This device authenticates to the remote Bromure by SSH key. If the remote has remote access enabled, authorize this device's key on it:</div>
+      <div className="veil-status-text" style={{ textAlign: 'left' }}>This device authenticates to the server by SSH key. Authorize this device's key on it:</div>
       <div className="veil-keyrow">
         <code className="veil-cmd selectable">{cmd}</code>
         <Button onClick={() => navigator.clipboard?.writeText(cmd).catch(() => {})}>Copy</Button>
       </div>
-      <div className="veil-caption">Enable remote access on the remote with: bromure-ac remote enable</div>
+      <div className="veil-caption">Remote access is turned on on the server with: bromure-ac remote enable</div>
     </div>
   );
 }

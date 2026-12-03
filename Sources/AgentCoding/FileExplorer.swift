@@ -644,39 +644,69 @@ final class FileExplorerModel {
 
     /// Pull a file (root-relative) into the local cache; returns the local URL.
     func download(_ relPath: String) async throws -> URL {
-        guard let root, let profileID, let op = transferOp(for: profileID) else { throw CocoaError(.fileNoSuchFile) }
+        guard let pinned = downloader(for: relPath) else { throw CocoaError(.fileNoSuchFile) }
+        return try await pinned()
+    }
+
+    /// A download of `relPath` pinned now to the machine and folder on show
+    /// — its root, its id and its file channel. A drag-out's file is asked
+    /// for at the drop, or later still (a promise a receiver fulfils when it
+    /// needs it); by then the pane may show another workspace, whose file
+    /// at the same path must not be the one delivered. nil: no file service.
+    func downloader(for relPath: String) -> (@MainActor () async throws -> URL)? {
+        guard let root, let profileID, let op = transferOp(for: profileID) else { return nil }
         let guestPath = (root as NSString).appendingPathComponent(relPath)
-        let local = downloadRoot
-            .appendingPathComponent(profileID.uuidString, isDirectory: true)
-            .appendingPathComponent(String(guestPath.drop(while: { $0 == "/" })))
-        // The guest is untrusted: a crafted name must never steer the write
-        // outside the cache root.
-        let rootPath = downloadRoot.standardizedFileURL.path
-        guard local.standardizedFileURL.path.hasPrefix(rootPath + "/") else {
-            throw CocoaError(.fileWriteInvalidFileName)
-        }
-        try FileManager.default.createDirectory(at: local.deletingLastPathComponent(),
-                                                withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: local.path, contents: nil)
-        guard let handle = FileHandle(forWritingAtPath: local.path) else { throw CocoaError(.fileWriteUnknown) }
-        defer { try? handle.close() }
+        let downloadRoot = self.downloadRoot
         let name = (relPath as NSString).lastPathComponent
-        var offset: Int64 = 0
-        while true {
-            let resp = try await op(["op": "read", "path": guestPath,
-                                         "offset": offset, "length": Self.chunkBytes])
-            guard let b64 = resp["data"] as? String, let data = Data(base64Encoded: b64) else {
-                throw CocoaError(.fileReadCorruptFile)
+        return { [weak self] in
+            let local = downloadRoot
+                .appendingPathComponent(profileID.uuidString, isDirectory: true)
+                .appendingPathComponent(String(guestPath.drop(while: { $0 == "/" })))
+            // The guest is untrusted: a crafted name must never steer the write
+            // outside the cache root.
+            let rootPath = downloadRoot.standardizedFileURL.path
+            guard local.standardizedFileURL.path.hasPrefix(rootPath + "/") else {
+                throw CocoaError(.fileWriteInvalidFileName)
             }
-            try handle.write(contentsOf: data)
-            offset += Int64(data.count)
-            transferText = String(format: NSLocalizedString("Copying %@ out… %@", comment: ""),
-                                  name, ByteCountFormatter.string(fromByteCount: offset, countStyle: .file))
-            let eof = (resp["eof"] as? Bool) ?? (resp["eof"] as? Int).map { $0 != 0 } ?? data.isEmpty
-            if eof || data.isEmpty { break }
+            try FileManager.default.createDirectory(at: local.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            // Each download fills a file of its own, renamed over the cache
+            // entry only once complete: two downloads of one file (a drag and
+            // a save, two drags) never write into each other, and a failed
+            // one removes only its own partial file — never the copy another
+            // has returned (Finding CWE-362).
+            let partial = local.deletingLastPathComponent().appendingPathComponent(
+                DisplayDownloads.partialName(suffix: "part"))
+            let fd = open(partial.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
+            guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            // Several chunks in flight (`ChunkedDownload`): one at a time, a
+            // remote machine's file came at one chunk per round trip.
+            do {
+                try await ChunkedDownload.run(
+                    chunk: Self.chunkBytes,
+                    read: { offset, length in
+                        try ChunkedDownload.chunk(fromReply: try await op(
+                            ["op": "read", "path": guestPath, "offset": offset, "length": length]))
+                    },
+                    write: { offset, data in try handle.write(data, at: offset) },
+                    progress: { done, _ in
+                        self?.transferText = String(
+                            format: NSLocalizedString("Copying %@ out… %@", comment: ""),
+                            name, ByteCountFormatter.string(fromByteCount: done, countStyle: .file))
+                    })
+                try handle.close()
+                // Atomically in place: a reader of the previous copy keeps it.
+                guard rename(partial.path, local.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            } catch {
+                self?.transferText = nil
+                try? FileManager.default.removeItem(at: partial)
+                throw error
+            }
+            self?.transferText = nil
+            return local
         }
-        transferText = nil
-        return local
     }
 
     /// Download, then put a copy in ~/Downloads and show it in the Finder.
@@ -686,15 +716,8 @@ final class FileExplorerModel {
                 let local = try await download(relPath)
                 let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
                     ?? FileManager.default.temporaryDirectory
-                var dst = downloads.appendingPathComponent(local.lastPathComponent)
-                var n = 2
-                while FileManager.default.fileExists(atPath: dst.path) {
-                    let stem = local.deletingPathExtension().lastPathComponent
-                    let ext = local.pathExtension
-                    dst = downloads.appendingPathComponent(ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
-                    n += 1
-                }
-                try FileManager.default.copyItem(at: local, to: dst)
+                // Off the main actor, under the first free name the copy itself claims.
+                let dst = try await OffMainCopy.copyToFreeName(local, in: downloads)
 #if os(macOS)
                 NSWorkspace.shared.activateFileViewerSelecting([dst])
 #endif
@@ -768,29 +791,6 @@ final class FileExplorerModel {
         try await FolderUpload.write(src, to: guestPath, label: label, op: op,
                                      progress: { [weak self] text in self?.transferText = text })
     }
-
-#if os(macOS)
-    /// Drag-out: a lazy file representation that downloads on drop, so a
-    /// row can be dragged to the Finder, Mail, or any other app.
-    nonisolated static func dragProvider(for relPath: String, model: FileExplorerModel) -> NSItemProvider {
-        let provider = NSItemProvider()
-        let name = (relPath as NSString).lastPathComponent
-        let type = Self.dragType(forFileName: name)
-        // The receiver names the file suggestedName + the type's preferred
-        // extension — hand it an extension-less base.
-        provider.suggestedName = type.preferredFilenameExtension != nil
-            ? (name as NSString).deletingPathExtension : name
-        provider.registerFileRepresentation(forTypeIdentifier: type.identifier,
-                                            fileOptions: [], visibility: .all) { completion in
-            Task { @MainActor in
-                do { completion(try await model.download(relPath), false, nil) }
-                catch { completion(nil, false, error) }
-            }
-            return nil
-        }
-        return provider
-    }
-#endif
 
     /// The type a dragged-out file travels as. The receiver names the copy
     /// after the type's preferred extension, which for some types isn't the

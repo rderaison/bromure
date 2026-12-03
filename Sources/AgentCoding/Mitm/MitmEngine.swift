@@ -131,22 +131,20 @@ public final class MitmEngine {
         if prior != config.egressPolicy { EgressReportDeduper.shared.reset(profileID: profileID) }
         EgressConnectionRegistry.shared.applyPolicy(profileID: profileID, policy: config.egressPolicy)
     }
-    // Brokered Postgres / MySQL servers per workspace (the database proxy).
-    private let wireDatabasesLock = NSLock()
-    nonisolated(unsafe) private var wireDatabases: [UUID: [WireDatabaseRoute]] = [:]
+    // Brokered Postgres / MySQL servers per workspace (the database proxy),
+    // and the sessions open under them.
+    nonisolated let wireRegistry = WireSessionRegistry()
 
     /// Set the workspace's brokered database servers, and have the switch
-    /// divert their ports to the proxy.
+    /// divert their ports to the proxy. Open sessions whose credential
+    /// changed or went are cut (see `WireSessionRegistry.setRoutes`).
     public nonisolated func setWireDatabases(_ routes: [WireDatabaseRoute], for profileID: UUID) {
-        wireDatabasesLock.lock()
-        wireDatabases[profileID] = routes.isEmpty ? nil : routes
-        wireDatabasesLock.unlock()
+        wireRegistry.setRoutes(routes, for: profileID)
         VMNetSwitch.shared.setProfileInterceptPorts(
             Set(routes.map { UInt16(truncatingIfNeeded: $0.port) }), for: profileID)
     }
     public nonisolated func wireDatabases(for profileID: UUID) -> [WireDatabaseRoute] {
-        wireDatabasesLock.lock(); defer { wireDatabasesLock.unlock() }
-        return wireDatabases[profileID] ?? []
+        wireRegistry.routes(for: profileID)
     }
 
     public nonisolated func guardrailsConfig(for profileID: UUID) -> GuardrailsConfig? {

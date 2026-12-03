@@ -47,7 +47,8 @@ export function postureOf(p: any, row: { id: string; name: string; accentHex?: s
   const g = p.guardrails ?? {};
   const modes = ['kubernetes', 'aws', 'digitalOcean', 'docker', 'github', 'gitlab', 'bitbucket'];
   const guardrails = modes.some(m => g[m] != null && g[m] !== 'off')
-    || (Array.isArray(p.httpDatabases) && p.httpDatabases.some((d: any) => d?.mode && d.mode !== 'off'))
+    // A database endpoint's write policy is its `guardrail` (HTTPDatabaseEndpoint).
+    || (Array.isArray(p.httpDatabases) && p.httpDatabases.some((d: any) => d?.guardrail && d.guardrail !== 'off'))
     // The credential engine's own egress policy: an OpenShell policy's (the
     // ruleset itself is the Firewall column).
     || openShell

@@ -76,17 +76,24 @@ extension MitmEngine {
                     path: String(oneLine.prefix(500)),
                     statusCode: refusal == nil ? 200 : 403,
                     requestBytes: sql.utf8.count, responseBytes: 0, latencyMs: 0,
-                    swaps: [], leaks: [], bodyStored: body != nil)
+                    swaps: [], leaks: [], bodyStored: body != nil, wire: route.engine.rawValue)
                 traceStore.record(rec, requestBody: body, responseBody: nil)
             },
             emit: { type, data in
                 BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: type, eventData: data)
             },
-            register: { route, cut in
+            register: { [weak self] route, usesDefaultDatabase, cut in
+                // The firewall cuts it when a rule denies its server; the
+                // route registry when its credential changes or goes.
                 let token = EgressConnectionRegistry.shared.register(
                     profileID: profileID, host: route.host, port: route.port, route: "transparent",
                     rule: nil, identity: identity, cut: cut)
-                return { EgressConnectionRegistry.shared.unregister(token) }
+                let unregisterRoute = self?.wireRegistry.register(
+                    profileID: profileID, route: route, usesDefaultDatabase: usesDefaultDatabase, cut: cut) ?? {}
+                return {
+                    EgressConnectionRegistry.shared.unregister(token)
+                    unregisterRoute()
+                }
             })
     }
 }

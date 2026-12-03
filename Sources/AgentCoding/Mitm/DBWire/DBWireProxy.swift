@@ -28,7 +28,9 @@ struct WireProxyContext: @unchecked Sendable {
     var emit: (String, [String: AnyJSON]) -> Void = { _, _ in }
     /// Track the open session so a firewall change can cut it. Returns the
     /// unregister call.
-    var register: (WireDatabaseRoute, @escaping @Sendable () -> Void) -> () -> Void = { _, _ in {} }
+    /// The Bool: the session signed in to the route's default database (the
+    /// guest named none), so a changed default makes it stale.
+    var register: (WireDatabaseRoute, Bool, @escaping @Sendable () -> Void) -> () -> Void = { _, _, _ in {} }
 }
 
 /// Host-side man-in-the-middle for the Postgres and MySQL wire protocols.
@@ -91,6 +93,10 @@ final class DBWireProxy: @unchecked Sendable {
             if had { fdClose(fd) }
         }
         private var generation = 0
+        /// A deadline fired and cut the connection. Set under `lock`, with
+        /// the shutdown itself: once it's set no `disarm` reports the
+        /// connection alive, and once `disarm` has run no timer cuts it.
+        private var expired = false
         /// Cut the connection unless `disarm` (or another `arm`) comes
         /// first: a guest or server that stalls mid-handshake can't hold a
         /// worker forever. (Socket timeouts would make SecureTransport spin
@@ -99,14 +105,30 @@ final class DBWireProxy: @unchecked Sendable {
             lock.lock(); generation += 1; let g = generation; lock.unlock()
             DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
                 guard let self else { return }
-                self.lock.lock(); let due = self.generation == g; self.lock.unlock()
-                if due { self.shutdownAll() }
+                // The check and the cut are one step: a `disarm` either comes
+                // before it (the timer is stale) or after (and sees `expired`).
+                self.lock.lock(); defer { self.lock.unlock() }
+                guard self.generation == g, !self.expired else { return }
+                self.expired = true
+                self.shutdownLocked()
             }
         }
-        func disarm() { lock.lock(); generation += 1; lock.unlock() }
+        /// Stop the pending deadline. False when it has already cut the
+        /// connection: the caller must not go on with it.
+        @discardableResult
+        func disarm() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            generation += 1
+            return !expired
+        }
         func shutdownAll() {
-            lock.lock(); let all = fds; lock.unlock()
-            for fd in all where fd >= 0 { fdShutdownBoth(fd) }
+            lock.lock(); defer { lock.unlock() }
+            shutdownLocked()
+        }
+        /// Under `lock`: the fds can't be closed (and their numbers reused by
+        /// another connection) between reading them and shutting them down.
+        private func shutdownLocked() {
+            for fd in fds where fd >= 0 { fdShutdownBoth(fd) }
         }
         func close() {
             lock.lock(); let all = fds; fds = fds.map { _ in -1 }; lock.unlock()
@@ -250,7 +272,7 @@ final class DBWireProxy: @unchecked Sendable {
                 return
             }
             if route.requireApproval {
-                fds.disarm()
+                guard fds.disarm() else { return }
                 guard await ctx.approveCredential(route) else {
                     fail("Bromure: use of this database credential was denied", code: "28000")
                     return
@@ -296,8 +318,8 @@ final class DBWireProxy: @unchecked Sendable {
             // control (a replication connection streams WAL, not SQL) or, in
             // Read-only mode, out of read-only.
             var upParams: [(String, String)] = [("user", route.username)]
-            let database = params.first { $0.0 == "database" }?.1
-                ?? (route.database.isEmpty ? route.username : route.database)
+            let guestDatabase = params.first { $0.0 == "database" }?.1
+            let database = guestDatabase ?? (route.database.isEmpty ? route.username : route.database)
             upParams.append(("database", database))
             for (k, v) in params {
                 let lk = k.lowercased()
@@ -378,9 +400,13 @@ final class DBWireProxy: @unchecked Sendable {
                 if m.type == UInt8(ascii: "Z") { break }
             }
             loginEvent(route, guestUser: guestUser, database: database, tls: upTLS)
-            let unregister = ctx.register(route) { fds.shutdownAll() }
+            // A login that fell back on the credential's default database
+            // must still find that default current: an edit while it waited
+            // on approval would otherwise leave it in the old database.
+            let unregister = ctx.register(route, guestDatabase == nil) { fds.shutdownAll() }
             defer { unregister() }
-            fds.disarm()
+            // A deadline that fired meanwhile has cut it: no relay.
+            guard fds.disarm() else { return }
 
             await relay(guest: guestEnd, guestLeftover: reader.takeLeftover(),
                         upstream: up, upstreamLeftover: upReader.takeLeftover(),
@@ -603,7 +629,7 @@ final class DBWireProxy: @unchecked Sendable {
             }
             var waited = false
             if route.requireApproval {
-                fds.disarm()
+                guard fds.disarm() else { return }
                 guard await ctx.approveCredential(route) else {
                     failGuest("Bromure: use of this database credential was denied")
                     return
@@ -739,9 +765,12 @@ final class DBWireProxy: @unchecked Sendable {
             if fastAuthAck { try sendGuest(Data([0x01, 0x03])) }
             try sendGuest(okPayload)
             loginEvent(route, guestUser: hello.user, database: hello.database ?? "", tls: upTLS)
-            let unregister = ctx.register(route) { fds.shutdownAll() }
+            // MySQL signs in to the database the guest named, never the
+            // route's default: that can't go stale.
+            let unregister = ctx.register(route, false) { fds.shutdownAll() }
             defer { unregister() }
-            fds.disarm()
+            // A deadline that fired meanwhile has cut it: no relay.
+            guard fds.disarm() else { return }
 
             await relay(guest: guestEnd, guestLeftover: reader.takeLeftover(),
                         upstream: up, upstreamLeftover: upReader.takeLeftover(),
