@@ -111,7 +111,34 @@ pipeline {
                                 [ -s "$AC_IMAGE/$f" ] || { echo "AC_IMAGE: $AC_IMAGE has no $f"; exit 1; }
                             done
                         fi
-                        hcsdiag list >/dev/null 2>&1 || { echo "Hyper-V's compute service isn't usable by this account"; exit 1; }
+                        # Hyper-V: the bake and the session check start VMs through
+                        # its Host Compute Service (vmcompute), as this account.
+                        # Windows' own tools, by path (Git's bash has a Unix whoami).
+                        W="$(cygpath -u "$WINDIR")/System32"
+                        me=$("$W/whoami.exe" | tr -d '\\r')
+                        echo "agent account: $me"
+                        if ! "$W/sc.exe" query vmcompute >/dev/null 2>&1; then
+                            echo "Hyper-V isn't enabled on this agent (no Host Compute Service, vmcompute)."
+                            echo "Enable it (an elevated PowerShell): Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All"
+                            echo "then reboot. In a VM, first expose nested virtualization from its host:"
+                            echo "Set-VMProcessor -VMName <vm> -ExposeVirtualizationExtensions \\$true (with the VM off)."
+                            exit 1
+                        fi
+                        if ! "$W/sc.exe" query vmcompute | grep -q RUNNING; then
+                            "$W/sc.exe" query vmcompute | grep STATE || true
+                            echo "Hyper-V's Host Compute Service (vmcompute) isn't running: start it (Start-Service vmcompute) or reboot."
+                            exit 1
+                        fi
+                        groups=$("$W/whoami.exe" //groups)
+                        if ! printf '%s' "$groups" | grep -qE 'S-1-5-32-578|S-1-5-18 '; then
+                            if ! printf '%s' "$groups" | grep -E 'S-1-5-32-544' | grep -qv 'deny only'; then
+                                echo "$me can't start Hyper-V VMs: add it to the Hyper-V Administrators group, then restart the agent"
+                                echo "(an elevated PowerShell: Add-LocalGroupMember -Group 'Hyper-V Administrators' -Member '$me')."
+                                exit 1
+                            fi
+                        fi
+                        out=$("$W/hcsdiag.exe" list 2>&1) || { echo "hcsdiag list failed as $me:"; printf '%s\\n' "$out"; exit 1; }
+                        echo "Hyper-V: usable by $me"
                         for t in python openssl node npm curl; do command -v "$t" >/dev/null || { echo "missing $t"; exit 1; }; done
                         rm -rf image-ci/image image-ci/cdn image-ci/installer
                     '''
