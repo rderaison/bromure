@@ -32,18 +32,20 @@ PREFIX=browser-images-amd64
 ROOT=$(pwd)   # the repository: tools/ is used from inside the staging directory
 enabled() { case "${1:-}" in 1|true|TRUE|yes) return 0;; *) return 1;; esac; }
 win() { cygpath -w "$1" 2>/dev/null || printf '%s' "$1"; }
+# Git for Windows' bash has `python`; a Linux agent (Jenkinsfile.browser-image-amd64) python3.
+PY="${PYTHON:-$(command -v python || command -v python3 || echo python)}"
 
 # --- 1. Stage ---------------------------------------------------------------
 rm -rf "$staging"
 if enabled "${DRY_RUN:-}"; then
     echo "=== DRY_RUN: staging an UNSIGNED preview ==="
-    SPARKLE_PRIVATE_KEY= python -I "$ROOT/win/ACWindows/scripts/make-browser-catalog.py" "$(win "$img")" "$(win "$staging")" --allow-unsigned
+    SPARKLE_PRIVATE_KEY= "$PY" -I "$ROOT/win/ACWindows/scripts/make-browser-catalog.py" "$(win "$img")" "$(win "$staging")" --allow-unsigned
 else
     [ -n "${SPARKLE_PRIVATE_KEY:-}" ] || { echo "ERROR: SPARKLE_PRIVATE_KEY is required to publish"; exit 1; }
-    python -I "$ROOT/win/ACWindows/scripts/make-browser-catalog.py" "$(win "$img")" "$(win "$staging")"
+    "$PY" -I "$ROOT/win/ACWindows/scripts/make-browser-catalog.py" "$(win "$img")" "$(win "$staging")"
 fi
 CATALOG="$staging/$PREFIX/img-catalog.json"
-UUID=$(python -I -c "import json,sys; print(json.load(open(sys.argv[1]))['image']['uuid'])" "$(win "$CATALOG")")
+UUID=$("$PY" -I -c "import json,sys; print(json.load(open(sys.argv[1]))['image']['uuid'])" "$(win "$CATALOG")")
 KEYS=("$PREFIX/$UUID/base.vhdx.gz" "$PREFIX/$UUID/vmlinuz.gz" "$PREFIX/$UUID/initrd.gz")
 for k in "${KEYS[@]}"; do [ -s "$staging/$k" ] || { echo "ERROR: $k wasn't staged"; exit 1; }; done
 ls -l "$staging/$PREFIX/$UUID"
@@ -54,7 +56,7 @@ fi
 
 catalog_uuid() {  # url -> the catalog's image uuid, or nothing
     curl -fsSL -H 'Cache-Control: no-cache' "$1" 2>/dev/null \
-        | python -I -c "import json,sys
+        | "$PY" -I -c "import json,sys
 try: print(json.load(sys.stdin)['image']['uuid'], end='')
 except Exception: pass" || true
 }
