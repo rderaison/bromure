@@ -4441,9 +4441,7 @@ final class CodingTaskEngine {
         guard let delegate,
               let index = await tabIndex(profileID: profileID, branch: branch),
               await agentAlive(profileID: profileID, windowIndex: index, branch: branch),
-              let out = await PaneTypeGuard.runType(target: .task(branch: branch), text: text, exec: {
-                  try? await delegate.guestExec(profileID: profileID, command: $0, timeout: 20)
-              })
+              let out = await delegate.typeIntoPane(profileID: profileID, target: .task(branch: branch), text: text)
         else { return false }
         // Held (a menu or approval dialog is up) or failed: the box keeps it.
         return PaneTypeGuard.typed(in: out)

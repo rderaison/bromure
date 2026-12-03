@@ -3976,6 +3976,38 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// IO happens off the main actor, and a non-zero exit throws with stderr.
     /// vsock-only on purpose — keeps working with no virtiofs share mounted
     /// (the future remote-access case), which is why the file explorer uses it.
+    /// A chat message typed by an attached machine itself: the Sidecar's
+    /// `POST /vms/<id>/type` runs the whole guarded paste-and-Enter there.
+    /// Step by step over /exec it is dozens of tmux calls, each a process
+    /// start -- slow enough on Windows that the 20 s exec was cut after the
+    /// paste and before the Enter (the text sat unsent in the box).
+    /// `.unsupported`: not a machine, or a Sidecar without the route.
+    func typeOnMachine(profileID: Profile.ID, target: PaneTarget, text: String) async -> RemoteTypeResult {
+        guard let m = attachedMachines[profileID],
+              let data = try? JSONEncoder().encode(target),
+              let targetJSON = try? JSONSerialization.jsonObject(with: data) else { return .unsupported }
+        // Staging, settling and confirming can take ~20 s there.
+        guard let r = await m.control("POST", "/vms/\(profileID.uuidString)/type",
+                                      ["target": targetJSON, "text": text], timeout: 75) else { return .output(nil) }
+        return Self.machineTypeResult(status: r.status, json: r.json)
+    }
+
+    /// A Sidecar's /type answer: its guard's markers, or `.unsupported` when
+    /// it isn't that route answering (an older Sidecar, the macOS one).
+    nonisolated static func machineTypeResult(status: Int, json: [String: Any]) -> RemoteTypeResult {
+        guard json["typeRoute"] as? Bool == true, status != 501 else { return .unsupported }
+        return .output(json["output"] as? String)
+    }
+
+    /// Type a message into a session's pane, guarded: by the machine itself
+    /// when it can (`typeOnMachine`), else step by step over guestExec.
+    func typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int = 20) async -> String? {
+        if case .output(let out) = await typeOnMachine(profileID: profileID, target: target, text: text) { return out }
+        return await PaneTypeGuard.runType(target: target, text: text) { [weak self] cmd in
+            try? await self?.guestExec(profileID: profileID, command: cmd, timeout: timeout)
+        }
+    }
+
     func guestExec(profileID: Profile.ID, command: String, timeout: Int = 30) async throws -> String {
         // An attached native machine (Bromure Sidecar) runs it on that Mac —
         // the board's worktree lookups and reviews reach its sessions too.
@@ -6032,9 +6064,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 UUID(uuidString: idOrName) ?? self.resolveRunningSessionID(idOrName)
             }
             guard let id else { return nil }
-            return await PaneTypeGuard.runType(target: target, text: text) { cmd in
-                try? await self.guestExec(profileID: id, command: cmd, timeout: 20)
-            }
+            return await self.typeIntoPane(profileID: id, target: target, text: text)
         }
 
         server.onResolveProfileID = { [weak self] idOrName in
