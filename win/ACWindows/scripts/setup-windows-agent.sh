@@ -40,6 +40,7 @@ die() { echo "setup-windows-agent.sh: $*" >&2; exit 1; }
 TAR=/c/Windows/System32/tar.exe   # Windows' bsdtar: zips too (Git's tar doesn't)
 
 SWIFT_VERSION=6.4.3
+SWIFT_UNPACK=2   # unpack-swift-installer.py's package set: bumped when it changes (re-unpacks)
 SWIFT_URL=https://download.swift.org/swift-$SWIFT_VERSION-release/windows10/swift-$SWIFT_VERSION-RELEASE/swift-$SWIFT_VERSION-RELEASE-windows10.exe
 SWIFT_SHA256=a4f1369833f77de28dbac998c8debe1c1d6044410dc6380238ae61a0d7ce5f77
 PYTHON_VERSION=3.14.10
@@ -183,14 +184,14 @@ say "Swift $SWIFT_VERSION"
 # its MSIs need the Windows Installer service, which an agent reached by SSH
 # or running as a service can't use (msiexec: 1601).
 SR="$T/swift"
-if [ "$(cat "$SR/.version" 2>/dev/null)" != "$SWIFT_VERSION" ] || \
+if [ "$(cat "$SR/.version" 2>/dev/null)" != "$SWIFT_VERSION/$SWIFT_UNPACK" ] || \
    ! ls "$SR/Toolchains/$SWIFT_VERSION"*/usr/bin/swift.exe >/dev/null 2>&1; then
   fetch "$SWIFT_URL" "$SWIFT_SHA256" "swift-$SWIFT_VERSION.exe"; exe="$FETCHED"
   echo "unpacking Swift $SWIFT_VERSION (a few minutes)"
   rm -rf "${SR:?}"
   "$PY" -I "$PKG/scripts/unpack-swift-installer.py" "$(cygpath -w "$exe")" "$(cygpath -w "$SR")"
   ls "$SR/Toolchains/$SWIFT_VERSION"*/usr/bin/swift.exe >/dev/null 2>&1 || die "Swift didn't unpack into $SR"
-  echo "$SWIFT_VERSION" > "$SR/.version"
+  echo "$SWIFT_VERSION/$SWIFT_UNPACK" > "$SR/.version"
   rm -f "$exe"   # 2 GB
 fi
 echo "Swift in $SR"

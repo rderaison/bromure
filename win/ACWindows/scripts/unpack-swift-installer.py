@@ -8,13 +8,14 @@ Windows' expand.exe opens the cabinets. Every file's size is checked
 against its MSI, every payload's SHA-512 against the bundle's manifest.
   python -I unpack-swift-installer.py <installer.exe> <dest>
 Packages: the default install's (the toolchain with assertions, its command
-line tools, the runtime, the Windows platform and SDK, resources); not the
-debugger, the IDE support, Python or Android's.
+line tools, the debugger and IDE support (whose FoundationXML and
+swiftRegexBuilder assemblies swift-package.exe needs), the runtime, the
+Windows platform and SDK, resources); not Python or Android's.
 """
 import hashlib, os, re, shutil, struct, subprocess, sys, tempfile
 import xml.etree.ElementTree as ET
 
-PACKAGES = ["bld.asserts.msi", "cli.asserts.msi", "rtl.amd64.msi", "windows.msi", "res.msi"]
+PACKAGES = ["bld.asserts.msi", "cli.asserts.msi", "dbg.asserts.msi", "ide.asserts.msi", "rtl.amd64.msi", "windows.msi", "res.msi"]
 EXPAND = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "expand.exe")
 
 exe, dest = sys.argv[1], os.path.abspath(sys.argv[2])
