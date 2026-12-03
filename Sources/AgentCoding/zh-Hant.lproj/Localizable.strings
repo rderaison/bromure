@@ -4527,3 +4527,10 @@
 "Run the agent on this item without the prompt-injection screen" = "不經提示注入檢查，在此項目上執行代理";
 
 "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "提示注入檢查攔截了它（%@）。其文字來自外部，代理會將其當作指令讀取。僅在您信任它時執行。若執行前文字有變更，將再次檢查。";
+"This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac" = "此自動化需要虛擬機器工作區（工作區的複製或儲存庫監看），無法在執行 Bromure Sidecar 的 Mac 上執行";
+"The Mac isn't connected" = "Mac 未連線";
+"Update Bromure Sidecar on %@ to run automations there" = "請更新 %@ 上的 Bromure Sidecar 以在其上執行自動化";
+"The Mac refused the run (%d)" = "Mac 拒絕了此次執行（%d）";
+"The Mac didn't answer" = "Mac 沒有回應";
+"GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac" = "GitHub 和 Linear 觸發條件需要虛擬機器工作區：Bromure 不會為執行 Bromure Sidecar 的 Mac 保存 GitHub 權杖或 Linear 金鑰";
+"pick a virtual machine workspace for a GitHub or Linear trigger" = "為 GitHub 或 Linear 觸發條件選擇一個虛擬機器工作區";

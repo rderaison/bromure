@@ -56,6 +56,19 @@ enum Worktrees {
         return t.isEmpty ? "worktree" : t
     }
 
+    /// A slug the caller made itself (an automation run's) that is safe as
+    /// the branch's last part and as a folder name: lowercase ASCII letters,
+    /// digits and inner dashes, at most 128 (ScheduledAutomationEngine.machineSlug).
+    static func isBranchSlug(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 128 && !s.contains("--") && !s.hasPrefix("-") && !s.hasSuffix("-")
+            && s.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
+    }
+
+    /// The folder is inside a git work tree.
+    static func isRepo(_ dir: String) -> Bool {
+        !(sh("git -C \(q(dir)) rev-parse --show-toplevel 2>/dev/null")?.isEmpty ?? true)
+    }
+
     struct Made {
         var dir: String
         var branch: String
@@ -65,7 +78,7 @@ enum Worktrees {
 
     /// Make the checkout (bromure-agentd's `_worktree_create`, git part).
     static func make(from dir: String, name: String, initGit: Bool, base: String?,
-                     tool: String = "claude") -> Result<Made, HostError> {
+                     tool: String = "claude", exactSlug: String? = nil) -> Result<Made, HostError> {
         let d = q(dir)
         if sh("git -C \(d) rev-parse --show-toplevel 2>/dev/null")?.isEmpty ?? true {
             guard initGit else { return .failure(.bad("\(dir) isn't a git repository")) }
@@ -92,7 +105,7 @@ enum Worktrees {
             start = base
             parent = base
         }
-        let s = slug(name)
+        let s = exactSlug.flatMap { isBranchSlug($0) ? $0 : nil } ?? slug(name)
         let home = URL(fileURLWithPath: NSHomeDirectory())
         let repoDir = home.appendingPathComponent(".bromure/worktrees/\((root as NSString).lastPathComponent)")
         try? FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)

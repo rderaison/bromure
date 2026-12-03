@@ -371,6 +371,9 @@ struct AutomationEditorView: View {
     /// client mirrors workspaces without their credentials). nil, or nil
     /// for a workspace: read the profile.
     let credentials: ((UUID) -> (github: Bool, linear: Bool)?)?
+    /// The Bromure Sidecar Macs among `profiles`: schedule and chained
+    /// triggers only (`TriggerKind.runsOnSidecar`).
+    let sidecarIDs: Set<UUID>
     /// The agents a workspace can run (its Models settings and sign-ins
     /// included); nil: the workspace's own list.
     let toolSpecs: ((Profile) -> [Profile.ToolSpec])?
@@ -485,6 +488,7 @@ struct AutomationEditorView: View {
     init(store: ScheduledAutomationStore,
          profiles: [Profile],
          credentials: ((UUID) -> (github: Bool, linear: Bool)?)? = nil,
+         sidecarIDs: Set<UUID> = [],
          toolSpecs: ((Profile) -> [Profile.ToolSpec])? = nil,
          sources: AutomationSources? = nil,
          listFolders: ((UUID, String) async -> [String]?)? = nil,
@@ -500,6 +504,7 @@ struct AutomationEditorView: View {
         self.store = store
         self.profiles = profiles
         self.credentials = credentials
+        self.sidecarIDs = sidecarIDs
         self.toolSpecs = toolSpecs
         self.sources = sources
         self.listFolders = listFolders
@@ -568,13 +573,16 @@ struct AutomationEditorView: View {
         selectedProfile?.askBeforeUseCredentialLabels ?? []
     }
 
+    /// The chosen workspace is a Bromure Sidecar Mac.
+    private var onSidecar: Bool { sidecarIDs.contains(draft.profileID) }
+
     private var hasGitHubToken: Bool {
-        guard let p = selectedProfile else { return false }
+        guard let p = selectedProfile, !onSidecar else { return false }
         return credentials?(p.id)?.github ?? p.hasGitHubCredential
     }
 
     private var hasLinearToken: Bool {
-        guard let p = selectedProfile else { return false }
+        guard let p = selectedProfile, !onSidecar else { return false }
         return credentials?(p.id)?.linear ?? !p.linearToken.isEmpty
     }
 
@@ -599,6 +607,11 @@ struct AutomationEditorView: View {
         }
         if selectedProfile == nil {
             out.append(NSLocalizedString("pick a workspace", comment: "save blocker"))
+        }
+        if onSidecar, !draft.trigger.runsOnSidecar {
+            out.append(NSLocalizedString("pick a virtual machine workspace for a GitHub or Linear trigger",
+                                         comment: "save blocker"))
+            return out
         }
         switch draft.trigger {
         case .schedule:
@@ -1097,17 +1110,20 @@ struct AutomationEditorView: View {
                     Text(missingTokenHint)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                    Button(NSLocalizedString("Add one…", comment: "")) {
-                        onEditWorkspace(draft.profileID)
+                    if !onSidecar {   // nothing to add on a Sidecar Mac
+                        Button(NSLocalizedString("Add one…", comment: "")) {
+                            onEditWorkspace(draft.profileID)
+                        }
+                        .platformLinkButtonStyle()
+                        .font(.system(size: 11))
                     }
-                    .platformLinkButtonStyle()
-                    .font(.system(size: 11))
                 }
             }
         }
     }
 
     private var missingTokenHint: String {
+        if onSidecar, let why = ScheduledAutomation.TriggerKind.githubIssue.sidecarRefusal { return why }
         switch (hasGitHubToken, hasLinearToken) {
         case (false, false):
             return NSLocalizedString(

@@ -304,15 +304,19 @@ final class SessionEngine: @unchecked Sendable {
         var extraArgs: [String] = []
     }
 
+    /// The refusal for an agent this Mac doesn't have, else nil.
+    static func notInstalled(_ tool: String) -> HostError? {
+        guard AgentInstaller.isKnownMissing(tool) else { return nil }
+        let name = AgentSpec.spec(tool)?.name ?? tool
+        return .bad(EmbeddedHost.isEmbedded
+            ? "\(name) isn't installed on this Mac yet. Install it from “Manage Agents…” on This Mac in Bromure."
+            : "\(name) isn't installed on this Mac. Install it from Manage Agents… in the Bromure Sidecar menu.")
+    }
+
     /// Start an agent in a new window; its session id and window index.
     func start(_ req: StartRequest) -> Result<(id: UUID, window: Int), HostError> {
         guard Self.tools.contains(req.tool) else { return .failure(.bad("unknown agent \(req.tool)")) }
-        if AgentInstaller.isKnownMissing(req.tool) {
-            let name = AgentSpec.spec(req.tool)?.name ?? req.tool
-            return .failure(.bad(EmbeddedHost.isEmbedded
-                ? "\(name) isn't installed on this Mac yet. Install it from “Manage Agents…” on This Mac in Bromure."
-                : "\(name) isn't installed on this Mac. Install it from Manage Agents… in the Bromure Sidecar menu."))
-        }
+        if let missing = Self.notInstalled(req.tool) { return .failure(missing) }
         let dir = Self.expand(req.cwd)
         var isDir: ObjCBool = false
         let clone = req.cloneURL.flatMap { $0.isEmpty ? nil : $0 }
@@ -603,6 +607,37 @@ final class SessionEngine: @unchecked Sendable {
         case .success(let m): made = m
         case .failure(let e): return .failure(e)
         }
+        return launchBranch(made, name: name, tool: tool, message: message, worktreeOf: parent.id,
+                            from: "“\(parent.title)”")
+    }
+
+    /// An automation's run (the VM guest's `run`): the agent on a new branch
+    /// `wt/<slug>` of the folder when it's a git repository, else in the
+    /// folder itself. The branch, when one was made, comes back too.
+    func startRun(cwd: String, slug: String, name: String, tool: String, message: String?,
+                  base: String?) -> Result<(id: UUID, window: Int, branch: String?), HostError> {
+        guard Self.tools.contains(tool) else { return .failure(.bad("unknown agent \(tool)")) }
+        if let missing = Self.notInstalled(tool) { return .failure(missing) }
+        let dir = Self.expand(cwd)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else {
+            return .failure(.bad("No folder \(dir) on this Mac"))
+        }
+        guard Worktrees.isRepo(dir) else {
+            return start(.init(tool: tool, cwd: dir, message: message)).map { ($0.id, $0.window, nil) }
+        }
+        let made: Worktrees.Made
+        switch Worktrees.make(from: dir, name: name, initGit: false, base: base, tool: tool, exactSlug: slug) {
+        case .success(let m): made = m
+        case .failure(let e): return .failure(e)
+        }
+        return launchBranch(made, name: name, tool: tool, message: message, worktreeOf: nil, from: "an automation")
+            .map { ($0.id, $0.window, made.branch) }
+    }
+
+    /// The agent in a checkout `Worktrees.make` just made, known as its branch.
+    private func launchBranch(_ made: Worktrees.Made, name: String, tool: String, message: String?,
+                              worktreeOf: UUID?, from: String) -> Result<(id: UUID, window: Int), HostError> {
         let id = UUID()
         let msg = message.flatMap { $0.isEmpty ? nil : $0 }
         let inner = Self.launchCommand(tool: tool, message: msg, resume: nil, cloneURL: nil)
@@ -616,7 +651,7 @@ final class SessionEngine: @unchecked Sendable {
         s.launchingSince = Date()
         s.launchDisplay = name
         s.userTitled = true
-        s.worktreeOf = parent.id
+        s.worktreeOf = worktreeOf
         s.worktreeBranch = made.branch
         s.branchParent = made.parent
         s.branchRoot = made.root
@@ -626,7 +661,7 @@ final class SessionEngine: @unchecked Sendable {
             lastRefresh = .distantPast
         }
         notify()
-        AgentHostLog.log("sessions: branch \(made.branch) of “\(parent.title)” → window \(idx)")
+        AgentHostLog.log("sessions: branch \(made.branch) of \(from) → window \(idx)")
         return .success((id, idx))
     }
 

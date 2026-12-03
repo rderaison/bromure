@@ -412,6 +412,33 @@ struct LongFileNameTests {
         #expect(DisplayDownloads.candidate("short.txt", 1) == "short.txt")
     }
 
+    @Test("a taken 255-byte name whose extension fills it still gets a numbered name that fits")
+    func longExtension() async throws {
+        let name = "a." + String(repeating: "x", count: 253)              // 255 bytes
+        for n in [2, 10, 1000] {
+            let c = DisplayDownloads.candidate(name, n)
+            #expect(c.utf8.count <= 255)
+            #expect(c.contains(" \(n)."))
+        }
+        let noExt = String(repeating: "z", count: 255)
+        #expect(DisplayDownloads.candidate(noExt, 7).utf8.count == 255)
+        #expect(DisplayDownloads.candidate(noExt, 7).hasSuffix(" 7"))
+        #expect(DisplayDownloads.numbered(name, tag: " (1)").utf8.count <= 255)
+
+        let src = try tempDir(), dst = try tempDir()
+        defer { try? FileManager.default.removeItem(at: src); try? FileManager.default.removeItem(at: dst) }
+        let file = src.appendingPathComponent(name)
+        try Data("x".utf8).write(to: file)
+        let a = try await OffMainCopy.copyToFreeName(file, in: dst)
+        #expect(a.lastPathComponent == name)
+        let b = try await OffMainCopy.copyToFreeName(file, in: dst)
+        #expect(b.lastPathComponent != name)
+        #expect(b.lastPathComponent.utf8.count <= 255)
+        let c = try await OffMainCopy.copyToFreeName(file, in: dst)
+        #expect(c.lastPathComponent.utf8.count <= 255)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dst.path).count == 3)
+    }
+
     @Test("a long-named file sent by an agent downloads under its name")
     func sentFile() async throws {
         let blob = Data("payload".utf8)

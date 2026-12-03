@@ -68,8 +68,11 @@ export async function chunkedDownload(o: ChunkedDownloadOptions): Promise<number
   // actually returns.
   const step = first.data.length;
   const size = first.size ?? done;
-  // The read that ended at `size` said end-of-file: nothing past it.
+  // The read that ended at `size` said end-of-file: nothing past it —
+  // unless another read, answered later, saw the file bigger (an append
+  // between the two): then read on from `size` regardless.
   let sawEnd = false;
+  let largestSize = size;
   if (size > done) {
     let next = done;
     const inFlight: { offset: number; length: number; reply: Promise<ReadChunk> }[] = [];
@@ -92,6 +95,7 @@ export async function chunkedDownload(o: ChunkedDownloadOptions): Promise<number
       if (c.data.length !== length || (c.size ?? size) < size) throw new ChangedDuringDownload();
       await write(c.data);
       done += c.data.length;
+      if (c.size != null) largestSize = Math.max(largestSize, c.size);
       if (offset + length === size && c.eof) sawEnd = true;
       o.progress?.(done, size);
       launch();
@@ -100,6 +104,7 @@ export async function chunkedDownload(o: ChunkedDownloadOptions): Promise<number
 
   // Past the size the first read saw: a file still growing (a log) is read
   // on to its end, one chunk at a time.
+  if (largestSize > size) sawEnd = false;
   while (!sawEnd) {
     check();
     const c = await read(done, chunk);

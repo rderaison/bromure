@@ -456,14 +456,23 @@ final class FileDrawerModel {
         var url = directory.appendingPathComponent(filename)
         guard fm.fileExists(atPath: url.path) else { return url }
 
-        let name = (filename as NSString).deletingPathExtension
-        let ext = (filename as NSString).pathExtension
         var counter = 1
         repeat {
-            let newName = ext.isEmpty ? "\(name) (\(counter))" : "\(name) (\(counter)).\(ext)"
-            url = directory.appendingPathComponent(newName)
+            url = directory.appendingPathComponent(Self.numbered(filename, tag: " (\(counter))"))
             counter += 1
         } while fm.fileExists(atPath: url.path)
         return url
+    }
+
+    /// `name` with `tag` before its extension, cut to fit the 255-byte limit
+    /// of a path component: the stem first (whole characters), then the
+    /// extension's end when the extension alone leaves no room for the tag.
+    nonisolated static func numbered(_ name: String, tag: String) -> String {
+        var ext = (name as NSString).pathExtension
+        var stem = (name as NSString).deletingPathExtension
+        func make() -> String { ext.isEmpty ? stem + tag : stem + tag + "." + ext }
+        while make().utf8.count > 255, !stem.isEmpty { stem.removeLast() }
+        while make().utf8.count > 255, !ext.isEmpty { ext.removeLast() }
+        return make()
     }
 }

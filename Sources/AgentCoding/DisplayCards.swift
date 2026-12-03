@@ -426,12 +426,19 @@ final class DisplayDownloads: ObservableObject {
     /// The `n`th name to try for `name`: "report.zip", then "report 2.zip", …
     nonisolated static func candidate(_ name: String, _ n: Int) -> String {
         guard n > 1 else { return name }
-        let ext = (name as NSString).pathExtension
+        return numbered(name, tag: " \(n)")
+    }
+
+    /// `name` with `tag` put before its extension ("report.zip" → "report
+    /// 2.zip"), cut to fit the 255-byte limit of a path component: the stem
+    /// goes first (whole characters), then — when the extension alone
+    /// leaves no room for the tag — the extension's end.
+    nonisolated static func numbered(_ name: String, tag: String) -> String {
+        var ext = (name as NSString).pathExtension
         var stem = (name as NSString).deletingPathExtension
-        func make() -> String { ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)" }
-        // " 2" must not push a name that fits past the 255-byte limit of a
-        // path component: shorten the stem (whole characters) instead.
+        func make() -> String { ext.isEmpty ? stem + tag : stem + tag + "." + ext }
         while make().utf8.count > maxComponentBytes, !stem.isEmpty { stem.removeLast() }
+        while make().utf8.count > maxComponentBytes, !ext.isEmpty { ext.removeLast() }
         return make()
     }
 

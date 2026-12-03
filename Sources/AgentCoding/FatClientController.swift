@@ -5445,6 +5445,7 @@ final class RemoteHostWindow: NSWindow {
             credentials: { [controller] id in
                 controller.credentials(for: id).map { ($0.github, $0.linear) }
             },
+            sidecarIDs: controller.listModel.machineIDs,
             toolSpecs: { [controller] p in controller.readyToolSpecs(for: p) },
             sources: controller.automationSources,
             listFolders: { [controller] pid, path in await controller.listSessionFolders(profileID: pid, path: path) },

@@ -91,6 +91,26 @@ describe('chunked download', () => {
     expect(out).toEqual(grown);
   });
 
+  // Finding (CWE-362): the read ending at the first size answered "eof"
+  // before an append; an earlier read, answered after it, saw the file
+  // bigger, and the download stopped without the appended bytes.
+  it('reads an append any read saw, even when the last chunk said end-of-file first', async () => {
+    let file = bytes(4000);
+    const read = async (offset: number, length: number): Promise<ReadChunk> => {
+      // The read at 1000 answers last, after the file grew; the one at
+      // 3000 (the end) answers first, before it did.
+      await sleep(offset === 1000 ? 50 : 0);
+      if (offset === 1000) { const g = new Uint8Array(4700); g.set(file); g.fill(0xab, 4000); file = g; }
+      const data = file.slice(offset, offset + length);
+      return { data, size: file.length, eof: offset + data.length >= file.length };
+    };
+    const parts: Uint8Array[] = [];
+    await chunkedDownload({ chunk: 1000, parallel: 4, read, write: d => { parts.push(d); } });
+    const got = Buffer.concat(parts);
+    expect(got.length).toBe(4700);
+    expect(got.equals(Buffer.from(file))).toBe(true);
+  });
+
   it('fails on a file that shrinks while it is read', async () => {
     const g = guest(bytes(5000));
     const read = g.read;

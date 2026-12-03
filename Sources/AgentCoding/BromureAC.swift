@@ -3006,6 +3006,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                                    engine: { [weak self] in self?.delegationEngine })
                     }
                     m.onChange = { [weak self] in self?.refreshSidebar() }
+                    m.onPolled = { [weak self, weak m] in
+                        guard let self, let m else { return }
+                        self.scheduledAutomationEngine.machinePolled(m.id) { [weak m] sid in
+                            guard let m, let s = m.sessionStore.session(sid) else { return nil }
+                            return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded)
+                        }
+                    }
                     // A session id this host (or another machine) owns can't
                     // be claimed by this one.
                     m.foreignSessionIDs = { [weak self, weak m] in
@@ -7543,6 +7550,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard let data = try? JSONSerialization.data(withJSONObject: doc) else { return false }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
         guard let automation = try? dec.decode(ScheduledAutomation.self, from: data) else { return false }
+        // An event trigger on a Bromure Sidecar Mac can't poll (no token for
+        // it here): refused while enabled; disabling one is always allowed.
+        if automation.enabled, profile(for: automation.profileID) == nil,
+           attachedMachines[automation.profileID] != nil, automation.trigger.sidecarRefusal != nil {
+            return false
+        }
         saveAutomation(automation)
         return true
     }
