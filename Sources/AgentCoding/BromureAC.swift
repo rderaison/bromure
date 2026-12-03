@@ -7796,6 +7796,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard let data = try? JSONSerialization.data(withJSONObject: doc) else { return false }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
         guard let automation = try? dec.decode(ScheduledAutomation.self, from: data) else { return false }
+        // An event trigger on a Bromure Sidecar Mac can't poll (no token for
+        // it here): refused while enabled; disabling one is always allowed.
+        if automation.enabled, profile(for: automation.profileID) == nil,
+           attachedMachines[automation.profileID] != nil, automation.trigger.sidecarRefusal != nil {
+            return false
+        }
         saveAutomation(automation)
         return true
     }

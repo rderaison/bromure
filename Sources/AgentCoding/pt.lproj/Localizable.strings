@@ -4529,3 +4529,5 @@
 "Update Bromure Sidecar on %@ to run automations there" = "Atualize o Bromure Sidecar em %@ para executar automações nele";
 "The Mac refused the run (%d)" = "O Mac recusou a execução (%d)";
 "The Mac didn't answer" = "O Mac não respondeu";
+"GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac" = "Os acionadores do GitHub e do Linear precisam de um espaço de trabalho em máquina virtual: o Bromure não guarda token do GitHub nem chave do Linear para um Mac com Bromure Sidecar";
+"pick a virtual machine workspace for a GitHub or Linear trigger" = "escolha um espaço de trabalho em máquina virtual para um acionador do GitHub ou Linear";

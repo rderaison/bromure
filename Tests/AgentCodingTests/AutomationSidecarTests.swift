@@ -210,4 +210,40 @@ struct AutomationSidecarTests {
         let links = try Self.src("Sources/AgentCoding/MachineLinks.swift")
         #expect(links.contains("onPolled?()"))
     }
+
+    /// Finding: "Sidecar event triggers cannot obtain their polling
+    /// credentials". The poller fell back to the Mac's stand-in workspace,
+    /// which holds no GitHub token or Linear key, so every event automation
+    /// there failed "No usable github.com token"; the editor offered "Add
+    /// one…" for a token that can't be added. Event triggers are now refused
+    /// on a Sidecar Mac, with the reason, wherever an automation is saved or
+    /// polled.
+    @Test("only schedule and chained triggers run on a Sidecar Mac; the others say why")
+    func triggerKinds() {
+        for k in ScheduledAutomation.TriggerKind.allCases {
+            let ok = k == .schedule || k == .afterAutomation
+            #expect(k.runsOnSidecar == ok)
+            #expect((k.sidecarRefusal == nil) == ok)
+        }
+        #expect(ScheduledAutomation.TriggerKind.linearIssue.sidecarRefusal?.contains("Sidecar") == true)
+    }
+
+    @Test("the poller, the editor and the remote save all apply the Sidecar rule, not the stand-in's empty tokens")
+    func eventWiring() throws {
+        let engine = try Self.src("Sources/AgentCoding/ScheduledAutomations.swift")
+        #expect(!engine.contains("attachedMachines[a.profileID]?.profile"))
+        let refuse = try #require(engine.range(of: "next.lastError = a.trigger.sidecarRefusal"))
+        let tokens = try #require(engine.range(of: "profile.gitHTTPSCredentials.first(where:"))
+        #expect(refuse.lowerBound < tokens.lowerBound)
+        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let upsert = try #require(app.range(of: "func automationUpsertScheduled("))
+        #expect(app[upsert.lowerBound...].prefix(900).contains("automation.trigger.sidecarRefusal != nil"))
+        let editor = try Self.src("Sources/AgentCoding/ScheduledAutomationViews.swift")
+        #expect(editor.contains("guard let p = selectedProfile, !onSidecar else { return false }"))
+        #expect(editor.contains("if onSidecar, !draft.trigger.runsOnSidecar {"))
+        for caller in ["Sources/AgentCoding/UnifiedSessionWindow.swift", "Sources/AgentCoding/FatClientController.swift",
+                       "ios/BromureRemote/Sources/BromureRemote/HostMirrorScreen.swift"] {
+            #expect(try Self.src(caller).contains("sidecarIDs:"), "\(caller) doesn't tell the editor which workspaces are Sidecar Macs")
+        }
+    }
 }

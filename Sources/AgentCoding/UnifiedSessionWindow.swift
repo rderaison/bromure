@@ -3503,6 +3503,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             profiles: delegate.profiles + delegate.attachedMachines.values
                 .sorted { $0.shownName.localizedStandardCompare($1.shownName) == .orderedAscending }
                 .map(\.profile),
+            sidecarIDs: Set(delegate.attachedMachines.keys),
             toolSpecs: { [weak delegate] p in delegate?.readyToolSpecs(for: p) ?? p.allToolSpecs },
             listFolders: { [weak delegate] pid, path in await delegate?.listGuestFolders(profileID: pid, path: path) },
             editing: id,

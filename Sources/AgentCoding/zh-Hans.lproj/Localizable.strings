@@ -4529,3 +4529,5 @@
 "Update Bromure Sidecar on %@ to run automations there" = "请更新 %@ 上的 Bromure Sidecar 以在其上运行自动化";
 "The Mac refused the run (%d)" = "Mac 拒绝了此次运行（%d）";
 "The Mac didn't answer" = "Mac 没有响应";
+"GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac" = "GitHub 和 Linear 触发器需要虚拟机工作区：Bromure 不会为运行 Bromure Sidecar 的 Mac 保存 GitHub 令牌或 Linear 密钥";
+"pick a virtual machine workspace for a GitHub or Linear trigger" = "为 GitHub 或 Linear 触发器选择一个虚拟机工作区";

@@ -39,6 +39,18 @@ struct ScheduledAutomation: Codable, Identifiable, Equatable, Sendable {
         /// (Claude's Stop hook — the same signal that drives closeWhenDone).
         case afterAutomation
 
+        /// The kinds a Bromure Sidecar Mac can run: the event triggers poll
+        /// with the workspace's GitHub token or Linear key, and Bromure keeps
+        /// none for an attached Mac.
+        var runsOnSidecar: Bool { self == .schedule || self == .afterAutomation }
+
+        /// Why `self` can't run on a Bromure Sidecar Mac (nil when it can).
+        var sidecarRefusal: String? {
+            runsOnSidecar ? nil : NSLocalizedString(
+                "GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac",
+                comment: "automation on a Sidecar Mac")
+        }
+
         /// The GitHub triggers all authenticate the same way.
         var isGitHub: Bool {
             self == .githubPullRequest || self == .githubIssue || self == .githubCommit
@@ -1778,10 +1790,14 @@ final class ScheduledAutomationEngine {
             store.setPollState(next, for: a.id)
         }
 
-        // A Bromure Sidecar Mac is a target too: its stand-in workspace.
-        guard let delegate,
-              let profile = delegate.profile(for: a.profileID)
-                ?? delegate.attachedMachines[a.profileID]?.profile else {
+        // A Bromure Sidecar Mac: no credentials to poll with (its stand-in
+        // workspace has none), so say so rather than "no token".
+        if let delegate, delegate.profile(for: a.profileID) == nil,
+           delegate.attachedMachines[a.profileID] != nil {
+            next.lastError = a.trigger.sidecarRefusal
+            return
+        }
+        guard let delegate, let profile = delegate.profile(for: a.profileID) else {
             next.lastError = NSLocalizedString("The workspace no longer exists",
                                                comment: "poll status")
             return
