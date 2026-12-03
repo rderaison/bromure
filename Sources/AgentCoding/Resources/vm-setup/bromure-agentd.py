@@ -8485,12 +8485,14 @@ def _claude_permission_mode(current, record, desired):
     """(defaultMode, the mode Bromure owns afterwards) — host
     ClaudePermissionMode.reconcile. Bromure's own value (current equal to
     the record, or unset) follows `desired`; any other is the user's and
-    stays. With no record (an earlier build's), a mode already set can't be
-    told from the user's own choice, so it is the user's."""
+    stays. With no record (an earlier build's), auto is that build's seed:
+    Bromure's, so it follows the route (kept, it stayed auto where the
+    classifier can't run and every Bash action asked); any other mode found
+    there is the user's."""
     if current is None:
         ours = True
     elif record is _NO_RECORD:
-        ours = False
+        ours = current == _MODE_AUTO
     else:
         ours = (record is not None and current == record
                 and record in (_MODE_AUTO, _MODE_BYPASS))
