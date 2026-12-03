@@ -232,5 +232,7 @@ struct MachineTypeEverywhereTests {
         #expect(fat.contains("await self.controller.typeIntoPane(profileID, target: target, text: text)"))
         #expect(try Self.src("ios/BromureRemote/Sources/BromureRemote/WorkspaceScreen.swift")
             .contains("await controller.typeIntoPane(profileID, target: target, text: text)"))
+        #expect(try Self.src("ios/BromureRemote/Sources/BromureRemote/WorkspaceScreen.swift")
+            .components(separatedBy: "await controller?.typeIntoPane(id, target: target, text: text)").count - 1 == 2)
     }
 }

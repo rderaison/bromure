@@ -144,6 +144,9 @@ struct WorkspaceScreen: View {
                 guard let controller else { throw ACAppDelegate.GuestExecError.vmNotRunning }
                 return try await controller.guestExec(id, command: command, timeout: timeout)
             }
+            fileExplorer.typeProvider = { [weak controller] id, target, text in
+                await controller?.typeIntoPane(id, target: target, text: text) ?? .unsupported
+            }
             // Reading the workspace clears any "an agent needs your input"
             // notification for it — the user has now seen the state, so the OS
             // banner is redundant (the in-app tab badges still show what's
@@ -1394,6 +1397,9 @@ struct SessionFilesPane: View {
                 model.execProvider = { [weak controller] id, command, timeout in
                     guard let controller else { throw ACAppDelegate.GuestExecError.vmNotRunning }
                     return try await controller.guestExec(id, command: command, timeout: timeout)
+                }
+                model.typeProvider = { [weak controller] id, target, text in
+                    await controller?.typeIntoPane(id, target: target, text: text) ?? .unsupported
                 }
             }
     }
