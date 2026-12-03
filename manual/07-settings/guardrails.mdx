@@ -46,6 +46,8 @@ A write-policy picker appears for:
 
 New machines use **Prompt before write** for every service (from the Defaults template). Machines created before Guardrails existed load as **Off**.
 
+A write policy only applies to a service the machine has a credential for. Without an AWS credential, for example, writes to AWS hosts pass unchecked, such as an upload to a pre-signed S3 link another service handed out. Add the credential and its policy takes effect.
+
 > **Note:** A write policy is per service, not per credential, as the pane notes: "two credentials for the same service (e.g. two GitHub tokens) share one policy." Changing either row changes both.
 
 ## How each service is classified

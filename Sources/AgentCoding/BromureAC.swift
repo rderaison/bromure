@@ -2302,9 +2302,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Squelch on or off for a workspace: saved, and in force from its next
     /// model request (the proxy reads `SquelchSettings`, kept by `profiles`).
     /// Keep a credential the VM minted (`MintedCredential`) in its
-    /// workspace's configuration, dropping ones long expired. No live
-    /// refresh: the proxy registered it already, and nothing in the guest's
-    /// environment changes.
+    /// workspace's configuration, dropping ones long expired. The guest's
+    /// environment isn't refreshed (the proxy registered the key already);
+    /// only the guardrails are re-pushed, below.
     func saveMintedCredential(_ minted: MintedCredential, profileID: Profile.ID) {
         guard let i = profiles.firstIndex(where: { $0.id == profileID }) else { return }
         var p = profiles[i]
@@ -2317,6 +2317,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         runningSessions[profileID]?.profile = p
         if lastStagedProfiles[profileID] != nil {
             lastStagedProfiles[profileID]?.mintedCredentials = p.mintedCredentials
+        }
+        // A minted AWS / DigitalOcean key makes that service managed, and a
+        // write policy applies only to a managed service
+        // (`enforcedGuardrails`): a workspace that started with none had the
+        // policy off in the proxy's snapshot, so push it now, not at the
+        // next launch.
+        if runningSessions[profileID] != nil {
+            mitmEngine?.setGuardrailsConfig(Self.makeGuardrailsConfig(for: p), for: profileID)
         }
     }
 
@@ -3746,7 +3754,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             guard !host.isEmpty, db.guardrail != .off, !db.engine.isWire else { return nil }
             return GuardrailsConfig.DBGuardrail(engine: db.engine, host: host, mode: db.guardrail)
         }
-        let g = profile.guardrails
+        let g = profile.enforcedGuardrails()
         var config = GuardrailsConfig(kubernetes: g.kubernetes, kubeHosts: kubeHosts,
                                       aws: g.aws,
                                       digitalOcean: g.digitalOcean,
