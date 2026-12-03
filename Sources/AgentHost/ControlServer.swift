@@ -215,6 +215,19 @@ final class ControlServer: @unchecked Sendable {
                 reply(404, ["error": "No transcript"])
             }
 
+        case ("GET", let p) where p.hasPrefix("/agent-sessions/") && p.hasSuffix("/transcript-exact"):
+            // An automation run's archive: the session's own conversation or
+            // nothing (Sessions.transcript(exact:)).
+            let idStr = String(p.dropFirst("/agent-sessions/".count).dropLast("/transcript-exact".count))
+            guard let id = UUID(uuidString: idStr.removingPercentEncoding ?? idStr) else {
+                reply(400, ["error": "Bad session id"]); return
+            }
+            if let data = engine.transcript(id, exact: true) {
+                reply(200, ["transcript": data.base64EncodedString(), "exact": true])
+            } else {
+                reply(404, ["error": "No transcript"])
+            }
+
         case ("POST", "/agent-sessions/worktree-open"):
             // The Branches window: {dir, branch, parent, root, display, tool}.
             guard let dir = req.body["dir"] as? String, let branch = req.body["branch"] as? String else {

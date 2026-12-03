@@ -317,11 +317,41 @@ struct AutomationSidecarTests {
         let archive = try #require(engine.range(of: "/archive\", [:])"))
         #expect(sidecarGate.lowerBound < archive.lowerBound)
         #expect(engine.contains("kept = (try? AutomationRunArchive.saveTranscript(data, runID: runID)) != nil"))
-        #expect(engine.contains("let data = Data(base64Encoded: b64),\n               !data.isEmpty {"))   // an empty one isn't output kept
+        #expect(engine.contains("let data = Self.exactMachineTranscript(status: r.status, json: r.json), !data.isEmpty {"))   // an empty one isn't output kept
         let vmGate = try #require(engine.range(of: "transcriptKept: kept || cloneID != nil"))
         let vmClose = try #require(engine.range(of: "delegate.archiveFinishedSession(profileID: profileID, worktreeBranch: branch)"))
         #expect(vmGate.lowerBound < vmClose.lowerBound)
         let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
         #expect(app.contains("tool: Profile.Tool = .claude) async -> Bool {"))
+    }
+
+    // Finding: "Sidecar run archive can attach a different Claude
+    // conversation to a run". The archive took the Sidecar's /transcript,
+    // which falls back to the folder's newest conversation file.
+
+    @Test("a run's archived transcript is only one the Sidecar says is the session's own")
+    func exactTranscript() {
+        typealias E = ScheduledAutomationEngine
+        let b64 = Data("{}\n".utf8).base64EncodedString()
+        #expect(E.exactMachineTranscript(status: 200, json: ["transcript": b64, "exact": true]) == Data("{}\n".utf8))
+        // An older Sidecar's answer (no "exact"), a refusal, junk: nothing archived.
+        #expect(E.exactMachineTranscript(status: 200, json: ["transcript": b64]) == nil)
+        #expect(E.exactMachineTranscript(status: 404, json: ["error": "No transcript"]) == nil)
+        #expect(E.exactMachineTranscript(status: 200, json: ["transcript": "%%%", "exact": true]) == nil)
+    }
+
+    @Test("the archive asks for the exact transcript, for Claude only, and the Sidecar's exact read has no newest-file fallback")
+    func exactWiring() throws {
+        let engine = try Self.src("Sources/AgentCoding/ScheduledAutomations.swift")
+        #expect(!engine.contains("/transcript\", nil)"))
+        let ask = try #require(engine.range(of: "/transcript-exact\", nil)"))
+        let gate = try #require(engine.range(of: "if Self.hasSidecarHooks(tool),"))
+        #expect(gate.lowerBound < ask.lowerBound)
+        let pick = try Self.src("Sources/AgentHost/TranscriptFile.swift")
+        let stop = try #require(pick.range(of: "guard !exact else { return nil }"))
+        let newest = try #require(pick.range(of: "files.max"))
+        #expect(stop.lowerBound < newest.lowerBound)
+        let server = try Self.src("Sources/AgentHost/ControlServer.swift")
+        #expect(server.contains("engine.transcript(id, exact: true)"))
     }
 }

@@ -2871,6 +2871,14 @@ final class ScheduledAutomationEngine {
     /// Polls in a row that read a Sidecar run's agent gone.
     private var machineExits: [UUID: Int] = [:]
 
+    /// A Sidecar's /transcript-exact reply as the run's transcript: only one
+    /// that says it is the session's own conversation.
+    nonisolated static func exactMachineTranscript(status: Int, json: [String: Any]) -> Data? {
+        guard status == 200, json["exact"] as? Bool == true,
+              let b64 = json["transcript"] as? String else { return nil }
+        return Data(base64Encoded: b64)
+    }
+
     nonisolated static func machineFinishKey(_ runID: UUID) -> String { "machine:" + runID.uuidString }
 
     /// `finishRun` for a Sidecar run: stamp, chain, then the transcript and
@@ -2885,15 +2893,19 @@ final class ScheduledAutomationEngine {
         if let done = store.runs.first(where: { $0.id == run.id }) { onRunCompleted?(done) }
         repollSoon(automation.id)
         if let a = store.automation(automation.id) { fireChained(after: a, branch: branch) }
-        let closeWhenDone = automation.closeWhenDone, runID = run.id
+        let closeWhenDone = automation.closeWhenDone, runID = run.id, tool = run.tool ?? automation.tool
         Task { [weak self] in
             // The Stop hook's last lines land in the transcript first.
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let machine = self?.delegate?.attachedMachines[machineID] else { return }
+            // Only the session's own conversation: Claude's, by the id or
+            // path its hooks reported. The plain /transcript falls back to
+            // the folder's newest file, which may be another conversation;
+            // an older Sidecar (no /transcript-exact) gets nothing archived.
             var kept = false
-            if let r = await machine.control("GET", "/agent-sessions/\(sid.uuidString)/transcript", nil),
-               r.status == 200, let b64 = r.json["transcript"] as? String, let data = Data(base64Encoded: b64),
-               !data.isEmpty {
+            if Self.hasSidecarHooks(tool),
+               let r = await machine.control("GET", "/agent-sessions/\(sid.uuidString)/transcript-exact", nil),
+               let data = Self.exactMachineTranscript(status: r.status, json: r.json), !data.isEmpty {
                 kept = (try? AutomationRunArchive.saveTranscript(data, runID: runID)) != nil
             }
             // Closing the session kills its window, and with it the only
