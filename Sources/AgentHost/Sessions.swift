@@ -567,25 +567,14 @@ final class SessionEngine: @unchecked Sendable {
 
     /// The session's transcript (Claude's JSONL): the path its hook reported,
     /// else the newest one in the folder's project directory.
-    func transcript(_ id: UUID) -> Data? {
+    /// `exact`: only the conversation the session's own hooks named (its
+    /// transcript path, or its Claude session id) -- never the folder's
+    /// newest, which may be another conversation (an automation run's
+    /// archive takes nothing rather than someone else's).
+    func transcript(_ id: UUID, exact: Bool = false) -> Data? {
         guard let s = session(id) else { return nil }
-        let fm = FileManager.default
-        var path = s.transcriptPath
-        if path == nil || !fm.fileExists(atPath: path!) {
-            let enc = String(s.cwd.map { $0.isLetter || $0.isNumber ? $0 : "-" })
-            let dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/projects/\(enc)")
-            if let id = s.agentTranscriptID, fm.fileExists(atPath: dir.appendingPathComponent("\(id).jsonl").path) {
-                path = dir.appendingPathComponent("\(id).jsonl").path
-            } else {
-                let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]))?
-                    .filter { $0.pathExtension == "jsonl" } ?? []
-                path = files.max {
-                    let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                    let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                    return a < b
-                }?.path
-            }
-        }
+        let path = TranscriptFile.pick(hookPath: s.transcriptPath, agentID: s.agentTranscriptID,
+                                       cwd: s.cwd, home: NSHomeDirectory(), exact: exact)
         guard let path, let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
         // The tail, like bromure-ac's host-held history (24 MB).
