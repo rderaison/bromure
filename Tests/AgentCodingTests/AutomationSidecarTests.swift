@@ -145,7 +145,7 @@ struct AutomationSidecarTests {
         var completed: [UUID] = []
         engine.onRunCompleted = { completed.append($0.id) }
         func poll(_ status: AgentStatus?, ended: Bool = false, on m: UUID? = nil) {
-            engine.machinePolled(m ?? machine) { $0 == sid ? (status, true, ended) : nil }
+            engine.machinePolled(m ?? machine) { $0 == sid ? (status, true, ended, true) : nil }
         }
         func unlisted() { engine.machinePolled(machine) { _ in nil } }
         poll(.done)                     // the agent starting
@@ -185,21 +185,21 @@ struct AutomationSidecarTests {
             return (store, ScheduledAutomationEngine(store: store, delegate: nil), machine)
         }
         let (store, engine, machine) = setup(.codex)
-        engine.machinePolled(machine) { _ in (.done, nil, false) }    // not up yet
-        engine.machinePolled(machine) { _ in (.done, false, false) }  // not seen alive: not an exit
+        engine.machinePolled(machine) { _ in (.done, nil, false, false) }    // not up yet
+        engine.machinePolled(machine) { _ in (.done, false, false, false) }  // not seen alive: not an exit
         #expect(store.runs.first?.completedAt == nil)
-        engine.machinePolled(machine) { _ in (.done, true, false) }   // its "done" isn't a turn's end
+        engine.machinePolled(machine) { _ in (.done, true, false, true) }   // its "done" isn't a turn's end
         #expect(store.runs.first?.completedAt == nil)
-        engine.machinePolled(machine) { _ in (.done, false, false) }  // gone once: a failed scan looks the same
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }  // gone once: a failed scan looks the same
         #expect(store.runs.first?.completedAt == nil)
-        engine.machinePolled(machine) { _ in (.done, true, false) }   // it was there after all
-        engine.machinePolled(machine) { _ in (.done, false, false) }
+        engine.machinePolled(machine) { _ in (.done, true, false, true) }   // it was there after all
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }
         #expect(store.runs.first?.completedAt == nil)
-        engine.machinePolled(machine) { _ in (.done, false, false) }  // gone twice in a row: exited
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }  // gone twice in a row: exited
         #expect(store.runs.first?.completedAt != nil)
 
         let (s2, e2, m2) = setup(.omp)
-        e2.machinePolled(m2) { _ in (nil, nil, true) }
+        e2.machinePolled(m2) { _ in (nil, nil, true, false) }
         #expect(s2.runs.first?.completedAt != nil)
     }
 
@@ -207,6 +207,9 @@ struct AutomationSidecarTests {
     func pollWiring() throws {
         let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
         #expect(app.contains("self.scheduledAutomationEngine.machinePolled(m.id)"))
+        // The launch grace counts from the Mac's answer (queuedAt).
+        let engine = try Self.src("Sources/AgentCoding/ScheduledAutomations.swift")
+        #expect(engine.contains("if r.outcome == .launched { run.queuedAt = Date() }"))
         let links = try Self.src("Sources/AgentCoding/MachineLinks.swift")
         #expect(links.contains("onPolled?()"))
     }
@@ -245,5 +248,52 @@ struct AutomationSidecarTests {
                        "ios/BromureRemote/Sources/BromureRemote/HostMirrorScreen.swift"] {
             #expect(try Self.src(caller).contains("sidecarIDs:"), "\(caller) doesn't tell the editor which workspaces are Sidecar Macs")
         }
+    }
+
+    // Finding: "Short Sidecar runs can remain launched forever when no poll
+    // sees them working". An agent gone before any poll here saw it working
+    // was `waiting` for good: no completedAt, its slot held, no chain.
+
+    @Test("an agent gone before any poll saw it working exits once the Sidecar saw it run, or the launch grace is over")
+    func unseenExit() {
+        typealias E = ScheduledAutomationEngine
+        for hooked in [true, false] {
+            #expect(E.machineRunState(sawWorking: false, status: .done, alive: false, ended: false, hooked: hooked,
+                                      agentSeen: true, launchedFor: 5) == .exited)
+            #expect(E.machineRunState(sawWorking: false, status: .done, alive: false, ended: false, hooked: hooked,
+                                      agentSeen: false, launchedFor: 5) == .waiting)
+            #expect(E.machineRunState(sawWorking: false, status: .done, alive: false, ended: false, hooked: hooked,
+                                      agentSeen: false, launchedFor: E.machineLaunchGrace) == .exited)
+        }
+    }
+
+    @Test("a short run that no poll saw working finishes after two polls with its agent gone, and only then")
+    @MainActor func shortRun() {
+        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("auto-\(UUID().uuidString).json"))
+        let machine = UUID()
+        let a = ScheduledAutomation(profileID: machine)
+        store.upsert(a)
+        var run = AutomationRunRecord(automationID: a.id, firedAt: Date(), outcome: .launched, detail: "d", tool: .codex)
+        run.machineSessionID = UUID()
+        store.record(run)
+        let engine = ScheduledAutomationEngine(store: store, delegate: nil)
+        // The Sidecar saw it run; this app never did.
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }
+        #expect(store.runs.first?.completedAt == nil)          // one scan isn't enough
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }
+        #expect(store.runs.first?.completedAt != nil)
+
+        // Never seen running at all: held through the launch grace, then settled.
+        var r2 = AutomationRunRecord(automationID: a.id, firedAt: Date(), outcome: .launched, detail: "d2", tool: .codex)
+        r2.machineSessionID = UUID()
+        store.record(r2)
+        let later = Date().addingTimeInterval(ScheduledAutomationEngine.machineLaunchGrace + 1)
+        engine.machinePolled(machine) { _ in (.done, false, false, false) }
+        engine.machinePolled(machine) { _ in (.done, false, false, false) }
+        #expect(store.runs.first { $0.id == r2.id }?.completedAt == nil)
+        engine.machinePolled(machine, now: later) { _ in (.done, false, false, false) }
+        engine.machinePolled(machine, now: later) { _ in (.done, false, false, false) }
+        #expect(store.runs.first { $0.id == r2.id }?.completedAt != nil)
     }
 }

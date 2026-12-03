@@ -3038,7 +3038,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         guard let self, let m else { return }
                         self.scheduledAutomationEngine.machinePolled(m.id) { [weak m] sid in
                             guard let m, let s = m.sessionStore.session(sid) else { return nil }
-                            return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded)
+                            return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded,
+                                    s.agentSeenAt != nil)
                         }
                     }
                     // A session id this host (or another machine) owns can't
