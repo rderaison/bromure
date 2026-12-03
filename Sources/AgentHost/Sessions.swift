@@ -263,6 +263,23 @@ final class SessionEngine: @unchecked Sendable {
         return out
     }
 
+    /// An agent holds window `idx`'s foreground: a process in its tty's
+    /// foreground group (tpgid == pgid) runs one. An agent elsewhere in the
+    /// window (suspended, backgrounded) doesn't count: the shell reads then.
+    static func agentInForeground(_ idx: Int) -> Bool {
+        let tty = Tmux.run(["display-message", "-p", "-t", "\(Tmux.session):\(idx)", "#{pane_tty}"], timeout: 5).out
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tty.hasPrefix("/dev/") else { return false }
+        let r = HostProcess.run(executable: "/bin/ps", args: ["-A", "-o", "tty=", "-o", "tpgid=", "-o", "pgid=", "-o", "args="],
+                                env: ["PATH": "/usr/bin:/bin"], timeout: 5)
+        guard r.status == 0 else { return false }
+        return foregroundAgent(ps: r.stdout, tty: String(tty.dropFirst("/dev/".count))) != nil
+    }
+
+    static func foregroundAgent(ps: String, tty: String) -> String? {
+        ForegroundGroup.agent(ps: ps, tty: tty, agentTool: agentTool)
+    }
+
     /// The agent a command line runs, if any: its program (first word, or
     /// the script an interpreter runs) named after a known agent, or
     /// Claude's versioned native binary.
@@ -363,7 +380,9 @@ final class SessionEngine: @unchecked Sendable {
         case "resume":
             let message = (body["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             if let live {
-                if let message { DispatchQueue.global().async { Tmux.type(live, message) } }
+                if let message {
+                    DispatchQueue.global().async { Tmux.type(live, message) { Self.agentInForeground(live) } }
+                }
             } else {
                 let inner = Self.launchCommand(tool: s.tool, message: message,
                                                resume: s.agentTranscriptID ?? "", cloneURL: nil)
@@ -380,7 +399,7 @@ final class SessionEngine: @unchecked Sendable {
         case "send":
             guard let text = body["text"] as? String, !text.isEmpty else { return .failure(.bad("text required")) }
             guard let live else { return command(id, "resume", ["message": text]) }
-            DispatchQueue.global().async { Tmux.type(live, text) }
+            DispatchQueue.global().async { Tmux.type(live, text) { Self.agentInForeground(live) } }
         case "keys":
             let keys = (body["keys"] as? [String]) ?? []
             guard let live, !keys.isEmpty, keys.count <= 12 else { return .failure(.bad("keys required on a live session")) }
