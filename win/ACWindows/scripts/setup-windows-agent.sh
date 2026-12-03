@@ -10,18 +10,19 @@
 #
 # BROMURE_TOOLS: the folder (default C:\bromure-tools; short, for Windows'
 # path limits). Into it:
+#   swift/     Swift (swift.org's installer, unpacked)    the build
 #   python/    Python (NuGet's python package)            the build's scripts
 #   nsis/      NSIS (its zip)                              the installer
 #   msys64/    MSYS2, with UCRT64 gcc, meson, ninja        the VirGL renderer
-#   sdk/       the Windows SDK's headers and libraries     (fetch-windows-sdk.py)
+#   sdk/       the Windows SDK's headers and libraries     (fetch-windows-sdk.py: NuGet's)
 #   msvc/      the MSVC CRT's headers and libraries        (fetch-msvc-crt.py)
 #   jre/       Temurin's Java runtime (--sign)             jsign
 #   node/      Node.js (--push)                            the upload tools
 #   tools.env  their paths, for scripts/env.sh (which reads it when
 #              BROMURE_TOOLS is set) and the job's steps
-# The Swift toolchain is swift.org's installer's, per user
-# (%LOCALAPPDATA%\Programs\Swift), installed silently when that version
-# isn't there.
+# Nothing runs an installer (no msiexec: the Windows Installer service is out
+# of reach of an agent reached by SSH or running as a service), nothing is
+# written outside the folder.
 set -euo pipefail
 PKG="$(cd "$(dirname "$0")/.." && pwd)"
 sign=0; push=0
@@ -51,7 +52,6 @@ MSYS2_DATE=20261120
 MSYS2_URL=https://github.com/msys2/msys2-installer/releases/download/${MSYS2_DATE:0:4}-${MSYS2_DATE:4:2}-${MSYS2_DATE:6:2}/msys2-base-x86_64-$MSYS2_DATE.sfx.exe
 MSYS2_SHA256=4f6dadfdb2c9be5fc1938e30b635cb72bb4344c35e8b6fd225bc3250fcab5897
 MSYS2_PACKAGES="mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-python-yaml"
-WINDOWS_SDK_VERSION=10.0.22621
 MSVC_CRT_VERSION=14.44.35207
 JRE_VERSION=21.0.13.1+2
 JRE_URL="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-${JRE_VERSION/+/%2B}/OpenJDK21U-jre_x64_windows_hotspot_${JRE_VERSION/+/_}.zip"
@@ -116,8 +116,8 @@ fi
 "$T/nsis/makensis.exe" -VERSION; echo
 
 # --- The Windows SDK and the MSVC CRT (headers and libraries only) ---------------
-say "Windows SDK $WINDOWS_SDK_VERSION"
-"$PY" -I "$PKG/scripts/fetch-windows-sdk.py" "$(cygpath -w "$T/sdk")" "$WINDOWS_SDK_VERSION"
+say "Windows SDK (its NuGet packages)"
+"$PY" -I "$PKG/scripts/fetch-windows-sdk.py" "$(cygpath -w "$T/sdk")"
 say "MSVC CRT $MSVC_CRT_VERSION"
 crt="$T/msvc/VC/Tools/MSVC/$MSVC_CRT_VERSION"
 if [ ! -f "$crt/include/vcruntime.h" ] || [ ! -f "$crt/lib/x64/msvcrt.lib" ]; then
@@ -179,21 +179,18 @@ fi
 
 # --- Swift --------------------------------------------------------------------
 say "Swift $SWIFT_VERSION"
-swift_root() {
-  local r
-  for r in "$(cygpath -u "$LOCALAPPDATA")/Programs/Swift" "/c/Program Files/Swift"; do
-    ls -d "$r/Toolchains/$SWIFT_VERSION"*/usr/bin/swift.exe >/dev/null 2>&1 && { echo "$r"; return 0; }
-  done
-  return 1
-}
-if ! SR=$(swift_root); then
+# swift.org's installer, unpacked rather than run (unpack-swift-installer.py):
+# its MSIs need the Windows Installer service, which an agent reached by SSH
+# or running as a service can't use (msiexec: 1601).
+SR="$T/swift"
+if [ "$(cat "$SR/.version" 2>/dev/null)" != "$SWIFT_VERSION" ] || \
+   ! ls "$SR/Toolchains/$SWIFT_VERSION"*/usr/bin/swift.exe >/dev/null 2>&1; then
   fetch "$SWIFT_URL" "$SWIFT_SHA256" "swift-$SWIFT_VERSION.exe"; exe="$FETCHED"
-  log="$T/cache/swift-install.log"
-  echo "installing Swift $SWIFT_VERSION (silently, per user; a few minutes)"
-  # Its bundle's own verdict: 0, or 3010 (a restart would be good; not needed here).
-  rc=0; "$exe" /quiet /norestart /log "$(cygpath -w "$log")" || rc=$?
-  [ $rc = 0 ] || [ $rc = 3010 ] || { tail -40 "$log" 2>/dev/null || true; die "the Swift installer failed ($rc); its log: $log"; }
-  SR=$(swift_root) || { tail -40 "$log" 2>/dev/null || true; die "Swift $SWIFT_VERSION isn't where its installer puts it; its log: $log"; }
+  echo "unpacking Swift $SWIFT_VERSION (a few minutes)"
+  rm -rf "${SR:?}"
+  "$PY" -I "$PKG/scripts/unpack-swift-installer.py" "$(cygpath -w "$exe")" "$(cygpath -w "$SR")"
+  ls "$SR/Toolchains/$SWIFT_VERSION"*/usr/bin/swift.exe >/dev/null 2>&1 || die "Swift didn't unpack into $SR"
+  echo "$SWIFT_VERSION" > "$SR/.version"
   rm -f "$exe"   # 2 GB
 fi
 echo "Swift in $SR"

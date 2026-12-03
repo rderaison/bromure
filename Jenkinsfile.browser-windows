@@ -23,7 +23,7 @@
 // checked, as the agent's own account (no administrator rights, no Visual
 // Studio), into BROMURE_TOOLS (default C:\bromure-tools), and keeps it for
 // the next builds (win/ACWindows/scripts/setup-windows-agent.sh): the Swift
-// toolchain (swift.org's installer, per user), the Windows SDK's and the MSVC
+// toolchain (swift.org's installer, unpacked: no msiexec), the Windows SDK's and the MSVC
 // CRT's headers and libraries, MSYS2's UCRT64 gcc, meson and ninja
 // (virglrenderer from source), Python, NSIS, a Java runtime (jsign; SIGN) and
 // Node.js (the upload tools; PUSH_RELEASE). The first build downloads about

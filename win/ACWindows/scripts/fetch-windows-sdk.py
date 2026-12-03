@@ -1,92 +1,76 @@
-"""Fetches the Windows SDK's headers and import libraries (the desktop's, the
-UCRT's) from Microsoft's Visual Studio channel and unpacks them, without
-installing anything and without administrator rights (msiexec /a: an
-administrative image), into <dest>/Windows Kits/10/{Include,Lib}/<version>.
-For a build machine with no Visual Studio (scripts/setup-windows-agent.sh);
-scripts/env.sh finds it through WINDOWS_KITS. Every file is checked against
-the SHA-256 the channel's manifest gives it.
-  python -I fetch-windows-sdk.py <dest> [10.0.22621]
+"""Fetches the Windows SDK's headers and x64 import libraries (the desktop's,
+the UCRT's) from Microsoft's NuGet packages of it (Microsoft.Windows.SDK.CPP
+and .x64), pinned and checked, and lays them out as an installed SDK, in
+<dest>/Windows Kits/10/{Include,Lib}/<version>. Nothing is installed, no
+administrator rights or Windows Installer service are needed (a Jenkins
+agent running as a service has none to reach). For a build machine with no
+Visual Studio (scripts/setup-windows-agent.sh); scripts/env.sh finds it
+through WINDOWS_KITS.
+  python -I fetch-windows-sdk.py <dest>
 """
-import hashlib, json, os, re, subprocess, sys, urllib.request
+import hashlib, os, shutil, sys, urllib.request, zipfile
 
-dest = os.path.abspath(sys.argv[1])
-ver = sys.argv[2] if len(sys.argv) > 2 else "10.0.22621"
-kits = os.path.join(dest, "Windows Kits", "10")
-
-def unpacked():
-    """The SDK version folder there is, complete, or None."""
-    inc = os.path.join(kits, "Include")
-    for d in sorted(os.listdir(inc)) if os.path.isdir(inc) else []:
-        if d.startswith(ver) and os.path.exists(os.path.join(inc, d, "um", "windows.h")) \
-                and os.path.exists(os.path.join(kits, "Lib", d, "ucrt", "x64", "ucrt.lib")) \
-                and os.path.exists(os.path.join(kits, "Lib", d, "um", "x64", "kernel32.lib")):
-            return d
-    return None
-
-
-if unpacked():
-    print(f"Windows SDK {unpacked()} already in {kits}")
-    sys.exit(0)
-
-# What the build includes and links (um, shared, winrt, ucrt; x64 libraries).
-WANT = [
-    "Windows SDK Desktop Headers x64-x86_en-us.msi",
-    "Windows SDK Desktop Headers x86-x86_en-us.msi",
-    "Windows SDK Desktop Libs x64-x86_en-us.msi",
-    "Windows SDK for Windows Store Apps Headers-x86_en-us.msi",
-    "Windows SDK for Windows Store Apps Libs-x86_en-us.msi",
-    "Universal CRT Headers Libraries and Sources-x86_en-us.msi",
+VERSION = "10.0.22621.3233"  # the packages'; the SDK's folders are 10.0.22621.0
+SDK = "10.0.22621.0"
+PACKAGES = {
+    "microsoft.windows.sdk.cpp": "e4efe1768ea61f4f999dbef61b09895320629f975f9ceed8290a9633e0c31623",
+    "microsoft.windows.sdk.cpp.x64": "f8475cf8654763dd5d5db050b99788ef3ceae4436a2fba8fe4ea3b022c656e19",
+}
+# package path prefix -> where it goes under Windows Kits/10
+LAYOUT = [
+    (f"c/Include/{SDK}/", f"Include/{SDK}/"),
+    ("c/um/x64/", f"Lib/{SDK}/um/x64/"),
+    ("c/ucrt/x64/", f"Lib/{SDK}/ucrt/x64/"),
 ]
 
-
-def get(url):
-    with urllib.request.urlopen(url) as r:
-        return r.read()
-
-
-ch = json.loads(get("https://aka.ms/vs/17/release/channel"))
-man = [i for i in ch["channelItems"] if i["id"] == "Microsoft.VisualStudio.Manifests.VisualStudio"][0]
-vsman = json.loads(get(man["payloads"][0]["url"]).decode("utf-8"))
-sdk_id = ("Win11SDK_" if ver >= "10.0.22000" else "Win10SDK_") + ver
-pkg = [p for p in vsman["packages"] if p["id"] == sdk_id]
-if not pkg:
-    sys.exit(f"no {sdk_id} in Visual Studio's channel")
-payloads = {pl["fileName"].replace("\\", "/").split("/")[-1]: pl for pl in pkg[0]["payloads"]}
-
-work = os.path.join(dest, ".sdk-download")
-os.makedirs(work, exist_ok=True)
+dest = os.path.abspath(sys.argv[1])
+kits = os.path.join(dest, "Windows Kits", "10")
+stamp = os.path.join(kits, ".bromure-sdk")
 
 
-def fetch(name):
-    pl = payloads[name]
-    path = os.path.join(work, name)
-    if not (os.path.exists(path) and os.path.getsize(path) == pl["size"]):
-        data = get(pl["url"])
-        got = hashlib.sha256(data).hexdigest()
-        if got.lower() != pl["sha256"].lower():
-            sys.exit(f"{name}: SHA-256 {got}, the manifest says {pl['sha256']}")
-        open(path + ".part", "wb").write(data)
+def complete():
+    return all(os.path.exists(os.path.join(kits, p)) for p in (
+        f"Include/{SDK}/um/windows.h", f"Include/{SDK}/ucrt/stdio.h", f"Include/{SDK}/shared/winapifamily.h",
+        f"Lib/{SDK}/um/x64/kernel32.lib", f"Lib/{SDK}/ucrt/x64/ucrt.lib"))
+
+
+if os.path.exists(stamp) and open(stamp).read().strip() == VERSION and complete():
+    print(f"Windows SDK {SDK} already in {kits}")
+    sys.exit(0)
+
+shutil.rmtree(kits, ignore_errors=True)
+cache = os.path.join(dest, ".cache")
+os.makedirs(cache, exist_ok=True)
+for name, sha in PACKAGES.items():
+    path = os.path.join(cache, f"{name}.{VERSION}.nupkg")
+    if not os.path.exists(path):
+        url = f"https://api.nuget.org/v3-flatcontainer/{name}/{VERSION}/{name}.{VERSION}.nupkg"
+        print("downloading", url, flush=True)
+        with urllib.request.urlopen(url) as r, open(path + ".part", "wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
         os.replace(path + ".part", path)
-    return path
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    if h.hexdigest() != sha:
+        os.remove(path)
+        sys.exit(f"{name} {VERSION}: SHA-256 {h.hexdigest()}, expected {sha} (removed; run again)")
+    print("unpacking", name, flush=True)
+    with zipfile.ZipFile(path) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            for src, dst in LAYOUT:
+                if info.filename.startswith(src):
+                    out = os.path.join(kits, dst + info.filename[len(src):])
+                    os.makedirs(os.path.dirname(out), exist_ok=True)
+                    with z.open(info) as i, open(out, "wb") as o:
+                        shutil.copyfileobj(i, o, 1 << 20)
+                    break
 
-
-for msi in WANT:
-    path = fetch(msi)
-    # The cabinets it unpacks from: named in the MSI's Media table.
-    for cab in sorted(set(re.findall(rb"[0-9a-f]{32}\.cab", open(path, "rb").read()))):
-        fetch(cab.decode())
-    print("unpacking", msi, flush=True)
-    r = subprocess.run(["msiexec.exe", "/a", path, "/quiet", "/qn", f"TARGETDIR={dest}"])
-    if r.returncode:
-        sys.exit(f"msiexec /a {msi} failed ({r.returncode})")
-
-# Administrative images leave a copy of each MSI beside what they unpacked.
-for f in os.listdir(dest):
-    if f.endswith(".msi"):
-        os.remove(os.path.join(dest, f))
-for f in os.listdir(work):
-    os.remove(os.path.join(work, f))
-os.rmdir(work)
-if not unpacked():
+if not complete():
     sys.exit(f"the Windows SDK didn't unpack as expected in {kits}")
-print(f"Windows SDK {unpacked()} in {kits}")
+open(stamp, "w").write(VERSION + "\n")
+shutil.rmtree(cache, ignore_errors=True)
+print(f"Windows SDK {SDK} in {kits}")
