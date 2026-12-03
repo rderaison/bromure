@@ -57,3 +57,47 @@ struct MachineTypeRouteTests {
         #expect(routes.contains("\"typeRoute\": true, \"output\": e.TypeRoute(target, text)"))
     }
 }
+
+/// Finding (CWE-863): "Machine typing can submit chat text to a foreground
+/// shell". A Sidecar typed a session's message (and its Enter) when an agent
+/// was anywhere in the window -- a suspended or backgrounded one left the
+/// shell reading, which runs what it gets. Only an agent in the window's
+/// foreground takes a message now, checked before the paste and the Enter.
+@Suite("Sidecar typing reaches only an agent in front")
+struct SidecarForegroundTypingTests {
+    private static func src(_ p: String) throws -> String {
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
+    }
+
+    @Test("the Windows Sidecar's guard has no any-process fallback, and send/resume typing checks it twice")
+    func goSidecar() throws {
+        let route = try Self.src("sidecar/internal/sessions/typeroute.go")
+        let fn = try #require(route.range(of: "func ForegroundAgent("))
+        let body = route[fn.lowerBound...].prefix(400)
+        #expect(body.contains("p.Window == idx && p.Foreground"))
+        #expect(!route.contains("any agent in the\n\t// window's tree counts"))
+        let typing = try Self.src("sidecar/internal/sessions/typing.go")
+        let type = try #require(typing.range(of: "func (e *Engine) Type("))
+        #expect(typing[type.lowerBound...].prefix(300).contains("e.foregroundAgent(idx) == \"\""))
+        #expect(typing.contains("if agentOnly && e.foregroundAgent(idx) == \"\" {"))
+    }
+
+    @Test("the macOS Sidecar's send/resume typing checks the tty's foreground group before the paste and the Enter")
+    func macSidecar() throws {
+        let tmux = try Self.src("Sources/AgentHost/Tmux.swift")
+        let type = try #require(tmux.range(of: "static func type("))
+        let body = String(tmux[type.lowerBound...].prefix(3000))
+        let checks = body.components(separatedBy: "guard agentInFront() else").count - 1
+        #expect(checks == 2)
+        let paste = try #require(body.range(of: "\"paste-buffer\""))
+        let first = try #require(body.range(of: "guard agentInFront() else"))
+        let enter = try #require(body.range(of: "\"Enter\"]"))
+        #expect(first.lowerBound < paste.lowerBound)
+        #expect(body.range(of: "guard agentInFront() else", range: paste.upperBound..<enter.lowerBound) != nil)
+        let sessions = try Self.src("Sources/AgentHost/Sessions.swift")
+        #expect(sessions.components(separatedBy: "{ Self.agentInForeground(live) }").count - 1 == 2)
+        let group = try Self.src("Sources/AgentHost/ForegroundGroup.swift")
+        #expect(group.contains("tpgid == pgid"))
+    }
+}

@@ -170,7 +170,12 @@ enum Tmux {
     /// Never while the agent has a menu or approval dialog up (a digit or
     /// Return would answer it): the text waits — checked every few seconds
     /// for up to `patience` — and is checked again before the Enter.
-    static func type(_ idx: Int, _ text: String, patience: TimeInterval = 600) {
+    /// `agentInFront`: an agent holds the window's foreground (its tty's
+    /// foreground process group) -- checked before the paste and again
+    /// before the Enter. A session's message never goes to the shell its
+    /// agent left (it exited, or was suspended), which would run it (CWE-863).
+    static func type(_ idx: Int, _ text: String, patience: TimeInterval = 600,
+                     agentInFront: () -> Bool) {
         let deadline = Date().addingTimeInterval(patience)
         while menuOpen(idx) {
             guard Date() < deadline else {
@@ -178,6 +183,10 @@ enum Tmux {
                 return
             }
             Thread.sleep(forTimeInterval: 3)
+        }
+        guard agentInFront() else {
+            AgentHostLog.log("tmux: no agent in front in window \(idx) — message not typed")
+            return
         }
         // Paths a client names for a Linux guest (drops, inbox) are under
         // /home/ubuntu; here they live in the real home. One paste (bracketed
@@ -198,6 +207,10 @@ enum Tmux {
         Thread.sleep(forTimeInterval: 0.6)
         if menuOpen(idx) {
             AgentHostLog.log("tmux: a dialog opened in window \(idx) before Enter — not submitted")
+            return
+        }
+        guard agentInFront() else {
+            AgentHostLog.log("tmux: the agent left window \(idx) before Enter — not submitted")
             return
         }
         run(["send-keys", "-t", "\(session):\(idx)", "Enter"])
