@@ -175,6 +175,19 @@ func (a *API) Route(req *Request) Response {
 		}
 		return JSON(200, map[string]any{"transcript": base64.StdEncoding.EncodeToString(data)})
 
+	case req.Method == "GET" && strings.HasPrefix(p, "/agent-sessions/") && strings.HasSuffix(p, "/transcript-exact"):
+		// An automation run's archive: the session's own conversation or
+		// nothing (Engine.TranscriptExact).
+		id := sessions.ParseUUID(idSegment(p, "/agent-sessions/", "/transcript-exact"))
+		if id == "" {
+			return Errorf(400, "Bad session id")
+		}
+		data, ok := e.TranscriptExact(id)
+		if !ok {
+			return Errorf(404, "No transcript")
+		}
+		return JSON(200, map[string]any{"transcript": base64.StdEncoding.EncodeToString(data), "exact": true})
+
 	case req.Method == "POST" && p == "/agent-sessions/worktree-open":
 		dir, _ := b["dir"].(string)
 		branch, _ := b["branch"].(string)

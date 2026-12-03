@@ -8,19 +8,18 @@ enum TranscriptFile {
     /// folder shared with other conversations it may be someone else's.
     static func pick(hookPath: String?, agentID: String?, cwd: String, home: String, exact: Bool) -> String? {
         let fm = FileManager.default
-        let projects = URL(fileURLWithPath: home).appendingPathComponent(".claude/projects").standardizedFileURL.path + "/"
+        let projects = URL(fileURLWithPath: home).appendingPathComponent(".claude/projects")
         // Exact: a Claude conversation file, not whatever path a process in
-        // the agent's window set (it can set the tmux option too).
-        if let hookPath, fm.fileExists(atPath: hookPath),
-           !exact || (URL(fileURLWithPath: hookPath).standardizedFileURL.path.hasPrefix(projects)
-                      && hookPath.hasSuffix(".jsonl")) {
+        // the agent's window set (it can set the tmux option too) -- where
+        // it really is, symlinks resolved.
+        if let hookPath, fm.fileExists(atPath: hookPath), !exact || isConversation(hookPath, in: projects) {
             return hookPath
         }
         let enc = String(cwd.map { $0.isLetter || $0.isNumber ? $0 : "-" })
-        let dir = URL(fileURLWithPath: home).appendingPathComponent(".claude/projects/\(enc)")
+        let dir = projects.appendingPathComponent(enc)
         if let agentID, isSessionID(agentID) {
             let f = dir.appendingPathComponent("\(agentID).jsonl").path
-            if fm.fileExists(atPath: f) { return f }
+            if fm.fileExists(atPath: f), !exact || isConversation(f, in: projects) { return f }
         }
         guard !exact else { return nil }
         let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]))?
@@ -30,6 +29,16 @@ enum TranscriptFile {
             let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return a < b
         }?.path
+    }
+
+    /// `path`, symlinks resolved, is a regular .jsonl file under `root`.
+    static func isConversation(_ path: String, in root: URL) -> Bool {
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let base = root.resolvingSymlinksInPath().path + "/"
+        guard real.path.hasPrefix(base), real.pathExtension.lowercased() == "jsonl",
+              let v = try? real.resourceValues(forKeys: [.isRegularFileKey]), v.isRegularFile == true
+        else { return false }
+        return true
     }
 
     /// A Claude session id as a file name: no path in it.
