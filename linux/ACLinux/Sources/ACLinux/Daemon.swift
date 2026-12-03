@@ -254,6 +254,7 @@ public actor Daemon {
     static let launchHookForTesting = NIOLockedValueBox<(@Sendable (String) async throws -> Void)?>(nil)
     /// Workspaces between a reboot's stop and its boot: a `--rm` one isn't
     /// deleted by that stop (macOS: rebootingProfiles).
+    // @port-skip linux-only: the daemon's reboot bookkeeping, published to LinuxSessionHost.rebootInProgress
     var rebooting: Set<String> = [] {
         didSet { publishRebooting() }
     }
@@ -275,6 +276,7 @@ public actor Daemon {
     /// is stopped the way asked once it's up (macOS: BootsInFlight's pendingStops).
     var pendingStops: [String: String] = [:]
     /// VMs whose guest said it's going down for a reboot (DaemonGuestReboot).
+    // @port-skip linux-only: the daemon's reboot bookkeeping, published to LinuxSessionHost.rebootInProgress
     var guestRebootIntents: Set<String> = [] {
         didSet { publishRebooting() }
     }

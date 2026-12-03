@@ -293,10 +293,17 @@ extension SessionStores {
         ]
     }
 
-    // @port ACAppDelegate.automationUpsertScheduled(_: [String:Any]) h=24dffafecafc02ac @9936e30c
+    // @port ACAppDelegate.automationUpsertScheduled(_: [String:Any]) h=72d6238c82db504b @16ae11e5
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onUpsertAutomation h=c7283ab4d9632f18 @d3ebbda2
     func upsertAutomation(_ doc: [String: Any]) -> Bool {
         guard let automation = Self.decode(ScheduledAutomation.self, doc) else { return false }
+        // An event trigger on a Bromure Sidecar Mac can't poll (no token for
+        // it here): refused while enabled; disabling one is always allowed.
+        if automation.enabled, LinuxSessionHost.shared?.profile(for: automation.profileID) == nil,
+           LinuxMachines.shared?.attached[automation.profileID] != nil,
+           automation.trigger.sidecarRefusal != nil {
+            return false
+        }
         saveAutomation(automation)
         return true
     }

@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Board: "Automations don't work with sidecar workspaces". An automation
 /// aimed at a Bromure Sidecar Mac (an attached machine, not one of this app's
@@ -10,7 +14,9 @@ import Testing
 @Suite("Automations on a Bromure Sidecar Mac")
 struct AutomationSidecarTests {
     private static func src(_ p: String) throws -> String {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        // Resolved: linux/ACLinux's test target reaches this file by a symlink.
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
     }
 
@@ -207,6 +213,9 @@ struct AutomationSidecarTests {
     func pollWiring() throws {
         let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
         #expect(app.contains("self.scheduledAutomationEngine.machinePolled(m.id)"))
+        // The Linux server's attached machines too (LinuxMachines).
+        let linux = try Self.src("linux/ACLinux/Sources/ACLinux/DaemonMachines.swift")
+        #expect(linux.contains("engine.machinePolled(m.id)"))
         let links = try Self.src("Sources/AgentCoding/MachineLinks.swift")
         #expect(links.contains("onPolled?()"))
     }
@@ -238,6 +247,10 @@ struct AutomationSidecarTests {
         let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
         let upsert = try #require(app.range(of: "func automationUpsertScheduled("))
         #expect(app[upsert.lowerBound...].prefix(900).contains("automation.trigger.sidecarRefusal != nil"))
+        // The Linux server's remote save (a fat client's upsert) too.
+        let linux = try Self.src("linux/ACLinux/Sources/ACLinux/DaemonTasks.swift")
+        let linuxUpsert = try #require(linux.range(of: "func upsertAutomation("))
+        #expect(linux[linuxUpsert.lowerBound...].prefix(900).contains("automation.trigger.sidecarRefusal != nil"))
         let editor = try Self.src("Sources/AgentCoding/ScheduledAutomationViews.swift")
         #expect(editor.contains("guard let p = selectedProfile, !onSidecar else { return false }"))
         #expect(editor.contains("if onSidecar, !draft.trigger.runsOnSidecar {"))

@@ -115,7 +115,7 @@ final class LinuxMachines {
     /// machines asking to join are kept in the state dir.
     // partial: under the daemon state dir
     // @port ACAppDelegate.var machineSessionRoomsURL h=3dc270a4bc8180f7 @d3ebbda2
-    // @port ACAppDelegate.watchAttachedMachines() h=4225ae8ed5d459db @d2db8346
+    // @port ACAppDelegate.watchAttachedMachines() h=ccc589a6e70cb9e4 @89d5cb27
     init(stateDir: String) {
         let dir = URL(fileURLWithPath: stateDir, isDirectory: true)
         MachineLinkHub.shared.storeURL = dir.appendingPathComponent("machines.json")
@@ -143,6 +143,15 @@ final class LinuxMachines {
                 DelegationMCPServer(profileID: m.id,
                                     sessions: { [weak m] in m?.sessionStore },
                                     engine: { SessionStores.shared?.delegationEngine })
+            }
+            // Every /state read: an automation run on this machine follows
+            // its session there to its end.
+            m.onPolled = { [weak m] in
+                guard let m, let engine = SessionStores.shared?.automationEngine else { return }
+                engine.machinePolled(m.id) { [weak m] sid in
+                    guard let m, let s = m.sessionStore.session(sid) else { return nil }
+                    return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded)
+                }
             }
             // A session id this host (or another machine) owns can't be
             // claimed by this one.
