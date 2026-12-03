@@ -33,17 +33,14 @@
 //                the previous image's deletion.
 //
 // The agent (label linux-kvm-amd64), set up once, as Jenkinsfile.image-amd64's
-// (see its header) and:
-//   - qemu-utils (qemu-img, the VHDX) and qemu-system-x86 (the boot check);
-//   - /opt/bromure-browser-image-ci owned by the Jenkins user: its own unpack
-//     (Jenkinsfile.image-amd64 may run at the same time on the same agent),
-//     with its own AppArmor profile, from a checkout:
-//       sed -e 's|/usr/lib/bromure-ac|/opt/bromure-browser-image-ci/usr/lib/bromure-ac|g' \
-//           -e 's|profile bromure-ac-|profile bromure-browser-image-ci-|' \
-//           -e 's|local/bromure-ac-|local/bromure-browser-image-ci-|' \
-//           linux/packaging/apparmor/bromure-ac | sudo tee /etc/apparmor.d/bromure-browser-image-ci
-//       sudo apparmor_parser -r -T -W /etc/apparmor.d/bromure-browser-image-ci
-//     The Preflight stage checks both sandboxes start, and says so if not.
+// (see its header: /dev/kvm, Docker, node 20+), and then, as root, from a
+// checkout:
+//     sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh <agent user>
+//   which installs qemu-utils (qemu-img, the VHDX) and qemu-system-x86 (the
+//   boot check), and creates /opt/bromure-browser-image-ci with its AppArmor
+//   profile: this job's own unpack of the .deb, so it never races
+//   Jenkinsfile.image-amd64's /opt/bromure-image-ci on the same agent.
+//   The Build and Preflight stages check all of it, and name the script if not.
 //   - ~40 GB free in the workspace (the raw disk, the VHDX, its staging).
 // Credentials (Publish only): DO_SPACES_KEY / DO_SPACES_SECRET, and
 // SPARKLE_PRIVATE_KEY (signs the catalog; the app refuses an unsigned one).
@@ -170,7 +167,7 @@ pipeline {
                     sha256sum -c ./*.sha256
                     cd "$WORKSPACE"
                     # A fresh unpack each run (only what's under CI_ROOT/usr).
-                    [ -d "$CI_ROOT" ] && [ -w "$CI_ROOT" ] || { echo "$CI_ROOT must exist and be the Jenkins user's (see the header)"; exit 1; }
+                    [ -d "$CI_ROOT" ] && [ -w "$CI_ROOT" ] || { echo "$CI_ROOT must exist and be $(id -un)'s: once, as root, sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh $(id -un)"; exit 1; }
                     rm -rf "$CI_ROOT/usr"
                     dpkg-deb -x "image-ci/pkg/$debs" "$CI_ROOT"
                     B="$CI_ROOT/usr/lib/bromure-ac/bin"
@@ -188,7 +185,7 @@ pipeline {
                     set -eu
                     B="$CI_ROOT/usr/lib/bromure-ac/bin"
                     for t in node npm python3 curl git openssl qemu-img qemu-system-x86_64; do
-                        command -v "$t" >/dev/null || { echo "missing $t (qemu-img: qemu-utils; qemu-system-x86_64: qemu-system-x86)"; exit 1; }
+                        command -v "$t" >/dev/null || { echo "missing $t (qemu: once, as root, sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh $(id -un))"; exit 1; }
                     done
                     node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' || { echo "node 20+ needed"; exit 1; }
                     [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "/dev/kvm isn't read-write for $(id -un) (the kvm group)"; exit 1; }
@@ -197,9 +194,9 @@ pipeline {
                     d=$(mktemp -d)
                     trap 'rm -rf "$d"' EXIT
                     timeout 3 "$B/virtiofsd" --shared-dir "$d" --socket-path "$d/vfs.sock" --sandbox namespace >"$d/vfs.log" 2>&1 || true
-                    [ -S "$d/vfs.sock" ] || { cat "$d/vfs.log"; echo "virtiofsd's sandbox didn't start: the AppArmor profile for $CI_ROOT (see the header)"; exit 1; }
+                    [ -S "$d/vfs.sock" ] || { cat "$d/vfs.log"; echo "virtiofsd's sandbox didn't start: the AppArmor profile for $CI_ROOT (once, as root: sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh $(id -un))"; exit 1; }
                     timeout 3 "$B/passt" -f -4 --map-host-loopback none --map-guest-addr none -t none -u none -s "$d/passt.sock" >"$d/passt.log" 2>&1 || true
-                    [ -S "$d/passt.sock" ] || { cat "$d/passt.log"; echo "passt didn't start: the AppArmor profile for $CI_ROOT (see the header)"; exit 1; }
+                    [ -S "$d/passt.sock" ] || { cat "$d/passt.log"; echo "passt didn't start: the AppArmor profile for $CI_ROOT (once, as root: sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh $(id -un))"; exit 1; }
                     df -h "$WORKSPACE" | tail -1
                     echo "preflight ok: $("$B/firecracker" --version | head -1), $(qemu-img --version | head -1)"
                     rm -rf image-ci/image image-ci/cdn image-ci/tmp
