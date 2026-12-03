@@ -3716,6 +3716,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// proxy enforces, or any credential set to "ask before use".
     static func guardrailsRestrict(_ p: Profile) -> Bool {
         if makeGuardrailsConfig(for: p).isActive { return true }
+        // Postgres / MySQL write policies are enforced by the database proxy,
+        // so they're left out of the HTTP guardrails config above.
+        if p.httpDatabases.contains(where: { $0.engine.isWire && $0.isUsable && $0.guardrail != .off }) {
+            return true
+        }
         return p.apiKeyRequiresApproval
             || p.additionalTools.contains { $0.requireApproval }
             || p.gitHTTPSCredentials.contains { $0.requireApproval }
