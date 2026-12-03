@@ -2321,6 +2321,9 @@ final class ScheduledAutomationEngine {
                 automationID: a.id, firedAt: now, outcome: r.outcome, detail: r.detail,
                 branchSlug: r.branchSlug, itemKey: itemKey, tool: a.tool)
             run.machineSessionID = r.sessionID
+            // Queued on the Mac when it answered: the launch grace counts
+            // from there, not from the fire tick before a slow /run.
+            if r.outcome == .launched { run.queuedAt = Date() }
             store.record(run)
         }
         let slug = Self.machineSlug(Self.branchSlug(for: a.name, at: now), suffix: slugSuffix)
@@ -2793,10 +2796,17 @@ final class ScheduledAutomationEngine {
     /// (needsInput) isn't an end. Any other agent shows only "done" there,
     /// so its signal is its process: alive is working. Any agent's process
     /// gone after working (an exit, or a crash with no Stop hook) is `exited`.
+    /// So is one gone that no poll here saw working: the Sidecar saw it run
+    /// (`agentSeen`, its own once-a-second look), or it never came up within
+    /// `machineLaunchGrace` -- a short run, or one that failed to start,
+    /// between two polls (or while the link was down).
     nonisolated static func machineRunState(sawWorking: Bool, status: AgentStatus?, alive: Bool?,
-                                            ended: Bool, hooked: Bool) -> MachineRunState {
+                                            ended: Bool, hooked: Bool, agentSeen: Bool = false,
+                                            launchedFor: TimeInterval = 0) -> MachineRunState {
         if ended { return .finished }
-        if alive == false { return sawWorking ? .exited : .waiting }
+        if alive == false {
+            return sawWorking || agentSeen || launchedFor >= machineLaunchGrace ? .exited : .waiting
+        }
         if hooked {
             switch status {
             case .working?: return .working
@@ -2806,6 +2816,10 @@ final class ScheduledAutomationEngine {
         }
         return alive == true ? .working : .waiting
     }
+
+    /// How long a Sidecar run's agent may take to come up (the Sidecar gives
+    /// up calling a session "starting" after a minute).
+    nonisolated static let machineLaunchGrace: TimeInterval = 120
 
     /// Consecutive polls that read an agent's process gone before its run
     /// counts as finished.
@@ -2819,8 +2833,8 @@ final class ScheduledAutomationEngine {
     /// its end and finish it as a VM run is (`finishRun`). `session` gives a
     /// session's tab status, whether its agent runs, and whether it ended;
     /// nil when not listed (waited on: a missed poll).
-    func machinePolled(_ machineID: UUID,
-                       session: (UUID) -> (status: AgentStatus?, alive: Bool?, ended: Bool)?) {
+    func machinePolled(_ machineID: UUID, now: Date = Date(),
+                       session: (UUID) -> (status: AgentStatus?, alive: Bool?, ended: Bool, agentSeen: Bool)?) {
         for run in store.runs where run.outcome == .launched && run.completedAt == nil {
             guard let sid = run.machineSessionID,
                   let automation = store.automation(run.automationID),
@@ -2829,7 +2843,9 @@ final class ScheduledAutomationEngine {
                   let s = session(sid) else { continue }
             let state = Self.machineRunState(sawWorking: run.machineSawWorking == true, status: s.status,
                                              alive: s.alive, ended: s.ended,
-                                             hooked: Self.hasSidecarHooks(run.tool ?? automation.tool))
+                                             hooked: Self.hasSidecarHooks(run.tool ?? automation.tool),
+                                             agentSeen: s.agentSeen,
+                                             launchedFor: now.timeIntervalSince(run.queuedAt ?? run.firedAt))
             if state == .exited {
                 machineExits[run.id, default: 0] += 1
                 guard machineExits[run.id, default: 0] >= Self.machineExitPolls else { continue }
