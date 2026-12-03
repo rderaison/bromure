@@ -3,11 +3,12 @@
 // session from) weekly and publish it to the CDN the app downloads it from
 // on its first run (win/ACWindows/Sources/bromure-browser/ImageDownload.swift):
 //
-//   https://dl.bromure.io/browser-images-amd64/img-catalog.json   (signed, 1 s TTL)
-//   https://dl.bromure.io/browser-images-amd64/<uuid>/{base.vhdx,vmlinuz,initrd}.gz
+//   https://dl.bromure.io/browser-images/img-catalog-amd64.json   (signed, 1 s TTL)
+//   https://dl.bromure.io/browser-images/<uuid>/amd64/{base.vhdx,vmlinuz,initrd}.gz
 //
 // The Windows sibling of Jenkinsfile.browser-image (macOS's arm64 image):
-// same bucket and signing key, its own prefix and catalog domain separator
+// same bucket, prefix and signing key; its own catalog (img-catalog-amd64.json),
+// an amd64/ folder in each image's uuid and its own catalog domain separator
 // (bromure-browser-amd64-img-catalog-v1), so neither catalog can be replayed
 // on the other channel. It runs on a Linux KVM agent, as Jenkinsfile.image-amd64
 // (Hyper-V can't boot Alpine's installer, so Windows has no from-scratch Linux):
@@ -66,7 +67,7 @@ pipeline {
         booleanParam(name: 'DRY_RUN', defaultValue: false,
             description: 'Build, bake, boot-check and stage an UNSIGNED preview catalog, but upload and delete nothing.')
         booleanParam(name: 'KEEP_PREVIOUS', defaultValue: false,
-            description: 'Publish the new image but keep the previous browser-images-amd64/<uuid>/ objects.')
+            description: 'Publish the new image but keep the previous browser-images/<uuid>/amd64/ objects.')
         string(name: 'SWIFT_IMAGE', defaultValue: 'swift:6.4-noble',
             description: 'The Swift image the package\'s toolchain is built on (as Jenkinsfile.linux).')
     }
@@ -284,7 +285,7 @@ pipeline {
                             sh 'KEEP_PREVIOUS="${KEEP_PREVIOUS:-false}" bash win/ACWindows/scripts/publish-browser-image.sh "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/cdn"'
                         }
                     }
-                    archiveArtifacts(artifacts: 'image-ci/cdn/browser-images-amd64/img-catalog.json, image-ci/image/image-version, image-ci/image/kernel-release')
+                    archiveArtifacts(artifacts: 'image-ci/cdn/browser-images/img-catalog-amd64.json, image-ci/image/image-version, image-ci/image/kernel-release')
                 }
             }
         }

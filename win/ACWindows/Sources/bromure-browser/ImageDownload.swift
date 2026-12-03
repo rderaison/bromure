@@ -4,14 +4,16 @@ import SandboxEngine
 import WinSDK
 
 extension ImageDistribution {
-    /// The Windows browser image (amd64): macOS's browser channel's format
-    /// and signing (the Sparkle Ed25519 key, PinnedSigningKey), its own CDN
-    /// prefix and domain separator (an arm64 catalog can't be replayed
-    /// here). The disk is the VHDX the app boots (no conversion), with
+    /// The Windows browser image (amd64): macOS's browser channel's format,
+    /// prefix and signing (the Sparkle Ed25519 key, PinnedSigningKey), with
+    /// its own catalog (browser-images/img-catalog-amd64.json, the images
+    /// under browser-images/<uuid>/amd64/) and domain separator (an arm64
+    /// catalog can't be replayed here). The disk is the VHDX the app boots (no conversion), with
     /// vmlinuz and initrd as boot files; postinstall steps are baked in by
     /// the publisher (scripts/publish-browser-image-windows.sh), none run here.
     static let browserAmd64 = ImageDistribution(
-        catalogPrefix: "browser-images-amd64",
+        catalogPrefix: "browser-images",
+        catalogFileName: "img-catalog-amd64.json",
         signingMagic: "bromure-browser-amd64-img-catalog-v1",
         cacheFileName: "browser-amd64-img-catalog.json",
         defaultSupportDirName: "bromure",

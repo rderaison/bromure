@@ -1,10 +1,11 @@
 """Stages a baked Windows browser image for the CDN, in macOS's browser
-catalog format (Sources/SandboxEngine/ImageCatalog.swift) on its own channel:
+catalog format (Sources/SandboxEngine/ImageCatalog.swift) on its own channel,
+beside macOS's (browser-images/img-catalog.json, browser-images/<uuid>/):
 
-  browser-images-amd64/img-catalog.json
-  browser-images-amd64/<uuid>/base.vhdx.gz   (the VHDX the app boots)
-  browser-images-amd64/<uuid>/vmlinuz.gz
-  browser-images-amd64/<uuid>/initrd.gz
+  browser-images/img-catalog-amd64.json
+  browser-images/<uuid>/amd64/base.vhdx.gz   (the VHDX the app boots)
+  browser-images/<uuid>/amd64/vmlinuz.gz
+  browser-images/<uuid>/amd64/initrd.gz
 
 The catalog is signed like macOS's (tools/make-img-catalog.mjs): Ed25519
 over ImageCatalog.signingPayload with this channel's domain separator, by
@@ -21,7 +22,8 @@ as scripts/publish-browser-image.sh does), catalog last.
 import base64, datetime, gzip, hashlib, json, os, shutil, subprocess, sys, tempfile, uuid
 
 MAGIC = "bromure-browser-amd64-img-catalog-v1"
-PREFIX = "browser-images-amd64"
+PREFIX = "browser-images"
+CATALOG = "img-catalog-amd64.json"
 
 
 def gz(src, dst):
@@ -88,25 +90,26 @@ def main():
     if not key and not unsigned:
         sys.exit("make-browser-catalog: SPARKLE_PRIVATE_KEY is required (or --allow-unsigned for local tests)")
     u = str(uuid.uuid4())
-    out = os.path.join(staging, PREFIX, u)
+    art = f"{PREFIX}/{u}/amd64"
+    out = os.path.join(staging, PREFIX, u, "amd64")
     os.makedirs(out, exist_ok=True)
     print("compressing the disk...", flush=True)
     dsha, dz, draw = gz(os.path.join(image, "base.vhdx"), os.path.join(out, "base.vhdx.gz"))
     boot = []
     for name, src, dst in (("vmlinuz", "vmlinuz", "vmlinuz.gz"), ("initrd", "initrd.img", "initrd.gz")):
         s, z, r = gz(os.path.join(image, src), os.path.join(out, dst))
-        boot.append({"name": name, "path": f"{PREFIX}/{u}/{dst}", "sha256": s, "compressedBytes": z,
+        boot.append({"name": name, "path": f"{art}/{dst}", "sha256": s, "compressedBytes": z,
                      "uncompressedBytes": r, "compression": "gzip"})
     version = open(os.path.join(image, "image-version")).read().strip()
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     cat = {"formatVersion": 1, "postinstall": [],
            "image": {"uuid": u, "version": version, "description": "Ubuntu 24.04 + Chromium (amd64)", "builtAt": now,
-                     "disk": {"path": f"{PREFIX}/{u}/base.vhdx.gz", "sha256": dsha, "compressedBytes": dz,
+                     "disk": {"path": f"{art}/base.vhdx.gz", "sha256": dsha, "compressedBytes": dz,
                               "uncompressedBytes": draw, "compression": "gzip"},
                      "boot": boot}}
     if key:
         cat["signature"] = {"signedAt": now, "edSignature": sign(payload(cat, now), key)}
-    with open(os.path.join(staging, PREFIX, "img-catalog.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(staging, PREFIX, CATALOG), "w", encoding="utf-8") as f:
         json.dump(cat, f, indent=2)
     print(f"staged {u} ({'signed' if key else 'UNSIGNED'}) in {os.path.join(staging, PREFIX)}")
 
