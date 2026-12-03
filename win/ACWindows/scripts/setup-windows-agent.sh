@@ -71,7 +71,7 @@ fetch() {
     mv "$out.part" "$out"
   fi
   local got
-  got=$(sha256sum "$out" | cut -d' ' -f1)
+  got=$(sha256sum < "$out" | cut -d' ' -f1)
   [ "$got" = "$sha" ] || { rm -f "$out"; die "$3: SHA-256 $got, expected $sha (removed; run again)"; }
   FETCHED="$out"
 }

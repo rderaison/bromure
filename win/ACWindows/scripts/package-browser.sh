@@ -56,12 +56,14 @@ if [ -z "$SIGN" ] && [ $present -eq ${#vars[@]} ]; then
     curl -fsSL -o "$JSIGN_JAR.part" "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
     mv "$JSIGN_JAR.part" "$JSIGN_JAR"
   fi
-  got=$(sha256sum "$JSIGN_JAR" | cut -d' ' -f1)
+  got=$(sha256sum < "$JSIGN_JAR" | cut -d' ' -f1)
   [ "$got" = "$JSIGN_SHA256" ] || { rm -f "$JSIGN_JAR"; die "jsign $JSIGN_VERSION SHA-256 mismatch ($got); removed"; }
   export JAVA JSIGN_JAR ESIGNER_CREDENTIAL_ID ESIGNER_TOTP_SECRET
   [ -n "${ESIGNER_KEYSTORE:-}" ] && export ESIGNER_KEYSTORE
   trap 'unset JSIGN_STOREPASS' EXIT   # the one secret assembled here
   export JSIGN_STOREPASS="$ESIGNER_USERNAME|$ESIGNER_PASSWORD"
+  # Git Bash rewrites variables that look like paths for Windows programs.
+  export MSYS2_ENV_CONV_EXCL="JSIGN_STOREPASS;ESIGNER_TOTP_SECRET;ESIGNER_PASSWORD;ESIGNER_USERNAME;ESIGNER_CREDENTIAL_ID${MSYS2_ENV_CONV_EXCL:+;$MSYS2_ENV_CONV_EXCL}"
 fi
 if [ -z "$SIGN" ]; then
   [ $require_sign -eq 1 ] && die "--require-sign: signing isn't configured (set ${vars[*]})"
@@ -129,6 +131,6 @@ fi
 # --- The update feed, last (it names the signed bytes) ----------------------------
 # BROMURE_RELEASE_BASE: where the setup is published (the feed's default URL's place).
 BASE="${BROMURE_RELEASE_BASE:-https://dl.bromure.io/releases-browser-windows}"
-SUM=$(sha256sum "$PKG/dist/$SETUP" | cut -d' ' -f1)
+SUM=$(sha256sum < "$PKG/dist/$SETUP" | cut -d' ' -f1)
 printf '{"version": "%s", "url": "%s/%s", "sha256": "%s"}\n' "$VERSION" "$BASE" "$SETUP" "$SUM" > "$PKG/dist/latest-$VERSION.json"
 ls -la "$PKG/dist/$SETUP" "$PKG/dist/latest-$VERSION.json"
