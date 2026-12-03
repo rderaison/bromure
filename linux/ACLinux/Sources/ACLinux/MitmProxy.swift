@@ -165,8 +165,9 @@ final class MitmProxy: @unchecked Sendable {
     /// the test route (a release build has none), or a route that doesn't
     /// parse, fails closed instead of falling back to the real hosts.
     var refusesRealUpstreams = false
-    /// Each workspace's brokered Postgres / MySQL servers (MitmProxy+DBWire.swift).
-    let wireDatabaseRoutes = NIOLockedValueBox<[UUID: [WireDatabaseRoute]]>([:])
+    /// Each workspace's brokered Postgres / MySQL servers, and the sessions
+    /// open under them (MitmProxy+DBWire.swift).
+    let wireRegistry = WireSessionRegistry()
     /// The switch's divert of a workspace's database ports (the daemon sets it).
     let onWireDatabasePorts = NIOLockedValueBox<(@Sendable (UUID, Set<UInt16>) -> Void)?>(nil)
     /// The names the guests' DNS answers gave an address (the switch's snoop cache).

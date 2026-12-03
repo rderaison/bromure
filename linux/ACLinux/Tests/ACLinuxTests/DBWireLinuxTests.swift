@@ -63,6 +63,41 @@ struct DBWireLinuxTests {
         #expect(told.withLockedValue { $0.last.map { $0.0 == p.id && $0.1.isEmpty } } == true)
     }
 
+    /// main's 84d1164db / e5b142a3b / 6d217bae1 on the Linux MiTM: a session
+    /// registers with the proxy's route registry, and a profile edit that
+    /// changes its credential (not a rename) cuts it.
+    @Test("an edit that changes a database credential cuts the sessions open under it; a rename doesn't")
+    func editCutsOpenSessions() throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let proxy = try MitmProxy(caDirectory: URL(fileURLWithPath: dir + "/mitm", isDirectory: true))
+        let pid = UUID()
+        defer { proxy.clearWorkspacePolicies(pid) }
+        let route = WireDatabaseRoute(endpointID: UUID(), engine: .postgres, displayName: "prod",
+                                      host: "db.example.test", port: 5432, username: "u",
+                                      database: "app", fake: "brm-db-x")
+        proxy.setWireDatabases([route], for: pid)
+        let ctx = proxy.wireProxyContext(profileID: pid, identity: nil)
+        let cuts = NIOLockedValueBox(0)
+        let unregister = ctx.register(route, true) { cuts.withLockedValue { $0 += 1 } }
+        #expect(proxy.wireRegistry.openSessions(for: pid) == 1)
+        var renamed = route; renamed.displayName = "renamed"
+        proxy.setWireDatabases([renamed], for: pid)
+        #expect(cuts.withLockedValue { $0 } == 0, "a rename isn't a new credential")
+        var tightened = renamed; tightened.mode = .readOnly
+        proxy.setWireDatabases([tightened], for: pid)
+        #expect(cuts.withLockedValue { $0 } == 1)
+        #expect(proxy.wireRegistry.openSessions(for: pid) == 0)
+        unregister()
+        // A login on the default database that lands after the default moved
+        // is cut at once.
+        var moved = tightened; moved.database = "other"
+        proxy.setWireDatabases([moved], for: pid)
+        _ = ctx.register(tightened, true) { cuts.withLockedValue { $0 += 1 } }
+        #expect(cuts.withLockedValue { $0 } == 2)
+        #expect(proxy.wireRegistry.openSessions(for: pid) == 0)
+    }
+
     @Test("an e2e proxy dials only its test upstream for a database, and refuses without one")
     func e2eNeverDialsARealDatabase() throws {
         let dir = try shortTempDir()

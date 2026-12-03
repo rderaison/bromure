@@ -132,6 +132,7 @@
     "Sources/AgentCoding/Mitm/DBWire/WireDatabaseRoute.swift",
     "Sources/AgentCoding/Mitm/DBWire/WireIO.swift",
     "Sources/AgentCoding/Mitm/DBWire/WirePlatform.swift",
+    "Sources/AgentCoding/Mitm/DBWire/WireSessionRegistry.swift",
     "Sources/AgentCoding/Mitm/DepiRegistry.swift",
     "Sources/AgentCoding/Mitm/EcosystemTransforms.swift",
     "Sources/AgentCoding/Mitm/EgressConnectionRegistry.swift",
@@ -828,6 +829,18 @@
     {
       "path": "Sources/AgentCoding/FileExplorer.swift",
       "reason": "ui"
+    },
+    {
+      "path": "Sources/AgentCoding/FileDragOut.swift",
+      "reason": "ui: the Files pane's drag-out to the Finder (AppKit file promises)"
+    },
+    {
+      "path": "Sources/AgentCoding/ChunkedDownload.swift",
+      "reason": "the Mac as a client: the Files pane's and send_file card's parallel download from a machine (the Linux host serves the reads)"
+    },
+    {
+      "id": "AgentSessionEngine.static baselineTabs(_: SessionPane?)",
+      "reason": "ui: the pane form of baselineTabs(_:rebooting:); Linux passes its TabsModel and LinuxSessionHost.rebootInProgress"
     },
     {
       "path": "Sources/AgentCoding/KubeDashboard.swift",

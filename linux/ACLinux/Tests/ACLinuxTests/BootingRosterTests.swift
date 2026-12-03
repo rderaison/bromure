@@ -55,5 +55,44 @@ extension DaemonGlobalSuites {
             #expect(host.tabs[id]?.tabs.map(\.windowID) == [nil])
             await d.shutdown()
         }
+
+        /// main's 3f804b8e5: mid in-place reboot the roster is the previous
+        /// tmux server's, so it isn't live and adds nothing to a launch's
+        /// baseline; it is again once the new server writes its roster.
+        @Test func aRebootingWorkspacesRosterIsNotLiveUntilTheNewServerReports() async throws {
+            let dir = try shortTempDir()
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            let (d, _, ddir) = try await DaemonRepairGateTests.daemon()
+            defer { try? FileManager.default.removeItem(atPath: ddir) }
+            let host = LinuxSessionHost(daemon: d, stateDir: dir)
+            let id = UUID()
+            defer { LinuxSessionHost.reboots.withLockedValue { $0.now.remove(id); $0.ended[id] = nil } }
+            let outbox = dir + "/vms/" + id.uuidString.lowercased() + "/outbox"
+            try FileManager.default.createDirectory(atPath: outbox, withIntermediateDirectories: true)
+            let old = "0\t1\tbash\t\t\t\t\t\t\t\t@0\n4\t0\tclaude\t\t\t\t\t\tA\t\t@30\n"
+            try old.write(toFile: outbox + "/tabs.txt", atomically: true, encoding: .utf8)
+            host.updateRoster(id, GuestOutbox.parseRoster(old))
+            #expect(host.tabs[id]?.rosterLive == true && !host.rebootInProgress(for: id))
+            // The guest goes down for a reboot: its tabs stay, not live.
+            LinuxSessionHost.noteRebooting([id])
+            host.updateRoster(id, GuestOutbox.parseRoster(old))
+            #expect(host.rebootInProgress(for: id))
+            #expect(host.tabs[id]?.rosterLive == false)
+            #expect(AgentSessionEngine.baselineTabs(host.tabs[id], rebooting: host.rebootInProgress(for: id)).isEmpty)
+            // The daemon's reboot is done, but the outbox still has the old
+            // server's roster: still not live.
+            LinuxSessionHost.noteRebooting([])
+            host.updateRoster(id, GuestOutbox.parseRoster(old))
+            #expect(host.rebootInProgress(for: id) && host.tabs[id]?.rosterLive == false)
+            // The new server writes its roster.
+            try await Task.sleep(nanoseconds: 20_000_000)
+            let new = "0\t1\tbash\t\t\t\t\t\t\t\t@0\n1\t0\tclaude\t\t\t\t\t\tB\t\t@1\n"
+            try new.write(toFile: outbox + "/tabs.txt", atomically: true, encoding: .utf8)
+            host.updateRoster(id, GuestOutbox.parseRoster(new))
+            #expect(!host.rebootInProgress(for: id))
+            #expect(host.tabs[id]?.rosterLive == true)
+            #expect(AgentSessionEngine.baselineTabs(host.tabs[id], rebooting: false).compactMap(\.windowID) == ["@0", "@1"])
+            await d.shutdown()
+        }
     }
 }

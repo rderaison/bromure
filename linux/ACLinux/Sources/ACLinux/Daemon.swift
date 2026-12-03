@@ -254,7 +254,9 @@ public actor Daemon {
     static let launchHookForTesting = NIOLockedValueBox<(@Sendable (String) async throws -> Void)?>(nil)
     /// Workspaces between a reboot's stop and its boot: a `--rm` one isn't
     /// deleted by that stop (macOS: rebootingProfiles).
-    var rebooting: Set<String> = []
+    var rebooting: Set<String> = [] {
+        didSet { publishRebooting() }
+    }
     /// A workspace whose boot died on filesystem errors: the console's line
     /// (DaemonBootRemedy; also in the workspace list as bootFailure).
     var activeBootFailures: [String: String] = [:]
@@ -273,7 +275,9 @@ public actor Daemon {
     /// is stopped the way asked once it's up (macOS: BootsInFlight's pendingStops).
     var pendingStops: [String: String] = [:]
     /// VMs whose guest said it's going down for a reboot (DaemonGuestReboot).
-    var guestRebootIntents: Set<String> = []
+    var guestRebootIntents: Set<String> = [] {
+        didSet { publishRebooting() }
+    }
     /// Stopped after such a reboot: relaunched once their stop is done.
     var pendingGuestRelaunch: Set<String> = []
     /// Stops the daemon asked for (a client's shutdown, kill, suspend; the

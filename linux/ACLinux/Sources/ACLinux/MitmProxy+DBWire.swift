@@ -12,17 +12,18 @@ import SandboxEngine
 
 extension MitmProxy {
     /// Set the workspace's brokered database servers, and have the switch
-    /// divert their ports to the proxy (empty clears).
-    // @port MitmEngine.setWireDatabases(_: [WireDatabaseRoute], for: UUID) h=dbb2746b5e33e719 @b1189dfc4
+    /// divert their ports to the proxy (empty clears). Open sessions whose
+    /// credential changed or went are cut (`WireSessionRegistry.setRoutes`).
+    // @port MitmEngine.setWireDatabases(_: [WireDatabaseRoute], for: UUID) h=3aa7ab977855cb88 @54d49a7bd
     func setWireDatabases(_ routes: [WireDatabaseRoute], for profileID: UUID) {
-        wireDatabaseRoutes.withLockedValue { $0[profileID] = routes.isEmpty ? nil : routes }
+        wireRegistry.setRoutes(routes, for: profileID)
         let ports = Set(routes.map { UInt16(truncatingIfNeeded: $0.port) })
         onWireDatabasePorts.withLockedValue { $0 }?(profileID, ports)
     }
 
-    // @port MitmEngine.wireDatabases(for: UUID) h=8658d183f9413035 @b1189dfc4
+    // @port MitmEngine.wireDatabases(for: UUID) h=84480877e03102d0 @54d49a7bd
     func wireDatabases(for profileID: UUID) -> [WireDatabaseRoute] {
-        wireDatabaseRoutes.withLockedValue { $0[profileID] ?? [] }
+        wireRegistry.routes(for: profileID)
     }
 
     /// A transparently diverted flow to one of the workspace's database
@@ -74,7 +75,7 @@ extension MitmProxy {
 
     /// The database proxy's view of this engine for one workspace's flow.
     // partial: the destination check is the Linux proxy's (checkDestination: the host's own addresses refused, OpenShell pinning), dialed blocking; an e2e run dials only its test upstream
-    // @port MitmEngine.wireProxyContext(profileID: UUID, identity: OpenShellPolicy.BinaryIdentity?) h=1f07c23505469036 @1ee5613f2
+    // @port MitmEngine.wireProxyContext(profileID: UUID, identity: OpenShellPolicy.BinaryIdentity?) h=e8d88d577d8420ad @54d49a7bd
     func wireProxyContext(profileID: UUID, identity: OpenShellPolicy.BinaryIdentity?) -> WireProxyContext {
         let swapper = self.swapper
         let consent = self.consent
@@ -127,17 +128,24 @@ extension MitmProxy {
                     path: String(oneLine.prefix(500)),
                     statusCode: refusal == nil ? 200 : 403,
                     requestBytes: sql.utf8.count, responseBytes: 0, latencyMs: 0,
-                    swaps: [], leaks: [], bodyStored: body != nil)
+                    swaps: [], leaks: [], bodyStored: body != nil, wire: route.engine.rawValue)
                 store.record(rec, requestBody: body, responseBody: nil)
             },
             emit: { type, data in
                 BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: type, eventData: data)
             },
-            register: { route, cut in
+            register: { [weak self] route, usesDefaultDatabase, cut in
+                // The firewall cuts it when a rule denies its server; the
+                // route registry when its credential changes or goes.
                 let token = EgressConnectionRegistry.shared.register(
                     profileID: profileID, host: route.host, port: route.port, route: "transparent",
                     rule: nil, identity: identity, cut: cut)
-                return { EgressConnectionRegistry.shared.unregister(token) }
+                let unregisterRoute = self?.wireRegistry.register(
+                    profileID: profileID, route: route, usesDefaultDatabase: usesDefaultDatabase, cut: cut) ?? {}
+                return {
+                    EgressConnectionRegistry.shared.unregister(token)
+                    unregisterRoute()
+                }
             })
     }
 

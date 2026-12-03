@@ -14,6 +14,11 @@ final class LinuxSessionHost: AgentSessionHost {
     /// The running workspaces, kept by the daemon as VMs come and go (macOS:
     /// the app's running sessions).
     nonisolated static let running = NIOLockedValueBox<Set<UUID>>([])
+    /// The workspaces mid in-place reboot (the daemon's reboots under way:
+    /// Daemon.publishRebooting), and when each one's last reboot ended. One
+    /// that ended counts until the new tmux server's roster arrives
+    /// (rebootInProgress).
+    nonisolated static let reboots = NIOLockedValueBox<(now: Set<UUID>, ended: [UUID: Date])>(([], [:]))
     /// The workspaces whose guest has stopped answering (Daemon.observeGuestLiveness).
     nonisolated static let unresponsive = NIOLockedValueBox<Set<UUID>>([])
 
@@ -63,8 +68,40 @@ final class LinuxSessionHost: AgentSessionHost {
         }
         for tab in model.tabs { tab.agentStatus = agentStatus[id]?[tab.index] ?? .done }
         model.activeIndex = roster.firstIndex(where: \.active) ?? 0
-        model.rosterLive = true
+        // Mid in-place reboot the roster is the previous tmux server's:
+        // nothing to bind a session to, or judge one by, until the new server
+        // reports (macOS: SessionPane.rebootRequested).
+        model.rosterLive = !rebootInProgress(for: id)
         tabs[id] = model
+    }
+
+    /// The daemon's reboots under way now (a guest going down for one, or
+    /// between its stop and its boot).
+    // @port-skip linux-only: the daemon's side of SessionPane.rebootRequested
+    nonisolated static func noteRebooting(_ ids: Set<UUID>) {
+        reboots.withLockedValue { r in
+            let now = Date()
+            for id in r.now where !ids.contains(id) { r.ended[id] = now }
+            r.now = ids
+        }
+    }
+
+    /// Whether the workspace's guest is mid in-place reboot: the daemon's
+    /// reboot is under way, or done but the new tmux server hasn't written its
+    /// roster yet (the outbox keeps the previous boot's until agentd's next
+    /// publish, every 0.7 s once it runs).
+    // partial: the reboot's end is the first roster written after the daemon's reboot ended (macOS: applyTabList after relaunchVM)
+    // @port ACAppDelegate.rebootInProgress(for: Profile.ID) h=477c46dea6f0565b @54d49a7bd
+    func rebootInProgress(for id: Profile.ID) -> Bool {
+        let (rebooting, ended) = Self.reboots.withLockedValue { ($0.now.contains(id), $0.ended[id]) }
+        if rebooting { return true }
+        guard let ended else { return false }
+        let file = stateDir + "/vms/" + id.uuidString.lowercased() + "/outbox/tabs.txt"
+        guard let m = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date,
+              m > ended, !GuestOutbox.parseRoster(GuestOutbox.read(file) ?? "").isEmpty else { return true }
+        // The new server reported.
+        Self.reboots.withLockedValue { r in if r.ended[id] == ended { r.ended[id] = nil } }
+        return false
     }
 
     /// Bind launching sessions to their tabs, end those whose tab went away,
