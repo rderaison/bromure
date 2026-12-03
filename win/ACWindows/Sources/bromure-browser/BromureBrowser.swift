@@ -40,6 +40,8 @@ struct BromureBrowser: AsyncParsableCommand {
                 Tray.forward(to: running, profile: profile)
                 return
             }
+            // Hyper-V first: every session is a VM (no download for nothing).
+            guard await HyperVCheck.ensure() else { return }
             guard await FirstRun.ensureImage(image) else { return }
             let app = BrowserApp(settings: BrowserSettings.load(), imageDir: image)
             do {
@@ -57,7 +59,7 @@ struct BromureBrowser: AsyncParsableCommand {
     struct UI: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Show the launch picker or a profile's settings.",
                                                         shouldDisplay: false)
-        @Argument(help: "picker or settings")
+        @Argument(help: "picker, settings, devices or hyperv")
         var window: String
         @Option(help: "The profile (by name; default: the one used last).")
         var profile: String?
@@ -73,6 +75,11 @@ struct BromureBrowser: AsyncParsableCommand {
                 // Windows' cameras, microphones and speakers, as the settings list them.
                 let data = try JSONSerialization.data(withJSONObject: ProfileSettingsWindow.devices, options: [.prettyPrinted, .sortedKeys])
                 print(String(decoding: data, as: UTF8.self))
+                return
+            }
+            if window == "hyperv" {
+                // The page Hyper-V's absence shows (BROMURE_TEST_HYPERV=disabled, ...).
+                print(await HyperVCheck.ensure() ? "usable" : "closed")
                 return
             }
             if window == "picker" {

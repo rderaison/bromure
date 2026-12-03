@@ -1,0 +1,20 @@
+/* Hyper-V can't be used (HyperVCheck.swift): the launch picker's band and
+   body (picker.css), then why and what to do. */
+#band { height: 96px; }
+#heading .caption { margin-top: 4px; line-height: 18px; }
+#card { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+#reason { font-weight: 600; }
+#steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; line-height: 19px; }
+#steps code, #detail code {
+  font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; padding: 1px 4px; border-radius: 4px;
+  background: var(--subtle-hover); user-select: all;
+}
+#steps a { color: var(--accent); text-decoration: none; cursor: pointer; }
+#steps a:hover { text-decoration: underline; }
+#detail { word-break: break-word; }
+#note { text-align: center; }
+#note.warn { color: #c42b1c; }
+:root.dark #note.warn { color: #ff99a4; }
+#buttons { display: flex; justify-content: flex-end; gap: 8px; }
+#buttons .btn { min-width: 96px; }
+#buttons [hidden] { display: none; }
