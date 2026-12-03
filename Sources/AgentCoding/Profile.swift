@@ -6961,20 +6961,77 @@ public final class ProfileStore {
                     return s.strip("[]").strip() if s.startswith("[") and s.endswith("]") else None
                 block = open(managed).read().splitlines()
                 owned = [h for h in map(header, block) if h and h.startswith("mcp_servers.")]
-                kept, inside, drop = [], False, False
-                for line in open(cfg).read().splitlines():
-                    if "# >>> bromure-mcp" in line:
+                Q, A, B = chr(34), chr(39), chr(92)
+                def escaped(line, j):
+                    k, n = j - 1, 0
+                    while k >= 0 and line[k] == B:
+                        n, k = n + 1, k - 1
+                    return n % 2 == 1
+                def scan(line, ml):
+                    # The multiline string (basic or literal) still open
+                    # after line, given the one open before it: a
+                    # header-shaped line inside a string is text, never a table.
+                    i, n = 0, len(line)
+                    while i < n:
+                        if ml:
+                            j = line.find(ml, i)
+                            while j >= 0 and ml == Q * 3 and escaped(line, j):
+                                j = line.find(ml, j + 1)
+                            if j < 0:
+                                return ml
+                            # Up to two more quotes end it too (they are content).
+                            i, q, ml = j + 3, ml[0], ""
+                            k = 0
+                            while i < n and line[i] == q and k < 2:
+                                i, k = i + 1, k + 1
+                            continue
+                        c = line[i]
+                        if c == "#":
+                            return ""
+                        if line.startswith(Q * 3, i) or line.startswith(A * 3, i):
+                            ml, i = line[i:i + 3], i + 3
+                            continue
+                        if c in (Q, A):
+                            j = i + 1
+                            while j < n and (line[j] != c or (c == Q and escaped(line, j))):
+                                j += 1
+                            i = j + 1
+                            continue
+                        i += 1
+                    return ml
+                src = open(cfg).read()
+                kept, inside, drop, ml = [], False, False, ""
+                for line in src.splitlines():
+                    # The markers as written: a whole line each (a comment
+                    # or string that mentions one belongs to the user).
+                    if not ml and line.strip() == "# >>> bromure-mcp":
                         inside = True
                     if inside:
-                        inside = "# <<< bromure-mcp" not in line
+                        inside = line.strip() != "# <<< bromure-mcp"
                         continue
-                    h = header(line)
+                    h = None if ml else header(line)
                     if h is not None:
                         drop = any(h == o or h.startswith(o + ".") for o in owned)
+                    ml = scan(line, ml)
                     if not drop:
                         kept.append(line)
                 kept += ["# >>> bromure-mcp"] + block + ["# <<< bromure-mcp"]
-                open(out, "w").write(chr(10).join(kept) + chr(10))
+                text = chr(10).join(kept) + chr(10)
+                # A file that parsed must still parse: else keep it as it was
+                # (exit 1 -- the marker-only sed below runs instead).
+                try:
+                    import tomllib
+                except ImportError:
+                    tomllib = None
+                if tomllib:
+                    try:
+                        tomllib.loads(src)
+                        parsed = True
+                    except Exception:
+                        parsed = False
+                    if parsed:
+                        tomllib.loads(text)
+                open(out, "w").write(text)
             ' "$HOME/.codex/config.toml" /mnt/bromure-meta/mcp/codex.toml "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
                 mv -f "$HOME/.codex/config.toml.tmp.$$" "$HOME/.codex/config.toml"
             elif sed '/# >>> bromure-mcp/,/# <<< bromure-mcp/d' "$HOME/.codex/config.toml" > "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
