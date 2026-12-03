@@ -10,7 +10,7 @@ Idempotent: a checkout already at its tag with the same patch is left alone.
 To change a patch: edit Vendor/<name>, then
   git -C Vendor/<name> diff > patches/<name>.patch
 """
-import hashlib, os, shutil, subprocess
+import hashlib, os, shutil, subprocess, sys
 
 PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VENDOR = os.path.join(PKG, "Vendor")
@@ -37,16 +37,24 @@ DEPS = [
 ]
 
 
-def git(*a, cwd=None):
-    return subprocess.run(["git", "-c", "core.symlinks=false", "-c", "core.autocrlf=false",
-                           "-c", "advice.detachedHead=false", *a],
-                          cwd=cwd, check=True, capture_output=True, text=True).stdout
+def git(*a, cwd=None, input=None):
+    r = subprocess.run(["git", "-c", "core.symlinks=false", "-c", "core.autocrlf=false",
+                        "-c", "advice.detachedHead=false", *a],
+                       cwd=cwd, capture_output=True, input=input)
+    if r.returncode:
+        sys.exit(f"git {' '.join(a)} failed (in {cwd or os.getcwd()}):\n{r.stderr.decode(errors='replace')}")
+    return r.stdout.decode(errors="replace")
+
+
+def lf(path):
+    """A patch's bytes with LF line ends (as in the index)."""
+    return open(path, "rb").read().replace(b"\r\n", b"\n")
 
 
 for name, url, tag, post in DEPS:
     dest = os.path.join(VENDOR, name)
     patch = os.path.join(PKG, "patches", name + ".patch")
-    digest = hashlib.sha256(open(patch, "rb").read()).hexdigest() if os.path.exists(patch) else "none"
+    digest = hashlib.sha256(lf(patch)).hexdigest() if os.path.exists(patch) else "none"
     stamp = os.path.join(dest, ".bromure-vendor")
     want = f"{tag} {digest}\n"
     if os.path.exists(stamp) and open(stamp).read() == want:
@@ -60,7 +68,10 @@ for name, url, tag, post in DEPS:
         git("clean", "-qfdx", cwd=dest)
     git("config", "core.autocrlf", "false", cwd=dest)
     if digest != "none":
-        git("apply", "--whitespace=nowarn", patch, cwd=dest)
+        # With LF line ends: a checkout made with core.autocrlf (Git for
+        # Windows' default) has the patch in CRLF, which git apply rejects.
+        git("apply", "--whitespace=nowarn", "-", cwd=dest,
+            input=lf(patch))
     if post:
         post(dest)
     open(stamp, "w").write(want)

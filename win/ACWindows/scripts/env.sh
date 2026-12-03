@@ -5,6 +5,12 @@
 #   SWIFT_ROOT   %LOCALAPPDATA%\Programs\Swift (winget Swift.Toolchain)
 #   VCToolsInstallDir  an MSVC with include\vcruntime.h and lib\x64\msvcrt.lib
 #                      (Visual Studio's, or scripts/fetch-msvc-crt.py's)
+#   WINDOWS_KITS a Windows Kits\10 (default: the installed SDK's; or
+#                scripts/fetch-windows-sdk.py's)
+#   BROMURE_TOOLS a scripts/setup-windows-agent.sh tools folder: its tools.env first
+if [ -n "${BROMURE_TOOLS:-}" ] && [ -f "$(cygpath -u "$BROMURE_TOOLS")/tools.env" ]; then
+  . "$(cygpath -u "$BROMURE_TOOLS")/tools.env"
+fi
 _win() { cygpath -w "$1"; }
 : "${SWIFT_ROOT:=$(cygpath -u "$LOCALAPPDATA")/Programs/Swift}"
 _tc=$(ls -d "$SWIFT_ROOT"/Toolchains/*/ 2>/dev/null | sort -V | tail -1)
@@ -14,7 +20,8 @@ _pl=$(ls -d "$SWIFT_ROOT"/Platforms/*/ 2>/dev/null | sort -V | tail -1)
 export PATH="${_tc}usr/bin:${_rt}usr/bin:$PATH"
 export SDKROOT="$(_win "${_pl}Windows.platform/Developer/SDKs/Windows.sdk")\\"
 
-_kits="/c/Program Files (x86)/Windows Kits/10"
+_kits="${WINDOWS_KITS:+$(cygpath -u "$WINDOWS_KITS")}"
+: "${_kits:=/c/Program Files (x86)/Windows Kits/10}"
 _sdkv=$(ls "$_kits/Include" 2>/dev/null | grep -E '^10\.' | sort -V | tail -1)
 [ -n "$_sdkv" ] || { echo "no Windows SDK under $_kits" >&2; return 1; }
 if [ -z "${VCToolsInstallDir:-}" ]; then
@@ -37,3 +44,15 @@ export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.symlinks GIT_CONFIG_VALUE_0=fals
 # The native build system: Swift Build's C compiles look for Visual Studio
 # themselves and ignore INCLUDE. lld: Git Bash's /usr/bin/link shadows MSVC's.
 SWIFT_BUILD_FLAGS=(--build-system native -Xswiftc -use-ld=lld)
+# A Windows SDK that isn't installed (WINDOWS_KITS: fetch-windows-sdk.py's):
+# Swift finds the UCRT and the SDK, for its ucrt/WinSDK modules, only in the
+# registry, unless told; the manifests' compiles too (SWIFT_MANIFEST_FLAGS,
+# for `swift package` as well).
+SWIFT_MANIFEST_FLAGS=()
+if [ -n "${WINDOWS_KITS:-}" ]; then
+  for _f in -windows-sdk-root "$(_win "$_kits")" -windows-sdk-version "$_sdkv" -visualc-tools-root "$(_win "$_vcu")"; do
+    SWIFT_MANIFEST_FLAGS+=(-Xbuild-tools-swiftc "$_f")
+    SWIFT_BUILD_FLAGS+=(-Xswiftc "$_f")
+  done
+  SWIFT_BUILD_FLAGS+=("${SWIFT_MANIFEST_FLAGS[@]}")
+fi

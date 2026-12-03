@@ -46,9 +46,12 @@ if [ "$(git -C "$SRC/virglrenderer" rev-parse HEAD 2>/dev/null)" = "$VIRGL_REV" 
   git -C "$SRC/virglrenderer" checkout -q -- .  # back to the pinned tree: the patches go on again
 fi
 checkout "$SRC/virglrenderer" "$VIRGL_REPO" "$VIRGL_REV"
+# With LF line ends: a checkout made with core.autocrlf (Git for Windows'
+# default) has them in CRLF, which git apply rejects (.gitattributes keeps
+# them LF, for checkouts made since).
 for p in "$PKG"/patches/virglrenderer/*.patch; do
-  git -C "$SRC/virglrenderer" apply --check "$p"
-  git -C "$SRC/virglrenderer" apply "$p"
+  tr -d '\r' < "$p" | git -C "$SRC/virglrenderer" apply --check -
+  tr -d '\r' < "$p" | git -C "$SRC/virglrenderer" apply -
 done
 # Hardware video decoding: its Windows backend (003-video-windows.patch builds it).
 cp "$PKG/gpu-worker/virgl_video_mf.c" "$SRC/virglrenderer/src/vrend/virgl_video_mf.c"
