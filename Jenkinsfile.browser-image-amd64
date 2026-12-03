@@ -32,15 +32,15 @@
 //                the catalog, the origin and CDN smoke tests, and only then
 //                the previous image's deletion.
 //
-// The agent (label linux-kvm-amd64), set up once, as Jenkinsfile.image-amd64's
-// (see its header: /dev/kvm, Docker, node 20+), and then, as root, from a
-// checkout:
-//     sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh <agent user>
+// The agent (label linux-kvm-amd64), as Jenkinsfile.image-amd64's (see its
+// header: /dev/kvm, Docker, node 20+), and passwordless sudo for the agent's
+// account: the Agent setup stage runs
+//     sudo -n bash win/ACWindows/scripts/setup-browser-image-agent.sh <agent user>
 //   which installs qemu-utils (qemu-img, the VHDX) and qemu-system-x86 (the
-//   boot check), and creates /opt/bromure-browser-image-ci with its AppArmor
-//   profile: this job's own unpack of the .deb, so it never races
-//   Jenkinsfile.image-amd64's /opt/bromure-image-ci on the same agent.
-//   The Build and Preflight stages check all of it, and name the script if not.
+//   boot check) when missing, and creates /opt/bromure-browser-image-ci with
+//   its AppArmor profile: this job's own unpack of the .deb, so it never races
+//   Jenkinsfile.image-amd64's /opt/bromure-image-ci on the same agent. Without
+//   sudo, run that once as root by hand, and the stage only checks.
 //   - ~40 GB free in the workspace (the raw disk, the VHDX, its staging).
 // Credentials (Publish only): DO_SPACES_KEY / DO_SPACES_SECRET, and
 // SPARKLE_PRIVATE_KEY (signs the catalog; the app refuses an unsigned one).
@@ -110,6 +110,26 @@ pipeline {
                     c=$(git rev-parse --short=8 HEAD)
                     printf 'BROMURE_BUILD_VERSION=%s\\nBROMURE_BUILD_COMMIT=%s\\n' "$v" "$c" > image-ci/version.env
                     cat image-ci/version.env
+                '''
+            }
+        }
+
+        stage('Agent setup') {
+            steps {
+                // qemu, CI_ROOT and its AppArmor profile (the header): through
+                // sudo when the account has it, else checked only.
+                sh '''
+                    set -eu
+                    me=$(id -un)
+                    if sudo -n true 2>/dev/null; then
+                        sudo -n bash win/ACWindows/scripts/setup-browser-image-agent.sh "$me"
+                    else
+                        echo "no passwordless sudo for $me: checking the agent was set up by hand"
+                        for t in qemu-img qemu-system-x86_64; do
+                            command -v "$t" >/dev/null || { echo "missing $t: once, as root, bash win/ACWindows/scripts/setup-browser-image-agent.sh $me"; exit 1; }
+                        done
+                        [ -d "$CI_ROOT" ] && [ -w "$CI_ROOT" ] || { echo "$CI_ROOT must exist and be $me's: once, as root, bash win/ACWindows/scripts/setup-browser-image-agent.sh $me"; exit 1; }
+                    fi
                 '''
             }
         }
