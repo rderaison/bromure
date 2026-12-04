@@ -20,7 +20,9 @@ export function isRealText(text: string, files: readonly File[]): boolean {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   if (!lines.length) return false;
   if (lines.length === 1 && LONE_URL.test(lines[0])) return false;
-  if (lines.every(l => /^file:\S*$/i.test(l))) return false;
+  // GNOME's file-manager copy puts "copy" (or "cut") before its file URLs.
+  const uris = /^(copy|cut)$/i.test(lines[0]) && lines.length > 1 ? lines.slice(1) : lines;
+  if (uris.every(l => /^file:\S*$/i.test(l))) return false;
   const names = files.map(f => f.name).filter(Boolean);
   const isName = (l: string) => names.some(n => l === n || l.endsWith('/' + n) || l.endsWith('\\' + n));
   if (names.length && lines.every(isName)) return false;

@@ -12,6 +12,7 @@ describe('pasting into a chat composer', () => {
     const f = pastedFiles(clip([png()]));
     expect(f?.map(x => x.name)).toEqual(['pasted-image.png']);
     expect(f?.[0].type).toBe('image/png');
+    expect(f?.[0].size).toBe(4);
   });
 
   it('names a JPEG pasted-image.jpg', () => {
@@ -35,6 +36,7 @@ describe('pasting into a chat composer', () => {
     expect(pastedFiles(clip([shot, pdf], 'Screenshot 1.png\nspec.pdf'))?.map(f => f.name)).toEqual(['Screenshot 1.png', 'spec.pdf']);
     expect(pastedFiles(clip([pdf], '/home/me/docs/spec.pdf'))).toHaveLength(1);
     expect(pastedFiles(clip([shot, pdf], 'file:///a/Screenshot%201.png\nfile:///a/spec.pdf'))).toHaveLength(2);
+    expect(pastedFiles(clip([pdf], 'copy\nfile:///a/spec.pdf'))).toHaveLength(1);
   });
 
   it('leaves a plain text paste alone', () => {
