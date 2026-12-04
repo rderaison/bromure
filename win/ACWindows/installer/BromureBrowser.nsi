@@ -11,7 +11,7 @@
 ; allows the account, in one click, as an administrator only then. The
 ; browser image isn't in the installer: the app downloads it on its first
 ; run. Profiles and the image, in %LOCALAPPDATA%\bromure, stay through an
-; update and an uninstall.
+; update; the uninstaller asks whether they go too (a silent one keeps them).
 
 Unicode true
 ManifestDPIAware true
@@ -164,6 +164,21 @@ Section "Uninstall"
     ${EndIf}
   ${EndIf}
   DeleteRegKey HKCU "${UNINSTKEY}"
-  ; Profiles, kept browsing data and the browser image stay in each user's
-  ; %LOCALAPPDATA%\bromure (as macOS keeps ~/Library/Application Support/Bromure).
+  ; Profiles, kept browsing data and the browser image, in this user's
+  ; %LOCALAPPDATA%\bromure: kept unless the user says otherwise (silent: kept).
+  ; Only Bromure Web's own: the folder may hold others' (Agentic Coding's AC).
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete Bromure Web's browser image, profiles and settings?$\r$\n$\r$\nProfiles keep your saved logins and browsing data. Files in Downloads\Bromure stay." /SD IDNO IDNO keep_data
+    StrCpy $0 "$LOCALAPPDATA\bromure"
+    RMDir /r "$0\browser-image"
+    RMDir /r "$0\browser-image.download"
+    RMDir /r "$0\browser-image.personalize"
+    RMDir /r "$0\profiles"
+    RMDir /r "$0\s"
+    RMDir /r "$0\logs"
+    RMDir /r "$0\webview"
+    RMDir /r "$0\models"
+    Delete "$0\settings.json"
+    Delete "$0\browser-amd64-img-catalog.json"
+    RMDir "$0"  ; only when nothing else is left in it
+  keep_data:
 SectionEnd
