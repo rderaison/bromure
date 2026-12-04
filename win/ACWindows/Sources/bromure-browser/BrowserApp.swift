@@ -143,7 +143,7 @@ final class BrowserApp: @unchecked Sendable {
             Task {
                 defer { self.release() }
                 do { try await self.openWindow(profile: self.profile(named: name)) } catch {
-                    FirstRun.message("Bromure couldn't open a window:\n\n\(error)")
+                    FirstRun.message("Bromure Web couldn't open a window:\n\n\(error)")
                 }
             }
             return true
@@ -197,7 +197,7 @@ final class BrowserApp: @unchecked Sendable {
         var wanted = options(for: profile, warm: false)
         if let url { wanted.url = url }
         let (spare, n) = try lock.withLock { () -> (BrowserSession?, Int) in
-            guard !ended else { throw ValidationErrorText("Bromure is quitting") }
+            guard !ended else { throw ValidationErrorText("Bromure Web is quitting") }
             windows += 1
             guard let w = warm, w.options.hardwareMatches(wanted) else { return (nil, windows) }
             warm = nil
@@ -218,7 +218,7 @@ final class BrowserApp: @unchecked Sendable {
             s.log("window \(n) (\(profile.name)): a fresh VM")
         }
         let o = s.options
-        let window = BrowserWindow(session: s, title: profile.name + " - Bromure", width: o.width, height: o.height) { [weak self] in
+        let window = BrowserWindow(session: s, title: profile.name + " - Bromure Web", width: o.width, height: o.height) { [weak self] in
             Task { await self?.closed(s) }
         }
         // Ctrl+N: the chooser, this profile preselected (as macOS's Cmd+N).
@@ -284,7 +284,7 @@ final class BrowserApp: @unchecked Sendable {
         // Last: settingsChosen finds them from the end.
         items += [.separator,
                   .init(title: "Automation server (127.0.0.1:\(settings.automationPort ?? 9222))", checked: settings.automation == true),
-                  .init(title: "Check for updates"), .init(title: "Quit Bromure")]
+                  .init(title: "Check for updates"), .init(title: "Quit Bromure Web")]
         return items
     }
 
@@ -345,7 +345,7 @@ final class BrowserApp: @unchecked Sendable {
                 Task {
                     defer { self.release() }
                     do { try await self.openWindow(profile: p) } catch {
-                        FirstRun.message("Bromure couldn't open a window:\n\n\(error)")
+                        FirstRun.message("Bromure Web couldn't open a window:\n\n\(error)")
                     }
                 }
             } else {
@@ -510,22 +510,22 @@ final class BrowserApp: @unchecked Sendable {
         defer { lock.withLock { updating = false } }
         do {
             guard let current = Updater.installedVersion else {
-                if asked { FirstRun.message("This copy of Bromure isn't installed, so it doesn't update.", icon: MB_ICONINFORMATION) }
+                if asked { FirstRun.message("This copy of Bromure Web isn't installed, so it doesn't update.", icon: MB_ICONINFORMATION) }
                 return
             }
             guard let r = try await Updater.check(current: current) else {
-                if asked { FirstRun.message("Bromure \(current) is up to date.", icon: MB_ICONINFORMATION) }
+                if asked { FirstRun.message("Bromure Web \(current) is up to date.", icon: MB_ICONINFORMATION) }
                 return
             }
-            let t = Array("Bromure".utf16) + [0]
-            let q = Array("Bromure \(r.version) is available (you have \(current)). Install it now?\n\nYour windows close; Bromure opens again after.".utf16) + [0]
+            let t = Array("Bromure Web".utf16) + [0]
+            let q = Array("Bromure Web \(r.version) is available (you have \(current)). Install it now?\n\nYour windows close; Bromure Web opens again after.".utf16) + [0]
             guard MessageBoxW(nil, q, t, UINT(MB_OKCANCEL | MB_ICONQUESTION)) == IDOK else { return }
             guard hold() else { return }
             defer { release() }
             let setup = try await Updater.download(r, own: CommandLine.arguments[0])
             if Updater.install(setup) { quit() } else { FirstRun.message("The update's installer didn't start.") }
         } catch {
-            if asked { FirstRun.message("Bromure couldn't update:\n\n\(error)") }
+            if asked { FirstRun.message("Bromure Web couldn't update:\n\n\(error)") }
         }
     }
 

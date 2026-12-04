@@ -106,7 +106,7 @@ enum HyperVCheck {
                 let first = lock.withLock { () -> Bool in defer { finished = true }; return !finished }
                 if first { done.resume(returning: ok) }
             }
-            let window = WebWindow(.init(title: "Bromure", page: "hyperv.html", width: 460, height: 560,
+            let window = WebWindow(.init(title: "Bromure Web", page: "hyperv.html", width: 460, height: 560,
                                          resizable: false, captionless: true))
             func send(_ w: WebWindow, _ d: Diagnosis) {
                 w.send(["type": "init", "problem": d.problem.rawValue, "detail": d.detail, "account": account,

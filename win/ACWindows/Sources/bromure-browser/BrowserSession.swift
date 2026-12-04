@@ -211,7 +211,7 @@ final class BrowserSession: @unchecked Sendable {
         try cp.start(runDir: options.runDir)
         passkeys = pk
         // Session Recording: the guest's trace agent (on only for a profile that records).
-        let rec = SessionRecording(title: options.profile?.name ?? "Bromure", log: { [weak self] in self?.log($0) })
+        let rec = SessionRecording(title: options.profile?.name ?? "Bromure Web", log: { [weak self] in self?.log($0) })
         let tp = rec.port()
         try tp.start(runDir: options.runDir)
         recording = rec

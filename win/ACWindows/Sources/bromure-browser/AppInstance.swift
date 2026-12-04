@@ -68,7 +68,7 @@ final class AppInstance: @unchecked Sendable {
             return DefWindowProcW(h, msg, wp, lp)
         }
         cls.withUnsafeBufferPointer { wc.lpszClassName = $0.baseAddress; _ = RegisterClassExW(&wc) }
-        let title = Array("Bromure".utf16) + [0]
+        let title = Array("Bromure Web".utf16) + [0]
         // A hidden top-level window (not message-only: a second instance finds it).
         guard let h = CreateWindowExW(DWORD(WS_EX_TOOLWINDOW), cls, title, DWORD(WS_POPUP), 0, 0, 0, 0, nil, nil,
                                       GetModuleHandleW(nil), nil) else { return }
@@ -117,7 +117,7 @@ final class AppInstance: @unchecked Sendable {
         nid.uCallbackMessage = Self.callbackMessage
         nid.hIcon = icon
         withUnsafeMutableBytes(of: &nid.szTip) { p in
-            let tip = Array("Bromure".utf16)
+            let tip = Array("Bromure Web".utf16)
             for (i, c) in tip.enumerated() { p.storeBytes(of: c, toByteOffset: i * 2, as: UInt16.self) }
         }
         return nid

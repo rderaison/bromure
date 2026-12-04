@@ -8,7 +8,7 @@ import WinSDK
 /// stages, what went wrong), or an error worth a message (a GUI program has
 /// no console to print it to).
 enum FirstRun {
-    static func message(_ text: String, title: String = "Bromure", icon: Int32 = MB_ICONERROR) {
+    static func message(_ text: String, title: String = "Bromure Web", icon: Int32 = MB_ICONERROR) {
         let t = Array(title.utf16) + [0], m = Array(text.utf16) + [0]
         MessageBoxW(nil, m, t, UINT(MB_OK) | UINT(icon))
     }
@@ -50,7 +50,7 @@ enum FirstRun {
     private final class Setup: @unchecked Sendable {
         let dir: String
         let preview: String?
-        private let window = WebWindow(.init(title: "Bromure", page: "setup.html", width: 720, height: 460,
+        private let window = WebWindow(.init(title: "Bromure Web", page: "setup.html", width: 720, height: 460,
                                              resizable: false, captionless: true))
         private let lock = NSLock()
         private var finished = false
@@ -142,7 +142,7 @@ enum FirstRun {
                         }
                     }
                     stage = "launch"
-                    advance(1, stage: stage, "Starting Bromure…")
+                    advance(1, stage: stage, "Starting Bromure Web…")
                     finish(true)
                     window.close()
                 } catch {

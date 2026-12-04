@@ -855,7 +855,7 @@ final class EdgeChrome {
         let window = frame
         background({ link.printPDF(tab.id) }) { pdf in
             guard let pdf else {
-                let t = Array("Bromure".utf16) + [0]
+                let t = Array("Bromure Web".utf16) + [0]
                 let m = Array("This page couldn't be printed (printing may be off for this profile).".utf16) + [0]
                 MessageBoxW(window, m, t, UINT(MB_OK | MB_ICONINFORMATION))
                 return
@@ -908,7 +908,7 @@ final class EdgeChrome {
         let a = tabs.first(where: \.active)
         var parts = a.map { [$0.title.isEmpty ? $0.url : $0.title] } ?? []
         if let profile { parts.append(profile.name) }
-        parts.append("Bromure")
+        parts.append("Bromure Web")
         onTitle?(parts.joined(separator: " - "))
     }
 

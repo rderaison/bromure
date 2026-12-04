@@ -95,7 +95,7 @@ final class SessionRecording: @unchecked Sendable {
         let events = all
         guard !events.isEmpty, let data = try? JSONSerialization.data(withJSONObject: events, options: [.prettyPrinted, .sortedKeys]) else { return false }
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        var file = Array("Bromure recording \(stamp).json".utf16) + [WCHAR](repeating: 0, count: 1024)
+        var file = Array("Bromure Web recording \(stamp).json".utf16) + [WCHAR](repeating: 0, count: 1024)
         let filter = Array("JSON (*.json)".utf16) + [0] + Array("*.json".utf16) + [0, 0]
         let ext = Array("json".utf16) + [0]
         let ok = filter.withUnsafeBufferPointer { f in
@@ -130,7 +130,7 @@ final class SessionRecording: @unchecked Sendable {
         viewer?.close()
         let n = count
         guard n > 0 else { return }
-        let t = Array("Bromure".utf16) + [0]
+        let t = Array("Bromure Web".utf16) + [0]
         let q = Array("This session recorded \(n) request\(n == 1 ? "" : "s"). Save the recording?\n\nIt is discarded otherwise.".utf16) + [0]
         if MessageBoxW(nil, q, t, UINT(MB_YESNO | MB_ICONQUESTION)) == IDYES { save(owner: nil) }
         clear()

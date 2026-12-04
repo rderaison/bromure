@@ -13,7 +13,7 @@ const CASES = {
     steps: [
       ["Select ", h("b", {}, "Turn on Hyper-V"), " below and approve Windows' prompt. It takes a minute or two."],
       ["Restart your PC when it asks."],
-      ["Open Bromure again."],
+      ["Open Bromure Web again."],
     ],
     detail: ["Prefer doing it yourself? Open ", link("features", "Windows Features"),
              ", tick Hyper-V, select OK and restart. Or, in PowerShell as administrator: ", code(m.command)],
@@ -35,7 +35,7 @@ const CASES = {
       ["Select ", h("b", {}, "Allow my account"), " below and approve Windows' prompt. It adds ", code(m.account),
        " to the Hyper-V Administrators group."],
       ["Sign out of Windows and back in (the change applies at sign-in)."],
-      ["Open Bromure again."],
+      ["Open Bromure Web again."],
     ],
     detail: ["In PowerShell as administrator: ", code(m.command)],
     primary: { label: "Allow my account", action: "fix" },
@@ -46,7 +46,7 @@ const CASES = {
       ["Open ", link("recovery", "Recovery options"), ", select ", h("b", {}, "Restart now"), " under Advanced startup, then ",
        h("b", {}, "Troubleshoot › Advanced options › UEFI Firmware Settings"), "."],
       ["In the firmware settings, turn on Intel VT-x (Intel Virtualization Technology) or AMD-V (SVM Mode), then save and exit."],
-      ["Back in Windows, open Bromure again. If Hyper-V isn't turned on yet, Bromure will help with that next."],
+      ["Back in Windows, open Bromure Web again. If Hyper-V isn't turned on yet, Bromure Web will help with that next."],
     ],
     detail: ["The setting's name and place depend on your PC's maker; its manual or support site has them."],
     secondary: { label: "Recovery options", open: "recovery" },
@@ -54,16 +54,16 @@ const CASES = {
   home: () => ({
     reason: "Hyper-V isn't part of Windows Home.",
     steps: [
-      ["Bromure needs Windows 11 Pro, Education or Enterprise, which include Hyper-V."],
+      ["Bromure Web needs Windows 11 Pro, Education or Enterprise, which include Hyper-V."],
       ["To upgrade, open ", link("activation", "Activation"), " in Settings and choose ", h("b", {}, "Upgrade your edition of Windows"), "."],
     ],
     detail: ["", link("learn", "About Hyper-V on Windows"), ""],
     secondary: { label: "Activation", open: "activation" },
   }),
   other: (m) => ({
-    reason: "Hyper-V is there, but it didn't answer Bromure.",
+    reason: "Hyper-V is there, but it didn't answer Bromure Web.",
     steps: [
-      ["Restart your PC, then open Bromure again."],
+      ["Restart your PC, then open Bromure Web again."],
       ["If it keeps happening, check that Hyper-V is turned on in ", link("features", "Windows Features"), "."],
     ],
     detail: ["Windows said: ", code(m.detail || "no details")],

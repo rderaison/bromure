@@ -115,7 +115,7 @@ enum Updater {
     /// signed `own` (this program).
     static func verifyPublisher(_ installer: String, own: String) throws {
         guard let mine = signer(own) else {
-            throw Failure(description: "this copy of Bromure isn't signed, so it can't check an update's publisher")
+            throw Failure(description: "this copy of Bromure Web isn't signed, so it can't check an update's publisher")
         }
         guard let theirs = signer(installer) else { throw Failure(description: "the update isn't signed") }
         guard theirs == mine else { throw Failure(description: "the update is signed by another publisher (\(theirs))") }

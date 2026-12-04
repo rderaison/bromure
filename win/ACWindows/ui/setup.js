@@ -37,7 +37,7 @@ function welcome() {
   stage = null;
   rail();
   head("Welcome", "Browse without leaving a trace",
-    "Bromure opens every window in its own throwaway Linux VM. Close it, and everything it touched is gone.");
+    "Bromure Web opens every window in its own throwaway Linux VM. Close it, and everything it touched is gone.");
   const feature = (g, name, about) => h("div.feature", h("div.glyph", icon(g)),
     h("div", h("div.name", name), h("div.about", about)));
   pane("welcome", [
@@ -51,7 +51,7 @@ function welcome() {
 function progress(m) {
   if (stage !== m.stage || shown !== "progress") { stage = m.stage; rail(); }
   if (shown !== "progress") {
-    head("First-time setup", "Setting up Bromure",
+    head("First-time setup", "Setting up Bromure Web",
       "Downloading the Linux and Chromium image and personalizing it for this PC. This only happens once.");
     pane("progress", [
       h("div", { id: "percent" }, h("span", { id: "num" }, "0"), h("small", "%")),
@@ -98,7 +98,7 @@ async function quit() {
   if (shown === "progress") {
     asking = true;
     const stop = await dialog({
-      title: "Stop the download?", body: "Bromure needs its browser image to open. The download starts over next time.",
+      title: "Stop the download?", body: "Bromure Web needs its browser image to open. The download starts over next time.",
       buttons: [{ label: "Keep downloading", accent: true, value: false }, { label: "Stop and quit", value: true }, ],
     });
     asking = false;

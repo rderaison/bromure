@@ -10,7 +10,7 @@ import WinSDK
 /// belong), `send` posts to it from anywhere.
 final class WebWindow: @unchecked Sendable {
     struct Options {
-        var title = "Bromure"
+        var title = "Bromure Web"
         var page: String
         /// Client size, in DIPs.
         var width: Int32 = 900

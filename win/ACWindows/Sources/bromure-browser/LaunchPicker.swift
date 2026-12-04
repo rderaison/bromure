@@ -54,7 +54,7 @@ final class LaunchPicker: @unchecked Sendable {
         self.store = store
         self.host = host
         self.completion = completion
-        window = WebWindow(.init(title: "Bromure", page: "picker.html", width: 400, height: 470, resizable: false, captionless: true))
+        window = WebWindow(.init(title: "Bromure Web", page: "picker.html", width: 400, height: 470, resizable: false, captionless: true))
         window.onMessage = { [weak self] w, m in self?.handle(w, m) }
         window.onClose = { [weak self] in self?.finish(nil) }
         let profiles = store.all()

@@ -602,7 +602,7 @@ function privacy() {
     card("AI Phishing Detection", "Analyzes pages with an AI model to catch scams and phishing before you act on them. When enabled, the page’s URL, visible text, and form structure are sent to a Bromure analysis server for scoring — data leaves the local VM.",
       toggle("settings.phishingWarning", { onset: phishingToggle }), { badge: "Beta", glyph: 0xE7BA }),
     toggleCard("Block Screen Capture", "Hides this browser window from screenshots, screen recordings, and screen sharing apps like Teams or Zoom.", "settings.blockScreenCapture", { glyph: 0xE7B3 }),
-    toggleCard("Send Link to Other Session", "Adds a right-click menu option to send a web page link to another Bromure profile.", "settings.enableLinkSender", { glyph: 0xE71B }),
+    toggleCard("Send Link to Other Session", "Adds a right-click menu option to send a web page link to another Bromure Web profile.", "settings.enableLinkSender", { glyph: 0xE71B }),
     card("User Agent", "How this browser identifies itself to websites. New profiles present as Chrome on Windows; a macOS or Windows identity also gets matching client hints. Leave blank to use Bromure’s Linux Chrome user agent.",
       combo([{ value: "?", label: "Presets" }, { sep: true }, ...presets], "?", (v) => {
         st().userAgent = v === "mac" ? S.env.macUserAgent : v === "win" ? S.env.windowsUserAgent : v === "" ? "" : ua;
@@ -625,9 +625,9 @@ async function phishingToggle(on) {
   if (!S.env.phishingConsentAccepted) {
     const bullet = (g, t, x) => h("div.b", icon(g), h("div", h("div.body-strong", t), h("div.secondary", x)));
     const v = await dialog({ title: "AI Phishing Detection", wide: true, body: h("div", { style: { display: "flex", flexDirection: "column", gap: "14px" } },
-      h("div.secondary", "Bromure can analyze pages with a large language model to flag scams and phishing attempts before you fall for them."),
+      h("div.secondary", "Bromure Web can analyze pages with a large language model to flag scams and phishing attempts before you fall for them."),
       h("div.bullets",
-        bullet(0xE724, "What gets sent", "When a page looks suspicious, Bromure sends the URL, the page’s visible text, form structure, and detected warning signals (e.g. look-alike domains, credential prompts) to the analysis server."),
+        bullet(0xE724, "What gets sent", "When a page looks suspicious, Bromure Web sends the URL, the page’s visible text, form structure, and detected warning signals (e.g. look-alike domains, credential prompts) to the analysis server."),
         bullet(0xE774, "Where it goes", `Requests go to ${S.env.phishingHost}, operated by Bromure. This is a third-party server from the browser’s perspective — data leaves the local VM.`),
         bullet(0xE81C, "Retention", "Analysis requests may be logged for abuse prevention and model improvement. Don’t enable this on profiles that browse highly sensitive content."),
         bullet(0xE8D7, "Your choice", "You can turn this off at any time in Profile Settings → Privacy & Safety. It is disabled by default on every new profile.")),
@@ -772,7 +772,7 @@ async function vpnMode(v) {
   const s = st();
   if (v === "cloudflareWarp" && !S.env.warpEULAAccepted) {
     const body = h("div", { style: { display: "flex", flexDirection: "column", gap: "12px" } },
-      h("div.secondary", "Bromure can route your VM traffic through Cloudflare’s encrypted WARP network for additional privacy and security."),
+      h("div.secondary", "Bromure Web can route your VM traffic through Cloudflare’s encrypted WARP network for additional privacy and security."),
       h("div.eula", S.env.warpEULA || ""),
       h("div.caption.secondary", "By clicking Accept, you agree to the Cloudflare Application Terms of Service and Privacy Policy."));
     const ok = await dialog({ title: "Cloudflare WARP", body, wide: true, buttons: [{ label: "Accept", accent: true, value: true }, { label: "Decline", value: false }] });
@@ -837,7 +837,7 @@ function advanced() {
   if (f.automation) {
     out.push(toggleCard("Allow Automation", "Let external tools (Claude Code, Puppeteer, Playwright) create browser sessions and control this profile remotely. When turned off, this profile is hidden from the automation API.", "settings.allowAutomation", { glyph: 0xE943 }));
     if (s.allowAutomation && !S.env.automationEnabled)
-      out.push(infobar("warning", "The automation server is currently off. Turn it on from Bromure’s icon in the notification area (Automation server)."));
+      out.push(infobar("warning", "The automation server is currently off. Turn it on from a browser window’s “...” menu (Automation server)."));
   }
   if (f.recording) {
     const levels = [[0, "Disabled"], [1, "Basic — URLs only"], [2, "Headers — URLs + headers + POST data"], [3, "Full — URLs + headers + response bodies"]];

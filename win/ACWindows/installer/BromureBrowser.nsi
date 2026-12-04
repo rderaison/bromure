@@ -22,7 +22,7 @@ SetCompressor /SOLID lzma
   !define VERSION "0.0.0"
 !endif
 
-!define APPNAME "Bromure"
+!define APPNAME "Bromure Web"
 !define EXE "bromure-browser.exe"
 ; Windows separators, and "*" (makensis on Windows finds nothing for "/*.*").
 !define DISTDIR "..\dist\bromure-browser-x64"
@@ -31,7 +31,8 @@ SetCompressor /SOLID lzma
 Name "${APPNAME}"
 OutFile "../dist/BromureBrowser-${VERSION}-x64-setup.exe"
 ; A fixed folder, no directory page: the uninstaller removes it whole.
-InstallDir "$LOCALAPPDATA\Programs\${APPNAME}"
+; (The folder keeps the name it had first: updates install over it.)
+InstallDir "$LOCALAPPDATA\Programs\Bromure"
 BrandingText "${APPNAME} ${VERSION}"
 
 VIProductVersion "${VERSION}.0"
@@ -59,9 +60,9 @@ VIAddVersionKey "LegalCopyright" "Bromure"
 !define MUI_ICON "../assets/bromure.ico"
 !define MUI_UNICON "../assets/bromure.ico"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_TEXT "Bromure is installed. Open it from the Start menu.$\r$\n$\r$\nIts first start downloads the browser image (once), and checks that Hyper-V is ready."
+!define MUI_FINISHPAGE_TEXT "Bromure Web is installed. Open it from the Start menu.$\r$\n$\r$\nIts first start downloads the browser image (once), and checks that Hyper-V is ready."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
-!define MUI_FINISHPAGE_RUN_TEXT "Open Bromure"
+!define MUI_FINISHPAGE_RUN_TEXT "Open Bromure Web"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -74,11 +75,11 @@ Var Updating
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "Bromure needs 64-bit Windows (x64)."
+    MessageBox MB_ICONSTOP "Bromure Web needs 64-bit Windows (x64)."
     Abort
   ${EndIf}
   ${IfNot} ${AtLeastWin10}
-    MessageBox MB_ICONSTOP "Bromure needs Windows 10 or later."
+    MessageBox MB_ICONSTOP "Bromure Web needs Windows 10 or later."
     Abort
   ${EndIf}
   SetRegView 64
@@ -108,7 +109,7 @@ Section "-${APPNAME}" SecMain
   FindWindow $0 "BromureBrowserTray"
   ${If} $0 != 0
     ; Silent (an update): no one to answer, so give up rather than retry forever.
-    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "Bromure is running. Close its windows, then Retry." /SD IDCANCEL IDRETRY check_running
+    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "Bromure Web is running. Close its windows, then Retry." /SD IDCANCEL IDRETRY check_running
     Abort
   ${EndIf}
 
@@ -117,6 +118,7 @@ Section "-${APPNAME}" SecMain
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   SetShellVarContext current
+  Delete "$SMPROGRAMS\Bromure.lnk"  ; its name before "Bromure Web"
   CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
 
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${APPNAME}"
@@ -143,11 +145,12 @@ FunctionEnd
 Section "Uninstall"
   FindWindow $0 "BromureBrowserTray"
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "Bromure is running. Close its windows first." /SD IDOK
+    MessageBox MB_ICONSTOP "Bromure Web is running. Close its windows first." /SD IDOK
     Abort
   ${EndIf}
   SetShellVarContext current
   Delete "$SMPROGRAMS\${APPNAME}.lnk"
+  Delete "$SMPROGRAMS\Bromure.lnk"
   ; Recursive, so only when this really is the app's folder (as Bromure
   ; Client's uninstaller).
   ${If} ${FileExists} "$INSTDIR\${EXE}"

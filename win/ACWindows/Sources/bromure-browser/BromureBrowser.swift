@@ -23,7 +23,7 @@ enum Entry {
 struct BromureBrowser: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bromure-browser",
-        abstract: "Bromure: disposable browser sessions in Hyper-V VMs.",
+        abstract: "Bromure Web: disposable browser sessions in Hyper-V VMs.",
         subcommands: [App.self, Image.self, Run.self, Update.self, UI.self],
         defaultSubcommand: App.self)
 
@@ -48,7 +48,7 @@ struct BromureBrowser: AsyncParsableCommand {
                 try await app.run(profileName: profile)
             } catch {
                 // A GUI program: no console for ArgumentParser's message.
-                FirstRun.message("Bromure couldn't open a window:\n\n\(error)")
+                FirstRun.message("Bromure Web couldn't open a window:\n\n\(error)")
                 throw error
             }
         }
@@ -341,7 +341,7 @@ extension BromureBrowser {
             o.nativeChrome = !noNativeTabs
             let session = BrowserSession(o)
             let (closed, closing) = AsyncStream<Void>.makeStream()
-            let window = BrowserWindow(session: session, title: "Bromure", width: o.width, height: o.height) {
+            let window = BrowserWindow(session: session, title: "Bromure Web", width: o.width, height: o.height) {
                 closing.yield()
             }
             session.window = window
