@@ -5015,8 +5015,12 @@ struct ProfileEditorView: View {
             guard let host = draft.gitHTTPSCredentials.first(where: { $0.id == u })?.host.lowercased()
             else { return nil }
             if host == "github.com" || host.hasSuffix(".github.com") { return $draft.guardrails.github }
-            if host == "gitlab.com" || host.hasPrefix("gitlab.")     { return $draft.guardrails.gitlab }
-            if host == "bitbucket.org"                               { return $draft.guardrails.bitbucket }
+            // Same hosts as `Profile.enforcedGuardrails` (a policy shown here
+            // is one the proxy enforces, and the other way round).
+            if host == "gitlab.com" || host.hasSuffix(".gitlab.com") || host.hasPrefix("gitlab.") {
+                return $draft.guardrails.gitlab
+            }
+            if host == "bitbucket.org" || host.hasSuffix(".bitbucket.org") { return $draft.guardrails.bitbucket }
             return nil
         case .aws:          return $draft.guardrails.aws
         case .digitalOcean: return $draft.guardrails.digitalOcean

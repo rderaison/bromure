@@ -224,7 +224,12 @@ extension CodingTaskEngine {
     /// draft, a stray command) holds the text until the box is clear —
     /// concatenating the two would send neither as meant. A guard refusal
     /// (wrong window, a shell in the foreground) ends it at once.
-    static func typeWhenFreeResult(exec: @escaping (String) async throws -> String, target: PaneTarget,
+    /// `type`: the machine's own guarded type (an attached Sidecar's
+    /// `/type`), tried before the step-by-step one over `exec` -- on Windows
+    /// that takes longer than an exec may (`ACAppDelegate.typeOnMachine`).
+    static func typeWhenFreeResult(exec: @escaping (String) async throws -> String,
+                                   type: ((PaneTarget, String) async -> RemoteTypeResult)? = nil,
+                                   target: PaneTarget,
                                    text: String, patience: TimeInterval = 600) async -> TypeResult {
         let deadline = Date().addingTimeInterval(patience)
         var last: TypeResult = .menuOpen
@@ -244,7 +249,11 @@ extension CodingTaskEngine {
                 box = AgentInputBox.cursorContent(probe)
             }
             if case .text(let draft) = box {
-                if typedUnconfirmed || AgentInputBox.isOwn(draft, of: text) {
+                // Ours: its start, or -- after our paste -- the paste's
+                // stand-in. Any other text is the user's next draft, which
+                // an Enter would send (Finding CWE-362).
+                if AgentInputBox.isOwn(draft, of: text)
+                    || (typedUnconfirmed && PaneTypeGuard.isPasteStandIn(draft)) {
                     BACDebug.log("type", "\(label): our text is already in the box — Enter only")
                     command = guardedEnterCommand(target: target)
                 } else {
@@ -259,6 +268,8 @@ extension CodingTaskEngine {
                 let run: String?
                 if let command {
                     run = try? await exec(command)
+                } else if let type, case .output(let out) = await type(agentTarget, text) {
+                    run = out
                 } else {
                     run = await PaneTypeGuard.runType(target: agentTarget, text: text) { try? await exec($0) }
                 }

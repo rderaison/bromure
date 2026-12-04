@@ -105,7 +105,12 @@ extension BeautifiedTranscriptProvider {
     func deliverQueued(_ text: String, target: PaneTarget) async -> ChatQueueStore.Outcome {
         var t = target
         t.foreground = .agent
-        let out = await PaneTypeGuard.runType(target: t, text: text) { await self.execGuest($0, timeout: 20) }
+        let out: String?
+        if case .output(let o) = await typeRemotely(t, text) {
+            out = o
+        } else {
+            out = await PaneTypeGuard.runType(target: t, text: text) { await self.execGuest($0, timeout: 20) }
+        }
         let outcome = ChatQueueStore.Outcome.of(out)
         if case .refused(let r) = outcome {
             BACDebug.log("beautified", "queued message refused (\(r.rawValue)) — nothing typed")
@@ -2986,6 +2991,13 @@ final class LocalTranscriptProvider: BeautifiedTranscriptProvider {
     func guestFileOp(_ op: [String: Any]) async -> [String: Any]? {
         guard let pane, let delegate = pane.acDelegate else { return nil }
         return try? await delegate.guestFileOp(profileID: pane.profile.id, op: op, timeout: 30)
+    }
+
+    /// A Bromure Sidecar types the message itself (`typeOnMachine`); a VM
+    /// is typed into step by step from here.
+    func typeRemotely(_ target: PaneTarget, _ text: String) async -> RemoteTypeResult {
+        guard let pane, let delegate = pane.acDelegate else { return .unsupported }
+        return await delegate.typeOnMachine(profileID: pane.profile.id, target: target, text: text)
     }
 
     func isWorking() -> Bool {

@@ -714,8 +714,12 @@ public struct HTTPDatabaseEndpoint: Codable, Equatable, Sendable, Identifiable {
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
+    /// The session plan's test too: a password of only spaces or newlines
+    /// is trimmed away there, leaving no route (Finding: "Whitespace-only
+    /// database password falsely lights Guardrails in Security Overview").
     public var isUsable: Bool {
-        !host.trimmingCharacters(in: .whitespaces).isEmpty && !secret.isEmpty
+        !host.trimmingCharacters(in: .whitespaces).isEmpty
+            && !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (!engine.isWire || (!username.trimmingCharacters(in: .whitespaces).isEmpty && effectivePort != nil))
     }
 
@@ -6961,10 +6965,95 @@ public final class ProfileStore {
         fi
         # Codex — marker-guarded install into config.toml (strip a prior
         # bromure block, then append) so [mcp_servers.*] tables don't stack up.
+        # Builds before the markers appended the same tables bare, and Codex
+        # refuses to start at all on a duplicate table: so outside the markers
+        # also drop every table the block declares (and its sub-tables). The
+        # sed below is the fallback when python3 can't run.
         if [ -r /mnt/bromure-meta/mcp/codex.toml ]; then
             mkdir -p "$HOME/.codex"
             touch "$HOME/.codex/config.toml"
-            if sed '/# >>> bromure-mcp/,/# <<< bromure-mcp/d' "$HOME/.codex/config.toml" > "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
+            if python3 -c 'if 1:
+                import sys
+                cfg, managed, out = sys.argv[1:4]
+                def header(line):
+                    s = line.split("#", 1)[0].strip()
+                    return s.strip("[]").strip() if s.startswith("[") and s.endswith("]") else None
+                block = open(managed).read().splitlines()
+                owned = [h for h in map(header, block) if h and h.startswith("mcp_servers.")]
+                Q, A, B = chr(34), chr(39), chr(92)
+                def escaped(line, j):
+                    k, n = j - 1, 0
+                    while k >= 0 and line[k] == B:
+                        n, k = n + 1, k - 1
+                    return n % 2 == 1
+                def scan(line, ml):
+                    # The multiline string (basic or literal) still open
+                    # after line, given the one open before it: a
+                    # header-shaped line inside a string is text, never a table.
+                    i, n = 0, len(line)
+                    while i < n:
+                        if ml:
+                            j = line.find(ml, i)
+                            while j >= 0 and ml == Q * 3 and escaped(line, j):
+                                j = line.find(ml, j + 1)
+                            if j < 0:
+                                return ml
+                            # Up to two more quotes end it too (they are content).
+                            i, q, ml = j + 3, ml[0], ""
+                            k = 0
+                            while i < n and line[i] == q and k < 2:
+                                i, k = i + 1, k + 1
+                            continue
+                        c = line[i]
+                        if c == "#":
+                            return ""
+                        if line.startswith(Q * 3, i) or line.startswith(A * 3, i):
+                            ml, i = line[i:i + 3], i + 3
+                            continue
+                        if c in (Q, A):
+                            j = i + 1
+                            while j < n and (line[j] != c or (c == Q and escaped(line, j))):
+                                j += 1
+                            i = j + 1
+                            continue
+                        i += 1
+                    return ml
+                src = open(cfg).read()
+                kept, inside, drop, ml = [], False, False, ""
+                for line in src.splitlines():
+                    # The markers as written: a whole line each (a comment
+                    # or string that mentions one belongs to the user).
+                    if not ml and line.strip() == "# >>> bromure-mcp":
+                        inside = True
+                    if inside:
+                        inside = line.strip() != "# <<< bromure-mcp"
+                        continue
+                    h = None if ml else header(line)
+                    if h is not None:
+                        drop = any(h == o or h.startswith(o + ".") for o in owned)
+                    ml = scan(line, ml)
+                    if not drop:
+                        kept.append(line)
+                kept += ["# >>> bromure-mcp"] + block + ["# <<< bromure-mcp"]
+                text = chr(10).join(kept) + chr(10)
+                # A file that parsed must still parse: else keep it as it was
+                # (exit 1 -- the marker-only sed below runs instead).
+                try:
+                    import tomllib
+                except ImportError:
+                    tomllib = None
+                if tomllib:
+                    try:
+                        tomllib.loads(src)
+                        parsed = True
+                    except Exception:
+                        parsed = False
+                    if parsed:
+                        tomllib.loads(text)
+                open(out, "w").write(text)
+            ' "$HOME/.codex/config.toml" /mnt/bromure-meta/mcp/codex.toml "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
+                mv -f "$HOME/.codex/config.toml.tmp.$$" "$HOME/.codex/config.toml"
+            elif sed '/# >>> bromure-mcp/,/# <<< bromure-mcp/d' "$HOME/.codex/config.toml" > "$HOME/.codex/config.toml.tmp.$$" 2>/dev/null; then
                 { echo "# >>> bromure-mcp"; cat /mnt/bromure-meta/mcp/codex.toml; echo "# <<< bromure-mcp"; } >> "$HOME/.codex/config.toml.tmp.$$"
                 mv -f "$HOME/.codex/config.toml.tmp.$$" "$HOME/.codex/config.toml"
             else
@@ -8762,13 +8851,46 @@ public enum CredentialEditorType: String, CaseIterable, Identifiable, Sendable {
         case .twilio:       return "Account/API-key SID + secret — HTTP Basic on the wire"
         case .kubernetes:   return "A cluster context (token, client cert, or exec plugin)"
         case .docker:       return "Registry login for Docker Hub, ghcr.io, and others"
-        case .database:     return "MongoDB Data API, ClickHouse, or Elasticsearch"
+        case .database:     return "PostgreSQL, MySQL, MongoDB Data API, ClickHouse, or Elasticsearch"
         case .manual:       return "Any other token — you choose the env var and host(s)"
         }
     }
 }
 
 public extension Profile {
+    /// The write policies the proxy enforces: the stored ones, except a
+    /// service this workspace holds no usable credential for is off. The
+    /// AWS / DigitalOcean / git-forge policies match on the host alone, so
+    /// without this a workspace with no AWS key still prompted on every
+    /// write to *.amazonaws.com — each upload to a presigned S3 URL another
+    /// service handed out — and the Guardrails pane, which lists only
+    /// configured credentials, showed no control for it. The stored mode is
+    /// kept: add the credential and its policy applies. Kubernetes, Docker and
+    /// databases already apply only to the hosts their credentials name.
+    func enforcedGuardrails() -> GuardrailsPolicy {
+        var g = guardrails
+        // A key the proxy minted (an STS AssumeRole the VM made through
+        // Bromure) is a managed credential too: an AWS one signs for any AWS
+        // host (no host list).
+        let minted = mintedCredentials.filter { !$0.secret.isEmpty }
+        if !awsCredentials.isUsable, !minted.contains(where: { $0.kind == .sigV4 && $0.hosts.isEmpty }) {
+            g.aws = .off
+        }
+        if digitalOceanToken.isEmpty,
+           !minted.contains(where: { $0.hosts.contains { GuardrailsConfig.isDigitalOceanHost($0) } }) {
+            g.digitalOcean = .off
+        }
+        let forgeHosts = gitHTTPSCredentials.filter(\.isUsable).map { $0.host.lowercased() }
+        if !forgeHosts.contains(where: { $0 == "github.com" || $0.hasSuffix(".github.com") }) { g.github = .off }
+        // The pane's mapping (`guardrailModeBinding`), widened to every host
+        // the proxy's own match covers (`gitForgeBlockReason`).
+        if !forgeHosts.contains(where: { $0 == "gitlab.com" || $0.hasSuffix(".gitlab.com") || $0.hasPrefix("gitlab.") }) {
+            g.gitlab = .off
+        }
+        if !forgeHosts.contains(where: { $0 == "bitbucket.org" || $0.hasSuffix(".bitbucket.org") }) { g.bitbucket = .off }
+        return g
+    }
+
     /// Every credential that is actually configured (produces a swap), in
     /// category order. The single list the Credentials and Guardrails panes
     /// consume, using the same usability predicates as `makeTokenPlan`.

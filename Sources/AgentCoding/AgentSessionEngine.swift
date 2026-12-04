@@ -548,9 +548,7 @@ final class AgentSessionEngine {
                 guard let delegate = self?.delegate else { return .unreachable }
                 var t = target
                 t.foreground = .agent
-                let out = await PaneTypeGuard.runType(target: t, text: text) { cmd in
-                    try? await delegate.guestExec(profileID: profileID, command: cmd, timeout: 20)
-                }
+                let out = await delegate.typeIntoPane(profileID: profileID, target: t, text: text)
                 return ChatQueueStore.Outcome.of(out)
             },
             accepts: { [weak self] q in

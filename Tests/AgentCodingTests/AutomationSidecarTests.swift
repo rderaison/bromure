@@ -151,7 +151,7 @@ struct AutomationSidecarTests {
         var completed: [UUID] = []
         engine.onRunCompleted = { completed.append($0.id) }
         func poll(_ status: AgentStatus?, ended: Bool = false, on m: UUID? = nil) {
-            engine.machinePolled(m ?? machine) { $0 == sid ? (status, true, ended) : nil }
+            engine.machinePolled(m ?? machine) { $0 == sid ? (status, true, ended, true) : nil }
         }
         func unlisted() { engine.machinePolled(machine) { _ in nil } }
         poll(.done)                     // the agent starting
@@ -191,21 +191,21 @@ struct AutomationSidecarTests {
             return (store, ScheduledAutomationEngine(store: store, delegate: nil), machine)
         }
         let (store, engine, machine) = setup(.codex)
-        engine.machinePolled(machine) { _ in (.done, nil, false) }    // not up yet
-        engine.machinePolled(machine) { _ in (.done, false, false) }  // not seen alive: not an exit
+        engine.machinePolled(machine) { _ in (.done, nil, false, false) }    // not up yet
+        engine.machinePolled(machine) { _ in (.done, false, false, false) }  // not seen alive: not an exit
         #expect(store.runs.first?.completedAt == nil)
-        engine.machinePolled(machine) { _ in (.done, true, false) }   // its "done" isn't a turn's end
+        engine.machinePolled(machine) { _ in (.done, true, false, true) }   // its "done" isn't a turn's end
         #expect(store.runs.first?.completedAt == nil)
-        engine.machinePolled(machine) { _ in (.done, false, false) }  // gone once: a failed scan looks the same
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }  // gone once: a failed scan looks the same
         #expect(store.runs.first?.completedAt == nil)
-        engine.machinePolled(machine) { _ in (.done, true, false) }   // it was there after all
-        engine.machinePolled(machine) { _ in (.done, false, false) }
+        engine.machinePolled(machine) { _ in (.done, true, false, true) }   // it was there after all
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }
         #expect(store.runs.first?.completedAt == nil)
-        engine.machinePolled(machine) { _ in (.done, false, false) }  // gone twice in a row: exited
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }  // gone twice in a row: exited
         #expect(store.runs.first?.completedAt != nil)
 
         let (s2, e2, m2) = setup(.omp)
-        e2.machinePolled(m2) { _ in (nil, nil, true) }
+        e2.machinePolled(m2) { _ in (nil, nil, true, false) }
         #expect(s2.runs.first?.completedAt != nil)
     }
 
@@ -216,6 +216,9 @@ struct AutomationSidecarTests {
         // The Linux server's attached machines too (LinuxMachines).
         let linux = try Self.src("linux/ACLinux/Sources/ACLinux/DaemonMachines.swift")
         #expect(linux.contains("engine.machinePolled(m.id)"))
+        // The launch grace counts from the Mac's answer (queuedAt).
+        let engine = try Self.src("Sources/AgentCoding/ScheduledAutomations.swift")
+        #expect(engine.contains("if r.outcome == .launched { run.queuedAt = Date() }"))
         let links = try Self.src("Sources/AgentCoding/MachineLinks.swift")
         #expect(links.contains("onPolled?()"))
     }
@@ -258,5 +261,126 @@ struct AutomationSidecarTests {
                        "ios/BromureRemote/Sources/BromureRemote/HostMirrorScreen.swift"] {
             #expect(try Self.src(caller).contains("sidecarIDs:"), "\(caller) doesn't tell the editor which workspaces are Sidecar Macs")
         }
+    }
+
+    // Finding: "Short Sidecar runs can remain launched forever when no poll
+    // sees them working". An agent gone before any poll here saw it working
+    // was `waiting` for good: no completedAt, its slot held, no chain.
+
+    @Test("an agent gone before any poll saw it working exits once the Sidecar saw it run, or the launch grace is over")
+    func unseenExit() {
+        typealias E = ScheduledAutomationEngine
+        for hooked in [true, false] {
+            #expect(E.machineRunState(sawWorking: false, status: .done, alive: false, ended: false, hooked: hooked,
+                                      agentSeen: true, launchedFor: 5) == .exited)
+            #expect(E.machineRunState(sawWorking: false, status: .done, alive: false, ended: false, hooked: hooked,
+                                      agentSeen: false, launchedFor: 5) == .waiting)
+            #expect(E.machineRunState(sawWorking: false, status: .done, alive: false, ended: false, hooked: hooked,
+                                      agentSeen: false, launchedFor: E.machineLaunchGrace) == .exited)
+        }
+    }
+
+    @Test("a short run that no poll saw working finishes after two polls with its agent gone, and only then")
+    @MainActor func shortRun() {
+        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("auto-\(UUID().uuidString).json"))
+        let machine = UUID()
+        let a = ScheduledAutomation(profileID: machine)
+        store.upsert(a)
+        var run = AutomationRunRecord(automationID: a.id, firedAt: Date(), outcome: .launched, detail: "d", tool: .codex)
+        run.machineSessionID = UUID()
+        store.record(run)
+        let engine = ScheduledAutomationEngine(store: store, delegate: nil)
+        // The Sidecar saw it run; this app never did.
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }
+        #expect(store.runs.first?.completedAt == nil)          // one scan isn't enough
+        engine.machinePolled(machine) { _ in (.done, false, false, true) }
+        #expect(store.runs.first?.completedAt != nil)
+
+        // Never seen running at all: held through the launch grace, then settled.
+        var r2 = AutomationRunRecord(automationID: a.id, firedAt: Date(), outcome: .launched, detail: "d2", tool: .codex)
+        r2.machineSessionID = UUID()
+        store.record(r2)
+        let later = Date().addingTimeInterval(ScheduledAutomationEngine.machineLaunchGrace + 1)
+        engine.machinePolled(machine) { _ in (.done, false, false, false) }
+        engine.machinePolled(machine) { _ in (.done, false, false, false) }
+        #expect(store.runs.first { $0.id == r2.id }?.completedAt == nil)
+        engine.machinePolled(machine, now: later) { _ in (.done, false, false, false) }
+        engine.machinePolled(machine, now: later) { _ in (.done, false, false, false) }
+        #expect(store.runs.first { $0.id == r2.id }?.completedAt != nil)
+    }
+
+    // Finding: "Sidecar completion archives non-Claude tabs without
+    // preserving their output". A finished run's session was archived (its
+    // window killed) even when no transcript was kept -- every non-Claude
+    // Sidecar run, whose /transcript is a 404 -- so its output was gone.
+
+    @Test("a finished run's session is put away only when asked to and its output was kept")
+    func closeOnlyWhenKept() {
+        typealias E = ScheduledAutomationEngine
+        #expect(E.closesFinishedRun(closeWhenDone: true, transcriptKept: true))
+        #expect(!E.closesFinishedRun(closeWhenDone: true, transcriptKept: false))
+        #expect(!E.closesFinishedRun(closeWhenDone: false, transcriptKept: true))
+    }
+
+    @Test("both finish paths check what was kept before closing; a disposable clone still goes")
+    func closeWiring() throws {
+        let engine = try Self.src("Sources/AgentCoding/ScheduledAutomations.swift")
+        let sidecarGate = try #require(engine.range(of: "closesFinishedRun(closeWhenDone: closeWhenDone, transcriptKept: kept)"))
+        let archive = try #require(engine.range(of: "/archive\", [:])"))
+        #expect(sidecarGate.lowerBound < archive.lowerBound)
+        #expect(engine.contains("kept = (try? AutomationRunArchive.saveTranscript(data, runID: runID)) != nil"))
+        #expect(engine.contains("let data = Self.exactMachineTranscript(status: r.status, json: r.json), !data.isEmpty {"))   // an empty one isn't output kept
+        let vmGate = try #require(engine.range(of: "transcriptKept: kept || cloneID != nil"))
+        let vmClose = try #require(engine.range(of: "delegate.archiveFinishedSession(profileID: profileID, worktreeBranch: branch)"))
+        #expect(vmGate.lowerBound < vmClose.lowerBound)
+        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        #expect(app.contains("tool: Profile.Tool = .claude) async -> Bool {"))
+    }
+
+    // Finding: "Sidecar run archive can attach a different Claude
+    // conversation to a run". The archive took the Sidecar's /transcript,
+    // which falls back to the folder's newest conversation file.
+
+    @Test("a run's archived transcript is only one the Sidecar says is the session's own")
+    func exactTranscript() {
+        typealias E = ScheduledAutomationEngine
+        let b64 = Data("{}\n".utf8).base64EncodedString()
+        #expect(E.exactMachineTranscript(status: 200, json: ["transcript": b64, "exact": true]) == Data("{}\n".utf8))
+        // An older Sidecar's answer (no "exact"), a refusal, junk: nothing archived.
+        #expect(E.exactMachineTranscript(status: 200, json: ["transcript": b64]) == nil)
+        #expect(E.exactMachineTranscript(status: 404, json: ["error": "No transcript"]) == nil)
+        #expect(E.exactMachineTranscript(status: 200, json: ["transcript": "%%%", "exact": true]) == nil)
+    }
+
+    @Test("the archive asks for the exact transcript, for Claude only, and the Sidecar's exact read has no newest-file fallback")
+    func exactWiring() throws {
+        let engine = try Self.src("Sources/AgentCoding/ScheduledAutomations.swift")
+        #expect(!engine.contains("/transcript\", nil)"))
+        let ask = try #require(engine.range(of: "/transcript-exact\", nil)"))
+        let gate = try #require(engine.range(of: "if Self.hasSidecarHooks(tool),"))
+        #expect(gate.lowerBound < ask.lowerBound)
+        let pick = try Self.src("Sources/AgentHost/TranscriptFile.swift")
+        let stop = try #require(pick.range(of: "guard !exact else { return nil }"))
+        let newest = try #require(pick.range(of: "files.max"))
+        #expect(stop.lowerBound < newest.lowerBound)
+        let server = try Self.src("Sources/AgentHost/ControlServer.swift")
+        #expect(server.contains("engine.transcript(id, exact: true)"))
+    }
+
+    @Test("the Windows Sidecar answers /transcript-exact too, with no newest-file fallback, and both Sidecars resolve symlinks")
+    func exactOnBothSidecars() throws {
+        let routes = try Self.src("sidecar/internal/control/routes.go")
+        #expect(routes.contains("e.TranscriptExact(id)"))
+        #expect(routes.contains("\"exact\": true"))
+        let go = try Self.src("sidecar/internal/sessions/commands.go")
+        let pick = try #require(go.range(of: "func PickTranscript("))
+        let body = go[pick.lowerBound...].prefix(900)
+        let stop = try #require(body.range(of: "if exact {\n\t\treturn \"\"\n\t}"))
+        let newest = try #require(body.range(of: "newest(dir, \".jsonl\")"))
+        #expect(stop.lowerBound < newest.lowerBound)
+        #expect(go.contains("filepath.EvalSymlinks(p)"))
+        let mac = try Self.src("Sources/AgentHost/TranscriptFile.swift")
+        #expect(mac.contains("resolvingSymlinksInPath()"))
     }
 }

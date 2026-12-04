@@ -68,12 +68,26 @@ const (
 // has a menu or approval dialog up (a digit or Return would answer it): the
 // text waits — checked every few seconds for up to 10 minutes — and is
 // checked again before the Enter.
+//
+// A session's message, so only into its agent: refused when no agent is in
+// the window's foreground (it exited and left its shell, or another
+// program is in front) -- checked before the paste and again before the
+// Enter, which a shell would run (CWE-863).
 func (e *Engine) Type(idx int, text string) TypeResult {
-	return e.TypeWithPatience(idx, text, 10*time.Minute, true)
+	if e.foregroundAgent(idx) == "" {
+		logx.Printf("panes: no agent in front in window %d — message not typed", idx)
+		return TypeRefused
+	}
+	return e.typeText(idx, text, 10*time.Minute, true, true)
 }
 
 // TypeWithPatience is Type with a bounded wait; submit false pastes only.
+// The caller has checked what is in front (TypeRoute's guardTarget).
 func (e *Engine) TypeWithPatience(idx int, text string, patience time.Duration, submit bool) TypeResult {
+	return e.typeText(idx, text, patience, submit, false)
+}
+
+func (e *Engine) typeText(idx int, text string, patience time.Duration, submit, agentOnly bool) TypeResult {
 	deadline := time.Now().Add(patience)
 	for e.menuOpen(idx) {
 		if time.Now().After(deadline) {
@@ -81,6 +95,11 @@ func (e *Engine) TypeWithPatience(idx int, text string, patience time.Duration, 
 			return TypeHeld
 		}
 		time.Sleep(3 * time.Second)
+	}
+	// Right before the paste: the agent may have left during the wait.
+	if agentOnly && e.foregroundAgent(idx) == "" {
+		logx.Printf("panes: no agent in front in window %d — message not typed", idx)
+		return TypeRefused
 	}
 	// Paths a client names for a Linux guest (drops, inbox) are under
 	// /home/ubuntu; here they're real paths. One paste (bracketed when the
@@ -108,6 +127,10 @@ func (e *Engine) TypeWithPatience(idx int, text string, patience time.Duration, 
 	if e.menuOpen(idx) {
 		logx.Printf("panes: a dialog opened in window %d before Enter — not submitted", idx)
 		return TypeHeld
+	}
+	if agentOnly && e.foregroundAgent(idx) == "" {
+		logx.Printf("panes: the agent left window %d before Enter — not submitted", idx)
+		return TypeRefused
 	}
 	if err := e.withPanes(func(c panes.Client) error { return c.SendKeys(idx, []string{"Enter"}, false) }); err != nil {
 		return TypeRefused

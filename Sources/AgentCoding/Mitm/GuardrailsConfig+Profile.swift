@@ -14,12 +14,17 @@ extension GuardrailsConfig {
     /// proxy enforces, or any credential set to "ask before use".
     static func restricts(_ p: Profile) -> Bool {
         if make(for: p).isActive { return true }
+        // Postgres / MySQL write policies are enforced by the database proxy,
+        // so they're left out of the HTTP guardrails config above.
+        if p.httpDatabases.contains(where: { $0.engine.isWire && $0.isUsable && $0.guardrail != .off }) {
+            return true
+        }
         return p.apiKeyRequiresApproval
             || p.additionalTools.contains { $0.requireApproval }
             || p.gitHTTPSCredentials.contains { $0.requireApproval }
             || p.manualTokens.contains { $0.requireApproval }
             || p.dockerRegistries.contains { $0.requireApproval }
-            || p.httpDatabases.contains { $0.requireApproval }
+            || p.httpDatabases.contains { $0.requireApproval && $0.isUsable }
             || p.kubeconfigs.contains { $0.requireApproval }
             || p.importedSSHKeys.contains { $0.requireApproval }
             || p.awsCredentials.requireApproval
@@ -55,7 +60,7 @@ extension GuardrailsConfig {
             guard !host.isEmpty, db.guardrail != .off, !db.engine.isWire else { return nil }
             return GuardrailsConfig.DBGuardrail(engine: db.engine, host: host, mode: db.guardrail)
         }
-        let g = profile.guardrails
+        let g = profile.enforcedGuardrails()
         var config = GuardrailsConfig(kubernetes: g.kubernetes, kubeHosts: kubeHosts,
                                       aws: g.aws,
                                       digitalOcean: g.digitalOcean,

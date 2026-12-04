@@ -147,17 +147,22 @@ enum ClaudePermissionMode {
     /// `defaultMode` after the seed, and the record to keep. Bromure's own
     /// value (`current` equal to the record, or unset) follows `desired`;
     /// any other is the user's and stays. A home with no record (an earlier
-    /// build's) can't tell that build's `auto` seed from a user who chose
-    /// `auto`, so a mode already set there is the user's.
+    /// build's) holds `auto` because that build seeded it: Bromure's, so it
+    /// follows the route too -- kept as the user's, it stayed `auto` on a
+    /// route where the classifier can't run, and every Bash action asked.
+    /// Any other mode found there is the user's.
     static func reconcile(current: Any?, record: String??, desired: String)
         -> (mode: Any?, owned: String?) {
         let ours: Bool
-        if current == nil || current is NSNull {
+        switch record {
+        case _ where current == nil || current is NSNull:
             ours = true
-        } else if let record, let record {
-            ours = (current as? String) == record && (record == auto || record == bypass)
-        } else {
+        case .some(.some(let r)):
+            ours = (current as? String) == r && (r == auto || r == bypass)
+        case .some(.none):
             ours = false
+        case .none:
+            ours = (current as? String) == auto
         }
         return ours ? (desired, desired) : (current, nil)
     }

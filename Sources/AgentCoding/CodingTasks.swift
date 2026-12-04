@@ -2043,6 +2043,22 @@ enum PaneTypeGuard {
         return band.contains("📄") || band.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
     }
 
+    /// Whether what the box holds is `text`, as the agent draws it: its
+    /// start, or a paste's stand-in (omp's chip, "[Pasted text #1 +40
+    /// lines]") -- a long message never shows as itself.
+    nonisolated static func boxHoldsOwn(_ capture: String, of text: String) -> Bool {
+        guard case .text(let draft) = AgentInputBox.content(capture) else {
+            return boxHolds(capture)   // the chip band: a paste
+        }
+        return AgentInputBox.isOwn(draft, of: text) || isPasteStandIn(draft)
+    }
+
+    /// A paste shown as a placeholder rather than its text.
+    nonisolated static func isPasteStandIn(_ draft: String) -> Bool {
+        draft.hasPrefix("[Pasted") || draft.contains("📄")
+            || draft.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+    }
+
     /// The Enter of a type that said it went in, checked against what
     /// matters — the agent took the TURN: its input box is empty again. A
     /// screen that merely moved (omp finishing its paste chip as the Enter
@@ -2052,7 +2068,10 @@ enum PaneTypeGuard {
     /// `unconfirmedMarker`. The guest's own "unconfirmed" with an EMPTY
     /// box: `droppedMarker` (nothing is waiting in the box). The box can't
     /// be read (no answer, an unknown TUI): the guest's verdict stands.
-    nonisolated static func confirmTaken(target: PaneTarget, out: String,
+    /// With `text`, Enter goes only to OUR message: a box holding other text
+    /// is the user's next draft (ours went, they started typing), and an
+    /// Enter would send it -- the verdict stands then too (Finding CWE-362).
+    nonisolated static func confirmTaken(target: PaneTarget, out: String, text: String? = nil,
                                          exec: (String) async -> String?,
                                          pause: UInt64 = 700_000_000) async -> String {
         guard typed(in: out) || unconfirmed(in: out) else { return out }
@@ -2063,6 +2082,7 @@ enum PaneTypeGuard {
             guard boxHolds(screen) else {
                 return typed(in: current) ? current : droppedMarker
             }
+            if let text, !boxHoldsOwn(screen, of: text) { return current }
             guard round < 2 else { break }
             guard let again = await exec(enterCommand(target)) else { return current }
             if refusal(in: again) != nil || held(in: again) { return again }
@@ -2079,7 +2099,7 @@ enum PaneTypeGuard {
                                     exec: (String) async -> String?) async -> String? {
         guard let out = await typeOnce(target: target, text: text, exec: exec) else { return nil }
         guard target.foreground == .agent else { return out }
-        return await confirmTaken(target: target, out: out, exec: exec)
+        return await confirmTaken(target: target, out: out, text: text, exec: exec)
     }
 
     private nonisolated static func typeOnce(target: PaneTarget, text: String,
@@ -4301,9 +4321,7 @@ final class CodingTaskEngine {
         guard let delegate,
               let index = await tabIndex(profileID: profileID, branch: branch),
               await agentAlive(profileID: profileID, windowIndex: index, branch: branch),
-              let out = await PaneTypeGuard.runType(target: .task(branch: branch), text: text, exec: {
-                  try? await delegate.guestExec(profileID: profileID, command: $0, timeout: 20)
-              })
+              let out = await delegate.typeIntoPane(profileID: profileID, target: .task(branch: branch), text: text)
         else { return false }
         // Held (a menu or approval dialog is up) or failed: the box keeps it.
         return PaneTypeGuard.typed(in: out)
@@ -4939,6 +4957,7 @@ extension CodingTaskEngine {
     static func typeWhenFreeResult(_ delegate: any CodingTaskHost, profileID: UUID, target: PaneTarget, text: String,
                                    patience: TimeInterval = 600) async -> TypeResult {
         await typeWhenFreeResult(exec: { cmd in try await delegate.guestExec(profileID: profileID, command: cmd, timeout: 20) },
+                                 type: { t, line in await delegate.typeOnMachine(profileID: profileID, target: t, text: line) },
                                  target: target, text: text, patience: patience)
     }
 }

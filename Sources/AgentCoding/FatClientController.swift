@@ -4543,6 +4543,9 @@ final class RemoteHostWindow: NSWindow {
             guard let self else { throw GuestExecError.vmNotRunning }
             return try await self.controller.guestExec(id, command: command, timeout: timeout)
         }
+        fileExplorerModel.typeProvider = { [weak self] id, target, text in
+            await self?.controller.typeIntoPane(id, target: target, text: text) ?? .unsupported
+        }
         // Drag-out / drop-in over the tunnel's file channel, like the
         // remote file browser window.
         fileExplorerModel.fileOpProvider = { [weak self] id, op in
@@ -5777,9 +5780,18 @@ final class RemoteHostWindow: NSWindow {
                 guard case .running? = AgentPaneProbe.parse(probe) else { return false }
                 // By the task's branch, re-checked in the guest at send time:
                 // the index above may be another tab's by then.
-                guard let out = await PaneTypeGuard.runType(target: .task(branch: branch), text: text, exec: {
-                    try? await self.controller.guestExec(profileID, command: $0, timeout: 20)
-                }) else { return false }
+                // Typed by the server itself when it can (one request, and
+                // its attached Sidecars type natively), else step by step.
+                let target = PaneTarget.task(branch: branch)
+                let typed: String?
+                if case .output(let o) = await self.controller.typeIntoPane(profileID, target: target, text: text) {
+                    typed = o
+                } else {
+                    typed = await PaneTypeGuard.runType(target: target, text: text, exec: {
+                        try? await self.controller.guestExec(profileID, command: $0, timeout: 20)
+                    })
+                }
+                guard let out = typed else { return false }
                 // Held (a dialog is up) or failed: not typed.
                 return PaneTypeGuard.typed(in: out)
             },

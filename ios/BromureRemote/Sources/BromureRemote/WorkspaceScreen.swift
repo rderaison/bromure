@@ -144,6 +144,9 @@ struct WorkspaceScreen: View {
                 guard let controller else { throw ACAppDelegate.GuestExecError.vmNotRunning }
                 return try await controller.guestExec(id, command: command, timeout: timeout)
             }
+            fileExplorer.typeProvider = { [weak controller] id, target, text in
+                await controller?.typeIntoPane(id, target: target, text: text) ?? .unsupported
+            }
             // Reading the workspace clears any "an agent needs your input"
             // notification for it — the user has now seen the state, so the OS
             // banner is redundant (the in-app tab badges still show what's
@@ -1159,9 +1162,17 @@ private struct TranscriptReaderView: View {
             // digit or Return would answer it — the draft stays, as it does
             // when typing didn't go through.
             var execError: String?
-            let out = await PaneTypeGuard.runType(target: .index(window), text: text) {
-                do { return try await controller.guestExec(profileID, command: $0, timeout: 20) }
-                catch { execError = "\(error)"; return nil }
+            // Typed by the server itself when it can: one request over the
+            // WAN, and its attached Sidecars type natively. Else step by step.
+            let target = PaneTarget.index(window)
+            let out: String?
+            if case .output(let o) = await controller.typeIntoPane(profileID, target: target, text: text) {
+                out = o
+            } else {
+                out = await PaneTypeGuard.runType(target: target, text: text) {
+                    do { return try await controller.guestExec(profileID, command: $0, timeout: 20) }
+                    catch { execError = "\(error)"; return nil }
+                }
             }
             // Every outcome says what happened: the draft used to stay put
             // with no word for anything but a dialog, which read as "Send
@@ -1386,6 +1397,9 @@ struct SessionFilesPane: View {
                 model.execProvider = { [weak controller] id, command, timeout in
                     guard let controller else { throw ACAppDelegate.GuestExecError.vmNotRunning }
                     return try await controller.guestExec(id, command: command, timeout: timeout)
+                }
+                model.typeProvider = { [weak controller] id, target, text in
+                    await controller?.typeIntoPane(id, target: target, text: text) ?? .unsupported
                 }
             }
     }

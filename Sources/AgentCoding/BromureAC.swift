@@ -2302,9 +2302,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Squelch on or off for a workspace: saved, and in force from its next
     /// model request (the proxy reads `SquelchSettings`, kept by `profiles`).
     /// Keep a credential the VM minted (`MintedCredential`) in its
-    /// workspace's configuration, dropping ones long expired. No live
-    /// refresh: the proxy registered it already, and nothing in the guest's
-    /// environment changes.
+    /// workspace's configuration, dropping ones long expired. The guest's
+    /// environment isn't refreshed (the proxy registered the key already);
+    /// only the guardrails are re-pushed, below.
     func saveMintedCredential(_ minted: MintedCredential, profileID: Profile.ID) {
         guard let i = profiles.firstIndex(where: { $0.id == profileID }) else { return }
         var p = profiles[i]
@@ -2317,6 +2317,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         runningSessions[profileID]?.profile = p
         if lastStagedProfiles[profileID] != nil {
             lastStagedProfiles[profileID]?.mintedCredentials = p.mintedCredentials
+        }
+        // A minted AWS / DigitalOcean key makes that service managed, and a
+        // write policy applies only to a managed service
+        // (`enforcedGuardrails`): a workspace that started with none had the
+        // policy off in the proxy's snapshot, so push it now, not at the
+        // next launch.
+        if runningSessions[profileID] != nil {
+            mitmEngine?.setGuardrailsConfig(Self.makeGuardrailsConfig(for: p), for: profileID)
         }
     }
 
@@ -3010,7 +3018,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         guard let self, let m else { return }
                         self.scheduledAutomationEngine.machinePolled(m.id) { [weak m] sid in
                             guard let m, let s = m.sessionStore.session(sid) else { return nil }
-                            return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded)
+                            return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded,
+                                    s.agentSeenAt != nil)
                         }
                     }
                     // A session id this host (or another machine) owns can't
@@ -3889,6 +3898,59 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// IO happens off the main actor, and a non-zero exit throws with stderr.
     /// vsock-only on purpose — keeps working with no virtiofs share mounted
     /// (the future remote-access case), which is why the file explorer uses it.
+    /// A chat message typed by an attached machine itself: the Sidecar's
+    /// `POST /vms/<id>/type` runs the whole guarded paste-and-Enter there.
+    /// Step by step over /exec it is dozens of tmux calls, each a process
+    /// start -- slow enough on Windows that the 20 s exec was cut after the
+    /// paste and before the Enter (the text sat unsent in the box).
+    /// `.unsupported`: not a machine, or a Sidecar without the route.
+    func typeOnMachine(profileID: Profile.ID, target: PaneTarget, text: String) async -> RemoteTypeResult {
+        guard let m = attachedMachines[profileID],
+              let data = try? JSONEncoder().encode(target),
+              let targetJSON = try? JSONSerialization.jsonObject(with: data) else { return .unsupported }
+        // Staging, settling and confirming can take ~20 s there.
+        guard let r = await m.control("POST", "/vms/\(profileID.uuidString)/type",
+                                      ["target": targetJSON, "text": text], timeout: 75) else { return .output(nil) }
+        return await Self.confirmMachineType(Self.machineTypeResult(status: r.status, json: r.json),
+                                             target: target, text: text,
+                                             alreadyConfirmed: r.json["confirmed"] as? Bool == true) { [weak self] cmd in
+            try? await self?.guestExec(profileID: profileID, command: cmd, timeout: 20)
+        }
+    }
+
+    /// The Sidecar calls its Enter taken once the screen moved at all (a
+    /// spinner, the status line); for an agent, the input box decides --
+    /// emptied, or the Enter again, else unconfirmed -- as runType does
+    /// (`confirmTaken`), so a message left in the box isn't reported sent.
+    /// Never a second time: a route that says it confirmed by the box
+    /// itself (`confirmed`, as a Bromure server's runType does) is taken as
+    /// is -- by now the box may hold the user's next draft, and an Enter
+    /// would send it (Finding CWE-362, "Second Sidecar confirmation can
+    /// submit a newly typed draft").
+    nonisolated static func confirmMachineType(_ result: RemoteTypeResult, target: PaneTarget,
+                                               text: String? = nil, alreadyConfirmed: Bool = false,
+                                               pause: UInt64 = 700_000_000,
+                                               exec: (String) async -> String?) async -> RemoteTypeResult {
+        guard case .output(let out?) = result, target.foreground == .agent, !alreadyConfirmed else { return result }
+        return .output(await PaneTypeGuard.confirmTaken(target: target, out: out, text: text, exec: exec, pause: pause))
+    }
+
+    /// A Sidecar's /type answer: its guard's markers, or `.unsupported` when
+    /// it isn't that route answering (an older Sidecar, the macOS one).
+    nonisolated static func machineTypeResult(status: Int, json: [String: Any]) -> RemoteTypeResult {
+        guard json["typeRoute"] as? Bool == true, status != 501 else { return .unsupported }
+        return .output(json["output"] as? String)
+    }
+
+    /// Type a message into a session's pane, guarded: by the machine itself
+    /// when it can (`typeOnMachine`), else step by step over guestExec.
+    func typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int = 20) async -> String? {
+        if case .output(let out) = await typeOnMachine(profileID: profileID, target: target, text: text) { return out }
+        return await PaneTypeGuard.runType(target: target, text: text) { [weak self] cmd in
+            try? await self?.guestExec(profileID: profileID, command: cmd, timeout: timeout)
+        }
+    }
+
     func guestExec(profileID: Profile.ID, command: String, timeout: Int = 30) async throws -> String {
         // An attached native machine (Bromure Sidecar) runs it on that Mac —
         // the board's worktree lookups and reviews reach its sessions too.
@@ -5890,9 +5952,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 UUID(uuidString: idOrName) ?? self.resolveRunningSessionID(idOrName)
             }
             guard let id else { return nil }
-            return await PaneTypeGuard.runType(target: target, text: text) { cmd in
-                try? await self.guestExec(profileID: id, command: cmd, timeout: 20)
-            }
+            return await self.typeIntoPane(profileID: id, target: target, text: text)
         }
 
         server.onResolveProfileID = { [weak self] idOrName in
@@ -15019,23 +15079,27 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// in the slug), by the tab's marker cwd otherwise. No tab roster
     /// needed for the slug path — it works for detached sessions and
     /// clones alike.
+    /// Whether a transcript was kept.
+    @discardableResult
     func pullAutomationTranscript(profileID: Profile.ID, branch: String, runID: UUID,
-                                  tool: Profile.Tool = .claude) async {
+                                  tool: Profile.Tool = .claude) async -> Bool {
         // Slug validity (branchSlug(for:at:) plus the guest's -N suffix) is
         // checked by taskTranscriptCommand — nil means nothing to splice.
         guard let cmd = CodingTaskEngine.taskTranscriptCommand(branch: branch,
                                                                agent: tool)
-        else { return }
+        else { return false }
         do {
             let out = try await guestExec(profileID: profileID, command: cmd, timeout: 60)
             guard !out.isEmpty else {
                 BACDebug.log("automation", "no transcript found in guest for \(branch)")
-                return
+                return false
             }
             try AutomationRunArchive.saveTranscript(Data(out.utf8), runID: runID)
             BACDebug.log("automation", "transcript for \(branch) archived (\(out.count) bytes)")
+            return true
         } catch {
             BACDebug.log("automation", "transcript pull for \(branch) failed: \(error)")
+            return false
         }
     }
 

@@ -963,6 +963,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             return try await delegate.guestExec(profileID: id, command: command,
                                                 timeout: timeout)
         }
+        fileExplorerModel.typeProvider = { [weak self] id, target, text in
+            await self?.acDelegate?.typeOnMachine(profileID: id, target: target, text: text) ?? .unsupported
+        }
         // Drag-out / drop-in go over the guest file service.
         fileExplorerModel.fileOpProvider = { [weak self] id, op in
             guard let delegate = self?.acDelegate else {

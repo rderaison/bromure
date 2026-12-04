@@ -123,25 +123,28 @@ func (e *Engine) guardTarget(t PaneTarget) (int, string) {
 	return idx, ""
 }
 
-// foregroundAgent is the agent among the window's foreground processes.
+// foregroundAgent is the agent among the window's foreground processes
+// (Proc.Foreground: the pane host's foreground group), "" when none is.
+// Only those: an agent elsewhere in the window's tree (backgrounded,
+// suspended, or under a program now in front) leaves the shell or that
+// program to read what is typed, and chat text with an Enter would run
+// as a command there (CWE-863).
 func (e *Engine) foregroundAgent(idx int) string {
 	var procs []panes.Proc
-	_ = e.withPanes(func(c panes.Client) error {
+	if e.withPanes(func(c panes.Client) error {
 		var err error
 		procs, err = c.ProcTable()
 		return err
-	})
+	}) != nil {
+		return ""
+	}
+	return ForegroundAgent(procs, idx)
+}
+
+// ForegroundAgent is foregroundAgent over a process table.
+func ForegroundAgent(procs []panes.Proc, idx int) string {
 	for _, p := range procs {
 		if p.Window == idx && p.Foreground {
-			if t := AgentTool(p.Args); t != "" {
-				return t
-			}
-		}
-	}
-	// The foreground marking is the pane host's guess: any agent in the
-	// window's tree counts.
-	for _, p := range procs {
-		if p.Window == idx {
 			if t := AgentTool(p.Args); t != "" {
 				return t
 			}
