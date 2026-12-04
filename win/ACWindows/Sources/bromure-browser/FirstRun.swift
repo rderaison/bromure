@@ -17,6 +17,29 @@ enum FirstRun {
         ["base.vhdx", "vmlinuz", "initrd.img"].allSatisfy { FileManager.default.fileExists(atPath: dir + "/" + $0) }
     }
 
+    /// What the image's setup has done: there's an image, and it's personalized.
+    static func state(_ dir: String) -> [Bool] { [imageReady(dir), ImagePersonalize.done(dir)] }
+
+    /// The app again, in a new process, with the same arguments: true once it's
+    /// started. Once only (BROMURE_AFTER_SETUP), whatever the image looks like then.
+    static func restart() -> Bool {
+        var env = ProcessInfo.processInfo.environment
+        guard env["BROMURE_AFTER_SETUP"] == nil else { return false }
+        env["BROMURE_AFTER_SETUP"] = "1"
+        var buf = [WCHAR](repeating: 0, count: 4096)
+        let n = GetModuleFileNameW(nil, &buf, DWORD(buf.count))
+        guard n > 0 else { return false }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: String(decoding: buf[0..<Int(n)], as: UTF16.self))
+        p.arguments = Array(CommandLine.arguments.dropFirst())
+        p.environment = env
+        do { try p.run() } catch {
+            FileHandle.standardError.write(Data("setup: couldn't start again (\(error)); carrying on\n".utf8))
+            return false
+        }
+        return true
+    }
+
     /// True when there's an image to run (there was, or setup just got it).
     /// A published image without its personalization (Chrome, WARP) gets that first.
     static func ensureImage(_ dir: String) async -> Bool {

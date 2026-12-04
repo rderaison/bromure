@@ -42,7 +42,13 @@ struct BromureBrowser: AsyncParsableCommand {
             if let running = AppInstance.running(), AppInstance.forward(to: running, profile: profile) { return }
             // Hyper-V first: every session is a VM (no download for nothing).
             guard await HyperVCheck.ensure() else { return }
+            let before = FirstRun.state(image)
             guard await FirstRun.ensureImage(image) else { return }
+            // Setup changed the image (its download): the app starts over in a new
+            // process. Something in the download sets COM's security for this
+            // process first, and HDV (which sets it too) then can't let the VM's
+            // worker in: HdvInitializeDeviceHost fails, E_ACCESSDENIED.
+            if FirstRun.state(image) != before, FirstRun.restart() { return }
             let app = BrowserApp(settings: BrowserSettings.load(), imageDir: image)
             do {
                 try await app.run(profileName: profile)
