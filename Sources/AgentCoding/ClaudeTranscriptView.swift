@@ -2362,6 +2362,8 @@ struct ChatComposer: View {
     /// A control that belongs with the text — shown in the footer, before
     /// the send button.
     var accessory: AnyView? = nil
+    /// macOS: an image pasted with ⌘V, attached like a drop (nil: text only).
+    var onPasteFiles: (([DroppedFile]) -> Void)? = nil
     let onSend: () -> Void
 
     #if os(macOS)
@@ -2385,7 +2387,8 @@ struct ChatComposer: View {
             #if os(macOS)
             ComposerTextView(text: $text, placeholder: placeholder, disabled: disabled,
                              autofocus: autofocus, height: $editorHeight, focused: $editorFocused,
-                             onKey: onKey, onSubmit: { if sendable { onSend() } })
+                             onKey: onKey, onSubmit: { if sendable { onSend() } },
+                             onPasteFiles: onPasteFiles)
                 .frame(maxWidth: .infinity)
                 .frame(height: editorHeight)
             #else
