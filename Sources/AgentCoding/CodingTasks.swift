@@ -2030,13 +2030,24 @@ enum PaneTypeGuard {
     /// which it may draw in a colour the reader takes for a placeholder.
     nonisolated static func boxHolds(_ capture: String) -> Bool {
         if case .text = AgentInputBox.content(capture) { return true }
-        // Escapes stripped: the band row's raw text.
+        guard let band = chipRows(capture)?.band else { return false }
+        return band.contains("📄") || band.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+    }
+
+    /// The rows under the agent's status bar (its input band), and the
+    /// paste preview omp may draw just above the bar ("╭── 📄 #1 ──╮" …
+    /// "╰ +182 lines ╯"), escapes stripped; nil without a status bar.
+    private nonisolated static func chipRows(_ capture: String) -> (band: String, preview: String)? {
         let plain = capture.replacingOccurrences(of: "\u{1B}\\[[0-9;:?]*[ -/]*[@-~]", with: "",
                                                  options: .regularExpression)
         let rows = plain.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard let bar = rows.lastIndex(where: AgentInputBox.isStatusBar), bar + 1 < rows.count else { return false }
-        let band = rows[(bar + 1)...].prefix(4).joined(separator: "\n")
-        return band.contains("📄") || band.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+        guard let bar = rows.lastIndex(where: AgentInputBox.isStatusBar) else { return nil }
+        let band = bar + 1 < rows.count ? rows[(bar + 1)...].prefix(4).joined(separator: "\n") : ""
+        var preview = ""
+        if let top = rows[..<bar].lastIndex(where: { $0.contains("╭") && $0.contains("📄") }) {
+            preview = rows[top..<bar].joined(separator: "\n")
+        }
+        return (band, preview)
     }
 
     /// Whether what the box holds is `text`, as the agent draws it: its
@@ -2044,15 +2055,58 @@ enum PaneTypeGuard {
     /// lines]") -- a long message never shows as itself.
     nonisolated static func boxHoldsOwn(_ capture: String, of text: String) -> Bool {
         guard case .text(let draft) = AgentInputBox.content(capture) else {
-            return boxHolds(capture)   // the chip band: a paste
+            // The chip band: a paste -- ours only if it can be told ours.
+            guard let chip = chipRows(capture), boxHolds(capture) else { return false }
+            return standInIsOwn(chip.band + "\n" + chip.preview, of: text)
         }
-        return AgentInputBox.isOwn(draft, of: text) || isPasteStandIn(draft)
+        return AgentInputBox.isOwn(draft, of: text) || pasteStandInIsOwn(draft, capture: capture, of: text)
     }
 
     /// A paste shown as a placeholder rather than its text.
     nonisolated static func isPasteStandIn(_ draft: String) -> Bool {
         draft.hasPrefix("[Pasted") || draft.contains("📄")
             || draft.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+    }
+
+    /// `draft` is a paste's stand-in that can be tied to `text` (see
+    /// `standInIsOwn`), with the preview `capture` shows beside it.
+    nonisolated static func pasteStandInIsOwn(_ draft: String, capture: String, of text: String) -> Bool {
+        guard isPasteStandIn(draft) else { return false }
+        return standInIsOwn(draft + "\n" + (chipRows(capture)?.preview ?? ""), of: text)
+    }
+
+    /// Whether a paste stand-in can be OURS: one paste (a single "#N"), and
+    /// every line count it shows ("+40 lines") is one `text` would show. A
+    /// stand-in says nothing else of what it holds -- the user's own paste,
+    /// made after ours went, looks the same -- so one with no count, or
+    /// another count, or two pastes, isn't ours, and gets no Enter: an Enter
+    /// would send the user's draft (Finding CWE-362).
+    nonisolated static func standInIsOwn(_ standIn: String, of text: String) -> Bool {
+        func numbers(_ pattern: String) -> [Int] {
+            guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+            let ns = standIn as NSString
+            return re.matches(in: standIn, range: NSRange(location: 0, length: ns.length)).compactMap {
+                Int(ns.substring(with: $0.range(at: 1)))
+            }
+        }
+        guard Set(numbers("#([0-9]+)")).count <= 1 else { return false }
+        let counts = numbers("\\+([0-9]+) lines")
+        guard !counts.isEmpty else { return false }
+        let ours = standInLineCounts(text)
+        return counts.allSatisfy(ours.contains)
+    }
+
+    /// The "+N lines" a stand-in for `text` may show: its line breaks (a
+    /// CRLF is one), or its lines -- the agents count one or the other,
+    /// with or without a trailing break.
+    nonisolated static func standInLineCounts(_ text: String) -> Set<Int> {
+        func breaks(_ s: String) -> Int {
+            s.replacingOccurrences(of: "\r\n", with: "\n").filter { $0 == "\n" || $0 == "\r" }.count
+        }
+        var trimmed = Substring(text)
+        while let last = trimmed.last, last == "\n" || last == "\r" { trimmed = trimmed.dropLast() }
+        let a = breaks(text), b = breaks(String(trimmed))
+        return [a, a + 1, b, b + 1]
     }
 
     /// The Enter of a type that said it went in, checked against what
@@ -5165,11 +5219,12 @@ extension CodingTaskEngine {
                 box = AgentInputBox.cursorContent(probe)
             }
             if case .text(let draft) = box {
-                // Ours: its start, or -- after our paste -- the paste's
-                // stand-in. Any other text is the user's next draft, which
-                // an Enter would send (Finding CWE-362).
+                // Ours: its start, or -- after our paste -- a stand-in that
+                // can be told ours (one paste, our line count). Any other
+                // text, another paste's chip included, is the user's next
+                // draft, which an Enter would send (Finding CWE-362).
                 if AgentInputBox.isOwn(draft, of: text)
-                    || (typedUnconfirmed && PaneTypeGuard.isPasteStandIn(draft)) {
+                    || (typedUnconfirmed && PaneTypeGuard.pasteStandInIsOwn(draft, capture: screen, of: text)) {
                     BACDebug.log("type", "\(label): our text is already in the box — Enter only")
                     command = guardedEnterCommand(target: target)
                 } else {
