@@ -340,7 +340,7 @@ final class ComposerNSTextView: NSTextView {
     /// (and ⌘V does nothing) while the clipboard holds only one. Here an
     /// image goes to the host as an attachment instead.
     override func paste(_ sender: Any?) {
-        if acceptsPastedFiles(), let image = DroppedFile.pastedImage(from: pasteboard) {
+        if isEditable, acceptsPastedFiles(), let image = DroppedFile.pastedImage(from: pasteboard) {
             if onPasteFiles([image]) { return }
         }
         super.paste(sender)
