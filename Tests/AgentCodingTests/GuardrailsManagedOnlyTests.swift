@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// A write policy applies only to a service the workspace holds a credential
 /// for: the AWS / DigitalOcean / forge policies match on the host alone, so a

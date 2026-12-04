@@ -521,7 +521,7 @@ public actor Daemon {
             // (macOS: the engine's wiring at launch).
             Self.installBedrockSigner(mitm.awsCreds)
             mitm.credentialMinter.sink = { pid, minted in
-                Task { @MainActor in Self.saveMintedCredential(minted, profileID: pid, store: ProfileStore()) }
+                Task { @MainActor in Self.saveMintedCredential(minted, profileID: pid, store: ProfileStore(), mitm: mitm) }
             }
             // The local-model repair proxy, up before any VM (macOS: with
             // the MITM engine), on its unix socket (set above): the bridges
@@ -2446,14 +2446,21 @@ public actor Daemon {
     }
 
     /// A credential the VM minted, added to its workspace's (expired ones
-    /// past their retention pruned).
+    /// past their retention pruned). A minted AWS / DigitalOcean key makes
+    /// that service managed, and a write policy applies only to a managed
+    /// service (`enforcedGuardrails`): the proxy's guardrails are pushed
+    /// again now, not at the next launch (only a running VM mints).
     // partial: no live session or staged-profile copies to update (the daemon reads the store at each launch)
-    // @port ACAppDelegate.saveMintedCredential(_: MintedCredential, profileID: Profile.ID) h=23a3ae42b9bdece5 @d2db8346
-    @MainActor static func saveMintedCredential(_ minted: MintedCredential, profileID: UUID, store: ProfileStore) {
+    // @port ACAppDelegate.saveMintedCredential(_: MintedCredential, profileID: Profile.ID) h=09d779b5d59c6ad4 @1a4adce28
+    @MainActor static func saveMintedCredential(_ minted: MintedCredential, profileID: UUID, store: ProfileStore,
+                                                mitm: MitmProxy? = nil) {
         do {
-            _ = try ProfileWrites.edit(profileID, store: store) { p in
+            let saved = try ProfileWrites.edit(profileID, store: store) { p in
                 p.mintedCredentials = MintedCredential.pruned(p.mintedCredentials) + [minted]
                 return true
+            }
+            if let mitm, let saved {
+                mitm.setGuardrailsConfig(GuardrailsConfig.make(for: saved), for: profileID)
             }
         } catch {
             FileHandle.standardError.write(Data("bromure-ac daemon: minted credential: couldn't save profile: \(error)\n".utf8))

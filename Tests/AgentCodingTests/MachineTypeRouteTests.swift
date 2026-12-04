@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Board: "windows sidecar" -- a message typed from the Mac's chat view into
 /// a Windows Sidecar session showed in Claude Code's input box but was never
@@ -11,7 +15,7 @@ import Testing
 @Suite("Typing into a Bromure Sidecar's session")
 struct MachineTypeRouteTests {
     private static func src(_ p: String) throws -> String {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
     }
 
@@ -46,6 +50,16 @@ struct MachineTypeRouteTests {
         let fallback = try #require(body.range(of: "PaneTypeGuard.runType("))
         #expect(first.lowerBound < fallback.lowerBound)
         #expect(app.contains("return await self.typeIntoPane(profileID: id, target: target, text: text)"))
+        // The Linux server's host: the machine's route first there too, and
+        // its /type route for an attached machine's pane.
+        let linux = try Self.src("linux/ACLinux/Sources/ACLinux/LinuxTaskHost.swift")
+        let linuxHelper = try #require(linux.range(of: "func typeIntoPane(profileID: Profile.ID"))
+        let linuxBody = linux[linuxHelper.lowerBound...].prefix(600)
+        let linuxFirst = try #require(linuxBody.range(of: "typeOnMachine("))
+        let linuxFallback = try #require(linuxBody.range(of: "PaneTypeGuard.runType("))
+        #expect(linuxFirst.lowerBound < linuxFallback.lowerBound)
+        #expect(try Self.src("linux/ACLinux/Sources/ACLinux/DaemonVMRoutes.swift")
+            .contains("await LinuxMachines.typeOnMachine(profileID: id, target: target, text: text)"))
         let view = try Self.src("Sources/AgentCoding/BeautifiedSessionView.swift")
         #expect(view.contains("return await delegate.typeOnMachine(profileID: pane.profile.id, target: target, text: text)"))
         let queued = try #require(view.range(of: "func deliverQueued("))
@@ -132,7 +146,7 @@ struct MachineTypeConfirmTests {
 @Suite("Sidecar typing reaches only an agent in front")
 struct SidecarForegroundTypingTests {
     private static func src(_ p: String) throws -> String {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
     }
 
@@ -176,7 +190,7 @@ struct SidecarForegroundTypingTests {
 @Suite("Every typing path tries the machine's own /type first")
 struct MachineTypeEverywhereTests {
     private static func src(_ p: String) throws -> String {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
     }
 

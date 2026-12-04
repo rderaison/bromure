@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding (CWE-362): "Second Sidecar confirmation can submit a newly typed
 /// draft". Confirming a type by the input box pressed Enter on whatever the
@@ -79,12 +83,17 @@ struct SecondConfirmationTests {
 
     @Test("wiring: typeOnMachine passes its text and the server's flag; the server's route says it confirmed")
     func wiring() throws {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
         #expect(ac.contains("target: target, text: text,\n                                             alreadyConfirmed: r.json[\"confirmed\"] as? Bool == true)"))
         let server = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/AutomationServer.swift"), encoding: .utf8)
         #expect(server.contains("[\"typeRoute\": true, \"confirmed\": true]"))
         let tasks = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/CodingTasks.swift"), encoding: .utf8)
         #expect(tasks.contains("confirmTaken(target: target, out: out, text: text, exec: exec)"))
+        // The Linux server: its typeOnMachine takes the flag, its route sends it.
+        let linux = try String(contentsOf: top.appendingPathComponent("linux/ACLinux/Sources/ACLinux/DaemonMachines.swift"), encoding: .utf8)
+        #expect(linux.contains("alreadyConfirmed: r.json[\"confirmed\"] as? Bool == true)"))
+        let route = try String(contentsOf: top.appendingPathComponent("linux/ACLinux/Sources/ACLinux/DaemonVMRoutes.swift"), encoding: .utf8)
+        #expect(route.contains("[\"typeRoute\": true, \"confirmed\": true]"))
     }
 }
