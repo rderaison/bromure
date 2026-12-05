@@ -31,7 +31,13 @@ struct IOSSharedSourcesTests {
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("#if") {
-                stack.append(t == "#if os(macOS)" || t == "#if os(macOS) || os(Linux)" || t == "#if canImport(AppKit)")
+                // An OR of desktop platforms (macOS, Linux, Windows) never
+                // compiles on iOS, whichever of them it names.
+                let terms = t.dropFirst(3).split(separator: "|", omittingEmptySubsequences: true)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                let desktop: Set<String> = ["os(macOS)", "os(Linux)", "os(Windows)"]
+                stack.append(t == "#if canImport(AppKit)"
+                    || (!terms.isEmpty && terms.allSatisfy(desktop.contains)))
                 continue
             }
             if t.hasPrefix("#else") || t.hasPrefix("#elseif") { if !stack.isEmpty { stack[stack.count - 1] = false }; continue }
