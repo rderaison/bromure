@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding (CWE-362): "Paste placeholder can cause a newly typed draft to be
 /// submitted". Any paste stand-in in the box was taken for the message just
@@ -121,16 +125,16 @@ struct PasteStandInOwnershipTests {
     private func typeWhenFree(_ screens: [String]) async -> (CodingTaskEngine.TypeResult, Int) {
         // Round 1 types, its Enter unconfirmed; the probes then see `screens`.
         let g = Guest([Self.empty] + screens)
-        var sends = 0
+        let typing = Guest([])   // counts the sends (a captured var isn't Sendable)
         let r = await CodingTaskEngine.typeWhenFreeResult(exec: { cmd in
             if cmd.contains("capture-pane -p -e") { return g.exec(cmd) ?? "" }
             if cmd.contains("send-keys") {
-                sends += 1
-                return sends == 1 ? PaneTypeGuard.unconfirmedMarker : PaneTypeGuard.typedMarker
+                typing.enters += 1
+                return typing.enters == 1 ? PaneTypeGuard.unconfirmedMarker : PaneTypeGuard.typedMarker
             }
             return ""
         }, target: .index(0), text: Self.ours, patience: 3)
-        return (r, sends)
+        return (r, typing.enters)
     }
 
     @Test("typeWhenFree: after an unconfirmed round, a paste it can't tie is left alone; ours (screen still) gets its Enter")
