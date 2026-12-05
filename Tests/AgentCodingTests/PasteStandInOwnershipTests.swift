@@ -57,10 +57,17 @@ struct PasteStandInOwnershipTests {
         let (out, enters) = await confirm([Self.box("[Pasted text #2 +7 lines]")], moved: true)
         #expect(enters == 0)
         #expect(ChatQueueStore.Outcome.of(out) == .typed)
-        // Two pastes in the box: the same.
-        let (two, twoEnters) = await confirm([Self.box("[Pasted text #1 +40 lines] [Pasted text #2 +40 lines]")], moved: true)
-        #expect(twoEnters == 0)
-        #expect(ChatQueueStore.Outcome.of(two) == .typed)
+        // Finding (CWE-362) "A second paste can falsely mark an unsent
+        // message delivered": the screen moved (a chip settling), ours is
+        // still in the box and the user pasted after it. Two pastes say
+        // nothing of delivery: no Enter, and not delivered.
+        for box in ["[Pasted text #1 +40 lines] [Pasted text #2 +40 lines]",
+                    "[Pasted text #1 +40 lines] [Pasted text #2 +7 lines]",
+                    "[Pasted text #1 +3 lines] [Pasted text #2 +7 lines]"] {
+            let (two, twoEnters) = await confirm([Self.box(box)], moved: true)
+            #expect(twoEnters == 0)
+            #expect(ChatQueueStore.Outcome.of(two) == .unconfirmed, "\(box)")
+        }
         // Screen still, but plainly not ours: no Enter either.
         #expect(await confirm([Self.box("[Pasted text #2 +7 lines]")]).1 == 0)
     }
@@ -115,6 +122,9 @@ struct PasteStandInOwnershipTests {
         #expect(PaneTypeGuard.standInLineCounts("a\r\nb\r\nc") == [2, 3])
         #expect(PaneTypeGuard.standInLineCounts("a\nb\n").isSuperset(of: [1, 2, 3]))
         #expect(PaneTypeGuard.standInIsOwn("[Pasted text #3 +2 lines]", of: "a\nb\nc"))
+        #expect(PaneTypeGuard.standInRuledOut("[Pasted text #3 +9 lines]", of: "a\nb\nc"))
+        #expect(!PaneTypeGuard.standInRuledOut("[Pasted text #3 +2 lines] [Pasted text #4 +9 lines]", of: "a\nb\nc"))
+        #expect(!PaneTypeGuard.standInRuledOut("[Pasted text #3]", of: "a\nb\nc"))
         #expect(!PaneTypeGuard.standInIsOwn("[Pasted text #3 +9 lines]", of: "a\nb\nc"))
     }
 
