@@ -1214,6 +1214,17 @@ public actor Daemon {
             + "a workspace can't start without it: its credentials would reach the VM as they are"
     }
 
+    /// Why a running VM a restarted daemon finds may not be taken back: a
+    /// workspace's needs the proxy as its launch does (`launchRefusal`) --
+    /// the switch intercepts its HTTP(S) only through it. A managed machine
+    /// (a sign-in VM, a cluster node) has no workspace: none by design.
+    // @port-skip linux-only: the Linux re-adoption's proxy gate
+    static func adoptionRefusal(managed: Bool, proxyRunning: Bool) -> String? {
+        guard !managed, !proxyRunning else { return nil }
+        return "this server's intercepting proxy isn't running (its CA in the state dir didn't load); "
+            + "a workspace VM isn't taken back without it: its traffic would leave uninspected"
+    }
+
     /// The profile the guest's credential environment is built from: as it
     /// is with a plan (its fakes), stripped of every secret without one (a
     /// sign-in VM's), so no real value can fall through to the guest.
@@ -2312,6 +2323,14 @@ public actor Daemon {
                 // Its own Firecracker holds the CID.
                 guard CIDAllocator.shared.adopt(rec.cid) else { throw MachineError.invalidConfig("CID \(rec.cid) is taken") }
                 guard rec.machine == Self.machineType else { throw MachineError.invalidConfig("a pre-Firecracker VM") }
+                // As a launch (launchRefusal): no proxy, no workspace VM.
+                // Attached without it, its :80/:443 would leave through
+                // passt untouched -- no guardrails, consent, credential swap
+                // or database mediation (Finding CWE-693). The catch below
+                // ends it; its next boot is refused until the proxy loads.
+                if let why = Self.adoptionRefusal(managed: rec.managed, proxyRunning: mitm != nil) {
+                    throw MachineError.invalidConfig(why)
+                }
                 // Its workspace, read first: a session VM's port is governed
                 // (its egress policy, its interception opt-out) the moment it
                 // is back on the switch, so one whose workspace can't be read
