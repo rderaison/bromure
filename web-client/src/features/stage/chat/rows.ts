@@ -27,10 +27,28 @@ export const isHostAside = (t: string) => noticeStrip(t) != null || switchboardS
 export type DisplayRequest =
   | { kind: 'media'; path: string; title?: string; caption?: string }
   | { kind: 'chart'; spec: string; title?: string; caption?: string }
-  | { kind: 'file'; path: string; note?: string };
+  | { kind: 'file'; path: string; note?: string }
+  /** Claude Code's `mcp__easel__chart` mod tool draws in Claude's own terminal
+   *  only (its result is text); the Mac turns its input into a Vega-Lite card
+   *  (EaselChart). The web shows the call's data until a Vega renderer is
+   *  ported. A call without inline data (an earlier result, an id) stays a
+   *  tool row, as on the Mac. */
+  | { kind: 'easel'; data: string; title?: string; form?: string };
+
+function easelRequest(detail: string): DisplayRequest | null {
+  let input: any;
+  try { input = JSON.parse(detail); } catch { return null; }
+  if (!input || typeof input !== 'object') return null;
+  const d = input.data;
+  const data = typeof d === 'string' ? d.trim() : Array.isArray(d) && d.length ? JSON.stringify(d, null, 1) : '';
+  if (!data) return null;
+  const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  return { kind: 'easel', data, title: s(input.title), form: s(input.form) };
+}
 
 export function displayRequest(name: string, detail: string): DisplayRequest | null {
   const n = name.toLowerCase();
+  if (n === 'mcp__easel__chart') return easelRequest(detail);
   const media = n.endsWith('show_media'), chart = n.endsWith('show_chart'), send = n.endsWith('send_file');
   if (!(media || chart || send)) return null;
   if (!(n.includes('display') || n === 'show_media' || n === 'show_chart' || n === 'send_file')) return null;
