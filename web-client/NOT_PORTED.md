@@ -213,7 +213,9 @@ could not be carried over, or that works differently, and why.
   through the same route.
 - **Display MCP cards** (show_media / show_chart / send_file) show the
   request (title, path, caption, chart spec) instead of the picture/chart:
-  reading guest files as images and a Vega renderer aren't ported.
+  reading guest files as images and a Vega renderer aren't ported. Claude
+  Code's `mcp__easel__chart` calls with inline data show a card with that
+  data; the Mac's EaselChart translator comes with the Vega renderer.
 - **Markdown** is a small built-in renderer (no MarkdownUI): code fences get a
   light keyword/string/comment highlighter instead of highlight.js themes;
   ```mermaid fences render as code, not diagrams.
