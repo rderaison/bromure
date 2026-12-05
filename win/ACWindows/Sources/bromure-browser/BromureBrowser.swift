@@ -65,7 +65,7 @@ struct BromureBrowser: AsyncParsableCommand {
     struct UI: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Show the launch picker or a profile's settings.",
                                                         shouldDisplay: false)
-        @Argument(help: "picker, settings, devices, hyperv or setup")
+        @Argument(help: "picker, settings, devices, hyperv, setup or files")
         var window: String
         @Option(help: "The profile (by name; default: the one used last).")
         var profile: String?
@@ -86,6 +86,11 @@ struct BromureBrowser: AsyncParsableCommand {
             if window == "hyperv" {
                 // The page Hyper-V's absence shows (BROMURE_TEST_HYPERV=disabled, ...).
                 print(await HyperVCheck.ensure() ? "usable" : "closed")
+                return
+            }
+            if window == "files" {
+                // The download receiver against a made-up guest (FileTransfer.selfCheck).
+                print(FileTransfer.selfCheck())
                 return
             }
             if window == "setup" {

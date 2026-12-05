@@ -64,7 +64,11 @@ final class FileTransfer: @unchecked Sendable {
         self.log = log
     }
 
+    /// Where downloads go when not Downloads\Bromure (the self-check).
+    var downloadsOverride: String?
+
     var downloadsDir: String {
+        if let downloadsOverride { return downloadsOverride }
         let profile = ProcessInfo.processInfo.environment["USERPROFILE"].map { $0.replacingOccurrences(of: "\\", with: "/") }
             ?? NSHomeDirectory()
         return profile + "/Downloads/Bromure"
@@ -114,9 +118,14 @@ final class FileTransfer: @unchecked Sendable {
 
     private func receive(_ fd: Int32) {
         var current: (name: String, size: UInt64, handle: FileHandle, temp: String, got: UInt64)?
-        defer {
-            if let c = current { try? c.handle.close(); try? FileManager.default.removeItem(atPath: c.temp) }
+        // The file being received, unfinished, goes: its .part file with it.
+        func drop() {
+            guard let c = current else { return }
+            try? c.handle.close()
+            try? FileManager.default.removeItem(atPath: c.temp)
+            current = nil
         }
+        defer { drop() }
         while true {
             guard let head = readExact(fd, 16) else { return }
             let type = head[head.startIndex]
@@ -124,9 +133,11 @@ final class FileTransfer: @unchecked Sendable {
             guard len <= 64 << 20, let payload = readExact(fd, Int(len)) else { return }
             switch Frame(rawValue: type) {
             case .meta:
+                // A file at a time: one that wasn't ended is dropped, whatever this frame is.
+                if let c = current { log("files: \(c.name) not finished before the next file; dropped") }
+                drop()
                 guard canDownload, let nul = payload.firstIndex(of: 0), payload.endIndex - nul == 9 else {
                     if !canDownload { log("files: a download from the guest refused (downloads are off)") }
-                    current = nil
                     continue
                 }
                 let name = Self.safeName(String(decoding: payload[payload.startIndex ..< nul], as: UTF8.self))
@@ -140,11 +151,19 @@ final class FileTransfer: @unchecked Sendable {
             case .data:
                 guard var c = current else { continue }
                 c.got += UInt64(payload.count)
-                if c.got > c.size { log("files: \(c.name) longer than announced; dropped"); try? c.handle.close(); try? FileManager.default.removeItem(atPath: c.temp); current = nil; continue }
+                if c.got > c.size { log("files: \(c.name) longer than announced; dropped"); drop(); continue }
                 c.handle.write(payload)
                 current = c
             case .end:
                 guard let c = current else { continue }
+                // Shorter than announced (the guest's file changed, or its agent
+                // stopped early): not a download to keep.
+                if c.got != c.size {
+                    log("files: \(c.name) ended at \(c.got) of \(c.size) bytes; dropped")
+                    drop()
+                    notice?("Download failed", "\(c.name) arrived incomplete (\(c.got) of \(c.size) bytes) and was deleted.", true)
+                    continue
+                }
                 try? c.handle.close()
                 current = nil
                 if let policy = scanPolicy?() {
@@ -159,6 +178,59 @@ final class FileTransfer: @unchecked Sendable {
                 break  // file lists aren't used here
             }
         }
+    }
+
+    /// The receiver against a made-up guest (`bromure-browser ui files`), in a
+    /// scratch folder: an unfinished file goes when the next one starts, or
+    /// when a malformed one is announced; one shorter than announced isn't
+    /// kept. "ok", or what went wrong.
+    static func selfCheck() -> String {
+        let dir = NSTemporaryDirectory().replacingOccurrences(of: "\\", with: "/") + "/bromure-files-check-" + UUID().uuidString
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        var fds: [Int32] = [-1, -1]
+        guard Glibc.socketpair(Glibc.AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &fds) == 0 else { return "socketpair: errno \(errno)" }
+        let ft = FileTransfer(canUpload: false, canDownload: true, log: { _ in })
+        ft.downloadsOverride = dir
+        let ended = DispatchSemaphore(value: 0)
+        Thread { ft.receive(fds[1]); Glibc.close(fds[1]); ended.signal() }.start()
+        func meta(_ name: String, _ size: UInt64) -> Data {
+            var d = Data(name.utf8)
+            d.append(0)
+            withUnsafeBytes(of: size.bigEndian) { d.append(contentsOf: $0) }
+            return d
+        }
+        func parts() -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.contains(".part-") }.sorted()
+        }
+        // The receiver works in its own thread: what it should come to, in time.
+        func expect(_ what: String, _ ok: () -> Bool) -> String? {
+            for _ in 0..<100 where !ok() { Thread.sleep(forTimeInterval: 0.05) }
+            return ok() ? nil : "\(what) (left: \(parts()))"
+        }
+        defer { Glibc.close(fds[0]) }
+        let steps: [(Frame, Data, String, () -> Bool)] = [
+            (.meta, meta("a.txt", 10), "a's .part", { parts().count == 1 }),
+            (.data, Data("abcd".utf8), "a's .part", { parts().count == 1 }),
+            (.meta, meta("b.txt", 3), "only b's .part after b's META", { let p = parts(); return p.count == 1 && p[0].hasPrefix(".b.txt.part-") }),
+            (.meta, Data("bad".utf8), "no .part after a malformed META", { parts().isEmpty }),
+            (.meta, meta("c.txt", 2), "c's .part", { parts().count == 1 }),
+            (.data, Data("hi".utf8), "c's .part", { parts().count == 1 }),
+            (.end, Data(), "c.txt kept, no .part", { parts().isEmpty && FileManager.default.fileExists(atPath: dir + "/c.txt") }),
+            (.meta, meta("short.txt", 5), "short's .part", { parts().count == 1 }),
+            (.data, Data("hi".utf8), "short's .part", { parts().count == 1 }),
+            (.end, Data(), "short.txt (2 of 5 bytes) not kept, no .part",
+             { parts().isEmpty && !FileManager.default.fileExists(atPath: dir + "/short.txt") }),
+            (.meta, meta("d.txt", 5), "d's .part", { parts().count == 1 }),
+        ]
+        for (type, payload, what, ok) in steps {
+            guard ft.send(fds[0], type, payload) else { return "sending failed" }
+            if let failed = expect(what, ok) { return failed }
+        }
+        // The guest goes: its unfinished file with it.
+        Glibc.shutdown(fds[0], Int32(SD_SEND))
+        guard ended.wait(timeout: .now() + 5) == .success else { return "the receiver didn't end" }
+        return expect("no .part once the guest is gone", { parts().isEmpty }) ?? "ok"
     }
 
     private func keep(name: String, temp: String, size: UInt64) {
