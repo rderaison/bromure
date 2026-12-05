@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rderaison/bromure/sidecar/internal/panes"
 )
 
 func TestAgentTool(t *testing.T) {
@@ -99,5 +101,38 @@ func TestParsePaneTarget(t *testing.T) {
 func TestNaturalLess(t *testing.T) {
 	if !naturalLess("file2", "file10") || naturalLess("B", "a") {
 		t.Error("natural order")
+	}
+}
+
+// Finding (CWE-863): "Machine typing can submit chat text to a foreground
+// shell". The type guard took an agent anywhere in the window's tree when
+// none was in front; a backgrounded or suspended agent let chat text and
+// its Enter reach the shell. Only the foreground group counts.
+func TestForegroundAgentOnlyInFront(t *testing.T) {
+	shellFront := []panes.Proc{
+		{PID: 10, Window: 2, Args: "bash --login", Foreground: true},
+		{PID: 11, PPID: 10, Window: 2, Args: `C:\Users\u\.local\bin\claude.exe`},
+	}
+	if got := ForegroundAgent(shellFront, 2); got != "" {
+		t.Errorf("an agent behind the shell let typing in: %q", got)
+	}
+	vimFront := []panes.Proc{
+		{PID: 10, Window: 2, Args: "bash --login"},
+		{PID: 11, PPID: 10, Window: 2, Args: "node /x/claude-code/cli.js"},
+		{PID: 12, PPID: 10, Window: 2, Args: "vim notes.txt", Foreground: true},
+	}
+	if got := ForegroundAgent(vimFront, 2); got != "" {
+		t.Errorf("an agent behind another program let typing in: %q", got)
+	}
+	agentFront := []panes.Proc{
+		{PID: 10, Window: 2, Args: "bash --login"},
+		{PID: 11, PPID: 10, Window: 2, Args: `C:\Users\u\.local\bin\claude.exe`, Foreground: true},
+		{PID: 12, PPID: 11, Window: 2, Args: "git status", Foreground: true},
+	}
+	if got := ForegroundAgent(agentFront, 2); got != "claude" {
+		t.Errorf("the agent in front was not found: %q", got)
+	}
+	if got := ForegroundAgent(agentFront, 3); got != "" {
+		t.Errorf("another window's agent counted: %q", got)
 	}
 }

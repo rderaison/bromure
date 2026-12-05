@@ -14,6 +14,9 @@ public struct GuestTab: Sendable, Equatable {
     public var rootRepo: String?
     public var display: String?
     public var repoRoot: String?
+    /// The tmux window id ("@12"). Unlike `index`, tmux never reuses one
+    /// while its server lives. nil from a guest agent too old to send it.
+    public var windowID: String? = nil
     // @port GuestTab.var isWorktree h=d9946624b622ce6d @132bb730
     public var isWorktree: Bool { !(worktreeBranch?.isEmpty ?? true) }
     // @port GuestTab.var isGitRepo h=c068d77753af9f85 @132bb730
@@ -28,9 +31,9 @@ public struct GuestTab: Sendable, Equatable {
 public enum GuestOutbox {
     /// Parse a tabs.txt body into the tmux window list. Columns: idx, active,
     /// label, container, cwd, worktree, parent_branch, root_repo, display,
-    /// repoRoot. Older guests send only the first 4: trailing fields default
+    /// repoRoot, windowID. Older guests send only the first 4: trailing fields default
     /// to nil.
-    // @port UbuntuSandboxVM.static parseRoster(_: String) h=955ec5f123e1c6a5 @592b5699
+    // @port UbuntuSandboxVM.static parseRoster(_: String) h=85964f9cb989b36a @fd8ef06cc
     public static func parseRoster(_ raw: String) -> [GuestTab] {
         var tabs: [GuestTab] = []
         for line in raw.split(whereSeparator: \.isNewline) {
@@ -47,7 +50,8 @@ public enum GuestOutbox {
                 containerID: col(3),
                 cwd: col(4), worktreeBranch: col(5),
                 parentBranch: col(6), rootRepo: col(7),
-                display: col(8), repoRoot: col(9)))
+                display: col(8), repoRoot: col(9),
+                windowID: col(10).flatMap { PaneTypeGuard.isWindowID($0) ? $0 : nil }))
         }
         tabs.sort { $0.index < $1.index }
         return tabs

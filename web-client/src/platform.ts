@@ -13,6 +13,14 @@
 import { ElectronTcpStream, WebSocketStream, type ByteStream, type ElectronNetBridge } from './core/net/stream';
 import { defaultHttp, type HttpFn } from './core/cloud/controlPlane';
 
+export interface DragOutBridge {
+  open(name: string): Promise<number>;
+  write(id: number, data: Uint8Array): Promise<void>;
+  close(id: number): Promise<void>;
+  abort(id: number): Promise<void>;
+  start(id: number): Promise<void>;
+}
+
 export interface ElectronAPI extends ElectronNetBridge {
   platform: 'linux' | 'win32' | 'darwin';
   http: HttpFn;
@@ -29,10 +37,16 @@ export interface ElectronAPI extends ElectronNetBridge {
     close(id: number): Promise<void>;
     abort(id: number): Promise<void>;
   };
+  /** Dragging a file out of the Files pane (electron/dragFiles.ts): the
+   *  file is downloaded into a private copy, then `start` drags that copy. */
+  dragOut?: DragOutBridge;
   setTitle(t: string): void;
   appVersion: string;
   /** The Jenkins build that made this app ('' for a local build). */
   buildID?: string;
+  /** Windows desktop app only: checks the update feed now; the main process
+   *  shows what it found (electron/updater.ts). */
+  checkForUpdates?(): void;
   /** The system-wide network tunnel (Linux desktop app only; absent on
    *  Windows and in the hosted app): the remote's workspace subnet routed
    *  from this machine, each flow carried over the window's SSH. */

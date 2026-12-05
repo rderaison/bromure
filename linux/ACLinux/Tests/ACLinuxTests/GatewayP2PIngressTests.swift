@@ -48,6 +48,29 @@ struct GatewayP2PIngressTests {
         #expect(try await Self.auth(delegate(nil), user: "bob", key: Self.key))
     }
 
+    /// The web client and other P2P dialers can't know the login they reach,
+    /// and send no user name: on a pinned connection that is its account; on
+    /// the TCP listener, no account at all.
+    @Test func noNameOnAPinnedConnectionIsItsAccount() async throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let keys = GatewayKeyAccessTests.Keys([GatewayKeyAccessTests.line(Self.key, "bromure-account:dev")])
+        let a = try await GatewayKeyAccessTests.daemon(dir, "alice", keys)
+        defer { Task { await a.close() } }
+        let router = GatewayRouter(socketDir: dir)
+        func delegate(_ pin: String?) -> RemoteAuthDelegate {
+            RemoteAuthDelegate(username: "gw", allowPassword: false, allowPubkey: true, authorizedKeys: [],
+                               throttle: RemoteAuthThrottle(), peerIP: "local", router: router, pinnedAccount: pin)
+        }
+        let pinned = delegate("alice")
+        #expect(try await Self.auth(pinned, user: "", key: Self.key))
+        #expect(pinned.grant.account == "alice")
+        let unpinned = delegate(nil)
+        #expect(try await Self.auth(unpinned, user: "", key: Self.key) == false)
+        #expect(unpinned.grant.account == nil)
+        #expect(RemoteAuthDelegate.effectiveUser("", pinnedAccount: nil) == "")
+        #expect(RemoteAuthDelegate.effectiveUser("bob", pinnedAccount: "alice") == "bob")
+    }
+
     @Test func rootAndUnknownUIDsAreNeverPinned() async throws {
         let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
         let router = GatewayRouter(socketDir: dir)

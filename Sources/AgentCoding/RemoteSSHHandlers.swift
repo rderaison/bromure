@@ -332,14 +332,16 @@ final class RemoteAuthDelegate: NIOSSHServerUserAuthenticationDelegate, @uncheck
         // the-name problem is handled client-side (editable user field,
         // remembered per peer device).
         // A pinned connection is that account's only: another name fails
-        // before any account is asked about.
-        if let pinnedAccount, request.username != pinnedAccount {
+        // before any account is asked about. No name at all means that
+        // account (a P2P dialer can't know the login it reaches).
+        let user = Self.effectiveUser(request.username, pinnedAccount: pinnedAccount)
+        if let pinnedAccount, user != pinnedAccount {
             FatClientLog.log("srv-auth: user=\(request.username) on a connection pinned to another account → FAILURE")
             responsePromise.succeed(.failure)
             return
         }
         if let router {
-            routedRequest(request, router: router, responsePromise: responsePromise)
+            routedRequest(request, user: user, router: router, responsePromise: responsePromise)
             return
         }
         switch request.request {
@@ -417,13 +419,20 @@ final class RemoteAuthDelegate: NIOSSHServerUserAuthenticationDelegate, @uncheck
 }
 
 extension RemoteAuthDelegate {
+    /// The account a request's user name asks for: on a connection pinned to
+    /// an account, an empty name is that account; otherwise the name as sent.
+    static func effectiveUser(_ requested: String, pinnedAccount: String?) -> String {
+        if requested.isEmpty, let pinnedAccount { return pinnedAccount }
+        return requested
+    }
+
     /// requestReceived with a router: the user name picks the account, whose
     /// keys or enrollment codes decide, asked off the event loop (the account
     /// may have to start). Passwords go through the same throttle; an unknown
     /// account fails like a wrong key or code.
-    fileprivate func routedRequest(_ request: NIOSSHUserAuthenticationRequest, router: RemoteAccountRouter,
+    fileprivate func routedRequest(_ request: NIOSSHUserAuthenticationRequest, user: String, router: RemoteAccountRouter,
                                    responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
-        let user = request.username, grant = self.grant
+        let grant = self.grant
         switch request.request {
         case .publicKey(let pk):
             guard allowPubkey else { responsePromise.succeed(.failure); return }

@@ -115,7 +115,10 @@ struct QARound4FixesTests {
     @Test("runType confirms an agent's Enter by its box; a shell command line isn't probed")
     func runTypeConfirms() async {
         let g = FakeGuest(screens: [stuckPane])
-        let out = await PaneTypeGuard.runType(target: .index(0), text: "hello") { cmd in
+        // The stuck paste's own text: its chip shows "+182 lines" (a chip
+        // that can't be this message's gets no Enter -- Finding CWE-362).
+        let paste = (0...182).map { "L\(String(format: "%04d", $0))" }.joined(separator: "\n")
+        let out = await PaneTypeGuard.runType(target: .index(0), text: paste) { cmd in
             cmd.contains("load-buffer") ? PaneTypeGuard.typedMarker : g.exec(cmd)
         }
         #expect(out.map { ChatQueueStore.Outcome.of($0) } == .unconfirmed)

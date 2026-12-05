@@ -2,7 +2,7 @@
 // StorageStackView / StorageLayerRow, fed by the server's measurement
 // (GET /profiles/<id>?storage=1 → ctx.storage, FatClientController.fetchStorageContext).
 // As in the fat client, erasing / resetting / restoring storage is done on the
-// server Mac: the buttons show, disabled, with that explanation.
+// server: the buttons show, disabled, with that explanation.
 
 import React, { useEffect, useState } from 'react';
 import { SF } from '../../../ui/icons';
@@ -13,7 +13,7 @@ import { Caption, Divider, Headline, formatBytes } from '../ui';
 import { RadioGroup, Stepper, relativeAge } from './FoldersKit';
 
 const MIN_HOME_GB = 8;
-const REMOTE_HELP = 'Erasing and restoring storage is done on the server Mac.';
+const REMOTE_HELP = 'Erasing and restoring storage is done on the server.';
 
 export function ResourcesPane() {
   const { doc, set, update, mode, storage, refreshStorage, opened } = useEditor();

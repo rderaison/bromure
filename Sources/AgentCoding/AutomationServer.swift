@@ -2234,7 +2234,9 @@ final class ACAutomationServer {
             done.signal()
         }
         done.wait()
-        var body: [String: Any] = ["typeRoute": true]
+        // `confirmed`: onTypeIntoPane already confirmed by the input box
+        // (runType / typeOnMachine); a client mustn't check again.
+        var body: [String: Any] = ["typeRoute": true, "confirmed": true]
         if let out { body["output"] = out } else { body["unreachable"] = true }
         sendResponse(fd: fd, status: 200, body: body, gzip: gzip)
     }

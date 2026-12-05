@@ -234,7 +234,7 @@ final class DelegationEngine {
     /// A child may delegate in turn, this deep.
     static let maxDepth = 3
     /// Open delegations one session may have at once.
-    static let maxOpenChildren = 8
+    static let maxOpenChildren = 64
     static let defaultWait: TimeInterval = 50
     /// A blocking call (wait, request, ask) returns by this, empty-handed
     /// if nothing came, for the agent to call again: MCP clients give up
@@ -1815,10 +1815,20 @@ final class DelegationEngine {
             let t0 = Date()
             // Guarded: an Enter into a menu or dialog open in the tab would
             // answer it. Held, the notice stays owed and a later tick retries.
-            let out = (try? await self.guestExec(
-                profileID: s.profileID,
-                command: CodingTaskEngine.guardedTypeCommand(
-                    target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line), timeout: 20)) ?? ""
+            // An attached Sidecar types it itself (`typeOnMachine`): step by
+            // step over its exec is too slow on Windows for the 20 s exec.
+            let target = AgentSessionEngine.paneTarget(s) ?? .index(w)
+            var agentTarget = target
+            agentTarget.foreground = .agent
+            let out: String
+            if let delegate = self.delegate,
+               case .output(let typed) = await delegate.typeOnMachine(profileID: s.profileID, target: agentTarget, text: line) {
+                out = typed ?? ""
+            } else {
+                out = (try? await self.guestExec(
+                    profileID: s.profileID,
+                    command: CodingTaskEngine.guardedTypeCommand(target: target, text: line), timeout: 20)) ?? ""
+            }
             typingNotice.remove(sessionID)
             if let r = PaneTypeGuard.refusal(in: out) {
                 // Not its agent's tab (any more): nothing typed, still owed.

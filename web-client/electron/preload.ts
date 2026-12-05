@@ -44,7 +44,16 @@ contextBridge.exposeInMainWorld('bromureElectron', {
     close: (id: number) => ipcRenderer.invoke('save:close', id),
     abort: (id: number) => ipcRenderer.invoke('save:abort', id),
   },
+  dragOut: {
+    open: (name: string) => ipcRenderer.invoke('drag:open', name),
+    write: (id: number, data: Uint8Array) => ipcRenderer.invoke('drag:write', id, data),
+    close: (id: number) => ipcRenderer.invoke('drag:close', id),
+    abort: (id: number) => ipcRenderer.invoke('drag:abort', id),
+    start: (id: number) => ipcRenderer.invoke('drag:start', id),
+  },
   setTitle: (t: string) => ipcRenderer.send('set-title', t),
+  // Windows only (electron/updater.ts): main answers with its own dialogs.
+  checkForUpdates: process.platform === 'win32' ? () => ipcRenderer.send('update:check') : undefined,
   // The network tunnel: Linux only (the helper and forwarder are Linux
   // programs); the renderer hides the toggle when this is absent.
   tunnel: process.platform === 'linux' ? {

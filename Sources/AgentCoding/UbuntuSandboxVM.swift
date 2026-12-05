@@ -29,6 +29,9 @@ public struct GuestTab: Sendable {
     /// and roots the file-explorer pane). Empty for non-repo cwds. For a
     /// worktree tab this is the worktree checkout dir.
     public var repoRoot: String?
+    /// The tmux window id ("@12"). Unlike `index`, tmux never reuses one
+    /// while its server lives. nil from a guest agent too old to send it.
+    public var windowID: String? = nil
 
     public var isWorktree: Bool { !(worktreeBranch?.isEmpty ?? true) }
     /// A tab sitting inside a git repo (worktree checkouts included) →
@@ -1126,7 +1129,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
 
     /// Parse a tabs.txt body into the tmux window list. Columns: idx, active,
     /// label, container, cwd, worktree, parent_branch, root_repo, display,
-    /// repoRoot. Older guests send only the first 4 — trailing fields default
+    /// repoRoot, windowID. Older guests send only the first 4 — trailing fields default
     /// to nil, so a stale image degrades to plain tabs instead of misparsing.
     nonisolated static func parseRoster(_ raw: String) -> [GuestTab] {
         var tabs: [GuestTab] = []
@@ -1144,7 +1147,8 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                 containerID: col(3),
                 cwd: col(4), worktreeBranch: col(5),
                 parentBranch: col(6), rootRepo: col(7),
-                display: col(8), repoRoot: col(9)))
+                display: col(8), repoRoot: col(9),
+                windowID: col(10).flatMap { PaneTypeGuard.isWindowID($0) ? $0 : nil }))
         }
         tabs.sort { $0.index < $1.index }
         return tabs

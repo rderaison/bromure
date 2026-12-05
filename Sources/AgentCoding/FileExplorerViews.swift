@@ -421,7 +421,7 @@ struct FileExplorerPane: View {
                                 isSelected: model.selectedPath == path,
                                 onTap: { model.select(path) },
                                 onDoubleTap: {},
-                                dragProvider: dragProvider(path),
+                                dragPath: dragPath(path), model: model,
                                 onDownload: model.canTransfer ? { model.saveToDownloads(path) } : nil,
                                 onCopyPath: { copyPath(path) })
                     }
@@ -449,7 +449,7 @@ struct FileExplorerPane: View {
                                 onDoubleTap: {
                                     if item.node.isDirectory { model.enter(item.node.path) }
                                 },
-                                dragProvider: item.node.isDirectory ? nil : dragProvider(item.node.path),
+                                dragPath: item.node.isDirectory ? nil : dragPath(item.node.path), model: model,
                                 onDownload: (model.canTransfer && !item.node.isDirectory)
                                     ? { model.saveToDownloads(item.node.path) } : nil,
                                 onCopyPath: { copyPath(item.node.path) })
@@ -472,14 +472,9 @@ struct FileExplorerPane: View {
         }
     }
 
-    private func dragProvider(_ path: String) -> (() -> NSItemProvider)? {
-#if os(macOS)
-        guard model.canTransfer else { return nil }
-        let m = model
-        return { FileExplorerModel.dragProvider(for: path, model: m) }
-#else
-        return nil
-#endif
+    /// The file a row drags out (nil: not draggable — no file service).
+    private func dragPath(_ path: String) -> String? {
+        model.canTransfer ? path : nil
     }
 
     private func copyPath(_ path: String) {
@@ -520,8 +515,9 @@ private struct FileRow: View {
     let onTap: () -> Void
     /// Folders: make this the folder on show.
     var onDoubleTap: () -> Void = {}
-    /// Files: drag out to the Finder (a lazy download).
-    var dragProvider: (() -> NSItemProvider)? = nil
+    /// Files: drag out to the Finder (a download on drop).
+    var dragPath: String? = nil
+    var model: FileExplorerModel? = nil
     var onDownload: (() -> Void)? = nil
     var onCopyPath: (() -> Void)? = nil
     @State private var hovering = false
@@ -544,7 +540,9 @@ private struct FileRow: View {
                     Button(NSLocalizedString("Show This Folder", comment: "files pane"), action: onDoubleTap)
                 }
             }
-            .modifier(DragOut(provider: dragProvider))
+#if os(macOS)
+            .modifier(FileDragOutGesture(relPath: dragPath, model: dragPath == nil ? nil : model))
+#endif
     }
 
     private var rowBody: some View {
@@ -599,19 +597,6 @@ private struct FileRow: View {
     private var nameColor: Color {
         if let status { return status.tint }
         return .primary
-    }
-}
-
-/// `.onDrag` only when there is something to drag (a file with the guest
-/// file service at hand); folders and mirrors without it stay put.
-private struct DragOut: ViewModifier {
-    let provider: (() -> NSItemProvider)?
-    func body(content: Content) -> some View {
-        if let provider {
-            content.onDrag(provider)
-        } else {
-            content
-        }
     }
 }
 

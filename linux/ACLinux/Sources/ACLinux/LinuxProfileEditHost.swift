@@ -147,3 +147,13 @@ extension LinuxSessionHost: ProfileEditHost {
         Daemon.refreshWatchdogModes()
     }
 }
+
+extension LinuxSessionHost {
+    /// The profile with the Models settings overlaid, as a launch stages it
+    /// (Daemon.stagedProfile), for the save's Claude permission mode.
+    // @port ACAppDelegate.fusionEffectiveProfile(_: Profile) h=ea6d043b4f70aa06 @4237c02e
+    func fusionEffectiveProfile(_ profile: Profile) -> Profile {
+        profile.overlaidWithGlobalModels(ModelSettingsStore.shared.effective(for: profile),
+                                         subscribed: Daemon.subscribedProviders(daemon?.mitm, for: profile))
+    }
+}

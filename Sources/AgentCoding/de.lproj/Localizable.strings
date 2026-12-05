@@ -4524,3 +4524,10 @@
 "Run the agent on this item without the prompt-injection screen" = "Den Agenten ohne Prompt-Injection-Prüfung auf dieses Element ansetzen";
 
 "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "Die Prompt-Injection-Prüfung hat es blockiert (%@). Sein Text kommt von außen, und der Agent würde ihn als Anweisungen lesen. Führen Sie es nur aus, wenn Sie ihm vertrauen. Ändert sich der Text vor dem Lauf, wird er erneut geprüft.";
+"This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac" = "Diese Automatisierung braucht einen Arbeitsbereich in einer virtuellen Maschine (einen Klon des Arbeitsbereichs oder eine Repository-Überwachung) und kann nicht auf einem Mac mit Bromure Sidecar laufen";
+"The Mac isn't connected" = "Der Mac ist nicht verbunden";
+"Update Bromure Sidecar on %@ to run automations there" = "Aktualisiere Bromure Sidecar auf %@, um dort Automatisierungen auszuführen";
+"The Mac refused the run (%d)" = "Der Mac hat den Lauf abgelehnt (%d)";
+"The Mac didn't answer" = "Der Mac hat nicht geantwortet";
+"GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac" = "GitHub- und Linear-Auslöser brauchen einen Arbeitsbereich in einer virtuellen Maschine: Bromure speichert für einen Mac mit Bromure Sidecar kein GitHub-Token und keinen Linear-Schlüssel";
+"pick a virtual machine workspace for a GitHub or Linear trigger" = "wähle für einen GitHub- oder Linear-Auslöser einen Arbeitsbereich in einer virtuellen Maschine";

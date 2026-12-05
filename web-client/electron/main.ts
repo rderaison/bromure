@@ -3,19 +3,22 @@
 // CORS, the `bromure-client://` deep link (enrollment), file saves, window controls.
 // The renderer is the exact same bundle the hosted app serves.
 
-import { app, BrowserWindow, ipcMain, shell, dialog, net as enet, protocol, session } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, net as enet, protocol, session } from 'electron';
 import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { setupTunnel, stopTunnel } from './tunnel';
 import { setupBrowser, stopBrowser } from './browser';
 import { closeGracefully } from './sockClose';
 import { documents, heldEvents, resumeTable } from './tcpEvents';
 import { acceptedFlow, type AcceptedFlow } from './acceptedFlow';
 import { SaveStreams } from './saveStreams';
+import { DragFiles } from './dragFiles';
+import { check as checkUpdate, downloadVerified as downloadUpdate, feedURL, FIRST_CHECK_MS, CHECK_EVERY_MS, type Fetch, type Release } from './updater';
+import { sweepDownloads, SWEEP_AFTER_MS } from './updater';
 
 const DIST = process.env.BROMURE_DIST ? path.resolve(process.env.BROMURE_DIST) : path.join(__dirname, '..', 'dist');
 // Its own data folder — never "Bromure", which on macOS is the Bromure web
@@ -265,6 +268,7 @@ function release(owner: number | undefined) {
   if (owner === undefined) return;
   accepted.dropOwner(owner);
   saves.release(owner);
+  drags.release(owner);
   for (const [id, x] of sockets) if (x.owner === owner) { x.s.destroy(); sockets.delete(id); flowsAccepted.delete(id); }
   for (const [lid, l] of listeners) if (l.owner === owner) { l.srv.close(); listeners.delete(lid); }
 }
@@ -282,6 +286,22 @@ ipcMain.handle('save:open', async (e, name: string) => {
 ipcMain.handle('save:write', (e, id: number, data: Uint8Array) => saves.write(docs.of(e.sender.id), id, data));
 ipcMain.handle('save:close', (e, id: number) => saves.close(docs.of(e.sender.id), id));
 ipcMain.handle('save:abort', (e, id: number) => saves.abort(docs.of(e.sender.id), id));
+// Dragging a file out (dragFiles.ts): the renderer downloads it into a
+// private copy, then the drag starts from that copy.
+const drags = new DragFiles(app.getPath('temp'));
+ipcMain.handle('drag:open', (e, name: string) => { ownSockets(e.sender); return drags.open(docs.of(e.sender.id), name); });
+ipcMain.handle('drag:write', (e, id: number, data: Uint8Array) => drags.write(docs.of(e.sender.id), id, data));
+ipcMain.handle('drag:close', (e, id: number) => drags.close(docs.of(e.sender.id), id));
+ipcMain.handle('drag:abort', (e, id: number) => drags.abort(docs.of(e.sender.id), id));
+ipcMain.handle('drag:start', async (e, id: number) => {
+  const owner = docs.of(e.sender.id);
+  // The system's icon for the file's type; the app's when it has none.
+  let icon = await app.getFileIcon(drags.ready(owner, id), { size: 'normal' }).catch(() => null);
+  if (!icon || icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, '..', 'build', 'icon.png')).resize({ width: 32, height: 32 });
+  // Checked again after the wait: a reload meanwhile released the copy.
+  if (e.sender.isDestroyed() || !docs.isCurrent(e.sender.id, owner)) return;
+  e.sender.startDrag({ file: drags.started(owner, id), icon });
+});
 ipcMain.on('tcp:reset', e => { ownSockets(e.sender); release(docs.reset(e.sender.id)); });
 /** Registered once per webContents. */
 const owners = new WeakSet<Electron.WebContents>();
@@ -407,8 +427,66 @@ app.on('second-instance', (_e, argv) => {
 });
 app.on('open-url', (e, url) => { e.preventDefault(); handleDeepLink(url); });
 
+// --- Updates (Windows): electron/updater.ts ---------------------------------
+// Only a copy the installer put there (it has the uninstaller next to it): a
+// zip build run from wherever it was unpacked isn't replaced by an install.
+const UPDATABLE = process.platform === 'win32' && app.isPackaged && !SHOT && PRIMARY
+  && fs.existsSync(path.join(path.dirname(process.execPath), 'uninstall.exe'));
+let offeredUpdate = '';     // the version already offered in this run
+let updating = false;
+const box = (o: Electron.MessageBoxOptions) => mainWindow ? dialog.showMessageBox(mainWindow, o) : dialog.showMessageBox(o);
+// `manual`: asked for from the menu, so every outcome is answered; the
+// timer's checks only speak up for a version not offered yet.
+async function checkForUpdates(manual: boolean) {
+  if (updating) return;
+  if (!UPDATABLE || !feedURL()) {
+    if (manual) await box({ type: 'info', message: 'Updates aren’t available for this copy', detail: 'Only Bromure Client installed with its Windows installer updates itself.' });
+    return;
+  }
+  // An x64 build on an arm64 PC moves to the native one.
+  const arch = app.runningUnderARM64Translation ? 'arm64' : process.arch;
+  let rel: Release | null;
+  try { rel = await checkUpdate(app.getVersion(), arch, enet.fetch as Fetch); }
+  catch (e: any) {
+    log('update: check failed:', e?.message ?? e);
+    if (manual) await box({ type: 'warning', message: 'Couldn’t check for updates', detail: String(e?.message ?? e) });
+    return;
+  }
+  if (!rel) {
+    if (manual) await box({ type: 'info', message: 'Bromure Client is up to date', detail: `Version ${app.getVersion()}.` });
+    return;
+  }
+  if (!manual && offeredUpdate === rel.version) return;
+  offeredUpdate = rel.version;
+  const { response } = await box({
+    type: 'info', buttons: ['Install and Restart', 'Later'], defaultId: 0, cancelId: 1,
+    message: `Bromure Client ${rel.version} is available`,
+    detail: `You have ${app.getVersion()}. Installing closes this window and its connections; the app starts again when it is done.`,
+  });
+  if (response !== 0 || updating) return;
+  updating = true;
+  const failed = (e: any) => {
+    updating = false;
+    log('update: install failed:', e?.message ?? e);
+    box({ type: 'warning', message: 'The update couldn’t be installed', detail: String(e?.message ?? e) });
+  };
+  try {
+    // Checked twice: the feed's SHA-256, then its Authenticode signer against
+    // this app's own (a replaced CDN object can't forge that).
+    const setup = await downloadUpdate(rel, enet.fetch as Fetch, process.execPath);
+    // NSIS, silent: it stops the app, replaces it and starts it again.
+    const child = spawn(setup, ['/S'], { detached: true, stdio: 'ignore' });
+    child.once('error', failed);
+    child.once('spawn', () => { child.unref(); app.quit(); });
+  } catch (e) { failed(e); }
+}
+ipcMain.on('update:check', () => { checkForUpdates(true); });
+
 app.whenReady().then(() => {
   if (!PRIMARY) return;
+  // A crashed run's drag copies; only the primary instance owns the folder
+  // (a second or screenshot instance would delete live ones).
+  if (!SHOT) drags.sweep();
   stampStartMenuShortcut();
   // Serve the bundle from app:// (a real origin: IndexedDB/WebCrypto persist,
   // CSP applies) instead of file://.
@@ -429,9 +507,16 @@ app.whenReady().then(() => {
   if (argLink) pendingDeepLink = argLink;
   mainWindow = createWindow(process.env.BROMURE_HASH || '');
   mainWindow.on('closed', () => { mainWindow = null; stopBrowser(); });
+  // What the update that started this run downloaded (electron/updater.ts);
+  // not at once: its installer is still finishing, and holds its file.
+  if (UPDATABLE) setTimeout(() => sweepDownloads(), SWEEP_AFTER_MS);
+  if (UPDATABLE && feedURL()) {
+    setTimeout(() => checkForUpdates(false), FIRST_CHECK_MS);
+    setInterval(() => checkForUpdates(false), CHECK_EVERY_MS);
+  }
 });
 // Linux network tunnel (electron/tunnel.ts): torn down with the app.
 if (PRIMARY && !SHOT) setupTunnel(() => mainWindow);
 if (PRIMARY) setupBrowser(() => mainWindow);
-app.on('will-quit', () => { stopTunnel(); stopBrowser(); });
+app.on('will-quit', () => { stopTunnel(); stopBrowser(); drags.clear(); });
 app.on('window-all-closed', () => app.quit());

@@ -11,8 +11,26 @@ protocol CheckoutRemovalHost: AnyObject {
     func automationWorktreeCommand(profileNameOrID: String, action: String, args: [String]) -> Bool
 }
 
+/// Typing a message into a session's pane (macOS: ACAppDelegate; the Linux
+/// daemon is another): by an attached machine itself when it can
+/// (`typeOnMachine`, its `POST /vms/<id>/type`), else step by step over
+/// guestExec (`typeIntoPane`).
 @MainActor
-protocol CodingTaskHost: CheckoutRemovalHost {
+protocol MachineTypeHost: AnyObject {
+    /// `.unsupported`: not an attached machine, or one without the route.
+    func typeOnMachine(profileID: Profile.ID, target: PaneTarget, text: String) async -> RemoteTypeResult
+    func typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int) async -> String?
+}
+
+extension MachineTypeHost {
+    /// typeIntoPane with ACAppDelegate's default (a 20 s exec per step).
+    func typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String) async -> String? {
+        await typeIntoPane(profileID: profileID, target: target, text: text, timeout: 20)
+    }
+}
+
+@MainActor
+protocol CodingTaskHost: CheckoutRemovalHost, MachineTypeHost {
     // The guest.
     func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String
     func automationWorktreeCommand(profileNameOrID: String, action: String, args: [String]) -> Bool

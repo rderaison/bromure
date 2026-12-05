@@ -175,8 +175,8 @@ extension Daemon {
     /// reply carries "typeRoute", so a client tells this route from an
     /// older server's 404/405 (and types step by step there); "output" is
     /// the guard's, "unreachable" when the machine couldn't be asked.
-    // @port ACAutomationServer.handleType(fd: Int32, profileID: String, bodyJSON: [String:Any], gzip: Bool) h=b3d460df248c6312 @30634ab2
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTypeIntoPane h=18aff5566a6bdbe8 @d3ebbda2
+    // @port ACAutomationServer.handleType(fd: Int32, profileID: String, bodyJSON: [String:Any], gzip: Bool) h=918dc7db920590c0 @1a4adce28
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTypeIntoPane h=5c6d19352f358d1e @1a4adce28
     func typeRoute(_ rec: VMRecord?, _ body: JSONValue, key: String? = nil) async -> ControlResponse {
         let doc = (body.foundationObject as? [String: Any]) ?? [:]
         guard let text = doc["text"] as? String,
@@ -193,13 +193,21 @@ extension Daemon {
             }
         } else if rec == nil, let id = key.flatMap(UUID.init(uuidString:)),
                   await MainActor.run(body: { LinuxMachines.shared?.attached[id] != nil }) {
-            // An attached machine's pane, typed into over its link (guestExec
-            // runs it there), as macOS's onTypeIntoPane does by id.
-            out = await PaneTypeGuard.runType(target: target, text: text) { cmd in
-                try? await self.guestExec(profileID: id, command: cmd, timeout: 20)
+            // An attached machine's pane, as macOS's onTypeIntoPane does by
+            // id (typeIntoPane): typed by the machine itself when it can (its
+            // own /type), else step by step over its link (guestExec runs it
+            // there).
+            if case .output(let typed) = await LinuxMachines.typeOnMachine(profileID: id, target: target, text: text) {
+                out = typed
+            } else {
+                out = await PaneTypeGuard.runType(target: target, text: text) { cmd in
+                    try? await self.guestExec(profileID: id, command: cmd, timeout: 20)
+                }
             }
         }
-        var reply: [String: JSONValue] = ["typeRoute": true]
+        // `confirmed`: already confirmed by the input box (runType /
+        // typeOnMachine); a client mustn't check again.
+        var reply: [String: JSONValue] = ["typeRoute": true, "confirmed": true]
         if let out { reply["output"] = .string(out) } else { reply["unreachable"] = true }
         return ControlResponse(200, .object(reply))
     }

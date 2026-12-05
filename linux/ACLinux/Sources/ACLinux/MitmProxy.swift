@@ -165,6 +165,13 @@ final class MitmProxy: @unchecked Sendable {
     /// the test route (a release build has none), or a route that doesn't
     /// parse, fails closed instead of falling back to the real hosts.
     var refusesRealUpstreams = false
+    /// Each workspace's brokered Postgres / MySQL servers, and the sessions
+    /// open under them (MitmProxy+DBWire.swift).
+    let wireRegistry = WireSessionRegistry()
+    /// The switch's divert of a workspace's database ports (the daemon sets it).
+    let onWireDatabasePorts = NIOLockedValueBox<(@Sendable (UUID, Set<UInt16>) -> Void)?>(nil)
+    /// The names the guests' DNS answers gave an address (the switch's snoop cache).
+    let snoopedHostnames = NIOLockedValueBox<(@Sendable (String) -> [String])?>(nil)
     /// Who opened a guest socket (`sport` → `dst:dport`), as the guest's
     /// attestor says: BinaryIdentityService's (tests stub it).
     var identityLookup: @Sendable (UUID, UInt16, String, UInt16) async -> OpenShellPolicy.BinaryIdentity? = {
@@ -242,6 +249,8 @@ final class MitmProxy: @unchecked Sendable {
         var insecureCfg = cfg
         insecureCfg.certificateVerification = .none
         insecureUpstreamContext = try NIOSSLContext(configuration: insecureCfg)
+        // The database proxy's upstream TLS: the same trust, no ALPN.
+        try WireTLSBridge.configure(cfg)
         wireProviders()
     }
 
@@ -477,11 +486,13 @@ final class MitmProxy: @unchecked Sendable {
     // @port CertCache.identity(for: String) h=bcd643d8c05c2c52 @ff6f7973
     // partial: mints via shared CertCache.mintLeaf on a miss
     // @port CertCache.mint(for: String) h=152ae2c28aa51212 @ff6f7973
-    func serverContext(host: String) throws -> NIOSSLContext {
+    // partial: `alpn` empty for the database proxy's guest TLS (its own cache key)
+    func serverContext(host: String, alpn: [String] = ["http/1.1"]) throws -> NIOSSLContext {
+        let cacheKey = alpn == ["http/1.1"] ? host : alpn.joined(separator: ",") + "\u{0}" + host
         let hit: NIOSSLContext? = leaves.withLockedValue { s in
-            guard let (c, _) = s.map[host] else { return nil }
+            guard let (c, _) = s.map[cacheKey] else { return nil }
             s.tick += 1
-            s.map[host] = (c, s.tick)
+            s.map[cacheKey] = (c, s.tick)
             return c
         }
         if let hit { return hit }
@@ -492,11 +503,11 @@ final class MitmProxy: @unchecked Sendable {
             certificateChain: [.certificate(try NIOSSLCertificate(bytes: ser.serializedBytes, format: .der)),
                                .certificate(caNIO)],
             privateKey: .privateKey(try NIOSSLPrivateKey(bytes: Array(key.pemRepresentation.utf8), format: .pem)))
-        cfg.applicationProtocols = ["http/1.1"]
+        cfg.applicationProtocols = alpn
         let ctx = try NIOSSLContext(configuration: cfg)
         leaves.withLockedValue { s in
             s.tick += 1
-            s.map[host] = (ctx, s.tick)
+            s.map[cacheKey] = (ctx, s.tick)
             if s.map.count > Self.leafCapacity, let oldest = s.map.min(by: { $0.value.1 < $1.value.1 })?.key {
                 s.map.removeValue(forKey: oldest)
             }

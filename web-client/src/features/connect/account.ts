@@ -60,7 +60,7 @@ export const account = {
       set({
         loaded: true,
         record: { deviceId: 'demo-client', deviceToken: 'demo', apiBase: 'https://bromure.io/api', deviceName: 'This device', enrolledAt: new Date().toISOString(), orgSlug: 'Pothos & Co.' },
-        servers: [{ id: 'd-studio-7f2c', name: 'Mac Studio', capability: 'server', revoked: false, online: true, lastSeenAt: null, self: false, sshUsername: 'sonya' }],
+        servers: [{ id: 'd-build-7f2c', name: 'build-server', capability: 'server', revoked: false, online: true, lastSeenAt: null, self: false, sshUsername: 'sonya' }],
       });
       return;
     }

@@ -6,6 +6,8 @@ import Foundation
 extension ACAppDelegate: AgentSessionHost {
     func tabsModel(for id: Profile.ID) -> TabsModel? { pane(for: id)?.model }
 
+    func rebootInProgress(for id: Profile.ID) -> Bool { pane(for: id)?.rebootRequested == true }
+
     func guestMemoryReport(for id: Profile.ID) -> GuestMemoryReport? {
         guard let vm = runningSessions[id] else { return nil }
         return GuestMemoryReport(
@@ -37,6 +39,13 @@ extension ACAppDelegate: AgentSessionHost {
     func followSucceededSession(old: UUID, new: UUID) {
         guard let w = unifiedWindow, w.selectedSessionID == old else { return }
         w.selectSession(new)
+    }
+}
+
+extension AgentSessionEngine {
+    /// The pane tabs a launch baseline may count (`baselineTabs(_:rebooting:)`).
+    static func baselineTabs(_ pane: SessionPane?) -> [TabsModel.Tab] {
+        baselineTabs(pane?.model, rebooting: pane?.rebootRequested == true)
     }
 }
 #endif

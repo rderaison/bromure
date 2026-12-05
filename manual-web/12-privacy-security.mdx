@@ -1,16 +1,16 @@
 ---
 title: "Privacy & Security"
-description: "Bromure's security model end to end: what each VM isolates, what a window can share with your Mac, how network access is limited, how saved data is protected, what leaves your Mac and when, and an overview of VPNs and ad blocking."
+description: "Bromure Web Browser's security model end to end: what each VM isolates, what a window can share with your Mac, how network access is limited, how saved data is protected, what leaves your Mac and when, and an overview of VPNs and ad blocking."
 order: 12
 ---
 
 # Privacy & Security
 
-This chapter explains how Bromure protects you, in one place: what is isolated, what a browser window is allowed to share with your Mac, where your data is kept, and every case in which information leaves your Mac. It is written for anyone who wants to understand the guarantees before relying on them, and for security teams evaluating Bromure. The individual settings are documented in [Profile Settings](07-profile-settings/index.mdx); this chapter ties them together.
+This chapter explains how Bromure Web Browser protects you, in one place: what is isolated, what a browser window is allowed to share with your Mac, where your data is kept, and every case in which information leaves your Mac. It is written for anyone who wants to understand the guarantees before relying on them, and for security teams evaluating Bromure Web Browser. The individual settings are documented in [Profile Settings](07-profile-settings/index.mdx); this chapter ties them together.
 
 ## The isolation model
 
-Every Bromure window is a separate Linux virtual machine, run by macOS's own Virtualization framework on Apple Silicon. The browser, Chromium or Google Chrome, runs inside that VM, not on your Mac.
+Every Bromure Web Browser window is a separate Linux virtual machine, run by macOS's own Virtualization framework on Apple Silicon. The browser, Chromium or Google Chrome, runs inside that VM, not on your Mac.
 
 - **A fresh start every time.** Each window boots from the shared base image through an APFS copy-on-write clone, created in your temporary folder when the window opens and deleted when it closes. Whatever a website does to that VM, it cannot change the base image or reach the next window.
 - **One VM per window.** Two windows, even of the same ephemeral profile, share nothing: separate memory, separate disk, separate network address. A site open in one window cannot see cookies, cache or processes from another.
@@ -49,7 +49,7 @@ A new profile you create starts with the clipboard, link sending, passkeys and p
 
 ## Network isolation
 
-The VM's network traffic passes through your Mac, where Bromure can filter it before it reaches anything. Filtering happens outside the VM, so nothing inside it can switch it off.
+The VM's network traffic passes through your Mac, where Bromure Web Browser can filter it before it reaches anything. Filtering happens outside the VM, so nothing inside it can switch it off.
 
 - **NAT or bridged.** By default (NAT) each VM sits on a private network behind your Mac and is invisible to other devices. Bridged mode puts it directly on your network. Set app-wide in [Network](08-app-settings/network.mdx), overridable per profile.
 - **Isolate from Local Network** blocks the VM from reaching printers, NAS drives, routers and internal servers on your home or office network, while leaving the internet reachable.
@@ -61,13 +61,13 @@ Both filters work only in NAT mode. See [Network Isolation](07-profile-settings/
 
 - **Encrypt Browsing Data** ([Advanced](07-profile-settings/advanced.mdx)) encrypts a persistent profile's disk image with LUKS. The key is a random value stored in your macOS Keychain (service `com.bromure.profile-key`); the disk is unlocked inside the VM, so the data never exists unencrypted on your Mac's disk. If the key is lost, the data cannot be recovered.
 - **VPN secrets** — IKEv2 passwords, shared secrets, client certificates and their passphrases, and OpenVPN passwords — are kept in your Keychain, not in the profile file.
-- **Profile settings** are stored in a `profile.json` file per profile. When iCloud Drive is available, Bromure keeps these files in its iCloud container so your profiles follow you to your other Macs; the browsing data itself always stays on this Mac. The profile file includes everything you type into the profile settings other than the Keychain secrets above, such as the HTTP proxy password and the VirusTotal API key.
+- **Profile settings** are stored in a `profile.json` file per profile. When iCloud Drive is available, Bromure Web Browser keeps these files in its iCloud container so your profiles follow you to your other Macs; the browsing data itself always stays on this Mac. The profile file includes everything you type into the profile settings other than the Keychain secrets above, such as the HTTP proxy password and the VirusTotal API key.
 - **Downloads** received from a window are held in a per-window temporary folder and deleted when the window closes, unless you save them. See [Files & Downloads](09-files-downloads.mdx).
 - **Session recordings** stay in memory or in a local file you choose to save. See [Session Recording](11-session-recording.mdx).
 
 ## What leaves your Mac
 
-Browsing itself goes from the VM to the websites you visit, through your Mac's connection or through the VPN or proxy you configured. Apart from that, Bromure contacts the following services. Most are off until you turn them on.
+Browsing itself goes from the VM to the websites you visit, through your Mac's connection or through the VPN or proxy you configured. Apart from that, Bromure Web Browser contacts the following services. Most are off until you turn them on.
 
 | Service | When | What is sent | Setting |
 |---|---|---|---|
@@ -80,7 +80,7 @@ Browsing itself goes from the VM to the websites you visit, through your Mac's c
 | **Cloudflare WARP** | While connected. | All the window's traffic, through Cloudflare's network. | Per profile, after accepting Cloudflare's terms. |
 | **Chrome Web Store** | When you add an extension. | The extension download request. | [Extensions](07-profile-settings/extensions.mdx). |
 | **Face-swap models** (Hugging Face) | Once, when you first turn on Face Swap and agree to the download. | Model download requests (about 500 MB). | [Camera Effects](10-camera-effects.mdx). |
-| **Your organization's control plane** | Only on an enrolled Mac: at launch, every 15 minutes, when Bromure becomes active, and on **Sync Now**. | Enrollment, profile sync and certificate requests. | [Enterprise](13-enterprise.mdx). |
+| **Your organization's control plane** | Only on an enrolled Mac: at launch, every 15 minutes, when Bromure Web Browser becomes active, and on **Sync Now**. | Enrollment, profile sync and certificate requests. | [Enterprise](13-enterprise.mdx). |
 | **Your organization's recording service** (`analytics.bromure.io`) | Only in managed profiles your administrator set to record. | The window's recorded HTTP requests. | Set by your administrator; shown by a red **Recording — shared with *org*** banner. |
 | **Google (Chrome Enterprise)** | Only in profiles with an enrollment token. | Chrome's own browser-management traffic. | [Enterprise](07-profile-settings/enterprise.mdx) profile setting. |
 
@@ -90,7 +90,7 @@ Browsing itself goes from the VM to the websites you visit, through your Mac's c
 
 ### VirusTotal
 
-With **Scan Downloads with VirusTotal** on, each file downloaded in the VM is checked before you can save it to your Mac. Bromure first looks up the file's hash; only files VirusTotal has never seen are uploaded, and files over 32 MB are checked by hash only. **Block Threats** (on by default) deletes files that engines flag; **Block Unscannable Files** (off by default) also deletes files that can't be checked. The API key is your own, and files you upload are handled under VirusTotal's terms of service. See [File Transfer](07-profile-settings/file-transfer.mdx).
+With **Scan Downloads with VirusTotal** on, each file downloaded in the VM is checked before you can save it to your Mac. Bromure Web Browser first looks up the file's hash; only files VirusTotal has never seen are uploaded, and files over 32 MB are checked by hash only. **Block Threats** (on by default) deletes files that engines flag; **Block Unscannable Files** (off by default) also deletes files that can't be checked. The API key is your own, and files you upload are handled under VirusTotal's terms of service. See [File Transfer](07-profile-settings/file-transfer.mdx).
 
 ## VPNs, proxies and ad blocking
 

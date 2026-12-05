@@ -888,6 +888,7 @@ private struct AutomationEditorSheet: View {
                 credentials: { [controller] id in
                     controller.credentials(for: id).map { ($0.github, $0.linear) }
                 },
+                sidecarIDs: controller.listModel.machineIDs,
                 toolSpecs: { [controller] p in controller.readyToolSpecs(for: p) },
                 sources: controller.automationSources,
                 listFolders: { await controller.listSessionFolders(profileID: $0, path: $1) },

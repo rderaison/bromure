@@ -115,19 +115,23 @@ extension LinuxSessionHost: CodingTaskHost, AutomationHost {
 
     /// A finished run's transcript, copied out of the guest into the run's
     /// archive before its worktree (or clone) goes.
-    // @port ACAppDelegate.pullAutomationTranscript(profileID: Profile.ID, branch: String, runID: UUID, tool: Profile.Tool) h=9da9bd06ab914835 @9936e30c
-    func pullAutomationTranscript(profileID: Profile.ID, branch: String, runID: UUID, tool: Profile.Tool) async {
-        guard let cmd = CodingTaskEngine.taskTranscriptCommand(branch: branch, agent: tool) else { return }
+    // @port ACAppDelegate.pullAutomationTranscript(profileID: Profile.ID, branch: String, runID: UUID, tool: Profile.Tool) h=44965c99ed15c870 @1a4adce28
+    /// Whether a transcript was kept.
+    @discardableResult
+    func pullAutomationTranscript(profileID: Profile.ID, branch: String, runID: UUID, tool: Profile.Tool) async -> Bool {
+        guard let cmd = CodingTaskEngine.taskTranscriptCommand(branch: branch, agent: tool) else { return false }
         do {
             let out = try await guestExec(profileID: profileID, command: cmd, timeout: 60)
             guard !out.isEmpty else {
                 BACDebug.log("automation", "no transcript found in guest for \(branch)")
-                return
+                return false
             }
             try AutomationRunArchive.saveTranscript(Data(out.utf8), runID: runID)
             BACDebug.log("automation", "transcript for \(branch) archived (\(out.count) bytes)")
+            return true
         } catch {
             BACDebug.log("automation", "transcript pull for \(branch) failed: \(error)")
+            return false
         }
     }
 
@@ -253,6 +257,25 @@ extension LinuxSessionHost: TaskDispatchHost {
     func attachedMachineName(_ id: Profile.ID) -> String? { LinuxMachines.shared?.attached[id]?.name }
     // @port ACAppDelegate.ensureSwitchboard(room: AgentRoom?) h=68b9817700f6a730 @a1896aec
     func ensureSwitchboard(room: AgentRoom?) -> UUID? { SessionStores.shared?.switchboardEngine?.ensureSwitchboard(room: room) }
+}
+
+/// Typing into a session's pane (macOS: ACAppDelegate's typeOnMachine and
+/// typeIntoPane).
+extension LinuxSessionHost: MachineTypeHost {
+    // @port-skip linux-only: MachineTypeHost over LinuxMachines.typeOnMachine (DaemonMachines)
+    func typeOnMachine(profileID: Profile.ID, target: PaneTarget, text: String) async -> RemoteTypeResult {
+        await LinuxMachines.typeOnMachine(profileID: profileID, target: target, text: text)
+    }
+
+    /// Type a message into a session's pane, guarded: by the machine itself
+    /// when it can (`typeOnMachine`), else step by step over guestExec.
+    // @port ACAppDelegate.typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int) h=544b38fe05e5503c @1a4adce28
+    func typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int) async -> String? {
+        if case .output(let out) = await typeOnMachine(profileID: profileID, target: target, text: text) { return out }
+        return await PaneTypeGuard.runType(target: target, text: text) { [weak self] cmd in
+            try? await self?.guestExec(profileID: profileID, command: cmd, timeout: timeout)
+        }
+    }
 }
 
 /// The Switchboard's host (macOS: the app delegate).

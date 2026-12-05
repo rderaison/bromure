@@ -1976,7 +1976,8 @@ struct NewSessionView: View {
         ComposerTextView(text: $message, placeholder: placeholderText,
                          font: .systemFont(ofSize: 15), lineSpacing: 4, maxLines: 14,
                          autofocus: true, height: $editorHeight, focused: $editorFocused,
-                         onKey: { handleMentionKey($0) }, onSubmit: start)
+                         onKey: { handleMentionKey($0) }, onSubmit: start,
+                         onPasteFiles: { attachments.append(contentsOf: $0) })
             .frame(maxWidth: .infinity)
             .frame(height: max(editorHeight, 66))   // three lines, as the field had
         #else

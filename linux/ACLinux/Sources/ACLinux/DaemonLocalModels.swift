@@ -78,6 +78,12 @@ extension Daemon {
     /// The providers with a signed-in subscription the workspace can use.
     // @port ACAppDelegate.subscribedProviders(for: Profile) h=839c5384e9ce407a @d7bd69f51
     func subscribedProviders(for profile: Profile) -> Set<ModelProvider> {
+        Self.subscribedProviders(mitm, for: profile)
+    }
+
+    /// The same, from the proxy's stores (for callers off the daemon's actor).
+    // @port-skip linux-only: subscribedProviders(for:)'s body, callable from the edit host
+    nonisolated static func subscribedProviders(_ mitm: MitmProxy?, for profile: Profile) -> Set<ModelProvider> {
         guard let e = mitm else { return [] }
         var s = Set<ModelProvider>()
         if e.claudeStore.hasCredential(for: profile.id) { s.insert(.anthropic) }

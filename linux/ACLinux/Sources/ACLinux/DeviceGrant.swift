@@ -69,7 +69,7 @@ public struct DeviceGrantClient: Sendable {
         guard let url = ControlPlaneEndpoint.normalize(base) else { return nil }
         self.base = url
         self.transport = transport ?? { req in
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await URLSession.shared.dataResendingBody(for: req)
             return ((resp as? HTTPURLResponse)?.statusCode ?? 0, data)
         }
     }
@@ -132,9 +132,22 @@ public struct DeviceGrantClient: Sendable {
                                 now: @Sendable () -> Date = Date.init) async throws -> String {
         let deadline = now().addingTimeInterval(TimeInterval(grant.expiresIn))
         var interval = max(1, grant.interval)
+        // A network blip while the person approves isn't the end: a few
+        // transport failures in a row are.
+        var unreachable = 0
         while true {
             try await sleep(interval)
-            switch try await poll(grant.deviceCode) {
+            let answer: DeviceGrantPoll
+            do {
+                answer = try await poll(grant.deviceCode)
+                unreachable = 0
+            } catch DeviceGrantError.transport(let m) {
+                unreachable += 1
+                if unreachable >= Self.maxUnreachablePolls { throw DeviceGrantError.transport(m) }
+                if now() >= deadline { throw DeviceGrantError.expired }
+                continue
+            }
+            switch answer {
             case .approved(let code): return code
             case .denied: throw DeviceGrantError.denied
             case .expired: throw DeviceGrantError.expired
@@ -144,6 +157,9 @@ public struct DeviceGrantClient: Sendable {
             if now() >= deadline { throw DeviceGrantError.expired }
         }
     }
+
+    /// Transport failures in a row that end the wait (one poll each).
+    static let maxUnreachablePolls = 3
 
     /// The enrollment link the daemon redeems: the code, against this base.
     // @port-skip linux-only: see DeviceGrant

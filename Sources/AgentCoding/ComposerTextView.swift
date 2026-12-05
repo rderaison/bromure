@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // The chat composer's text area on macOS. SwiftUI's vertical TextField
 // keeps the field editor's text container at the width it had when
@@ -31,6 +32,9 @@ struct ComposerTextView: NSViewRepresentable {
     @Binding var focused: Bool
     var onKey: ((ComposerKey) -> Bool)? = nil
     var onSubmit: () -> Void = {}
+    /// ⌘V of an image (a screenshot, "Copy Image" in a browser): attached
+    /// as a dropped file would be. nil: the field takes text only.
+    var onPasteFiles: (([DroppedFile]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -43,6 +47,12 @@ struct ComposerTextView: NSViewRepresentable {
         textView.string = text
         textView.onKey = { [weak coordinator] key in coordinator?.parent.onKey?(key) ?? false }
         textView.onSubmit = { [weak coordinator] in coordinator?.parent.onSubmit() }
+        textView.onPasteFiles = { [weak coordinator] files in
+            guard let paste = coordinator?.parent.onPasteFiles else { return false }
+            paste(files)
+            return true
+        }
+        textView.acceptsPastedFiles = { [weak coordinator] in coordinator?.parent.onPasteFiles != nil }
         textView.onFocusChange = { [weak coordinator] focused in coordinator?.setFocused(focused) }
         coordinator.shown = text
         let scroll = ComposerScrollView()
@@ -263,6 +273,11 @@ final class ComposerNSTextView: NSTextView {
     var onKey: ((ComposerKey) -> Bool)?
     var onSubmit: () -> Void = {}
     var onFocusChange: (Bool) -> Void = { _ in }
+    /// Takes an image pasted with ⌘V; false: not wanted here.
+    var onPasteFiles: ([DroppedFile]) -> Bool = { _ in false }
+    var acceptsPastedFiles: () -> Bool = { false }
+    /// Where ⌘V reads from (tests use a private one).
+    var pasteboard: NSPasteboard = .general
 
     init(font: NSFont, lineSpacing: CGFloat) {
         let storage = NSTextStorage()
@@ -321,6 +336,24 @@ final class ComposerNSTextView: NSTextView {
         return ok
     }
 
+    /// A plain-text view pastes no image, so AppKit leaves Paste disabled
+    /// (and ⌘V does nothing) while the clipboard holds only one. Here an
+    /// image goes to the host as an attachment instead.
+    override func paste(_ sender: Any?) {
+        if isEditable, acceptsPastedFiles(), let image = DroppedFile.pastedImage(from: pasteboard) {
+            if onPasteFiles([image]) { return }
+        }
+        super.paste(sender)
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), isEditable, acceptsPastedFiles(),
+           DroppedFile.pastedImageType(on: pasteboard) != nil {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
     override func doCommand(by selector: Selector) {
         switch selector {
         case #selector(insertNewline(_:)):
@@ -352,6 +385,56 @@ final class ComposerNSTextView: NSTextView {
         default:
             super.doCommand(by: selector)
         }
+    }
+}
+
+extension DroppedFile {
+    /// Image formats a paste is taken in, best first. TIFF last: it's what
+    /// AppKit puts beside everything, and it's converted to PNG.
+    static let pastedImageTypes: [NSPasteboard.PasteboardType] = [
+        .png,
+        NSPasteboard.PasteboardType(UTType.jpeg.identifier),
+        NSPasteboard.PasteboardType(UTType.heic.identifier),
+        NSPasteboard.PasteboardType(UTType.gif.identifier),
+        NSPasteboard.PasteboardType(UTType.webP.identifier),
+        .tiff,
+    ]
+
+    /// The image type a ⌘V would attach from `pb`, or nil when the paste is
+    /// text: copied files (a Finder copy pastes their paths, which the send
+    /// turns into attachments), or real text beside the image (cells from
+    /// a spreadsheet carry a picture of themselves). A lone URL beside the
+    /// image is a browser's "Copy Image" and doesn't count as text.
+    static func pastedImageType(on pb: NSPasteboard) -> NSPasteboard.PasteboardType? {
+        let types = pb.types ?? []
+        guard let type = pastedImageTypes.first(where: types.contains) else { return nil }
+        if types.contains(.fileURL) { return nil }
+        if types.contains(.string), let s = pb.string(forType: .string), !isLoneURL(s) { return nil }
+        return type
+    }
+
+    /// The image on `pb` as an attachment (see `pastedImageType`), or nil.
+    static func pastedImage(from pb: NSPasteboard) -> DroppedFile? {
+        guard let type = pastedImageType(on: pb), var data = pb.data(forType: type) else { return nil }
+        var typeID = type.rawValue
+        if type == .tiff {
+            guard let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) else { return nil }
+            data = png
+            typeID = UTType.png.identifier
+        }
+        guard data.count <= maxBytes else {
+            NSSound.beep()
+            return nil
+        }
+        return DroppedFile(name: imageName(suggested: nil, data: data, typeID: typeID), data: data, isImage: true)
+    }
+
+    /// Blank, or one URL with a scheme and nothing else.
+    static func isLoneURL(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return true }
+        guard !t.contains(where: \.isWhitespace), let u = URL(string: t), let scheme = u.scheme?.lowercased() else { return false }
+        return ["http", "https", "file", "data", "blob"].contains(scheme)
     }
 }
 #endif

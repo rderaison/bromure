@@ -266,7 +266,10 @@ public actor Daemon {
     static let launchHookForTesting = NIOLockedValueBox<(@Sendable (String) async throws -> Void)?>(nil)
     /// Workspaces between a reboot's stop and its boot: a `--rm` one isn't
     /// deleted by that stop (macOS: rebootingProfiles).
-    var rebooting: Set<String> = []
+    // @port-skip linux-only: the daemon's reboot bookkeeping, published to LinuxSessionHost.rebootInProgress
+    var rebooting: Set<String> = [] {
+        didSet { publishRebooting() }
+    }
     /// A workspace whose boot died on filesystem errors: the console's line
     /// (DaemonBootRemedy; also in the workspace list as bootFailure).
     var activeBootFailures: [String: String] = [:]
@@ -285,7 +288,10 @@ public actor Daemon {
     /// is stopped the way asked once it's up (macOS: BootsInFlight's pendingStops).
     var pendingStops: [String: String] = [:]
     /// VMs whose guest said it's going down for a reboot (DaemonGuestReboot).
-    var guestRebootIntents: Set<String> = []
+    // @port-skip linux-only: the daemon's reboot bookkeeping, published to LinuxSessionHost.rebootInProgress
+    var guestRebootIntents: Set<String> = [] {
+        didSet { publishRebooting() }
+    }
     /// Stopped after such a reboot: relaunched once their stop is done.
     var pendingGuestRelaunch: Set<String> = []
     /// Stops the daemon asked for (a client's shutdown, kill, suspend; the
@@ -527,7 +533,7 @@ public actor Daemon {
             // (macOS: the engine's wiring at launch).
             Self.installBedrockSigner(mitm.awsCreds)
             mitm.credentialMinter.sink = { pid, minted in
-                Task { @MainActor in Self.saveMintedCredential(minted, profileID: pid, store: ProfileStore()) }
+                Task { @MainActor in Self.saveMintedCredential(minted, profileID: pid, store: ProfileStore(), mitm: mitm) }
             }
             // The local-model repair proxy, up before any VM (macOS: with
             // the MITM engine), on its unix socket (set above): the bridges
@@ -638,6 +644,13 @@ public actor Daemon {
                 egress.inject(MAC(raw: UInt64(truncatingIfNeeded: portID)), ip)
             }
             egress.setInterception(.init(interceptor: interceptor, ports: [80, 443]))
+            // The database proxy: a workspace's brokered Postgres / MySQL
+            // ports are diverted too, and a flow there is matched to its
+            // server by the names the guest's DNS gave its address.
+            mitm.onWireDatabasePorts.withLockedValue { $0 = { [weak egress] pid, ports in
+                egress?.setProfileInterceptPorts(ports, for: pid)
+            } }
+            mitm.snoopedHostnames.withLockedValue { $0 = { ip in Self.ipv4(ip).map { dns.names(for: $0) } ?? [] } }
         }
     }
 
@@ -1833,7 +1846,7 @@ public actor Daemon {
     // partial: dropBridge + closeChannel at session teardown
     // @port KernelSentryService.detach(profileID: UUID, socketDevice: VZVirtioSocketDevice?) h=c09d1f03e8bfafd1 @546fa806
     // partial: teardown split across this and the session-end block (consent revokes, agent terminate)
-    // @port MitmEngine.unregister(profileID: UUID) h=fdf8cdce0233b744 @45a144c8
+    // @port MitmEngine.unregister(profileID: UUID) h=28923d32fa6bbcec @b1189dfc4
     func clearWorkspaceProxyState(_ pid: UUID) async {
         // macOS: cleanupSessionRegistrations' clearSessionTrace.
         mitm?.clearSessionTrace(for: pid)
@@ -2448,14 +2461,21 @@ public actor Daemon {
     }
 
     /// A credential the VM minted, added to its workspace's (expired ones
-    /// past their retention pruned).
+    /// past their retention pruned). A minted AWS / DigitalOcean key makes
+    /// that service managed, and a write policy applies only to a managed
+    /// service (`enforcedGuardrails`): the proxy's guardrails are pushed
+    /// again now, not at the next launch (only a running VM mints).
     // partial: no live session or staged-profile copies to update (the daemon reads the store at each launch)
-    // @port ACAppDelegate.saveMintedCredential(_: MintedCredential, profileID: Profile.ID) h=23a3ae42b9bdece5 @d2db8346
-    @MainActor static func saveMintedCredential(_ minted: MintedCredential, profileID: UUID, store: ProfileStore) {
+    // @port ACAppDelegate.saveMintedCredential(_: MintedCredential, profileID: Profile.ID) h=09d779b5d59c6ad4 @1a4adce28
+    @MainActor static func saveMintedCredential(_ minted: MintedCredential, profileID: UUID, store: ProfileStore,
+                                                mitm: MitmProxy? = nil) {
         do {
-            _ = try ProfileWrites.edit(profileID, store: store) { p in
+            let saved = try ProfileWrites.edit(profileID, store: store) { p in
                 p.mintedCredentials = MintedCredential.pruned(p.mintedCredentials) + [minted]
                 return true
+            }
+            if let mitm, let saved {
+                mitm.setGuardrailsConfig(GuardrailsConfig.make(for: saved), for: profileID)
             }
         } catch {
             FileHandle.standardError.write(Data("bromure-ac daemon: minted credential: couldn't save profile: \(error)\n".utf8))

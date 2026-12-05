@@ -28,6 +28,9 @@ protocol ProfileEditHost: AnyObject {
     func profilesDidChange(saved: Profile?, editing: Profile?)
     /// Whether the workspace's VM is suspended (its saved state on disk).
     func hasSuspendedState(_ profile: Profile) -> Bool
+    /// The workspace with its effective Models settings projected on (the
+    /// launch copy): what Claude Code's permission mode is decided from.
+    func fusionEffectiveProfile(_ profile: Profile) -> Profile
 }
 
 extension ProfileEditHost {
@@ -106,8 +109,13 @@ extension ProfileEditHost {
         // profile gets re-seeded with the same fakes on its next boot.)
         let editSalt = fakeTokenSalt ?? Data(repeating: 0, count: 32)
         let editPlan = sessionTokenPlan(for: profile, salt: editSalt)
+        // The stored profile doesn't carry the Models settings: Claude Code's
+        // route — and so its permission mode — is the launch copy's, else a
+        // save would turn a custom-server workspace's bypass back to auto.
         try store.prepareHomeDirectory(for: profile, terminalDefaults: terminalDefaults,
-                                       tokenPlan: editPlan)
+                                       tokenPlan: editPlan,
+                                       claudePermissionMode: ClaudePermissionMode.seeded(
+                                           for: fusionEffectiveProfile(profile)))
         let agentDir = store.profileDirectory(for: profile)
             .appendingPathComponent("agent", isDirectory: true)
         if generateSSH {

@@ -6,7 +6,7 @@ order: 8.1
 
 # General
 
-The **General** pane ("App-wide preferences") holds two settings: which profile Bromure opens when it needs a new window and none is in front, and which profile opens web links that you click outside Bromure.
+The **General** pane ("App-wide preferences") holds two settings: which profile Bromure Web Browser opens when it needs a new window and none is in front, and which profile opens web links that you click outside Bromure Web Browser.
 
 <p align="center">
   <img src="../images/settings-general.en.jpg" width="600" alt="The Settings window on its General pane (the sidebar lists General, Hardware, Input, Display, Network, Automation, Managed Profile and Storage): Open New Windows With set to Last Used Profile, and Default Profile for Links set to Ask Every Time" />
@@ -27,19 +27,19 @@ This setting decides which profile is preselected in the **Start a Browser Sessi
 
 You can also set it from any window: open the profile chip at the left of the tab bar and choose **Open New Windows with “*name*”**. The item is checked while that window's profile is the preselected one; choose it again to go back to **Last Used Profile**. Both places change the same setting.
 
-If you delete the chosen profile, Bromure goes back to **Last Used Profile**.
+If you delete the chosen profile, Bromure Web Browser goes back to **Last Used Profile**.
 
 ## How a link is routed
 
-When another app hands Bromure an `http` or `https` link:
+When another app hands Bromure Web Browser an `http` or `https` link:
 
-- **With a default profile chosen**, the link goes straight to that profile. If a window of that profile is already open, the link opens in it; otherwise Bromure opens a new window of that profile on the link.
-- **With Ask Every Time**, Bromure shows **Choose where to open this link** whenever there is more than one possible destination. The menu lists your profiles and, under **Other browsers**, the other web browsers installed on your Mac, so you can send a link you don't want to open in a VM to Safari or another browser. Click **Open**, or **Cancel** to drop the link.
+- **With a default profile chosen**, the link goes straight to that profile. If a window of that profile is already open, the link opens in it; otherwise Bromure Web Browser opens a new window of that profile on the link.
+- **With Ask Every Time**, Bromure Web Browser shows **Choose where to open this link** whenever there is more than one possible destination. The menu lists your profiles and, under **Other browsers**, the other web browsers installed on your Mac, so you can send a link you don't want to open in a VM to Safari or another browser. Click **Open**, or **Cancel** to drop the link.
 - **With a single profile and no other browser installed**, there is nothing to choose: the link opens in the active window, or in a new window of that profile.
 
-If the profile you picked as default is later deleted, Bromure falls back to the **Ask Every Time** behavior. If Bromure is still setting up or rebuilding its image when a link arrives, the link is kept and opened once the image is ready.
+If the profile you picked as default is later deleted, Bromure Web Browser falls back to the **Ask Every Time** behavior. If Bromure Web Browser is still setting up or rebuilding its image when a link arrives, the link is kept and opened once the image is ready.
 
-To make Bromure your default browser, use **System Settings › Desktop & Dock › Default web browser**.
+To make Bromure Web Browser your default browser, use **System Settings › Desktop & Dock › Default web browser**.
 
 ## Preferences keys
 

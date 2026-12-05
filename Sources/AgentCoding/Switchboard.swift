@@ -961,6 +961,8 @@ final class SwitchboardEngine {
             let typing = Task { await CodingTaskEngine.typeWhenFreeResult(exec: { [weak self] cmd in
                 guard let self else { return "" }
                 return try await self.exec(s, cmd, timeout: 20)
+            }, type: { [weak delegate] t, text in
+                await delegate?.typeOnMachine(profileID: s.profileID, target: t, text: text) ?? .unsupported
             }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line) }
             switch await Self.result(of: typing, within: settle) {
             case .typed?:

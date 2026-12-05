@@ -351,7 +351,7 @@ struct TraceInspectorView<Store: TraceInspectorStore>: View {
                 Text(rec.method)
                     .font(.title3.monospaced())
                     .foregroundStyle(.secondary)
-                Text("https://\(rec.host)\(rec.path)")
+                Text(rec.titleAddress)
                     .font(.title3.monospaced())
                     .textSelection(.enabled)
                     .lineLimit(2)

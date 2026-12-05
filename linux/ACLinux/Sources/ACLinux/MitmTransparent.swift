@@ -17,7 +17,7 @@ extension MitmProxy {
     /// non-TLS / unparseable flows are spliced raw (fail open); everything
     /// else is MiTM'd through the workspace's policy chain. Takes ownership
     /// of `appFD`.
-    // @port MitmEngine.acceptTransparentFlow(appFD: Int32, profileID: UUID, destIP: String, destPort: Int, srcPort: Int) h=e9960ebbadd1638d @45a144c8
+    // @port MitmEngine.acceptTransparentFlow(appFD: Int32, profileID: UUID, destIP: String, destPort: Int, srcPort: Int) h=3012f0e1914e6a58 @b1189dfc4
     func acceptTransparentFlow(appFD: Int32, profileID: UUID, destIP: String, destPort: Int, srcPort: Int = 0) {
         // Off the event loops, on a thread of its own: the peeks block on the
         // socket, and a pool would let a few hundred idle guest connections
@@ -52,6 +52,13 @@ extension MitmProxy {
                     close(appFD); return
                 }
                 identity = id
+            }
+            // A brokered Postgres / MySQL server: the database proxy signs in
+            // with the real password. Before the first-byte wait and any peek:
+            // a MySQL server speaks first.
+            if acceptWireDatabaseFlow(appFD: appFD, profileID: profileID, destIP: destIP, destPort: destPort,
+                                      identity: identity) {
+                return
             }
             // Nothing from the guest within 5 s (or it closed first): no
             // decision to make and nothing to splice, so no host connect.

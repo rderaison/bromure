@@ -55,11 +55,11 @@ SHARED = [
     "Mitm/MintedCredential.swift",  # the record Profile.swift stores (the mint engine stays mac-only)
     "Mitm/SecretsVault.swift",
     "Mitm/SessionTokenPlan.swift",
+    "Mitm/DBWire/WireDatabaseRoute.swift",  # the route SessionTokenPlan builds (the proxy stays mac-only)
     "SubscriptionTokenSwapState.swift",
     "Mitm/ConsentCredentialID.swift",
     "FatForward.swift",
     "FDGuard.swift",  # env-gated fd auditor; kernel guard is macOS-only, no-op on iOS
-    "TestRun.swift",  # isTestRun / testRunDirectory (ProfileStore keeps a test run off the user's folder)
     "Terminal/GridLayoutStore.swift",
     "Terminal/TerminalImagePaste.swift",  # pure upload core (AppKit parts #if'd out)
     # Controller + connect flow (models; iOS provides the views)
@@ -94,6 +94,7 @@ SHARED = [
     "BACDebug.swift",
     "TerminalAppDefaults.swift",
     "FileExplorer.swift",
+    "ChunkedDownload.swift",  # the pipelined file reads FileExplorer and DisplayCards share
     "FolderUpload.swift",
     "ClaudeShip.swift",  # /ship & /steward model, used by shared Profile/AgentSessions (IOKit guarded)  # write(): atomic temp + rename upload (tar half is macOS-only)
     "FileExplorerViews.swift",
@@ -131,6 +132,7 @@ SHARED = [
     "P2P/DeviceIdentity.swift",
     "P2P/P2PBroker.swift",
     "P2P/WSRelay.swift",
+    "P2P/WSRelayLink+URLSession.swift",
     "P2P/P2PCandidate.swift",
     "P2P/P2PEnroll.swift",
     "P2P/P2PEnrollmentCoordinator.swift",

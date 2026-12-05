@@ -87,25 +87,27 @@ struct DisplayFileReader {
             }
         }()
         let partial = folder.appendingPathComponent(
-            "." + name + "." + UUID().uuidString.prefix(8) + ".bromure-download")
+            DisplayDownloads.partialName(suffix: "bromure-download"))
         let fd = open(partial.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
         guard fd >= 0 else { throw DownloadError.cantWrite }
         let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var done: Int64 = 0
         do {
-            while true {
-                try Task.checkCancellation()
-                guard let r = await op(["op": "read", "path": path, "offset": done, "length": 6 * 1024 * 1024]) else {
-                    throw DownloadError.unavailable
-                }
-                if let e = r["error"] as? String { throw DownloadError.guest(e) }
-                let data = (r["data"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
-                try out.write(contentsOf: data)
-                done += Int64(data.count)
-                let total = (r["size"] as? Int64) ?? (r["size"] as? Int).map(Int64.init) ?? done
-                await progress(done, total)
-                if (r["eof"] as? Bool) ?? true || data.isEmpty { break }
-            }
+            // Several chunks in flight (`ChunkedDownload`).
+            try await ChunkedDownload.run(
+                chunk: 6 * 1024 * 1024,
+                read: { offset, length in
+                    try Task.checkCancellation()
+                    guard let r = await op(["op": "read", "path": path, "offset": offset, "length": length]) else {
+                        throw DownloadError.unavailable
+                    }
+                    if let e = r["error"] as? String { throw DownloadError.guest(e) }
+                    var c = try ChunkedDownload.chunk(fromReply: r)
+                    // A reply without "eof" ends the download, as before.
+                    if r["eof"] == nil { c.eof = true }
+                    return c
+                },
+                write: { offset, data in try out.write(data, at: offset) },
+                progress: { done, total in await progress(done, total ?? done) })
             try out.close()
             return try Self.place(partial, at: dest)
         } catch {
@@ -424,9 +426,30 @@ final class DisplayDownloads: ObservableObject {
     /// The `n`th name to try for `name`: "report.zip", then "report 2.zip", …
     nonisolated static func candidate(_ name: String, _ n: Int) -> String {
         guard n > 1 else { return name }
-        let ext = (name as NSString).pathExtension
-        let stem = (name as NSString).deletingPathExtension
-        return ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
+        return numbered(name, tag: " \(n)")
+    }
+
+    /// `name` with `tag` put before its extension ("report.zip" → "report
+    /// 2.zip"), cut to fit the 255-byte limit of a path component: the stem
+    /// goes first (whole characters), then — when the extension alone
+    /// leaves no room for the tag — the extension's end.
+    nonisolated static func numbered(_ name: String, tag: String) -> String {
+        var ext = (name as NSString).pathExtension
+        var stem = (name as NSString).deletingPathExtension
+        func make() -> String { ext.isEmpty ? stem + tag : stem + tag + "." + ext }
+        while make().utf8.count > maxComponentBytes, !stem.isEmpty { stem.removeLast() }
+        while make().utf8.count > maxComponentBytes, !ext.isEmpty { ext.removeLast() }
+        return make()
+    }
+
+    /// A path component's limit on APFS / HFS+ and most file systems.
+    nonisolated static let maxComponentBytes = 255
+
+    /// A transfer's private file beside its destination: short and of a
+    /// fixed form, so it fits wherever the file's own name does (a name
+    /// built from the file's would not, for a long one).
+    nonisolated static func partialName(suffix: String) -> String {
+        ".bromure-" + UUID().uuidString.prefix(8).lowercased() + "." + suffix
     }
 }
 

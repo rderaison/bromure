@@ -115,7 +115,7 @@ final class LinuxMachines {
     /// machines asking to join are kept in the state dir.
     // partial: under the daemon state dir
     // @port ACAppDelegate.var machineSessionRoomsURL h=3dc270a4bc8180f7 @d3ebbda2
-    // @port ACAppDelegate.watchAttachedMachines() h=4225ae8ed5d459db @d2db8346
+    // @port ACAppDelegate.watchAttachedMachines() h=6a8582698e02ffd0 @1a4adce28
     init(stateDir: String) {
         let dir = URL(fileURLWithPath: stateDir, isDirectory: true)
         MachineLinkHub.shared.storeURL = dir.appendingPathComponent("machines.json")
@@ -143,6 +143,16 @@ final class LinuxMachines {
                 DelegationMCPServer(profileID: m.id,
                                     sessions: { [weak m] in m?.sessionStore },
                                     engine: { SessionStores.shared?.delegationEngine })
+            }
+            // Every /state read: an automation run on this machine follows
+            // its session there to its end.
+            m.onPolled = { [weak m] in
+                guard let m, let engine = SessionStores.shared?.automationEngine else { return }
+                engine.machinePolled(m.id) { [weak m] sid in
+                    guard let m, let s = m.sessionStore.session(sid) else { return nil }
+                    return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded,
+                            s.agentSeenAt != nil)
+                }
             }
             // A session id this host (or another machine) owns can't be
             // claimed by this one.
@@ -208,6 +218,52 @@ final class LinuxMachines {
         sessionRooms = sessionRooms.filter { live.contains($0.value) }
         let d = Dictionary(uniqueKeysWithValues: sessionRooms.map { ($0.key.uuidString, $0.value.uuidString) })
         if let data = try? JSONEncoder().encode(d) { try? data.write(to: sessionRoomsURL, options: .atomic) }
+    }
+
+    /// A chat message typed by an attached machine itself: its
+    /// `POST /vms/<id>/type` runs the whole guarded paste-and-Enter there.
+    /// Step by step over /exec it is dozens of tmux calls, each a process
+    /// start -- slow enough on Windows that a 20 s exec was cut after the
+    /// paste and before the Enter (the text sat unsent in the box).
+    /// `.unsupported`: not a machine, or a Sidecar without the route.
+    // @port ACAppDelegate.typeOnMachine(profileID: Profile.ID, target: PaneTarget, text: String) h=c59b484de66fd7f5 @1a4adce28
+    static func typeOnMachine(profileID: UUID, target: PaneTarget, text: String) async -> RemoteTypeResult {
+        guard let m = shared?.attached[profileID],
+              let data = try? JSONEncoder().encode(target),
+              let targetJSON = try? JSONSerialization.jsonObject(with: data) else { return .unsupported }
+        // Staging, settling and confirming can take ~20 s there.
+        guard let r = await m.control("POST", "/vms/\(profileID.uuidString)/type",
+                                      ["target": targetJSON, "text": text], timeout: 75) else { return .output(nil) }
+        return await confirmMachineType(machineTypeResult(status: r.status, json: r.json),
+                                        target: target, text: text,
+                                        alreadyConfirmed: r.json["confirmed"] as? Bool == true) { cmd in
+            try? await m.hostExec(cmd, timeout: 20)
+        }
+    }
+
+    /// The Sidecar calls its Enter taken once the screen moved at all (a
+    /// spinner, the status line); for an agent, the input box decides --
+    /// emptied, or the Enter again, else unconfirmed -- as runType does
+    /// (`confirmTaken`), so a message left in the box isn't reported sent.
+    /// Never a second time: a route that says it confirmed by the box itself
+    /// (`confirmed`, as a Bromure server's runType does) is taken as is --
+    /// by now the box may hold the user's next draft, and an Enter would
+    /// send it (Finding CWE-362).
+    // @port ACAppDelegate.static confirmMachineType(_: RemoteTypeResult, target: PaneTarget, text: String?, alreadyConfirmed: Bool, pause: UInt64, exec: (String)async->String?) h=031895420b8ad517 @1a4adce28
+    nonisolated static func confirmMachineType(_ result: RemoteTypeResult, target: PaneTarget,
+                                               text: String? = nil, alreadyConfirmed: Bool = false,
+                                               pause: UInt64 = 700_000_000,
+                                               exec: (String) async -> String?) async -> RemoteTypeResult {
+        guard case .output(let out?) = result, target.foreground == .agent, !alreadyConfirmed else { return result }
+        return .output(await PaneTypeGuard.confirmTaken(target: target, out: out, text: text, exec: exec, pause: pause))
+    }
+
+    /// A Sidecar's /type answer: its guard's markers, or `.unsupported` when
+    /// it isn't that route answering (an older Sidecar).
+    // @port ACAppDelegate.static machineTypeResult(status: Int, json: [String:Any]) h=9b9fd76edde2e04c @1a4adce28
+    nonisolated static func machineTypeResult(status: Int, json: [String: Any]) -> RemoteTypeResult {
+        guard json["typeRoute"] as? Bool == true, status != 501 else { return .unsupported }
+        return .output(json["output"] as? String)
     }
 
     /// `command` on the attached machine `profileID`; nil when it isn't one.

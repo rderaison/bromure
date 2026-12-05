@@ -48,6 +48,18 @@ struct ScheduledAutomation: Codable, Identifiable, Equatable, Sendable {
         /// (Claude's Stop hook — the same signal that drives closeWhenDone).
         case afterAutomation
 
+        /// The kinds a Bromure Sidecar Mac can run: the event triggers poll
+        /// with the workspace's GitHub token or Linear key, and Bromure keeps
+        /// none for an attached Mac.
+        var runsOnSidecar: Bool { self == .schedule || self == .afterAutomation }
+
+        /// Why `self` can't run on a Bromure Sidecar Mac (nil when it can).
+        var sidecarRefusal: String? {
+            runsOnSidecar ? nil : NSLocalizedString(
+                "GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac",
+                comment: "automation on a Sidecar Mac")
+        }
+
         /// The GitHub triggers all authenticate the same way.
         var isGitHub: Bool {
             self == .githubPullRequest || self == .githubIssue || self == .githubCommit
@@ -421,6 +433,11 @@ struct AutomationRunRecord: Codable, Identifiable, Equatable, Sendable {
     /// Nothing from the guest brings it back (`runForBranch`); its event
     /// fires again instead (`requeueRefused`).
     var refusedByGuest: Bool?
+    /// A run on a Bromure Sidecar Mac: its session there, and whether it has
+    /// been seen working (the agent's start reads "done" too, so only done
+    /// after working is the turn's end). Kept with the run across restarts.
+    var machineSessionID: UUID?
+    var machineSawWorking: Bool?
     /// A refusal the guest reported before the run's tab could be listed
     /// (inside `tabAppearGrace`): held, not applied, until the tab shows up
     /// (dropped) or the grace runs out without it (the run fails then).
@@ -636,6 +653,14 @@ final class ScheduledAutomationStore {
             if archivesRuns { evicted.forEach(AutomationRunArchive.archive) }
             runs.removeLast(runs.count - Self.maxRuns)
         }
+        save()
+    }
+
+    /// A Sidecar run's session was seen working.
+    func markMachineWorking(_ runID: UUID) {
+        guard let i = runs.firstIndex(where: { $0.id == runID }),
+              runs[i].machineSawWorking != true else { return }
+        runs[i].machineSawWorking = true
         save()
     }
 
@@ -1774,8 +1799,14 @@ final class ScheduledAutomationEngine {
             store.setPollState(next, for: a.id)
         }
 
-        guard let delegate,
-              let profile = delegate.profile(for: a.profileID) else {
+        // A Bromure Sidecar Mac: no credentials to poll with (its stand-in
+        // workspace has none), so say so rather than "no token".
+        if let delegate, delegate.profile(for: a.profileID) == nil,
+           delegate.attachedMachines[a.profileID] != nil {
+            next.lastError = a.trigger.sidecarRefusal
+            return
+        }
+        guard let delegate, let profile = delegate.profile(for: a.profileID) else {
             next.lastError = NSLocalizedString("The workspace no longer exists",
                                                comment: "poll status")
             return
@@ -2129,6 +2160,14 @@ final class ScheduledAutomationEngine {
         let hold = holdLaunch(a.id, itemKey)
         var handedOver = false
         defer { if !handedOver { releaseLaunch(a.id, hold) } }
+        // A Bromure Sidecar Mac (an attached machine): no VM, its own path.
+        if delegate.profile(for: a.profileID) == nil, let machine = delegate.attachedMachines[a.profileID] {
+            handedOver = true
+            fireOnMachine(a, machine, now: now, promptOverride: promptOverride,
+                          detailOverride: detailOverride, slugSuffix: slugSuffix,
+                          itemKey: itemKey, hold: hold)
+            return
+        }
         guard delegate.profile(for: a.profileID) != nil else {
             store.record(AutomationRunRecord(
                 automationID: a.id, firedAt: now, outcome: .failed,
@@ -2281,6 +2320,113 @@ final class ScheduledAutomationEngine {
             self.store.record(AutomationRunRecord(
                 automationID: a.id, firedAt: now, outcome: .failed, detail: why,
                 itemKey: itemKey))
+        }
+    }
+
+    /// A fire on a Bromure Sidecar Mac: its control API starts the agent on
+    /// a new branch `wt/<slug>` of the folder (or in the folder, when it
+    /// isn't a repository) — the VM guest's `run`. The agent asks for
+    /// approval as that Mac's own setting says: an automation doesn't turn
+    /// it up on an unsandboxed machine. What needs a VM (a clone of the
+    /// workspace, a repository watch's checkout and review tools) is refused.
+    private func fireOnMachine(_ a: ScheduledAutomation, _ machine: AttachedMachine, now: Date,
+                               promptOverride: String?, detailOverride: String?,
+                               slugSuffix: String?, itemKey: String?, hold: String) {
+        func record(_ r: MachineRunResult) {
+            BACDebug.log("automation", "“\(a.name)” on \(machine.name): \(r.detail)")
+            var run = AutomationRunRecord(
+                automationID: a.id, firedAt: now, outcome: r.outcome, detail: r.detail,
+                branchSlug: r.branchSlug, itemKey: itemKey, tool: a.tool)
+            run.machineSessionID = r.sessionID
+            // Queued on the Mac when it answered: the launch grace counts
+            // from there, not from the fire tick before a slow /run.
+            if r.outcome == .launched { run.queuedAt = Date() }
+            store.record(run)
+        }
+        let slug = Self.machineSlug(Self.branchSlug(for: a.name, at: now), suffix: slugSuffix)
+        let body: [String: Any]
+        switch Self.machineRun(a, connected: machine.connected, slug: slug, prompt: promptOverride ?? a.prompt) {
+        case .failure(let refused):
+            record(refused)
+            releaseLaunch(a.id, hold)
+            return
+        case .success(let b): body = b
+        }
+        Task { [weak self] in
+            let r = await machine.control("POST", "/agent-sessions/run", body, timeout: 60)
+            guard let self else { return }
+            defer { self.releaseLaunch(a.id, hold) }
+            record(Self.machineRunResult(status: r?.status, json: r?.json ?? [:], machine: machine.name,
+                                         detail: detailOverride ?? slug))
+        }
+    }
+
+    /// What a fire on a Sidecar Mac came to: a run record's outcome.
+    struct MachineRunResult: Error, Equatable {
+        var outcome: AutomationRunRecord.Outcome
+        var detail: String
+        var branchSlug: String? = nil
+        /// The session the Mac started (machinePolled follows it to done).
+        var sessionID: UUID? = nil
+    }
+
+    /// The branch slug a Sidecar takes (Worktrees.isBranchSlug): lowercase
+    /// ASCII letters, digits and single inner dashes, at most 128.
+    nonisolated static func machineSlug(_ base: String, suffix: String?) -> String {
+        var out = "", lastDash = true
+        for ch in (base + "-" + (suffix ?? "")).lowercased().unicodeScalars {
+            if ("a"..."z").contains(ch) || ("0"..."9").contains(ch) { out.unicodeScalars.append(ch); lastDash = false }
+            else if !lastDash { out.append("-"); lastDash = true }
+        }
+        let t = String(out.prefix(128)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return t.isEmpty ? "automation" : t
+    }
+
+    /// The Sidecar's `/agent-sessions/run` request for a fire, or why there's
+    /// none: what needs a VM, or a Mac that isn't connected.
+    nonisolated static func machineRun(_ a: ScheduledAutomation, connected: Bool, slug: String,
+                                       prompt: String) -> Result<[String: Any], MachineRunResult> {
+        let hasCheckout = !(a.cloneURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        guard a.watchID == nil, !a.cloneWorkspaceFirst, !hasCheckout else {
+            return .failure(.init(outcome: .failed, detail: NSLocalizedString(
+                "This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac",
+                comment: "failed automation run")))
+        }
+        guard connected else {
+            return .failure(.init(outcome: .skipped, detail: NSLocalizedString(
+                "The Mac isn't connected", comment: "skipped automation run")))
+        }
+        return .success([
+            "tool": a.tool.rawValue,
+            "cwd": a.repoPath.trimmingCharacters(in: .whitespaces),
+            "slug": slug, "name": a.name,
+            "message": withAutomationDirectives(prompt),
+        ])
+    }
+
+    /// The Sidecar's answer to `/agent-sessions/run` as a run record.
+    nonisolated static func machineRunResult(status: Int?, json: [String: Any], machine: String,
+                                             detail: String) -> MachineRunResult {
+        switch status {
+        case 200?:
+            // The branch it made ("-2"… when the name was taken); none when
+            // the folder isn't a repository.
+            let branch = (json["branch"] as? String).map { $0.hasPrefix("wt/") ? String($0.dropFirst(3)) : $0 }
+            return .init(outcome: .launched, detail: detail, branchSlug: branch,
+                         sessionID: (json["id"] as? String).flatMap(UUID.init(uuidString:)))
+        case 404? where (json["error"] as? String) == "Not available on a native machine":
+            // A Sidecar from before automations: the call fell to its
+            // per-session route.
+            return .init(outcome: .failed, detail: String(format: NSLocalizedString(
+                "Update Bromure Sidecar on %@ to run automations there",
+                comment: "failed automation run"), machine))
+        case let status?:
+            return .init(outcome: .failed, detail: (json["error"] as? String)
+                ?? String(format: NSLocalizedString("The Mac refused the run (%d)",
+                                                    comment: "failed automation run"), status))
+        case nil:
+            return .init(outcome: .failed, detail: NSLocalizedString(
+                "The Mac didn't answer", comment: "failed automation run"))
         }
     }
 
@@ -2637,9 +2783,15 @@ final class ScheduledAutomationEngine {
             // Host copy FIRST: automation-finish removes an empty run's
             // worktree (with the guest-side transcript in it), and a
             // clone-first run's whole VM is destroyed moments later.
-            await delegate.pullAutomationTranscript(
+            let kept = await delegate.pullAutomationTranscript(
                 profileID: profileID, branch: branch, runID: runID, tool: tool)
-            guard closeWhenDone else { return }
+            // A disposable clone goes whatever was kept (it is the point of
+            // one); the workspace's own tab is put away only when its output
+            // was kept, else it stays up to read.
+            guard Self.closesFinishedRun(closeWhenDone: closeWhenDone, transcriptKept: kept || cloneID != nil) else {
+                if closeWhenDone { BACDebug.log("automation", "run \(branch): no transcript kept — tab left open") }
+                return
+            }
             // The run's session is put away with its tab, not left as Ended.
             delegate.archiveFinishedSession(profileID: profileID, worktreeBranch: branch)
             _ = delegate.automationWorktreeCommand(
@@ -2651,6 +2803,143 @@ final class ScheduledAutomationEngine {
                 self.delegate?.destroyAutomationClone(cloneID)
             }
         }
+    }
+
+    // MARK: Runs on a Bromure Sidecar Mac
+
+    /// Where a Sidecar run stands, from its session's status there.
+    /// `exited`: its agent's process is gone -- a finish once seen twice in
+    /// a row (`machineExitPolls`), since one failed process scan on the Mac
+    /// reads every agent there as gone.
+    enum MachineRunState: Equatable { case waiting, working, exited, finished }
+
+    /// Its session ended (closed): finished, whatever the agent. An agent
+    /// with the Sidecar's status hooks (`hasSidecarHooks`: Claude) finishes on
+    /// done after working -- its start reads "done" too -- and a question
+    /// (needsInput) isn't an end. Any other agent shows only "done" there,
+    /// so its signal is its process: alive is working. Any agent's process
+    /// gone after working (an exit, or a crash with no Stop hook) is `exited`.
+    /// So is one gone that no poll here saw working: the Sidecar saw it run
+    /// (`agentSeen`, its own once-a-second look), or it never came up within
+    /// `machineLaunchGrace` -- a short run, or one that failed to start,
+    /// between two polls (or while the link was down).
+    nonisolated static func machineRunState(sawWorking: Bool, status: AgentStatus?, alive: Bool?,
+                                            ended: Bool, hooked: Bool, agentSeen: Bool = false,
+                                            launchedFor: TimeInterval = 0) -> MachineRunState {
+        if ended { return .finished }
+        if alive == false {
+            return sawWorking || agentSeen || launchedFor >= machineLaunchGrace ? .exited : .waiting
+        }
+        if hooked {
+            switch status {
+            case .working?: return .working
+            case .done? where sawWorking: return .finished
+            default: return .waiting
+            }
+        }
+        return alive == true ? .working : .waiting
+    }
+
+    /// How long a Sidecar run's agent may take to come up (the Sidecar gives
+    /// up calling a session "starting" after a minute).
+    nonisolated static let machineLaunchGrace: TimeInterval = 120
+
+    /// Consecutive polls that read an agent's process gone before its run
+    /// counts as finished.
+    nonisolated static let machineExitPolls = 2
+
+    /// The agents a Bromure Sidecar reports working/done for (its hooks:
+    /// AgentHost/ClaudeHooks.swift).
+    nonisolated static func hasSidecarHooks(_ tool: Profile.Tool) -> Bool { tool == .claude }
+
+    /// A Sidecar Mac reported its state: follow each unfinished run there to
+    /// its end and finish it as a VM run is (`finishRun`). `session` gives a
+    /// session's tab status, whether its agent runs, and whether it ended;
+    /// nil when not listed (waited on: a missed poll).
+    func machinePolled(_ machineID: UUID, now: Date = Date(),
+                       session: (UUID) -> (status: AgentStatus?, alive: Bool?, ended: Bool, agentSeen: Bool)?) {
+        for run in store.runs where run.outcome == .launched && run.completedAt == nil {
+            guard let sid = run.machineSessionID,
+                  let automation = store.automation(run.automationID),
+                  automation.profileID == machineID,
+                  !finishSent.contains(Self.machineFinishKey(run.id)),
+                  let s = session(sid) else { continue }
+            let state = Self.machineRunState(sawWorking: run.machineSawWorking == true, status: s.status,
+                                             alive: s.alive, ended: s.ended,
+                                             hooked: Self.hasSidecarHooks(run.tool ?? automation.tool),
+                                             agentSeen: s.agentSeen,
+                                             launchedFor: now.timeIntervalSince(run.queuedAt ?? run.firedAt))
+            if state == .exited {
+                machineExits[run.id, default: 0] += 1
+                guard machineExits[run.id, default: 0] >= Self.machineExitPolls else { continue }
+            } else {
+                machineExits[run.id] = nil
+            }
+            switch state {
+            case .waiting: break
+            case .working: store.markMachineWorking(run.id)
+            case .exited, .finished:
+                machineExits[run.id] = nil
+                finishMachineRun(run, automation, machineID: machineID, session: sid)
+            }
+        }
+    }
+
+    /// Polls in a row that read a Sidecar run's agent gone.
+    private var machineExits: [UUID: Int] = [:]
+
+    /// A Sidecar's /transcript-exact reply as the run's transcript: only one
+    /// that says it is the session's own conversation.
+    nonisolated static func exactMachineTranscript(status: Int, json: [String: Any]) -> Data? {
+        guard status == 200, json["exact"] as? Bool == true,
+              let b64 = json["transcript"] as? String else { return nil }
+        return Data(base64Encoded: b64)
+    }
+
+    nonisolated static func machineFinishKey(_ runID: UUID) -> String { "machine:" + runID.uuidString }
+
+    /// `finishRun` for a Sidecar run: stamp, chain, then the transcript and
+    /// closeWhenDone through the Mac's control API. The branch stays (an
+    /// unsandboxed Mac's checkout isn't removed for the user).
+    private func finishMachineRun(_ run: AutomationRunRecord, _ automation: ScheduledAutomation,
+                                  machineID: UUID, session sid: UUID) {
+        finishSent.insert(Self.machineFinishKey(run.id))
+        let branch = run.branchSlug.map { "wt/" + $0 } ?? ""
+        BACDebug.log("automation", "Sidecar run done: \(branch.isEmpty ? sid.uuidString : branch)")
+        store.markCompleted(run.id)
+        if let done = store.runs.first(where: { $0.id == run.id }) { onRunCompleted?(done) }
+        repollSoon(automation.id)
+        if let a = store.automation(automation.id) { fireChained(after: a, branch: branch) }
+        let closeWhenDone = automation.closeWhenDone, runID = run.id, tool = run.tool ?? automation.tool
+        Task { [weak self] in
+            // The Stop hook's last lines land in the transcript first.
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let machine = self?.delegate?.attachedMachines[machineID] else { return }
+            // Only the session's own conversation: Claude's, by the id or
+            // path its hooks reported. The plain /transcript falls back to
+            // the folder's newest file, which may be another conversation;
+            // an older Sidecar (no /transcript-exact) gets nothing archived.
+            var kept = false
+            if Self.hasSidecarHooks(tool),
+               let r = await machine.control("GET", "/agent-sessions/\(sid.uuidString)/transcript-exact", nil),
+               let data = Self.exactMachineTranscript(status: r.status, json: r.json), !data.isEmpty {
+                kept = (try? AutomationRunArchive.saveTranscript(data, runID: runID)) != nil
+            }
+            // Closing the session kills its window, and with it the only
+            // copy of the output when none was kept here (an agent the
+            // Sidecar has no transcript for): it stays open then.
+            guard Self.closesFinishedRun(closeWhenDone: closeWhenDone, transcriptKept: kept) else {
+                if closeWhenDone { BACDebug.log("automation", "Sidecar run \(sid): no transcript kept — session left open") }
+                return
+            }
+            _ = await machine.control("POST", "/agent-sessions/\(sid.uuidString)/archive", [:])
+        }
+    }
+
+    /// A finished run's session is put away (its window killed) only when
+    /// asked to and its output was kept on the host first.
+    nonisolated static func closesFinishedRun(closeWhenDone: Bool, transcriptKept: Bool) -> Bool {
+        closeWhenDone && transcriptKept
     }
 
     /// Fire every enabled "After automation" automation chained to

@@ -332,7 +332,8 @@ public final class OCSFExporter: @unchecked Sendable {
                              "type_id": 1, "type": "Regular File"]
             message = "Agent \(eventType == "file.read" ? "read" : "wrote") \(s("path") ?? "?")"
 
-        case "credential.token_swap", "credential.aws_sign", "credential.ssh_sign", "privacy.pii_swap",
+        case "credential.token_swap", "credential.aws_sign", "credential.ssh_sign", "credential.db_login",
+             "privacy.pii_swap",
              "tool.use", "llm.request", "agent.delegation", "vm.disk_reset":
             cls = .apiActivity
             activity = (99, "Other")

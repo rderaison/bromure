@@ -7,6 +7,14 @@ import Foundation
 /// the workspace boots again, cold, rather than being left off. A stop the
 /// daemon asked for (a client's shutdown, kill or suspend) still wins.
 extension Daemon {
+    /// The session host's view of the reboots under way (a guest going down
+    /// for one, or between its stop and its boot): their rosters are the
+    /// previous tmux server's (LinuxSessionHost.rebootInProgress).
+    // @port-skip linux-only: macOS sets SessionPane.rebootRequested on the pane itself
+    func publishRebooting() {
+        LinuxSessionHost.noteRebooting(Set(rebooting.union(guestRebootIntents).compactMap { UUID(uuidString: $0) }))
+    }
+
     /// Reads every running VM's reboot intent (the guest's marker, consumed).
     // @port-skip linux-only: the reboot-intent half of UbuntuSandboxVM.startOutboxPolling, on the host
     func readGuestRebootIntents() {

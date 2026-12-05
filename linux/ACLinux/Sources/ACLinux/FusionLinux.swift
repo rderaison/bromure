@@ -26,12 +26,7 @@ enum HTTPMitmConnection {
 
 /// The guest-facing stream Fusion writes its reply to (macOS: the
 /// connection's TLS stream): here the reply is collected, and the Linux
-/// request chain answers the guest with it.
-// @port-skip linux-only: stand-in for MitmServerStream's write, the one Fusion uses
-protocol MitmServerStream: AnyObject {
-    func write(_ data: Data) throws
-}
-
+/// request chain answers the guest with it (MitmServerStream: DBWireStreams.swift).
 // @port-skip linux-only: see MitmServerStream
 final class CollectedReply: MitmServerStream, @unchecked Sendable {
     private let lock = NSLock()

@@ -36,7 +36,7 @@ export function HostKeyStep({ info, changed, previous, displayName, onCancel, on
         <div className="cx-callout cx-secondary">This can mean the remote was reinstalled — or that someone is impersonating it (man-in-the-middle). Only continue if you expect this change.</div>
         {previous && <div className="cx-mono-caption cx-secondary">Previously: {previous}</div>}
       </>) : (
-        <div className="cx-callout cx-secondary">First time connecting to {displayName}. Verify this fingerprint matches the remote (Preferences → Remote Access shows it):</div>
+        <div className="cx-callout cx-secondary">First time connecting to {displayName}. Verify this fingerprint matches the server's host key (on a Mac server, Preferences → Remote Access shows it; on a Linux server, ask its admin):</div>
       )}
       <div className="cx-fingerprint selectable">{info.fingerprint}</div>
       <div className="cx-buttons">
@@ -62,7 +62,7 @@ export function PasswordStep({ displayName, error, shakes, user, onUser, onSubmi
   const submit = () => { if (pw) onSubmit(pw); };
   return (
     <div className="cx-step">
-      <div className="cx-callout cx-secondary">This device isn't authorized on {displayName} yet. Enter the remote Mac's login user and password — or, on a Linux server, your account name and a one-time code from its admin — to pair. Bromure will remember this device so you won't be asked again.</div>
+      <div className="cx-callout cx-secondary">This device isn't authorized on {displayName} yet. Enter your account name on the server and its password — or, on a Linux server, a one-time code from its admin — to pair. Bromure will remember this device so you won't be asked again.</div>
       {onUser && (
         <label className="cx-field">
           <span className="cx-field-label">Remote user</span>
@@ -84,7 +84,7 @@ export function PasswordStep({ displayName, error, shakes, user, onUser, onSubmi
   );
 }
 
-/** "This Mac's public key (copied)" alert. */
+/** "This device's public key (copied)" alert. */
 export function ClientKeySheet({ onClose }: { onClose: () => void }) {
   const [key, setKey] = useState('');
   useEffect(() => {
@@ -94,7 +94,7 @@ export function ClientKeySheet({ onClose }: { onClose: () => void }) {
     <Sheet width={420} onClose={onClose}>
       <div className="cx-alert">
         <div className="cx-alert-title">This device's public key (copied)</div>
-        <div className="cx-alert-text">To authorize this device without a password, run on the remote:</div>
+        <div className="cx-alert-text">To authorize this device without a password, run on the server:</div>
         <div className="cx-alert-code selectable">bromure-ac remote key add '{key}'</div>
       </div>
       <div className="sheet-footer"><Button variant="prominent" autoFocus onClick={onClose}>OK</Button></div>
@@ -139,7 +139,7 @@ export function TrustPrompts() {
 // Screenshot hook: `__bromure.trustPreview('confirm' | 'changed' | 'password')`
 // raises a stand-in prompt (no connection behind it).
 if (typeof window !== 'undefined') {
-  const host = { id: 'preview', name: 'Mac Studio', username: 'sonya', pinnedFingerprint: 'SHA256:7FhQ2mXcV9pLk3RzqWn0bT4yUe8sGd1aJcK5vOiP2aY', dial: () => Promise.reject(new Error('preview')) };
+  const host = { id: 'preview', name: 'build-server', username: 'sonya', pinnedFingerprint: 'SHA256:7FhQ2mXcV9pLk3RzqWn0bT4yUe8sGd1aJcK5vOiP2aY', dial: () => Promise.reject(new Error('preview')) };
   const info = { blob: new Uint8Array(), fingerprint: 'SHA256:q3Vx8k2mN0pZtY6rL1eH9cWfA4uJ7sDbG5nKiO2xRyE' };
   (window as any).__bromure = { ...(window as any).__bromure,
     trustPreview: (k: 'confirm' | 'changed' | 'password', attempt = 1) =>

@@ -111,11 +111,10 @@ final class BrowserDownloadsModel {
         let fm = FileManager.default
         var url = directory.appendingPathComponent(filename)
         guard fm.fileExists(atPath: url.path) else { return url }
-        let name = (filename as NSString).deletingPathExtension
-        let ext = (filename as NSString).pathExtension
         var n = 1
         repeat {
-            let candidate = ext.isEmpty ? "\(name) (\(n))" : "\(name) (\(n)).\(ext)"
+            // Cut to fit: a 255-byte name that is taken still gets a number.
+            let candidate = DisplayDownloads.numbered(filename, tag: " (\(n))")
             url = directory.appendingPathComponent(candidate)
             n += 1
         } while fm.fileExists(atPath: url.path)

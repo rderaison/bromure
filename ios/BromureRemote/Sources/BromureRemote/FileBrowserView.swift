@@ -255,14 +255,14 @@ final class FileBrowserModel {
 
     private static func uniqued(_ dst: URL) -> URL {
         let fm = FileManager.default
-        let ext = dst.pathExtension
-        let stem = dst.deletingPathExtension().lastPathComponent
+        let name = dst.lastPathComponent
         let dir = dst.deletingLastPathComponent()
         var n = 1
         var candidate = dst
         repeat {
             let suffix = n == 1 ? " copy" : " copy \(n)"
-            let leaf = ext.isEmpty ? stem + suffix : "\(stem)\(suffix).\(ext)"
+            // Cut to fit 255 bytes, so a taken long name still gets a copy.
+            let leaf = DisplayDownloads.numbered(name, tag: suffix)
             candidate = dir.appendingPathComponent(leaf)
             n += 1
         } while fm.fileExists(atPath: candidate.path)

@@ -159,7 +159,7 @@ export function ConnectScreen() {
           return;
         }
         if (passwordAsked.current) { finishWith({ k: 'editing' }); return; }   // password step cancelled
-        finishWith({ k: 'unreachable', msg: `This device isn't authorized on ${displayName}, and it doesn't accept passwords.\n\nAuthorize this device's key on the remote (Show this device's key), or allow password sign-in in its Remote Access settings, then try again.` });
+        finishWith({ k: 'unreachable', msg: `This device isn't authorized on ${displayName}, and it doesn't accept passwords.\n\nAuthorize this device's key on the remote (Show this device's key), or allow password sign-in in its Remote Access settings (on a Linux server, ask its admin for a one-time code), then try again.` });
         return;
       }
       if (code === 'hostkey') { finishWith({ k: 'unreachable', msg: 'Host key verification failed.' }); return; }
@@ -169,7 +169,7 @@ export function ConnectScreen() {
         finishWith({ k: 'unreachable', msg: how.peerName
           ? `Couldn't establish a connection to ${how.peerName}.\n\nIt may have just gone offline, or no network path could be set up to it. Check that both can reach bromure.io, then try again.`
           : direct
-            ? `Couldn't reach ${how.label}.\n\nMake sure the remote Bromure is running with remote access enabled (Preferences → Remote Access, or \`bromure-ac remote enable\`), and that the address and port are correct.`
+            ? `Couldn't reach ${how.label}.\n\nMake sure Bromure is running on the server with remote access enabled (\`bromure-ac remote enable\`, or Preferences → Remote Access on a Mac), and that the address and port are correct.`
             : (e?.message ?? 'Direct connections need the desktop app.') });
       } else if (how.peerName && code === 'nobanner') {
         // The relay opened but the server never joined it: its Bromure
@@ -342,7 +342,7 @@ export function ConnectScreen() {
   } else if (showingForm && direct) {
     body = (
       <div className="cx-step">
-        <div className="cx-callout cx-secondary">Mirror another Mac running Bromure — its grid, workspaces, tabs and automations — over SSH.</div>
+        <div className="cx-callout cx-secondary">Mirror a server running Bromure — its grid, workspaces, tabs and automations — over SSH.</div>
         <Field label="Name" value={name} onChange={setName} placeholder="e.g. rack mini" autoFocus />
         <Field label="Address" value={address} onChange={setAddress} placeholder="host or IP" />
         <div className="cx-hstack">
@@ -365,8 +365,8 @@ export function ConnectScreen() {
       <div className="cx-picker">
         <div className="cx-callout cx-secondary">
           {direct
-            ? 'Mirror another Mac running Bromure — its grid, workspaces, tabs and automations. Sign in to reach your servers from anywhere, or add one directly by address on your LAN.'
-            : 'Mirror a Mac running Bromure — its grid, workspaces, tabs and automations. Sign in with bromure.io to reach your servers from anywhere.'}
+            ? 'Mirror a server running Bromure — its grid, workspaces, tabs and automations. Sign in to reach your servers from anywhere, or add one directly by address on your LAN.'
+            : 'Mirror a server running Bromure — its grid, workspaces, tabs and automations. Sign in with bromure.io to reach your servers from anywhere.'}
         </div>
         {hasAny ? (
           <div className="cx-list" role="listbox">
@@ -428,8 +428,8 @@ export function ConnectScreen() {
               <SF name="macmini" size={30} className="cx-tertiary" />
               <div className="cx-callout cx-secondary cx-center cx-pre">
                 {signedIn
-                  ? (direct ? 'No servers in your workspace yet.\nEnable Remote Access on the Mac you want to reach, or add one by address.'
-                            : 'No servers in your workspace yet.\nEnable Remote Access on the Mac you want to reach.')
+                  ? (direct ? 'No servers in your workspace yet.\nTurn on Remote Access on the server you want to reach, or add one by address.\nOn a Linux server: bromure-ac account sign-in, then bromure-ac remote enable.'
+                            : 'No servers in your workspace yet.\nTurn on Remote Access on the server you want to reach.\nOn a Linux server: bromure-ac account sign-in, then bromure-ac remote enable.')
                   : (direct ? 'Sign in with bromure.io to see your servers, or add one by address.'
                             : 'Sign in with bromure.io to see your servers.')}
               </div>

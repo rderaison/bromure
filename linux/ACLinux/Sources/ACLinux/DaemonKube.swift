@@ -240,6 +240,9 @@ extension Daemon {
                 reusingExec: reusing)
         }
         var base = plan?.tokenMap()
+        // Brokered Postgres / MySQL servers follow the plan, at launch and on
+        // a live edit (macOS: launch's and restage's setWireDatabases).
+        mitm.setWireDatabases(plan?.wireDatabaseRoutes ?? [], for: pid)
         // Credentials the VM minted earlier (`MintedCredential`), as macOS's
         // launch and restage compose the map.
         base?.entries += MintedCredential.tokenEntries(profile.mintedCredentials, salt: mitm.fakeTokenSalt)

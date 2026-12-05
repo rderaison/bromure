@@ -77,6 +77,8 @@ extension Daemon {
         Self.linkRemoteDirectory(state: config.stateDir + "/remote", runtime: config.runtimeDir + "/remote")
         EnrollmentCodes.file.withLockedValue { $0 = config.stateDir + "/remote/enroll-codes" }
         BromureLinuxPaths.stateDir.withLockedValue { $0 = config.stateDir }
+        // What Claude's auto-mode classifier is told the VMs run on.
+        ClaudeAutoMode.host = .linuxServer
         let g = sw.dhcp.server.map(UInt32.init)
         let gw = g[0] << 24 | g[1] << 16 | g[2] << 8 | g[3]
         VMNetSwitch.shared.subnet = VmnetSubnet(gateway: gw, mask: 0xFFFF_FF00, poolEnd: gw & 0xFFFF_FF00 | 254)
