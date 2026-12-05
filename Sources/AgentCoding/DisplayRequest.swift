@@ -66,7 +66,19 @@ enum EaselChart {
         return n.hasSuffix("easel__chart") || n.hasSuffix("easel.chart")
     }
 
+    /// A row is drawn again and again (and asked whether it's activity):
+    /// the table is read once per call.
+    private final class Box { let request: DisplayRequest?; init(_ r: DisplayRequest?) { request = r } }
+    private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 64; return c }()
+
     static func request(detail: String) -> DisplayRequest? {
+        if let hit = cache.object(forKey: detail as NSString) { return hit.request }
+        let r = read(detail: detail)
+        cache.setObject(Box(r), forKey: detail as NSString)
+        return r
+    }
+
+    private static func read(detail: String) -> DisplayRequest? {
         guard let d = detail.data(using: .utf8),
               let input = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let (spec, note) = spec(input),
@@ -379,9 +391,9 @@ enum EaselChart {
             rows.removeAll { !kept.contains($0.0.s) }
         }
         let series = ranked { $0.s }
-        var xs: [String] = []
+        var xs: [String] = [], seenX = Set<String>()
         var xTimes: [String: Any] = [:]
-        for (p, _) in rows where xTimes[p.x] == nil && !xs.contains(p.x) {
+        for (p, _) in rows where seenX.insert(p.x).inserted {
             xs.append(p.x)
             if let t = p.t { xTimes[p.x] = t }
         }
