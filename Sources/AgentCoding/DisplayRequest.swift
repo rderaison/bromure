@@ -63,7 +63,8 @@ enum DisplayRequest: Equatable {
 enum EaselChart {
     static func isEasel(_ name: String) -> Bool {
         let n = name.lowercased()
-        return n.hasSuffix("easel__chart") || n.hasSuffix("easel.chart")
+        return n == "easel__chart" || n.hasSuffix("__easel__chart")
+            || n == "easel.chart" || n.hasSuffix(".easel.chart")
     }
 
     /// A row is drawn again and again (and asked whether it's activity):
@@ -247,7 +248,9 @@ enum EaselChart {
     /// The Vega-Lite spec for an easel call, and a note on what was left out.
     static func spec(_ input: [String: Any]) -> ([String: Any], String?)? {
         guard let table = table(input["data"]) else { return nil }
-        let by = (input["by"] as? [String]) ?? []
+        /// A list of columns, or one alone.
+        func columns(_ v: Any?) -> [String]? { (v as? [String]) ?? (v as? String).map { [$0] } }
+        let by = columns(input["by"]) ?? []
         guard by.allSatisfy(table.columns.contains) else { return nil }
         func isNumeric(_ c: String) -> Bool {
             table.rows.contains { number($0[c]) != nil }
@@ -261,8 +264,9 @@ enum EaselChart {
             xName = names[0]
         }
         guard let x = xName, table.columns.contains(x) else { return nil }
-        var ys = ((input["y"] as? [String]) ?? []).filter { table.columns.contains($0) && $0 != x }
-        if ys.isEmpty, (input["y"] as? [String] ?? []).isEmpty {
+        let askedY = columns(input["y"]) ?? []
+        var ys = askedY.filter { table.columns.contains($0) && $0 != x }
+        if askedY.isEmpty {
             ys = table.columns.filter { $0 != x && !by.contains($0) && isNumeric($0) }
         }
         guard !ys.isEmpty else { return nil }
