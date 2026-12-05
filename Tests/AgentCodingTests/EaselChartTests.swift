@@ -61,13 +61,18 @@ struct EaselChartTests {
             #expect(DisplayRequest.parse(name: n, detail: Self.arkCall) != nil, Comment(rawValue: n))
         }
         #expect(DisplayRequest.parse(name: "mcp__other__chart", detail: Self.arkCall) == nil)
+        #expect(DisplayRequest.parse(name: "mcp__noteasel__chart", detail: Self.arkCall) == nil)
+        #expect(DisplayRequest.parse(name: "mcp__my_easel__chart", detail: Self.arkCall) == nil)
     }
 
     @Test("a chart of the previous result, or of one named by id, stays a tool row")
-    func nothingToDraw() {
+    func nothingToDraw() throws {
         for detail in [#"{"x":"day","y":["n"]}"#, #"{"data":"r3","x":"day"}"#, #"{"data":[]}"#, "not json"] {
             #expect(DisplayRequest.parse(name: "mcp__easel__chart", detail: detail) == nil, Comment(rawValue: detail))
         }
+        // y and by as one column rather than a list.
+        let lone = try spec(#"{"data":[{"d":"a","k":"p","v":1},{"d":"b","k":"q","v":2}],"x":"d","y":"v","by":"k"}"#)
+        #expect(values(lone).map { $0["s"] as? String } == ["p", "q"])
         // A column that isn't in the table: nothing guessed.
         #expect(DisplayRequest.parse(name: "mcp__easel__chart",
                                      detail: #"{"data":[{"a":"x","b":1}],"x":"nope","y":["b"]}"#) == nil)
