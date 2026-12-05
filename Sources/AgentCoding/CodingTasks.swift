@@ -2106,7 +2106,9 @@ enum PaneTypeGuard {
     nonisolated static func standInRuledOut(_ standIn: String, of text: String) -> Bool {
         let ids = matches("#([0-9]+)", in: standIn)
         let counts = matches("\\+([0-9]+) lines", in: standIn)
-        guard Set(ids).count <= 1, !counts.isEmpty else { return false }
+        // Two "#N", or two counts (omp shows one paste's count twice, the
+        // same): two pastes.
+        guard Set(ids).count <= 1, Set(counts).count == 1 else { return false }
         let ours = standInLineCounts(text)
         return !counts.contains(where: ours.contains)
     }

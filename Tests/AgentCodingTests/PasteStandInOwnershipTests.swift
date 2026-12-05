@@ -125,6 +125,8 @@ struct PasteStandInOwnershipTests {
         #expect(PaneTypeGuard.standInRuledOut("[Pasted text #3 +9 lines]", of: "a\nb\nc"))
         #expect(!PaneTypeGuard.standInRuledOut("[Pasted text #3 +2 lines] [Pasted text #4 +9 lines]", of: "a\nb\nc"))
         #expect(!PaneTypeGuard.standInRuledOut("[Pasted text #3]", of: "a\nb\nc"))
+        #expect(!PaneTypeGuard.standInRuledOut("📄 +7 lines 📄 +9 lines", of: "a\nb\nc"), "two pastes without ids")
+        #expect(PaneTypeGuard.standInRuledOut("╰─ 📄 #1 +9 lines\n╰ +9 lines ╯", of: "a\nb\nc"), "omp: one paste, its count twice")
         #expect(!PaneTypeGuard.standInIsOwn("[Pasted text #3 +9 lines]", of: "a\nb\nc"))
     }
 
