@@ -203,7 +203,7 @@ final class FileTransfer: @unchecked Sendable {
         let steps: [(Frame, Data, String, () -> Bool)] = [
             (.meta, meta("a.txt", 10), "a's .part", { parts().count == 1 }),
             (.data, Data("abcd".utf8), "a's .part", { parts().count == 1 }),
-            (.meta, meta("b.txt", 3), "only b's .part after b's META", { parts().count == 1 && parts()[0].hasPrefix(".b.txt.part-") }),
+            (.meta, meta("b.txt", 3), "only b's .part after b's META", { let p = parts(); return p.count == 1 && p[0].hasPrefix(".b.txt.part-") }),
             (.meta, Data("bad".utf8), "no .part after a malformed META", { parts().isEmpty }),
             (.meta, meta("c.txt", 2), "c's .part", { parts().count == 1 }),
             (.data, Data("hi".utf8), "c's .part", { parts().count == 1 }),
