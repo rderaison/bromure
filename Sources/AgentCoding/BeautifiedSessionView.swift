@@ -3708,6 +3708,7 @@ struct BeautifiedSessionView: View {
                 working: model.working,
                 onStop: { model.interrupt() },
                 onKey: { handlePaletteKey($0) },
+                onPasteFiles: { model.drop($0) },
                 onSend: { model.send() })
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
