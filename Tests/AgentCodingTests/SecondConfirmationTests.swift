@@ -49,10 +49,10 @@ struct SecondConfirmationTests {
         #expect(ChatQueueStore.Outcome.of(out) == .typed)
     }
 
-    @Test("a long paste's stand-in is ours")
+    @Test("a long paste's stand-in is ours while the screen never moved")
     func pastePlaceholderPressed() async {
         let g = Guest([Self.box("[Pasted text #1 +40 lines]"), Self.empty])
-        _ = await PaneTypeGuard.confirmTaken(target: .index(0), out: PaneTypeGuard.typedMarker,
+        _ = await PaneTypeGuard.confirmTaken(target: .index(0), out: PaneTypeGuard.unconfirmedMarker,
                                              text: String(repeating: "line\n", count: 41), exec: { g.exec($0) }, pause: 0)
         #expect(g.enters == 1)
     }

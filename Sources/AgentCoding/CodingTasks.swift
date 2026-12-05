@@ -2034,29 +2034,103 @@ enum PaneTypeGuard {
     /// which it may draw in a colour the reader takes for a placeholder.
     nonisolated static func boxHolds(_ capture: String) -> Bool {
         if case .text = AgentInputBox.content(capture) { return true }
-        // Escapes stripped: the band row's raw text.
+        guard let band = chipRows(capture)?.band else { return false }
+        return band.contains("📄") || band.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+    }
+
+    /// The rows under the agent's status bar (its input band), and the
+    /// paste preview omp may draw just above the bar ("╭── 📄 #1 ──╮" …
+    /// "╰ +182 lines ╯"), escapes stripped; nil without a status bar.
+    private nonisolated static func chipRows(_ capture: String) -> (band: String, preview: String)? {
         let plain = capture.replacingOccurrences(of: "\u{1B}\\[[0-9;:?]*[ -/]*[@-~]", with: "",
                                                  options: .regularExpression)
         let rows = plain.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard let bar = rows.lastIndex(where: AgentInputBox.isStatusBar), bar + 1 < rows.count else { return false }
-        let band = rows[(bar + 1)...].prefix(4).joined(separator: "\n")
-        return band.contains("📄") || band.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+        guard let bar = rows.lastIndex(where: AgentInputBox.isStatusBar) else { return nil }
+        let band = bar + 1 < rows.count ? rows[(bar + 1)...].prefix(4).joined(separator: "\n") : ""
+        var preview = ""
+        if let top = rows[..<bar].lastIndex(where: { $0.contains("╭") && $0.contains("📄") }) {
+            preview = rows[top..<bar].joined(separator: "\n")
+        }
+        return (band, preview)
     }
 
     /// Whether what the box holds is `text`, as the agent draws it: its
     /// start, or a paste's stand-in (omp's chip, "[Pasted text #1 +40
-    /// lines]") -- a long message never shows as itself.
+    /// lines]") that `standInIsOwn` can't rule out. A stand-in alone never
+    /// proves it's ours -- see `confirmTaken`.
     nonisolated static func boxHoldsOwn(_ capture: String, of text: String) -> Bool {
-        guard case .text(let draft) = AgentInputBox.content(capture) else {
-            return boxHolds(capture)   // the chip band: a paste
+        if boxHoldsOwnText(capture, of: text) { return true }
+        guard let paste = pasteStandIn(capture) else { return false }
+        return standInIsOwn(paste, of: text)
+    }
+
+    /// The box shows `text` itself (its start).
+    nonisolated static func boxHoldsOwnText(_ capture: String, of text: String) -> Bool {
+        guard case .text(let draft) = AgentInputBox.content(capture) else { return false }
+        return AgentInputBox.isOwn(draft, of: text)
+    }
+
+    /// The paste stand-in the box holds, with the preview omp draws above
+    /// its status bar; nil when the box holds no paste.
+    nonisolated static func pasteStandIn(_ capture: String) -> String? {
+        let preview = chipRows(capture)?.preview ?? ""
+        if case .text(let draft) = AgentInputBox.content(capture) {
+            return isPasteStandIn(draft) ? draft + "\n" + preview : nil
         }
-        return AgentInputBox.isOwn(draft, of: text) || isPasteStandIn(draft)
+        // The chip band: a paste.
+        guard let chip = chipRows(capture), boxHolds(capture) else { return nil }
+        return chip.band + "\n" + preview
     }
 
     /// A paste shown as a placeholder rather than its text.
     nonisolated static func isPasteStandIn(_ draft: String) -> Bool {
         draft.hasPrefix("[Pasted") || draft.contains("📄")
             || draft.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+    }
+
+    /// Whether a paste stand-in can be OURS: one paste (a single "#N"), and
+    /// every line count it shows ("+40 lines") is one `text` would show. A
+    /// stand-in says nothing else of what it holds -- the user's own paste,
+    /// made after ours went, looks the same -- so one with no count, or
+    /// another count, or two pastes, isn't ours, and gets no Enter: an Enter
+    /// would send the user's draft (Finding CWE-362).
+    nonisolated static func standInIsOwn(_ standIn: String, of text: String) -> Bool {
+        guard Set(matches("#([0-9]+)", in: standIn)).count <= 1 else { return false }
+        let counts = matches("\\+([0-9]+) lines", in: standIn)
+        guard !counts.isEmpty else { return false }
+        let ours = standInLineCounts(text)
+        return counts.allSatisfy(ours.contains)
+    }
+
+    /// A stand-in that plainly isn't `text`'s: two pastes, or a line count
+    /// `text` wouldn't show. (One with no count may still be ours.)
+    nonisolated static func standInRuledOut(_ standIn: String, of text: String) -> Bool {
+        let ids = matches("#([0-9]+)", in: standIn)
+        let counts = matches("\\+([0-9]+) lines", in: standIn)
+        if Set(ids).count > 1 { return true }
+        let ours = standInLineCounts(text)
+        return !counts.isEmpty && !counts.allSatisfy(ours.contains)
+    }
+
+    private nonisolated static func matches(_ pattern: String, in s: String) -> [Int] {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = s as NSString
+        return re.matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap {
+            Int(ns.substring(with: $0.range(at: 1)))
+        }
+    }
+
+    /// The "+N lines" a stand-in for `text` may show: its line breaks (a
+    /// CRLF is one), or its lines -- the agents count one or the other,
+    /// with or without a trailing break.
+    nonisolated static func standInLineCounts(_ text: String) -> Set<Int> {
+        func breaks(_ s: String) -> Int {
+            s.replacingOccurrences(of: "\r\n", with: "\n").filter { $0 == "\n" || $0 == "\r" }.count
+        }
+        var trimmed = Substring(text)
+        while let last = trimmed.last, last == "\n" || last == "\r" { trimmed = trimmed.dropLast() }
+        let a = breaks(text), b = breaks(String(trimmed))
+        return [a, a + 1, b, b + 1]
     }
 
     /// The Enter of a type that said it went in, checked against what
@@ -2071,6 +2145,13 @@ enum PaneTypeGuard {
     /// With `text`, Enter goes only to OUR message: a box holding other text
     /// is the user's next draft (ours went, they started typing), and an
     /// Enter would send it -- the verdict stands then too (Finding CWE-362).
+    /// A paste's stand-in looks the same whoever pasted it: it's tied to
+    /// this send only while the guest says the screen never moved after our
+    /// Enter (no turn was taken, so the box still holds what we typed), and
+    /// only if `standInIsOwn` agrees. A stand-in on a screen that moved may
+    /// be the user's own paste made after ours went: no Enter. Plainly
+    /// another paste (`standInRuledOut`): ours went, the verdict stands;
+    /// one that could still be ours: `unconfirmedMarker`, not known delivered.
     nonisolated static func confirmTaken(target: PaneTarget, out: String, text: String? = nil,
                                          exec: (String) async -> String?,
                                          pause: UInt64 = 700_000_000) async -> String {
@@ -2082,7 +2163,13 @@ enum PaneTypeGuard {
             guard boxHolds(screen) else {
                 return typed(in: current) ? current : droppedMarker
             }
-            if let text, !boxHoldsOwn(screen, of: text) { return current }
+            if let text, !boxHoldsOwnText(screen, of: text) {
+                guard let paste = pasteStandIn(screen) else { return current }   // the user's text
+                // Plainly another paste (another count, two pastes): ours
+                // went -- the verdict stands, as for the user's text.
+                if standInRuledOut(paste, of: text) { return current }
+                guard unconfirmed(in: current), standInIsOwn(paste, of: text) else { return unconfirmedMarker }
+            }
             guard round < 2 else { break }
             guard let again = await exec(enterCommand(target)) else { return current }
             if refusal(in: again) != nil || held(in: again) { return again }

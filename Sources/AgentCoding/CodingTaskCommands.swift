@@ -249,13 +249,18 @@ extension CodingTaskEngine {
                 box = AgentInputBox.cursorContent(probe)
             }
             if case .text(let draft) = box {
-                // Ours: its start, or -- after our paste -- the paste's
-                // stand-in. Any other text is the user's next draft, which
-                // an Enter would send (Finding CWE-362).
-                if AgentInputBox.isOwn(draft, of: text)
-                    || (typedUnconfirmed && PaneTypeGuard.isPasteStandIn(draft)) {
+                // Ours: its start. Any other text is the user's next draft,
+                // which an Enter would send (Finding CWE-362). After our
+                // unconfirmed round, a paste's stand-in may be ours or the
+                // user's (`confirmTaken` already pressed what it could tie
+                // to us): left alone, and not delivered -- typing ours again
+                // could send it twice.
+                if AgentInputBox.isOwn(draft, of: text) {
                     BACDebug.log("type", "\(label): our text is already in the box — Enter only")
                     command = guardedEnterCommand(target: target)
+                } else if typedUnconfirmed && PaneTypeGuard.isPasteStandIn(draft) {
+                    BACDebug.log("type", "\(label): a paste in the box that may not be ours — left alone")
+                    return .draftInBox
                 } else {
                     BACDebug.log("type", "held text for \(label): the input box has text in it")
                     held = true
