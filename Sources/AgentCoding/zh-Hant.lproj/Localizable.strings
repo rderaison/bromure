@@ -4534,3 +4534,8 @@
 "The Mac didn't answer" = "Mac 沒有回應";
 "GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac" = "GitHub 和 Linear 觸發條件需要虛擬機器工作區：Bromure 不會為執行 Bromure Sidecar 的 Mac 保存 GitHub 權杖或 Linear 金鑰";
 "pick a virtual machine workspace for a GitHub or Linear trigger" = "為 GitHub 或 Linear 觸發條件選擇一個虛擬機器工作區";
+
+/* Chart cards: Claude Code's chart tool (easel) */
+"%d more not shown" = "另有 %d 項未顯示";
+"%d others" = "其他 %d 項";
+"%d values at or below zero left out" = "已略去 %d 個小於或等於零的值";
