@@ -156,6 +156,14 @@ final class FileTransfer: @unchecked Sendable {
                 current = c
             case .end:
                 guard let c = current else { continue }
+                // Shorter than announced (the guest's file changed, or its agent
+                // stopped early): not a download to keep.
+                if c.got != c.size {
+                    log("files: \(c.name) ended at \(c.got) of \(c.size) bytes; dropped")
+                    drop()
+                    notice?("Download failed", "\(c.name) arrived incomplete (\(c.got) of \(c.size) bytes) and was deleted.", true)
+                    continue
+                }
                 try? c.handle.close()
                 current = nil
                 if let policy = scanPolicy?() {
@@ -174,7 +182,8 @@ final class FileTransfer: @unchecked Sendable {
 
     /// The receiver against a made-up guest (`bromure-browser ui files`), in a
     /// scratch folder: an unfinished file goes when the next one starts, or
-    /// when a malformed one is announced. "ok", or what went wrong.
+    /// when a malformed one is announced; one shorter than announced isn't
+    /// kept. "ok", or what went wrong.
     static func selfCheck() -> String {
         let dir = NSTemporaryDirectory().replacingOccurrences(of: "\\", with: "/") + "/bromure-files-check-" + UUID().uuidString
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -208,6 +217,10 @@ final class FileTransfer: @unchecked Sendable {
             (.meta, meta("c.txt", 2), "c's .part", { parts().count == 1 }),
             (.data, Data("hi".utf8), "c's .part", { parts().count == 1 }),
             (.end, Data(), "c.txt kept, no .part", { parts().isEmpty && FileManager.default.fileExists(atPath: dir + "/c.txt") }),
+            (.meta, meta("short.txt", 5), "short's .part", { parts().count == 1 }),
+            (.data, Data("hi".utf8), "short's .part", { parts().count == 1 }),
+            (.end, Data(), "short.txt (2 of 5 bytes) not kept, no .part",
+             { parts().isEmpty && !FileManager.default.fileExists(atPath: dir + "/short.txt") }),
             (.meta, meta("d.txt", 5), "d's .part", { parts().count == 1 }),
         ]
         for (type, payload, what, ok) in steps {
