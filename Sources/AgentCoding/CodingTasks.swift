@@ -2052,27 +2052,36 @@ enum PaneTypeGuard {
 
     /// Whether what the box holds is `text`, as the agent draws it: its
     /// start, or a paste's stand-in (omp's chip, "[Pasted text #1 +40
-    /// lines]") -- a long message never shows as itself.
+    /// lines]") that `standInIsOwn` can't rule out. A stand-in alone never
+    /// proves it's ours -- see `confirmTaken`.
     nonisolated static func boxHoldsOwn(_ capture: String, of text: String) -> Bool {
-        guard case .text(let draft) = AgentInputBox.content(capture) else {
-            // The chip band: a paste -- ours only if it can be told ours.
-            guard let chip = chipRows(capture), boxHolds(capture) else { return false }
-            return standInIsOwn(chip.band + "\n" + chip.preview, of: text)
+        if boxHoldsOwnText(capture, of: text) { return true }
+        guard let paste = pasteStandIn(capture) else { return false }
+        return standInIsOwn(paste, of: text)
+    }
+
+    /// The box shows `text` itself (its start).
+    nonisolated static func boxHoldsOwnText(_ capture: String, of text: String) -> Bool {
+        guard case .text(let draft) = AgentInputBox.content(capture) else { return false }
+        return AgentInputBox.isOwn(draft, of: text)
+    }
+
+    /// The paste stand-in the box holds, with the preview omp draws above
+    /// its status bar; nil when the box holds no paste.
+    nonisolated static func pasteStandIn(_ capture: String) -> String? {
+        let preview = chipRows(capture)?.preview ?? ""
+        if case .text(let draft) = AgentInputBox.content(capture) {
+            return isPasteStandIn(draft) ? draft + "\n" + preview : nil
         }
-        return AgentInputBox.isOwn(draft, of: text) || pasteStandInIsOwn(draft, capture: capture, of: text)
+        // The chip band: a paste.
+        guard let chip = chipRows(capture), boxHolds(capture) else { return nil }
+        return chip.band + "\n" + preview
     }
 
     /// A paste shown as a placeholder rather than its text.
     nonisolated static func isPasteStandIn(_ draft: String) -> Bool {
         draft.hasPrefix("[Pasted") || draft.contains("📄")
             || draft.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
-    }
-
-    /// `draft` is a paste's stand-in that can be tied to `text` (see
-    /// `standInIsOwn`), with the preview `capture` shows beside it.
-    nonisolated static func pasteStandInIsOwn(_ draft: String, capture: String, of text: String) -> Bool {
-        guard isPasteStandIn(draft) else { return false }
-        return standInIsOwn(draft + "\n" + (chipRows(capture)?.preview ?? ""), of: text)
     }
 
     /// Whether a paste stand-in can be OURS: one paste (a single "#N"), and
@@ -2121,6 +2130,12 @@ enum PaneTypeGuard {
     /// With `text`, Enter goes only to OUR message: a box holding other text
     /// is the user's next draft (ours went, they started typing), and an
     /// Enter would send it -- the verdict stands then too (Finding CWE-362).
+    /// A paste's stand-in looks the same whoever pasted it: it's tied to
+    /// this send only while the guest says the screen never moved after our
+    /// Enter (no turn was taken, so the box still holds what we typed), and
+    /// only if `standInIsOwn` agrees. A stand-in on a screen that moved may
+    /// be the user's own paste made after ours went: no Enter, and the
+    /// message is `unconfirmedMarker` -- not known delivered.
     nonisolated static func confirmTaken(target: PaneTarget, out: String, text: String? = nil,
                                          exec: (String) async -> String?,
                                          pause: UInt64 = 700_000_000) async -> String {
@@ -2132,7 +2147,10 @@ enum PaneTypeGuard {
             guard boxHolds(screen) else {
                 return typed(in: current) ? current : droppedMarker
             }
-            if let text, !boxHoldsOwn(screen, of: text) { return current }
+            if let text, !boxHoldsOwnText(screen, of: text) {
+                guard let paste = pasteStandIn(screen) else { return current }   // the user's text
+                guard unconfirmed(in: current), standInIsOwn(paste, of: text) else { return unconfirmedMarker }
+            }
             guard round < 2 else { break }
             guard let again = await exec(enterCommand(target)) else { return current }
             if refusal(in: again) != nil || held(in: again) { return again }
@@ -5219,14 +5237,18 @@ extension CodingTaskEngine {
                 box = AgentInputBox.cursorContent(probe)
             }
             if case .text(let draft) = box {
-                // Ours: its start, or -- after our paste -- a stand-in that
-                // can be told ours (one paste, our line count). Any other
-                // text, another paste's chip included, is the user's next
-                // draft, which an Enter would send (Finding CWE-362).
-                if AgentInputBox.isOwn(draft, of: text)
-                    || (typedUnconfirmed && PaneTypeGuard.pasteStandInIsOwn(draft, capture: screen, of: text)) {
+                // Ours: its start. Any other text is the user's next draft,
+                // which an Enter would send (Finding CWE-362). After our
+                // unconfirmed round, a paste's stand-in may be ours or the
+                // user's (`confirmTaken` already pressed what it could tie
+                // to us): left alone, and not delivered -- typing ours again
+                // could send it twice.
+                if AgentInputBox.isOwn(draft, of: text) {
                     BACDebug.log("type", "\(label): our text is already in the box — Enter only")
                     command = guardedEnterCommand(target: target)
+                } else if typedUnconfirmed && PaneTypeGuard.isPasteStandIn(draft) {
+                    BACDebug.log("type", "\(label): a paste in the box that may not be ours — left alone")
+                    return .draftInBox
                 } else {
                     BACDebug.log("type", "held text for \(label): the input box has text in it")
                     held = true

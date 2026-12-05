@@ -5,8 +5,11 @@ import Testing
 /// Finding (CWE-362): "Paste placeholder can cause a newly typed draft to be
 /// submitted". Any paste stand-in in the box was taken for the message just
 /// sent; the user's own paste, made after ours went, drew the same kind of
-/// chip and got the Enter. A stand-in is ours now only when it can be tied
-/// to the message: one paste, and the line count the message would show.
+/// chip and got the Enter. Then (re-reported) a matching line count was
+/// still only a look-alike. A stand-in is tied to the send now only by the
+/// guest's word that the screen never moved after our Enter (no turn was
+/// taken), and only with one paste and the message's line count; any other
+/// stand-in gets no Enter, and the message is not known delivered.
 @Suite("A paste stand-in gets an Enter only when it is ours")
 struct PasteStandInOwnershipTests {
     private static let rule = String(repeating: "─", count: 40)
@@ -25,25 +28,53 @@ struct PasteStandInOwnershipTests {
         }
     }
 
-    private func confirm(_ screens: [String], text: String = ours) async -> (String, Int) {
+    /// `moved`: the guest saw the screen move after our Enter ("typed");
+    /// otherwise it never did ("unconfirmed": no turn was taken).
+    private func confirm(_ screens: [String], text: String = ours, moved: Bool = false) async -> (String, Int) {
         let g = Guest(screens)
-        let out = await PaneTypeGuard.confirmTaken(target: .index(0), out: PaneTypeGuard.typedMarker,
+        let verdict = moved ? PaneTypeGuard.typedMarker : PaneTypeGuard.unconfirmedMarker
+        let out = await PaneTypeGuard.confirmTaken(target: .index(0), out: verdict,
                                                    text: text, exec: { g.exec($0) }, pause: 0)
         return (out, g.enters)
     }
 
-    @Test("our paste's stand-in (our line count) still gets its Enter")
+    @Test("our paste's stand-in on a screen that never moved gets its Enter")
     func oursPressed() async {
         let (out, enters) = await confirm([Self.box("[Pasted text #1 +40 lines]"), Self.empty])
         #expect(enters == 1)
         #expect(ChatQueueStore.Outcome.of(out) == .typed)
     }
 
-    @Test("ours went; the user then pasted their own draft: no Enter, the verdict stands")
+    @Test("the finding: ours went, the user pasted a draft of the same length: no Enter, not known delivered")
+    func lookAlikeAfterTurn() async {
+        let (out, enters) = await confirm([Self.box("[Pasted text #1 +40 lines]")], moved: true)
+        #expect(enters == 0)
+        #expect(ChatQueueStore.Outcome.of(out) == .unconfirmed)
+    }
+
+    @Test("ours went; the user then pasted another draft: no Enter")
     func usersPasteLeftAlone() async {
-        let (out, enters) = await confirm([Self.box("[Pasted text #2 +7 lines]")])
+        for moved in [true, false] {
+            let (out, enters) = await confirm([Self.box("[Pasted text #2 +7 lines]")], moved: moved)
+            #expect(enters == 0)
+            #expect(ChatQueueStore.Outcome.of(out) == .unconfirmed)
+        }
+    }
+
+    @Test("the user's typed text is still left with the verdict, as before")
+    func userTextLeftAlone() async {
+        let (out, enters) = await confirm([Self.box("and now fix the tests")], moved: true)
         #expect(enters == 0)
         #expect(ChatQueueStore.Outcome.of(out) == .typed)
+    }
+
+    @Test("after our second Enter moved the screen, a stand-in still there gets no third")
+    func noEnterAfterMove() async {
+        // Unconfirmed: ours is tied, Enter (the guest answers "typed"); the
+        // stand-in is still there: no longer tied to us.
+        let (out, enters) = await confirm([Self.box("[Pasted text #1 +40 lines]")])
+        #expect(enters == 1)
+        #expect(ChatQueueStore.Outcome.of(out) == .unconfirmed)
     }
 
     @Test("a stand-in with no line count can't be told ours: no Enter")
@@ -68,6 +99,7 @@ struct PasteStandInOwnershipTests {
     @Test("omp: its chip, the preview showing our count, gets its Enter; another count doesn't")
     func ompChip() async {
         #expect(await confirm([Self.ompStuck(lines: 40), Self.ompEmpty]).1 == 1)
+        #expect(await confirm([Self.ompStuck(lines: 40)], moved: true).1 == 0, "the screen moved: not tied")
         #expect(await confirm([Self.ompStuck(lines: 3)]).1 == 0)
         #expect(await confirm(["\(Self.bar)\n╰─ 📄 #1 +41 lines", Self.ompEmpty]).1 == 1)
         #expect(await confirm(["\(Self.bar)\n╰─ 📄 #1"]).1 == 0, "no count anywhere: not ours")
@@ -97,7 +129,7 @@ struct PasteStandInOwnershipTests {
         return (r, sends)
     }
 
-    @Test("typeWhenFree: after an unconfirmed round, the user's paste is held, ours gets its Enter")
+    @Test("typeWhenFree: after an unconfirmed round, a paste it can't tie is left alone; ours (screen still) gets its Enter")
     func typeWhenFreeTies() async {
         let (held, heldSends) = await typeWhenFree([Self.box("[Pasted text #2 +7 lines]")])
         #expect(heldSends == 1)
