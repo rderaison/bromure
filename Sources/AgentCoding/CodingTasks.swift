@@ -2091,18 +2091,29 @@ enum PaneTypeGuard {
     /// another count, or two pastes, isn't ours, and gets no Enter: an Enter
     /// would send the user's draft (Finding CWE-362).
     nonisolated static func standInIsOwn(_ standIn: String, of text: String) -> Bool {
-        func numbers(_ pattern: String) -> [Int] {
-            guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
-            let ns = standIn as NSString
-            return re.matches(in: standIn, range: NSRange(location: 0, length: ns.length)).compactMap {
-                Int(ns.substring(with: $0.range(at: 1)))
-            }
-        }
-        guard Set(numbers("#([0-9]+)")).count <= 1 else { return false }
-        let counts = numbers("\\+([0-9]+) lines")
+        guard Set(matches("#([0-9]+)", in: standIn)).count <= 1 else { return false }
+        let counts = matches("\\+([0-9]+) lines", in: standIn)
         guard !counts.isEmpty else { return false }
         let ours = standInLineCounts(text)
         return counts.allSatisfy(ours.contains)
+    }
+
+    /// A stand-in that plainly isn't `text`'s: two pastes, or a line count
+    /// `text` wouldn't show. (One with no count may still be ours.)
+    nonisolated static func standInRuledOut(_ standIn: String, of text: String) -> Bool {
+        let ids = matches("#([0-9]+)", in: standIn)
+        let counts = matches("\\+([0-9]+) lines", in: standIn)
+        if Set(ids).count > 1 { return true }
+        let ours = standInLineCounts(text)
+        return !counts.isEmpty && !counts.allSatisfy(ours.contains)
+    }
+
+    private nonisolated static func matches(_ pattern: String, in s: String) -> [Int] {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = s as NSString
+        return re.matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap {
+            Int(ns.substring(with: $0.range(at: 1)))
+        }
     }
 
     /// The "+N lines" a stand-in for `text` may show: its line breaks (a
@@ -2134,8 +2145,9 @@ enum PaneTypeGuard {
     /// this send only while the guest says the screen never moved after our
     /// Enter (no turn was taken, so the box still holds what we typed), and
     /// only if `standInIsOwn` agrees. A stand-in on a screen that moved may
-    /// be the user's own paste made after ours went: no Enter, and the
-    /// message is `unconfirmedMarker` -- not known delivered.
+    /// be the user's own paste made after ours went: no Enter. Plainly
+    /// another paste (`standInRuledOut`): ours went, the verdict stands;
+    /// one that could still be ours: `unconfirmedMarker`, not known delivered.
     nonisolated static func confirmTaken(target: PaneTarget, out: String, text: String? = nil,
                                          exec: (String) async -> String?,
                                          pause: UInt64 = 700_000_000) async -> String {
@@ -2149,6 +2161,9 @@ enum PaneTypeGuard {
             }
             if let text, !boxHoldsOwnText(screen, of: text) {
                 guard let paste = pasteStandIn(screen) else { return current }   // the user's text
+                // Plainly another paste (another count, two pastes): ours
+                // went -- the verdict stands, as for the user's text.
+                if standInRuledOut(paste, of: text) { return current }
                 guard unconfirmed(in: current), standInIsOwn(paste, of: text) else { return unconfirmedMarker }
             }
             guard round < 2 else { break }

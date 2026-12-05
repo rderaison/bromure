@@ -52,13 +52,17 @@ struct PasteStandInOwnershipTests {
         #expect(ChatQueueStore.Outcome.of(out) == .unconfirmed)
     }
 
-    @Test("ours went; the user then pasted another draft: no Enter")
+    @Test("ours went; the user then pasted another draft: no Enter, the verdict stands")
     func usersPasteLeftAlone() async {
-        for moved in [true, false] {
-            let (out, enters) = await confirm([Self.box("[Pasted text #2 +7 lines]")], moved: moved)
-            #expect(enters == 0)
-            #expect(ChatQueueStore.Outcome.of(out) == .unconfirmed)
-        }
+        let (out, enters) = await confirm([Self.box("[Pasted text #2 +7 lines]")], moved: true)
+        #expect(enters == 0)
+        #expect(ChatQueueStore.Outcome.of(out) == .typed)
+        // Two pastes in the box: the same.
+        let (two, twoEnters) = await confirm([Self.box("[Pasted text #1 +40 lines] [Pasted text #2 +40 lines]")], moved: true)
+        #expect(twoEnters == 0)
+        #expect(ChatQueueStore.Outcome.of(two) == .typed)
+        // Screen still, but plainly not ours: no Enter either.
+        #expect(await confirm([Self.box("[Pasted text #2 +7 lines]")]).1 == 0)
     }
 
     @Test("the user's typed text is still left with the verdict, as before")
