@@ -568,7 +568,7 @@ export function rewriteSharePaths(items: TranscriptItem[], names: Record<string,
     switch (k.t) {
       case 'toolUse': {
         const shell = isShellTool(k.name);
-        const detail = parseDisplayRequest(k.name, k.detail) ? k.detail : shell ? d(k.detail) : homeDisplay(d(k.detail));
+        const detail = parseDisplayRequest(k.name, k.detail) || isEaselChartTool(k.name) ? k.detail : shell ? d(k.detail) : homeDisplay(d(k.detail));
         return { ...item, kind: { t: 'toolUse', name: k.name, summary: shell ? d(k.summary) : homeDisplay(d(k.summary)), detail } };
       }
       case 'toolResult': return { ...item, kind: { ...k, content: d(k.content) } };
@@ -580,6 +580,13 @@ export function rewriteSharePaths(items: TranscriptItem[], names: Record<string,
 }
 
 // MARK: - Display MCP (DisplayRequest.parse)
+
+/** Claude Code's easel chart mod tool, under any server prefix
+ *  (`mcp__easel__chart`, `easel__chart`, `easel.chart`, …), as on the Mac. */
+export function isEaselChartTool(name: string): boolean {
+  const n = name.toLowerCase();
+  return n === 'easel__chart' || n.endsWith('__easel__chart') || n === 'easel.chart' || n.endsWith('.easel.chart');
+}
 
 export type DisplayRequest =
   | { t: 'media'; path: string; title?: string; caption?: string }

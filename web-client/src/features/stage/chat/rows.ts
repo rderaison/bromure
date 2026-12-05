@@ -3,6 +3,7 @@
 // a turn that edited files ends with "Changed N files +a −r".
 
 import type { TranscriptItem } from '../transcript/types';
+import { isEaselChartTool } from '../transcript/parse';
 
 // ── Delegation notices (AgentDelegation.swift DelegationNotice) ─────────
 
@@ -39,8 +40,12 @@ function easelRequest(detail: string): DisplayRequest | null {
   let input: any;
   try { input = JSON.parse(detail); } catch { return null; }
   if (!input || typeof input !== 'object') return null;
+  // Inline data is a text table (a header and at least one row, so an
+  // earlier result's id like "r3" isn't) or records (objects).
   const d = input.data;
-  const data = typeof d === 'string' ? d.trim() : Array.isArray(d) && d.length ? JSON.stringify(d, null, 1) : '';
+  const table = typeof d === 'string' && d.split(/\r?\n/).filter(l => l.trim()).length >= 2;
+  const records = Array.isArray(d) && d.some(r => r && typeof r === 'object' && !Array.isArray(r));
+  const data = table ? (d as string).trim() : records ? JSON.stringify(d, null, 1) : '';
   if (!data) return null;
   const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
   return { kind: 'easel', data, title: s(input.title), form: s(input.form) };
@@ -48,7 +53,7 @@ function easelRequest(detail: string): DisplayRequest | null {
 
 export function displayRequest(name: string, detail: string): DisplayRequest | null {
   const n = name.toLowerCase();
-  if (n === 'mcp__easel__chart') return easelRequest(detail);
+  if (isEaselChartTool(name)) return easelRequest(detail);
   const media = n.endsWith('show_media'), chart = n.endsWith('show_chart'), send = n.endsWith('send_file');
   if (!(media || chart || send)) return null;
   if (!(n.includes('display') || n === 'show_media' || n === 'show_chart' || n === 'send_file')) return null;

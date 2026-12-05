@@ -26,6 +26,15 @@ describe('easel chart calls in the web chat', () => {
     expect(isActivity(call({ x: 'day', y: ['n'] }))).toBe(true);
     expect(isActivity(call({ data: '   ' }))).toBe(true);
     expect(isActivity(call({ data: [] }))).toBe(true);
+    expect(isActivity(call({ data: 'r3' }))).toBe(true);
+    expect(isActivity(call({ data: 'name,n' }))).toBe(true);
+    expect(isActivity(call({ data: [1, 2] }))).toBe(true);
+  });
+
+  it('takes the tool under any server prefix, as the Mac does', () => {
+    const input = { data: 'a,b\n1,2' };
+    for (const n of ['easel__chart', 'mcp__plugin_x__easel__chart', 'easel.chart', 'mod.easel.chart'])
+      expect(isActivity(call(input, n))).toBe(false);
   });
 
   it("doesn't take other servers' chart tools", () => {
