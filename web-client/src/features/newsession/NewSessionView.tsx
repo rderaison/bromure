@@ -23,6 +23,7 @@ function prettyGuestPath(p: string) {
 import { openSurface } from '../palette/events';
 import { FolderPickerSheet } from './FolderPicker';
 import { InstructionPresetEditor } from './InstructionPresetEditor';
+import { pastedFiles } from '../stage/chat/pasteFiles';
 import './newsession.css';
 
 export const GREETINGS = [
@@ -278,7 +279,7 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
                       placeholder={`Ask for anything — or just press Return to open ${agentKind(tool).displayName}.`}
                       onChange={e => setMessage(e.target.value)} onKeyDown={onKeyDown}
                       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-                      onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }} />
+                      onPaste={e => { const f = pastedFiles(e.clipboardData); if (f) { e.preventDefault(); addFiles(f); } }} />
             <div className="ns-chips">
               <Chip help="The agent that runs this session" onClick={openPop('agent')} tip={tip}>
                 <AgentAvatar tool={tool} size={16} />
