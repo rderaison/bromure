@@ -4565,3 +4565,8 @@
 "The Mac didn't answer" = "The Mac didn't answer";
 "GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac" = "GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac";
 "pick a virtual machine workspace for a GitHub or Linear trigger" = "pick a virtual machine workspace for a GitHub or Linear trigger";
+
+/* Chart cards: Claude Code's chart tool (easel) */
+"%d more not shown" = "%d more not shown";
+"%d others" = "%d others";
+"%d values at or below zero left out" = "%d values at or below zero left out";
