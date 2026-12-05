@@ -284,16 +284,31 @@ enum EaselChart {
         if ["line", "columns", "sparks"].contains(form), !isTime,
            !table.rows.contains(where: { label($0[x]).contains(where: \.isNumber) }) { form = "bars" }
 
-        // One value per x and series.
-        var order: [String] = [], points: [String: Point] = [:]
+        // One value per x and series. A series is its by values and its y
+        // column, not its label: ("North · East", "Retail") and ("North",
+        // "East · Retail") read alike joined, and stay two series, the
+        // second's label told apart.
+        struct PointKey: Hashable { let x: String; let series: [String] }
+        var order: [PointKey] = [], points: [PointKey: Point] = [:]
+        var seriesLabels: [[String]: String] = [:], usedLabels = Set<String>()
+        func seriesName(_ id: [String], _ base: String) -> String {
+            if let known = seriesLabels[id] { return known }
+            var name = base, n = 2
+            while usedLabels.contains(name) { name = "\(base) (\(n))"; n += 1 }
+            usedLabels.insert(name)
+            seriesLabels[id] = name
+            return name
+        }
         for (i, row) in table.rows.enumerated() {
             let xl = label(row[x])
             guard !xl.isEmpty else { continue }
-            let group = by.map { label(row[$0]) }.joined(separator: " · ")
+            let groupValues = by.map { label(row[$0]) }
+            let group = groupValues.joined(separator: " · ")
             for y in ys {
                 guard let v = number(row[y]) else { continue }
-                let s = ys.count > 1 ? (group.isEmpty ? y : group + " · " + y) : group
-                let key = xl + "\u{1}" + s
+                let id = ys.count > 1 ? groupValues + [y] : groupValues
+                let s = seriesName(id, ys.count > 1 ? (group.isEmpty ? y : group + " · " + y) : group)
+                let key = PointKey(x: xl, series: id)
                 if points[key] == nil {
                     order.append(key)
                     points[key] = Point(x: xl, t: isTime ? times[i] : nil, s: s, values: [])
