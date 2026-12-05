@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// E2E 31.6: the host told a launch's new tab apart by its window index, which
 /// tmux reuses once a window closes. agentd's roster now carries each window's
@@ -11,7 +15,7 @@ import Testing
 struct AgentdRosterWindowIDTests {
     /// The tabs.txt agentd publishes for a stubbed `list-windows` output.
     private func publish(_ listWindows: String) throws -> String {
-        let agentd = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let agentd = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py")
         let py = Process()
         py.executableURL = URL(fileURLWithPath: "/usr/bin/python3")

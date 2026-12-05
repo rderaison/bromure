@@ -1,5 +1,12 @@
 import Foundation
+#if canImport(os)
 import os
+/// The checkpoint locks: OSAllocatedUnfairLock where Apple's `os` is there,
+/// LockedState (PlatformCompat) elsewhere.
+private typealias CheckpointLock<State> = OSAllocatedUnfairLock<State>
+#else
+private typealias CheckpointLock<State> = LockedState<State>
+#endif
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -3963,10 +3970,18 @@ public final class ProfileStore {
     private let fm = FileManager.default
     private let reaper: CheckpointReaper
 
+    /// Where `ProfileStore()` keeps profiles when no root is given: unset,
+    /// Application Support (below), or in a test run a folder of the
+    /// process's own (a test never writes the user's profiles); the Linux
+    /// daemon sets its state dir.
+    nonisolated(unsafe) public static var defaultRootDir: URL?
+
     public init(rootDir: URL? = nil, reaper: CheckpointReaper = .shared) {
         self.reaper = reaper
         if let rootDir {
             self.rootDir = rootDir
+        } else if let root = Self.defaultRootDir {
+            self.rootDir = root
         } else if isTestRun() {
             self.rootDir = testRunDirectory("profiles")
         } else {
@@ -3989,6 +4004,11 @@ public final class ProfileStore {
         rootDir.deletingLastPathComponent()
             .appendingPathComponent("control.sock")
     }
+
+    /// The control socket's real path when it can't be reached at
+    /// `controlSocketURL` (the Windows server: Linux symlinks it there, and
+    /// Windows can't without privileges). nil everywhere else.
+    nonisolated(unsafe) public static var controlSocketPathOverride: String?
 
     /// Where the templated "default profile" (Bromure → Preferences…)
     /// is persisted. Sits next to the profiles dir, not inside it, so
@@ -4614,7 +4634,7 @@ public final class ProfileStore {
         let srcPath = src.path(percentEncoded: false)
         let dstPath = dst.path(percentEncoded: false)
 
-        let result = clonefile(srcPath, dstPath, 0)
+        let result = cloneFile(srcPath, dstPath)
         if result == 0 { return }
 
         let cloneErrno = errno
@@ -4879,7 +4899,7 @@ public final class ProfileStore {
     /// meanwhile (`revertImage` refuses), and no second delete starts. Shared by
     /// "Delete All Checkpoints" and the delete a home resize starts.
     /// Each with what waits for it to end (`afterCheckpointPurge`).
-    private static let purging = OSAllocatedUnfairLock(initialState: [UUID: [@Sendable () -> Void]]())
+    private static let purging = CheckpointLock(initialState: [UUID: [@Sendable () -> Void]]())
     static func isPurgingCheckpoints(_ id: UUID) -> Bool { purging.withLock { $0[id] != nil } }
 
     /// Run `work` on a background queue once no delete of `id`'s checkpoints
@@ -4969,7 +4989,7 @@ public final class ProfileStore {
         }
         // The mark is written once every delete ran clean, so a quit midway
         // picks up the rest at the next launch.
-        let left = OSAllocatedUnfairLock(initialState: (count: jobs.count, clean: true))
+        let left = CheckpointLock(initialState: (count: jobs.count, clean: true))
         var started = 0
         for (p, files) in jobs {
             let ok = Self.purgeCheckpointsInBackground(Self.takeOutOfList(files), of: p.id, name: p.name,
@@ -5002,7 +5022,7 @@ public final class ProfileStore {
             let dirs = [checkpointsDirectory(for: p), homeCheckpointsDirectory(for: p)]
             return (p, Self.checkpointFiles(in: dirs).filter { $0.pathExtension == CheckpointReaper.retiredExtension })
         }.filter { !$0.1.isEmpty }
-        let left = OSAllocatedUnfairLock(initialState: jobs.count)
+        let left = CheckpointLock(initialState: jobs.count)
         var started = 0
         for (p, files) in jobs {
             let ok = Self.purgeCheckpointsInBackground(files, of: p.id, name: p.name,
@@ -5305,7 +5325,7 @@ public final class ProfileStore {
             name = template.gitUserName.trimmingCharacters(in: ws)
             email = template.gitUserEmail.trimmingCharacters(in: ws)
         }
-        #if os(macOS)
+        #if os(macOS) || BROMURE_LINUX
         let imported = importedGitconfig.flatMap { try? GitConfigParse.parse($0) }?.identity
         #else
         let imported: (name: String?, email: String?)? = nil   // the iOS client never seeds a guest home
@@ -9031,6 +9051,13 @@ public enum KernelSentryMode: String, Codable, CaseIterable, Sendable {
         case .hard: return NSLocalizedString("Required", comment: "kernel sentry mode")
         }
     }
+}
+
+extension Notification.Name {
+    /// A workspace's storage may have changed under an open editor: it
+    /// started (a boot creates the home image) or stopped. `object` is the
+    /// profile id; its editor measures the storage again.
+    static let bromureWorkspaceStorageChanged = Notification.Name("io.bromure.workspaceStorageChanged")
 }
 
 extension Profile {

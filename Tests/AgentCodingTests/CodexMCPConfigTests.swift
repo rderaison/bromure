@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// The guest rc's Codex MCP install: Bromure's tables live between the
 /// bromure-mcp markers, and the bare copies builds before the markers left

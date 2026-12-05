@@ -191,6 +191,8 @@ class IdentityAgent:
                          "userAgentMetadata": metadata}
         self.script = platform_script(identity["navigatorPlatform"])
         self.held_tabs = {}  # tab session -> release deadline
+        self.forget_blank = None  # the start page's tab, until it commits
+        self.start_committed = None  # then until it has loaded
 
     def start(self):
         # Tabs (and through them their pages, frames and workers) plus the
@@ -230,6 +232,24 @@ class IdentityAgent:
         if kind == "page" and not info.get("parentId"):
             self.top_level_page(session, info.get("url", ""), existing=not waiting)
 
+    def navigated(self, session, frame):
+        """Page.frameNavigated: the start page committed in its tab."""
+        if session != self.forget_blank or frame.get("parentId"):
+            return
+        if (frame.get("url") or "").startswith("about:"):
+            return
+        self.forget_blank = None
+        self.start_committed = session
+
+    def loaded(self, session):
+        """Page.loadEventFired. The history is reset once the start page
+        has loaded: at commit the page has just changed process and
+        Chromium refuses it ("Not attached to an active page")."""
+        if session != self.start_committed:
+            return
+        self.start_committed = None
+        self.send("Page.resetNavigationHistory", {}, session)
+
     def release_tab(self, session):
         del self.held_tabs[session]
         self.send("Runtime.runIfWaitingForDebugger", {}, session)
@@ -249,6 +269,10 @@ class IdentityAgent:
         if self.start_url and url in ("", "about:blank"):
             self.send("Page.navigate", {"url": self.start_url}, session)
             self.start_url = None
+            # Once it commits, the blank page it came from leaves the
+            # history: Back starts disabled, as in a browser that opened
+            # the page directly.
+            self.forget_blank = session
         elif existing and self.reload_existing and url.startswith(("http:", "https:")):
             self.send("Page.reload", {}, session)
 
@@ -433,6 +457,10 @@ def run_once(env):
             continue
         if msg.get("method") == "Target.attachedToTarget":
             agent.attached(msg["params"], parent=msg.get("sessionId"))
+        elif msg.get("method") == "Page.frameNavigated":
+            agent.navigated(msg.get("sessionId"), msg.get("params", {}).get("frame", {}))
+        elif msg.get("method") == "Page.loadEventFired":
+            agent.loaded(msg.get("sessionId"))
         elif "error" in msg:
             log(f"command {msg.get('id')} failed: {msg['error'].get('message')}")
 

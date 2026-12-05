@@ -1,5 +1,12 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 
 // MARK: - Control-plane REST DTOs (exact bromure-infra contract)
 
@@ -218,6 +225,8 @@ struct ControlPlaneClient {
         return "bromure-ac/\(version) (macOS \(os))"
         #elseif os(Linux)
         return "bromure-ac/\(version) (linux \(os))"   // the Linux server; \(os) is its kernel's
+        #elseif os(Windows)
+        return "bromure-ac/\(version) (windows \(os))" // the Windows server
         #else
         return "bromure-remote/\(version) (\(os))"
         #endif
@@ -455,7 +464,7 @@ struct ControlPlaneClient {
     private func send<T: Decodable>(_ req: URLRequest) async throws -> T {
         let data: Data, resp: URLResponse
         do {
-            (data, resp) = try await session.data(for: req)
+            (data, resp) = try await session.dataResendingBody(for: req)
         } catch {
             throw ControlPlaneError.transport((error as NSError).localizedDescription)
         }
@@ -473,6 +482,30 @@ struct ControlPlaneClient {
             throw ControlPlaneError.decode
         }
         return value
+    }
+}
+
+// MARK: - A request body libcurl couldn't resend
+
+extension URLSession {
+    /// `data(for:)`, sent once more when the request had a body and libcurl
+    /// (FoundationNetworking, Linux) couldn't resend it: a reused connection
+    /// the server had already closed (a load balancer's short idle timeout)
+    /// makes libcurl retry on a new one, and FoundationNetworking can't
+    /// rewind an in-memory body, so the retry fails with "client read
+    /// function EOF fail" before anything reached the server. The second
+    /// try opens a fresh connection. Never seen on macOS (no libcurl).
+    func dataResendingBody(for request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await data(for: request)
+        } catch where request.httpBody != nil && Self.isUnresentBody(error) {
+            return try await data(for: request)
+        }
+    }
+
+    /// libcurl's error for a body its read callback couldn't give again.
+    static func isUnresentBody(_ error: Error) -> Bool {
+        (error as NSError).localizedDescription.contains("read function EOF fail")
     }
 }
 

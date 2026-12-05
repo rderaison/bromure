@@ -1,9 +1,15 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same SHA256 API off Apple platforms
+#endif
 import Foundation
 import NIOCore
 import NIOPosix
 import NIOSSH
+#if canImport(OpenDirectory)
 import OpenDirectory
+#endif
 // The agent host (Sources/AgentHost) compiles this file too, with small
 // stand-ins for SandboxEngine / ProfileStore / SupplyChainLog.
 #if !AGENT_HOST
@@ -11,9 +17,42 @@ import SandboxEngine
 #endif
 #if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
 #endif
 
-enum RemoteSSHError: Error { case invalidChannelType, tooManyChannels }
+/// libc by name, for calls made inside types that have same-named methods
+/// (close, read, write…): `Darwin.close` on macOS/iOS, `Glibc.close` on Linux.
+enum LibC {
+    #if canImport(Darwin)
+    @discardableResult static func close(_ fd: Int32) -> Int32 { Darwin.close(fd) }
+    @discardableResult static func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ n: Int) -> Int { Darwin.read(fd, buf, n) }
+    @discardableResult static func write(_ fd: Int32, _ buf: UnsafeRawPointer?, _ n: Int) -> Int { Darwin.write(fd, buf, n) }
+    @discardableResult static func shutdown(_ fd: Int32, _ how: Int32) -> Int32 { Darwin.shutdown(fd, how) }
+    static func connect(_ fd: Int32, _ a: UnsafePointer<sockaddr>?, _ l: socklen_t) -> Int32 { Darwin.connect(fd, a, l) }
+    static let sockStream = SOCK_STREAM
+    static func socket(_ d: Int32, _ t: Int32, _ p: Int32) -> Int32 { Darwin.socket(d, t, p) }
+    @discardableResult static func fsync(_ fd: Int32) -> Int32 { Darwin.fsync(fd) }
+    #else
+    // @port-skip linux-only: the Glibc side of LibC (this file is shared with the Linux build)
+    @discardableResult static func close(_ fd: Int32) -> Int32 { Glibc.close(fd) }
+    // @port-skip linux-only: the Glibc side of LibC
+    @discardableResult static func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ n: Int) -> Int { Glibc.read(fd, buf, n) }
+    // @port-skip linux-only: the Glibc side of LibC
+    @discardableResult static func write(_ fd: Int32, _ buf: UnsafeRawPointer?, _ n: Int) -> Int { Glibc.write(fd, buf, n) }
+    // @port-skip linux-only: the Glibc side of LibC
+    @discardableResult static func shutdown(_ fd: Int32, _ how: Int) -> Int32 { Glibc.shutdown(fd, Int32(how)) }
+    // @port-skip linux-only: the Glibc side of LibC
+    static func connect(_ fd: Int32, _ a: UnsafePointer<sockaddr>?, _ l: socklen_t) -> Int32 { Glibc.connect(fd, a, l) }
+    static let sockStream = Int32(SOCK_STREAM.rawValue)
+    // @port-skip linux-only: the Glibc side of LibC
+    static func socket(_ d: Int32, _ t: Int32, _ p: Int32) -> Int32 { Glibc.socket(d, t, p) }
+    // @port-skip linux-only: the Glibc side of LibC
+    @discardableResult static func fsync(_ fd: Int32) -> Int32 { Glibc.fsync(fd) }
+    #endif
+}
+
+enum RemoteSSHError: Error { case invalidChannelType, tooManyChannels, noAccountPin }
 
 /// What one SSH connection's session channels may hold together: how many
 /// are open, and the bytes they keep before an exec or shell opens their fd
@@ -155,6 +194,13 @@ final class RemoteTestLogin: @unchecked Sendable {
 enum SystemPassword {
     static func verify(user: String, password: String) -> Bool {
         guard !password.isEmpty else { return false }
+        return accountPasswordMatches(user: user, password: password)
+    }
+
+    /// The platform's check: OpenDirectory on macOS; on Linux, ACLinux's
+    /// LinuxAccountPassword (a one-time enrollment code, or PAM).
+    private static func accountPasswordMatches(user: String, password: String) -> Bool {
+        #if canImport(OpenDirectory)
         do {
             let node = try ODNode(session: ODSession.default(), type: ODNodeType(kODNodeTypeAuthentication))
             let record = try node.record(withRecordType: kODRecordTypeUsers, name: user, attributes: nil)
@@ -163,13 +209,55 @@ enum SystemPassword {
         } catch {
             return false
         }
+        #else
+        return LinuxAccountPassword.verify(user: user, password: password)
+        #endif
     }
+}
+
+/// One server in front of several accounts (the Linux multi-user gateway):
+/// which keys and passwords open which account, and where its requests go.
+/// Unset (macOS, a single-user Linux daemon): this process's own account, as
+/// ever. A routed connection only reaches its account's control socket and
+/// its guests (forwards); no shell, menu or machine link runs in the server.
+/// How a key may log in to an account: with all of it, or (a Bromure Agent
+/// Host's, tagged `bromure-account:machine:<device>`) only to attach that
+/// machine.
+enum RemoteKeyAccess: Equatable, Sendable {
+    case full
+    case machineOnly(device: String)
+}
+
+protocol RemoteAccountRouter: AnyObject, Sendable {
+    /// How `key` may log in to `user`'s account, from one look at the
+    /// account's keys (so whether it may and how far can't disagree); nil
+    /// when it may not: no such account, not one of its keys, or its keys
+    /// couldn't be read. The login then fails.
+    func keyAccess(user: String, key: NIOSSHPublicKey) -> RemoteKeyAccess?
+    /// Whether `password` (an enrollment code) opens `user`'s account; false
+    /// for an unknown user, taking about as long.
+    func verifyPassword(user: String, password: String) -> Bool
+    /// The control socket `user`'s requests are bridged to.
+    func controlSocketPath(user: String) -> String
+    /// A stream to `ip:port` (`port` nil: the UDP relay) in `user`'s guest
+    /// network, or -1: the account's own daemon decides.
+    func forward(user: String, ip: String, port: Int?, completion: @escaping @Sendable (Int32) -> Void)
+    /// The browser-MCP stream of `user`'s VM `vm` (its agents' browser
+    /// tools, relayed to this client), or -1.
+    func browserMCP(user: String, vm: String, completion: @escaping @Sendable (Int32) -> Void)
 }
 
 /// What a connection may do once authenticated. Filled in by its
 /// `RemoteAuthDelegate`, read by its channels (`SSHPTYSessionHandler`).
 final class RemoteGrant: @unchecked Sendable {
     private let lock = NSLock()
+    private var _account: String?
+    /// Set when a `RemoteAccountRouter` authenticated the connection: the
+    /// account it was let into.
+    var account: String? {
+        get { lock.lock(); defer { lock.unlock() }; return _account }
+        set { lock.lock(); _account = newValue; lock.unlock() }
+    }
     private var _machineOnly: String?
     /// Set when the key is a Bromure Agent Host's: the account device it
     /// belongs to. Such a connection may only attach that machine
@@ -205,10 +293,19 @@ final class RemoteAuthDelegate: NIOSSHServerUserAuthenticationDelegate, @uncheck
     private let throttle: RemoteAuthThrottle
     /// This connection's source IP, for the per-IP bucket.
     private let peerIP: String
+    /// Several accounts behind this server (see RemoteAccountRouter).
+    private let router: RemoteAccountRouter?
+    /// The one account this connection may log in to, when the listener
+    /// knows it before the client says anything (RemoteAccessServer
+    /// .accountPin); any other user name fails. nil: the name decides.
+    private let pinnedAccount: String?
 
     init(username: String, allowPassword: Bool, allowPubkey: Bool,
          authorizedKeys: Set<NIOSSHPublicKey>, machineOnlyKeys: [NIOSSHPublicKey: String] = [:],
-         throttle: RemoteAuthThrottle, peerIP: String) {
+         throttle: RemoteAuthThrottle, peerIP: String, router: RemoteAccountRouter? = nil,
+         pinnedAccount: String? = nil) {
+        self.router = router
+        self.pinnedAccount = pinnedAccount
         self.username = username
         self.allowPassword = allowPassword
         self.allowPubkey = allowPubkey
@@ -234,6 +331,19 @@ final class RemoteAuthDelegate: NIOSSHServerUserAuthenticationDelegate, @uncheck
         // misconfiguration in security reviews. The P2P dialer's can't-know-
         // the-name problem is handled client-side (editable user field,
         // remembered per peer device).
+        // A pinned connection is that account's only: another name fails
+        // before any account is asked about. No name at all means that
+        // account (a P2P dialer can't know the login it reaches).
+        let user = Self.effectiveUser(request.username, pinnedAccount: pinnedAccount)
+        if let pinnedAccount, user != pinnedAccount {
+            FatClientLog.log("srv-auth: user=\(request.username) on a connection pinned to another account → FAILURE")
+            responsePromise.succeed(.failure)
+            return
+        }
+        if let router {
+            routedRequest(request, user: user, router: router, responsePromise: responsePromise)
+            return
+        }
         switch request.request {
         case .publicKey(let pk):
             // NIO-SSH has already verified the signature; we only decide if
@@ -308,6 +418,63 @@ final class RemoteAuthDelegate: NIOSSHServerUserAuthenticationDelegate, @uncheck
     }
 }
 
+extension RemoteAuthDelegate {
+    /// The account a request's user name asks for: on a connection pinned to
+    /// an account, an empty name is that account; otherwise the name as sent.
+    static func effectiveUser(_ requested: String, pinnedAccount: String?) -> String {
+        if requested.isEmpty, let pinnedAccount { return pinnedAccount }
+        return requested
+    }
+
+    /// requestReceived with a router: the user name picks the account, whose
+    /// keys or enrollment codes decide, asked off the event loop (the account
+    /// may have to start). Passwords go through the same throttle; an unknown
+    /// account fails like a wrong key or code.
+    fileprivate func routedRequest(_ request: NIOSSHUserAuthenticationRequest, user: String, router: RemoteAccountRouter,
+                                   responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
+        let grant = self.grant
+        switch request.request {
+        case .publicKey(let pk):
+            guard allowPubkey else { responsePromise.succeed(.failure); return }
+            let key = pk.publicKey
+            DispatchQueue.global(qos: .userInitiated).async {
+                let access = router.keyAccess(user: user, key: key)
+                let ok = access != nil
+                if let access {
+                    grant.account = user
+                    if case .machineOnly(let device) = access { grant.machineOnly = device }
+                }
+                FatClientLog.log("srv-auth: routed publickey user=\(user) → \(ok ? "SUCCESS" : "FAILURE")")
+                responsePromise.succeed(ok ? .success : .failure)
+            }
+        case .password(let pw):
+            // A pinned connection's attempt takes a slot in its client's
+            // bucket and in its account's own (a user faking client addresses
+            // still meets the account's rate), within the account's own cap
+            // on verifications in flight.
+            let pinned = pinnedAccount
+            guard allowPassword, let ipDelay = throttle.reserve(ip: peerIP),
+                  let accountDelay = pinned.map({ throttle.reserve(ip: "account:" + $0) }) ?? .some(0),
+                  throttle.beginVerification(account: pinned) else {
+                responsePromise.succeed(.failure)
+                return
+            }
+            let delay = max(ipDelay, accountDelay)
+            let throttle = self.throttle, password = pw.password
+            let work: @Sendable () -> Void = {
+                defer { throttle.endVerification(account: pinned) }
+                let ok = router.verifyPassword(user: user, password: password)
+                if ok { grant.account = user }
+                responsePromise.succeed(ok ? .success : .failure)
+            }
+            let q = DispatchQueue.global(qos: .utility)
+            if delay > 0 { q.asyncAfter(deadline: .now() + delay, execute: work) } else { q.async(execute: work) }
+        default:
+            responsePromise.succeed(.failure)
+        }
+    }
+}
+
 /// Builds a per-connection `RemoteAuthDelegate` (each carries its peer's IP for
 /// the rate limiter) from the listener-wide config + shared throttle. Wrapping
 /// the non-Sendable `authorizedKeys` here keeps it out of the bootstrap's
@@ -320,10 +487,12 @@ final class RemoteAuthDelegateFactory: @unchecked Sendable {
     private var authorizedKeys: Set<NIOSSHPublicKey>
     private var machineOnlyKeys: [NIOSSHPublicKey: String]
     private let throttle: RemoteAuthThrottle
+    private let router: RemoteAccountRouter?
 
     init(username: String, allowPassword: Bool, allowPubkey: Bool,
          authorizedKeys: Set<NIOSSHPublicKey>, machineOnlyKeys: [NIOSSHPublicKey: String] = [:],
-         throttle: RemoteAuthThrottle) {
+         throttle: RemoteAuthThrottle, router: RemoteAccountRouter? = nil) {
+        self.router = router
         self.username = username
         self.allowPassword = allowPassword
         self.allowPubkey = allowPubkey
@@ -346,11 +515,11 @@ final class RemoteAuthDelegateFactory: @unchecked Sendable {
         return authorizedKeys
     }
 
-    func make(peerIP: String) -> RemoteAuthDelegate {
+    func make(peerIP: String, pinnedAccount: String? = nil) -> RemoteAuthDelegate {
         lock.lock(); let keys = authorizedKeys; let machine = machineOnlyKeys; lock.unlock()
         return RemoteAuthDelegate(username: username, allowPassword: allowPassword,
                                   allowPubkey: allowPubkey, authorizedKeys: keys, machineOnlyKeys: machine,
-                                  throttle: throttle, peerIP: peerIP)
+                                  throttle: throttle, peerIP: peerIP, router: router, pinnedAccount: pinnedAccount)
     }
 }
 
@@ -373,6 +542,10 @@ final class RemoteAuthThrottle: @unchecked Sendable {
     private let lock = NSLock()
     private struct Bucket { var tokens: Double; var last: Date; var nextSlot: Date }
     private var inFlight = 0
+    /// Verifications in flight per pinned account (`perAccountInFlight`
+    /// each, within the global 16): one local user can't take every slot.
+    private var accountInFlight: [String: Int] = [:]
+    static let perAccountInFlight = 4
     private var buckets: [String: Bucket] = [:]
     private let capacity: Double
     private let refillPerSec: Double
@@ -419,16 +592,24 @@ final class RemoteAuthThrottle: @unchecked Sendable {
     /// Global bound on concurrently-running password verifications — an IP
     /// spray can't stack unbounded OpenDirectory work. Pair every true
     /// return with `endVerification()`.
-    func beginVerification() -> Bool {
+    func beginVerification(account: String? = nil) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard inFlight < 16 else { return false }
+        if let account {
+            guard accountInFlight[account, default: 0] < Self.perAccountInFlight else { return false }
+            accountInFlight[account, default: 0] += 1
+        }
         inFlight += 1
         return true
     }
 
-    func endVerification() {
+    func endVerification(account: String? = nil) {
         lock.lock(); defer { lock.unlock() }
         inFlight -= 1
+        if let account {
+            let left = accountInFlight[account, default: 1] - 1
+            accountInFlight[account] = left > 0 ? left : nil
+        }
     }
 
     /// Drop idle, fully-refilled buckets and hard-cap the map so an IP-spray
@@ -470,6 +651,9 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// to this socket (no PTY, no menu) so the client can speak the control-plane
     /// HTTP API — including the hijacked interactive-exec pump for terminals.
     private let controlSocketPath: String
+    /// Several accounts behind this server: a routed connection's requests
+    /// go to its account (`grant.account`), see RemoteAccountRouter.
+    private let router: RemoteAccountRouter?
     /// Resolves a `forward <ip> <port>` to a guest-loopback-relay fd (vsock).
     private let forwardResolver: RemoteAccessServer.ForwardResolver?
     private let udpForwardResolver: RemoteAccessServer.UDPForwardResolver?
@@ -539,6 +723,30 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
             self?.ioQueue.async { self?.channelWritable = writable; self?.updateReadPump() }
         }
         updateReadPump()
+    }
+
+    /// A pumped fd's read-source event: read until it would block, the pump
+    /// pauses or the fd ends (every pumped fd is non-blocking). Reading on
+    /// past the first chunk matters on Linux, where libdispatch doesn't fire
+    /// again for an EOF that came in with the data (a control reply written
+    /// and closed at once): the channel then never closed.
+    private func pumpReadable(_ fd: Int32, channel: Channel, pid: pid_t) {
+        var buf = [UInt8](repeating: 0, count: 1 << 15)
+        while !pumpPaused, !draining {
+            let n = LibC.read(fd, &buf, buf.count)
+            if n > 0 {
+                var bb = channel.allocator.buffer(capacity: n)
+                bb.writeBytes(buf[0..<n])
+                pumpWrite(channel, bb)
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else if n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK) {
+                finishAfterDrain(channel: channel, pid: pid, master: fd)
+                return
+            } else {
+                return
+            }
+        }
     }
 
     /// The pumped fd hit EOF and the drain-then-finish is under way
@@ -630,8 +838,9 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
          udpForwardResolver: RemoteAccessServer.UDPForwardResolver? = nil,
          browserMCPResolver: RemoteAccessServer.BrowserMCPResolver? = nil,
          delegationMCPResolver: RemoteAccessServer.StreamResolver? = nil,
-         grant: RemoteGrant? = nil,
+         grant: RemoteGrant? = nil, router: RemoteAccountRouter? = nil,
          budget: RemoteConnectionBudget? = nil) {
+        self.router = router
         self.budget = budget
         self.menuExe = menuExe
         self.user = user
@@ -686,9 +895,13 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
                 context.channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
             }
         case let e as SSHChannelRequestEvent.ShellRequest:
-            guard grant?.machineOnly == nil else { refuse(context, e.wantReply, "a shell"); return }
+            guard grant?.machineOnly == nil, grant?.account == nil else { refuse(context, e.wantReply, "a shell"); return }
             startMenu(context: context, wantReply: e.wantReply)
         case let e as SSHChannelRequestEvent.ExecRequest:
+            if let account = grant?.account, let router {
+                routedExec(context: context, e, account: account, router: router)
+                return
+            }
             // A Bromure Agent Host's key attaches its machine, and that's all.
             let owner = grant?.machineOnly.map { "device:" + $0 }
             if let link = FatClient.parseMachineLink(e.command) {
@@ -775,7 +988,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     private func drainOut() {
         guard master >= 0 else { return }
         while !outBuffer.isEmpty {
-            let n = outBuffer.withUnsafeBytes { Darwin.write(master, $0.baseAddress, outBuffer.count) }
+            let n = outBuffer.withUnsafeBytes { LibC.write(master, $0.baseAddress, outBuffer.count) }
             if n > 0 {
                 outBuffer.removeFirst(n)
             } else if n < 0 && errno == EINTR {
@@ -795,7 +1008,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     private func forwardEOFIfDrained() {
         guard inputEOF, !eofForwarded, master >= 0, outBuffer.isEmpty, pendingInbound.isEmpty else { return }
         eofForwarded = true
-        Darwin.shutdown(master, SHUT_WR)
+        LibC.shutdown(master, SHUT_WR)
     }
 
     private func armWriteSource() {
@@ -807,6 +1020,21 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     // MARK: PTY child
+
+    #if os(Linux) || os(Windows)
+    /// The Linux (and Windows) server's counterpart of the passthrough above: the menu
+    /// drives the daemon this SSH server runs in (its own control socket,
+    /// named outright), with that daemon's state and data dirs.
+    // @port-skip linux-only: the menu's environment on the Linux server
+    static func serverMenuEnvironment(controlSocketPath: String) -> [String] {
+        let inherited = ProcessInfo.processInfo.environment
+        return ["XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_DATA_HOME"].compactMap { k in inherited[k].map { "\(k)=\($0)" } }
+            + ["BROMURE_AC_CONTROL_SOCKET=\(controlSocketPath)"]
+    }
+    #else
+    /// Nothing more on macOS: the menu finds the app's socket itself.
+    static func serverMenuEnvironment(controlSocketPath: String) -> [String] { [] }
+    #endif
 
     private func startMenu(context: ChannelHandlerContext, wantReply: Bool) {
         guard !started else { return }
@@ -828,6 +1056,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
                     "BROMURE_AC_NO_REMOTE"] {
             if let v = inherited[key] { env.append("\(key)=\(v)") }
         }
+        env += Self.serverMenuEnvironment(controlSocketPath: controlSocketPath)
         let (pid, masterFD) = PTYSpawn.spawn(path: menuExe,
                                              argv: [menuExe, "__remote-menu"],
                                              env: env, win: &win)
@@ -844,31 +1073,58 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         let flags = fcntl(masterFD, F_GETFL)
         _ = fcntl(masterFD, F_SETFL, flags | O_NONBLOCK)
         let src = DispatchSource.makeReadSource(fileDescriptor: masterFD, queue: ioQueue)
-        src.setEventHandler { [weak self] in
-            guard let self else { return }
-            var buf = [UInt8](repeating: 0, count: 1 << 15)
-            let n = Darwin.read(masterFD, &buf, buf.count)
-            if n > 0 {
-                var bb = channel.allocator.buffer(capacity: n)
-                bb.writeBytes(buf[0..<n])
-                self.pumpWrite(channel, bb)
-            } else if n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK) {
-                self.finishAfterDrain(channel: channel, pid: pid, master: masterFD)
-            }
-        }
+        src.setEventHandler { [weak self] in self?.pumpReadable(masterFD, channel: channel, pid: pid) }
         readSource = src
         src.resume()
     }
 
     // MARK: Fat-client control bridge
 
-    /// Bridge the SSH channel to the app's owner-only control socket: no PTY, no
-    /// menu — the channel becomes a raw byte pipe to `control.sock`, so the
-    /// fat client speaks the existing control-plane HTTP API (state polling,
-    /// commands, and the hijacked interactive-exec pump for terminals) over SSH.
-    /// The SSH `authorized_keys` gate stands in for the socket's owner-only
-    /// (0600) file mode. Reuses the same read-pump machinery as the menu path,
-    /// with `childPID = -1` so teardown/finish skip the process reap.
+    /// An exec on a routed connection: the account's control bridge, its
+    /// guest forwards and its VMs' browser-MCP streams; nothing else runs
+    /// here (the server's own user isn't the account's).
+    private func routedExec(context: ChannelHandlerContext, _ e: SSHChannelRequestEvent.ExecRequest,
+                            account: String, router: RemoteAccountRouter) {
+        // A Bromure Agent Host's key attaches its machine to the account, and
+        // that's all; the owner comes from this connection's grant.
+        let owner = grant?.machineOnly.map { "device:" + $0 }
+        let socket = router.controlSocketPath(user: account)
+        if let link = FatClient.parseMachineLink(e.command) {
+            startMachineLink(context: context, wantReply: e.wantReply, request: "/machines/link",
+                             id: link.id, name: link.name, owner: owner, socketPath: socket)
+            return
+        }
+        if let id = FatClient.parseMachineDetach(e.command) {
+            startMachineLink(context: context, wantReply: e.wantReply, request: "/machines/detach",
+                             id: id, name: nil, owner: owner, socketPath: socket)
+            return
+        }
+        guard owner == nil else { refuse(context, e.wantReply, e.command); return }
+        if e.command == FatClient.controlVerb {
+            startControlBridge(context: context, wantReply: e.wantReply, socketPath: router.controlSocketPath(user: account))
+            return
+        }
+        let open: (@escaping @Sendable (Int32) -> Void) -> Void
+        if let fwd = FatClient.parseForward(e.command) {
+            open = { router.forward(user: account, ip: fwd.ip, port: fwd.port, completion: $0) }
+        } else if let ip = FatClient.parseForwardUDP(e.command) {
+            open = { router.forward(user: account, ip: ip, port: nil, completion: $0) }
+        } else if let vm = FatClient.parseBrowserMCP(e.command) {
+            open = { router.browserMCP(user: account, vm: vm, completion: $0) }
+        } else {
+            refuse(context, e.wantReply, e.command); return
+        }
+        guard !started else { return }
+        started = true
+        let channel = context.channel, el = channel.eventLoop
+        open { [weak self] fd in
+            el.execute {
+                guard let self else { if fd >= 0 { LibC.close(fd) }; return }
+                self.wireResolvedFD(channel: channel, wantReply: e.wantReply, fd: fd)
+            }
+        }
+    }
+
     private func refuse(_ context: ChannelHandlerContext, _ wantReply: Bool, _ what: String) {
         FatClientLog.log("srv: refused \(what.prefix(60)) — an agent host's key may only attach its machine")
         if wantReply { context.channel.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil) }
@@ -879,21 +1135,31 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// written by us — the owner in it comes from this connection's grant,
     /// never from the client — then a plain byte pipe (the link's verbs).
     private func startMachineLink(context: ChannelHandlerContext, wantReply: Bool,
-                                  request: String, id: UUID, name: String?, owner: String?) {
+                                  request: String, id: UUID, name: String?, owner: String?,
+                                  socketPath: String? = nil) {
         var body: [String: Any] = ["id": id.uuidString]
         if let name { body["name"] = name }
         if let owner { body["owner"] = owner }
         let payload = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
         let head = "POST \(request) HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: \(payload.count)\r\n\r\n"
-        startControlBridge(context: context, wantReply: wantReply, preamble: Data(head.utf8) + payload)
+        startControlBridge(context: context, wantReply: wantReply, preamble: Data(head.utf8) + payload,
+                           socketPath: socketPath)
     }
 
-    private func startControlBridge(context: ChannelHandlerContext, wantReply: Bool, preamble: Data? = nil) {
+    /// Bridge the SSH channel to the app's owner-only control socket: no PTY, no
+    /// menu — the channel becomes a raw byte pipe to `control.sock`, so the
+    /// fat client speaks the existing control-plane HTTP API (state polling,
+    /// commands, and the hijacked interactive-exec pump for terminals) over SSH.
+    /// The SSH `authorized_keys` gate stands in for the socket's owner-only
+    /// (0600) file mode. Reuses the same read-pump machinery as the menu path,
+    /// with `childPID = -1` so teardown/finish skip the process reap.
+    private func startControlBridge(context: ChannelHandlerContext, wantReply: Bool, preamble: Data? = nil,
+                                    socketPath: String? = nil) {
         guard !started else { return }
         started = true
         let channel = context.channel
 
-        let sockFD = Self.connectUnix(path: controlSocketPath)
+        let sockFD = Self.connectUnix(path: socketPath ?? controlSocketPath)
         guard sockFD >= 0 else {
             if wantReply { channel.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil) }
             channel.close(promise: nil)
@@ -907,9 +1173,9 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         }
         if let preamble {
             // Small, and the socket is still blocking: written whole.
-            let ok = preamble.withUnsafeBytes { Darwin.write(sockFD, $0.baseAddress, $0.count) } == preamble.count
+            let ok = preamble.withUnsafeBytes { LibC.write(sockFD, $0.baseAddress, $0.count) } == preamble.count
             guard ok else {
-                Darwin.close(sockFD)
+                LibC.close(sockFD)
                 if wantReply { channel.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil) }
                 channel.close(promise: nil)
                 return
@@ -930,18 +1196,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         // Read pump that forwards the fd's output to the client, identical in
         // shape to the PTY pump.
         let src = DispatchSource.makeReadSource(fileDescriptor: sockFD, queue: ioQueue)
-        src.setEventHandler { [weak self] in
-            guard let self else { return }
-            var buf = [UInt8](repeating: 0, count: 1 << 15)
-            let n = Darwin.read(sockFD, &buf, buf.count)
-            if n > 0 {
-                var bb = channel.allocator.buffer(capacity: n)
-                bb.writeBytes(buf[0..<n])
-                self.pumpWrite(channel, bb)
-            } else if n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK) {
-                self.finishAfterDrain(channel: channel, pid: -1, master: sockFD)
-            }
-        }
+        src.setEventHandler { [weak self] in self?.pumpReadable(sockFD, channel: channel, pid: -1) }
         readSource = src
         src.resume()
     }
@@ -972,7 +1227,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         let el = channel.eventLoop
         resolver(ip, port) { [weak self] fd in
             el.execute {
-                guard let self else { if fd >= 0 { Darwin.close(fd) }; return }
+                guard let self else { if fd >= 0 { LibC.close(fd) }; return }
                 FatClientLog.log("forward: resolver \(ip):\(port) -> fd=\(fd)")
                 self.wireResolvedFD(channel: channel, wantReply: wantReply, fd: fd)
             }
@@ -996,7 +1251,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         let el = channel.eventLoop
         resolver(ip) { [weak self] fd in
             el.execute {
-                guard let self else { if fd >= 0 { Darwin.close(fd) }; return }
+                guard let self else { if fd >= 0 { LibC.close(fd) }; return }
                 FatClientLog.log("forward-udp: resolver \(ip) -> fd=\(fd)")
                 self.wireResolvedFD(channel: channel, wantReply: wantReply, fd: fd)
             }
@@ -1020,7 +1275,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         let el = channel.eventLoop
         resolver(vm) { [weak self] fd in
             el.execute {
-                guard let self else { if fd >= 0 { Darwin.close(fd) }; return }
+                guard let self else { if fd >= 0 { LibC.close(fd) }; return }
                 FatClientLog.log("browser-mcp: resolver \(vm) -> fd=\(fd)")
                 self.wireResolvedFD(channel: channel, wantReply: wantReply, fd: fd)
             }
@@ -1048,7 +1303,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
             // stream goes to the next one.
             guard self != nil, channel.isActive else { return false }
             el.execute {
-                guard let self else { Darwin.close(fd); return }
+                guard let self else { LibC.close(fd); return }
                 FatClientLog.log("delegation-mcp: stream -> fd=\(fd)")
                 self.wireResolvedFD(channel: channel, wantReply: false, fd: fd)
             }
@@ -1068,7 +1323,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         // already ran (with no fd to close), so nothing would ever close this
         // one. On the event loop, like channelInactive, so the two can't cross.
         guard channel.isActive else {
-            Darwin.close(fd)
+            LibC.close(fd)
             return
         }
         self.master = fd
@@ -1079,31 +1334,20 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         if wantReply { channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
         ioQueue.async { [weak self] in self?.flushPending() }
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: self.ioQueue)
-        src.setEventHandler { [weak self] in
-            guard let self else { return }
-            var buf = [UInt8](repeating: 0, count: 1 << 15)
-            let n = Darwin.read(fd, &buf, buf.count)
-            if n > 0 {
-                var bb = channel.allocator.buffer(capacity: n)
-                bb.writeBytes(buf[0..<n])
-                self.pumpWrite(channel, bb)
-            } else if n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK) {
-                self.finishAfterDrain(channel: channel, pid: -1, master: fd)
-            }
-        }
+        src.setEventHandler { [weak self] in self?.pumpReadable(fd, channel: channel, pid: -1) }
         self.readSource = src
         src.resume()
     }
 
     /// Connect a blocking AF_UNIX stream socket to `path`. Returns -1 on failure.
     private static func connectUnix(path: String) -> Int32 {
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = LibC.socket(AF_UNIX, LibC.sockStream, 0)
         guard fd >= 0 else { return -1 }
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8)
         let cap = MemoryLayout.size(ofValue: addr.sun_path)
-        guard bytes.count < cap else { Darwin.close(fd); return -1 }
+        guard bytes.count < cap else { LibC.close(fd); return -1 }
         withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
             ptr.withMemoryRebound(to: UInt8.self, capacity: cap) { dst in
                 for (i, b) in bytes.enumerated() { dst[i] = b }
@@ -1112,17 +1356,17 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         }
         let rc = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                LibC.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        if rc != 0 { Darwin.close(fd); return -1 }
+        if rc != 0 { LibC.close(fd); return -1 }
         return fd
     }
 
     private func applyWinsize() {
         guard master >= 0 else { return }
         var w = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
-        _ = ioctl(master, TIOCSWINSZ, &w)
+        _ = ioctl(master, UInt(TIOCSWINSZ), &w)
     }
 
     /// Child exited (PTY EOF): reap it, report exit status, close the channel.
@@ -1130,7 +1374,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         guard !terminated else { return }
         terminated = true
         cancelReadSource()
-        Darwin.close(master)
+        LibC.close(master)
         var status: Int32 = 0
         if pid > 0 { waitpid(pid, &status, 0) }
         let code = (status & 0x7f) == 0 ? Int((status >> 8) & 0xff) : 0
@@ -1149,7 +1393,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         cancelReadSource()
         writeSource?.cancel()
         writeSource = nil
-        if master >= 0 { Darwin.close(master) }
+        if master >= 0 { LibC.close(master) }
         if pid > 0 {
             kill(pid, SIGHUP)
             var st: Int32 = 0
@@ -1166,7 +1410,7 @@ enum PTYSpawn {
     /// multithreaded process.
     static func spawn(path: String, argv: [String], env: [String],
                       win: inout winsize) -> (pid_t, Int32) {
-        let cPath = strdup(path)
+        guard let cPath = strdup(path) else { return (-1, -1) }
         var cArgv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) }
         cArgv.append(nil)
         var cEnv: [UnsafeMutablePointer<CChar>?] = env.map { strdup($0) }
@@ -1189,7 +1433,7 @@ enum PTYSpawn {
                     // 0/1/2. macOS has no closefrom(), so loop.
                     var fd = Int32(3)
                     let maxFD = getdtablesize()
-                    while fd < maxFD { Darwin.close(fd); fd += 1 }
+                    while fd < maxFD { LibC.close(fd); fd += 1 }
                     // The app ignores SIGPIPE (its socket writes want EPIPE);
                     // an ignored signal survives exec, and a shell leaves it
                     // ignored for what it runs: `yes | head` never stopped.

@@ -68,11 +68,20 @@ struct SecurityWindowFatClientTests {
         #expect(emitted.count == 1)
 
         let proxy = try source("Sources/AgentCoding/Mitm/HTTPProxy.swift")
-        for fn in ["    private func emitTrace(host: String, port: Int,", "    private func emitWebSocketTrace(host: String, port: Int,"] {
+        // The HTTP path's gate is TraceEmitter.emit's (shared with the Linux
+        // proxy), its first statement; the WebSocket path keeps its own.
+        let emitter = try source("Sources/AgentCoding/Mitm/TraceEmitter.swift")
+        let emit = try #require(emitter.range(of: "    static func emit(session: TraceSession?,"))
+        let emitBody = emitter[emit.upperBound...]
+        let opening = try #require(emitBody.range(of: ") async {\n"))
+        #expect(emitBody[opening.upperBound...].hasPrefix("        guard let session, session.level.recordsActivity else { return }"),
+                "TraceEmitter.emit opens with the trace gate")
+        for (fn, gateText) in [("    private func emitTrace(host: String, port: Int,", "await TraceEmitter.emit("),
+                               ("    private func emitWebSocketTrace(host: String, port: Int,", "session.level.recordsActivity else { return }")] {
             let start = try #require(proxy.range(of: fn), "\(fn)")
             let body = proxy[start.upperBound...].prefix(1400)
             let swaps = try #require(body.range(of: "Self.emitSwapEvents(swaps,"), "\(fn)")
-            let gate = try #require(body.range(of: "session.level.recordsActivity else { return }"), "\(fn)")
+            let gate = try #require(body.range(of: gateText), "\(fn)")
             #expect(swaps.lowerBound < gate.lowerBound, "\(fn): swaps go out before the trace gate")
         }
         // Nowhere else: one event per swap.

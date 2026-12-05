@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Depi secure-registry integration: host recognition, Bearer-key
 /// injection, the auth-failure response the guest's npm sees, and
@@ -19,6 +23,47 @@ struct DepiTests {
         #expect(!DepiRegistry.shouldRoute(host: "pypi.org"))
         #expect(!DepiRegistry.shouldRoute(host: "registry.yarnpkg.com"))
         #expect(!DepiRegistry.shouldRoute(host: "landh.tech"))
+    }
+
+    @Test("Only the registry's reads and audit scans are Depi lookups (#23)")
+    func readOnlyLookups() {
+        for (m, p) in [("GET", "/left-pad"), ("HEAD", "/left-pad"), ("GET", "/@scope%2fpkg"), ("GET", "/@scope/pkg/1.2.3"),
+                       ("GET", "/left-pad/-/left-pad-1.3.0.tgz"), ("GET", "/-/v1/search?text=x"),
+                       ("GET", "/-/package/left-pad/dist-tags"), ("POST", "/-/npm/v1/security/advisories/bulk"),
+                       ("POST", "/-/npm/v1/security/audits/quick"), ("get", "/left-pad")] {
+            #expect(DepiRegistry.isReadOnlyLookup(method: m, path: p), "\(m) \(p)")
+        }
+        for (m, p) in [("PUT", "/left-pad"), ("DELETE", "/left-pad/-rev/3-abc"), ("GET", "/-/whoami"),
+                       ("PUT", "/-/user/org.couchdb.user:me"), ("POST", "/-/v1/login"), ("GET", "/-/npm/v1/tokens"),
+                       ("POST", "/-/npm/v1/tokens"), ("PUT", "/-/package/left-pad/dist-tags/latest"),
+                       ("GET", "/-/package/left-pad/collaborators"), ("GET", "/-/org/acme/user"),
+                       ("GET", "/%2D/whoami"), ("GET", "/x/../-/whoami"), ("POST", "/left-pad"), ("PATCH", "/left-pad"),
+                       ("GET", "left-pad")] {
+            #expect(!DepiRegistry.isReadOnlyLookup(method: m, path: p), "\(m) \(p)")
+        }
+    }
+
+    @Test("A path an upstream might normalise is malformed, and never a lookup")
+    func malformedPaths() {
+        for p in ["/./-/whoami", "//-/npm/v1/tokens", "/%zz/%2e%2e/-/npm/v1/tokens", "/x/../left-pad/-/left-pad-1.3.0.tgz",
+                  "/left-pad//", "/%2e/left-pad", "/left-pad/.", "left-pad", "/a%00b",
+                  "/.\\-/whoami", "/.%5C-/whoami", "/left-pad\\..\\-\\whoami", "/%252e/-/whoami", "/left%2525pad"] {
+            #expect(DepiRegistry.isMalformedPath(p), "\(p)")
+            #expect(!DepiRegistry.isReadOnlyLookup(method: "GET", path: p), "\(p)")
+        }
+        for p in ["/", "/left-pad", "/left-pad/", "/@scope%2fpkg", "/left-pad/-/left-pad-1.3.0.tgz?x=..", "/-/whoami"] {
+            #expect(!DepiRegistry.isMalformedPath(p), "\(p)")
+        }
+        #expect(DepiRegistry.isReadOnlyLookup(method: "GET", path: "/left-pad/"), "a single trailing slash")
+        #expect(DepiRegistry.isReadOnlyLookup(method: "GET", path: "/@scope%2fpkg"), "a scoped name decodes once to @scope/pkg")
+    }
+
+    @Test("Every recognised registry host is a registry request, whatever its path")
+    func registryRequests() {
+        #expect(SupplyChainRegistry.isRegistryRequest(host: "registry.npmjs.org", path: "/x/../left-pad/-/left-pad-1.3.0.tgz"))
+        #expect(SupplyChainRegistry.isRegistryRequest(host: DepiRegistry.host, path: "/socket"))
+        #expect(SupplyChainRegistry.isRegistryRequest(host: "pypi.org", path: "/anything"))
+        #expect(!SupplyChainRegistry.isRegistryRequest(host: "echo.websocket.org", path: "/"))
     }
 
     @Test("Depi host classifies as npm — metadata")

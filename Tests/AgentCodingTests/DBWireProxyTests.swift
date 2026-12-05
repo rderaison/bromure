@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 @Suite("Database wire proxy: SQL classification")
 struct SQLClassifierTests {
@@ -406,14 +410,22 @@ struct DBWireProtocolTests {
 /// and `disarm` says whether the deadline got there first.
 @Suite("Database wire proxy: handshake deadline")
 struct DBWireDeadlineTests {
+    /// A connected AF_UNIX stream pair.
+    private func streamPair(_ sv: inout [Int32]) -> Int32 {
+        #if os(Linux)
+        socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &sv)
+        #else
+        socketpair(AF_UNIX, SOCK_STREAM, 0, &sv)
+        #endif
+    }
+
     @Test("once disarm reports the connection alive, the deadline never cuts it")
     func disarmWinsOrLoses() {
         var alive = 0, expired = 0
         for i in 0..<300 {
             var sv: [Int32] = [-1, -1]
-            #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &sv) == 0)
-            var one: Int32 = 1   // a send on a cut socket fails, not SIGPIPE
-            setsockopt(sv[0], SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            #expect(streamPair(&sv) == 0)
+            fdNoSigPipe(sv[0])   // a send on a cut socket fails, not SIGPIPE
             let box = DBWireProxy.FDBox(sv[0])
             box.arm(0.0005)
             // Race the timer: disarm around when it fires.
@@ -421,7 +433,7 @@ struct DBWireDeadlineTests {
             let ok = box.disarm()
             usleep(5_000)   // well past the deadline
             var b: UInt8 = 7
-            let sent = withUnsafePointer(to: &b) { send(sv[0], $0, 1, 0) }
+            let sent = withUnsafePointer(to: &b) { fdSendNonBlocking(sv[0], $0, 1) }
             if ok {
                 alive += 1
                 #expect(sent == 1, "iteration \(i): disarmed alive, then cut")
@@ -438,7 +450,7 @@ struct DBWireDeadlineTests {
     @Test("a deadline nobody disarms cuts the connection")
     func expires() {
         var sv: [Int32] = [-1, -1]
-        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &sv) == 0)
+        #expect(streamPair(&sv) == 0)
         let box = DBWireProxy.FDBox(sv[0])
         box.arm(0.01)
         usleep(100_000)

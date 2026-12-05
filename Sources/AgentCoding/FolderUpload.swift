@@ -7,12 +7,20 @@ import Foundation
 /// skipped): a file-op round trip per file was minutes for a node_modules
 /// over a remote link. A guest too old to unpack gets it file by file.
 enum FolderUpload {
+    /// Leave out extended attributes and macOS metadata (AppleDouble files):
+    /// bsdtar on macOS takes --no-mac-metadata, GNU tar (Linux) only --no-xattrs.
+    #if os(macOS)
+    static let tarNoMetadataFlags = ["--no-mac-metadata", "--no-xattrs"]
+    #else
+    static let tarNoMetadataFlags = ["--no-xattrs"]
+    #endif
+
     typealias FileOp = ([String: Any]) async throws -> [String: Any]
 
     /// Raw bytes per write — the base64 stays under the guest's request cap.
     private static let chunkBytes = 6 * 1024 * 1024
 
-#if os(macOS)   // tar runs as a Process: the iOS/visionOS clients share only write()
+#if os(macOS) || BROMURE_LINUX   // tar runs as a Process: the iOS/visionOS clients share only write()
     /// The contents of `src` into `guestDir` (created if need be). Returns
     /// how many entries the guest refused to unpack (links pointing outside
     /// the folder, devices…). `progress` gets a line to show while it runs.
@@ -70,7 +78,7 @@ enum FolderUpload {
         return try await Task.detached(priority: .userInitiated) {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            p.arguments = ["-czf", out.path, "--no-mac-metadata", "--no-xattrs", "-C", src.path, "."]
+            p.arguments = ["-czf", out.path] + Self.tarNoMetadataFlags + ["-C", src.path, "."]
             var env = ProcessInfo.processInfo.environment
             env["COPYFILE_DISABLE"] = "1"
             p.environment = env
@@ -82,7 +90,7 @@ enum FolderUpload {
             p.waitUntilExit()
             guard p.terminationStatus == 0 else {
                 try? FileManager.default.removeItem(at: out)
-                throw ACAppDelegate.GuestExecError.commandFailed(
+                throw GuestExecError.commandFailed(
                     exitCode: Int(p.terminationStatus), stderr: String(decoding: err, as: UTF8.self))
             }
             return out
@@ -214,7 +222,7 @@ enum FolderUpload {
         }
     }
 
-#if os(macOS)
+#if os(macOS) || BROMURE_LINUX
     /// The file-by-file copy: a folder per mkdir, a file per write.
     private static func loose(_ src: URL, to guestDir: String, op: FileOp,
                               progress: ((String) -> Void)?) async throws {

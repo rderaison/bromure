@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Nous Research's Portal, as Hermes Agent signs in to it (verified against
 /// NousResearch/hermes-agent `hermes_cli/auth_nous.py`, `auth_device_flow.py`
@@ -457,12 +460,16 @@ public actor NousSubscriptionRefresher {
     static let forcedRefreshFloor: TimeInterval = 60
 
     private var lastRefreshAt: [String: Date] = [:]
-    private let sessionConfiguration: URLSessionConfiguration
+    /// The HTTP stack the refresh goes out on (tests stub it): one session
+    /// for the refresher's life, its connections reused. (On Linux a freed
+    /// session that had an idle HTTP/2 connection crashes the process: see
+    /// URLSessionRetirement.)
+    private let session: URLSession
 
     public init(store: NousSubscriptionStore,
                 sessionConfiguration: URLSessionConfiguration = .ephemeral) {
         self.store = store
-        self.sessionConfiguration = sessionConfiguration
+        self.session = URLSession(configuration: sessionConfiguration.withoutCookies())
     }
 
     /// The request the Portal expects for a refresh: the token in the
@@ -536,8 +543,6 @@ public actor NousSubscriptionRefresher {
             throw NousSubscriptionError.reauthRequired
         }
 
-        let session = URLSession(configuration: sessionConfiguration)
-        defer { session.finishTasksAndInvalidate() }
         let (data, response) = try await session.data(for: Self.refreshRequest(refreshToken: sent))
         lastRefreshAt[slot] = Date()
         guard let http = response as? HTTPURLResponse else { throw NousSubscriptionError.malformedRefreshResponse }

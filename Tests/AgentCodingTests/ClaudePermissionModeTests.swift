@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// The permission mode Bromure seeds for Claude Code: auto on Anthropic's
 /// route, bypassPermissions on any other (where auto mode's classifier can't
@@ -8,7 +12,7 @@ import Testing
 @Suite("Claude Code permission mode", .serialized)
 struct ClaudePermissionModeTests {
     private static let python = "/usr/bin/python3"
-    private static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    private static let repo = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
     private typealias M = ClaudePermissionMode
 

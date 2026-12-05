@@ -1,0 +1,4 @@
+# Expected failures of the guest suites (linux/guest-suites/run.sh), tab-separated:
+# suite	regex (a FAIL line, or a line of the suite's output)	count	why
+# run.sh reports each entry as expected (count matches seen), UNEXPECTED PASS (fewer: some now
+# pass, update this file), or unexpected (more). Matched lines are not counted as unexpected FAILs.

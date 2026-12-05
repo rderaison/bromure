@@ -39,48 +39,6 @@ public struct GuestTab: Sendable {
     public var isGitRepo: Bool { !(repoRoot?.isEmpty ?? true) }
 }
 
-// MARK: - docker `--format '{{json .}}'` line shapes
-
-/// One line of `docker ps -a --format '{{json .}}'`. Field names match docker's
-/// JSON keys exactly. `State` is absent on very old docker, so it's optional and
-/// we fall back to the `Status` text.
-private struct DockerPSJSON: Decodable {
-    let ID: String
-    let Names: String
-    let Image: String
-    let Status: String
-    let Ports: String?
-    let RunningFor: String?
-    let Mounts: String?
-    private let StateRaw: String?
-    var State: String { StateRaw ?? (Status.hasPrefix("Up") ? "running" : "exited") }
-    enum CodingKeys: String, CodingKey { case ID, Names, Image, Status, Ports, RunningFor, Mounts, StateRaw = "State" }
-}
-
-private struct DockerStatsJSON: Decodable {
-    let ID: String
-    let CPUPerc: String?
-    let MemUsage: String?
-}
-
-private struct DockerImageJSON: Decodable {
-    let ID: String
-    let Repository: String
-    let Tag: String
-    let Size: String?
-    let CreatedSince: String?
-}
-
-/// One line of the guest's docker-volumes.txt — `docker volume inspect` fields
-/// plus the Size the agent merges in from its `docker system df -v` probe.
-private struct DockerVolumeJSON: Decodable {
-    let Name: String
-    let Driver: String?
-    let Mountpoint: String?
-    let CreatedAt: String?
-    let Size: String?
-}
-
 /// Mutable scan state for the serial-console fsck-failure detector. Only ever
 /// touched on the pipe's readability-handler queue (serial), hence @unchecked.
 private final class SerialScanState: @unchecked Sendable {
@@ -987,10 +945,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     nonisolated static let maxRelayEntriesPerTick = 256
     /// What the host takes from the outbox's agent/ folder: a hook's tab
     /// status or tool-call log, nothing named like the outbox's own signals.
-    nonisolated static func isAgentHookFile(_ name: String) -> Bool {
-        (name.hasPrefix("agent-status-") && name.hasSuffix(".txt"))
-            || (name.hasPrefix("agent-tool-") && name.hasSuffix(".jsonl"))
-    }
+    nonisolated static func isAgentHookFile(_ name: String) -> Bool { AgentToolLog.isAgentHookFile(name) }
     /// More URL files than this in one tick's listing is a flood: past the
     /// per-tick cap they're removed unopened, so the backlog drains with
     /// bounded work instead of delaying a real sign-in URL forever. Fewer
@@ -1051,63 +1006,9 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         return String(decoding: d, as: UTF8.self)
     }
 
-    /// An agent-tool-<win>.jsonl (the hooks append one line per tool call),
-    /// read a window at a time from where the last read stopped.
-    struct ToolLog {
-        var offset = 0
-        /// A fully read, large log renamed out of the way: its tail is read
-        /// once more (an append in flight when it moved lands there), then
-        /// it's deleted.
-        var retired: (url: URL, offset: Int)?
-
-        static let window = 64 << 10
-        /// Unread backlog past this is skipped, not loaded.
-        static let backlogCap = 1 << 20
-        static let rotateAt = 256 << 10
-        static let maxLine = 8192
-
-        /// The complete new lines (each ≤ maxLine) in `url` since the last call.
-        mutating func read(_ url: URL) -> [Data] {
-            var lines: [Data] = []
-            if let r = retired {
-                var o = r.offset
-                lines += Self.lines(at: r.url, offset: &o)
-                try? FileManager.default.removeItem(at: r.url)
-                retired = nil
-            }
-            guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue
-            else { return lines }
-            if size < offset { offset = 0 }                     // replaced under us
-            if size - offset > Self.backlogCap { offset = size } // a flood: skipped, never loaded
-            lines += Self.lines(at: url, offset: &offset)
-            if offset == size, size > Self.rotateAt {
-                // Rename, not truncate: a hook appending right now writes into
-                // the renamed file, whose tail the next call reads.
-                let moved = url.appendingPathExtension("retired")
-                try? FileManager.default.removeItem(at: moved)
-                if (try? FileManager.default.moveItem(at: url, to: moved)) != nil {
-                    retired = (moved, offset)
-                    offset = 0
-                }
-            }
-            return lines
-        }
-
-        /// Up to one window of complete lines from `offset`, advancing it.
-        static func lines(at url: URL, offset: inout Int) -> [Data] {
-            guard let h = try? FileHandle(forReadingFrom: url) else { return [] }
-            defer { try? h.close() }
-            guard (try? h.seek(toOffset: UInt64(offset))) != nil,
-                  let d = try? h.read(upToCount: window), !d.isEmpty else { return [] }
-            guard let lastNL = d.lastIndex(of: 0x0A) else {
-                // A full window with no newline is one oversized line: skip it.
-                if d.count == window { offset += d.count }
-                return []
-            }
-            offset += lastNL + 1
-            return d[...lastNL].split(separator: 0x0A).filter { $0.count <= maxLine }.map { Data($0) }
-        }
-    }
+    /// An agent hook's append-only tool-call log, read a window at a time
+    /// (AgentToolLog, shared with the Linux daemon).
+    typealias ToolLog = AgentToolLog
 
     static func readFingerprint(at url: URL) -> [String: String]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
@@ -1582,32 +1483,14 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                     // JSON object per line (running + stopped). Rewritten
                     // atomically every ~2s; empty when there's no docker.
                     if name == "docker.txt" {
-                        let raw = VM.boundedText(entry) ?? ""
-                        var containers: [DockerContainer] = []
-                        for line in raw.split(whereSeparator: \.isNewline) {
-                            guard let data = line.data(using: .utf8),
-                                  let ps = try? JSONDecoder().decode(DockerPSJSON.self, from: data)
-                            else { continue }
-                            containers.append(DockerContainer(
-                                id: ps.ID, name: ps.Names, image: ps.Image,
-                                status: ps.Status, state: ps.State.lowercased(),
-                                ports: ps.Ports ?? "", runningFor: ps.RunningFor ?? "",
-                                mounts: ps.Mounts ?? ""))
-                        }
+                        let containers = GuestOutboxReports.dockerContainers(VM.boundedText(entry) ?? "")
                         events.append { $0.onDockerList?(containers) }
                         continue
                     }
                     // docker-stats.txt — `docker stats --no-stream` NDJSON;
                     // dashboard-only (gated by the .docker-watch marker).
                     if name == "docker-stats.txt" {
-                        let raw = VM.boundedText(entry) ?? ""
-                        var stats: [(id: String, cpu: String, mem: String)] = []
-                        for line in raw.split(whereSeparator: \.isNewline) {
-                            guard let data = line.data(using: .utf8),
-                                  let s = try? JSONDecoder().decode(DockerStatsJSON.self, from: data)
-                            else { continue }
-                            stats.append((id: s.ID, cpu: s.CPUPerc ?? "", mem: s.MemUsage ?? ""))
-                        }
+                        let stats = GuestOutboxReports.dockerStats(VM.boundedText(entry) ?? "")
                         events.append { $0.onDockerStats?(stats) }
                         continue
                     }
@@ -1654,55 +1537,27 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                     }
                     // docker-images.txt — `docker images` NDJSON; dashboard-only.
                     if name == "docker-images.txt" {
-                        let raw = VM.boundedText(entry) ?? ""
-                        var images: [DockerImage] = []
-                        for line in raw.split(whereSeparator: \.isNewline) {
-                            guard let data = line.data(using: .utf8),
-                                  let im = try? JSONDecoder().decode(DockerImageJSON.self, from: data)
-                            else { continue }
-                            images.append(DockerImage(
-                                id: im.ID, repository: im.Repository, tag: im.Tag,
-                                size: im.Size ?? "", created: im.CreatedSince ?? ""))
-                        }
+                        let images = GuestOutboxReports.dockerImages(VM.boundedText(entry) ?? "")
                         events.append { $0.onDockerImages?(images) }
                         continue
                     }
                     // docker-volumes.txt — `docker volume inspect` NDJSON
                     // (+ merged Size); dashboard-only.
                     if name == "docker-volumes.txt" {
-                        let raw = VM.boundedText(entry) ?? ""
-                        var volumes: [DockerVolume] = []
-                        for line in raw.split(whereSeparator: \.isNewline) {
-                            guard let data = line.data(using: .utf8),
-                                  let vol = try? JSONDecoder().decode(DockerVolumeJSON.self, from: data)
-                            else { continue }
-                            volumes.append(DockerVolume(
-                                name: vol.Name, driver: vol.Driver ?? "",
-                                mountpoint: vol.Mountpoint ?? "",
-                                createdAt: vol.CreatedAt ?? "", size: vol.Size ?? ""))
-                        }
+                        let volumes = GuestOutboxReports.dockerVolumes(VM.boundedText(entry) ?? "")
                         events.append { $0.onDockerVolumes?(volumes) }
                         continue
                     }
                     // docker-binfmt.txt — space-separated qemu arch suffixes
                     // currently emulated; may be empty (probed, none).
                     if name == "docker-binfmt.txt" {
-                        let raw = VM.boundedText(entry) ?? ""
-                        let arches = raw.split(whereSeparator: { $0 == " " || $0.isNewline })
-                            .map(String.init)
+                        let arches = GuestOutboxReports.dockerBinfmt(VM.boundedText(entry) ?? "")
                         events.append { $0.onDockerBinfmt?(arches) }
                         continue
                     }
                     // docker-arch.txt — "id<TAB>arch" per running container.
                     if name == "docker-arch.txt" {
-                        let raw = VM.boundedText(entry) ?? ""
-                        var out: [(id: String, arch: String)] = []
-                        for line in raw.split(whereSeparator: \.isNewline) {
-                            let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
-                            guard cols.count >= 2 else { continue }
-                            out.append((id: String(cols[0]).trimmingCharacters(in: .whitespaces),
-                                        arch: String(cols[1]).trimmingCharacters(in: .whitespaces)))
-                        }
+                        let out = GuestOutboxReports.dockerArch(VM.boundedText(entry) ?? "")
                         events.append { $0.onDockerArch?(out) }
                         continue
                     }
@@ -1822,48 +1677,9 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         serialConsoleOut = nil
     }
 
-    /// Parse `ss -tuln` output (one socket per line: netid, state, queues,
-    /// local, peer, and — under sudo `-p` — the users:(("name",pid,fd))
-    /// process column) into listening ports. Header-tolerant and
-    /// column-count-tolerant so the same parser serves the guest's ports loop
-    /// and the CLI's on-demand query. De-dupes identical entries.
+    /// `ss -tulnH` output → listening ports (GuestOutboxReports).
     nonisolated static func parseListeningPorts(_ raw: String) -> [ListeningPort] {
-        var out: [ListeningPort] = []
-        for line in raw.split(whereSeparator: \.isNewline) {
-            let f = line.split(separator: " ", omittingEmptySubsequences: true)
-            guard f.count >= 5 else { continue }
-            let proto = String(f[0])
-            guard proto == "tcp" || proto == "udp" else { continue }   // skips headers
-            guard let (addr, port) = splitLocalAddress(f[4]) else { continue }
-            // Distinct process names from the users:(…) column, when present —
-            // e.g. users:(("nginx",pid=91,fd=6),("nginx",pid=92,fd=6)) → nginx.
-            var names: [String] = []
-            if let usersRange = line.range(of: "users:") {
-                var rest = line[usersRange.upperBound...]
-                while let open = rest.firstIndex(of: "\"") {
-                    let after = rest.index(after: open)
-                    guard let close = rest[after...].firstIndex(of: "\"") else { break }
-                    let name = String(rest[after..<close])
-                    if !names.contains(name) { names.append(name) }
-                    rest = rest[rest.index(after: close)...]
-                }
-            }
-            let p = ListeningPort(proto: proto, addr: addr, port: port,
-                                  process: names.joined(separator: ", "))
-            if !out.contains(p) { out.append(p) }
-        }
-        return out.sorted { ($0.port, $0.proto) < ($1.port, $1.proto) }
-    }
-
-    /// "0.0.0.0:22" / "[::]:80" / "127.0.0.53%lo:53" / "*:8080" → (addr, port).
-    /// Strips the %scope/iface suffix; normalizes `*` to 0.0.0.0.
-    nonisolated static func splitLocalAddress(_ s: Substring) -> (addr: String, port: Int)? {
-        guard let colon = s.lastIndex(of: ":"),
-              let port = Int(s[s.index(after: colon)...]) else { return nil }
-        var addr = String(s[..<colon])
-            .replacingOccurrences(of: #"%[^\]]*"#, with: "", options: .regularExpression)
-        if addr == "*" { addr = "0.0.0.0" }
-        return (addr, port)
+        GuestOutboxReports.listeningPorts(raw)
     }
 
     private func releaseMACToPool() {

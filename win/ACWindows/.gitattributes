@@ -1,0 +1,3 @@
+# Patches applied with git apply: LF, as in the index (core.autocrlf would
+# make them CRLF on Windows, which git apply rejects).
+*.patch eol=lf

@@ -1,5 +1,4 @@
 import Foundation
-import AppKit
 import SandboxEngine
 
 /// Depi secure npm registry (Lupin & Holmes / landh.tech). Unlike
@@ -11,14 +10,18 @@ import SandboxEngine
 /// user's API key as `Authorization: Bearer`.
 ///
 /// Two request shapes reach the proxy:
-///   - registry.npmjs.org/… — npm's default registry. Re-routed
-///     wholesale (metadata, tarballs, audit, everything), same paths:
-///     Depi mirrors the npm registry API at its root.
+///   - registry.npmjs.org/… — npm's default registry. Its reads
+///     (metadata, tarballs, search, audit scans: `isReadOnlyLookup`) are
+///     re-routed, same paths: Depi mirrors the npm registry API at its
+///     root. Anything else (a publish, a login, a token…) goes where the
+///     guest sent it, as without Depi: the key only ever vouches for
+///     lookups.
 ///   - depi-npm-proxy.landh.tech/… — Depi rewrites `dist.tarball`
 ///     URLs in the packuments it serves to point at itself, so the
 ///     guest's tarball fetches arrive addressed to Depi directly.
 ///     Those get the Bearer key injected too (the key never enters
-///     the VM, so the guest can't send it itself).
+///     the VM, so the guest can't send it itself) — lookups only, here
+///     too.
 ///
 /// The key is held host-side only — same rule as the socket.dev key.
 enum DepiRegistry {
@@ -40,11 +43,59 @@ enum DepiRegistry {
         isNpmRegistryHost(h) || EgressPolicy.normalizedHost(h) == host
     }
 
+    /// The requests the Depi key goes with (and that are re-routed): the
+    /// registry's reads — package documents, versions and tarballs
+    /// (GET/HEAD outside npm's `/-/` API), the search, a package's
+    /// dist-tags — and npm's audit scans (POST). Anything else — a
+    /// publish, unpublish, login, token, whoami, owner, team, org or
+    /// dist-tag change — gets neither: a guest can't act on the workspace
+    /// owner's Depi account with its key. The path is judged decoded (as
+    /// the registry reads it), its query aside; a malformed one is never a
+    /// lookup.
+    static func isReadOnlyLookup(method: String, path rawPath: String) -> Bool {
+        guard !isMalformedPath(rawPath) else { return false }
+        let path = String(rawPath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+        let lower = (path.removingPercentEncoding ?? path).lowercased()
+        switch method.uppercased() {
+        case "GET", "HEAD":
+            if !lower.hasPrefix("/-/") { return true }
+            return lower == "/-/v1/search" || (lower.hasPrefix("/-/package/") && lower.hasSuffix("/dist-tags"))
+        case "POST":
+            return ["/-/npm/v1/security/advisories/bulk", "/-/npm/v1/security/audits/quick",
+                    "/-/npm/v1/security/audits"].contains(lower)
+        default:
+            return false
+        }
+    }
+
+    /// A path an upstream might normalise into another one: it doesn't
+    /// decode, or has a `.`, `..` or empty segment (a single trailing slash
+    /// aside), a NUL, a backslash, or a `%` still there after one decode.
+    /// `/./-/whoami`, `//-/npm/v1/tokens`, `/.\-/whoami` or
+    /// `/%252e/-/whoami` would read as
+    /// lookups and be answered on the owner's account; such a request on an
+    /// npm or Depi host is refused (400) while Depi is on, never forwarded
+    /// unscanned.
+    static func isMalformedPath(_ rawPath: String) -> Bool {
+        let path = String(rawPath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+        guard let decoded = path.removingPercentEncoding, decoded.hasPrefix("/"), !decoded.contains("\0") else { return true }
+        // A `\` (WHATWG parsers read it as `/`) or a `%` left after the one
+        // decode (double encoding: `%252e` is `.` to a second decoder).
+        if decoded.contains("\\") || decoded.contains("%") { return true }
+        var segments = decoded.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        if segments == [""] { return false }                       // "/"
+        if segments.count > 1, segments.last == "" { segments.removeLast() }
+        return segments.contains { $0.isEmpty || $0 == "." || $0 == ".." }
+    }
+
+    /// The answer to a malformed path on an npm or Depi host.
+    static let malformedPathDetail = "Bromure: a registry path with '.', '..', empty or undecodable segments is refused while Depi screens this workspace's npm traffic."
+
     /// Attach the Depi key as `Authorization: Bearer`, replacing any
     /// Authorization header the guest sent (a guest npm token means
     /// nothing to Depi and must not leak there).
     static func authorize(rawRequest: Data, apiKey: String) -> Data {
-        HTTPMitmConnection.replaceAuthorizationBearer(rawRequest: rawRequest, token: apiKey)
+        SubscriptionAuthRewrite.replaceAuthorizationBearer(rawRequest: rawRequest, token: apiKey)
     }
 
     /// Guest-facing response substituted when Depi rejects our API
@@ -96,29 +147,8 @@ enum DepiRegistry {
             "The Depi registry answered HTTP %d. npm installs in this workspace are routed through Depi and will fail until the API key is corrected in Settings → Supply Chain.",
             comment: "Depi auth failure alert body"), status)
 
-        switch RemoteConsent.route(for: profileID) {
-        case .localAlert:
-            // Non-modal: a runModal here froze the main thread (and the
-            // control socket) until someone clicked OK.
-            Task { @MainActor in
-                _ = await ConsentPanelPresenter.shared.present(
-                    profileID: profileID, title: title, message: body,
-                    choices: [NSLocalizedString("OK", comment: "")], denyIndex: 0,
-                    style: .warning, detailText: nil, timeout: 600, isNotice: true)
-            }
-        case .fatClient:
-            // Surface it on the connected fat client's Mac (over the tunnel).
-            // Fire-and-forget: a one-button acknowledgement, no decision needed.
-            Task { @MainActor in
-                _ = await PendingPromptBroker.shared.askAsync(
-                    profileID: profileID, title: title, message: body,
-                    buttons: [NSLocalizedString("OK", comment: "")],
-                    fallback: 0, timeout: 120)
-            }
-        case .terminalPump:
-            // Headless (SSH/TUI) sessions have no GUI to alert; the log line
-            // above plus the rewritten npm error keep them informed.
-            break
-        }
+        // Headless (SSH/TUI) sessions get no notice; the log line above plus
+        // the rewritten npm error keep them informed.
+        ConsentPrompt.notice(profileID: profileID, title: title, message: body)
     }
 }

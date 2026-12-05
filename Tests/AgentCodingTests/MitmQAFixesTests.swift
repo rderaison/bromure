@@ -144,10 +144,10 @@ struct MitmQAFixesTests {
         #expect(HTTPMitmConnection.decodeRequestContentEncoding(raw("Content-Encoding: gzip, gzip, gzip, gzip, gzip\r\n"))
                 == .undecodable("5 stacked codings"))
         // The 415 and the Timeline read properly for a reason as for a coding.
-        let refused = String(decoding: HTTPMitmConnection.undecodableBodyResponse(encoding: "5 stacked codings", engines: ["pii"]), as: UTF8.self)
+        let refused = String(decoding: ProxyPolicy.undecodableBodyResponse(encoding: "5 stacked codings", engines: ["pii"]), as: UTF8.self)
         #expect(refused.contains("its body could not be decoded (5 stacked codings), so PII protection") && !refused.contains("-compressed"))
-        #expect(HTTPMitmConnection.undecodableReason("an unreadable header line") == "request body could not be decoded (an unreadable header line)")
-        #expect(HTTPMitmConnection.undecodableReason("gzip") == "gzip-compressed request body could not be decoded")
+        #expect(ProxyPolicy.undecodableReason("an unreadable header line") == "request body could not be decoded (an unreadable header line)")
+        #expect(ProxyPolicy.undecodableReason("gzip") == "gzip-compressed request body could not be decoded")
     }
 
     // MARK: B37 — tool output in OpenAI-chat (Kimi) requests

@@ -4,6 +4,7 @@ reporting the Linux guest. A non-Linux identity must reach every channel
 browser (config-agent.py)."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -173,6 +174,21 @@ class AgentSequencingTests(unittest.TestCase):
         self.assertIn("Page.navigate", self.methods("P"))
         self.assertNotIn("Page.navigate", self.methods("Q"))
 
+    def test_start_page_leaves_no_blank_page_behind_it(self):
+        # Back starts disabled, as when a browser opens the page directly.
+        a = self.make(start_url="https://start.example/")
+        a.attached({"sessionId": "P", "targetInfo": {"type": "page", "url": "about:blank"}})
+        a.navigated("P", {"id": "f", "parentId": "m", "url": "https://frame.example/"})
+        a.navigated("P", {"id": "m", "url": "about:blank"})
+        a.loaded("P")
+        self.assertNotIn("Page.resetNavigationHistory", self.methods("P"))
+        a.navigated("P", {"id": "m", "url": "https://start.example/"})
+        self.assertNotIn("Page.resetNavigationHistory", self.methods("P"))  # not at commit
+        a.loaded("P")
+        a.navigated("P", {"id": "m", "url": "https://next.example/"})
+        a.loaded("P")
+        self.assertEqual(self.methods("P").count("Page.resetNavigationHistory"), 1)
+
     def test_restored_tabs_reload_once_new_ones_do_not(self):
         a = self.make(reload_existing=True)
         a.attached({"sessionId": "R", "targetInfo": {"type": "page", "url": "https://restored.example/"}})
@@ -228,11 +244,14 @@ class XinitrcIdentityTests(unittest.TestCase):
             launcher = Path(d) / "launch"
             launcher.write_text("#!/bin/sh\necho \"launched $*\" > \"$LOG\"\n")
             launcher.chmod(0o755)
-            block = self.block().replace("/usr/local/bin/resilient-launch.sh", str(launcher))
+            block = self.block().replace("/usr/local/bin/resilient-launch.sh", launcher.as_posix())
             log = Path(d) / "log"
-            out = subprocess.run(["sh", "-c", f'CHROME_IDENTITY="$1"; CHROME_URL="$2"; export LOG="$3"\n{block}\n'
-                                  'wait; printf "%s|%s" "$CHROME_URL" "$_IDENTITY_URL"',
-                                  "x", identity, url, str(log)], capture_output=True, text=True, check=True)
+            # Values through the environment: on Windows, Git's sh loses
+            # arguments that contain JSON quotes.
+            env = dict(os.environ, T_IDENTITY=identity, T_URL=url, LOG=str(log))
+            out = subprocess.run(["sh", "-c", f'CHROME_IDENTITY="$T_IDENTITY"; CHROME_URL="$T_URL"\n{block}\n'
+                                  'wait; printf "%s|%s" "$CHROME_URL" "$_IDENTITY_URL"'],
+                                 env=env, capture_output=True, text=True, check=True)
             return out.stdout, log.read_text() if log.exists() else ""
 
     def test_identity_defers_start_page_to_the_agent(self):

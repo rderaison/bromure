@@ -1,0 +1,79 @@
+# One Bromure user's daemon on a multi-user server: Firecracker VMs only,
+# its own passt and switch, state in /var/lib/bromure-ac/%i. Started by its
+# socket; survives its own crashes with its VMs (fd store, stop-post).
+[Unit]
+Description=Bromure AC daemon for %i
+Requires=bromure-ac@%i.socket
+After=bromure-ac@%i.socket network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=%i
+SupplementaryGroups=kvm
+ExecStart=/usr/local/lib/bromure-ac/bin/bromure-ac daemon
+# The distro's onnxruntime (libonnxruntime1.23) loads its own copy of the
+# onnx library's op schemas next to libonnx's: each model load prints ~600
+# "Schema error: ... already registered" lines to stderr (not through
+# onnxruntime's logger, whose level doesn't reach them). Dropped here, by
+# their exact shape; anything else on stderr is kept. (journald applies
+# this to system services only: the single-user user unit still logs them.)
+LogFilterPatterns=~^Schema error: Trying to register schema with name .* but it is already registered from file 
+ExecStopPost=/usr/local/lib/bromure-ac/bin/bromure-ac stop-post
+KillMode=process
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=2
+FileDescriptorStoreMax=64
+StateDirectory=bromure-ac/%i
+StateDirectoryMode=0700
+RuntimeDirectory=bromure-ac/%i
+RuntimeDirectoryMode=0700
+# Kept until the host reboots (not just across a restart): it holds the
+# once-per-boot marker for workspaces set to boot at startup, which a
+# socket re-activation or an update's stop/start must not re-arm.
+RuntimeDirectoryPreserve=yes
+Environment=HOME=/var/lib/bromure-ac/%i
+# Foundation's own home (NSHomeDirectory, homeDirectoryForCurrentUser) is the
+# account's passwd home, not HOME: an existing login account's (admin add
+# --existing) is under /home, which ProtectHome hides. CFFIXED_USER_HOME moves
+# it here too, as it is for an account admin add made.
+Environment=CFFIXED_USER_HOME=/var/lib/bromure-ac/%i
+Environment=XDG_STATE_HOME=/var/lib/bromure-ac/%i
+Environment=XDG_RUNTIME_DIR=/run/bromure-ac/%i
+Environment=BROMURE_AC_MULTIUSER=1
+Environment=BROMURE_AC_GATEWAY_USER=bromure
+Environment=BROMURE_AC_CONTROL_SOCKET=/run/bromure-ac/sock/%i.sock
+Environment=BROMURE_AC_IMAGE=/var/lib/bromure-ac-image
+Environment=BROMURE_AGENTD=/usr/local/lib/bromure-ac/resources/vm-setup/bromure-agentd.py
+Environment=BROMURE_AC_RESOURCES=/usr/local/lib/bromure-ac/resources
+Environment=BROMURE_FIRECRACKER=/usr/local/lib/bromure-ac/bin/firecracker
+Environment=LD_LIBRARY_PATH=/usr/local/lib/bromure-ac/lib
+
+# Sandbox (in place of Firecracker's jailer, which needs root): every child
+# (firecracker, virtiofsd, passt) inherits it. A VMM escape lands as %i, on a
+# read-only system with only %i's state and runtime dirs writable.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+# No ProtectKernelTunables=, ProtectKernelLogs= or ProtectHostname=: they
+# mount over parts of /proc, and the kernel then refuses virtiofsd's own /proc
+# in its namespace sandbox (EPERM, "not fully visible"). /proc/sys and
+# /proc/kmsg are root-only to write or read, and setting the hostname takes
+# CAP_SYS_ADMIN, which %i doesn't have.
+ProtectControlGroups=yes
+ProtectClock=yes
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+UMask=0077
+CapabilityBoundingSet=
+AmbientCapabilities=
+# passt: user mnt pid ipc uts; virtiofsd --sandbox namespace: user mnt pid net.
+RestrictNamespaces=user mnt pid net ipc uts
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

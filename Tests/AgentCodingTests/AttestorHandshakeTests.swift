@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 import SandboxEngine
 
 /// The attestor channel's handshake is bounded (the whole hello within a
@@ -25,7 +29,14 @@ struct AttestorHandshakeTests {
         return (fds[0], fds[1])
     }
 
-    static var streamSocketType: Int32 { SOCK_STREAM }
+    /// SOCK_STREAM is an Int32 in Darwin, an enum in Glibc.
+    static var streamSocketType: Int32 {
+        #if canImport(Glibc)
+        Int32(SOCK_STREAM.rawValue)
+        #else
+        SOCK_STREAM
+        #endif
+    }
 
     static func send(_ fd: Int32, _ s: String) { _ = s.withCString { write(fd, $0, strlen($0)) } }
 
@@ -92,7 +103,7 @@ struct AttestorHandshakeTests {
         #expect(read(guests[0], &byte, 1) == 0, "the oldest was closed at once, not at the deadline")
         for _ in 0..<50 where !b.isConnected { usleep(20_000) }
         #expect(b.isConnected, "the real attestor got in")
-        b.closeChannel()
+        b.stop()
     }
 
     /// A fake attestd on `fd`: answers `who` with /usr/bin/gh, and
@@ -124,7 +135,7 @@ struct AttestorHandshakeTests {
         let (b, dir) = Self.bridge(strict: true); defer { try? FileManager.default.removeItem(at: dir) }
         let svc = BinaryIdentityService()
         svc.adoptBridge(b, for: b.profileID)
-        defer { GuestSandboxStatusStore.shared.reset(profileID: b.profileID); b.closeChannel() }
+        defer { GuestSandboxStatusStore.shared.reset(profileID: b.profileID); b.stop() }
         GuestSandboxStatusStore.shared.reset(profileID: b.profileID)
         let (g, h) = Self.pair(); defer { close(g) }
         let asked = NIOLockedCounter()
@@ -195,7 +206,7 @@ struct AttestorHandshakeTests {
         let (b, dir) = Self.bridge(strict: true); defer { try? FileManager.default.removeItem(at: dir) }
         let svc = BinaryIdentityService()
         svc.adoptBridge(b, for: b.profileID)
-        defer { GuestSandboxStatusStore.shared.reset(profileID: b.profileID); b.closeChannel() }
+        defer { GuestSandboxStatusStore.shared.reset(profileID: b.profileID); b.stop() }
         GuestSandboxStatusStore.shared.reset(profileID: b.profileID)
         GuestSandboxStatusStore.shared.update(profileID: b.profileID, report: ["event": "sandbox_status", "filesystem": "off"])
         let (g, h) = Self.pair(); defer { close(g) }
@@ -217,7 +228,7 @@ struct AttestorHandshakeTests {
         let (b, dir) = Self.bridge(strict: true); defer { try? FileManager.default.removeItem(at: dir) }
         let svc = BinaryIdentityService()
         svc.adoptBridge(b, for: b.profileID)
-        defer { GuestSandboxStatusStore.shared.reset(profileID: b.profileID); b.closeChannel() }
+        defer { GuestSandboxStatusStore.shared.reset(profileID: b.profileID); b.stop() }
         GuestSandboxStatusStore.shared.reset(profileID: b.profileID)
         GuestSandboxStatusStore.shared.update(profileID: b.profileID, report: ["event": "sandbox_status", "filesystem": "off"])
         let (g, h) = Self.pair(); defer { close(g) }
@@ -259,7 +270,7 @@ struct AttestorHandshakeTests {
         Self.send(g1, Self.hello)
         for _ in 0..<50 where !b.isConnected { try await Task.sleep(nanoseconds: 20_000_000) }
         let first = b.generation
-        b.closeChannel()
+        b.stop()
         let (g2, h2) = Self.pair(); defer { close(g2) }
         b.admitHandshake(h2)
         _ = Self.serve(b, h2)
@@ -267,13 +278,13 @@ struct AttestorHandshakeTests {
         for _ in 0..<50 where !b.isConnected || b.generation == first { try await Task.sleep(nanoseconds: 20_000_000) }
         b.closeChannel(generation: first)
         #expect(b.isConnected, "the new channel stays")
-        b.closeChannel()
+        b.stop()
     }
 
     /// Concurrent status asks share one question.
     @Test func statusAsksAreCoalesced() async throws {
         let (b, dir) = Self.bridge(strict: true); defer { try? FileManager.default.removeItem(at: dir) }
-        defer { GuestSandboxStatusStore.shared.reset(profileID: b.profileID); b.closeChannel() }
+        defer { GuestSandboxStatusStore.shared.reset(profileID: b.profileID); b.stop() }
         let (g, h) = Self.pair(); defer { close(g) }
         b.admitHandshake(h)
         _ = Self.serve(b, h)

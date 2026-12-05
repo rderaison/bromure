@@ -1,5 +1,10 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same API off Apple platforms
+#endif
+import Observation
 
 /// A live, on-device record of what Bromure's security engines actually did —
 /// every credential swap, firewall verdict, package check, prompt-injection
@@ -2025,4 +2030,20 @@ public final class SecurityTimeline {
             return nil
         }
     }
+}
+
+// The row counts the Overview's totals and the Timeline both use (the
+// Linux daemon builds this file, not the view).
+extension SecurityTimeline.Event {
+    /// How many identical routine events this coalesced row stands for, when
+    /// more than one (nil otherwise). `count` on a non-coalesced row means
+    /// something else (PII values in one request) and is not a repeat.
+    var repeats: Int? {
+        guard coalesceKey != nil, let n = count, n > 1 else { return nil }
+        return n
+    }
+
+    /// How many occurrences the row counts for in a total: its folded
+    /// denials (guest sandbox), else its coalesced repeats, else one.
+    var occurrences: Int { denials ?? max(1, repeats ?? 1) }
 }

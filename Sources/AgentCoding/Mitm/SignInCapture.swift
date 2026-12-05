@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(SandboxEngine)
+import SandboxEngine
+#endif
 
 // MARK: - Sign-in capture at the proxy
 //
@@ -80,7 +83,7 @@ struct SignInCapture: Sendable {
             out[key] = s
         }
         if let v = json["interval"] {
-            guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+            guard let n = v as? NSNumber, !n.isJSONBoolean else { return nil }
             out["interval"] = n.intValue
         }
         return response(status: 200, reason: "OK", json: out)

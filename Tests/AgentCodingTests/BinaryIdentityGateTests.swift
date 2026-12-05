@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 import SandboxEngine
 
 /// The switch's identity gate: a decision belongs to one SYN (its ISN) and
@@ -240,7 +244,7 @@ struct BinaryIdentityGateTests {
         #expect(try String(contentsOf: file, encoding: .utf8) == secret)
         #expect(!FileManager.default.fileExists(atPath: leftover.path), "the cut-short temp is gone")
         #expect(FileManager.default.fileExists(atPath: other.path), "nothing else touched")
-        b.closeChannel()
+        b.stop()
     }
 
     /// A VM taken back with no valid pin on disk (deleted, or empty) refuses
@@ -265,7 +269,14 @@ struct BinaryIdentityGateTests {
         #expect((try? String(contentsOf: file, encoding: .utf8)) ?? "" == "", "nothing pinned")
     }
 
-    static var streamSocketType: Int32 { SOCK_STREAM }
+    /// SOCK_STREAM is an Int32 in Darwin, an enum in Glibc.
+    static var streamSocketType: Int32 {
+        #if canImport(Glibc)
+        Int32(SOCK_STREAM.rawValue)
+        #else
+        SOCK_STREAM
+        #endif
+    }
 }
 
 /// A thread-safe list of what the query overrides were asked.

@@ -116,7 +116,8 @@ fi
 
 # Set cursor size and display scale from runtime config (not build-time template)
 DISPLAY_SCALE="${DISPLAY_SCALE:-2}"
-CURSOR_SIZE=$((DISPLAY_SCALE * 24))
+# The scale may be fractional (a Windows host's 1.25 or 1.5): awk, not $(( )).
+CURSOR_SIZE=$(awk -v s="$DISPLAY_SCALE" 'BEGIN { n = int(s * 24 + 0.5); print (n >= 24 && n <= 96) ? n : 48 }')
 export XCURSOR_SIZE="$CURSOR_SIZE"
 echo "Xcursor.size: $CURSOR_SIZE" | xrdb -merge
 

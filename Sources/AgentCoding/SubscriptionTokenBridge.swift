@@ -47,14 +47,9 @@ public final class SubscriptionTokenBridge: NSObject, @unchecked Sendable {
 
     private weak var socketDevice: VZVirtioSocketDevice?
     private var listenerDelegate: ListenerDelegate?
-    /// What owns `fd` (the VZVirtioSocketConnection), kept alive while it's
-    /// in use; nil: the bridge owns the fd and closes it (tests).
-    private var connection: AnyObject?
-    private var fd: Int32 = -1
-    private var readSource: DispatchSourceRead?
-    private var pending: [(req: Data, cont: CheckedContinuation<[String: Any], Error>)] = []
-    private var rxBuffer = Data()
-    public private(set) var isConnected: Bool = false
+    /// The line channel to the agent (TokenAgentChannel.swift).
+    private let channel = TokenAgentChannel(disconnectedError: BridgeError.notConnected)
+    public var isConnected: Bool { channel.isConnected }
 
     public init(socketDevice: VZVirtioSocketDevice) {
         self.socketDevice = socketDevice
@@ -74,17 +69,8 @@ public final class SubscriptionTokenBridge: NSObject, @unchecked Sendable {
     }
 
     public func stop() {
-        readSource?.cancel()
-        readSource = nil
-        connection = nil
-        fd = -1
-        isConnected = false
         socketDevice?.removeSocketListener(forPort: Self.port)
-        // Unblock any callers still waiting.
-        for entry in pending {
-            entry.cont.resume(throwing: BridgeError.notConnected)
-        }
-        pending.removeAll()
+        channel.stop()
     }
 
     // MARK: - RPCs
@@ -123,25 +109,7 @@ public final class SubscriptionTokenBridge: NSObject, @unchecked Sendable {
     // MARK: - Wire
 
     private func rpc(_ payload: [String: Any]) async throws -> [String: Any] {
-        guard isConnected, fd >= 0 else {
-            throw BridgeError.notConnected
-        }
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        var line = body
-        line.append(0x0a)  // newline-delimited
-
-        return try await withCheckedThrowingContinuation { cont in
-            pending.append((req: line, cont: cont))
-            let fd = self.fd
-            line.withUnsafeBytes { ptr in
-                var offset = 0
-                while offset < line.count {
-                    let n = Darwin.write(fd, ptr.baseAddress! + offset, line.count - offset)
-                    if n <= 0 { break }
-                    offset += n
-                }
-            }
-        }
+        try await channel.rpc(payload)
     }
 
     private func accept(_ conn: VZVirtioSocketConnection) {
@@ -152,64 +120,7 @@ public final class SubscriptionTokenBridge: NSObject, @unchecked Sendable {
     /// reconnects every 2 s after a drop). `owner` keeps the fd open; nil
     /// hands the fd to the bridge, which closes it when its source ends.
     func attach(fd: Int32, owner: AnyObject?) {
-        readSource?.cancel()
-        readSource = nil
-        // Requests written to the old connection are only ever answered on
-        // it: fail them now, or the new connection's first reply would be
-        // matched (in order) to one of them.
-        failPending()
-        connection = owner
-        self.fd = fd
-        isConnected = true
-        rxBuffer = Data()
-
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
-        source.setEventHandler { [weak self] in
-            var buf = [UInt8](repeating: 0, count: 64 * 1024)
-            let n = Darwin.read(fd, &buf, buf.count)
-            guard n > 0 else { source.cancel(); return }
-            self?.rxBuffer.append(contentsOf: buf[0..<n])
-            self?.drainLines()
-        }
-        source.setCancelHandler { [weak self] in
-            // The fd stays open until its source is gone.
-            if owner == nil { Darwin.close(fd) } else { withExtendedLifetime(owner) {} }
-            // A replaced connection's cancel runs after its successor is
-            // installed: it mustn't end the new one.
-            guard let self, self.readSource === source else { return }
-            self.connection = nil
-            self.fd = -1
-            self.isConnected = false
-            // Fail any in-flight request — caller can retry once the
-            // agent reconnects (it auto-reconnects every 2s).
-            self.failPending()
-            self.readSource = nil
-        }
-        source.resume()
-        readSource = source
-    }
-
-    private func failPending() {
-        for entry in pending {
-            entry.cont.resume(throwing: BridgeError.notConnected)
-        }
-        pending.removeAll()
-    }
-
-    private func drainLines() {
-        while let nl = rxBuffer.firstIndex(of: 0x0a) {
-            let line = rxBuffer[rxBuffer.startIndex..<nl]
-            rxBuffer = Data(rxBuffer[(nl + 1)...])
-            let response: [String: Any]
-            if let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
-                response = obj
-            } else {
-                response = ["ok": false, "reason": "malformed json from agent"]
-            }
-            if pending.isEmpty { continue }
-            let entry = pending.removeFirst()
-            entry.cont.resume(returning: response)
-        }
+        channel.accept(fd: fd, owner: owner)
     }
 }
 

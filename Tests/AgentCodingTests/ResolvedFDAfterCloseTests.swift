@@ -16,7 +16,7 @@ struct ResolvedFDAfterCloseTests {
         let src = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/RemoteSSHHandlers.swift"), encoding: .utf8)
         let fn = try #require(src.range(of: "private func wireResolvedFD(channel: Channel, wantReply: Bool, fd: Int32) {"))
         let body = String(src[fn.upperBound...].prefix(1200))
-        let check = try #require(body.range(of: "guard channel.isActive else {\n            Darwin.close(fd)\n            return\n        }"))
+        let check = try #require(body.range(of: "guard channel.isActive else {\n            LibC.close(fd)\n            return\n        }"))
         let adopt = try #require(body.range(of: "self.master = fd"))
         #expect(check.upperBound <= adopt.lowerBound, "the check must come before the fd is adopted")
     }

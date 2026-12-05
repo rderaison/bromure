@@ -3,22 +3,6 @@ import Compression
 @preconcurrency import Virtualization
 import SandboxEngine
 
-/// A static provider the proxies read on their connections' threads while
-/// `MitmEngine.register` replaces it (at every session's start, on the main
-/// thread): under a lock. Unlocked, a read in the middle of a replace could
-/// take the closure being released, and free it a second time.
-final class LockedProvider<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Value?
-
-    init() {}
-
-    var current: Value? {
-        get { lock.withLock { value } }
-        set { lock.withLock { value = newValue } }
-    }
-}
-
 /// One MITM connection's lifetime: read CONNECT, send 200, terminate
 /// TLS with a forged leaf cert, read the wrapped HTTP request, swap
 /// tokens, fire to upstream, stream response back.
@@ -133,52 +117,97 @@ final class HTTPMitmConnection: @unchecked Sendable {
         set { routingProviderSlot.current = newValue }
     }
     private static let routingProviderSlot = LockedProvider<@Sendable (UUID) -> LLMRoutingContext?>()
-    /// Reaches the host-owned Claude subscription store + refresher. nil →
-    /// subscription auth off. Set once by `MitmEngine.register`; static, same
-    /// rationale as the providers above.
-    /// The engine's `CredentialMinter`: rewrites the responses of calls
-    /// that issue a credential (`CredentialMint`). Set by MitmEngine.
+    /// The sign-in providers, by their old names (SubscriptionProviders.swift
+    /// holds them, for every proxy that swaps stand-in credentials).
     static var credentialMinterProvider: (@Sendable () -> CredentialMinter?)? {
-        get { credentialMinterProviderSlot.current }
-        set { credentialMinterProviderSlot.current = newValue }
+        get { SubscriptionProviders.credentialMinter }
+        set { SubscriptionProviders.credentialMinter = newValue }
     }
-    private static let credentialMinterProviderSlot = LockedProvider<@Sendable () -> CredentialMinter?>()
     static var claudeSubscriptionProvider: (@Sendable () -> (ClaudeSubscriptionStore, ClaudeSubscriptionRefresher)?)? {
-        get { claudeSubscriptionProviderSlot.current }
-        set { claudeSubscriptionProviderSlot.current = newValue }
+        get { SubscriptionProviders.claude }
+        set { SubscriptionProviders.claude = newValue }
     }
-    private static let claudeSubscriptionProviderSlot = LockedProvider<@Sendable () -> (ClaudeSubscriptionStore, ClaudeSubscriptionRefresher)?>()
-    /// A sign-in the host is capturing for this workspace (SignInCapture.swift):
-    /// the token exchange is answered by the host, not the provider.
     static var signInCaptureProvider: (@Sendable (UUID) -> SignInCapture?)? {
-        get { signInCaptureProviderSlot.current }
-        set { signInCaptureProviderSlot.current = newValue }
+        get { SubscriptionProviders.signInCapture }
+        set { SubscriptionProviders.signInCapture = newValue }
     }
-    private static let signInCaptureProviderSlot = LockedProvider<@Sendable (UUID) -> SignInCapture?>()
-    /// Codex / ChatGPT counterpart of `claudeSubscriptionProvider`.
     static var codexSubscriptionProvider: (@Sendable () -> (CodexSubscriptionStore, CodexSubscriptionRefresher)?)? {
-        get { codexSubscriptionProviderSlot.current }
-        set { codexSubscriptionProviderSlot.current = newValue }
+        get { SubscriptionProviders.codex }
+        set { SubscriptionProviders.codex = newValue }
     }
-    private static let codexSubscriptionProviderSlot = LockedProvider<@Sendable () -> (CodexSubscriptionStore, CodexSubscriptionRefresher)?>()
-    /// Grok (xAI) counterpart of `claudeSubscriptionProvider`.
     static var grokSubscriptionProvider: (@Sendable () -> (GrokSubscriptionStore, GrokSubscriptionRefresher)?)? {
-        get { grokSubscriptionProviderSlot.current }
-        set { grokSubscriptionProviderSlot.current = newValue }
+        get { SubscriptionProviders.grok }
+        set { SubscriptionProviders.grok = newValue }
     }
-    private static let grokSubscriptionProviderSlot = LockedProvider<@Sendable () -> (GrokSubscriptionStore, GrokSubscriptionRefresher)?>()
-    /// Kimi (Moonshot) counterpart of `claudeSubscriptionProvider`.
     static var kimiSubscriptionProvider: (@Sendable () -> (KimiSubscriptionStore, KimiSubscriptionRefresher)?)? {
-        get { kimiSubscriptionProviderSlot.current }
-        set { kimiSubscriptionProviderSlot.current = newValue }
+        get { SubscriptionProviders.kimi }
+        set { SubscriptionProviders.kimi = newValue }
     }
-    private static let kimiSubscriptionProviderSlot = LockedProvider<@Sendable () -> (KimiSubscriptionStore, KimiSubscriptionRefresher)?>()
-    /// Nous Portal (Hermes Agent) counterpart of `claudeSubscriptionProvider`.
     static var nousSubscriptionProvider: (@Sendable () -> (NousSubscriptionStore, NousSubscriptionRefresher)?)? {
-        get { nousSubscriptionProviderSlot.current }
-        set { nousSubscriptionProviderSlot.current = newValue }
+        get { SubscriptionProviders.nous }
+        set { SubscriptionProviders.nous = newValue }
     }
-    private static let nousSubscriptionProviderSlot = LockedProvider<@Sendable () -> (NousSubscriptionStore, NousSubscriptionRefresher)?>()
+    // The subscription sign-in helpers (SubscriptionAuthRewrite.swift), by
+    // their old names.
+    static func shouldLogTokenInjection(_ key: String, now: Date = Date(), interval: TimeInterval = 60) -> Bool {
+        SubscriptionAuthRewrite.shouldLogTokenInjection(key, now: now, interval: interval)
+    }
+    static func logTokenInjection(_ what: String, host: String, profileID: UUID) {
+        SubscriptionAuthRewrite.logTokenInjection(what, host: host, profileID: profileID)
+    }
+    static func headerValue(_ name: String, inHeaderSection text: String) -> String? {
+        SubscriptionAuthRewrite.headerValue(name, inHeaderSection: text)
+    }
+    static func rawHeaderSection(of raw: Data) -> String? { SubscriptionAuthRewrite.rawHeaderSection(of: raw) }
+    static func spliceHeaderSection(of raw: Data, newHeader: String) -> Data {
+        SubscriptionAuthRewrite.spliceHeaderSection(of: raw, newHeader: newHeader)
+    }
+    static func injectClaudeSubscriptionAuth(rawRequest raw: Data, access: String) -> Data {
+        SubscriptionAuthRewrite.injectClaudeSubscriptionAuth(rawRequest: raw, access: access)
+    }
+    static func bearerToken(inHeaderSection text: String) -> String? {
+        SubscriptionAuthRewrite.bearerToken(inHeaderSection: text)
+    }
+    static func replaceAuthorizationBearer(rawRequest raw: Data, token: String) -> Data {
+        SubscriptionAuthRewrite.replaceAuthorizationBearer(rawRequest: raw, token: token)
+    }
+    static func isClaudeHost(_ host: String) -> Bool { SubscriptionAuthRewrite.isClaudeHost(host) }
+    static func isClaudeStandIn(_ bearer: String, profileID: UUID) -> Bool {
+        SubscriptionAuthRewrite.isClaudeStandIn(bearer, profileID: profileID)
+    }
+    static func isCodexStandIn(_ bearer: String, profileID: UUID) -> Bool {
+        SubscriptionAuthRewrite.isCodexStandIn(bearer, profileID: profileID)
+    }
+    static func isGrokStandIn(_ bearer: String, profileID: UUID) -> Bool {
+        SubscriptionAuthRewrite.isGrokStandIn(bearer, profileID: profileID)
+    }
+    static func isKimiStandIn(_ bearer: String, profileID: UUID) -> Bool {
+        SubscriptionAuthRewrite.isKimiStandIn(bearer, profileID: profileID)
+    }
+    static func isNousStandIn(_ bearer: String, profileID: UUID) -> Bool {
+        SubscriptionAuthRewrite.isNousStandIn(bearer, profileID: profileID)
+    }
+    static func standInRefreshToken(in rawRequest: Data, matching: (String) -> Bool) -> String? {
+        SubscriptionAuthRewrite.standInRefreshToken(in: rawRequest, matching: matching)
+    }
+    static func subscriptionUnavailableReply(provider: String, rejected: Bool) -> Data {
+        SubscriptionAuthRewrite.subscriptionUnavailableReply(provider: provider, rejected: rejected)
+    }
+    static func answerStandInRefresh(host: String, method: String, path: String,
+                                     rawRequest: Data, profileID: UUID) async -> Data? {
+        await SubscriptionAuthRewrite.answerStandInRefresh(host: host, method: method, path: path,
+                                                           rawRequest: rawRequest, profileID: profileID)
+    }
+    static func urlQueryParam(_ name: String, inPath path: String) -> String? {
+        SubscriptionAuthRewrite.urlQueryParam(name, inPath: path)
+    }
+
+    // The HTTP frame helpers (TraceEmitter.swift's HTTPFrames), by their old names.
+    static func redactSensitiveHeaders(_ raw: Data) -> Data { HTTPFrames.redactSensitiveHeaders(raw) }
+    static func parseRequestLine(_ raw: Data) -> (method: String, path: String) { HTTPFrames.parseRequestLine(raw) }
+    static func parseStatusCode(_ raw: Data) -> Int { HTTPFrames.parseStatusCode(raw) }
+    static func bodyForTrace(_ raw: Data) -> Data? { HTTPFrames.bodyForTrace(raw) }
+
     /// Process-wide consent broker for the "ask me what to do" action.
     static let promptInjectionBroker = PromptInjectionConsentBroker()
 
@@ -398,7 +427,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 let own = dup(fd)
                 if own >= 0 {
                     if let addrs = upstreamAddresses(host: host, port: port) {
-                        MitmPassthrough.splice(appFD: own, addresses: addrs, destPort: port)
+                        MitmPassthrough.splice(appFD: own, addresses: addrs, destPort: port, profileID: profileID)
                     } else {
                         close(own)
                     }
@@ -414,17 +443,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// OpenShell policy it carries OpenShell's `policy_denied` body (layer
     /// `l4`), with the advisor's next steps when agents may propose rules.
     private func connectDeniedResponse(host: String, port: Int) -> String {
-        guard guardrailsProvider()?.egressPolicy?.openShell != nil else {
-            return "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-        }
-        let advisor = OpenShellAdvisor.shared.modeProvider(profileID) != .off
-        var obj: [String: Any] = ["error": "policy_denied", "layer": "l4", "host": host, "port": port,
-                                  "detail": "no network policy allows \(host):\(port)",
-                                  "next_steps": advisor ? OpenShellAdvisor.nextSteps : []]
-        if advisor { obj["agent_guidance"] = OpenShellAdvisor.agentGuidance }
-        let body = String(decoding: (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data(),
-                          as: UTF8.self)
-        return "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: \(body.utf8.count)\r\nconnection: close\r\n\r\n\(body)"
+        ProxyPolicy.connectDenied(policy: guardrailsProvider()?.egressPolicy, profileID: profileID, host: host, port: port)
     }
 
 
@@ -435,21 +454,19 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// otherwise miss this connection.
     private func trackedForFirewall(host: String, port: Int, route: String,
                                     _ body: () async throws -> Void) async throws {
-        let p16 = UInt16(truncatingIfNeeded: port)
-        let rule = guardrailsProvider()?.egressPolicy?
-            .firstMatch(ip: nil, hostnames: [host], proto: .tcp, port: p16)?.text
+        let rule = ProxyPolicy.trackedRule(policy: guardrailsProvider()?.egressPolicy, host: host, port: port)
         let token = EgressConnectionRegistry.shared.register(
             profileID: profileID, host: host, port: port, route: route, rule: rule,
             identity: binaryIdentity) { [weak self] in
                 self?.cutForFirewall()
             }
         defer { EgressConnectionRegistry.shared.unregister(token) }
-        // `policy.local` (the OpenShell advisor) is answered here, never
-        // forwarded: no rule governs it. Decided for the attested program:
-        // without it, a strict workspace's `binaries:` rules match nothing
-        // and every flow they allow was closed here, unlogged.
-        if host.lowercased() != OpenShellAdvisor.host, let policy = guardrailsProvider()?.egressPolicy,
-           policy.verdict(ip: nil, hostnames: [host], proto: .tcp, port: p16, identity: binaryIdentity) == .deny {
+        // A quarantined workspace's connections go nowhere (every route
+        // comes through here). Checked once registered: a quarantine that
+        // starts after this cuts it (cutAll), one that started before is seen.
+        if WorkspaceQuarantine.shared.contains(profileID) { return }
+        if ProxyPolicy.deniedOnceTracked(policy: guardrailsProvider()?.egressPolicy, host: host, port: port,
+                                         identity: binaryIdentity) {
             return
         }
         try await body()
@@ -538,22 +555,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// per-destination dedupe. The on-host local-inference endpoint is never
     /// reported (it never leaves this Mac).
     private func reportProxyAllowed(host: String, port: Int) {
-        guard let policy = guardrailsProvider()?.egressPolicy, policy.reportsAllowed,
-              host.lowercased() != InferenceService.localMitmHost else { return }
-        let rule = policy.firstMatch(ip: nil, hostnames: [host], proto: .tcp,
-                                     port: UInt16(truncatingIfNeeded: port))?.text
-        let data: [String: AnyJSON] = ["action": .string("allow"), "proto": .string("tcp"),
-                                       "host": .string(host), "port": .int(port), "layer": .string("proxy"),
-                                       "rule": .of(rule), "by_policy": .bool(true)]
-        guard EgressReportDeduper.shared.shouldReport(profileID: profileID, host: host,
-                                                      port: port, denied: false) else {
-            // A repeat within the dedupe window: counted on the folded row.
-            EgressReportDeduper.countRepeat(profileID: profileID, eventData: data)
-            return
-        }
-        SupplyChainLog.shared.record(
-            "[firewall] → allow tcp \(host):\(port) (\(profileID.uuidString.prefix(8)))")
-        BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall", eventData: data)
+        ProxyPolicy.reportAllowed(policy: guardrailsProvider()?.egressPolicy, profileID: profileID, host: host, port: port)
     }
 
     /// Connection-layer egress verdict for proxied flows — the same `verdict`
@@ -561,22 +563,8 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// "proxy". Method-level `web` restrictions and OpenShell request rules
     /// stay in the policy chain, which sees the decrypted request.
     private func egressVerdict(host: String, port: Int) -> EgressPolicy.Verdict {
-        guard let policy = guardrailsProvider()?.egressPolicy else { return .allow }
-        let p16 = UInt16(truncatingIfNeeded: port)
-        let verdict = policy.verdict(ip: nil, hostnames: [host], proto: .tcp, port: p16, identity: binaryIdentity)
-        guard verdict == .deny else { return verdict }
-        // Refused every time; reported once a minute per destination.
-        guard EgressReportDeduper.shared.shouldReport(profileID: profileID, host: host,
-                                                      port: port, denied: true) else { return .deny }
-        SupplyChainLog.shared.record(
-            "[firewall] ✗ deny tcp \(host):\(port) (\(profileID.uuidString.prefix(8)))")
-        BACEventEmitter.shared.emitDetached(
-            profileID: profileID, eventType: "egress.firewall",
-            eventData: ["action": .string("deny"), "proto": .string("tcp"),
-                        "host": .string(host), "port": .int(port), "layer": .string("proxy"),
-                        "rule": .of(policy.firstMatch(ip: nil, hostnames: [host], proto: .tcp, port: p16)?.text),
-                        "by_policy": .bool(true)])
-        return .deny
+        ProxyPolicy.egressVerdict(policy: guardrailsProvider()?.egressPolicy, profileID: profileID,
+                                  host: host, port: port, identity: binaryIdentity)
     }
 
     /// Run the workspace's OpenShell middleware chain for this request. Returns
@@ -585,107 +573,29 @@ final class HTTPMitmConnection: @unchecked Sendable {
     private func applyOpenShellMiddleware(_ request: Data, host: String, port: Int,
                                           method: String, path: String, spooled: Bool,
                                           tls: MitmServerStream) -> Data? {
-        guard let chain = guardrailsProvider()?.egressPolicy?.openShell?.middlewares(for: host),
-              !chain.isEmpty else { return request }
-        var out = request
         let fakes = swapper.entries(for: profileID).map(\.fake)
-        for mw in chain {
-            var failure = "middleware service unavailable"
-            if mw.isBuiltinRegex {
-                let outcome = spooled ? .failed("request_body_over_capacity")
-                    : OpenShellPolicy.regexMiddleware(Self.bodyPrefix(of: out) ?? Data(), keep: { v in
-                        fakes.contains(v) || Self.isSubscriptionPlaceholder(v) })
-                switch outcome {
-                case .unchanged: continue
-                case .rewritten(let redacted, let count):
-                    out = Self.replacingBody(of: out, with: redacted)
-                    BACEventEmitter.shared.emitDetached(
-                        profileID: profileID, eventType: "egress.middleware",
-                        eventData: ["middleware": .string(mw.kind), "entry": .string(mw.key), "host": .string(host),
-                                    "action": .string("redact"), "count": .int(count)])
-                    continue
-                case .failed(let why): failure = why
-                }
-            }
-            BACEventEmitter.shared.emitDetached(
-                profileID: profileID, eventType: "egress.middleware",
-                eventData: ["middleware": .string(mw.kind), "entry": .string(mw.key), "host": .string(host),
-                            "action": .string(mw.failOpen ? "skipped" : "deny"),
-                            "reason": .string(failure)])
-            if mw.failOpen { continue }
-            let reason = "middleware_failed: \(failure) (\(mw.name), \(mw.kind), fails closed)"
-            SupplyChainLog.shared.record("[firewall] ✗ deny \(method) \(host)\(path) — \(reason)")
-            let body = Self.openShellDeniedBody(policy: mw.key, reason: reason, method: method,
-                                                path: path, host: host, port: port)
-            var resp = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
-            resp += "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-            try? tls.write(Data(resp.utf8))
+        switch ProxyPolicy.middleware(request, policy: guardrailsProvider()?.egressPolicy, profileID: profileID,
+                                      host: host, port: port, method: method, path: path, spooled: spooled,
+                                      keep: { v in fakes.contains(v) || Self.isSubscriptionPlaceholder(v) }) {
+        case .forward(let out):
+            return out
+        case .answer(let resp):
+            try? tls.write(resp)
             return nil
         }
-        return out
     }
 
-    /// `request` with its body replaced and `Content-Length` set to match.
-    static func replacingBody(of request: Data, with body: Data) -> Data {
-        guard let sep = request.range(of: Data("\r\n\r\n".utf8)),
-              let head = String(data: request.subdata(in: request.startIndex..<sep.lowerBound), encoding: .isoLatin1)
-        else { return request }
-        var lines = head.components(separatedBy: "\r\n").filter {
-            let l = $0.lowercased()
-            return !l.hasPrefix("content-length:") && !l.hasPrefix("transfer-encoding:")
-        }
-        lines.append("Content-Length: \(body.count)")
-        var out = Data(lines.joined(separator: "\r\n").utf8)
-        out.append(Data("\r\n\r\n".utf8))
-        out.append(body)
-        return out
-    }
+    static func replacingBody(of request: Data, with body: Data) -> Data { ProxyPolicy.replacingBody(of: request, with: body) }
 
-    /// Request headers as a lowercased-name map (last value wins).
-    static func lowercasedHeaders(of request: Data) -> [String: String] {
-        guard let hdr = rawHeaderSection(of: request) else { return [:] }
-        var out: [String: String] = [:]
-        for line in hdr.components(separatedBy: "\r\n").dropFirst() {
-            guard let c = line.firstIndex(of: ":") else { continue }
-            out[line[..<c].trimmingCharacters(in: .whitespaces).lowercased()] =
-                line[line.index(after: c)...].trimmingCharacters(in: .whitespaces)
-        }
-        return out
-    }
+    static func lowercasedHeaders(of request: Data) -> [String: String] { ProxyPolicy.lowercasedHeaders(of: request) }
 
     /// The buffered body bytes of a request (nil when there are none).
-    /// Forward only a permessage-deflate offer without client context
-    /// takeover (`rewrite_websocket_extensions_for_permessage_deflate`).
     static func rewritingWebSocketExtensions(_ request: Data) -> Result<Data, OpenShellHTTP.Rejection> {
-        guard let sep = request.range(of: Data("\r\n\r\n".utf8)) else { return .success(request) }
-        let head = String(decoding: request.subdata(in: 0..<sep.lowerBound), as: UTF8.self)
-        var lines = head.components(separatedBy: "\r\n")
-        let values = lines.dropFirst().compactMap { line -> String? in
-            guard let c = line.firstIndex(of: ":"),
-                  line[..<c].trimmingCharacters(in: .whitespaces).lowercased() == "sec-websocket-extensions" else { return nil }
-            return String(line[line.index(after: c)...])
-        }
-        let offer: String?
-        switch OpenShellWebSocket.rewrittenExtensionOffer(values) {
-        case .success(let o): offer = o
-        case .failure(let e): return .failure(e)
-        }
-        lines = lines.filter { line in
-            guard let c = line.firstIndex(of: ":") else { return true }
-            return line[..<c].trimmingCharacters(in: .whitespaces).lowercased() != "sec-websocket-extensions"
-        }
-        if let offer { lines.append("Sec-WebSocket-Extensions: \(offer)") }
-        var out = Data(lines.joined(separator: "\r\n").utf8)
-        out.append(request.subdata(in: sep.lowerBound..<request.count))
-        return .success(out)
+        ProxyPolicy.rewritingWebSocketExtensions(request)
     }
 
-    /// Replace the request line's target (OpenShell `rewrite_request_line_target`).
     static func rewritingRequestTarget(_ request: Data, method: String, target: String, version: String) -> Data {
-        guard let eol = request.range(of: Data("\r\n".utf8)) else { return request }
-        var out = Data("\(method) \(target) \(version)".utf8)
-        out.append(request.subdata(in: eol.lowerBound..<request.count))
-        return out
+        ProxyPolicy.rewritingRequestTarget(request, method: method, target: target, version: version)
     }
 
     /// Destination check for this connection's upstream (once per
@@ -717,8 +627,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
 
     /// OpenShell's CONNECT denial for a destination that failed validation.
     private func destinationDeniedResponse(host: String, port: Int, reason: String) -> String {
-        let body = "{\"error\":\"destination_denied\",\"detail\":\(Self.jsonString(reason)),\"host\":\(Self.jsonString(host)),\"port\":\(port)}"
-        return "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        ProxyPolicy.destinationDenied(host: host, port: port, reason: reason)
     }
 
     /// Answer a request refused before any policy ran (OpenShell's framing
@@ -740,62 +649,20 @@ final class HTTPMitmConnection: @unchecked Sendable {
 
     private func rejectBeforePolicy(tls: MitmServerStream, status: Int, error: String, detail: String,
                                     host: String, port: Int, method: String? = nil, path: String? = nil) {
-        SupplyChainLog.shared.record(
-            "[firewall] ✗ deny \(host):\(port) — \(detail) (\(profileID.uuidString.prefix(8)))")
-        var data: [String: AnyJSON] = [
-            "action": .string("deny"), "layer": .string("l7"), "proto": .string("tcp"),
-            "host": .string(host), "port": .int(port), "reason": .string(detail), "scheme": .string(flowScheme),
-        ]
-        if let method { data["method"] = .string(method) }
-        if let path { data["path"] = .string(path) }
-        BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall", eventData: data)
-        let body = "{\"error\":\"\(error)\",\"detail\":\(Self.jsonString(detail)),\"layer\":\"l7\"}"
-        let reason = status == 403 ? "Forbidden" : "Bad Request"
-        let resp = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: application/json\r\n"
-            + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-        try? tls.write(Data(resp.utf8))
+        try? tls.write(ProxyPolicy.beforePolicyAnswer(status: status, error: error, detail: detail,
+                                                      host: host, port: port, method: method, path: path,
+                                                      profileID: profileID, scheme: flowScheme))
     }
 
-    private static func jsonString(_ s: String) -> String {
-        (try? String(data: JSONSerialization.data(withJSONObject: [s]), encoding: .utf8))
-            .map { String($0.dropFirst().dropLast()) } ?? "\"\""
-    }
+    static func bodyPrefix(of request: Data) -> Data? { ProxyPolicy.bodyPrefix(of: request) }
 
-    static func bodyPrefix(of request: Data) -> Data? {
-        guard let sep = request.range(of: Data("\r\n\r\n".utf8)) else { return nil }
-        let body = request.subdata(in: sep.upperBound..<request.endIndex)
-        return body.isEmpty ? nil : body
-    }
+    static func isSubscriptionPlaceholder(_ value: String) -> Bool { ProxyPolicy.isSubscriptionPlaceholder(value) }
 
-    /// Whether `value` is a host-minted subscription placeholder (Claude /
-    /// Codex / Grok / Kimi bogus keys the transforms replace with the real
-    /// OAuth credential) — Bromure's own, never an unmanaged secret.
-    static func isSubscriptionPlaceholder(_ value: String) -> Bool {
-        if let (store, _) = claudeSubscriptionProvider?(), store.profileForBogusKey(value) != nil { return true }
-        if codexSubscriptionProvider?()?.0.profileForBogusKey(value) != nil { return true }
-        if grokSubscriptionProvider?()?.0.profileForBogusKey(value) != nil { return true }
-        if kimiSubscriptionProvider?()?.0.profileForBogusKey(value) != nil { return true }
-        if nousSubscriptionProvider?()?.0.profileForBogusKey(value) != nil { return true }
-        return false
-    }
-
-    /// OpenShell's L7 denial body (`error: policy_denied`, same keys as its
-    /// REST inspector), so tooling and agents built for OpenShell parse it.
     static func openShellDeniedBody(policy: String?, reason: String, method: String,
                                     path: String, host: String, port: Int,
                                     advisor: Bool = false) -> String {
-        var obj: [String: Any] = [
-            "error": "policy_denied", "policy": policy ?? "", "rule": "\(method) \(path)",
-            "detail": reason, "layer": "l7", "protocol": "rest", "method": method,
-            "path": path, "host": host, "port": port,
-            "rule_missing": ["type": "rest_allow", "layer": "l7", "method": method,
-                             "path": path, "host": host, "port": port] as [String: Any],
-        ]
-        // OpenShell adds the advisor's next steps while it's enabled.
-        obj["next_steps"] = advisor ? OpenShellAdvisor.nextSteps : []
-        if advisor { obj["agent_guidance"] = OpenShellAdvisor.agentGuidance }
-        let data = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data()
-        return String(decoding: data, as: UTF8.self)
+        ProxyPolicy.openShellDeniedBody(policy: policy, reason: reason, method: method, path: path,
+                                        host: host, port: port, advisor: advisor)
     }
 
     /// Transparent-interception entry point. The flow arrives already TCP-
@@ -868,7 +735,10 @@ final class HTTPMitmConnection: @unchecked Sendable {
         //    Under an OpenShell policy the read is strict (OpenShell's framing
         //    rules), the request's authority must name this tunnel's endpoint,
         //    and an inspected route forwards the canonical request-target.
-        let openShellMode = guardrailsProvider()?.egressPolicy?.openShell
+        // One snapshot of the policy for the read and the head checks: a policy
+        // applied mid-read must not judge a lenient read as an OpenShell one.
+        let headPolicy = guardrailsProvider()?.egressPolicy
+        let openShellMode = headPolicy?.openShell
         var (guestRequest, bodyFile): (Data, URL?)
         do {
             (guestRequest, bodyFile) = try readRequestSpooling(
@@ -878,35 +748,13 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                host: host, port: port)
             return
         }
-        if let openShell = openShellMode,
-           let sep = guestRequest.range(of: Data("\r\n\r\n".utf8)),
-           let head = try? OpenShellHTTP.parseHead(guestRequest.subdata(in: 0..<sep.upperBound)) {
-            guard OpenShellHTTP.authorityMatchesEndpoint(head, host: host, port: UInt16(truncatingIfNeeded: port),
-                                                         transportDefaultPort: cleartext ? 80 : 443) else {
-                if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
-                rejectBeforePolicy(tls: tls, status: 403, error: "request_authority_mismatch",
-                                   detail: "HTTP request authority does not match the authorized tunnel endpoint",
-                                   host: host, port: port, method: head.method, path: head.target)
-                return
-            }
-            // An upgrade the inspected route can't follow (h2c anywhere; any
-            // Upgrade on JSON-RPC / MCP / GraphQL) is refused whatever the
-            // enforcement mode — after it, no rule would see the traffic.
-            if let detail = openShell.unsupportedUpgradeDetail(
-                host: host, port: UInt16(truncatingIfNeeded: port), target: head.target,
-                headerBlock: head.headerString, identity: binaryIdentity,
-                enforceBinaries: guardrailsProvider()?.egressPolicy?.enforceBinaries ?? false) {
-                if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
-                rejectBeforePolicy(tls: tls, status: 403, error: "unsupported_l7_protocol", detail: detail,
-                                   host: host, port: port, method: head.method, path: head.target)
-                return
-            }
-            if let canonical = openShell.canonicalRequestTarget(host: host, port: UInt16(truncatingIfNeeded: port),
-                                                                target: head.target),
-               canonical != head.target {
-                guestRequest = Self.rewritingRequestTarget(guestRequest, method: head.method,
-                                                           target: canonical, version: head.version)
-            }
+        if let answer = ProxyPolicy.openShellHeadAnswer(&guestRequest, policy: headPolicy,
+                                                        profileID: profileID, host: host, port: port,
+                                                        cleartext: cleartext, scheme: flowScheme,
+                                                        identity: binaryIdentity) {
+            if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
+            try? tls.write(answer)
+            return
         }
         // Transparent flows reach here without a CONNECT: validate the
         // destination the upstream leg will dial (no-op if already done).
@@ -929,19 +777,10 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // `http://policy.local` — the OpenShell policy advisor's agent API,
         // answered here and never forwarded.
         if host.lowercased() == OpenShellAdvisor.host {
-            let body = Self.bodyPrefix(of: guestRequest) ?? Data()
-            let pid = profileID
             let provider = guardrailsProvider
-            let (status, type, payload) = await OpenShellAdvisor.shared.handle(
-                profileID: pid, method: reqMethod, target: reqPath, body: body,
-                policyReloaded: { key in
-                    provider()?.egressPolicy?.openShell?.networkPolicies.contains { $0.key == key } ?? false
-                })
-            var resp = "HTTP/1.1 \(status) \(HTTPMitmConnection.reasonPhrase(status))\r\n"
-            resp += "Content-Type: \(type)\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
-            var out = Data(resp.utf8)
-            out.append(payload)
-            try? tls.write(out)
+            let answer = await ProxyPolicy.advisorAnswer(profileID: profileID, method: reqMethod, path: reqPath,
+                                                         request: guestRequest, policy: { provider()?.egressPolicy })
+            try? tls.write(answer)
             return
         }
 
@@ -949,34 +788,12 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // endpoints). An `audit` endpoint logs the violation and forwards; an
         // `enforce` one answers OpenShell's `policy_denied` 403 so agents that
         // know OpenShell read it the same way.
-        if let openShell = guardrailsProvider()?.egressPolicy?.openShell,
-           case .violation(let reason, let rule, let enforced) = openShell.evaluateRequest(
-               host: host, port: UInt16(truncatingIfNeeded: port), method: reqMethod, target: reqPath,
-               headers: Self.lowercasedHeaders(of: guestRequest),
-               // A body spooled to disk is past every inspector's size limit.
-               body: Self.bodyPrefix(of: guestRequest), bodyComplete: bodyFile == nil,
-               identity: binaryIdentity,
-               enforceBinaries: guardrailsProvider()?.egressPolicy?.enforceBinaries ?? false) {
-            SupplyChainLog.shared.record(
-                "[firewall] \(enforced ? "✗ deny" : "⚠ audit") \(reqMethod) \(host)\(reqPath) — \(reason) (\(profileID.uuidString.prefix(8)))")
-            var data: [String: AnyJSON] = [
-                "action": .string(enforced ? "deny" : "audit"), "layer": .string("l7"),
-                "proto": .string("tcp"), "host": .string(host), "port": .int(port),
-                "method": .string(reqMethod), "path": .string(reqPath), "reason": .string(reason),
-                "scheme": .string(flowScheme),
-            ]
-            if let rule { data["rule"] = .string(rule) }
-            BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall",
-                                                eventData: data)
-            if enforced {
-                let body = Self.openShellDeniedBody(policy: rule, reason: reason, method: reqMethod,
-                                                    path: reqPath, host: host, port: port,
-                                                    advisor: OpenShellAdvisor.shared.modeProvider(profileID) != .off)
-                var resp = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
-                resp += "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-                try? tls.write(Data(resp.utf8))
-                return
-            }
+        if let answer = ProxyPolicy.requestRuleAnswer(
+            policy: guardrailsProvider()?.egressPolicy, profileID: profileID, host: host, port: port,
+            method: reqMethod, path: reqPath, request: guestRequest, bodyComplete: bodyFile == nil,
+            scheme: flowScheme, identity: binaryIdentity) {
+            try? tls.write(answer)
+            return
         }
 
         // OpenShell `network_middlewares` (after policy, before credentials —
@@ -993,65 +810,12 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // compromised agent in the VM can't bypass it; the agent gets a hard
         // 403 it can react to. AWS needs the action name from the request, so
         // we parse X-Amz-Target / the Action= body param only for AWS hosts.
-        if let guardrails = guardrailsProvider() {
-            var amzTarget: String?
-            var formAction: String?
-            if guardrails.aws != .off, GuardrailsConfig.isAWSHost(host) {
-                let headerText: String
-                var bodyPrefix = ""
-                if let sep = request.range(of: Data("\r\n\r\n".utf8)) {
-                    headerText = String(decoding: request[request.startIndex..<sep.lowerBound], as: UTF8.self)
-                    let bEnd = request.index(sep.upperBound, offsetBy: 4096, limitedBy: request.endIndex) ?? request.endIndex
-                    bodyPrefix = String(decoding: request[sep.upperBound..<bEnd], as: UTF8.self)
-                } else {
-                    headerText = String(decoding: request, as: UTF8.self)
-                }
-                amzTarget = Self.headerValue("x-amz-target", inHeaderSection: headerText)
-                formAction = amzTarget == nil ? Self.formActionValue(bodyPrefix) : nil
-            }
-            // ClickHouse carries the verb in the SQL — pull it from the URL
-            // `query=` param and/or the request body (param leads, since
-            // `POST /?query=INSERT…` puts the statement there and data in body).
-            var dbQuery: String?
-            if guardrails.dbNeedsQuery(host: host) {
-                var sql = Self.urlQueryParam("query", inPath: reqPath) ?? ""
-                if let sep = request.range(of: Data("\r\n\r\n".utf8)) {
-                    let bEnd = request.index(sep.upperBound, offsetBy: 8192, limitedBy: request.endIndex) ?? request.endIndex
-                    let body = String(decoding: request[sep.upperBound..<bEnd], as: UTF8.self)
-                    if !body.isEmpty { sql += (sql.isEmpty ? "" : "\n") + body }
-                }
-                dbQuery = sql
-            }
-            // Use the async variant so `.promptOnWrite` mode can ask
-            // the user before a sync block fires. Modes that decide
-            // synchronously (off / destructive / readOnly) short-
-            // circuit inside denyAsync and return immediately.
-            if let denial = await guardrails.denyAsync(
-                host: host, method: reqMethod, path: reqPath,
-                amzTarget: amzTarget, formAction: formAction,
-                dbQuery: dbQuery,
-                broker: guardrailsBroker,
-                profileID: profileID) {
-                // Structured event → the Security Timeline window. A `web`
-                // method rule is the egress firewall's decision, recorded under
-                // the Firewall engine — not Guardrails (B39).
-                let (eventType, data) = Self.denialEvent(denial, host: host, port: port,
-                                                         method: reqMethod, path: reqPath)
-                if denial.isFirewall {
-                    SupplyChainLog.shared.record(
-                        "[firewall] ✗ deny web \(reqMethod) \(host)\(reqPath) (\(profileID.uuidString.prefix(8)))")
-                } else {
-                    FileHandle.standardError.write(Data(
-                        "[mitm] Guardrails blocked \(reqMethod) \(host)\(reqPath) — \(denial.reason)\n".utf8))
-                }
-                BACEventEmitter.shared.emitDetached(
-                    profileID: profileID, eventType: eventType, eventData: data)
-                var resp = "HTTP/1.1 403 Forbidden\r\nContent-Type: \(denial.contentType)\r\n"
-                if let t = denial.amzErrorType { resp += "x-amzn-ErrorType: \(t)\r\n" }
-                resp += "Content-Length: \(denial.body.utf8.count)\r\nConnection: close\r\n\r\n\(denial.body)"
-                try? tls.write(Data(resp.utf8))
-                return
-            }
+        if let guardrails = guardrailsProvider(),
+           let answer = await ProxyPolicy.guardrailsAnswer(request, guardrails: guardrails, host: host, port: port,
+                                                           method: reqMethod, path: reqPath,
+                                                           broker: guardrailsBroker, profileID: profileID) {
+            try? tls.write(answer)
+            return
         }
 
         let isDiscovery = reqPath.hasPrefix("/.well-known/oauth-authorization-server")
@@ -1108,38 +872,10 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // trace store records these as `LeakEntry` values so the user
         // sees exactly which secrets escaped the swap pipeline.
         var leaks = swapper.detectLeaks(in: request, profileID: profileID)
-        // Drop false-positive "leaks" for our own bogus subscription tokens:
-        // they're host-minted placeholders the transforms below rewrite to the
-        // real credential — never a real secret escaping the VM.
-        if let hdr = Self.rawHeaderSection(of: request) {
-            // Claude: bogus x-api-key on anthropic hosts.
-            if host == "api.anthropic.com" || host.hasSuffix(".anthropic.com"),
-               let provider = Self.claudeSubscriptionProvider, let (store, _) = provider(),
-               let apiKey = Self.headerValue("x-api-key", inHeaderSection: hdr),
-               store.profileForBogusKey(apiKey) != nil {
-                leaks = leaks.filter { $0.header.lowercased() != "x-api-key" }
-            }
-            // Claude with account features: its OAuth stand-in as Bearer.
-            if Self.isClaudeHost(host), let bearer = Self.bearerToken(inHeaderSection: hdr),
-               Self.isClaudeStandIn(bearer, profileID: profileID) {
-                leaks = leaks.filter { $0.header.lowercased() != "authorization" }
-            }
-            // Codex / Grok / Kimi: bogus Bearer on their backends.
-            let codexHost = host == "chatgpt.com" || host.hasSuffix(".chatgpt.com") || host == "api.openai.com"
-            let grokHost = host == "cli-chat-proxy.grok.com" || host.hasSuffix(".grok.com")
-                || host == "x.ai" || host.hasSuffix(".x.ai")
-            let kimiHost = KimiRegion.isSubscriptionHost(host)
-            let nousHost = NousRegion.isSubscriptionHost(host)
-            if codexHost || grokHost || kimiHost || nousHost, let bearer = Self.bearerToken(inHeaderSection: hdr) {
-                let codexBogus = Self.isCodexStandIn(bearer, profileID: profileID)
-                let grokBogus = grokHost && Self.isGrokStandIn(bearer, profileID: profileID)
-                let kimiBogus = kimiHost && Self.isKimiStandIn(bearer, profileID: profileID)
-                let nousBogus = nousHost && Self.isNousStandIn(bearer, profileID: profileID)
-                if codexBogus || grokBogus || kimiBogus || nousBogus {
-                    leaks = leaks.filter { $0.header.lowercased() != "authorization" }
-                }
-            }
-        }
+        // Drop false-positive "leaks" for our own bogus subscription tokens
+        // (SubscriptionAuthRewrite.filterStandInLeaks).
+        leaks = SubscriptionAuthRewrite.filterStandInLeaks(leaks, request: request, host: host,
+                                                           profileID: profileID)
 
         // Aho-Corasick scan over headers + body for any fake token
         // bound for a host outside the scope the fake was minted for.
@@ -1319,305 +1055,18 @@ final class HTTPMitmConnection: @unchecked Sendable {
             }
         }
 
-        // 5c. Claude subscription auth. In subscription mode the guest runs in
-        //     API-key mode with a *bogus* ANTHROPIC_API_KEY (so it never does
-        //     OAuth and never stores a real credential). Here we turn that into
-        //     a real subscription request: drop x-api-key, add Authorization:
-        //     Bearer <live access token> + the OAuth beta header. The token is
-        //     held only on the host, in a store shared by every session, and
-        //     the host owns its refresh — so one refresh serves all VMs.
-        //     `claudeSubStaleAccess` carries the injected token to the post-
-        //     relay 401 self-heal below.
-        var claudeSubStaleAccess: String? = nil
-        // 5c'. …and with account features on, the machine holds an OAuth
-        //     stand-in (ClaudeStandIn) and sends it as Bearer to Anthropic's
-        //     and Claude's hosts: a value swap for the live token.
-        if !insecure, Self.isClaudeHost(host),
-           let provider = Self.claudeSubscriptionProvider, let (_, refresher) = provider(),
-           let headerSection = Self.rawHeaderSection(of: swap.modified),
-           let bearer = Self.bearerToken(inHeaderSection: headerSection),
-           Self.isClaudeStandIn(bearer, profileID: profileID) {
-            do {
-                let access = try await refresher.accessToken(for: profileID)
-                swap.modified = Self.replaceAuthorizationBearer(rawRequest: swap.modified, token: access)
-                claudeSubStaleAccess = access
-                FileHandle.standardError.write(Data(
-                    "[mitm] swapped Claude OAuth stand-in for \(host)\(reqPath)\n".utf8))
-            } catch {
-                let rejected = (error as? ClaudeSubscriptionError)?.isRejection ?? false
-                let reply = rejected
-                    ? SignInCapture.response(status: 401, reason: "Unauthorized", json: [
-                        "type": "error",
-                        "error": ["type": "authentication_error",
-                                  "message": "Your Claude sign-in expired. Sign in again from Bromure (the workspace's sign-in card or Preferences → Models) — not with /login inside the VM."],
-                    ])
-                    : SignInCapture.response(status: 529, reason: "Overloaded", json: [
-                        "type": "error",
-                        "error": ["type": "overloaded_error",
-                                  "message": "Bromure couldn't renew the Claude sign-in just now; retrying."],
-                    ])
+        // 5c–5e′. Subscription auth: the agents' stand-ins swapped for the
+        //     host's live tokens, or answered here (SubscriptionAuthRewrite).
+        var subInjected = SubscriptionAuthRewrite.Injected()
+        if !insecure {
+            switch await SubscriptionAuthRewrite.apply(rawRequest: swap.modified, host: host, method: reqMethod,
+                                                       path: reqPath, profileID: profileID,
+                                                       spooledBody: bodyFile != nil) {
+            case .forward(let req, let injected):
+                swap.modified = req
+                subInjected = injected
+            case .answer(let reply):
                 if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
-                try tls.write(reply)
-                return
-            }
-        }
-        if !insecure,
-           host == "api.anthropic.com" || host.hasSuffix(".anthropic.com"),
-           let provider = Self.claudeSubscriptionProvider, let (store, refresher) = provider(),
-           let headerSection = Self.rawHeaderSection(of: swap.modified),
-           let apiKey = Self.headerValue("x-api-key", inHeaderSection: headerSection),
-           store.profileForBogusKey(apiKey) != nil {
-            do {
-                let access = try await refresher.accessToken(for: profileID)
-                swap.modified = Self.injectClaudeSubscriptionAuth(rawRequest: swap.modified, access: access)
-                claudeSubStaleAccess = access
-                Self.logTokenInjection("Claude subscription token", host: host, profileID: profileID)
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "[mitm] Claude subscription token unavailable for \(host): \(error)\n".utf8))
-                // Never forward the bogus key: Anthropic would answer "invalid
-                // x-api-key" and Claude Code would tell the user to /login —
-                // which, in the guest, would mint a separate grant inside the
-                // VM. Answer here instead: a transient failure (network, 5xx,
-                // 429) as a retryable 529 that Claude Code backs off and
-                // retries; a rejected grant as a 401 that says where to fix it.
-                let rejected = (error as? ClaudeSubscriptionError)?.isRejection ?? false
-                let reply = rejected
-                    ? SignInCapture.response(status: 401, reason: "Unauthorized", json: [
-                        "type": "error",
-                        "error": ["type": "authentication_error",
-                                  "message": "Your Claude sign-in expired. Sign in again from Bromure (the workspace's sign-in card or Preferences → Models) — not with /login inside the VM."],
-                    ])
-                    : SignInCapture.response(status: 529, reason: "Overloaded", json: [
-                        "type": "error",
-                        "error": ["type": "overloaded_error",
-                                  "message": "Bromure couldn't renew the Claude sign-in just now; retrying."],
-                    ])
-                if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
-                try tls.write(reply)
-                return
-            }
-        }
-
-        // 5d. Codex / ChatGPT subscription auth. The guest's ~/.codex/auth.json
-        //     holds a *bogus* far-future-exp JWT (so it never refreshes); on the
-        //     ChatGPT backend it sends that as `Authorization: Bearer`. Swap it
-        //     for the live real access token from the host store, which the host
-        //     refreshes. Distinct from the Claude path (x-api-key → Bearer):
-        //     here the guest already sends a Bearer, so it's a value swap.
-        var codexSubStaleAccess: String? = nil
-        if !insecure,
-           host == "chatgpt.com" || host.hasSuffix(".chatgpt.com") || host == "api.openai.com",
-           let provider = Self.codexSubscriptionProvider, let (_, refresher) = provider(),
-           let headerSection = Self.rawHeaderSection(of: swap.modified),
-           let bearer = Self.bearerToken(inHeaderSection: headerSection),
-           Self.isCodexStandIn(bearer, profileID: profileID) {
-            do {
-                let access = try await refresher.accessToken(for: profileID)
-                swap.modified = Self.replaceAuthorizationBearer(rawRequest: swap.modified, token: access)
-                codexSubStaleAccess = access
-                Self.logTokenInjection("Codex subscription token", host: host, profileID: profileID)
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "[mitm] Codex subscription token unavailable for \(host): \(error)\n".utf8))
-                // Never forward the stand-in (or a dead token): answer here.
-                // A rejected / flagged login → a 401 that says where to sign
-                // in (Codex then prints its "sign in again" banner, which the
-                // session turns into a sign-in card); a transient failure → a
-                // retryable 503.
-                let rejected = (error as? CodexSubscriptionError)?.isRejection ?? false
-                let reply = rejected
-                    ? SignInCapture.response(status: 401, reason: "Unauthorized",
-                                             json: CodexSignInExpired.apiErrorJSON)
-                    : SignInCapture.response(status: 503, reason: "Service Unavailable", json: [
-                        "error": ["message": "Bromure couldn't renew the ChatGPT sign-in just now; retrying.",
-                                  "type": "server_error"] as [String: Any],
-                    ])
-                if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
-                try tls.write(reply)
-                return
-            }
-        }
-
-        // 5e. Grok (xAI) subscription auth. The guest's ~/.grok/auth.json holds
-        //     a bogus OIDC token with a far-future expiry (so it never
-        //     refreshes); on the chat proxy it sends that as Bearer. Swap it for
-        //     the live real access token from the host store, which the host
-        //     refreshes against auth.x.ai.
-        var grokSubStaleAccess: String? = nil
-        if !insecure,
-           host == "cli-chat-proxy.grok.com" || host.hasSuffix(".grok.com")
-            || host == "x.ai" || host.hasSuffix(".x.ai"),
-           let provider = Self.grokSubscriptionProvider, let (_, refresher) = provider(),
-           let headerSection = Self.rawHeaderSection(of: swap.modified),
-           let bearer = Self.bearerToken(inHeaderSection: headerSection),
-           Self.isGrokStandIn(bearer, profileID: profileID) {
-            do {
-                let access = try await refresher.accessToken(for: profileID)
-                swap.modified = Self.replaceAuthorizationBearer(rawRequest: swap.modified, token: access)
-                grokSubStaleAccess = access
-                Self.logTokenInjection("Grok subscription token", host: host, profileID: profileID)
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "[mitm] Grok subscription token unavailable for \(host): \(error)\n".utf8))
-                // Never forward the stand-in (or a dead token): a rejected /
-                // flagged login → a 401 that says where to sign in; a
-                // transient failure → a retryable 503.
-                let rejected = (error as? GrokSubscriptionError)?.isRejection ?? false
-                if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
-                try tls.write(Self.subscriptionUnavailableReply(provider: "Grok", rejected: rejected))
-                return
-            }
-        }
-
-        // 5f. Kimi (Moonshot) subscription auth. The guest's
-        //     ~/.kimi-code/credentials/<name>.json holds a bogus OAuth token
-        //     with a far-future expiry (so the CLI never refreshes); it sends
-        //     that as Bearer to api.kimi.ai/coding/v1. Swap it for the live
-        //     real access token from the host store, which the host refreshes
-        //     against auth.kimi.ai (the international region; see KimiRegion).
-        var kimiSubStaleAccess: String? = nil
-        if !insecure,
-           KimiRegion.isSubscriptionHost(host),
-           let provider = Self.kimiSubscriptionProvider, let (_, refresher) = provider(),
-           let headerSection = Self.rawHeaderSection(of: swap.modified),
-           let bearer = Self.bearerToken(inHeaderSection: headerSection),
-           Self.isKimiStandIn(bearer, profileID: profileID) {
-            do {
-                let access = try await refresher.accessToken(for: profileID)
-                swap.modified = Self.replaceAuthorizationBearer(rawRequest: swap.modified, token: access)
-                kimiSubStaleAccess = access
-                Self.logTokenInjection("Kimi subscription token", host: host, profileID: profileID)
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "[mitm] Kimi subscription token unavailable for \(host): \(error)\n".utf8))
-                let rejected = (error as? KimiSubscriptionError)?.isRejection ?? false
-                if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
-                try tls.write(Self.subscriptionUnavailableReply(provider: "Kimi", rejected: rejected))
-                return
-            }
-        }
-
-        // 5g. Nous Portal (Hermes Agent) subscription auth: the guest's
-        //     ~/.hermes/auth.json holds a stand-in invoke JWT (far-future
-        //     exp, so Hermes never refreshes); swap it for the live token on
-        //     the inference hosts, and on the Portal for the account read
-        //     alone (exact names and paths: NousRegion.isSubscriptionRequest).
-        var nousSubStaleAccess: String? = nil
-        if !insecure,
-           NousRegion.isSubscriptionRequest(host: host, method: reqMethod, path: reqPath),
-           let provider = Self.nousSubscriptionProvider, let (_, refresher) = provider(),
-           let headerSection = Self.rawHeaderSection(of: swap.modified),
-           let bearer = Self.bearerToken(inHeaderSection: headerSection),
-           Self.isNousStandIn(bearer, profileID: profileID) {
-            do {
-                let access = try await refresher.accessToken(for: profileID)
-                swap.modified = Self.replaceAuthorizationBearer(rawRequest: swap.modified, token: access)
-                nousSubStaleAccess = access
-                Self.logTokenInjection("Nous Portal subscription token", host: host, profileID: profileID)
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "[mitm] Nous Portal subscription token unavailable for \(host): \(error)\n".utf8))
-                let rejected = (error as? NousSubscriptionError)?.isRejection ?? false
-                if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
-                try tls.write(Self.subscriptionUnavailableReply(provider: "Nous Portal", rejected: rejected))
-                return
-            }
-        }
-
-        // 5f′. Kimi stand-in refresh. The guest's credential file holds a
-        //     bogus refresh token it is never meant to use — but kimi 2.0.x
-        //     FORCES a refresh (`ensureFresh({force:true})`) the moment its
-        //     managed-models provisioning call gets a 401, and a refresh that
-        //     auth.kimi.ai rejects is persisted as a revoked tombstone (empty
-        //     access token): the CLI reports "requires login" from then on,
-        //     until the next re-seed. So when the guest POSTs
-        //     `grant_type=refresh_token` with ANY of our stand-ins (an older
-        //     one too: a machine resumed across an app restart or a host-side
-        //     rotation still holds it), answer it here: refresh the REAL
-        //     credential host-side (forced, rate-limited) and hand back fresh
-        //     stand-ins minted from the current real record. The real refresh
-        //     token never enters the VM; a genuine (non-stand-in) refresh —
-        //     e.g. the registration VM's own login — passes through untouched.
-        //
-        // 5e″. Grok stand-in refresh, the same way: Grok refreshes when xAI
-        //     turns a request down (a 401 — which an unrecognised stand-in
-        //     used to cause after an app restart), and its stand-in refresh
-        //     token sent on to auth.x.ai was rejected: Grok logged out.
-        if !insecure, bodyFile == nil,
-           let reply = await Self.answerStandInRefresh(host: host, method: reqMethod, path: reqPath,
-                                                       rawRequest: swap.modified, profileID: profileID) {
-            try tls.write(reply)
-            return
-        }
-
-        // 5c''. Claude stand-in refresh: answered here with the stand-in
-        //     again (the host keeps the real login fresh), never sent on.
-        if !insecure, bodyFile == nil, reqMethod.uppercased() == "POST",
-           Self.isClaudeHost(host), reqPath.hasPrefix("/v1/oauth/token"),
-           let provider = Self.claudeSubscriptionProvider, let (store, refresher) = provider(),
-           store.record(for: profileID) != nil,
-           let bodyStart = swap.modified.range(of: Data("\r\n\r\n".utf8)) {
-            let body = swap.modified.subdata(in: bodyStart.upperBound..<swap.modified.count)
-            let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-            let form = "?" + String(decoding: body, as: UTF8.self)
-            let grant = (json?["grant_type"] as? String) ?? Self.urlQueryParam("grant_type", inPath: form)
-            let sent = (json?["refresh_token"] as? String) ?? Self.urlQueryParam("refresh_token", inPath: form)
-            if grant == "refresh_token", let sent, ClaudeStandIn.isRefresh(sent) {
-                let reply: Data
-                do {
-                    _ = try await refresher.accessToken(for: profileID)
-                    reply = SignInCapture.response(status: 200, reason: "OK",
-                                                   json: ClaudeStandIn.refreshAnswer(ClaudeStandIn.mint(profileID: profileID)))
-                    FileHandle.standardError.write(Data(
-                        "[mitm] answered Claude stand-in refresh for \(profileID.uuidString.prefix(8))\n".utf8))
-                } catch {
-                    reply = SignInCapture.response(status: 400, reason: "Bad Request", json: [
-                        "error": "invalid_grant",
-                        "error_description": "Bromure could not refresh the Claude subscription on the host: \(error)",
-                    ])
-                }
-                try tls.write(reply)
-                return
-            }
-        }
-
-        // 5e'. Codex stand-in refresh. Codex refreshes when OpenAI turns its
-        //     token down (a 401) — which a stand-in the proxy didn't swap
-        //     used to cause — and a stand-in refresh token sent on to OpenAI
-        //     came back "Your access token could not be refreshed. Please
-        //     log out and sign in again." Answered here instead, like Kimi's:
-        //     the host refreshes the real login and Codex gets fresh stand-ins.
-        if !insecure, bodyFile == nil, reqMethod.uppercased() == "POST",
-           host == "auth.openai.com", reqPath.hasPrefix("/oauth/token"),
-           let provider = Self.codexSubscriptionProvider, let (store, refresher) = provider(),
-           store.record(for: profileID) != nil,
-           let bodyStart = swap.modified.range(of: Data("\r\n\r\n".utf8)) {
-            let body = swap.modified.subdata(in: bodyStart.upperBound..<swap.modified.count)
-            let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-            let form = "?" + String(decoding: body, as: UTF8.self)
-            let grant = (json?["grant_type"] as? String) ?? Self.urlQueryParam("grant_type", inPath: form)
-            let sent = (json?["refresh_token"] as? String) ?? Self.urlQueryParam("refresh_token", inPath: form)
-            if grant == "refresh_token", let sent, SubscriptionFakeMint.isCodexRefreshFake(sent) {
-                let reply: Data
-                do {
-                    // Codex only refreshes after OpenAI turned it down: refresh
-                    // the REAL login for real (not just "it isn't expired yet"),
-                    // and fail honestly when the login is dead.
-                    let refreshedNow = try await refresher.refreshForStandIn(for: profileID)
-                    guard let fresh = store.record(for: profileID),
-                          let standIn = CodexStandIn.mint(fresh, profileID: profileID)
-                    else { throw CodexSubscriptionError.noCredential }
-                    store.registerBogusKey(standIn.access, for: profileID)
-                    reply = SignInCapture.response(status: 200, reason: "OK", json: CodexStandIn.refreshAnswer(standIn))
-                    FileHandle.standardError.write(Data(
-                        "[mitm] answered Codex stand-in refresh for \(profileID.uuidString.prefix(8)) (\(refreshedNow ? "host refreshed the real credential" : "real credential refreshed moments ago; reused"))\n".utf8))
-                } catch {
-                    reply = SignInCapture.response(status: 401, reason: "Unauthorized",
-                                                   json: CodexSignInExpired.refreshRejectedJSON(error))
-                    FileHandle.standardError.write(Data(
-                        "[mitm] Codex stand-in refresh for \(profileID.uuidString.prefix(8)) failed host-side: \(error)\n".utf8))
-                }
                 try tls.write(reply)
                 return
             }
@@ -1692,8 +1141,8 @@ final class HTTPMitmConnection: @unchecked Sendable {
         //     that rides on WS instead of plain HTTP/SSE.
         if isWebSocketUpgrade(rawRequest: swap.modified) {
             // A package registry speaks no WebSocket: an upgrade to one
-            // would skip the supply-chain checks below (OSV, the age hold,
-            // the install-script strip) and relay its reply as it is.
+            // would skip the supply-chain checks below (Depi, OSV, the age
+            // hold, the install-script strip) and relay its reply as it is.
             let (upgradeMethod, upgradePath) = Self.parseRequestLine(swap.modified)
             if SupplyChainRegistry.isRegistryRequest(host: host, path: upgradePath) {
                 SupplyChainLog.shared.record("[supply-chain] ✗ WebSocket upgrade to \(host)\(upgradePath) refused (a package registry)")
@@ -1727,92 +1176,27 @@ final class HTTPMitmConnection: @unchecked Sendable {
             // is judged before it's forwarded (`WEBSOCKET_TEXT` rules, or
             // GraphQL operation policy), and permessage-deflate is only
             // offered upstream without client context takeover.
-            var upgradeRequest = swap.modified
+            var upgradeRequest: Data
             var messagePolicy: ((String) -> OpenShellWebSocket.MessageVerdict)?
             var messageTransform: ((String) -> OpenShellWebSocket.MessageTransform)?
-            let wsChain = guardrailsProvider()?.egressPolicy?.openShell?.middlewares(for: host) ?? []
-            if let mw = wsChain.first(where: { !$0.isBuiltinRegex && !$0.failOpen }) {
-                // An external middleware can't be reached, and this one fails
-                // closed: refuse the session (OpenShell's preflight failure).
-                rejectBeforePolicy(tls: tls, status: 403, error: "middleware_failed",
-                                   detail: "middleware \(mw.name) (\(mw.kind)) is unavailable and fails closed",
-                                   host: host, port: port)
+            var binaryPolicy: (() -> OpenShellWebSocket.MessageVerdict)?
+            switch ProxyPolicy.webSocketPlan(swap.modified, policy: guardrailsProvider()?.egressPolicy,
+                                             entries: swapper.entries(for: profileID), host: host, port: port,
+                                             reqPath: reqPath, identity: binaryIdentity) {
+            case .reject(let status, let error, let detail):
+                rejectBeforePolicy(tls: tls, status: status, error: error, detail: detail, host: host, port: port)
                 return
+            case .go(let ws):
+                upgradeRequest = ws.request
+                messagePolicy = ws.messagePolicy
+                messageTransform = ws.messageTransform
+                binaryPolicy = ws.binaryPolicy
             }
-            if wsChain.contains(where: \.isBuiltinRegex) {
-                let fakes = swapper.entries(for: profileID).map(\.fake)
-                let regexFailOpen = wsChain.first(where: \.isBuiltinRegex)?.failOpen ?? false
-                messageTransform = { text in
-                    switch OpenShellPolicy.regexMiddleware(Data(text.utf8), keep: { v in
-                        fakes.contains(v) || Self.isSubscriptionPlaceholder(v) }) {
-                    case .unchanged: return .unchanged
-                    case .rewritten(let d, _): return .replaced(String(decoding: d, as: UTF8.self))
-                    case .failed(let why): return .failed(why, failOpen: regexFailOpen)
-                    }
-                }
-            }
-            // `websocket_credential_rewrite`: OpenShell credential placeholders
-            // in client text messages are resolved (after the middleware, so
-            // a redactor never sees the real secret), for the credentials
-            // scoped to this host only.
-            if guardrailsProvider()?.egressPolicy?.openShell?
-                .credentialRewrite(host: host, port: UInt16(truncatingIfNeeded: port), target: reqPath).websocket == true {
-                let wsPath = OpenShellPolicy.canonicalPath(ofTarget: reqPath)
-                let placeholders = swapper.entries(for: profileID).filter { e in
-                    e.fake.hasPrefix(TokenSwapper.openShellPlaceholderPrefix)
-                        && (e.host.map { $0.isEmpty || TokenSwapper.hostMatchesScope(host: host, port: port, scope: $0) } ?? true)
-                        && (e.paths.isEmpty || wsPath.map { p in
-                            e.paths.contains { OpenShellPolicy.pathSelector($0, matches: p) } } ?? false)
-                }
-                if !placeholders.isEmpty {
-                    let before = messageTransform
-                    messageTransform = { text in
-                        var current = text
-                        var changed = false
-                        switch before?(text) ?? .unchanged {
-                        case .unchanged: break
-                        case .replaced(let t): current = t; changed = true
-                        case .failed(let why, let failOpen): return .failed(why, failOpen: failOpen)
-                        }
-                        for e in placeholders where current.contains(e.fake) {
-                            current = current.replacingOccurrences(of: e.fake, with: e.real)
-                            changed = true
-                        }
-                        return changed ? .replaced(current) : .unchanged
-                    }
-                }
-            }
-            let routesWS = guardrailsProvider()?.egressPolicy?.openShell?
-                .routesToWebSocket(host: host, port: UInt16(truncatingIfNeeded: port), target: reqPath) ?? false
-            if routesWS || messageTransform != nil {
-                switch Self.rewritingWebSocketExtensions(upgradeRequest) {
-                case .success(let rewritten): upgradeRequest = rewritten
-                case .failure(let rejection):
-                    rejectBeforePolicy(tls: tls, status: 400, error: "invalid_http_request", detail: rejection.reason,
-                                       host: host, port: port)
-                    return
-                }
-                let enforce = guardrailsProvider()?.egressPolicy?.enforceBinaries ?? false
-                let identity = binaryIdentity
-                if let openShell = guardrailsProvider()?.egressPolicy?.openShell, routesWS { messagePolicy = { text in
-                    openShell.websocketMessageDecision(host: host, port: UInt16(truncatingIfNeeded: port), target: reqPath,
-                                                       text: text, identity: identity, enforceBinaries: enforce)
-                } }
-                if messagePolicy == nil { messagePolicy = { _ in .allow } }
-            }
-            let pid = profileID
-            let wsPath = reqPath
-            let wsScheme = flowScheme == "http" ? "ws" : "wss"
-            let onViolation: @Sendable (String, Bool) -> Void = { reason, enforced in
-                SupplyChainLog.shared.record(
-                    "[firewall] \(enforced ? "✗ deny" : "⚠ audit") WEBSOCKET_TEXT \(host)\(wsPath) — \(reason) (\(pid.uuidString.prefix(8)))")
-                BACEventEmitter.shared.emitDetached(profileID: pid, eventType: "egress.firewall", eventData: [
-                    "action": .string(enforced ? "deny" : "audit"), "layer": .string("l7"),
-                    "proto": .string("tcp"), "host": .string(host), "port": .int(port),
-                    "method": .string("WEBSOCKET_TEXT"), "path": .string(wsPath), "reason": .string(reason),
-                    "scheme": .string(wsScheme),
-                ])
-            }
+            let onViolation = ProxyPolicy.webSocketViolation(profileID: profileID, host: host, port: port, path: reqPath,
+                                                             scheme: flowScheme == "http" ? "ws" : "wss")
+            let onBinaryViolation = ProxyPolicy.webSocketViolation(profileID: profileID, host: host, port: port, path: reqPath,
+                                                                   scheme: flowScheme == "http" ? "ws" : "wss",
+                                                                   method: "WEBSOCKET_BINARY")
             // PII protection / prompt-injection detection on a model
             // provider's socket (Codex's Responses WebSocket): frame-level
             // relay instead of the opaque pump. nil → opaque pump.
@@ -1842,6 +1226,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 messagePolicy: messagePolicy,
                 messageTransform: messageTransform,
                 onViolation: onViolation,
+                binaryPolicy: binaryPolicy.map { ProxyPolicy.reportingBinary($0, onBinaryViolation) },
                 contentGuard: contentGuard,
                 squelchLearnFor: squelchOnPump ? profileID : nil,
                 onUpstreamMessage: realtimeTap.map { tap in
@@ -1849,11 +1234,9 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 })
             // Codex's Responses WebSocket turned the injected token down:
             // same self-heal / dead-login detection as the HTTP path below.
-            if let stale = codexSubStaleAccess, result.statusCode == 401,
-               let provider = Self.codexSubscriptionProvider, let (_, refresher) = provider() {
-                let pid = profileID
-                let invalidated = CodexSignInExpired.isInvalidation(result.handshakeResponse)
-                Task { await refresher.noteUnauthorized(stale: stale, for: pid, invalidated: invalidated) }
+            if result.statusCode == 401 {
+                SubscriptionAuthRewrite.noteUnauthorized(.init(codex: subInjected.codex),
+                                                         response: result.handshakeResponse, profileID: profileID)
             }
             let elapsed = Date().timeIntervalSince(t0) * 1000
             let streamedAny = realtimeTap?.streamedAnyEvents ?? false
@@ -2038,7 +1421,20 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // layers (age gate, OSV, script-strip) still apply on top —
         // Depi replaces socket.dev, not the local policy.
         var depiRouted = false
-        if let p = scPolicy, p.depiActive, DepiRegistry.shouldRoute(host: host) {
+        if let p = scPolicy, p.depiActive, DepiRegistry.shouldRoute(host: host), DepiRegistry.isMalformedPath(reqPath) {
+            // A path an upstream might normalise into another: refused,
+            // neither re-routed nor sent on unscanned.
+            SupplyChainLog.shared.record("[depi] ✗ \(reqMethod) \(host)\(reqPath) — malformed registry path, refused")
+            rejectBeforePolicy(tls: tls, status: 400, error: "invalid_http_request", detail: DepiRegistry.malformedPathDetail,
+                               host: host, port: port, method: reqMethod, path: reqPath)
+            return
+        } else if let p = scPolicy, p.depiActive, DepiRegistry.shouldRoute(host: host),
+           !DepiRegistry.isReadOnlyLookup(method: reqMethod, path: reqPath) {
+            // Not a lookup (a publish, a login, a token…): neither the key
+            // nor the re-route — it goes where the guest sent it.
+            SupplyChainLog.shared.record(
+                "[depi] \(reqMethod) \(host)\(reqPath) NOT re-routed — not a read-only lookup (no Depi key)")
+        } else if let p = scPolicy, p.depiActive, DepiRegistry.shouldRoute(host: host) {
             depiRouted = true
             upstreamHost = DepiRegistry.host
             upstreamPort = DepiRegistry.port
@@ -2114,108 +1510,10 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 let relay = try await relayUpstreamBuffered(
                     rawRequest: metaForward, host: upstreamHost, port: upstreamPort,
                     session: session, tls: tls, scheme: upstreamScheme,
-                    rewrite: { raw in
-                        if depiRouted,
-                           let substitute = Self.depiResponseGate(
-                                raw: raw, apiKey: depiKey,
-                                profileID: self.profileID, path: reqPath) {
-                            return substitute
-                        }
-                        switch ecosystem {
-                        case .npm:
-                            var times: [(String, Date)] = []
-                            let out = NPMRegistryTransforms.filterMetadata(
-                                rawResponse: raw,
-                                packageName: pkg,
-                                allowedAfter: ageOn ? cutoff : .distantPast,
-                                allowlistedPackage: allowlisted || !ageOn,
-                                stripIntegrity: stripIntegrity,
-                                publishTimes: &times)
-                            if !times.isEmpty {
-                                Task.detached { await cache.record(
-                                    ecosystem: ecosystem.rawValue,
-                                    name: pkg, versions: times) }
-                            }
-                            return out
-                        case .pypi, .cargo, .rubygems, .packagist:
-                            // These four record publish times +
-                            // age-gate via async ecosystem-specific
-                            // transforms. The transforms are async
-                            // because they record into the cache
-                            // actor inline (one fewer round-trip
-                            // than detaching).
-                            //
-                            // Wrap into a blocking semaphore — we're
-                            // already on a per-request task, this is
-                            // fine to block here.
-                            let sem = DispatchSemaphore(value: 0)
-                            var result: Data = raw
-                            Task {
-                                if !ageOn && !stripIntegrity {
-                                    result = raw   // policy disabled; passthrough
-                                    sem.signal(); return
-                                }
-                                let allowed = ageOn ? cutoff : .distantPast
-                                switch ecosystem {
-                                case .pypi:
-                                    // pip's default is the `/simple/`
-                                    // index (HTML or PEP 691 JSON), not
-                                    // the `/pypi/<pkg>/json` API — they
-                                    // have different shapes, so route by
-                                    // path.
-                                    if reqPath.hasPrefix("/simple/") {
-                                        result = await EcosystemTransforms.filterPyPISimple(
-                                            rawResponse: raw,
-                                            packageName: pkg,
-                                            allowedAfter: allowed,
-                                            allowlistedPackage: allowlisted || !ageOn,
-                                            publishTimeCache: cache)
-                                    } else {
-                                        result = await EcosystemTransforms.filterPyPIJSON(
-                                            rawResponse: raw,
-                                            packageName: pkg,
-                                            allowedAfter: allowed,
-                                            allowlistedPackage: allowlisted || !ageOn,
-                                            publishTimeCache: cache)
-                                    }
-                                case .cargo:
-                                    result = await EcosystemTransforms.filterCargoAPI(
-                                        rawResponse: raw,
-                                        packageName: pkg,
-                                        allowedAfter: allowed,
-                                        allowlistedPackage: allowlisted || !ageOn,
-                                        publishTimeCache: cache)
-                                case .rubygems:
-                                    result = await EcosystemTransforms.filterRubyGems(
-                                        rawResponse: raw,
-                                        packageName: pkg,
-                                        allowedAfter: allowed,
-                                        allowlistedPackage: allowlisted || !ageOn,
-                                        publishTimeCache: cache)
-                                case .packagist:
-                                    result = await EcosystemTransforms.filterPackagist(
-                                        rawResponse: raw,
-                                        packageName: pkg,
-                                        allowedAfter: allowed,
-                                        allowlistedPackage: allowlisted || !ageOn,
-                                        publishTimeCache: cache)
-                                default:
-                                    result = raw
-                                }
-                                sem.signal()
-                            }
-                            sem.wait()
-                            return result
-                        default:
-                            // Maven / NuGet / Go modules don't ship
-                            // per-version timestamps in their
-                            // standard metadata response shapes —
-                            // we'd need per-version sub-fetches.
-                            // Passthrough for now; OSV/socket.dev
-                            // still apply at artifact-fetch time.
-                            return raw
-                        }
-                    })
+                    rewrite: SupplyChainProxy.metadataRewrite(
+                        ecosystem: ecosystem, pkg: pkg, path: reqPath, depiRouted: depiRouted,
+                        depiKey: depiKey, profileID: self.profileID, ageOn: ageOn, cutoff: cutoff,
+                        allowlisted: allowlisted, stripIntegrity: stripIntegrity, cache: cache))
                 let elapsed = Date().timeIntervalSince(t0) * 1000
                 await emitTrace(host: host, port: port,
                                 preSwapRequest: request,
@@ -2269,210 +1567,21 @@ final class HTTPMitmConnection: @unchecked Sendable {
                         overridable: scOverridable)
                 }
 
-                // Three pre-flight checks before forward. Each may
-                // 451-block; none of them touch the upstream until
-                // we decide to forward.
-
-                // 1. Publish-time backstop. Catches "agent has
-                //    cached metadata from before age gate was on
-                //    and is fetching a too-fresh version directly".
-                if policy.ageGateEnabled,
-                   !policy.ageGateAllows(ecosystem: ecosystem.rawValue, name: pkg) {
-                    var pub = await publishTimeCache.publishedAt(
-                        ecosystem: ecosystem.rawValue, name: pkg, version: version)
-                    // pip's default (HTML simple index) and any agent
-                    // replaying a pre-cached version list never populate
-                    // the cache — without an on-demand lookup the pip
-                    // age gate silently no-ops. Fetch the per-release
-                    // JSON directly, then pin it for the rest of this
-                    // install burst.
-                    if pub == nil, ecosystem == .pypi {
-                        pub = await PyPIMetadataClient.shared.publishTime(
-                            package: pkg, version: version)
-                        if let p = pub {
-                            await publishTimeCache.record(
-                                ecosystem: "pypi", name: pkg,
-                                versions: [(version, p)])
-                        }
-                    }
-                    if let pub, pub > cutoff {
-                        let age = Date().timeIntervalSince(pub)
-                        let ageDesc: String
-                        if age < 3600 { ageDesc = "\(Int(age / 60)) minutes" }
-                        else if age < 86400 { ageDesc = "\(Int(age / 3600)) hours" }
-                        else { ageDesc = String(format: "%.1f days", age / 86400) }
-                        let reason = "\(ecosystem.rawValue) package \(pkg)@\(version) " +
-                            "published \(ageDesc) ago — " +
-                            "policy requires \(policy.ageGateDays) days minimum"
-                        try? tls.write(SupplyChainEnforcer.blockResponse(reason: reason))
-                        SupplyChainLog.shared.record(
-                            "[supply-chain] age-gate 451: \(pkg)@\(version) — \(ageDesc) old, requires \(policy.ageGateDays)d")
-                        scOutcome = "blocked"
-                        scReasonKind = "age_gate"
-                        scReason = reason
-                        return
-                    }
-                }
-
-                // Accumulates the enabled reputation sources we couldn't reach
-                // for this package — drives the fail-closed hold below.
-                var verifyGaps: [String] = []
-                // Why each gave no verdict, in the words the prompt shows.
-                var verifyWhy: [String] = []
-                // What the reputation checks (OSV, socket.dev) found: the
-                // first block, applied after both ran unless the user
-                // overrides it (GitHub issue #54). A socket.dev malware
-                // verdict can't be overridden and wins over anything else.
-                var reputationBlock: (reason: String, kind: String, log: String, overridable: Bool)?
-
-                // 2. OSV check (free, no key, off by default).
-                if policy.osvEnabled {
-                    if let result = await osvClient.check(
-                            ecosystem: ecosystem.rawValue, name: pkg, version: version) {
-                        let blocking = result.vulnerabilities.filter {
-                            $0.severity.rank >= OSVClient.Severity(rawValue: policy.osvSeverity.rawValue)!.rank
-                        }
-                        if let v = blocking.first {
-                            let reason = "\(ecosystem.rawValue) package \(pkg)@\(version) " +
-                                "has \(blocking.count) vulnerabilit\(blocking.count == 1 ? "y" : "ies") " +
-                                "at \(policy.osvSeverity.displayName.lowercased()): " +
-                                "\(v.id) — \(v.summary)"
-                            reputationBlock = (reason, "osv", "OSV 451: \(pkg)@\(version) → \(v.id)", true)
-                        }
-                    } else {
-                        // Lookup failed (network error, non-200, 429 rate-limit,
-                        // parse error). No verdict — don't silently allow.
-                        verifyGaps.append("the OSV vulnerability database")
-                        verifyWhy.append(NSLocalizedString("the OSV vulnerability database didn't answer.",
-                                                           comment: "supply chain: why a package has no verdict"))
-                    }
-                }
-
-                // 3. socket.dev check (BYO key).
-                if policy.socketActive {
-                  let socketLookup = await socketClient.lookup(
-                        ecosystem: ecosystem.rawValue, name: pkg, version: version,
-                        apiKey: policy.socketAPIKey)
-                  if case .success(let result) = socketLookup {
-                    if policy.socketBlockCompromised,
-                       let bad = SocketDevClient.blockingIssue(result.compromised) {
-                        let reason = "\(ecosystem.rawValue) package \(pkg)@\(version) " +
-                            "flagged by socket.dev (\(bad.severity.rawValue)): " +
-                            "\(bad.type) — \(bad.summary)"
-                        let malware = SocketDevClient.isMalwareVerdict(bad.type)
-                        if reputationBlock == nil || malware {
-                            reputationBlock = (reason, "socket_compromised",
-                                               "socket.dev compromised 451: \(pkg)@\(version) → \(bad.type) [\(bad.severity.rawValue)]",
-                                               !malware)
-                        }
-                    }
-                    if policy.socketBlockCVE, reputationBlock == nil {
-                        let threshold = SocketDevClient.Severity.from(string: policy.socketCVESeverity.rawValue)
-                        let bad = result.vulnerabilities.first { $0.severity.rank >= threshold.rank }
-                        if let v = bad {
-                            let reason = "\(ecosystem.rawValue) package \(pkg)@\(version) " +
-                                "has known CVE per socket.dev (\(v.severity.rawValue)): " +
-                                "\(v.type) — \(v.summary)"
-                            reputationBlock = (reason, "socket_cve",
-                                               "socket.dev CVE 451: \(pkg)@\(version) → \(v.type) [\(v.severity.rawValue)]", true)
-                        }
-                    }
-                  } else if case .failure(let why) = socketLookup {
-                    // socket.dev unreachable / non-200 / 429 / auth failure /
-                    // parse error / not analysed → no verdict. Don't silently allow.
-                    verifyGaps.append("socket.dev")
-                    verifyWhy.append(why.reason.explanation)
-                  }
-                }
-
-                // 3a. The reputation verdict: blocked, unless the package is
-                //     on the workspace's override list or the user lets it
-                //     through now (malware verdicts never are).
-                if let block = reputationBlock {
-                    var allowed = false
-                    if block.overridable {
-                        if policy.reputationAllows(ecosystem: ecosystem.rawValue, name: pkg) {
-                            allowed = true
-                        } else {
-                            allowed = await supplyChainBroker.consentOverride(
-                                profileID: profileID, ecosystem: ecosystem.rawValue, name: pkg,
-                                version: version, reason: block.reason)
-                        }
-                    }
-                    if !allowed {
-                        try? tls.write(SupplyChainEnforcer.blockResponse(reason: block.reason))
-                        SupplyChainLog.shared.record("[supply-chain] \(block.log)")
-                        scOutcome = "blocked"
-                        scReasonKind = block.kind
-                        scReason = block.reason
-                        scOverridable = block.overridable
-                        return
-                    }
-                    SupplyChainLog.shared.record(
-                        "[supply-chain] overridden by the user: \(ecosystem.rawValue) \(pkg)@\(version) — \(block.reason)")
-                    scOutcome = "overridden"
-                    scReasonKind = block.kind
-                    scReason = block.reason
-                }
-
-                // 3b. Fail closed. An enabled reputation check couldn't reach
-                //     its source, so this package has NO verdict — and a
-                //     compromised agent can *induce* that (flood OSV / socket.dev
-                //     with a large install graph until they rate-limit). Rather
-                //     than the documented fail-open, hold the install and ask
-                //     the host user; deny (incl. no GUI / timeout) blocks. Keyed
-                //     per package@version so one approval can't blanket the
-                //     whole dependency graph.
-                if !verifyGaps.isEmpty {
-                    let gaps = verifyGaps.joined(separator: " and ")
-                    SupplyChainLog.shared.record(
-                        "[supply-chain] unverified: \(ecosystem.rawValue) \(pkg)@\(version) — \(verifyWhy.joined(separator: " "))")
-                    let allowed = await supplyChainBroker.consentUnverified(
-                        profileID: profileID, ecosystem: ecosystem.rawValue, name: pkg, version: version,
-                        why: verifyWhy.joined(separator: " "))
-                    if !allowed {
-                        let reason = "\(ecosystem.rawValue) package \(pkg)@\(version) blocked — " +
-                            "reputation lookup unavailable (\(gaps)); user denied the unverified install"
-                        try? tls.write(SupplyChainEnforcer.blockResponse(reason: reason))
-                        SupplyChainLog.shared.record(
-                            "[supply-chain] verify-unavailable 451: \(pkg)@\(version) — \(gaps)")
-                        scOutcome = "blocked"
-                        scReasonKind = "verify_unavailable"
-                        scReason = reason
-                        return
-                    }
-                }
-
-                // 4. Lockfile-pinned bypass prompt — for npm,
-                //    look for the `npm-command: ci` header the
-                //    npm client sets on `npm ci` traffic. If the
-                //    prompt is on, ask once per (profile, ecosystem)
-                //    burst; pass through if allowed.
-                if ecosystem == .npm, policy.lockfilePrompt,
-                   Self.headerValue("npm-command", inHeaderSection: String(
-                        decoding: request.prefix(min(request.count, 4096)),
-                        as: UTF8.self))?.lowercased() == "ci" {
-                    let scope = "lockfile:npm"
-                    let broker = supplyChainBroker
-                    let allowed = await broker.consent(
-                        profileID: profileID,
-                        scope: scope,
-                        scopeDisplayName: NSLocalizedString(
-                            "npm ci (lockfile-pinned install)", comment: ""),
-                        detail: NSLocalizedString(
-                            "An agent is running `npm ci` — package tarballs come pre-pinned with cryptographic integrity hashes, so Bromure can't strip install scripts or age-filter them without breaking npm's verification.\n\nPass these tarballs through unmodified?",
-                            comment: ""))
-                    if !allowed {
-                        let reason = "\(ecosystem.rawValue) lockfile-pinned install (`npm ci`) " +
-                            "blocked — user denied bypass via Bromure consent prompt"
-                        try? tls.write(SupplyChainEnforcer.blockResponse(reason: reason))
-                        SupplyChainLog.shared.record(
-                            "[supply-chain] lockfile-pinned 451: \(pkg)@\(version) — user denied bypass")
-                        scOutcome = "blocked"
-                        scReasonKind = "lockfile_denied"
-                        scReason = reason
-                        return
-                    }
+                // Pre-flight checks before forward (SupplyChainProxy); each
+                // may 451-block, none touches the upstream.
+                var record = SupplyChainProxy.FetchRecord()
+                let answer = await SupplyChainProxy.artifactChecks(
+                    ecosystem: ecosystem, pkg: pkg, version: version, policy: policy, cutoff: cutoff,
+                    request: request, profileID: profileID, publishTimeCache: publishTimeCache,
+                    osvClient: osvClient, socketClient: socketClient, broker: supplyChainBroker,
+                    record: &record)
+                scOutcome = record.outcome
+                scReasonKind = record.reasonKind
+                scReason = record.reason
+                scOverridable = record.overridable
+                if let answer {
+                    try? tls.write(answer)
+                    return
                 }
 
                 // 5. npm tarball script-strip (the only artifact
@@ -2485,31 +1594,10 @@ final class HTTPMitmConnection: @unchecked Sendable {
                     let relay = try await relayUpstreamBuffered(
                         rawRequest: toForward, host: upstreamHost, port: upstreamPort,
                         session: session, tls: tls, scheme: upstreamScheme,
-                        rewrite: { raw in
-                            if depiRouted,
-                               let substitute = Self.depiResponseGate(
-                                    raw: raw, apiKey: depiKey,
-                                    profileID: self.profileID, path: reqPath) {
-                                return substitute
-                            }
-                            let (out, result) = NPMRegistryTransforms.inspectTarball(rawResponse: raw)
-                            stripResult = result
-                            switch result {
-                            case .stripped:
-                                SupplyChainLog.shared.record(
-                                    "[supply-chain] stripped install scripts from \(pkg)@\(version)")
-                            case .noScripts:
-                                SupplyChainLog.shared.record(
-                                    "[supply-chain] \(pkg)@\(version): no install scripts")
-                            case .failed(let why):
-                                // Never silent: the tarball went through as-is.
-                                SupplyChainLog.shared.record(
-                                    "[supply-chain] could NOT inspect \(pkg)@\(version) (\(why)) — install scripts NOT removed")
-                            case .notApplicable:
-                                break
-                            }
-                            return out
-                        })
+                        rewrite: SupplyChainProxy.tarballRewrite(
+                            pkg: pkg, version: version, path: reqPath, depiRouted: depiRouted,
+                            depiKey: depiKey, profileID: self.profileID,
+                            onResult: { stripResult = $0 }))
                     let elapsed = Date().timeIntervalSince(t0) * 1000
                     await emitTrace(host: host, port: port,
                                     preSwapRequest: request,
@@ -2580,7 +1668,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                         }
                     case .undecodable(let encoding):
                         Self.recordScanSkipped(host: host, path: reqPath, engines: engines,
-                                               reason: Self.undecodableReason(encoding),
+                                               reason: ProxyPolicy.undecodableReason(encoding),
                                                profileID: profileID, blocked: true)
                         let response = Self.undecodableBodyResponse(encoding: encoding, engines: engines)
                         try? tls.write(response)
@@ -2838,9 +1926,9 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 rawRequest: toForward, host: upstreamHost, port: upstreamPort,
                 session: relaySession, tls: tls, scheme: upstreamScheme,
                 rewrite: { raw in
-                    Self.depiResponseGate(raw: raw, apiKey: depiKey,
-                                           profileID: self.profileID,
-                                           path: reqPath) ?? raw
+                    SupplyChainProxy.depiResponseGate(raw: raw, apiKey: depiKey,
+                                                      profileID: self.profileID,
+                                                      path: reqPath) ?? raw
                 })
         } else {
             relay = try await relayUpstream(rawRequest: toForward,
@@ -2855,41 +1943,13 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                             })
         }
 
-        // Claude subscription 401 self-heal. The streaming relay has already
+        // Subscription 401 self-heal. The streaming relay has already
         // committed the response to the guest, so we can't retry transparently
         // — instead refresh the shared token in the background so the *next*
-        // request uses a fresh one (and Claude Code retries the failed call on
-        // its own). De-duped in the refresher against concurrent 401s.
-        if let stale = claudeSubStaleAccess,
-           Self.parseStatusCode(relay.buffer) == 401,
-           let provider = Self.claudeSubscriptionProvider, let (_, refresher) = provider() {
-            let pid = profileID
-            Task { await refresher.noteUnauthorized(stale: stale, for: pid) }
-        }
-        if let stale = codexSubStaleAccess,
-           Self.parseStatusCode(relay.buffer) == 401,
-           let provider = Self.codexSubscriptionProvider, let (_, refresher) = provider() {
-            let pid = profileID
-            let invalidated = CodexSignInExpired.isInvalidation(relay.buffer)
-            Task { await refresher.noteUnauthorized(stale: stale, for: pid, invalidated: invalidated) }
-        }
-        if let stale = grokSubStaleAccess,
-           Self.parseStatusCode(relay.buffer) == 401,
-           let provider = Self.grokSubscriptionProvider, let (_, refresher) = provider() {
-            let pid = profileID
-            Task { await refresher.noteUnauthorized(stale: stale, for: pid) }
-        }
-        if let stale = kimiSubStaleAccess,
-           Self.parseStatusCode(relay.buffer) == 401,
-           let provider = Self.kimiSubscriptionProvider, let (_, refresher) = provider() {
-            let pid = profileID
-            Task { await refresher.noteUnauthorized(stale: stale, for: pid) }
-        }
-        if let stale = nousSubStaleAccess,
-           Self.parseStatusCode(relay.buffer) == 401,
-           let provider = Self.nousSubscriptionProvider, let (_, refresher) = provider() {
-            let pid = profileID
-            Task { await refresher.noteUnauthorized(stale: stale, for: pid) }
+        // request uses a fresh one (and the agent retries the failed call on
+        // its own).
+        if Self.parseStatusCode(relay.buffer) == 401 {
+            SubscriptionAuthRewrite.noteUnauthorized(subInjected, response: relay.buffer, profileID: profileID)
         }
 
         // 7. Trace. Build a TraceRecord from what we observed and
@@ -2987,6 +2047,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                         messagePolicy: ((String) -> OpenShellWebSocket.MessageVerdict)? = nil,
                                         messageTransform: ((String) -> OpenShellWebSocket.MessageTransform)? = nil,
                                         onViolation: @escaping @Sendable (String, Bool) -> Void = { _, _ in },
+                                        binaryPolicy: (() -> OpenShellWebSocket.MessageVerdict)? = nil,
                                         contentGuard: WSContentGuard? = nil,
                                         squelchLearnFor: UUID? = nil,
                                         onUpstreamMessage: (@Sendable (WSMessage) -> Void)? = nil) async throws -> WebSocketResult {
@@ -3203,7 +2264,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 let v = decide(text)
                 if case .deny(let why) = v { onViolation(why, true) }
                 return v
-            }, onAudit: { onViolation($0, false) }, transform: messageTransform)
+            }, onAudit: { onViolation($0, false) }, transform: messageTransform, decideBinary: binaryPolicy)
         }
 
         // Switch both streams to non-blocking pump mode. The sequential
@@ -3387,25 +2448,12 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// response followed (after the standard CRLFCRLF separator) by
     /// the rendered frame transcript, so the inspector's existing
     /// body-display path serves it without any new code path.
-    /// Audit trail for credential.token_swap: every fake → real substitution
-    /// that just left the VM, one event per swap (the Security window's
-    /// credential brokering, the admin UI's "AI authenticated as <token>
-    /// against <host>"). Previews only — real values stay in memory. Sent
-    /// whatever the trace level: the timeline is always on.
+    /// Audit trail for credential.token_swap (TraceEmitter.emitSwapEvents).
     static func emitSwapEvents(_ swaps: [SwapRecord], host: String, path: String, profileID: UUID,
                                emit: (UUID, String, [String: AnyJSON]) -> Void = { pid, type, data in
                                    BACEventEmitter.shared.emitDetached(profileID: pid, eventType: type, eventData: data)
                                }) {
-        guard !swaps.isEmpty else { return }
-        BACDebug.log("[mitm/trace]", "swap-events emit count=\(swaps.count) host=\(host)")
-        for s in swaps {
-            emit(profileID, "credential.token_swap", [
-                "host": .string(host),
-                "path": .string(path),
-                "fake_preview": .string(s.fakePreview),
-                "real_preview": .string(s.realPreview),
-            ])
-        }
+        TraceEmitter.emitSwapEvents(swaps, host: host, path: path, profileID: profileID, emit: emit)
     }
 
     /// Audit trail for a client certificate the proxy presented upstream for
@@ -3559,248 +2607,41 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // counts these, and tracing is off by default -- behind the gate it
         // stayed at 0.
         Self.emitSwapEvents(swaps, host: host, path: Self.parseRequestLine(preSwapRequest).1, profileID: profileID)
-        guard let session = sessionTraceProvider(),
-              session.level.recordsActivity else { return }
-        let traceT0 = Date()
-        BACDebug.log("[mitm/trace]",
-                     "emit start host=\(host) reqBytes=\(preSwapRequest.count) respBytes=\(upstreamResponse.count) truncated=\(responseTruncated)")
-        defer {
-            BACDebug.log("[mitm/trace]",
-                         "emit done host=\(host) total=\(BACDebug.ms(traceT0))")
-        }
-
-        // Parse the request line for the trace.
-        let (method, path) = Self.parseRequestLine(preSwapRequest)
-        let statusCode = Self.parseStatusCode(upstreamResponse)
-
-        let captureBody = session.level.capturesBodyForHost(host)
-        // Truncated responses are deliberately not stored as bodies —
-        // a partial dialogue would mislead the inspector. The trace
-        // record still carries accurate `responseBytes`, just no body
-        // file for the response side.
-        let canStoreResponseBody = captureBody && !responseTruncated
-        let bodyStored = (captureBody && !preSwapRequest.isEmpty)
-            || (canStoreResponseBody && !upstreamResponse.isEmpty)
-
-        // Cheap eager parse — we still have the bodies in memory at
-        // this point (no decrypt round-trip) and the parser short-
-        // circuits fast on non-AI hosts. Lets the inspector's
-        // "Conversations only" filter be a true boolean check
-        // instead of "host is AI" approximation. Skip when the
-        // response was truncated; running the conversation parser on
-        // a partial SSE stream would misclassify.
-        //
-        // Side benefit: when the parse succeeds we hand the
-        // Conversation to the cloud event extractor so admins see
-        // structured `llm.request` / `tool.use` / `file.*` /
-        // `command.run` events even though the recording was for the
-        // local trace inspector. The extractor only emits when the
-        // Mac is enrolled with bromure.io.
-        let parseT0 = Date()
-        BACDebug.log("[mitm/trace]",
-                     "convparse start host=\(host) gated=\(bodyStored && !responseTruncated) bodyStored=\(bodyStored) responseTruncated=\(responseTruncated)")
-        let conversation: Conversation? = (bodyStored && !responseTruncated)
-            ? ConversationParser.parse(host: host,
-                                       requestBody: preSwapRequest,
-                                       responseBody: upstreamResponse)
-            : nil
-        let isConversation = (conversation != nil)
-        BACDebug.log("[mitm/trace]",
-                     "convparse done host=\(host) isConv=\(isConversation) took=\(BACDebug.ms(parseT0))")
-        if let conv = conversation {
-            let extractT0 = Date()
-            BACDebug.log("[mitm/trace]",
-                         "llmextract start host=\(host) provider=\(conv.provider.rawValue) messages=\(conv.messages.count)")
-            LLMEventExtractor.emit(
-                profileID: profileID,
-                host: host, path: path,
-                statusCode: statusCode,
-                latencyMs: latencyMs,
-                responseBody: upstreamResponse,
-                conversation: conv)
-            BACDebug.log("[mitm/trace]",
-                         "llmextract done host=\(host) took=\(BACDebug.ms(extractT0))")
-
-            // Prompt-injection scan — only when the profile enabled it and the
-            // action is "log but continue". ask/block run pre-forward in
-            // handleConnection (they must, to stop the request). Detached so
-            // logging never delays the trace write; emitTrace runs after the
-            // response was already relayed, so this adds zero agent latency.
-            let piPolicy = Self.promptInjectionPolicyProvider?(profileID)
-            if let pi = piPolicy, pi.isActive, pi.onDetection == .log {
-                Self.logPromptInjection(in: conv, policy: pi, host: host, profileID: profileID)
-            }
-        }
-        // (credential.token_swap went out above, before the trace gate.)
-
-        let record = TraceRecord(
-            sessionID: session.sessionID,
-            profileID: profileID,
-            host: host, port: port,
-            method: method, path: path,
-            statusCode: statusCode,
-            requestBytes: preSwapRequest.count,
-            responseBytes: upstreamWireBytes,
-            latencyMs: latencyMs,
-            swaps: swaps.map { SwapEntry(header: "Authorization/x-api-key",
-                                         fakePreview: $0.fakePreview,
-                                         realPreview: $0.realPreview) },
-            leaks: leaks,
-            bodyStored: bodyStored,
-            isConversation: isConversation,
-            servedBy: servedBy
-        )
-
-        let store = traceStore
-        // At every level above .activity, skip bodies that look like
-        // binary downloads (images, video, audio, archives, octet-
-        // stream, etc.) — they consume the per-session body cap fast
-        // and their decoded form isn't useful in the inspector. Text
-        // bodies (json, html, xml, plain, js, css, form, sse) are kept.
-        //
-        // Auth-bearing headers (Authorization, Proxy-Authorization,
-        // *-api-key, Cookie, Set-Cookie) are redacted before the body
-        // is handed to the trace store. The swap log already records
-        // a previewed token; storing the full secret in the body
-        // file would defeat the encrypted-at-rest guarantee.
-        let req = captureBody
-            ? Self.bodyForTrace(preSwapRequest).map { Self.redactSensitiveHeaders($0) }
-            : nil
-        let res = canStoreResponseBody
-            ? Self.bodyForTrace(upstreamResponse).map { Self.redactSensitiveHeaders($0) }
-            : nil
-        // No wait on the main thread: the store batches its ring update.
-        store.record(record, requestBody: req, responseBody: res)
+        let pid = profileID
+        await TraceEmitter.emit(
+            session: sessionTraceProvider(), store: traceStore, profileID: pid,
+            host: host, port: port, preSwapRequest: preSwapRequest,
+            upstreamResponse: upstreamResponse, upstreamWireBytes: upstreamWireBytes,
+            responseTruncated: responseTruncated, swaps: swaps, leaks: leaks,
+            latencyMs: latencyMs, servedBy: servedBy,
+            onConversation: { conv in
+                // Prompt-injection scan — only when the profile enabled it and the
+                // action is "log but continue". ask/block run pre-forward in
+                // handleConnection (they must, to stop the request). Detached so
+                // logging never delays the trace write; emitTrace runs after the
+                // response was already relayed, so this adds zero agent latency.
+                let piPolicy = Self.promptInjectionPolicyProvider?(pid)
+                if let pi = piPolicy, pi.isActive, pi.onDetection == .log {
+                    Self.logPromptInjection(in: conv, policy: pi, host: host, profileID: pid)
+                }
+            })
     }
 
-    /// "injected … token" lines, at most once a minute per (what, host,
-    /// workspace): every request — every Codex WebSocket turn — gets one, and
-    /// dozens a turn drowned the log.
-    private static let injectionLogLock = NSLock()
-    nonisolated(unsafe) private static var injectionLogLast: [String: Date] = [:]
-    static func shouldLogTokenInjection(_ key: String, now: Date = Date(),
-                                        interval: TimeInterval = 60) -> Bool {
-        injectionLogLock.lock(); defer { injectionLogLock.unlock() }
-        if let last = injectionLogLast[key], now.timeIntervalSince(last) < interval { return false }
-        injectionLogLast[key] = now
-        return true
-    }
-
-    static func logTokenInjection(_ what: String, host: String, profileID: UUID) {
-        guard shouldLogTokenInjection("\(what)|\(host)|\(profileID.uuidString)") else { return }
-        FileHandle.standardError.write(Data(
-            "[mitm] injected \(what) for \(host) (logged once a minute)\n".utf8))
-    }
-
-    /// Pull the untrusted `tool_result` spans that were freshly added
-    /// this turn. The request re-sends the whole history every turn, so
-    /// we scan only the last message that carries tool_results (the
-    /// newest external ingestion) rather than re-scanning — and
-    /// re-logging — every prior result. Each element is the result's
-    /// `(toolUseId, content)`.
-    ///
-    /// Wire shapes: Anthropic puts every result of a turn in ONE user message
-    /// as `tool_result` blocks; OpenAI Chat Completions (Kimi, Grok, Mistral,
-    /// most OpenAI-compatible agents) sends one `role: "tool"` message PER
-    /// call, whose content the parser surfaces as plain text. Those used to be
-    /// invisible to the scan (B37) — the trailing run of tool messages is now
-    /// the newest ingestion too.
+    /// The untrusted tool output this request newly carries (ToolResultSpans).
     static func newToolResultSpans(
         in conv: Conversation
     ) -> [(id: String?, content: String)] {
-        if conv.responsesItems { return newResponsesToolOutputs(in: conv) }
-        var collected: [(id: String?, content: String)] = []
-        var inToolRun = false
-        for message in conv.messages.reversed() {
-            var spans: [(id: String?, content: String)] = []
-            for block in message.content {
-                if case let .toolResult(toolUseId, content, _) = block,
-                   !content.isEmpty {
-                    spans.append((id: toolUseId, content: content))
-                }
-            }
-            if !spans.isEmpty {
-                // Anthropic / Responses-style results: this message is the
-                // newest ingestion on its own (plus any tool run after it).
-                return spans + collected
-            }
-            if message.role == .tool {
-                // OpenAI-chat tool message: its text is the tool's output.
-                let text = message.content.compactMap { block -> String? in
-                    if case let .text(s) = block, !s.isEmpty { return s }
-                    return nil
-                }.joined(separator: "\n")
-                if !text.isEmpty { collected.insert((id: nil, content: text), at: 0) }
-                inToolRun = true
-                continue
-            }
-            if inToolRun { break }   // the run of tool messages ended
-        }
-        return collected
+        ToolResultSpans.newest(in: conv)
     }
-
-    /// OpenAI Responses wire (Codex, Grok): one item per message. The fresh
-    /// tool output is the trailing run of call / output items since the last
-    /// message with real text — `[…, call₁, call₂, out₁, out₂]`, or just
-    /// `[out₁]` on a WebSocket turn chained by `previous_response_id`.
-    ///
-    /// Grok (1.0.46, cli-chat-proxy /v1/responses) pairs each call with its
-    /// output (`call₁, out₁, call₂, out₂`) and slips harness notes
-    /// (`<system-reminder>` user messages) between steps; the older "outputs
-    /// after the last batch of calls only" walk stopped at the first of either
-    /// and left a shell `cat` of a planted file unscanned while its Read was
-    /// caught. Now every output in the run is a span: an output already
-    /// scanned is a verdict-cache hit (and logged once, see `scanAndLog`); a
-    /// blocked one arrives as the redaction placeholder.
-    static let maxResponsesRunSpans = 64
-    private static func newResponsesToolOutputs(
-        in conv: Conversation
-    ) -> [(id: String?, content: String)] {
-        var collected: [(id: String?, content: String)] = []
-        for message in conv.messages.reversed() {
-            var results: [(id: String?, content: String)] = []
-            var calls = 0
-            var texts: [String] = []
-            for block in message.content {
-                switch block {
-                case let .toolResult(id, content, _):
-                    if !content.isEmpty { results.append((id: id, content: content)) }
-                case .toolUse: calls += 1
-                case let .text(t): if message.role != .tool { texts.append(t) }
-                case .image: break   // a screenshot output is still output
-                case .thinking: break
-                }
-            }
-            if !results.isEmpty || calls > 0 || message.role == .tool {
-                collected.insert(contentsOf: results, at: 0)
-                if collected.count >= maxResponsesRunSpans { break }
-                continue
-            }
-            // A harness note between steps isn't the user talking.
-            if message.role == .user, !texts.isEmpty, texts.allSatisfy(isHarnessReminder) { continue }
-            break
-        }
-        return Array(collected.suffix(maxResponsesRunSpans))
-    }
-
-    /// An agent harness's own note in a user turn (`<system-reminder>…`),
-    /// not something the user typed.
-    static func isHarnessReminder(_ text: String) -> Bool {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.hasPrefix("<system-reminder>") && t.hasSuffix("</system-reminder>")
-    }
+    static let maxResponsesRunSpans = ToolResultSpans.maxResponsesRunSpans
+    static func isHarnessReminder(_ text: String) -> Bool { ToolResultSpans.isHarnessReminder(text) }
 
     /// 451 response the guest sees when a prompt-injection detection blocks the
     /// request (block mode, or ask → denied). The agent gets a hard HTTP error
     /// instead of the model reply; no byte reaches the AI host.
-    /// One Security Timeline row per request that swapped personal data the
-    /// provider hadn't seen yet (history resent every turn isn't recounted).
+    /// ProxyPolicy's (shared with the Linux proxy).
     static func recordPIISwaps(_ o: PIIRewriter.Outcome, host: String, profileID: UUID, ms: Double) {
-        var data: [String: AnyJSON] = ["host": .string(host), "count": .int(o.total),
-                                       "latency_ms": .int(Int(ms.rounded()))]
-        for (kind, n) in o.newSwaps { data[kind.rawValue] = .int(n) }
-        if o.partial { data["partial"] = .bool(true) }
-        BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "privacy.pii_swap", eventData: data)
+        ProxyPolicy.recordPIISwaps(o, host: host, profileID: profileID, ms: ms)
     }
 
     /// An AI provider host (the hosts the conversation scans apply to).
@@ -3877,220 +2718,47 @@ final class HTTPMitmConnection: @unchecked Sendable {
         return .decoded(out)
     }
 
-    /// Record that a request to an AI host could not go through the content
-    /// scans (prompt injection / PII) — never skip them silently. `blocked`:
-    /// the request was refused instead of forwarded (fail closed).
-    ///
-    /// Every occurrence is emitted — no host-side de-duplication, so the
-    /// audit log and the enrolled-install event stream see each request.
-    /// The Security Timeline folds repeats into one row with a count
-    /// (`coalesceKey`), so a client that hits this on every call shows
-    /// "×N" instead of one row that hides how often it happened.
+    /// ProxyPolicy's (shared with the Linux proxy).
     static func recordScanSkipped(host: String, path: String, engines: [String],
                                   reason: String, profileID: UUID, blocked: Bool = false) {
-        let verdict = blocked ? "BLOCKED, not forwarded" : "not scanned"
-        FileHandle.standardError.write(Data(
-            "[mitm] \(host) \(path): \(reason) — \(verdict) (\(engines.joined(separator: ", ")))\n".utf8))
-        SupplyChainLog.shared.record("[content-scan] \(verdict): \(reason) → \(host)")
-        var data: [String: AnyJSON] = [
-            "host": .string(host),
-            "path": .string(path),
-            "reason": .string(reason),
-            "engines": .array(engines.map { .string($0) }),
-        ]
-        if blocked { data["action"] = .string("blocked") }
-        BACEventEmitter.shared.emitDetached(
-            profileID: profileID, eventType: "content_scan.skipped", eventData: data)
+        ProxyPolicy.recordScanSkipped(host: host, path: path, engines: engines, reason: reason, profileID: profileID, blocked: blocked)
     }
 
-    /// 415 the guest sees when a request body's Content-Encoding can't be
-    /// decoded while a content scan is on for the host: the request is not
-    /// forwarded (it would leave unscanned). 415 is the status RFC 9110
-    /// §15.5.16 assigns to an unsupported content coding; the plain-text body
-    /// tells the user why their agent's call failed and what to change.
-    /// The detectors an enforcing prompt-injection policy waits on whose
-    /// model is still loading.
+    /// ProxyPolicy's (shared with the Linux proxy).
     static func warmingDetectors(injection pi: PromptInjectionPolicy,
                                  source: ModelReadiness, rules: ModelReadiness) -> [String] {
-        guard pi.isActive, pi.onDetection != .log else { return [] }
-        var out: [String] = []
-        if pi.detectSourceInjection, source == .loading { out.append("prompt-injection detection") }
-        if pi.detectRulesInjection, rules == .loading { out.append("instruction-file detection") }
-        return out
+        ProxyPolicy.warmingDetectors(injection: pi, source: source, rules: rules)
     }
 
-    /// 503 while a detector's model loads (seconds, at first use or after an
-    /// idle release). Every agent retries a 503 on its own, by then against
-    /// a loaded model; nothing was sent.
+    /// ProxyPolicy's (shared with the Linux proxy).
     static func detectorWarmingResponse(_ detectors: [String]) -> Data {
-        let body = "Bromure is loading its \(detectors.joined(separator: " and ")) model. "
-            + "This request was not sent; retry in a few seconds.\n"
-        var r = "HTTP/1.1 503 Service Unavailable\r\n"
-        r += "Content-Type: text/plain; charset=utf-8\r\n"
-        r += "Content-Length: \(body.utf8.count)\r\n"
-        r += "Retry-After: \(detectorWarmingRetryAfter)\r\n"
-        r += "X-Bromure-Blocked: detector-model-loading\r\n"
-        r += "Connection: close\r\n\r\n"
-        r += body
-        return Data(r.utf8)
+        ProxyPolicy.detectorWarmingResponse(detectors)
     }
-    static let detectorWarmingRetryAfter = 2
+    static var detectorWarmingRetryAfter: Int { ProxyPolicy.detectorWarmingRetryAfter }
 
-    /// Why a request body couldn't be decoded, for the Security Timeline:
-    /// `encoding` is a coding's name (a content-coding is a token, no spaces)
-    /// or the decoder's own reason ("an unreadable header line").
-    static func undecodableReason(_ encoding: String) -> String {
-        encoding.contains(" ") ? "request body could not be decoded (\(encoding))"
-            : "\(encoding)-compressed request body could not be decoded"
-    }
-
+    /// ProxyPolicy's (shared with the Linux proxy).
     static func undecodableBodyResponse(encoding: String, engines: [String]) -> Data {
-        let names = engines.map { $0 == "pii" ? "PII protection" : "prompt-injection scanning" }
-            .joined(separator: " and ")
-        let what = encoding.contains(" ") ? "its body could not be decoded (\(encoding))"
-            : "its body is \(encoding)-compressed in a way Bromure could not decode"
-        let body = "Bromure blocked this request: \(what), so \(names) could not check it. It was not sent. "
-            + "Retry, or turn the setting off for this workspace if the agent keeps sending it.\n"
-        var r = "HTTP/1.1 415 Unsupported Media Type\r\n"
-        r += "Content-Type: text/plain; charset=utf-8\r\n"
-        r += "Content-Length: \(body.utf8.count)\r\n"
-        r += "X-Bromure-Blocked: undecodable-content-encoding\r\n"
-        r += "Connection: close\r\n\r\n"
-        r += body
-        return Data(r.utf8)
+        ProxyPolicy.undecodableBodyResponse(encoding: encoding, engines: engines)
     }
 
-    /// A request went out with tool output the user had blocked replaced by
-    /// the placeholder (`PromptInjectionRedactions`): the security log only —
-    /// it happens on every later turn, the Timeline already has the block.
+    /// ProxyPolicy's (shared with the Linux proxy).
     static func recordInjectionRedacted(count: Int, host: String, profileID: UUID) {
-        SupplyChainLog.shared.record(
-            "[prompt-injection] redacted: \(count) blocked tool output(s) or instruction file(s) replaced by a placeholder → \(host)")
-        FileHandle.standardError.write(Data(
-            "[prompt-injection] \(host): \(count) blocked tool output(s) or instruction file(s) sent as a placeholder (workspace \(profileID.uuidString.prefix(8)))\n".utf8))
+        ProxyPolicy.recordInjectionRedacted(count: count, host: host, profileID: profileID)
     }
 
-    /// "Unavailable For Legal Reasons - Bromure blocked: possible prompt
-    /// injection" — the standard words first, then the block (letters,
-    /// spaces and punctuation only: a valid reason phrase).
+    /// ProxyPolicy's (shared with the Linux proxy).
     static func injectionReasonPhrase(detector: String) -> String {
-        let d = detector.filter { $0.isLetter || $0 == " " || $0 == "-" }
-        return "Unavailable For Legal Reasons - Bromure blocked: possible \(d)"
+        ProxyPolicy.injectionReasonPhrase(detector: detector)
     }
 
+    /// ProxyPolicy's (shared with the Linux proxy).
     static func injectionBlockResponse(detector: String, source: String,
                                        instructionsWithheld: Bool = false) -> Data {
-        // The agent shows this text: say what happens next. Tool output that
-        // was blocked is taken out of later requests (the session goes on);
-        // rewinding or a new session clears it for good.
-        // The next step goes on its own line: agents that print one line of
-        // the error (omp's TUI wraps it; the chat card shows the line) still
-        // show a whole sentence instead of "…Bromure will replace that content".
-        let next = injectionNextStep(detector: detector, instructionsWithheld: instructionsWithheld)
-        let body = "Bromure blocked this request: possible \(detector) detected in \(source).\(next)\n"
-        // The reason phrase names the block too: an agent that reports only
-        // the status line (Grok: "API error (status 451 …): Request failed")
-        // still says which engine blocked it (`BromureBlock.of`).
-        var r = "HTTP/1.1 451 \(injectionReasonPhrase(detector: detector))\r\n"
-        r += "Content-Type: text/plain; charset=utf-8\r\n"
-        r += "Content-Length: \(body.utf8.count)\r\n"
-        r += "Connection: close\r\n\r\n"
-        r += body
-        return Data(r.utf8)
+        ProxyPolicy.injectionBlockResponse(detector: detector, source: source, instructionsWithheld: instructionsWithheld)
     }
 
-    /// Rewrite the headers of an HTTP frame so any header on the
-    /// `sensitiveHeaders` list has its value replaced with
-    /// `<redacted>`. Body bytes are passed through unchanged. If the
-    /// frame doesn't have a CRLF-CRLF separator, returns the input
-    /// unchanged.
-    static func redactSensitiveHeaders(_ raw: Data) -> Data {
-        guard let endRange = raw.range(of: Data("\r\n\r\n".utf8)) else { return raw }
-        let headerData = raw.subdata(in: 0..<endRange.lowerBound)
-        let bodyData   = raw.subdata(in: endRange.lowerBound..<raw.count)
-        // Latin-1: a non-ASCII header byte must not skip redaction (the old
-        // `.ascii` decode returned the frame unredacted on any such byte).
-        guard let headerStr = String(data: headerData, encoding: .isoLatin1) else { return raw }
 
-        var lines = headerStr.components(separatedBy: "\r\n")
-        for i in lines.indices {
-            let line = lines[i]
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let name = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
-            if Self.isSensitiveHeader(name) {
-                lines[i] = String(line[..<colon]) + ": <redacted>"
-            }
-        }
-        let rebuilt = lines.joined(separator: "\r\n")
-        var out = Data()
-        let rebuiltBytes = rebuilt.data(using: .isoLatin1) ?? Data(rebuilt.utf8)
-        out.reserveCapacity(rebuiltBytes.count + bodyData.count)
-        out.append(rebuiltBytes)
-        out.append(bodyData)
-        return out
-    }
 
-    private static func isSensitiveHeader(_ lowered: String) -> Bool {
-        if lowered == "authorization"
-            || lowered == "proxy-authorization"
-            || lowered == "cookie"
-            || lowered == "set-cookie"
-            || lowered == "x-amz-security-token"
-            || lowered == "x-goog-iap-jwt-assertion" {
-            return true
-        }
-        // `x-api-key`, `anthropic-api-key`, `openai-api-key`, and the
-        // catch-all `*-api-key` / `api-key` pattern all carry secrets.
-        if lowered == "api-key" || lowered.hasSuffix("-api-key") {
-            return true
-        }
-        return false
-    }
-
-    /// Returns the original buffer iff the parsed Content-Type looks
-    /// like text (or there's no Content-Type at all — rare, treated
-    /// as benign), and iff total size is under a per-record cap.
-    /// Otherwise returns nil so the caller skips the body write.
-    private static func bodyForTrace(_ raw: Data) -> Data? {
-        // Per-record cap. Anything bigger is a download / upload that
-        // would fill the session-cap on its own.
-        let perRecordCap = 5 * 1024 * 1024
-        guard raw.count <= perRecordCap else { return nil }
-        guard !raw.isEmpty else { return nil }
-        guard let endRange = raw.range(of: Data("\r\n\r\n".utf8)) else {
-            // No header/body split — not a normal HTTP frame, but still
-            // small enough to keep.
-            return raw
-        }
-        let header = raw.subdata(in: 0..<endRange.lowerBound)
-        guard let headerStr = String(data: header, encoding: .isoLatin1) else {
-            return raw
-        }
-        let lines = headerStr.split(separator: "\r\n")
-        let ctLine = lines.first(where: { $0.lowercased().hasPrefix("content-type:") })
-        let ct: String = ctLine.flatMap {
-            $0.split(separator: ":", maxSplits: 1).last
-                .map { String($0).trimmingCharacters(in: .whitespaces).lowercased() }
-        } ?? ""
-        if ct.isEmpty { return raw }
-        // Whitelist: anything we'd want to read in the inspector.
-        let textPrefixes = [
-            "text/", "application/json", "application/xml",
-            "application/javascript", "application/x-www-form-urlencoded",
-            "application/x-ndjson", "application/ld+json",
-            "application/graphql", "application/yaml", "application/x-yaml",
-            "application/problem+json",
-            "multipart/form-data",  // small forms; large uploads gated by perRecordCap
-        ]
-        if textPrefixes.contains(where: { ct.hasPrefix($0) }) { return raw }
-        // application/* with a +json or +xml suffix (RFC 6839)
-        if ct.hasPrefix("application/") && (ct.contains("+json") || ct.contains("+xml")) {
-            return raw
-        }
-        // Server-Sent Events
-        if ct.hasPrefix("text/event-stream") { return raw }
-        return nil
-    }
 
     /// Build a per-request URLSession whose delegate fields client-
     /// cert challenges with the matching SecIdentity from the
@@ -4146,475 +2814,21 @@ final class HTTPMitmConnection: @unchecked Sendable {
         return UpstreamPinning.checkedForDial(host: host, port: port)
     }
 
-    /// The standard reason phrase for a status (RFC 9110), for response heads
-    /// the proxy writes itself — not Foundation's localized description.
-    static func reasonPhrase(_ code: Int) -> String {
-        let phrases: [Int: String] = [
-            100: "Continue", 101: "Switching Protocols", 200: "OK", 201: "Created", 202: "Accepted",
-            203: "Non-Authoritative Information", 204: "No Content", 205: "Reset Content", 206: "Partial Content",
-            300: "Multiple Choices", 301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified",
-            307: "Temporary Redirect", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized",
-            402: "Payment Required", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
-            406: "Not Acceptable", 407: "Proxy Authentication Required", 408: "Request Timeout", 409: "Conflict",
-            410: "Gone", 411: "Length Required", 412: "Precondition Failed", 413: "Content Too Large",
-            414: "URI Too Long", 415: "Unsupported Media Type", 416: "Range Not Satisfiable",
-            417: "Expectation Failed", 418: "I'm a teapot", 421: "Misdirected Request", 422: "Unprocessable Content",
-            425: "Too Early", 426: "Upgrade Required", 428: "Precondition Required", 429: "Too Many Requests",
-            431: "Request Header Fields Too Large", 451: "Unavailable For Legal Reasons",
-            500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable",
-            504: "Gateway Timeout", 505: "HTTP Version Not Supported",
-        ]
-        return phrases[code] ?? "Status"
-    }
+    static func reasonPhrase(_ code: Int) -> String { ProxyPolicy.reasonPhrase(code) }
 
-    /// Pull "GET /foo HTTP/1.1" → ("GET", "/foo").
-    ///
-    /// Only the request-line bytes (up to the first CRLF) are decoded. The
-    /// old code decoded the whole 8 KB prefix — headers AND the start of the
-    /// body — as ASCII, so one UTF-8 byte in a body ("héllo", "—", emoji)
-    /// turned the method into "?" and silently bypassed every method-gated
-    /// protection (firewall `web` verb rules, PII, guardrails) — B35.
-    /// Latin-1 maps every byte, so the decode itself can never fail.
-    static func parseRequestLine(_ raw: Data) -> (method: String, path: String) {
-        let window = raw.prefix(8 * 1024)
-        return parseRequestLineWindow(window)
-    }
 
-    /// The Security Timeline event for a pre-forward policy denial: a `web`
-    /// method rule is the egress firewall's (`egress.firewall`, engine
-    /// "Firewall"); everything else is a protocol guardrail (`guardrails.block`).
     static func denialEvent(_ denial: GuardrailsConfig.Denial, host: String, port: Int,
                             method: String, path: String) -> (String, [String: AnyJSON]) {
-        if denial.isFirewall {
-            return ("egress.firewall", [
-                "action": .string("deny"),
-                "layer": .string("web"),
-                "proto": .string("web"),
-                "host": .string(host),
-                "port": .int(port),
-                "method": .string(method),
-                "path": .string(path),
-                "reason": .string(denial.reason),
-            ])
-        }
-        return ("guardrails.block", [
-            "host": .string(host),
-            "method": .string(method),
-            "path": .string(path),
-            "reason": .string(denial.reason),
-        ])
+        ProxyPolicy.denialEvent(denial, host: host, port: port, method: method, path: path)
     }
 
-    private static func parseRequestLineWindow(_ window: Data) -> (method: String, path: String) {
-        guard let lineEnd = window.range(of: Data("\r\n".utf8)) else {
-            return ("?", "/")
-        }
-        let lineBytes = window[window.startIndex..<lineEnd.lowerBound]
-        guard let line = String(data: lineBytes, encoding: .isoLatin1) else {
-            return ("?", "/")
-        }
-        let parts = line.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count >= 2 else { return ("?", "/") }
-        return (String(parts[0]), String(parts[1]))
-    }
 
-    /// Case-insensitive lookup of a header value in a CRLF-delimited header
-    /// section (request line included; we skip it). nil if absent.
-    static func headerValue(_ name: String, inHeaderSection text: String) -> String? {
-        let wanted = name.lowercased()
-        for line in text.components(separatedBy: "\r\n").dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-            if key == wanted {
-                return line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            }
-        }
-        return nil
-    }
+    /// SupplyChainProxy's (shared with the Linux proxy).
+    static func forceFullNpmPackument(_ rawRequest: Data) -> Data { SupplyChainProxy.forceFullNpmPackument(rawRequest) }
 
-    /// Downgrade an npm packument request's `Accept` to plain JSON.
-    ///
-    /// `npm install` asks for the abbreviated "corgi" packument
-    /// (`Accept: application/vnd.npm.install-v1+json`), which the registry
-    /// returns WITHOUT the `time` map. The age gate keys every drop/record
-    /// decision off `time`, so on the exact path it's meant to protect it
-    /// silently no-ops — a normal install of a brand-new (or just-published,
-    /// likely-malicious) version sails straight through. Forcing the full
-    /// packument restores `time`, so `filterMetadata` records publish times
-    /// AND filters too-fresh versions out of what npm resolves against. npm
-    /// accepts the full document fine; the only cost is a larger response.
-    static func forceFullNpmPackument(_ rawRequest: Data) -> Data {
-        guard let headerEnd = rawRequest.range(of: Data("\r\n\r\n".utf8)),
-              var header = String(data: rawRequest.subdata(in: rawRequest.startIndex..<headerEnd.lowerBound),
-                                  encoding: .isoLatin1),
-              header.lowercased().contains("vnd.npm.install") else { return rawRequest }
-        var lines = header.components(separatedBy: "\r\n")
-        for idx in lines.indices where lines[idx].lowercased().hasPrefix("accept:") {
-            lines[idx] = "Accept: application/json"
-        }
-        header = lines.joined(separator: "\r\n")
-        var out = Data(header.utf8)
-        out.append(rawRequest.subdata(in: headerEnd.lowerBound..<rawRequest.endIndex))
-        return out
-    }
+    static func formActionValue(_ body: String) -> String? { ProxyPolicy.formActionValue(body) }
 
-    /// The header block of a raw HTTP request (request line + headers, up to
-    /// but excluding the blank line), decoded body-agnostically, or nil if
-    /// there's no blank line.
-    ///
-    /// HTTP header bytes are ASCII and Latin-1 maps every byte 1:1 (it never
-    /// returns nil), so this yields the headers even when the *body* is binary
-    /// — a gzip artifact upload, protobuf, etc. The swap + leak paths used to
-    /// decode the whole request as UTF-8, which returned nil on a single
-    /// non-UTF-8 body byte; that silently skipped subscription-token swaps
-    /// (bogus token left on the wire → HTTP 401) and credential-leak
-    /// suppression (false-positive `LEAK authorization=…` warnings) for e.g.
-    /// Grok's `*.tar.gz` session-state and OTLP `/v1/traces` uploads.
-    /// Suitable to pass to `headerValue(_:inHeaderSection:)`.
-    static func rawHeaderSection(of raw: Data) -> String? {
-        guard let end = raw.range(of: Data("\r\n\r\n".utf8))?.lowerBound else { return nil }
-        return String(data: raw.subdata(in: raw.startIndex..<end), encoding: .isoLatin1)
-    }
 
-    /// Replace a raw request's header block with `newHeader`, keeping the
-    /// original — possibly binary — body byte-for-byte (Content-Length stays
-    /// valid because the body is untouched). `newHeader` is the transformed
-    /// header block *without* the trailing blank line.
-    static func spliceHeaderSection(of raw: Data, newHeader: String) -> Data {
-        guard let sep = raw.range(of: Data("\r\n\r\n".utf8)) else {
-            return newHeader.data(using: .isoLatin1) ?? raw
-        }
-        var out = newHeader.data(using: .isoLatin1) ?? Data()
-        out.append(raw.subdata(in: sep.lowerBound..<raw.endIndex))   // "\r\n\r\n" + body
-        return out
-    }
-
-    /// Turn a guest API-key request into a Claude subscription request: drop
-    /// `x-api-key` and any existing `Authorization`, set `Authorization: Bearer
-    /// <access>`, and ensure `anthropic-beta` carries the OAuth flag (merged,
-    /// not clobbered). Body is untouched, so Content-Length stays valid.
-    static func injectClaudeSubscriptionAuth(rawRequest raw: Data, access: String) -> Data {
-        guard let headerBlock = Self.rawHeaderSection(of: raw) else { return raw }
-        let oauthBeta = "oauth-2025-04-20"
-        var outLines: [String] = []
-        var sawBeta = false
-        for line in headerBlock.components(separatedBy: "\r\n") {
-            let lower = line.lowercased()
-            if lower.hasPrefix("x-api-key:") { continue }       // drop the bogus key
-            if lower.hasPrefix("authorization:") { continue }   // we set our own
-            if lower.hasPrefix("anthropic-beta:"), let colon = line.firstIndex(of: ":") {
-                sawBeta = true
-                let existing = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                let parts = existing.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                let merged = parts.contains(oauthBeta) ? existing
-                    : (existing.isEmpty ? oauthBeta : existing + "," + oauthBeta)
-                outLines.append("anthropic-beta: \(merged)")
-            } else {
-                outLines.append(line)
-            }
-        }
-        outLines.append("Authorization: Bearer \(access)")
-        if !sawBeta { outLines.append("anthropic-beta: \(oauthBeta)") }
-        return Self.spliceHeaderSection(of: raw, newHeader: outLines.joined(separator: "\r\n"))
-    }
-
-    /// The token from an `Authorization: Bearer <token>` header (or nil).
-    static func bearerToken(inHeaderSection text: String) -> String? {
-        guard let v = headerValue("authorization", inHeaderSection: text) else { return nil }
-        let prefix = "Bearer "
-        guard v.count > prefix.count,
-              v.lowercased().hasPrefix(prefix.lowercased()) else { return nil }
-        return String(v.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-    }
-
-    /// Rewrite the request's `Authorization` header to `Bearer <token>`,
-    /// preserving everything else (and the body / Content-Length). Operates on
-    /// raw bytes so a binary body survives untouched.
-    static func replaceAuthorizationBearer(rawRequest raw: Data, token: String) -> Data {
-        guard let headerBlock = Self.rawHeaderSection(of: raw) else { return raw }
-        var outLines: [String] = []
-        var replaced = false
-        for line in headerBlock.components(separatedBy: "\r\n") {
-            if line.lowercased().hasPrefix("authorization:") {
-                outLines.append("Authorization: Bearer \(token)")
-                replaced = true
-            } else {
-                outLines.append(line)
-            }
-        }
-        if !replaced { outLines.append("Authorization: Bearer \(token)") }
-        return Self.spliceHeaderSection(of: raw, newHeader: outLines.joined(separator: "\r\n"))
-    }
-
-    /// Extract the `Action` value from a form-urlencoded AWS query-protocol
-    /// body (e.g. `Action=TerminateInstances&Version=…`). `Action` need not
-    /// be the first field.
-    static func formActionValue(_ body: String) -> String? {
-        for pair in body.split(separator: "&") {
-            let kv = pair.split(separator: "=", maxSplits: 1)
-            if kv.count == 2, kv[0] == "Action" {
-                return kv[1].removingPercentEncoding ?? String(kv[1])
-            }
-        }
-        return nil
-    }
-
-    /// Extract a query-string parameter from a request path
-    /// (`/?query=SELECT+1&database=x` → "SELECT 1"). Percent- and
-    /// `+`-decoded. nil if the path has no query string or no such key.
-    /// Anthropic's API and Claude's own hosts (claude.ai, platform.claude.com).
-    static func isClaudeHost(_ host: String) -> Bool {
-        let h = host.lowercased()
-        return h == "api.anthropic.com" || h.hasSuffix(".anthropic.com")
-            || h == "claude.ai" || h.hasSuffix(".claude.ai") || h.hasSuffix(".claude.com") || h == "claude.com"
-    }
-
-    /// Claude's OAuth stand-in, from a workspace that has a Claude login.
-    static func isClaudeStandIn(_ bearer: String, profileID: UUID) -> Bool {
-        guard ClaudeStandIn.isAccess(bearer),
-              let (store, _) = claudeSubscriptionProvider?() else { return false }
-        return store.record(for: profileID) != nil
-    }
-
-    /// A Codex stand-in for this workspace: one the host registered, or one
-    /// it minted any time (its Bromure-marked signature) for a workspace that
-    /// has a Codex login — the registry is in memory, and a machine that
-    /// outlives an app restart (or a host-side refresh) still holds an older
-    /// stand-in. Only ever resolved to THIS connection's workspace's login.
-    static func isCodexStandIn(_ bearer: String, profileID: UUID) -> Bool {
-        guard let (store, _) = codexSubscriptionProvider?() else { return false }
-        if store.profileForBogusKey(bearer) != nil { return true }
-        return SubscriptionFakeMint.isJWTFake(bearer) && store.record(for: profileID) != nil
-    }
-
-    /// A Grok stand-in for this workspace: one the host registered, or one
-    /// it minted any time (Bromure's mark) for a workspace that has a Grok
-    /// login — the registry is in memory, and a machine resumed across an
-    /// app restart (or a host-side refresh) still holds an older stand-in.
-    /// Only ever resolved to THIS connection's workspace's login.
-    static func isGrokStandIn(_ bearer: String, profileID: UUID) -> Bool {
-        guard let (store, _) = grokSubscriptionProvider?() else { return false }
-        if store.profileForBogusKey(bearer) != nil { return true }
-        return GrokStandIn.isAccess(bearer) && store.record(for: profileID) != nil
-    }
-
-    /// Kimi's twin of ``isGrokStandIn(_:profileID:)``.
-    static func isKimiStandIn(_ bearer: String, profileID: UUID) -> Bool {
-        guard let (store, _) = kimiSubscriptionProvider?() else { return false }
-        if store.profileForBogusKey(bearer) != nil { return true }
-        return KimiStandIn.isAccess(bearer) && store.record(for: profileID) != nil
-    }
-
-    /// Nous's twin of ``isGrokStandIn(_:profileID:)``.
-    static func isNousStandIn(_ bearer: String, profileID: UUID) -> Bool {
-        guard let (store, _) = nousSubscriptionProvider?() else { return false }
-        if store.profileForBogusKey(bearer) != nil { return true }
-        return NousStandIn.isAccess(bearer) && store.record(for: profileID) != nil
-    }
-
-    /// The Nous stand-in refresh token of a Portal refresh: Hermes sends it
-    /// in the `x-nous-refresh-token` HEADER (the form only says
-    /// `grant_type=refresh_token`), so `standInRefreshToken` can't see it.
-    /// nil unless it is one of ours and the request is plainly a refresh.
-    static func nousStandInRefreshToken(in rawRequest: Data, path: String) -> String? {
-        guard let hdr = rawHeaderSection(of: rawRequest),
-              let sent = headerValue("x-nous-refresh-token", inHeaderSection: hdr),
-              NousStandIn.isRefresh(sent),
-              let bodyStart = rawRequest.range(of: Data("\r\n\r\n".utf8)) else { return nil }
-        let body = rawRequest.subdata(in: bodyStart.upperBound..<rawRequest.count)
-        guard SignInCapture.isRefreshGrant(path: path, body: body) else { return nil }
-        return sent
-    }
-
-    /// The refresh token of a `grant_type=refresh_token` request (form or
-    /// JSON body), when `matching` says it is one of our stand-ins.
-    static func standInRefreshToken(in rawRequest: Data, matching: (String) -> Bool) -> String? {
-        guard let bodyStart = rawRequest.range(of: Data("\r\n\r\n".utf8)) else { return nil }
-        let body = rawRequest.subdata(in: bodyStart.upperBound..<rawRequest.count)
-        let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-        let form = "?" + String(decoding: body, as: UTF8.self)
-        let grant = (json?["grant_type"] as? String) ?? urlQueryParam("grant_type", inPath: form)
-        let sent = (json?["refresh_token"] as? String) ?? urlQueryParam("refresh_token", inPath: form)
-        guard grant == "refresh_token", let sent, matching(sent) else { return nil }
-        return sent
-    }
-
-    /// What a Grok / Kimi request carrying a stand-in hears when the host has
-    /// no usable login: never the stand-in forwarded upstream.
-    static func subscriptionUnavailableReply(provider: String, rejected: Bool) -> Data {
-        rejected
-            ? SignInCapture.response(status: 401, reason: "Unauthorized", json: [
-                "error": ["message": "Your \(provider) sign-in expired or was rejected. Sign in again from Bromure (the session's sign-in card or Preferences → Models).",
-                          "type": "authentication_error", "code": "sign_in_required"] as [String: Any],
-            ])
-            : SignInCapture.response(status: 503, reason: "Service Unavailable", json: [
-                "error": ["message": "Bromure couldn't renew the \(provider) sign-in just now; retrying.",
-                          "type": "server_error"] as [String: Any],
-            ])
-    }
-
-    /// The proxy's answer to a Grok / Kimi refresh the guest sent with one
-    /// of Bromure's stand-in refresh tokens (5e″ / 5f′), or nil when the
-    /// request isn't one (it then goes on untouched). Never forwards it: the
-    /// host refreshes the real login (forced, rate-limited per slot) and the
-    /// guest gets fresh stand-ins — or the truth: a rejected login as a
-    /// permanent error, a transient failure as a retryable 503.
-    static func answerStandInRefresh(host: String, method: String, path: String,
-                                     rawRequest: Data, profileID: UUID) async -> Data? {
-        guard method.uppercased() == "POST" else { return nil }
-        let pid8 = profileID.uuidString.prefix(8)
-        func outcome(_ refreshedNow: Bool) -> String {
-            refreshedNow ? "host refreshed the real credential" : "reused the host's recently refreshed credential"
-        }
-        if (host == "auth.kimi.ai" || host == "auth.kimi.com"), path.hasPrefix("/api/oauth/token"),
-           let (store, refresher) = kimiSubscriptionProvider?(),
-           store.record(for: profileID) != nil,
-           standInRefreshToken(in: rawRequest, matching: KimiStandIn.isRefresh) != nil {
-            do {
-                let refreshedNow = try await refresher.refreshForStandIn(for: profileID)
-                // Mint from the CURRENT real record (the refresher persisted it).
-                guard let fresh = store.record(for: profileID) else { throw KimiSubscriptionError.noCredential }
-                let answer = KimiRefreshAnswer.build(record: fresh, profileID: profileID)
-                store.registerBogusKey(answer.bogusAccess, for: profileID)
-                FileHandle.standardError.write(Data(
-                    "[mitm] answered Kimi stand-in refresh for \(pid8) (\(outcome(refreshedNow)))\n".utf8))
-                return SignInCapture.response(status: 200, reason: "OK", json: answer.json)
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "[mitm] Kimi stand-in refresh for \(pid8) failed host-side: \(error)\n".utf8))
-                // A transient failure must never read as a 401: the CLI would
-                // persist it as a revoked login.
-                let rejected = (error as? KimiSubscriptionError)?.isRejection ?? false
-                return rejected
-                    ? SignInCapture.response(status: 401, reason: "Unauthorized", json: [
-                        "error": "invalid_grant",
-                        "error_description": "Bromure could not refresh the Kimi subscription on the host: \(error). Sign in again from Bromure.",
-                    ])
-                    : SignInCapture.response(status: 503, reason: "Service Unavailable", json: [
-                        "error": "temporarily_unavailable",
-                        "error_description": "Bromure couldn't renew the Kimi sign-in just now; retrying: \(error)",
-                    ])
-            }
-        }
-        // Nous Portal: the stand-in refresh token rides in a header. A
-        // genuine (non-stand-in) refresh goes on untouched — Hermes in a
-        // sign-in machine owns its own login until the host captures it.
-        if host == NousRegion.portalHost, path.hasPrefix(NousRegion.tokenPath),
-           let (store, refresher) = nousSubscriptionProvider?(),
-           store.record(for: profileID) != nil,
-           nousStandInRefreshToken(in: rawRequest, path: path) != nil {
-            do {
-                let refreshedNow = try await refresher.refreshForStandIn(for: profileID)
-                guard let fresh = store.record(for: profileID) else { throw NousSubscriptionError.noCredential }
-                let answer = NousStandIn.refreshAnswer(record: fresh, profileID: profileID)
-                store.registerBogusKey(answer.bogusAccess, for: profileID)
-                FileHandle.standardError.write(Data(
-                    "[mitm] answered Nous Portal stand-in refresh for \(pid8) (\(outcome(refreshedNow)))\n".utf8))
-                return SignInCapture.response(status: 200, reason: "OK", json: answer.json)
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "[mitm] Nous Portal stand-in refresh for \(pid8) failed host-side: \(error)\n".utf8))
-                // Hermes treats only an explicit OAuth grant-dead code as
-                // terminal; a 5xx keeps its (stand-in) credentials.
-                let rejected = (error as? NousSubscriptionError)?.isRejection ?? false
-                return rejected
-                    ? SignInCapture.response(status: 400, reason: "Bad Request", json: [
-                        "error": "invalid_grant",
-                        "error_description": "Bromure could not refresh the Nous Portal sign-in on the host: \(error). Sign in again from Bromure.",
-                    ])
-                    : SignInCapture.response(status: 503, reason: "Service Unavailable", json: [
-                        "error": "temporarily_unavailable",
-                        "error_description": "Bromure couldn't renew the Nous Portal sign-in just now; retrying: \(error)",
-                    ])
-            }
-        }
-        if host == "auth.x.ai", path.hasPrefix("/oauth2/token"),
-           let (store, refresher) = grokSubscriptionProvider?(),
-           store.record(for: profileID) != nil,
-           standInRefreshToken(in: rawRequest, matching: GrokStandIn.isRefresh) != nil {
-            do {
-                let refreshedNow = try await refresher.refreshForStandIn(for: profileID)
-                guard let fresh = store.record(for: profileID) else { throw GrokSubscriptionError.noCredential }
-                let standIn = GrokStandIn.mint(fresh, profileID: profileID)
-                store.registerBogusKey(standIn.access, for: profileID)
-                FileHandle.standardError.write(Data(
-                    "[mitm] answered Grok stand-in refresh for \(pid8) (\(outcome(refreshedNow)))\n".utf8))
-                return SignInCapture.response(status: 200, reason: "OK", json: GrokStandIn.refreshAnswer(standIn))
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "[mitm] Grok stand-in refresh for \(pid8) failed host-side: \(error)\n".utf8))
-                let rejected = (error as? GrokSubscriptionError)?.isRejection ?? false
-                return rejected
-                    ? SignInCapture.response(status: 400, reason: "Bad Request", json: [
-                        "error": "invalid_grant",
-                        "error_description": "Bromure could not refresh the Grok subscription on the host: \(error). Sign in again from Bromure.",
-                    ])
-                    : SignInCapture.response(status: 503, reason: "Service Unavailable", json: [
-                        "error": "temporarily_unavailable",
-                        "error_description": "Bromure couldn't renew the Grok sign-in just now; retrying: \(error)",
-                    ])
-            }
-        }
-        return nil
-    }
-
-    static func urlQueryParam(_ name: String, inPath path: String) -> String? {
-        guard let q = path.firstIndex(of: "?") else { return nil }
-        let query = path[path.index(after: q)...]
-        for pair in query.split(separator: "&") {
-            let kv = pair.split(separator: "=", maxSplits: 1)
-            guard kv.count == 2, kv[0] == name else { continue }
-            let plusDecoded = kv[1].replacingOccurrences(of: "+", with: " ")
-            return plusDecoded.removingPercentEncoding ?? plusDecoded
-        }
-        return nil
-    }
-
-    /// Inspect a Depi-routed response before it reaches the guest.
-    /// 401 = our API key was rejected: surface it host-side (Security
-    /// Log + one-shot alert) and substitute a plaintext body npm
-    /// prints verbatim, so both sides of the glass see the real
-    /// cause. 403 is logged but passed through — Depi is a
-    /// *filtering* registry, so a 403 may be it blocking a package,
-    /// and its own body is the more accurate message. Returns nil
-    /// when the response should pass through unchanged.
-    private static func depiResponseGate(raw: Data, apiKey: String,
-                                          profileID: UUID, path: String) -> Data? {
-        switch parseStatusCode(raw) {
-        case 401:
-            DepiRegistry.reportAuthFailure(status: 401, apiKey: apiKey,
-                                            profileID: profileID, path: path)
-            return DepiRegistry.authFailureResponse(status: 401)
-        case 403:
-            var preview = ""
-            if let sep = raw.range(of: Data("\r\n\r\n".utf8)) {
-                let end = min(sep.upperBound + 200, raw.endIndex)
-                preview = String(data: raw.subdata(in: sep.upperBound..<end),
-                                 encoding: .utf8) ?? ""
-            }
-            SupplyChainLog.shared.record(
-                "[depi] ✗ HTTP 403 from \(DepiRegistry.host)\(path) — " +
-                "package blocked by Depi or key not authorized: \(preview)")
-            return nil
-        default:
-            // Depi served the request (didn't block). Log it so it's visible
-            // that Depi WAS consulted and chose to allow — e.g. a package the
-            // user expected to be flagged that Depi's policy permits.
-            SupplyChainLog.shared.record(
-                "[depi] \(parseStatusCode(raw)) from \(DepiRegistry.host)\(path) — served (Depi did not block)")
-            return nil
-        }
-    }
-
-    /// Pull "HTTP/1.1 200 OK" → 200.
-    private static func parseStatusCode(_ raw: Data) -> Int {
-        guard let str = String(data: raw.prefix(64), encoding: .isoLatin1),
-              let lineEnd = str.range(of: "\r\n") else { return 0 }
-        let line = str[..<lineEnd.lowerBound]
-        let parts = line.split(separator: " ")
-        guard parts.count >= 2, let n = Int(parts[1]) else { return 0 }
-        return n
-    }
 
     /// Best-effort output-token count from an LLM response (Anthropic
     /// `output_tokens` / OpenAI `completion_tokens`). Returns the max value
@@ -4656,49 +2870,6 @@ private func parseHTTPHostPort(_ s: String) -> (String, Int) {
         return (EgressPolicy.normalizedHost(String(s[..<colon])), port)
     }
     return (EgressPolicy.normalizedHost(s), 80)
-}
-
-/// Lowercase, strip IPv6 brackets and trailing root dots so a host
-/// string and a URL-parsed host compare on equal footing.
-private func mitmNormalizeHost(_ s: String) -> String {
-    var h = s.lowercased()
-    if h.hasPrefix("["), h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
-    while h.hasSuffix(".") { h.removeLast() }
-    return h
-}
-
-/// Build the upstream URL from the CONNECT authority and the inner
-/// request-target — the single place where the proxy decides where a
-/// tunneled request is actually sent.
-///
-/// Security invariant: the credential scope checks (`TokenSwapper.swap`
-/// / `detectCompromise`) ran against the CONNECT `host`, so the URL the
-/// request is replayed to MUST resolve to that same host. Naive
-/// concatenation `"https://\(host)\(portStr)\(path)"` breaks that when
-/// the guest sends a request-target that isn't origin-form: a target
-/// like `"@evil.com/"` turns the string into
-/// `"https://scoped.host@evil.com/"`, which RFC 1808 userinfo parsing
-/// resolves to `evil.com` — the scope checks pass on `scoped.host`
-/// while the swapped real credential is delivered to the attacker.
-/// We therefore require origin-form (`"/…"`) and assert the parsed
-/// URL's host equals the CONNECT host; anything else is rejected
-/// before a single byte leaves the host.
-func mitmUpstreamURL(scheme: String, host: String, port: Int, path: String) throws -> URL {
-    guard path.hasPrefix("/") else {
-        throw MitmError.upstreamTargetRejected(
-            "non-origin-form request target \(path.debugDescription) on \(host)")
-    }
-    let isDefaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
-    let portStr = isDefaultPort ? "" : ":\(port)"
-    guard let url = URL(string: "\(scheme)://\(host)\(portStr)\(path)") else {
-        throw MitmError.malformedHTTPRequest
-    }
-    guard let resolved = url.host,
-          mitmNormalizeHost(resolved) == mitmNormalizeHost(host) else {
-        throw MitmError.upstreamTargetRejected(
-            "CONNECT host \(host) but upstream URL resolves to \(url.host ?? "nil")")
-    }
-    return url
 }
 
 /// Read until we have a full HTTP request (headers + Content-Length
@@ -5361,38 +3532,13 @@ private func inflateData(_ data: Data, format: DeflateFormat) -> Data? {
     return result
 }
 
-/// Fire-and-forget supply-chain event to the workspace backend. Emits
-/// one `supply_chain.fetch` row per package fetch the MITM intercepts.
-/// `BACEventEmitter.shared.emitDetached` already gates on enrollment
-/// (no install identity → no-op) and per-profile private mode, so this
-/// is safe to call from every supply-chain branch unconditionally.
-///
-/// Event shape consumed by `ac_events.event_data`:
-///   { ecosystem, package, version?, kind, outcome,
-///     reason_kind?, reason? }
-private func emitSupplyChainFetch(profileID: UUID,
-                                   ecosystem: String,
-                                   package: String,
-                                   version: String?,
-                                   kind: String,
-                                   outcome: String,
-                                   reasonKind: String? = nil,
-                                   reason: String? = nil,
-                                   overridable: Bool = false) {
-    var data: [String: AnyJSON] = [
-        "ecosystem": .string(ecosystem),
-        "package": .string(package),
-        "kind": .string(kind),
-        "outcome": .string(outcome),
-    ]
-    if let version { data["version"] = .string(version) }
-    if let reasonKind { data["reason_kind"] = .string(reasonKind) }
-    if let reason { data["reason"] = .string(reason) }
-    if overridable { data["overridable"] = .bool(true) }
-    BACEventEmitter.shared.emitDetached(
-        profileID: profileID,
-        eventType: "supply_chain.fetch",
-        eventData: data)
+/// SupplyChainProxy's (shared with the Linux proxy).
+private func emitSupplyChainFetch(profileID: UUID, ecosystem: String, package: String, version: String?,
+                                  kind: String, outcome: String, reasonKind: String? = nil,
+                                  reason: String? = nil, overridable: Bool = false) {
+    SupplyChainProxy.emitFetch(profileID: profileID, ecosystem: ecosystem, package: package, version: version,
+                               kind: kind, outcome: outcome, reasonKind: reasonKind, reason: reason,
+                               overridable: overridable)
 }
 
 /// Map a URLSession upstream failure to a diagnosis the guest can act on.

@@ -64,20 +64,6 @@ extension SecurityPosture {
     }
 }
 
-extension SecurityTimeline.Event {
-    /// How many identical routine events this coalesced row stands for, when
-    /// more than one (nil otherwise). `count` on a non-coalesced row means
-    /// something else (PII values in one request) and is not a repeat.
-    var repeats: Int? {
-        guard coalesceKey != nil, let n = count, n > 1 else { return nil }
-        return n
-    }
-
-    /// How many occurrences the row counts for in a total: its folded
-    /// denials (guest sandbox), else its coalesced repeats, else one.
-    var occurrences: Int { denials ?? max(1, repeats ?? 1) }
-}
-
 /// What the Overview opens the Timeline on. Each click replaces every filter.
 struct SecurityTimelineFilter {
     var engine: String? = nil

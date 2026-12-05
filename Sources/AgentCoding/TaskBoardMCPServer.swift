@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Virtualization)
 @preconcurrency import Virtualization
+#endif
 
 // The coding-board MCP exposed to in-VM task agents: read the task card,
 // record the agreed plan on it, split follow-up work into subtask cards, and
@@ -429,6 +431,7 @@ final class TaskBoardMCPServer: MCPLineHandler {
     }
 }
 
+#if canImport(Virtualization)   // the Linux daemon bridges its own (hybrid vsock)
 // MARK: - Vsock bridge
 
 /// Host-side vsock listener for a line-oriented MCP — the task board on
@@ -445,10 +448,12 @@ final class TaskMCPVsockBridge: NSObject {
     private let port: UInt32
     private var connections: [ObjectIdentifier: Connection] = [:]
 
-    init(socketDevice: VZVirtioSocketDevice, server: any MCPLineHandler,
+    /// `profileID`: the workspace whose quarantine refuses every request
+    /// (QuarantineGatedMCP).
+    init(socketDevice: VZVirtioSocketDevice, profileID: UUID? = nil, server: any MCPLineHandler,
          port: UInt32 = TaskMCPVsockBridge.vsockPort) {
         self.socketDevice = socketDevice
-        self.server = server
+        self.server = profileID.map { QuarantineGatedMCP(server, profileID: $0) } ?? server
         self.port = port
         super.init()
         let delegate = TaskMCPListenerDelegate { [weak self] conn in self?.adopt(conn) }
@@ -571,3 +576,4 @@ private final class TaskMCPListenerDelegate: NSObject, VZVirtioSocketListenerDel
         return true
     }
 }
+#endif

@@ -8,22 +8,16 @@ import SwiftASN1
 /// host → fresh cert with that host as the CN + SAN.
 public final class CertCache: @unchecked Sendable {
     private let ca: BromureCA
+    #if canImport(Security)
     private var cache: [String: SecIdentity] = [:]
     private let lock = NSLock()
-    /// The CA's Subject Key Identifier, carried as every leaf's Authority
-    /// Key Identifier. Strict X.509 verification (Python 3.13+'s default
-    /// context sets VERIFY_X509_STRICT) refuses a non-self-issued
-    /// certificate without one ("Missing Authority Key Identifier"), so
-    /// every urllib/httpx/requests download through the proxy would fail.
-    /// nil only for a CA without an SKI, which then gets no AKI: a key id
-    /// that matches nothing would break chain building everywhere.
-    private let issuerKeyID: ArraySlice<UInt8>?
+    #endif
 
     public init(ca: BromureCA) {
         self.ca = ca
-        self.issuerKeyID = (try? ca.certificate.extensions.subjectKeyIdentifier)??.keyIdentifier
     }
 
+    #if canImport(Security)
     /// SecIdentity = cert + private key, ready for SecureTransport's
     /// SSLSetCertificate. Generated lazily, cached for the process
     /// lifetime.
@@ -41,8 +35,12 @@ public final class CertCache: @unchecked Sendable {
         lock.unlock()
         return id
     }
+    #endif
 
-    private func mint(for host: String) throws -> SecIdentity {
+    /// A leaf for `host` signed by `ca`: the certificate and its key. The
+    /// SecureTransport path wraps them in a SecIdentity; a NIOSSL server
+    /// uses them as they are.
+    static func mintLeaf(for host: String, ca: BromureCA) throws -> (Certificate, P256.Signing.PrivateKey) {
         // Per-host EC key. Sharing a single key across leaves would let
         // a leaked leaf re-impersonate every host; per-host keys keep
         // blast radius scoped to the leaked host.
@@ -57,7 +55,14 @@ public final class CertCache: @unchecked Sendable {
             ? .ipAddress(ASN1OctetString(contentBytes: ArraySlice(Self.ipBytes(host))))
             : .dnsName(host)
 
-        let issuerKeyID = self.issuerKeyID
+        // The CA's Subject Key Identifier, carried as the leaf's Authority
+        // Key Identifier. Strict X.509 verification (Python 3.13+'s default
+        // context sets VERIFY_X509_STRICT) refuses a non-self-issued
+        // certificate without one ("Missing Authority Key Identifier"), so
+        // every urllib/httpx/requests download through the proxy would fail.
+        // nil only for a CA without an SKI, which then gets no AKI: a key id
+        // that matches nothing would break chain building everywhere.
+        let issuerKeyID = (try? ca.certificate.extensions.subjectKeyIdentifier)??.keyIdentifier
         let extensions = try Certificate.Extensions {
             Critical(BasicConstraints.notCertificateAuthority)
             Critical(KeyUsage(digitalSignature: true, keyEncipherment: true))
@@ -89,7 +94,12 @@ public final class CertCache: @unchecked Sendable {
             extensions: extensions,
             issuerPrivateKey: Certificate.PrivateKey(ca.privateKey)
         )
+        return (cert, leafKey)
+    }
 
+    #if canImport(Security)
+    private func mint(for host: String) throws -> SecIdentity {
+        let (cert, leafKey) = try Self.mintLeaf(for: host, ca: ca)
         var serializer = DER.Serializer()
         try serializer.serialize(cert)
         let derBytes = Data(serializer.serializedBytes)
@@ -121,6 +131,7 @@ public final class CertCache: @unchecked Sendable {
         }
         return identity.takeRetainedValue()
     }
+    #endif
 
     private static func isIPAddress(_ s: String) -> Bool {
         var v4 = in_addr()
@@ -143,6 +154,7 @@ public final class CertCache: @unchecked Sendable {
     }
 }
 
+#if canImport(Security)
 // MARK: - SecIdentityCreate SPI bridge
 
 // Declared with @_silgen_name so the linker resolves it against the
@@ -158,3 +170,4 @@ private func bromure_SecIdentityCreate(
     _ certificate: SecCertificate,
     _ privateKey: SecKey
 ) -> Unmanaged<SecIdentity>?
+#endif

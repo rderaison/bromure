@@ -1,6 +1,12 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+fileprivate typealias WorkspaceProfile = ACLinux.Profile
+#else
 @testable import bromure_ac
+fileprivate typealias WorkspaceProfile = bromure_ac.Profile
+#endif
 
 /// Leftover from the Postgres / MySQL proxy: the Mac's Security Overview left
 /// Guardrails dark when the only write policy was on a wire database (the
@@ -9,8 +15,8 @@ import Testing
 @MainActor
 struct WireDatabasePostureTests {
     private func profile(_ engine: HTTPDatabaseEndpoint.Engine, mode: GuardrailsPolicy.Mode,
-                         usable: Bool = true) -> bromure_ac.Profile {
-        var p = bromure_ac.Profile(name: "ws", tool: .claude, authMode: .token)
+                         usable: Bool = true) -> WorkspaceProfile {
+        var p = WorkspaceProfile(name: "ws", tool: .claude, authMode: .token)
         var db = HTTPDatabaseEndpoint.newWire(engine: engine, existing: [])
         db.host = "db.example.com"; db.username = "app"; db.secret = usable ? "s3cret" : ""
         db.guardrail = mode

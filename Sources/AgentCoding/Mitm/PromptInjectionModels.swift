@@ -1,6 +1,11 @@
+#if canImport(AppKit)
 import AppKit
-import CryptoKit
+#endif
 import Foundation
+import SandboxEngine
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Locates + downloads the local detector models for prompt-injection /
 /// rules-file detection. Mirrors `FaceSwapEngine`'s "fetch to Application
@@ -84,7 +89,7 @@ public enum PromptInjectionModels {
     }
 
     private static func expectedSHA256(_ kind: Kind, _ file: String) -> String? {
-        kind == .piiRampart ? rampartFiles[file]?.sha256 : nil
+        kind == .piiRampart ? rampartFiles[file]?.sha256 : PromptInjectionModelPins.expected(dir: kind.dirName, file: file)
     }
 
     public static var modelsRoot: URL {
@@ -101,9 +106,16 @@ public enum PromptInjectionModels {
         let dir = directory(for: kind)
         let fm = FileManager.default
         return kind.files.allSatisfy { f in
-            guard let sz = (try? fm.attributesOfItem(atPath: dir.appendingPathComponent(f.name).path)[.size]) as? Int
+            let url = dir.appendingPathComponent(f.name)
+            guard let sz = (try? fm.attributesOfItem(atPath: url.path)[.size]) as? Int
             else { return false }
-            return sz >= f.minBytes
+            guard sz >= f.minBytes else { return false }
+            // A pinned file known not to match isn't installed. Not yet
+            // hashed as it is now: installed, unverified; the classifier
+            // checks it as it loads it, off the main thread, and deletes it
+            // (so it's fetched again) if it doesn't match. Never hashed here.
+            guard let want = expectedSHA256(kind, f.name) else { return true }
+            return PromptInjectionModelPins.cachedVerdict(url, sha256: want) != false
         }
     }
 
@@ -161,8 +173,8 @@ public enum PromptInjectionModels {
             let sz = ((try? FileManager.default.attributesOfItem(atPath: tmp.path)[.size]) as? Int) ?? 0
             guard sz >= f.minBytes else { throw Err.truncated(f.name, sz, f.minBytes) }
             if let want = expectedSHA256(kind, f.name) {
-                let got = SHA256.hash(data: try Data(contentsOf: tmp)).map { String(format: "%02x", $0) }.joined()
-                guard got == want else { throw Err.checksum(f.name) }
+                // Read in chunks: a model is up to 600 MB.
+                guard try PromptInjectionModelPins.hex(of: tmp) == want else { throw Err.checksum(f.name) }
             }
             // Into place in two steps: the temp file is usually on another
             // volume, so the move is a copy that a crash can cut short --
@@ -175,6 +187,7 @@ public enum PromptInjectionModels {
                 try? FileManager.default.removeItem(at: staged)
                 throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: dest.path])
             }
+            if let want = expectedSHA256(kind, f.name) { PromptInjectionModelPins.noteVerified(dest, sha256: want) }
             completedBytes += Int64(sz)
             progress(min(0.999, Double(completedBytes) / total))
         }
@@ -202,7 +215,7 @@ public enum PromptInjectionModels {
 
         func run(_ url: URL) async throws -> (URL, URLResponse) {
             let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-            defer { session.finishTasksAndInvalidate() }
+            defer { URLSessionRetirement.retire(session) }
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { cont in
                     lock.lock()
@@ -302,10 +315,11 @@ public enum PromptInjectionModels {
         }
     }
 
+#if canImport(AppKit)
     /// One modal alert at a time — two detectors enabling at once would
     /// otherwise stack identical disk-full dialogs.
     @MainActor private static var diskAlertVisible = false
-    @MainActor private static func presentDiskFullAlert(_ detail: String) {
+    @MainActor static func presentDiskFullAlert(_ detail: String) {
         guard !diskAlertVisible else { return }
         diskAlertVisible = true
         defer { diskAlertVisible = false }
@@ -317,6 +331,7 @@ public enum PromptInjectionModels {
         alert.alertStyle = .critical
         alert.runModal()
     }
+#endif
 
     enum Err: LocalizedError {
         case http(Int, String)

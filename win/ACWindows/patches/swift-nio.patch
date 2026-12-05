@@ -1,0 +1,64 @@
+diff --git a/Sources/NIOPosix/BSDSocketAPIWindows.swift b/Sources/NIOPosix/BSDSocketAPIWindows.swift
+index 02390bc..a3619b2 100644
+--- a/Sources/NIOPosix/BSDSocketAPIWindows.swift
++++ b/Sources/NIOPosix/BSDSocketAPIWindows.swift
+@@ -294,7 +294,10 @@ extension NIOBSDSocket {
+     ) throws -> IOResult<size_t> {
+         let iResult: CInt = CNIOWindows_recv(s, buf, CInt(len), 0)
+         if iResult == SOCKET_ERROR {
+-            throw IOError(winsock: WSAGetLastError(), reason: "recv")
++            // Nothing to read yet on a non-blocking socket: "would block".
++            let lastError = WSAGetLastError()
++            if lastError == WSAEWOULDBLOCK { return .wouldBlock(0) }
++            throw IOError(winsock: lastError, reason: "recv")
+         }
+         return .processed(size_t(iResult))
+     }
+@@ -335,7 +338,9 @@ extension NIOBSDSocket {
+         var dwNumberOfBytesRecvd: DWORD = 0
+         // FIXME(compnerd) is the socket guaranteed to not be overlapped?
+         if WSARecvMsg(s, lpMsg, &dwNumberOfBytesRecvd, nil, nil) == SOCKET_ERROR {
+-            throw IOError(winsock: WSAGetLastError(), reason: "recvmsg")
++            let lastError = WSAGetLastError()
++            if lastError == WSAEWOULDBLOCK { return .wouldBlock(0) }
++            throw IOError(winsock: lastError, reason: "recvmsg")
+         }
+         return .processed(size_t(dwNumberOfBytesRecvd))
+     }
+@@ -359,7 +364,9 @@ extension NIOBSDSocket {
+             nil,
+             nil
+         ) == SOCKET_ERROR {
+-            throw IOError(winsock: WSAGetLastError(), reason: "sendmsg")
++            let lastError = WSAGetLastError()
++            if lastError == WSAEWOULDBLOCK { return .wouldBlock(0) }
++            throw IOError(winsock: lastError, reason: "sendmsg")
+         }
+         return .processed(size_t(NumberOfBytesSent))
+     }
+@@ -406,7 +413,12 @@ extension NIOBSDSocket {
+     ) throws -> IOResult<size_t> {
+         let iResult: CInt = CNIOWindows_send(s, buf, CInt(len), 0)
+         if iResult == SOCKET_ERROR {
+-            throw IOError(winsock: WSAGetLastError(), reason: "send")
++            // A full send buffer on a non-blocking socket is "would block",
++            // as POSIX's EAGAIN is (Bromure: callers test the POSIX code,
++            // so a full socket used to close the channel).
++            let lastError = WSAGetLastError()
++            if lastError == WSAEWOULDBLOCK { return .wouldBlock(0) }
++            throw IOError(winsock: lastError, reason: "send")
+         }
+         return .processed(size_t(iResult))
+     }
+@@ -420,7 +432,10 @@ extension NIOBSDSocket {
+         let ptr = UnsafeMutablePointer(mutating: iovecs.baseAddress)
+         let result = WSASend(s, ptr, UInt32(iovecs.count), &bytesSent, 0, nil, nil)
+         if result == SOCKET_ERROR {
+-            throw IOError(winsock: WSAGetLastError(), reason: "WSASend")
++            // As `send`: a full send buffer is "would block", not an error.
++            let lastError = WSAGetLastError()
++            if lastError == WSAEWOULDBLOCK { return .wouldBlock(0) }
++            throw IOError(winsock: lastError, reason: "WSASend")
+         }
+         return .processed(Int(bytesSent))
+     }

@@ -75,7 +75,7 @@ struct NextBootGrantWriteFailureTests {
 
     @Test("the commit records before it saves; the boot consumes before it commits, and is refused if it can't")
     func wired() throws {
-        let fw = try src("Sources/AgentCoding/FirewallRuleActions.swift")
+        let fw = (try src("Sources/AgentCoding/FirewallRuleActions.swift") + src("Sources/AgentCoding/FirewallRuleActions+App.swift"))
         let commit = try #require(fw.range(of: "func commitFirewallRulesResult"))
         let tail = fw[commit.lowerBound...]
         let record = try #require(tail.range(of: "guard NextBootGrants.record(kept, was: before, dir) else {"))

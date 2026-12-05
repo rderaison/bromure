@@ -26,12 +26,51 @@
 
 set -e
 
-TARGET_DEV=/dev/vda
+# BROMURE_POSTINSTALL_LIVE=1: run from the installed system itself, booted
+# (the Windows server, which has no installer VM): its root is mounted a
+# second time at /mnt for the same chroot, the resolver is its own (/run
+# bound in) and the final e2fsck is skipped (the file system is mounted).
+# TARGET_DEV then names its disk (/dev/sda there).
+LIVE=${BROMURE_POSTINSTALL_LIVE:-}
+TARGET_DEV=${TARGET_DEV:-/dev/vda}
 TARGET_EFI=${TARGET_DEV}1
 TARGET_ROOT=${TARGET_DEV}2
 
 log() { printf '[ac-postinstall] %s\n' "$*"; }
 fail() { printf 'SANDBOX_POSTINSTALL_FAILED: %s\n' "$*"; exit 1; }
+
+# Any other way out (a command failing under set -e) says so too: the host
+# waits for one of the two markers, and without one it waits out its whole
+# timeout (30 min) for a script that has already stopped.
+trap 'rc=$?; [ "$rc" -eq 0 ] || printf "SANDBOX_POSTINSTALL_FAILED: postinstall.sh stopped (exit %s)\n" "$rc"' EXIT
+
+# Processes a step left running in the chroot (an agent's daemon, gpg's
+# agents) keep /mnt busy: stop them, named in the log, before unmounting.
+stop_chroot_processes() {
+    for sig in TERM KILL; do
+        found=
+        for p in /proc/[0-9]*; do
+            root=$(readlink "$p/root" 2>/dev/null) || continue
+            case "$root" in
+                /mnt|/mnt/*)
+                    found=1
+                    [ "$sig" = TERM ] && log "stopping what a step left running: $(tr '\0' ' ' < "$p/cmdline" 2>/dev/null | cut -c1-120) (pid ${p#/proc/})"
+                    kill -"$sig" "${p#/proc/}" 2>/dev/null || true ;;
+            esac
+        done
+        [ -n "$found" ] || return 0
+        sleep 2
+    done
+}
+
+# umount, retried while the mount is still busy; a failure is reported.
+umount_retry() {
+    for i in 1 2 3 4 5; do
+        umount "$1" 2>/dev/null && return 0
+        sleep 2
+    done
+    umount "$1" || fail "can't unmount $1: still busy ($(fuser -m "$1" 2>/dev/null || echo 'no fuser'))"
+}
 
 # e2fsprogs for the final integrity check below — the published
 # provisioner initramfs ships it, the netboot fallback doesn't.
@@ -68,7 +107,7 @@ mount -t sysfs sys     /mnt/sys
 
 log "mounting postinstall share"
 mkdir -p /tmp/postinstall
-mount -t virtiofs postinstall /tmp/postinstall || fail "cannot mount postinstall share"
+mountpoint -q /tmp/postinstall || mount -t virtiofs postinstall /tmp/postinstall || fail "cannot mount postinstall share"
 
 STEP_COUNT=$(ls /tmp/postinstall/steps/*.sh 2>/dev/null | wc -l | tr -d ' ')
 log "found $STEP_COUNT postinstall step(s)"
@@ -95,8 +134,14 @@ fi
 # The installed image's /etc/resolv.conf is a symlink to systemd-resolved's
 # stub — dangling inside a chroot (no /run tmpfs). Swap in the installer's
 # resolv.conf for the duration and restore the symlink afterwards.
-rm -f /mnt/etc/resolv.conf
-cp /etc/resolv.conf /mnt/etc/resolv.conf
+if [ -n "$LIVE" ]; then
+    # /mnt/etc is the running system's /etc: its stub resolver, reachable
+    # once /run is there too.
+    mount --bind /run /mnt/run
+else
+    rm -f /mnt/etc/resolv.conf
+    cp /etc/resolv.conf /mnt/etc/resolv.conf
+fi
 
 # ---------------------------------------------------------------------------
 # Execute the steps inside the chroot.
@@ -215,20 +260,24 @@ rm -f /mnt/etc/resolv.conf
 ln -sf /run/systemd/resolve/stub-resolv.conf /mnt/etc/resolv.conf
 
 log "unmounting target"
+stop_chroot_processes
 umount /tmp/postinstall || true
 umount /mnt/dev/pts || true
 umount /mnt/dev     || true
 umount /mnt/proc    || true
 umount /mnt/sys     || true
-umount /mnt/boot/efi
-umount /mnt
+[ -z "$LIVE" ] || umount /mnt/run || true
+umount_retry /mnt/boot/efi
+umount_retry /mnt
 sync
 
 # Same integrity gate as setup.sh: never promote an image whose
 # superblock carries the ext4 error flag (it would force a repair on
 # the user's next boot). -p auto-fixes + clears the flag; >= 4 is real
 # uncorrected damage.
-if command -v e2fsck >/dev/null 2>&1; then
+if [ -n "$LIVE" ]; then
+    log "live run: no final e2fsck (the file system is mounted)"
+elif command -v e2fsck >/dev/null 2>&1; then
     log "running final e2fsck on $TARGET_ROOT"
     e2fsck -f -p "$TARGET_ROOT" || {
         rc=$?

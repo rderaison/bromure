@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 // The session store against the tab rosters it reconciles with. The shapes
 // here are the ones that bit: a resume paints its tab bar from the suspend
@@ -118,6 +122,7 @@ struct AgentSessionStoreTests {
         #expect(store.session(delta.id)?.windowIndex == 1)
     }
 
+    #if os(macOS)
     @MainActor
     @Test("a pane mid-reboot isn't a live roster, and its tabs don't count toward a launch baseline")
     func rebootingPaneIsNotLive() {
@@ -134,6 +139,16 @@ struct AgentSessionStoreTests {
         #expect(AgentSessionEngine.baselineTabs(pane).isEmpty)
         pane.rebootRequested = false
         #expect(AgentSessionEngine.baselineTabs(pane).count == 1)
+    }
+    #endif
+
+    @Test("a model mid-reboot adds no tabs to a launch baseline")
+    func rebootingModelAddsNoBaseline() {
+        let model = TabsModel()
+        model.tabs = [TabsModel.Tab(label: "claude", index: 4, windowID: "@30")]
+        #expect(AgentSessionEngine.baselineTabs(model, rebooting: false).count == 1)
+        #expect(AgentSessionEngine.baselineTabs(model, rebooting: true).isEmpty)
+        #expect(AgentSessionEngine.baselineTabs(nil, rebooting: false).isEmpty)
     }
 
     @Test("twins on one window collapse to the richest, oldest one")

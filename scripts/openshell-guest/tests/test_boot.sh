@@ -37,6 +37,11 @@
 # it exercised the policy plumbing and none of the above.
 #
 # Run: tests/test_boot.sh
+#
+# On a guest of a LINUX host, run it with BROMURE_HOST_OS=linux
+# (linux/guest-suites/run.sh sets it): there a run_as user can't write a
+# virtiofs share, and the daemon refuses that case before boot
+# (linux/VIRTIOFS_DAC.md). Without it the Mac's behaviour is required.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -990,17 +995,73 @@ import json;print(json.dumps((json.load(open('$WORK/run/status.json')).get('addi
         else
             bad "the sandbox could not read $wd/host.txt: $(sandbox_sh "cat '$wd/host.txt'" 2>&1 | tail -1)"
         fi
+        #    On a Linux host a separate run_as user can't write a virtiofs
+        #    share (its files stay the workspace user's), so the daemon
+        #    refuses that combination before boot (linux/VIRTIOFS_DAC.md,
+        #    option 6). Here, past the daemon, the attempts must still fail:
+        #    a write that now works means the refusal is stale.
+        local linux_dac=no
+        if [ "${BROMURE_HOST_OS:-}" = linux ] && [ -n "$runas" ] && [ "$runas" != "$(id -u)" ] \
+           && [ "$(findmnt -no FSTYPE --target "$wd" 2>/dev/null)" = virtiofs ]; then
+            linux_dac=yes
+        fi
         if sandbox_sh "printf 'appended by the sandbox\n' >> '$wd/host.txt'" >/dev/null 2>&1 \
            && grep -q "appended by the sandbox" "$wd/host.txt" 2>/dev/null; then
-            ok "the sandbox can EDIT a host-created file, and the edit is visible outside"
+            if [ "$linux_dac" = yes ]; then
+                bad "uid $runas edited a host-created file in $wd on a Linux host: the daemon's run_as + shared folders refusal is stale (linux/VIRTIOFS_DAC.md)"
+            else
+                ok "the sandbox can EDIT a host-created file, and the edit is visible outside"
+            fi
+        elif [ "$linux_dac" = yes ]; then
+            local why
+            why=$(sandbox_sh "printf x >> '$wd/host.txt'" 2>&1 | tail -1)
+            if printf '%s' "$why" | grep -q 'Permission denied'; then
+                ok "uid $runas can't edit a host-created file in $wd (permission denied), as on any Linux host (the daemon refuses this case before boot)"
+            else
+                bad "uid $runas's edit in $wd failed, but not with a permission error: $why"
+            fi
         else
             bad "the sandbox could not append to $wd/host.txt: $(sandbox_sh "printf x >> '$wd/host.txt'" 2>&1 | tail -1)"
         fi
         if sandbox_sh "echo made-in-the-sandbox > '$wd/guest.txt'" >/dev/null 2>&1 \
            && [ -f "$wd/guest.txt" ]; then
-            ok "the sandbox can CREATE a file in the share (owner outside: uid $(stat -c '%u' "$wd/guest.txt"))"
+            if [ "$linux_dac" = yes ]; then
+                bad "uid $runas created a file in $wd on a Linux host: the daemon's run_as + shared folders refusal is stale (linux/VIRTIOFS_DAC.md)"
+            else
+                ok "the sandbox can CREATE a file in the share (owner outside: uid $(stat -c '%u' "$wd/guest.txt"))"
+            fi
+        elif [ "$linux_dac" = yes ]; then
+            local why
+            why=$(sandbox_sh "echo x > '$wd/guest.txt'" 2>&1 | tail -1)
+            if printf '%s' "$why" | grep -q 'Permission denied'; then
+                ok "uid $runas can't create a file in $wd (permission denied), as on any Linux host (the daemon refuses this case before boot)"
+            else
+                bad "uid $runas's create in $wd failed, but not with a permission error: $why"
+            fi
         else
             bad "the sandbox could not create a file in $wd: $(sandbox_sh "echo x > '$wd/guest.txt'" 2>&1 | tail -1)"
+        fi
+        #    Whichever way that went, the supervisor's own probe must have said
+        #    the same in its status: a warning naming the workdir when the
+        #    workload can't create there (a Linux host's virtiofs DAC,
+        #    linux/VIRTIOFS_DAC.md), and none when it can (no false alarm).
+        local warned=no
+        if sudo python3 -I -B -c "
+import json, sys
+d = json.load(open('$WORK/run/status.json'))
+sys.exit(0 if any('cannot write' in w and sys.argv[1] in w for w in d.get('warnings') or []) else 1)" "$wd"; then
+            warned=yes
+        fi
+        if [ -f "$wd/guest.txt" ]; then
+            if [ "$warned" = no ]; then
+                ok "the status raises no write warning for a workdir the workload can write"
+            else
+                bad "the status warns that uid $runas cannot write $wd, but the workload just created a file there"
+            fi
+        elif [ "$warned" = yes ]; then
+            ok "the status reports plainly that uid $runas cannot write $wd"
+        else
+            bad "the workload cannot create in $wd and the status says nothing about it"
         fi
         # 8. The home. It must be the WORKSPACE user's home through the idmapped
         #    mount, because that is where Bromure seeds the agent's configuration:
@@ -1237,7 +1298,10 @@ except ValueError: print('?')")
         fi
         printf '     idling for %ss with the status loops running...\n' "$IDLE_SECONDS"
         local before_denials
-        before_denials=$(grep -c '"kind":"sandbox_denied"' "$SENTRY_LOG" 2>/dev/null || echo 0)
+        # One number either way: `grep -c` already prints 0 when nothing matches
+        # (and exits 1, so `|| echo 0` made it "0\n0"); a missing log prints nothing.
+        before_denials=$(grep -c '"kind":"sandbox_denied"' "$SENTRY_LOG" 2>/dev/null)
+        before_denials=${before_denials:-0}
         sleep "$IDLE_SECONDS"
         [ -s "$SENTRY_LOG" ] || : > "$SENTRY_LOG"
         python3 - "$SENTRY_LOG" "$before_denials" <<'PY'

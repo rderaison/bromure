@@ -68,12 +68,36 @@ def mount_profile_disk(cfg):
     if not mount_point:
         return
 
-    # Ensure kernel modules and mount point exist (on-boot.sh may not have run yet)
-    run("modprobe virtiofs 2>/dev/null")
     run("modprobe loop 2>/dev/null")
-    os.makedirs("/mnt/share", exist_ok=True)
-    run("mount -t virtiofs share /mnt/share", check=True)
-    disk_path = "/mnt/share/profile.img"
+    device = cfg.get("profileDiskDevice")
+    if device:
+        # Windows hosts attach the profile's disk itself (a SCSI disk), not a
+        # file on a virtiofs share; losetup and mount -o loop take a block
+        # device as well, so the rest is the same. "scsi-lun:N": the SCSI
+        # disk at that LUN (the scan can name sdX out of order).
+        if device.startswith("scsi-lun:"):
+            lun = device.split(":", 1)[1]
+            found = None
+            for _ in range(50):
+                for d in sorted(os.listdir("/sys/block")):
+                    link = f"/sys/block/{d}/device"
+                    if d.startswith("sd") and os.path.exists(link) \
+                            and os.path.basename(os.path.realpath(link)).split(":")[-1] == lun:
+                        found = "/dev/" + d
+                if found:
+                    break
+                time.sleep(0.1)
+            if not found:
+                print(f"[config-agent] profile disk: no SCSI disk at LUN {lun}", flush=True)
+                return
+            device = found
+        disk_path = device
+    else:
+        # Ensure kernel modules and mount point exist (on-boot.sh may not have run yet)
+        run("modprobe virtiofs 2>/dev/null")
+        os.makedirs("/mnt/share", exist_ok=True)
+        run("mount -t virtiofs share /mnt/share", check=True)
+        disk_path = "/mnt/share/profile.img"
 
     if disk_key:
         # Encrypted: LUKS
@@ -424,9 +448,19 @@ def graphics_backend(cfg):
     stack on Apple's standard VZ device. This is capability evidence, not
     proof that rendering or decoding succeeds. Profile policy takes priority.
     """
-    if (cfg.get("graphicsBackend") == "virgl" and not cfg.get("disableGPU")
-            and virgl_video_device() is not None):
+    if cfg.get("graphicsBackend") != "virgl" or cfg.get("disableGPU"):
+        return "software"
+    if virgl_video_device() is not None:
         return "virgl"
+    # A VM configured as it boots (no warm pool: Windows' first window) can
+    # get here before virtio-gpu has registered its render node: wait for it
+    # a little, on an image that has the VirGL stack.
+    if os.path.isfile("/opt/bromure/mesa-virgl/graphics-build.txt"):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            if virgl_video_device() is not None:
+                return "virgl"
     return "software"
 
 
@@ -612,6 +646,14 @@ def write_chrome_env(cfg):
             # the ExtensionSettings policy controls what gets installed.
             if not cfg.get("userExtensionIDs"):
                 extra_flags.append(f"--disable-extensions-except={','.join(extensions)}")
+            else:
+                # Debian's /usr/bin/chromium wrapper otherwise adds
+                # --disable-background-networking and its own
+                # --disable-extensions-except (the --load-extension ones), so
+                # policy-installed Web Store extensions never download. The
+                # wrapper takes this argument (it resets CHROMIUM_FLAGS, so the
+                # environment can't carry it).
+                extra_flags.append("--enable-remote-extensions")
 
     profile_dir = cfg.get("profileDir")
     if profile_dir:
@@ -726,8 +768,15 @@ def write_chrome_env(cfg):
         lines.append("VPN_AUTO_CONNECT=openvpn")
 
     # Display scale: passed at runtime so changing 1x/2x doesn't require image rebuild
-    display_scale = cfg.get("displayScale", 2)
-    lines.append(f"DISPLAY_SCALE={display_scale}")
+    # Whole on macOS (1x/2x); Windows hosts send their scale in quarters
+    # (1.25, 1.5, ...). A number from 1 to 4, else the default.
+    try:
+        display_scale = float(cfg.get("displayScale", 2))
+    except (TypeError, ValueError):
+        display_scale = 2.0
+    if not 1 <= display_scale <= 4:
+        display_scale = 2.0
+    lines.append(f"DISPLAY_SCALE={display_scale:g}")
 
     # Host-driven env passthrough (`vm.chromeEnvExtra`): KEY=VALUE pairs
     # (newline- or semicolon-separated) exported before Chromium starts —

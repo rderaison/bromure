@@ -1,5 +1,12 @@
-import CryptoKit
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking   // URLSession off Apple platforms
+#endif
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto   // swift-crypto: the same API off Apple platforms
+#endif
 import SandboxEngine
 
 /// The kernel sentry module catalog published by Jenkinsfile.sentry at
@@ -32,8 +39,12 @@ public struct SentryModuleCatalog: Codable, Equatable, Sendable {
 
     /// tools/make-sentry-catalog.mjs `moduleSigningPayload`, byte for byte.
     public static func moduleSigningPayload(sourceHash: String, _ m: Module) -> Data {
-        Data([moduleMagic, "sourceHash=\(sourceHash)", "kernel=\(m.kernel)",
-              "sha256=\(m.sha256.lowercased())", "bytes=\(m.bytes)"].joined(separator: "\n").utf8)
+        var lines = [moduleMagic, "sourceHash=\(sourceHash)", "kernel=\(m.kernel)",
+                     "sha256=\(m.sha256.lowercased())", "bytes=\(m.bytes)"]
+        // An amd64 module (sentry/<hash>/amd64/) binds its arch too: kernel
+        // names are the same on both arches. arm64 statements are unchanged.
+        if m.path.hasPrefix(SentryModuleArch.amd64.prefix(sourceHash)) { lines.append("arch=amd64") }
+        return Data(lines.joined(separator: "\n").utf8)
     }
 
     public func isModuleSignatureValid(_ m: Module, publicKeyBase64: String) -> Bool {
@@ -88,17 +99,44 @@ public struct SentryModuleCatalog: Codable, Equatable, Sendable {
     /// Shape checks independent of the signature: a well-signed catalog
     /// still can't point outside its own source's prefix or name a kernel
     /// that would escape a file name.
-    public func isWellFormed(for hash: String) -> Bool {
+    public func isWellFormed(for hash: String, arch: SentryModuleArch = .arm64) -> Bool {
         guard formatVersion == 1, sourceHash == hash else { return false }
-        let prefix = "sentry/\(hash)/"
+        let prefix = arch.prefix(hash)
+        // An arm64 catalog never names the amd64 tree under its prefix.
+        let foreign = SentryModuleArch.amd64.prefix(hash)
         return modules.allSatisfy { m in
             Self.isKernelName(m.kernel) && m.path.hasPrefix(prefix) && !m.path.contains("..")
+                && (arch == .amd64 || !m.path.hasPrefix(foreign))
                 && m.sha256.count == 64 && m.sha256.allSatisfy(\.isHexDigit)
                 && m.bytes > 0 && m.bytes < 64 << 20
         }
     }
 
     public func module(for kernel: String) -> Module? { modules.first { $0.kernel == kernel } }
+}
+
+/// Which guests a catalog's modules are for: a module loads only into the
+/// kernel it was built for, and arm64 (Apple silicon) and amd64 (a Linux/KVM
+/// server's) guests report the same Ubuntu kernel releases. The arm64
+/// catalog keeps the path every shipped app reads, `sentry/<hash>/`; the
+/// amd64 one is a catalog of its own under `sentry/<hash>/amd64/`, same
+/// format and signature (which covers each module's path, so its arch too).
+public enum SentryModuleArch: String, Sendable {
+    case arm64, amd64
+
+    /// This host's guests' (they run the host's architecture).
+    public static var host: SentryModuleArch {
+        #if arch(x86_64)
+        return .amd64
+        #else
+        return .arm64
+        #endif
+    }
+
+    /// Where its catalog and modules live, under the source's hash.
+    public func prefix(_ hash: String) -> String {
+        self == .arm64 ? "sentry/\(hash)/" : "sentry/\(hash)/amd64/"
+    }
 }
 
 /// Downloads, verifies, caches and stages kernel sentry modules.
@@ -130,6 +168,8 @@ public final class SentryModuleStore: @unchecked Sendable {
 
     let root: URL
     let base: URL
+    /// Which catalog: arm64 unless told (the macOS app's guests).
+    let arch: SentryModuleArch
     let requireSignature: Bool
     let publicKeyBase64: String
     private let session: URLSession
@@ -151,12 +191,13 @@ public final class SentryModuleStore: @unchecked Sendable {
     private var catalogAcceptedAt: [String: Date] = [:]
 
     public init(root: URL? = nil, base: URL? = nil, requireSignature: Bool? = nil,
-                publicKeyBase64: String = ImageCatalogStore.pinnedPublicKeyBase64,
-                session: URLSession = .shared) {
+                publicKeyBase64: String = PinnedSigningKey.publicKeyBase64,
+                session: URLSession = .shared, arch: SentryModuleArch = .arm64) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("BromureAC", isDirectory: true)
         self.root = root ?? support.appendingPathComponent("sentry-modules", isDirectory: true)
         self.base = base ?? Self.overrideBase ?? Self.defaultBase
+        self.arch = arch
         self.requireSignature = requireSignature ?? (Self.overrideBase == nil)
         self.publicKeyBase64 = publicKeyBase64
         self.session = session
@@ -200,7 +241,7 @@ public final class SentryModuleStore: @unchecked Sendable {
     /// gave up on its sentry. A catalog is taken only when every module's own
     /// signature verifies too; anything less keeps the one already cached.
     private func accept(_ c: SentryModuleCatalog, for hash: String) -> Bool {
-        guard c.isWellFormed(for: hash) else { return false }
+        guard c.isWellFormed(for: hash, arch: arch) else { return false }
         guard requireSignature else { return true }
         return c.isSignatureValid(publicKeyBase64: publicKeyBase64)
             && c.modules.allSatisfy { c.isModuleSignatureValid($0, publicKeyBase64: publicKeyBase64) }
@@ -240,7 +281,7 @@ public final class SentryModuleStore: @unchecked Sendable {
         lock.unlock()
         let cached = cachedCatalog(hash)
         if recent && !force { return (cached, acceptedRecently && cached != nil) }
-        let url = base.appendingPathComponent("sentry/\(hash)/catalog.json")
+        let url = base.appendingPathComponent(arch.prefix(hash) + "catalog.json")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         guard let (data, response) = try? await session.data(for: request),
@@ -398,6 +439,76 @@ public final class SentryModuleStore: @unchecked Sendable {
             let marker = dir.appendingPathComponent("bromure_sentry-\(kernel).unavailable")
             try? Data((why + "\n").utf8).write(to: marker, options: .atomic)
         }
+    }
+
+    // MARK: Staging for a workspace
+
+    /// Before a boot: copy the cached module of every kernel `profileID` is
+    /// known to have into its meta share's `sentry/` (`sentryDest`).
+    public func stageKnown(for profileID: UUID, setupDir: URL, into sentryDest: URL) {
+        guard let hash = Self.shippedSourceHash(setupDir: setupDir) else { return }
+        let known = knownKernels(for: profileID)
+        let staged = stage(kernels: known, hash: hash, into: sentryDest)
+        if staged.count < known.count {
+            Self.log("\(profileID.uuidString.prefix(8)): staged \(staged) of known \(known); the guest will wait for the rest")
+        }
+    }
+
+    /// A running workspace reported `kernels` (`waiting`: its guest waits at
+    /// boot for a module it doesn't have): cache each one's module and stage
+    /// it into the running VM's `sentry/` (`sentryDir`; nil or absent when
+    /// the workspace's spec isn't active), or tell a waiting guest why none
+    /// will come.
+    public func settle(profileID pid: UUID, kernels: [String], waiting: Bool, hash: String, sentryDir dir: URL?) async {
+        let store = self
+        // A waiting guest gives up after ~45 s; a transient failure
+        // (offline, a failed download) is retried within that,
+        // and each success is staged at once.
+        let deadline = Date().addingTimeInterval(waiting ? SentryModuleStore.guestWait : 0)
+        let short = String(pid.uuidString.prefix(8))
+        // Each kernel on its own, in parallel, staged (or marked
+        // unavailable) the moment ITS answer is in: the guest
+        // reports the running kernel first and then every
+        // installed one, and a slow download for another kernel
+        // must not hold back the one it's waiting for.
+        @Sendable func settle(_ kernel: String, attempt: Int) async -> Bool {
+            let f = await store.ensureOutcome(kernel: kernel, hash: hash)
+            if let f, attempt == 0, waiting || kernel == kernels.first {
+                SentryModuleStore.log("\(short): \(kernel): \(f.reason)")
+            }
+            if let dir, FileManager.default.fileExists(atPath: dir.path) {
+                if let f, f.definitive {
+                    // A guest waiting for a module none will come
+                    // for stops at once, with the host's reason —
+                    // only then: a transient failure leaves it waiting.
+                    store.markUnavailable([kernel: f.reason], in: dir)
+                } else if f == nil, !store.stage(kernels: [kernel], hash: hash, into: dir).isEmpty {
+                    SentryModuleStore.log("\(short): staged \(kernel) into the running VM\(waiting ? " (the guest is waiting)" : "")")
+                }
+            }
+            return f.map { !$0.definitive } ?? false     // retry?
+        }
+        var pending = kernels
+        var attempt = 0
+        while !pending.isEmpty {
+            let round = attempt
+            pending = await withTaskGroup(of: (String, Bool).self) { group in
+                for kernel in pending { group.addTask { (kernel, await settle(kernel, attempt: round)) } }
+                var retry: [String] = []
+                for await (kernel, again) in group where again { retry.append(kernel) }
+                return retry
+            }
+            attempt += 1
+            guard !pending.isEmpty, Date().addingTimeInterval(SentryModuleStore.retryInterval) < deadline else { break }
+            try? await Task.sleep(nanoseconds: UInt64(SentryModuleStore.retryInterval * 1e9))
+        }
+    }
+
+    /// At launch: the current catalog, and the module of every kernel the
+    /// sentry workspaces are known to have, so a normal boot never waits.
+    public func prefetch(_ kernels: [String], hash: String) async {
+        await refreshCatalog(hash)
+        for kernel in Set(kernels) { _ = await ensure(kernel: kernel, hash: hash) }
     }
 
     // MARK: Kernels per workspace

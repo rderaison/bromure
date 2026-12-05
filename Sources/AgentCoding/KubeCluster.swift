@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if canImport(Glibc)
+import Glibc    // open / write / rename / unlink
+#endif
 
 // MARK: - Kubernetes clusters (shared models)
 //
