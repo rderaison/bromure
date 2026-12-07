@@ -1,7 +1,13 @@
 import Foundation
+#if canImport(JavaScriptCore)
 import JavaScriptCore
+#endif
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Claude Code's chart tool (`mcp__easel__chart`) answers the agent with
 /// text only: the chat draws the chart from the call's input.
@@ -204,6 +210,7 @@ struct EaselChartTests {
         ]
     }()
 
+    #if canImport(JavaScriptCore)
     /// Each form's spec, compiled and rendered by the Vega-Lite and Vega the
     /// app bundles, with no error and no warning.
     @Test("every form's spec compiles and renders in the bundled Vega-Lite", arguments: forms)
@@ -257,4 +264,5 @@ struct EaselChartTests {
         }
         return ctx.exception == nil ? ctx : nil
     }
+    #endif
 }
