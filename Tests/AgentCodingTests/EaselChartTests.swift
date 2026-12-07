@@ -164,6 +164,17 @@ struct EaselChartTests {
         #expect(m.map { $0["s"] as? String } == ["p · v · w", "p · v · v · w", "p · w", "p · v · w (2)"])
     }
 
+    @Test("a share sums the rows that repeat a part (no combine)")
+    func shareSumsRepeats() throws {
+        let data = #"[{"k":"A","v":5},{"k":"A","v":5},{"k":"B","v":5}]"#
+        let v = values(try spec(#"{"data":\#(data),"x":"k","y":["v"],"form":"share"}"#))
+        #expect(v.map { $0["part"] as? String } == ["A", "B"])
+        #expect(v.map { $0["v"] as? Double } == [10, 5])
+        // Said how they combine: as said.
+        let max = values(try spec(#"{"data":\#(data),"x":"k","y":["v"],"form":"share","combine":"max"}"#))
+        #expect(max.map { $0["v"] as? Double } == [5, 5])
+    }
+
     @Test("bars: the largest 24, and a note on the rest")
     func topBars() throws {
         let rows = (1...30).map { #"{"k":"c\#($0)","v":\#($0)}"# }.joined(separator: ",")

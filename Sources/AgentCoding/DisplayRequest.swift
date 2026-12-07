@@ -316,8 +316,11 @@ enum EaselChart {
                 points[key]?.values.append(v)
             }
         }
+        // A share is the parts of a whole, its values summed: rows that
+        // repeat a part add to it, unless the call says how they combine.
+        let how = combine ?? (form == "share" ? "sum" : nil)
         func combined(_ v: [Double]) -> Double {
-            switch combine {
+            switch how {
             case "sum": return v.reduce(0, +)
             case "mean": return v.reduce(0, +) / Double(v.count)
             case "max": return v.max() ?? 0
