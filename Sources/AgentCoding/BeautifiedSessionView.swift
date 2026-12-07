@@ -1690,7 +1690,7 @@ final class BeautifiedSessionModel: ObservableObject {
     /// `continuityPrompts` of the user's, or `continuityBytes`.
     private func backfillContinuity() async {
         for _ in 0..<8 {
-            guard !Task.isCancelled, canLoadEarlier, !loadingEarlier, let path = currentPath, let held = buffers[path],
+            guard !Task.isCancelled, continuityBackfill, canLoadEarlier, !loadingEarlier, let path = currentPath, let held = buffers[path],
                   held.data.count < Self.continuityBytes,
                   Self.userPrompts(in: parsedItems) < Self.continuityPrompts
             else { return }
@@ -1699,6 +1699,11 @@ final class BeautifiedSessionModel: ObservableObject {
         }
     }
     nonisolated static let continuityPrompts = 5
+    /// Whether the poll tops a short history up (`backfillContinuity`). A
+    /// room's grid cell shows its last exchange only: over a fat client
+    /// each cell's backfill was up to 12 MB on the one bulk connection, in
+    /// the way of the Switchboard's read. Zooming the cell turns it back on.
+    var continuityBackfill = true
     /// 12 MB (scaled down with `BROMURE_TRANSCRIPT_HISTORY_BYTES`, so the E2E
     /// "load earlier" checks still find something to load).
     nonisolated static let continuityBytes = initialHistoryBytes / 2

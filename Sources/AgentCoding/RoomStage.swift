@@ -177,6 +177,7 @@ final class RoomStageController {
     /// What's on show changed (a page, a zoom, the dock, the 1×1 tab).
     private func shownChanged() {
         lastShown = onScreenIDs
+        applyReadPriority()
         onShownChanged?()
     }
 
@@ -186,6 +187,7 @@ final class RoomStageController {
     /// layout, ended members shown or hidden, a tail loaded (Finding CWE-670,
     /// "A room page that gains a session is not marked read").
     func noteShown() {
+        applyReadPriority()
         let shown = onScreenIDs
         guard shown != lastShown else { return }
         lastShown = shown
@@ -366,11 +368,19 @@ final class RoomStageController {
             models[id] = nil
             modelKeys[id] = nil
         }
-        for (id, (s, key)) in wanted where models[id] == nil {
+        // The Switchboard's chat first: a cell made before it in the same
+        // pass would find no Switchboard to wait for.
+        let sbID = switchboard?.id
+        let fresh = wanted.filter { models[$0.key] == nil }
+            .sorted { ($0.key == sbID ? 0 : 1) < ($1.key == sbID ? 0 : 1) }
+        for (id, (s, key)) in fresh {
             guard let m = backend.makeChat(for: s) else { continue }
-            m.start()
+            if id == sbID { switchboardModelSince = Date() }
+            // Its priority before its first read goes out.
             models[id] = m
             modelKeys[id] = key
+            applyReadPriority(id, m)
+            m.start()
         }
         // Focus and zoom move only once their member has really left the
         // room (deleted, archived, moved out) — for a few refreshes running,
@@ -394,6 +404,52 @@ final class RoomStageController {
         for s in members where models[s.id] == nil && resting[s.id] == nil {
             if let r = restingRetry[s.id], r.at <= now { loadResting(s) }
         }
+    }
+
+    // MARK: Read priority
+    //
+    // Over a fat client every chat in the room reads on the one bulk SSH
+    // connection: the Switchboard and every live member, those on other
+    // pages too, each a 1.5 MB window and then a backfill of up to 12 MB,
+    // all at the user's priority. On a high-RTT link the Switchboard's
+    // conversation came in last, long after any chat opened on its own.
+    // Now only what's on screen reads at the user's priority, the
+    // Switchboard ahead of the cells, and only the Switchboard and a
+    // zoomed cell backfill.
+
+    /// When the Switchboard's chat was made: the cells wait for its first
+    /// read for at most `switchboardHeadStart`.
+    @ObservationIgnored private var switchboardModelSince = Date.distantPast
+    nonisolated static let switchboardHeadStart: TimeInterval = 15
+
+    /// The members whose cells are on screen (a chat or not).
+    private var visibleMemberIDs: Set<UUID> {
+        if let z = zoomedID { return [z] }
+        let p = pages
+        return cellsHidden || !p.indices.contains(page) ? [] : Set(p[page].map(\.id))
+    }
+
+    /// Whether a chat reads at the user's priority: the Switchboard while
+    /// it shows, a cell on show once the Switchboard has its conversation
+    /// (or took too long). Everything else is kept warm in the background.
+    func readsInForeground(_ id: UUID) -> Bool {
+        let sb = switchboard?.id
+        if id == sb { return switchboardOnScreen }
+        guard visibleMemberIDs.contains(id) else { return false }
+        if switchboardOnScreen, let sb, models[sb]?.loading == true,
+           Date().timeIntervalSince(switchboardModelSince) < Self.switchboardHeadStart {
+            return false
+        }
+        return true
+    }
+
+    private func applyReadPriority(_ id: UUID, _ m: BeautifiedSessionModel) {
+        m.continuityBackfill = id == switchboard?.id || id == zoomedID
+        m.setBackground(!readsInForeground(id))
+    }
+
+    private func applyReadPriority() {
+        for (id, m) in models { applyReadPriority(id, m) }
     }
 
     /// Read a stopped member's conversation once (cached copy first).
