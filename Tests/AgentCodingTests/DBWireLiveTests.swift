@@ -321,15 +321,15 @@ struct DBWireLiveTests {
         #expect(out.contains("TLSv1"), "\(out)")
     }
 
-    @Test("MySQL: full authentication without TLS goes RSA-encrypted")
+    @Test("MySQL: full authentication without TLS is refused (the server's key would be unauthenticated)")
     func myRSA() throws {
         // Empty the server's auth cache so caching_sha2 needs the full exchange.
         _ = try Self.run(Self.dir + "/my/bin/mysql",
                          ["-uroot", "--socket=\(Self.dir)/my.sock", "-e", "FLUSH PRIVILEGES"])
         let h = try my(.off, tls: .disabled); defer { h.stop() }
         let (rc, out) = try mysql(h, "select count(*) from t")
-        #expect(rc == 0, "\(out)")
-        #expect(out.split(separator: "\n").last == "2", "\(out)")
+        #expect(rc != 0, "\(out)")
+        #expect(out.contains("only over TLS"), "\(out)")
     }
 
     @Test("MySQL: the real password goes to the matched credential's own server, not the probe's")

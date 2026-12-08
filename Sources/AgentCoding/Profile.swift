@@ -615,7 +615,10 @@ public struct HTTPDatabaseEndpoint: Codable, Equatable, Sendable, Identifiable {
         /// TLS when the server offers it, plaintext otherwise.
         case preferred
         /// Plaintext (a local or dev server). The password crosses the
-        /// network as the server's auth method allows.
+        /// network only as a challenge response (SCRAM, md5, MySQL's
+        /// scrambles); a server that asks for the password itself
+        /// (cleartext, or RSA-encrypted to a key it sends) is refused, as
+        /// on If available's plaintext fallback.
         case disabled
         public var displayName: String {
             switch self {

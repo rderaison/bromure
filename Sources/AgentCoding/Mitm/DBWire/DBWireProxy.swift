@@ -341,6 +341,14 @@ final class DBWireProxy: @unchecked Sendable {
                     switch code {
                     case 0: break authLoop
                     case 3:
+                        // The password itself: only over verified TLS. On a
+                        // plaintext leg (Off, or If available with TLS
+                        // stripped on the path) whoever answers could ask.
+                        guard upTLS else {
+                            fail("Bromure: \(route.host) asks for the password in cleartext, which Bromure sends only over TLS",
+                                 code: "28000")
+                            return
+                        }
                         try up.write(Self.pgPassword(Data(real.utf8)))
                     case 5:
                         guard m.body.count >= 8 else { throw WireError.protocolViolation("short md5 salt") }
@@ -726,21 +734,31 @@ final class DBWireProxy: @unchecked Sendable {
                         continue   // fast auth succeeded; the OK follows
                     }
                     if plugin == "caching_sha2_password", more.count == 1, more.first == 4 {
-                        // Full authentication: the password itself, over TLS
-                        // in the clear, otherwise RSA-encrypted to the
-                        // server's key (asked for here).
-                        if upTLS {
-                            try up.write(MySQLWire.encode(Data(real.utf8) + Data([0]), seq: upSeq))
-                        } else {
-                            try up.write(MySQLWire.encode(Data([2]), seq: upSeq))
+                        // Full authentication: the password itself, in the
+                        // clear over TLS. Without TLS it would be
+                        // RSA-encrypted to a key the server sends, which
+                        // over plaintext is unauthenticated (anyone on the
+                        // path could send theirs): refused.
+                        guard upTLS else {
+                            failGuest("Bromure: \(route.host) asks for the password itself (caching_sha2_password full authentication), which Bromure sends only over TLS",
+                                      code: 2061, state: "HY000")
+                            return
                         }
+                        try up.write(MySQLWire.encode(Data(real.utf8) + Data([0]), seq: upSeq))
                         upSeq &+= 1
                         continue
                     }
-                    // A public key (caching_sha2 after our request, sha256_password).
+                    // A public key (sha256_password, or sent unasked).
                     let pem = String(decoding: more, as: UTF8.self)
                     guard pem.contains("BEGIN PUBLIC KEY") else {
                         throw WireError.protocolViolation("unexpected auth data")
+                    }
+                    // A key over plaintext (sha256_password, or unasked) is
+                    // unauthenticated: never encrypt the password to it.
+                    guard upTLS else {
+                        failGuest("Bromure: \(route.host) asks for the password encrypted to a key it sent over plaintext, which Bromure doesn't trust; use TLS",
+                                  code: 2061, state: "HY000")
+                        return
                     }
                     Self.debug("mysql \(route.host): full authentication, RSA-encrypted (\(plugin))")
                     let enc = try MySQLWire.rsaEncryptedPassword(real, scramble: upScramble, publicKeyPEM: pem)

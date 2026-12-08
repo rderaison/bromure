@@ -155,6 +155,32 @@ struct EaselChartTests {
         #expect(v.map { $0["v"] as? Double } == [10, 9, 8, 28])
     }
 
+    @Test("series whose joined labels read alike stay apart, told apart by their labels")
+    func seriesIdentity() throws {
+        let data = #"[{"d":"a","region":"North · East","segment":"Retail","v":4},"#
+            + #"{"d":"a","region":"North","segment":"East · Retail","v":9}]"#
+        let v = values(try spec(#"{"data":\#(data),"x":"d","y":["v"],"by":["region","segment"],"combine":"sum"}"#))
+        #expect(v.map { $0["v"] as? Double } == [4, 9])
+        #expect(v.map { $0["s"] as? String } == ["North · East · Retail", "North · East · Retail (2)"])
+        // With several ys the y column joins the label too: ("p · v", w) and
+        // ("p", "v · w") both read "p · v · w".
+        let multi = #"[{"d":"a","k":"p · v","w":1,"v · w":2},{"d":"a","k":"p","w":3,"v · w":4}]"#
+        let m = values(try spec(#"{"data":\#(multi),"x":"d","y":["w","v · w"],"by":["k"],"combine":"sum"}"#))
+        #expect(m.map { $0["v"] as? Double } == [1, 2, 3, 4])
+        #expect(m.map { $0["s"] as? String } == ["p · v · w", "p · v · v · w", "p · w", "p · v · w (2)"])
+    }
+
+    @Test("a share sums the rows that repeat a part (no combine)")
+    func shareSumsRepeats() throws {
+        let data = #"[{"k":"A","v":5},{"k":"A","v":5},{"k":"B","v":5}]"#
+        let v = values(try spec(#"{"data":\#(data),"x":"k","y":["v"],"form":"share"}"#))
+        #expect(v.map { $0["part"] as? String } == ["A", "B"])
+        #expect(v.map { $0["v"] as? Double } == [10, 5])
+        // Said how they combine: as said.
+        let max = values(try spec(#"{"data":\#(data),"x":"k","y":["v"],"form":"share","combine":"max"}"#))
+        #expect(max.map { $0["v"] as? Double } == [5, 5])
+    }
+
     @Test("bars: the largest 24, and a note on the rest")
     func topBars() throws {
         let rows = (1...30).map { #"{"k":"c\#($0)","v":\#($0)}"# }.joined(separator: ",")
