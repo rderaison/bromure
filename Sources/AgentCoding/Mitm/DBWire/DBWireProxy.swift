@@ -734,25 +734,21 @@ final class DBWireProxy: @unchecked Sendable {
                         continue   // fast auth succeeded; the OK follows
                     }
                     if plugin == "caching_sha2_password", more.count == 1, more.first == 4 {
-                        // Full authentication: the password itself, over TLS
-                        // in the clear, otherwise RSA-encrypted to the
-                        // server's key. That key would come unauthenticated
-                        // over plaintext (anyone on the path could send
-                        // theirs), so full authentication needs TLS.
+                        // Full authentication: the password itself, in the
+                        // clear over TLS. Without TLS it would be
+                        // RSA-encrypted to a key the server sends, which
+                        // over plaintext is unauthenticated (anyone on the
+                        // path could send theirs): refused.
                         guard upTLS else {
                             failGuest("Bromure: \(route.host) asks for the password itself (caching_sha2_password full authentication), which Bromure sends only over TLS",
                                       code: 2061, state: "HY000")
                             return
                         }
-                        if upTLS {
-                            try up.write(MySQLWire.encode(Data(real.utf8) + Data([0]), seq: upSeq))
-                        } else {
-                            try up.write(MySQLWire.encode(Data([2]), seq: upSeq))
-                        }
+                        try up.write(MySQLWire.encode(Data(real.utf8) + Data([0]), seq: upSeq))
                         upSeq &+= 1
                         continue
                     }
-                    // A public key (caching_sha2 after our request, sha256_password).
+                    // A public key (sha256_password, or sent unasked).
                     let pem = String(decoding: more, as: UTF8.self)
                     guard pem.contains("BEGIN PUBLIC KEY") else {
                         throw WireError.protocolViolation("unexpected auth data")
