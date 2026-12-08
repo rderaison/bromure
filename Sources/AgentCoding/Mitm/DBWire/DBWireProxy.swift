@@ -4,6 +4,7 @@ import CryptoKit
 #else
 import Crypto   // swift-crypto: the same API off Apple platforms
 #endif
+import SandboxEngine
 
 /// What the proxy needs from the rest of Bromure — the MITM engine in the
 /// app, stubs in tests.
@@ -194,6 +195,28 @@ final class DBWireProxy: @unchecked Sendable {
         return WireEnd(client: s, fd: fd)
     }
 
+    /// Whether the real password itself (in cleartext, or RSA-encrypted to
+    /// a key the server sent) may go to `host` on this leg: over verified
+    /// TLS, or to a server on this machine. On a plaintext leg to anything
+    /// else, whoever is on the path can strip TLS (If available) and answer
+    /// as the server, asking for the cleartext or handing over its own key.
+    /// Challenge-response sign-ins (SCRAM, md5, MySQL's scrambles) don't
+    /// reveal it and stay allowed.
+    static func mayRevealPassword(host: String, tls: Bool) -> Bool {
+        if tls { return true }
+        var h = host.lowercased()
+        if h.hasPrefix("["), h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
+        if h == "localhost" { return true }
+        switch OpenShellPolicy.IPAddress(h) {
+        case .v4(let v)?: return v >> 24 == 127
+        case .v6(let b)?:
+            if b == [UInt8](repeating: 0, count: 15) + [1] { return true }
+            if let v4 = OpenShellPolicy.IPAddress.v6(b).mappedV4 { return v4 >> 24 == 127 }
+            return false
+        case nil: return false
+        }
+    }
+
     /// One raw byte from a not-yet-wrapped fd (the reply to an SSLRequest).
     private static func readByte(_ fd: Int32) throws -> UInt8 {
         var b: UInt8 = 0
@@ -341,6 +364,11 @@ final class DBWireProxy: @unchecked Sendable {
                     switch code {
                     case 0: break authLoop
                     case 3:
+                        guard Self.mayRevealPassword(host: route.host, tls: upTLS) else {
+                            fail("Bromure: \(route.host) asks for the password in cleartext, which Bromure sends only over TLS",
+                                 code: "28000")
+                            return
+                        }
                         try up.write(Self.pgPassword(Data(real.utf8)))
                     case 5:
                         guard m.body.count >= 8 else { throw WireError.protocolViolation("short md5 salt") }
@@ -728,7 +756,14 @@ final class DBWireProxy: @unchecked Sendable {
                     if plugin == "caching_sha2_password", more.count == 1, more.first == 4 {
                         // Full authentication: the password itself, over TLS
                         // in the clear, otherwise RSA-encrypted to the
-                        // server's key (asked for here).
+                        // server's key (asked for here). That key comes
+                        // unauthenticated, so only from a server on this
+                        // machine.
+                        guard Self.mayRevealPassword(host: route.host, tls: upTLS) else {
+                            failGuest("Bromure: \(route.host) asks for the password itself (caching_sha2_password full authentication), which Bromure sends only over TLS",
+                                      code: 2061, state: "HY000")
+                            return
+                        }
                         if upTLS {
                             try up.write(MySQLWire.encode(Data(real.utf8) + Data([0]), seq: upSeq))
                         } else {
@@ -741,6 +776,11 @@ final class DBWireProxy: @unchecked Sendable {
                     let pem = String(decoding: more, as: UTF8.self)
                     guard pem.contains("BEGIN PUBLIC KEY") else {
                         throw WireError.protocolViolation("unexpected auth data")
+                    }
+                    guard Self.mayRevealPassword(host: route.host, tls: upTLS) else {
+                        failGuest("Bromure: \(route.host) asks for the password encrypted to a key it sent over plaintext, which Bromure doesn't trust; use TLS",
+                                  code: 2061, state: "HY000")
+                        return
                     }
                     Self.debug("mysql \(route.host): full authentication, RSA-encrypted (\(plugin))")
                     let enc = try MySQLWire.rsaEncryptedPassword(real, scramble: upScramble, publicKeyPEM: pem)
