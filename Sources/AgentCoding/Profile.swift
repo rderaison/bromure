@@ -616,10 +616,9 @@ public struct HTTPDatabaseEndpoint: Codable, Equatable, Sendable, Identifiable {
         case preferred
         /// Plaintext (a local or dev server). The password crosses the
         /// network only as a challenge response (SCRAM, md5, MySQL's
-        /// scrambles); the password itself, in cleartext or RSA-encrypted
-        /// to a key the server sends, goes only to a server on this machine
-        /// (`DBWireProxy.mayRevealPassword`). Same for If available's
-        /// plaintext fallback.
+        /// scrambles); a server that asks for the password itself
+        /// (cleartext, or RSA-encrypted to a key it sends) is refused, as
+        /// on If available's plaintext fallback.
         case disabled
         public var displayName: String {
             switch self {

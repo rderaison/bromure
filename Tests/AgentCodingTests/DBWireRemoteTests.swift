@@ -86,6 +86,12 @@ struct DBWireRemoteTests {
         }
         let h = try harness(t, mode: .off); defer { h.stop() }
         let out = try run(t, h, ["select count(*) from t"])
+        if t.engine == "mysql", t.flushAs != nil, t.tls == "disabled" {
+            // Full authentication without TLS: the server's key would be
+            // unauthenticated, so the proxy refuses.
+            #expect(out.contains("only over TLS"), "\(t.name): \(out)")
+            return
+        }
         #expect(lines(out).last == "2", "\(t.name): \(out)")
         #expect(h.events.contains { $0.0 == "credential.db_login" }, "\(t.name): no login event")
     }

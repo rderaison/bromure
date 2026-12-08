@@ -7,9 +7,9 @@ import Testing
 #endif
 
 /// The real password itself (cleartext, or RSA-encrypted to a key the server
-/// sends) goes only over verified TLS or to a server on this machine. On a
-/// plaintext leg elsewhere (TLS Off, or If available with TLS stripped on
-/// the path) whoever answers can ask for it or hand over their own key.
+/// sends) goes only over verified TLS. On a plaintext leg (TLS Off, or If
+/// available with TLS stripped on the path) whoever answers could ask for it
+/// or hand over their own key.
 /// Each test plays the server on a socket pair and records what reaches it.
 @Suite("Database wire proxy: the password itself never goes to an unauthenticated server", .serialized)
 struct DBWirePasswordRevealTests {
@@ -38,13 +38,6 @@ struct DBWirePasswordRevealTests {
         func add(_ d: Data) { lock.lock(); items.append(d); lock.unlock() }
         func close() { lock.lock(); done = true; lock.unlock() }
         var received: [Data] { lock.lock(); defer { lock.unlock() }; return items }
-        func waitReceived() -> Bool {
-            for _ in 0..<500 {
-                if !received.isEmpty { return true }
-                usleep(10_000)
-            }
-            return false
-        }
         func waitClosed() -> Bool {
             for _ in 0..<500 {
                 lock.lock(); let d = done; lock.unlock()
@@ -137,11 +130,12 @@ struct DBWirePasswordRevealTests {
         }
     }
 
-    @Test("MySQL full authentication over plaintext to a remote server: refused before any key is asked for",
-          arguments: [HTTPDatabaseEndpoint.WireTLS.preferred, .disabled])
-    func mysqlFullAuthRemote(tls: HTTPDatabaseEndpoint.WireTLS) throws {
+    @Test("MySQL full authentication over plaintext: refused before any key is asked for",
+          arguments: [(HTTPDatabaseEndpoint.WireTLS.preferred, "db.example.com"), (.disabled, "db.example.com"),
+                      (.disabled, "localhost")])
+    func mysqlFullAuthPlaintext(tls: HTTPDatabaseEndpoint.WireTLS, host: String) throws {
         let log = Log()
-        let h = try Self.harness(engine: .mysql, host: "db.example.com", tls: tls,
+        let h = try Self.harness(engine: .mysql, host: host, tls: tls,
                                  server: Self.mysqlServer(log, first: .fullAuth))
         defer { h.stop() }
         let reply = try Self.mysqlGuest(h)
@@ -151,7 +145,7 @@ struct DBWirePasswordRevealTests {
         #expect(log.received.isEmpty, "the server got \(log.received)")
     }
 
-    @Test("MySQL: a public key a remote server sends over plaintext unasked is not used")
+    @Test("MySQL: a public key a server sends over plaintext unasked is not used")
     func mysqlUnsolicitedKey() throws {
         let log = Log()
         let h = try Self.harness(engine: .mysql, host: "10.1.2.3", tls: .preferred,
@@ -161,20 +155,6 @@ struct DBWirePasswordRevealTests {
         #expect(reply.first == 0xFF)
         #expect(log.waitClosed())
         #expect(log.received.isEmpty, "the server got \(log.received)")
-    }
-
-    @Test("MySQL full authentication to a server on this machine still goes RSA-encrypted")
-    func mysqlFullAuthLoopback() throws {
-        let log = Log()
-        let h = try Self.harness(engine: .mysql, host: "127.0.0.1", tls: .disabled,
-                                 server: Self.mysqlServer(log, first: .fullAuth))
-        defer { h.stop() }
-        let reply = try Self.mysqlGuest(h)
-        #expect(reply.first == 0x00, "\(MySQLWire.errMessage(reply))")
-        let got = log.received
-        #expect(got.first == Data([0x02]))
-        #expect(got.count == 2 && got.last?.count == 256)   // RSA-2048 ciphertext
-        #expect(!got.contains { $0.range(of: Data(Self.real.utf8)) != nil })
     }
 
     // MARK: Postgres
@@ -215,11 +195,12 @@ struct DBWirePasswordRevealTests {
         return try PGWire.readMessage(r)
     }
 
-    @Test("Postgres: a remote server asking for the cleartext password over plaintext gets nothing",
-          arguments: [HTTPDatabaseEndpoint.WireTLS.preferred, .disabled])
-    func pgCleartextRemote(tls: HTTPDatabaseEndpoint.WireTLS) throws {
+    @Test("Postgres: a server asking for the cleartext password over plaintext gets nothing",
+          arguments: [(HTTPDatabaseEndpoint.WireTLS.preferred, "db.example.com"), (.disabled, "db.example.com"),
+                      (.disabled, "localhost")])
+    func pgCleartextPlaintext(tls: HTTPDatabaseEndpoint.WireTLS, host: String) throws {
         let log = Log()
-        let h = try Self.harness(engine: .postgres, host: "db.example.com", tls: tls,
+        let h = try Self.harness(engine: .postgres, host: host, tls: tls,
                                  server: Self.pgServer(log, tls: tls))
         defer { h.stop() }
         let reply = try Self.pgGuest(h)
@@ -227,30 +208,5 @@ struct DBWirePasswordRevealTests {
         #expect(String(decoding: reply.body, as: UTF8.self).contains("only over TLS"))
         #expect(log.waitClosed())
         #expect(log.received.isEmpty, "the server got \(log.received)")
-    }
-
-    @Test("Postgres: a server on this machine may still ask for the cleartext password")
-    func pgCleartextLoopback() throws {
-        let log = Log()
-        let h = try Self.harness(engine: .postgres, host: "localhost", tls: .disabled,
-                                 server: Self.pgServer(log, tls: .disabled))
-        defer { h.stop() }
-        _ = try Self.pgGuest(h)
-        #expect(log.waitReceived())
-        var expected = Data([UInt8(ascii: "p")]) + Data(Self.real.utf8); expected.append(0)
-        #expect(log.received.first == expected)
-    }
-
-    // MARK: The rule
-
-    @Test("Which hosts may get the password itself without TLS")
-    func rule() {
-        for h in ["localhost", "LOCALHOST", "127.0.0.1", "127.9.8.7", "::1", "[::1]", "::ffff:127.0.0.1"] {
-            #expect(DBWireProxy.mayRevealPassword(host: h, tls: false), "\(h)")
-        }
-        for h in ["db.example.com", "10.0.0.5", "128.0.0.1", "::2", "localhost.evil.com", "0.0.0.0", ""] {
-            #expect(!DBWireProxy.mayRevealPassword(host: h, tls: false), "\(h)")
-            #expect(DBWireProxy.mayRevealPassword(host: h, tls: true), "\(h)")
-        }
     }
 }
