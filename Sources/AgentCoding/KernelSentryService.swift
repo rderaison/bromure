@@ -1,7 +1,13 @@
 import Foundation
+#if canImport(Virtualization)
 @preconcurrency import Virtualization
+#endif
 import SandboxEngine
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same API off Apple platforms
+#endif
 
 /// Host side of the guest's kernel sentry (vsock 5841).
 ///
@@ -52,27 +58,46 @@ public final class KernelSentryService: @unchecked Sendable {
 
     // MARK: Lifecycle
 
+    #if canImport(Virtualization)
     @MainActor
     public func attach(profile: Profile, socketDevice: VZVirtioSocketDevice, restoring: Bool) {
-        let requirement = profile.effectiveKernelSentry
         detach(profileID: profile.id, socketDevice: socketDevice)
-        guard requirement != .off else { return }
-        let bridge = SentryBridge(profileID: profile.id, requirement: requirement, restoring: restoring,
-                                  strict: profile.effectiveStrictSandbox,
-                                  pinFile: pinDirectory?(profile)?.appendingPathComponent("sentry.pin"))
+        guard let bridge = makeBridge(profile: profile, restoring: restoring) else { return }
         bridge.listen(on: socketDevice)
-        lock.lock()
-        bridges[profile.id] = bridge
-        if timer == nil { startMonitor() }
-        lock.unlock()
+        adoptBridge(bridge)
     }
 
     @MainActor
     public func detach(profileID: UUID, socketDevice: VZVirtioSocketDevice?) {
+        dropBridge(profileID)?.stop(socketDevice: socketDevice)
+    }
+    #endif
+
+    /// The channel for `profile`'s VM (nil: its sentry is off), not yet
+    /// listening or registered: the host's listener feeds it, then
+    /// `adoptBridge` registers it.
+    @MainActor
+    func makeBridge(profile: Profile, restoring: Bool) -> SentryBridge? {
+        let requirement = profile.effectiveKernelSentry
+        guard requirement != .off else { return nil }
+        return SentryBridge(profileID: profile.id, requirement: requirement, restoring: restoring,
+                            strict: profile.effectiveStrictSandbox,
+                            pinFile: pinDirectory?(profile)?.appendingPathComponent("sentry.pin"))
+    }
+
+    /// Registers `bridge` as its VM's channel (the liveness check starts
+    /// with the first).
+    func adoptBridge(_ bridge: SentryBridge) {
         lock.lock()
-        let b = bridges.removeValue(forKey: profileID)
+        bridges[bridge.profileID] = bridge
+        if timer == nil { startMonitor() }
         lock.unlock()
-        b?.stop(socketDevice: socketDevice)
+    }
+
+    /// Unregisters a VM's channel; the caller stops it.
+    func dropBridge(_ profileID: UUID) -> SentryBridge? {
+        lock.lock(); defer { lock.unlock() }
+        return bridges.removeValue(forKey: profileID)
     }
 
     /// The guest's root attestor independently reports whether the sentry
@@ -169,7 +194,7 @@ public final class KernelSentryService: @unchecked Sendable {
 }
 
 /// One VM's sentry channel: u32 big-endian length + JSON frames.
-public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unchecked Sendable {
+public final class SentryBridge: NSObject, @unchecked Sendable {
     public struct Snapshot: Sendable, Equatable {
         public var connected: Bool
         public var kernel: String?
@@ -185,7 +210,9 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
     let profileID: UUID
     let requirement: KernelSentryMode
     private let lock = NSLock()
+    #if canImport(Virtualization)
     private var listener: VZVirtioSocketListener?
+    #endif
     private var fd: Int32 = -1
     private var pinnedSecret: String?
     private var lastSeq: UInt64?
@@ -259,6 +286,7 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
         sha256Hex(secret + bootID + String(conn))
     }
 
+    #if canImport(Virtualization)
     @MainActor func listen(on device: VZVirtioSocketDevice) {
         let l = VZVirtioSocketListener()
         l.delegate = self
@@ -268,6 +296,12 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
 
     @MainActor func stop(socketDevice: VZVirtioSocketDevice?) {
         socketDevice?.removeSocketListener(forPort: KernelSentryService.vsockPort)
+        closeChannel()
+    }
+    #endif
+
+    /// Ends the guest's connection, if one is open.
+    func closeChannel() {
         lock.lock(); let f = fd; fd = -1; lock.unlock()
         if f >= 0 { close(f) }
     }
@@ -279,14 +313,11 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
                         dropped: dropped, alarms: alarms)
     }
 
-    public func listener(_ listener: VZVirtioSocketListener, shouldAcceptNewConnection connection: VZVirtioSocketConnection,
-                         from socketDevice: VZVirtioSocketDevice) -> Bool {
-        let cfd = dup(connection.fileDescriptor)
-        guard cfd >= 0 else { return false }
+    /// Serves a guest connection (`fd`, the bridge's from now on) on its own thread.
+    func accept(_ cfd: Int32) {
         Thread.detachNewThread { [weak self] in
-            autoreleasepool { self?.serve(cfd) }
+            threadAutoreleasepool { self?.serve(cfd) }
         }
-        return true
     }
 
     // MARK: Framing
@@ -297,7 +328,7 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
     /// on a raw Thread for the VM's lifetime, whose pool never drains, and
     /// every frame's JSON objects would stay alive until the VM stopped.
     static func serveFrames(_ fd: Int32, _ handle: ([String: Any]) -> Void) {
-        while autoreleasepool(invoking: { () -> Bool in
+        while threadAutoreleasepool({ () -> Bool in
             guard let frame = readFrame(fd) else { return false }
             handle(frame)
             return true
@@ -501,7 +532,7 @@ public final class SentryBridge: NSObject, VZVirtioSocketListenerDelegate, @unch
         for (k, v) in frame where !["type", "seq", "t", "kind", "dropped", "rate_limited"].contains(k) {
             switch v {
             case let s as String: data[k] = .string(String(s.prefix(512)))
-            case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID(): data[k] = .int(n.intValue)
+            case let n as NSNumber where !n.isJSONBoolean: data[k] = .int(n.intValue)
             case let b as Bool: data[k] = .bool(b)
             default: break
             }
@@ -729,3 +760,15 @@ final class KernelSentryRunState: @unchecked Sendable {
     func set(_ s: Set<UUID>) { lock.lock(); running = s; lock.unlock() }
     func isRunning(_ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return running.contains(id) }
 }
+
+#if canImport(Virtualization)
+extension SentryBridge: VZVirtioSocketListenerDelegate {
+    public func listener(_ listener: VZVirtioSocketListener, shouldAcceptNewConnection connection: VZVirtioSocketConnection,
+                         from socketDevice: VZVirtioSocketDevice) -> Bool {
+        let cfd = dup(connection.fileDescriptor)
+        guard cfd >= 0 else { return false }
+        accept(cfd)
+        return true
+    }
+}
+#endif

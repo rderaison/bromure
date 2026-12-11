@@ -1,8 +1,16 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#endif
 import Testing
 import SandboxEngine
+#if canImport(ACLinux)
+@testable import ACLinux
+private typealias WorkspaceProfile = ACLinux.Profile
+#else
 @testable import bromure_ac
+private typealias WorkspaceProfile = bromure_ac.Profile
+#endif
 
 /// Finding CWE-362: "A second Bromure process clears a valid until-stop
 /// grant for the next boot". An until-stop rule given while the workspace
@@ -47,14 +55,14 @@ struct NextBootGrantsTests {
     func savedRules() throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
-        var p = bromure_ac.Profile(name: "w", tool: .claude, authMode: .token)
+        var p = WorkspaceProfile(name: "w", tool: .claude, authMode: .token)
         p.egressRules = Self.leftover + "\n" + Self.given
         try enc.encode(p).write(to: dir.appendingPathComponent("profile.json"))
         #expect(UntilStopRules.savedRules(dir) == p.egressRules)
         p.egressRules = "allow tcp a.com:443"
         try enc.encode(p).write(to: dir.appendingPathComponent("profile.json"))
         #expect(UntilStopRules.savedRules(dir) == nil)   // no until-stop rule: nothing to sweep
-        #expect(try src("Sources/AgentCoding/FirewallRuleActions.swift")
+        #expect((try src("Sources/AgentCoding/FirewallRuleActions.swift") + src("Sources/AgentCoding/FirewallRuleActions+App.swift"))
             .contains("if let fresh = UntilStopRules.savedRules(dir), fresh != rules,"))
     }
 
@@ -91,13 +99,13 @@ struct NextBootGrantsTests {
     }
 
     private func src(_ path: String) throws -> String {
-        try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        try String(contentsOf: URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(path), encoding: .utf8)
     }
 
     @Test("the commit records the grant on disk before the rules; launch, boot and stop go by it")
     func wired() throws {
-        let fw = try src("Sources/AgentCoding/FirewallRuleActions.swift")
+        let fw = (try src("Sources/AgentCoding/FirewallRuleActions.swift") + src("Sources/AgentCoding/FirewallRuleActions+App.swift"))
         #expect(!fw.contains("untilStopForNextBoot"), "a grant kept in one process's memory")
         let commit = try #require(fw.range(of: "func commitFirewallRulesResult"))
         let tail = fw[commit.lowerBound...]

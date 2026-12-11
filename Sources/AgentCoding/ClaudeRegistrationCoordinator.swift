@@ -17,71 +17,7 @@ import Virtualization
 /// the VM.
 
 // Notification.Name.bromureSubscriptionStoresChanged lives in
-// ProfileViews.swift (shared with iOS) next to the editor that observes it.
-
-public enum SubscriptionProvider: String, Sendable, CaseIterable {
-    case claude
-    case codex
-    case grok
-    case kimi
-    /// Nous Portal, signed in through Hermes Agent (its only agent). The raw
-    /// value is the TOOL's, like every other case's: a session's tool names
-    /// its sign-in (`SubscriptionProvider(rawValue: tool.rawValue)`), and the
-    /// `/state` subscription map is keyed by tool.
-    case nous = "hermes"
-
-    var displayName: String {
-        switch self {
-        case .claude: return "Claude"
-        case .codex:  return "ChatGPT"
-        case .grok:   return "Grok"
-        case .kimi:   return "Kimi"
-        case .nous:   return "Nous Portal"
-        }
-    }
-    var scratchTool: Profile.Tool {
-        switch self {
-        case .claude: return .claude
-        case .codex:  return .codex
-        case .grok:   return .grok
-        case .kimi:   return .kimi
-        case .nous:   return .hermes
-        }
-    }
-    /// True for providers with no vsock token agent, whose credentials are
-    /// read straight out of the (host-mounted) home dir instead.
-    var capturesFromHomeDir: Bool {
-        switch self {
-        case .grok, .kimi, .nous: return true
-        case .claude, .codex: return false
-        }
-    }
-    var scratchName: String { "Register with \(displayName)" }
-}
-
-/// Where captured tokens go.
-public enum SubscriptionRegistrationScope: Sendable {
-    /// From Preferences — store as the shared default, no prompt.
-    case alwaysShared
-    /// From a profile/session — ask "every session vs just this profile".
-    case askPerSession(UUID)
-}
-
-enum ClaudeRegistrationTeardownReason {
-    case success, cancelled, failure, timeout, windowClosed
-
-    /// What a run that ended this way says when its caller had nothing more
-    /// specific: a fat client's Register button only hears this sentence.
-    var endedMessage: String? {
-        switch self {
-        case .success: return nil
-        case .cancelled: return NSLocalizedString("The sign-in was cancelled.", comment: "sign-in")
-        case .windowClosed: return NSLocalizedString("The sign-in window was closed.", comment: "sign-in")
-        case .failure, .timeout:
-            return NSLocalizedString("The sign-in didn't complete. You can try again.", comment: "sign-in")
-        }
-    }
-}
+// SubscriptionNotifications.swift (shared with iOS and Linux).
 
 /// Transient state for one in-flight registration. Retained by the app delegate
 /// (`claudeRegistration`) so the window stays alive and teardown is single-shot.
@@ -119,102 +55,6 @@ final class ClaudeRegistrationState {
         self.scope = scope
         self.scratchProfile = scratchProfile
         self.scratchDir = scratchDir
-    }
-}
-
-/// A registration started by a REMOTE client (the macOS fat client). The
-/// throwaway VM and the credential store live here on the host, but the human
-/// is at the other end of the tunnel — so instead of opening the provider's
-/// sign-in page in this Mac's browser, we publish it for the client to open in
-/// ITS browser. The OAuth callback comes back through the client's existing
-/// `forward <ip> <port>` tunnel, which already reaches a guest's loopback via
-/// the vsock relay on port 5010 (the same path LoopbackCallbackForwarder uses
-/// locally), so no new SSH verb is needed.
-@MainActor
-final class RemoteRegistrationBroker {
-    static let shared = RemoteRegistrationBroker()
-
-    struct Pending {
-        /// Names this run, so a client can tell its own end from another's.
-        let id = UUID()
-        let provider: String
-        /// The provider's sign-in URL, for the client's browser.
-        var url: String?
-        /// The throwaway VM's guest IP + the loopback port its CLI is waiting
-        /// on. The client needs both to point its local listener at the VM.
-        var vmIP: String?
-        var callbackPort: Int?
-        /// Set when the flow finished (captured or cancelled) so the client
-        /// can tear its listener down.
-        var finished = false
-    }
-
-    private(set) var pending: Pending?
-
-    /// How the last run ended, kept a while after `pending` is gone: the
-    /// client polls, and a run refused within a poll would otherwise just
-    /// vanish from /state with no reason given.
-    struct Ended: Equatable {
-        let id: UUID
-        let success: Bool
-        let message: String?
-        let at: Date
-    }
-    /// The recent ends, oldest first: one slot let the next run's end
-    /// overwrite one a client hadn't read yet (asleep, link down).
-    private(set) var endedRuns: [Ended] = []
-    var ended: Ended? { endedRuns.last }
-    /// Longer than a fat client's whole wait for a run
-    /// (`RemoteHostController.registrationWaitBudget`).
-    static let endedKeptFor: TimeInterval = 15 * 60
-    static let endedKeptMax = 16
-
-    @discardableResult
-    func begin(provider: String) -> UUID {
-        let p = Pending(provider: provider)
-        pending = p
-        return p.id
-    }
-    func publish(url: String, callbackPort: Int) {
-        pending?.url = url
-        pending?.callbackPort = callbackPort
-    }
-    func publish(vmIP: String) { pending?.vmIP = vmIP }
-    func finish(success: Bool = false, message: String? = nil, now: Date = Date()) {
-        if let p = pending {
-            endedRuns.removeAll { now.timeIntervalSince($0.at) >= Self.endedKeptFor }
-            endedRuns.append(Ended(id: p.id, success: success, message: message, at: now))
-            if endedRuns.count > Self.endedKeptMax { endedRuns.removeFirst(endedRuns.count - Self.endedKeptMax) }
-        }
-        pending = nil
-    }
-
-    /// `/state` payload — nil until a remote registration is in flight.
-    func stateDict() -> [String: Any]? {
-        guard let p = pending else { return nil }
-        var d: [String: Any] = ["id": p.id.uuidString, "provider": p.provider]
-        if let u = p.url { d["url"] = u }
-        if let ip = p.vmIP { d["vmIP"] = ip }
-        if let port = p.callbackPort { d["callbackPort"] = port }
-        return d
-    }
-
-    /// `/state`'s `registrationEnded`: the last run's outcome, for a while.
-    func endedDict(now: Date = Date()) -> [String: Any]? {
-        guard let e = ended, now.timeIntervalSince(e.at) < Self.endedKeptFor else { return nil }
-        return Self.dict(e)
-    }
-
-    /// `/state`'s `registrationsEnded`: every recent run's outcome, so a
-    /// client that missed a few polls still finds its own.
-    func endedList(now: Date = Date()) -> [[String: Any]] {
-        endedRuns.filter { now.timeIntervalSince($0.at) < Self.endedKeptFor }.map(Self.dict)
-    }
-
-    private static func dict(_ e: Ended) -> [String: Any] {
-        var d: [String: Any] = ["id": e.id.uuidString, "success": e.success]
-        if let m = e.message { d["message"] = m }
-        return d
     }
 }
 
@@ -687,15 +527,8 @@ extension ACAppDelegate {
         }
     }
 
-    /// Captured-token payload, shaped per provider.
-    enum CapturedSubscription {
-        case claude(access: String, refresh: String)
-        case codex(access: String, refresh: String, idToken: String)
-        case grok(access: String, refresh: String, scopeKey: String, template: Data)
-        case kimi(access: String, refresh: String, name: String, template: Data,
-                  configTOML: String?)
-        case nous(NousSubscriptionRecord)
-    }
+    /// Captured-token payload, shaped per provider (Registration.swift).
+    typealias CapturedSubscription = bromure_ac.CapturedSubscription
 
     /// The real Nous Portal login Hermes wrote to `~/.hermes/auth.json`
     /// (`providers.nous`), or nil until the sign-in lands. Bromure's own
@@ -703,19 +536,8 @@ extension ACAppDelegate {
     /// sign-in machine's Hermes still holds the refresh token until the
     /// machine goes, so the host doesn't spend it on first use.
     static func readNousAuthFile(at url: URL) -> NousSubscriptionRecord? {
-        guard let data = try? Data(contentsOf: url),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let nous = (obj["providers"] as? [String: Any])?["nous"] as? [String: Any],
-              let access = nous["access_token"] as? String, !access.isEmpty,
-              !NousStandIn.isAccess(access),
-              let refresh = nous["refresh_token"] as? String, !refresh.isEmpty,
-              !NousStandIn.isRefresh(refresh) else { return nil }
-        return NousSubscriptionRecord(
-            accessToken: access, refreshToken: refresh,
-            expiresAt: NousSubscriptionRecord.jwtExpiry(access, fallback: .distantPast),
-            savedAt: Date(),
-            inferenceBaseURL: NousRegion.allowedInferenceBaseURL(nous["inference_base_url"] as? String),
-            scope: nous["scope"] as? String)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return RegistrationCapture.parseNousAuth(data)
     }
 
     /// Read real Grok tokens from a freshly-written `~/.grok/auth.json`, or nil
@@ -724,30 +546,8 @@ extension ACAppDelegate {
     /// the seed can reproduce every account-specific field grok requires.
     static func readGrokAuthFile(at url: URL)
         -> (access: String, refresh: String, expiresAt: Date, scopeKey: String, template: Data)? {
-        guard let data = try? Data(contentsOf: url),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return nil }
-        let scopes = [grokOIDCScope] + obj.keys.filter { $0 != grokOIDCScope }
-        for scope in scopes {
-            guard var entry = obj[scope] as? [String: Any],
-                  let key = entry["key"] as? String, !key.isEmpty,
-                  !key.hasPrefix("grok-brm-") else { continue }   // skip our own bogus
-            let refresh = (entry["refresh_token"] as? String) ?? ""
-            let exp: Date
-            if let s = entry["expires_at"] as? String,
-               let d = ISO8601DateFormatter().date(from: s) { exp = d }
-            else if let e = entry["expires_at"] as? Double { exp = Date(timeIntervalSince1970: e) }
-            else if let e = entry["expires_at"] as? Int { exp = Date(timeIntervalSince1970: Double(e)) }
-            else { exp = .distantPast }
-            // Stash a template that keeps the account fields but drops the live
-            // secrets (re-injected, as bogus, at seed time).
-            entry.removeValue(forKey: "key")
-            entry.removeValue(forKey: "refresh_token")
-            entry.removeValue(forKey: "expires_at")
-            let template = (try? JSONSerialization.data(withJSONObject: entry)) ?? Data()
-            return (key, refresh, exp, scope, template)
-        }
-        return nil
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return RegistrationCapture.parseGrokAuth(data)
     }
 
     /// Read real Kimi tokens from `~/.kimi-code/credentials/<name>.json`, or
@@ -761,40 +561,13 @@ extension ACAppDelegate {
         -> (access: String, refresh: String, name: String, template: Data,
             configTOML: String?)? {
         let credDir = kimiHome.appendingPathComponent("credentials", isDirectory: true)
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(
+        guard let entries = try? FileManager.default.contentsOfDirectory(
             at: credDir, includingPropertiesForKeys: nil) else { return nil }
-        // Managed flow first, then any other provider the user logged into.
-        let jsons = entries.filter { $0.pathExtension == "json" }
-        let ordered = jsons.sorted { a, _ in
-            a.deletingPathExtension().lastPathComponent == kimiManagedCredentialName
+        let files = entries.filter { $0.pathExtension == "json" }.compactMap { url in
+            (try? Data(contentsOf: url)).map { (name: url.deletingPathExtension().lastPathComponent, data: $0) }
         }
-        for url in ordered {
-            guard let data = try? Data(contentsOf: url),
-                  var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let access = obj["access_token"] as? String, !access.isEmpty,
-                  // Skip our own bogus seed (both the JWT-mint and the
-                  // deriveFake fallback shapes).
-                  !access.hasPrefix("kimi-brm-") else { continue }
-            let refresh = (obj["refresh_token"] as? String) ?? ""
-            obj.removeValue(forKey: "access_token")
-            obj.removeValue(forKey: "refresh_token")
-            obj.removeValue(forKey: "expires_at")
-            let template = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data()
-            let name = url.deletingPathExtension().lastPathComponent
-            let toml = try? String(
-                contentsOf: kimiHome.appendingPathComponent("config.toml"), encoding: .utf8)
-            // The credential lands FIRST; `kimi login` then provisions the
-            // managed models over the network and only after that writes the
-            // provider + models + default_model into config.toml. Accepting
-            // the instant the credential appears captured an empty config
-            // (and tore the VM down mid-provisioning), so every session that
-            // re-seeded it died at "No model configured". Keep polling until
-            // the managed provider is on disk; the caller's budget covers it.
-            guard let toml, Self.kimiConfigIsProvisioned(toml) else { continue }
-            return (access, refresh, name, template, toml)
-        }
-        return nil
+        let toml = try? String(contentsOf: kimiHome.appendingPathComponent("config.toml"), encoding: .utf8)
+        return RegistrationCapture.parseKimiCredentials(files: files, configTOML: toml)
     }
 
     /// Whether a captured `~/.kimi-code/config.toml` carries what `kimi
@@ -809,20 +582,11 @@ extension ACAppDelegate {
     /// just chose to share is the one every workspace reads.
     func forgetProviderOverrides(_ provider: SubscriptionProvider) {
         guard let engine = mitmEngine else { return }
-        for p in profiles {
-            switch provider {
-            case .claude:
-                if engine.claudeSubscriptionStore.hasProfileRecord(p.id) { try? engine.claudeSubscriptionStore.forget(for: p.id) }
-            case .codex:
-                if engine.codexSubscriptionStore.hasProfileRecord(p.id) { try? engine.codexSubscriptionStore.forget(for: p.id) }
-            case .grok:
-                if engine.grokSubscriptionStore.hasProfileRecord(p.id) { try? engine.grokSubscriptionStore.forget(for: p.id) }
-            case .kimi:
-                if engine.kimiSubscriptionStore.hasProfileRecord(p.id) { try? engine.kimiSubscriptionStore.forget(for: p.id) }
-            case .nous:
-                if engine.nousSubscriptionStore.hasProfileRecord(p.id) { try? engine.nousSubscriptionStore.forget(for: p.id) }
-            }
-        }
+        RegistrationCapture.forgetOverrides(provider, for: profiles.map(\.id), in: ProxySignInBackend(
+            captures: engine.signInCaptures, claude: engine.claudeSubscriptionStore,
+            codex: engine.codexSubscriptionStore, grok: engine.grokSubscriptionStore,
+            kimi: engine.kimiSubscriptionStore,
+            nous: engine.nousSubscriptionStore))
     }
 
     /// Persist the captured tokens per the scope, then tear down + confirm.
@@ -879,41 +643,11 @@ extension ACAppDelegate {
         }
 
         do {
-            switch captured {
-            case .claude(let access, let refresh):
-                let rec = ClaudeSubscriptionRecord(
-                    accessToken: access, refreshToken: refresh,
-                    expiresAt: .distantPast, savedAt: Date())
-                if let pid = overrideProfile { try engine.claudeSubscriptionStore.setOverride(rec, for: pid) }
-                else { try engine.claudeSubscriptionStore.setShared(rec) }
-            case .codex(let access, let refresh, let idToken):
-                let rec = CodexSubscriptionRecord(
-                    accessToken: access, refreshToken: refresh, idToken: idToken,
-                    expiresAt: .distantPast, savedAt: Date())
-                if let pid = overrideProfile { try engine.codexSubscriptionStore.setOverride(rec, for: pid) }
-                else { try engine.codexSubscriptionStore.setShared(rec) }
-            case .kimi(let access, let refresh, let name, let template, let configTOML):
-                // Same forced-refresh-on-first-use rationale as Grok below.
-                let rec = KimiSubscriptionRecord(
-                    accessToken: access, refreshToken: refresh,
-                    expiresAt: .distantPast, savedAt: Date(),
-                    credentialName: name, templateJSON: template,
-                    configTOML: configTOML)
-                if let pid = overrideProfile { try engine.kimiSubscriptionStore.setOverride(rec, for: pid) }
-                else { try engine.kimiSubscriptionStore.setShared(rec) }
-            case .grok(let access, let refresh, let scopeKey, let template):
-                // Force an immediate proactive refresh on first use to establish
-                // the real expiry + prove the refresh path.
-                let rec = GrokSubscriptionRecord(
-                    accessToken: access, refreshToken: refresh,
-                    expiresAt: .distantPast, savedAt: Date(),
-                    scopeKey: scopeKey, templateJSON: template)
-                if let pid = overrideProfile { try engine.grokSubscriptionStore.setOverride(rec, for: pid) }
-                else { try engine.grokSubscriptionStore.setShared(rec) }
-            case .nous(let rec):
-                if let pid = overrideProfile { try engine.nousSubscriptionStore.setOverride(rec, for: pid) }
-                else { try engine.nousSubscriptionStore.setShared(rec) }
-            }
+            try RegistrationCapture.save(captured, overrideProfile: overrideProfile, into: ProxySignInBackend(
+                captures: engine.signInCaptures, claude: engine.claudeSubscriptionStore,
+                codex: engine.codexSubscriptionStore, grok: engine.grokSubscriptionStore,
+                kimi: engine.kimiSubscriptionStore,
+            nous: engine.nousSubscriptionStore))
             if sharedEverywhere { forgetProviderOverrides(state.provider) }
         } catch {
             if RemoteRegistrationBroker.shared.pending == nil {

@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same API off Apple platforms
+#endif
 // The iOS fat client compiles this file without SandboxEngine (macOS-only) —
 // PlatformStubs.swift supplies the EgressPolicy stand-in there.
 #if canImport(SandboxEngine)
@@ -573,6 +577,8 @@ public struct GuardrailsConfig: Sendable {
             case .mongoDataAPI:   label = "MongoDB"
             case .clickHouse:     label = "ClickHouse"
             case .elasticsearch:  label = "Elasticsearch"
+            case .postgres:       label = "PostgreSQL"
+            case .mysql:          label = "MySQL"
             }
             return (db.mode, "db:\(h)", "\(label) \(h)")
         }
@@ -747,6 +753,9 @@ public struct GuardrailsConfig: Sendable {
                     return Denial(reason: reason, body: elasticErrorBody(reason),
                                   contentType: "application/json", amzErrorType: nil)
                 }
+            case .postgres, .mysql:
+                // Enforced by the database proxy on the wire, never over HTTP.
+                continue
             }
         }
         return nil
@@ -786,7 +795,8 @@ public struct GuardrailsConfig: Sendable {
     /// We can't reconstruct the operation description here from
     /// (host, method, path) alone for ClickHouse — the SQL has
     /// already been extracted by the caller for `dbQuery`.
-#if os(macOS)
+    /// Not on iOS: the remote app doesn't carry the consent broker.
+#if !os(iOS)
     public func denyAsync(host: String, method: String, path: String,
                           amzTarget: String?, formAction: String?,
                           dbQuery: String? = nil,

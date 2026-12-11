@@ -124,6 +124,18 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
     /// `"cloud"` or `"local-<model>"`. nil for non-LLM hosts and for
     /// records written before routing existed. Surfaced in the trace CLI.
     public let servedBy: String?
+    /// The database protocol of a statement the database proxy recorded
+    /// (`"postgres"`, `"mysql"`); nil for an HTTP exchange. Such a record
+    /// carries the SQL statement as its `path` — this, not the path's text,
+    /// says which it is (a request to `/*` is still HTTP). A statement stored
+    /// before the field existed reads back as `"sql"` (legacyStatementWire).
+    public let wire: String?
+
+    /// The address the inspector's title shows: an HTTP exchange's URL, or a
+    /// database statement as `host:port  SQL`.
+    public var titleAddress: String {
+        wire?.isEmpty == false ? "\(host):\(port)  \(path)" : "https://\(host)\(path)"
+    }
 
     public init(id: UUID = UUID(), sessionID: UUID, profileID: UUID,
                 timestamp: Date = Date(), host: String, port: Int,
@@ -131,7 +143,7 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
                 requestBytes: Int, responseBytes: Int, latencyMs: Double,
                 swaps: [SwapEntry], leaks: [LeakEntry],
                 bodyStored: Bool, isConversation: Bool = false,
-                servedBy: String? = nil) {
+                servedBy: String? = nil, wire: String? = nil) {
         self.id = id
         self.sessionID = sessionID
         self.profileID = profileID
@@ -149,12 +161,34 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
         self.bodyStored = bodyStored
         self.isConversation = isConversation
         self.servedBy = servedBy
+        self.wire = wire
+    }
+
+    /// When the database proxy started recording statements (1ee5613f), and
+    /// they didn't carry `wire` yet: no SQL record is older.
+    static let statementsSince = Date(timeIntervalSince1970: 1_796_169_600)   // 2026-12-02T00:00:00Z
+
+    /// `wire` for a record stored before the field existed. Such a database
+    /// statement was written with a fixed shape no HTTP exchange has — no
+    /// response bytes, zero latency, no swaps or leaks, 200 or 403 — and SQL,
+    /// not a request target, as its path (a `/*` opens a SQL comment there:
+    /// no HTTP record of that shape has one). The engine wasn't recorded:
+    /// "sql". Any other record without the field is HTTP.
+    static func legacyStatementWire(timestamp: Date, path: String, statusCode: Int,
+                                    responseBytes: Int, latencyMs: Double,
+                                    swaps: [SwapEntry], leaks: [LeakEntry],
+                                    isConversation: Bool, servedBy: String?) -> String? {
+        guard timestamp >= statementsSince, responseBytes == 0, latencyMs == 0,
+              swaps.isEmpty, leaks.isEmpty, !isConversation, servedBy == nil,
+              statusCode == 200 || statusCode == 403,
+              !path.hasPrefix("/") || path.hasPrefix("/*") else { return nil }
+        return "sql"
     }
 
     enum CodingKeys: String, CodingKey {
         case id, sessionID, profileID, timestamp, host, port, method, path
         case statusCode, requestBytes, responseBytes, latencyMs
-        case swaps, leaks, bodyStored, isConversation, servedBy
+        case swaps, leaks, bodyStored, isConversation, servedBy, wire
     }
 
     public init(from decoder: Decoder) throws {
@@ -177,6 +211,11 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
         // Default false: pre-flag JSONL records won't have it.
         isConversation = try c.decodeIfPresent(Bool.self, forKey: .isConversation) ?? false
         servedBy = try c.decodeIfPresent(String.self, forKey: .servedBy)
+        wire = try c.decodeIfPresent(String.self, forKey: .wire)
+            ?? Self.legacyStatementWire(timestamp: timestamp, path: path, statusCode: statusCode,
+                                        responseBytes: responseBytes, latencyMs: latencyMs,
+                                        swaps: swaps, leaks: leaks, isConversation: isConversation,
+                                        servedBy: servedBy)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -198,6 +237,7 @@ public struct TraceRecord: Codable, Identifiable, Sendable {
         try c.encode(bodyStored, forKey: .bodyStored)
         if isConversation { try c.encode(isConversation, forKey: .isConversation) }
         try c.encodeIfPresent(servedBy, forKey: .servedBy)
+        try c.encodeIfPresent(wire, forKey: .wire)
     }
 }
 
@@ -267,4 +307,16 @@ private func legacyPreviewRedacted(_ s: String) -> String {
     #else
     s
     #endif
+}
+
+/// A workspace session's trace settings, as the proxy reads them per request
+/// (MitmEngine.SessionTrace on macOS): which session its records file under,
+/// and how much it records.
+public struct TraceSession: Sendable {
+    public let sessionID: UUID
+    public let level: TraceLevel
+    public init(sessionID: UUID, level: TraceLevel) {
+        self.sessionID = sessionID
+        self.level = level
+    }
 }

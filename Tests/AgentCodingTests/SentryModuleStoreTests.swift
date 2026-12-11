@@ -1,7 +1,18 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 import SandboxEngine
 
 /// Serves canned responses for the sentry store's session, per host (tests
@@ -93,7 +104,7 @@ struct SentryModuleStoreTests {
         let c = try JSONDecoder().decode(SentryModuleCatalog.self, from: Data(Self.nodeSigned.utf8))
         #expect(c.isSignatureValid(publicKeyBase64: Self.testPublicKey))
         #expect(c.isWellFormed(for: Self.hash))
-        #expect(!c.isSignatureValid(publicKeyBase64: ImageCatalogStore.pinnedPublicKeyBase64))
+        #expect(!c.isSignatureValid(publicKeyBase64: PinnedSigningKey.publicKeyBase64))
         var edited = c
         edited.modules[0].sha256 = String(repeating: "0", count: 64)
         #expect(!edited.isSignatureValid(publicKeyBase64: Self.testPublicKey))
@@ -101,6 +112,82 @@ struct SentryModuleStoreTests {
         moved.modules[0].path = "sentry/\(Self.hash)/../../elsewhere.ko"
         #expect(!moved.isWellFormed(for: Self.hash))
         #expect(!c.isWellFormed(for: String(repeating: "b", count: 64)))
+    }
+
+    /// Signed by tools/make-sentry-catalog.mjs --arch amd64 with a throwaway
+    /// key (its public half below; the private half was discarded).
+    static let nodeSignedAmd64 = #"""
+{
+  "formatVersion": 1,
+  "sourceHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "modules": [
+    {
+      "kernel": "6.8.0-147-generic",
+      "path": "sentry/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/amd64/6.8.0-147-generic/bromure_sentry-6.8.0-147-generic-e85a6aa159db.ko",
+      "sha256": "e85a6aa159dba435e651fa049151c149878ecff6915898ae737431c4a1848d32",
+      "bytes": 12,
+      "builtAt": "2026-11-08T20:21:51.863Z",
+      "signature": "llamF+1skVLlSWjUR7MeAQhb5KgXbSnwJ+NEMdTKQubZhUZuA6oDxy5JS1UC2qnn7I57NCsKX8JDnL0ezxRxAw=="
+    }
+  ],
+  "signature": {
+    "signedAt": "2026-11-08T20:21:51.864Z",
+    "edSignature": "d1AaXodSYMe8Py/mlqamkdRVMVPuQhUSYujk+Dp8ypVC6/n0g/C6Zzp38afcexDp5jd0WM0HpzI1cKNNOvHzBA=="
+  }
+}
+"""#
+    static let amd64PublicKey = "S4m2BuIQLBCuPtr+aRNDTplw0ADHbYeFrSHKAKHnYjU="
+
+    /// An amd64 module's own signature names its arch (the Node signer and
+    /// the Swift verifier build the same statement); moved into the arm64
+    /// tree, it no longer verifies. arm64 statements are unchanged (the
+    /// fixture above still verifies).
+    @Test("An amd64 module's signature binds its arch, across Node and Swift")
+    func amd64SignatureBindsTheArch() throws {
+        let c = try JSONDecoder().decode(SentryModuleCatalog.self, from: Data(Self.nodeSignedAmd64.utf8))
+        #expect(c.isSignatureValid(publicKeyBase64: Self.amd64PublicKey))
+        #expect(c.isWellFormed(for: Self.hash, arch: .amd64))
+        let m = try #require(c.modules.first)
+        #expect(c.isModuleSignatureValid(m, publicKeyBase64: Self.amd64PublicKey))
+        var moved = m
+        moved.path = m.path.replacingOccurrences(of: "/amd64/", with: "/")
+        #expect(!c.isModuleSignatureValid(moved, publicKeyBase64: Self.amd64PublicKey), "the arch is in the statement")
+        #expect(String(decoding: SentryModuleCatalog.moduleSigningPayload(sourceHash: Self.hash, m), as: UTF8.self)
+                    .hasSuffix("\narch=amd64"))
+    }
+
+    /// amd64 guests (a Linux/KVM server's) report the same kernel releases
+    /// as arm64 ones: their modules are a catalog of their own under
+    /// `sentry/<hash>/amd64/`, and neither catalog may name the other's tree.
+    @Test("An amd64 catalog lives under amd64/ and names only its own modules")
+    func archCatalogs() async throws {
+        let c = try JSONDecoder().decode(SentryModuleCatalog.self, from: Data(Self.nodeSigned.utf8))
+        #expect(c.isWellFormed(for: Self.hash, arch: .arm64))
+        #expect(!c.isWellFormed(for: Self.hash, arch: .amd64), "arm64 paths aren't amd64 modules")
+        var amd = c
+        for i in amd.modules.indices {
+            amd.modules[i].path = amd.modules[i].path.replacingOccurrences(
+                of: "sentry/\(Self.hash)/", with: "sentry/\(Self.hash)/amd64/")
+        }
+        #expect(amd.isWellFormed(for: Self.hash, arch: .amd64))
+        #expect(!amd.isWellFormed(for: Self.hash, arch: .arm64), "an arm64 catalog can't name the amd64 tree")
+        #expect(SentryModuleArch.arm64.prefix(Self.hash) == "sentry/\(Self.hash)/", "the path shipped apps read")
+
+        // An amd64 store reads its own catalog and modules (unsigned: a test base).
+        let host = "cdn-\(UUID().uuidString.prefix(8)).test"
+        let root = tempDir(); defer { try? FileManager.default.removeItem(at: root) }
+        let json = String(data: try JSONEncoder().encode(amd), encoding: .utf8)!
+        SentryStubProtocol.serve(host, "/sentry/\(Self.hash)/amd64/catalog.json", 200, Data(json.utf8))
+        SentryStubProtocol.serve(host, "/sentry/\(Self.hash)/amd64/6.8.0-142-generic/bromure_sentry-6.8.0-142-generic-b714b2e23f3f.ko",
+                                 200, Data("module-A-bytes".utf8))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SentryStubProtocol.self]
+        let s = SentryModuleStore(root: root, base: URL(string: "https://\(host)/")!, requireSignature: false,
+                                  publicKeyBase64: Self.testPublicKey, session: URLSession(configuration: config), arch: .amd64)
+        #expect(await s.ensure(kernel: "6.8.0-142-generic", hash: Self.hash) == nil)
+        // The arm64 tree is never asked for.
+        let paths = SentryStubProtocol.lock.withLock { SentryStubProtocol.hits[host] ?? [] }
+        #expect(paths.allSatisfy { $0.hasPrefix("/sentry/\(Self.hash)/amd64/") }, "\(paths)")
     }
 
     @Test("Source hash matches scripts/openshell-guest/sentry/source-hash.sh")
@@ -120,7 +207,8 @@ struct SentryModuleStoreTests {
     /// is published under, and a fix to one never reaches a guest.
     @Test("The bundled sentry source is the one CI builds")
     func bundledSourceMatchesCI() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        // Through the symlink the Linux test target compiles it from, too.
+        let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let ci = root.appendingPathComponent("scripts/openshell-guest/sentry")
         let bundled = root.appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/sentry-dist/src")
@@ -330,6 +418,32 @@ struct SentryModuleStoreTests {
         #expect(await fresh.ensure(kernel: "6.8.0-139-generic", hash: Self.hash)?.contains("no module catalog") == true)
     }
 
+    /// What the host does when a running guest reports its kernels (settle,
+    /// shared by the app and the Linux daemon): a published kernel's module
+    /// lands in the VM's sentry/ at once; a kernel the server's current
+    /// catalog doesn't list gets the marker that stops a waiting guest.
+    @Test("A reported kernel is staged into the running VM, an unpublished one marked unavailable")
+    func settleStagesAndMarks() async throws {
+        let host = "cdn-\(UUID().uuidString.prefix(8)).test"
+        let root = tempDir(); defer { try? FileManager.default.removeItem(at: root) }
+        let s = store(host: host, root: root)
+        serveCatalog(host)
+        let dir = root.appendingPathComponent("vm-sentry", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        await s.settle(profileID: UUID(), kernels: ["6.8.0-139-generic", "6.9.9-1-generic"], waiting: true,
+                       hash: Self.hash, sentryDir: dir)
+        #expect(try Data(contentsOf: dir.appendingPathComponent("bromure_sentry-6.8.0-139-generic.ko")) == Data("module-B".utf8))
+        let marker = try String(contentsOf: dir.appendingPathComponent("bromure_sentry-6.9.9-1-generic.unavailable"),
+                                encoding: .utf8)
+        #expect(marker.contains("no module published for 6.9.9-1-generic"), "\(marker)")
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("bromure_sentry-6.9.9-1-generic.ko").path))
+        // No sentry dir (the workspace's spec isn't active): cached, nothing staged.
+        let none = root.appendingPathComponent("absent", isDirectory: true)
+        await s.settle(profileID: UUID(), kernels: ["6.8.0-142-generic"], waiting: false, hash: Self.hash, sentryDir: none)
+        #expect(s.verifiedModule(kernel: "6.8.0-142-generic", hash: Self.hash) != nil)
+        #expect(!FileManager.default.fileExists(atPath: none.path))
+    }
+
     /// The publisher is a node script, run in a node container (Jenkinsfile.sentry).
     /// A Mac without node has nothing to run it with.
     private static let hasNode: Bool = {
@@ -346,7 +460,7 @@ struct SentryModuleStoreTests {
     @Test("The publisher re-signs kept statements a bucket write stripped, and refuses when nothing vouches for them",
           .enabled(if: hasNode, "needs node"))
     func publisherResignsStrippedModules() throws {
-        let tools = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let tools = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("tools/make-sentry-catalog.mjs")
         let dir = tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let driver = dir.appendingPathComponent("drive.mjs")

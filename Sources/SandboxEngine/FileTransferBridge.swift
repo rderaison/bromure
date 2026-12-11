@@ -256,7 +256,13 @@ public final class FileTransferBridge: NSObject, @unchecked Sendable {
         case Self.typeEnd:
             guard let filename = rxFilename else { return }
             if ftDebug { print("[FileTransfer] FILE_END: \(filename) (\(rxData.count) bytes)") }
-            onFileReceived?(filename, rxData)
+            // Shorter than announced (the guest's file changed, or its agent
+            // stopped early): not a download to keep.
+            if rxData.count == rxFileSize {
+                onFileReceived?(filename, rxData)
+            } else {
+                print("[FileTransfer] dropping transfer \(filename): \(rxData.count) of \(rxFileSize) bytes")
+            }
             rxFilename = nil
             rxFileSize = 0
             rxData = Data()

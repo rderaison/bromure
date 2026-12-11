@@ -274,7 +274,11 @@ print("ok")
 PROBE
 
 # The same must hold for a command run through the supervisor's exec op, since
-# host `vm exec` and agentd's git both go that way.
+# host `vm exec` and agentd's git both go that way. `requirement: hard` holds
+# every exec until the sentry loader settles (bromure-sandboxd's SentryHold);
+# its verdict here is the one a loaded sentry writes.
+sudo mkdir -p "$WORK/run"
+printf '{"sentry": "running"}' | sudo tee "$WORK/run/sentry.json" > /dev/null
 start_supervisor "$(cat <<EOF
 {"version":1,"filesystem_policy":null,"landlock":null,"process":null,
  "strict_sandbox":false,
@@ -312,6 +316,7 @@ sys.exit(0 if good else 1)
 PY
 rc=$?; [ $rc -eq 0 ] || { fails=$((fails + 1)); printf "  FAIL the block above exited %s (see stderr)\n" "$rc"; }
 stop_supervisor
+sudo rm -f "$WORK/run/sentry.json"
 kill_server
 
 # --------------------------------------------------------------------------
@@ -406,9 +411,9 @@ check "seccomp" "$(status_field seccomp)" "enforced"
 check "run_as uid" "$(python3 -c "
 import json;print(json.load(open('$WORK/run/status.json'))['run_as']['uid'])")" "$(id -u)"
 
-# Temporarily allowed (DESIGN.md §1.9, item 6): Bromure's helpers reach the
-# host over vsock. 5.4.3 bridges them through agentd and restores "EPERM".
-probe_pane "AF_VSOCK is allowed in a pane (until 5.4.3)" "ALLOWED" <<'PROBE'
+# OpenShell's ban, restored (DESIGN.md §1.9, item 6): a confined process can't
+# open AF_VSOCK; Bromure's helpers reach the host through agentd's relay.
+probe_pane "AF_VSOCK is refused in a pane (agentd relays Bromure's helpers)" "EPERM" <<'PROBE'
 python3 -c '
 import socket, errno
 try:
@@ -429,10 +434,10 @@ PROBE
 
 probe_pane "ptrace is blocked in a pane" "EPERM" <<'PROBE'
 python3 -c '
-import ctypes, errno
+import ctypes, errno, os
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 ctypes.set_errno(0)
-libc.syscall(117, 0, 0, 0, 0)
+libc.syscall({"aarch64": 117, "x86_64": 101}[os.uname().machine], 0, 0, 0, 0)
 print(errno.errorcode.get(ctypes.get_errno()))
 '
 PROBE
@@ -447,10 +452,10 @@ PROBE
 
 probe_pane "setuid is blocked in a pane" "EPERM" <<'PROBE'
 python3 -c '
-import ctypes, errno
+import ctypes, errno, os
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 ctypes.set_errno(0)
-libc.syscall(146, 0)
+libc.syscall({"aarch64": 146, "x86_64": 105}[os.uname().machine], 0)
 print(errno.errorcode.get(ctypes.get_errno()))
 '
 PROBE
@@ -478,10 +483,10 @@ PROBE
 
 probe_pane "kill(-1) is blocked in a pane" "EPERM" <<'PROBE'
 python3 -c '
-import ctypes, errno
+import ctypes, errno, os
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 ctypes.set_errno(0)
-libc.syscall(129, -1, 0)
+libc.syscall({"aarch64": 129, "x86_64": 62}[os.uname().machine], -1, 0)
 print(errno.errorcode.get(ctypes.get_errno()))
 '
 PROBE
@@ -773,16 +778,19 @@ cat > "$WORK/scratch/probe.sh" <<PROBE
 python3 -c '
 import ctypes, errno, os
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
+# Raw syscall numbers differ per arch.
+NR = {"aarch64": {"kill": 129, "tgkill": 131, "tkill": 130, "ptrace": 117},
+      "x86_64":  {"kill": 62,  "tgkill": 234, "tkill": 200, "ptrace": 101}}[os.uname().machine]
 def sc(nr, *a):
     ctypes.set_errno(0)
     libc.syscall(ctypes.c_long(nr), *[ctypes.c_long(x) for x in a])
     return errno.errorcode.get(ctypes.get_errno(), "ok")
 AGENTD = $$
-print("kill_agentd=%s" % sc(129, AGENTD, 0))
-print("tgkill_agentd=%s" % sc(131, AGENTD, AGENTD, 0))
-print("tkill_any=%s" % sc(130, AGENTD, 0))
-print("kill_minus1=%s" % sc(129, -1, 0))
-print("ptrace_agentd=%s" % sc(117, 16, AGENTD, 0, 0))
+print("kill_agentd=%s" % sc(NR["kill"], AGENTD, 0))
+print("tgkill_agentd=%s" % sc(NR["tgkill"], AGENTD, AGENTD, 0))
+print("tkill_any=%s" % sc(NR["tkill"], AGENTD, 0))
+print("kill_minus1=%s" % sc(NR["kill"], -1, 0))
+print("ptrace_agentd=%s" % sc(NR["ptrace"], 16, AGENTD, 0, 0))
 try:
     open("/proc/%d/mem" % AGENTD, "rb").read(1); print("proc_mem=READABLE")
 except OSError as e:
@@ -1004,7 +1012,8 @@ def run():
 threading.Thread(target=run, daemon=True).start()
 time.sleep(0.5)
 os.close(slave)
-os.write(master, b"id -Gn; grep NoNewPrivs /proc/self/status; tty; exit\n")
+# --color=never: a login shell's `grep` alias colours the match on a tty.
+os.write(master, b"id -Gn; grep --color=never NoNewPrivs /proc/self/status; tty; exit\n")
 buf = b""
 deadline = time.time() + 15
 while time.time() < deadline:
@@ -1398,6 +1407,7 @@ import os, re, subprocess, sys, threading
 src = open("$ROOT/patched/bromure-agentd.py").read()
 ns = {"os": os, "subprocess": subprocess, "json": __import__("json"),
       "socket": __import__("socket"), "threading": threading,
+      "select": __import__("select"), "time": __import__("time"),
       "log": lambda *a: None,
       # A socket that is not there, which is the shape of the real failure.
       "_SANDBOX": {"control_socket": "$WORK/no-such-ctl.sock"},
@@ -1406,10 +1416,15 @@ ns = {"os": os, "subprocess": subprocess, "json": __import__("json"),
 m = re.search(r"\n_CA_TRUST_ENV = \{.*?\n\}", src, re.S)
 exec(compile(m.group(0), "ca", "exec"), ns)
 ns["_CA_TRUST_FOR_EXEC"] = None
-for name in ("SandboxRoutingError", "_run_unconfined", "_harden_argv",
-             "_ca_trust_for_exec", "_sandbox_reason", "_drain", "_ws_run",
+# The capture bounds _ws_run and its readers use, as agentd sets them.
+for const in ("CAPTURE_LIMIT", "CAPTURE_RESERVE", "CAPTURE_EXIT_GRACE", "_DRAIN_POLL_MS"):
+    m = re.search(r"\n%s = ([^\n]+)" % const, src)
+    ns[const] = eval(m.group(1), ns)
+for name in ("SandboxRoutingError", "_CaptureBudget", "_run_unconfined", "_harden_argv",
+             "_ca_trust_for_exec", "_sandbox_reason", "_drain_async", "_drain",
+             "_collect_after_exit", "_run_captured", "_ws_run",
              "_sandbox_exec"):
-    kind = "class" if name[0].isupper() else "def"
+    kind = "class" if name.lstrip("_")[0].isupper() else "def"
     m = re.search(r"\n%s %s\b.*?(?=\n(?:def |class |# ---))" % (kind, name),
                   src, re.S)
     exec(compile(m.group(0), name, "exec"), ns)
@@ -1983,7 +1998,10 @@ def gate_with(spec, strict_requested, strict_applied, sandbox_status,
           "_SANDBOX": dict(sandbox_status),
           "_load_sandbox_status": lambda: dict(sandbox_status),
           "_SANDBOX_READY": threading.Event(),
-          "_STRICT_UNAPPLIED": unapplied}
+          "_STRICT_UNAPPLIED": unapplied,
+          # The hard-sentry hold (agentd's _sentry_held, read the same way).
+          "_sentry_held": lambda: bool(dict(sandbox_status).get("sentry_hold")),
+          "_SENTRY_HOLD_MAX_S": 45 + 900 + 900 + 60 + 60}
     m = re.search(r"\ndef sandbox_gate\b.*?(?=\n(?:def |class |# ---))", src, re.S)
     exec(compile(m.group(0), "gate", "exec"), ns)
     started = time.time()

@@ -1,38 +1,14 @@
-import Compression
 import Foundation
 import Testing
 import SandboxEngine
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 @Suite("OpenShell WebSocket text gating + middleware")
 struct OpenShellWebSocketMiddlewareTests {
-    /// Raw deflate of all of `data`, ending with a final block.
-    static func deflateRaw(_ data: Data) -> Data? {
-        let cap = 64 * 1024
-        let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: cap)
-        defer { dst.deallocate() }
-        var stream = compression_stream(dst_ptr: dst, dst_size: 0, src_ptr: dst, src_size: 0, state: nil)
-        guard compression_stream_init(&stream, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
-            return nil
-        }
-        defer { compression_stream_destroy(&stream) }
-        var out = Data()
-        let ok: Bool = data.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Bool in
-            stream.src_ptr = src.baseAddress?.assumingMemoryBound(to: UInt8.self) ?? UnsafePointer(dst)
-            stream.src_size = src.count
-            while true {
-                stream.dst_ptr = dst
-                stream.dst_size = cap
-                let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
-                let produced = cap - stream.dst_size
-                if produced > 0 { out.append(dst, count: produced) }
-                if status == COMPRESSION_STATUS_END { return true }
-                if status != COMPRESSION_STATUS_OK { return false }
-            }
-        }
-        return ok ? out : nil
-    }
-
     /// A masked client frame.
     private func frame(opcode: UInt8, _ payload: String, fin: Bool = true) -> Data {
         let p = Array(payload.utf8)
@@ -57,7 +33,7 @@ struct OpenShellWebSocketMiddlewareTests {
         return (forwarded, stopped)
     }
 
-    @Test("The inspector forwards binary / control frames, judges each text message, cuts at a denied one")
+    @Test("The inspector forwards binary (no verdict asked) / control frames, judges each text message, cuts at a denied one")
     func inspector() {
         let ping = frame(opcode: 0x9, "hi")
         let bin = frame(opcode: 0x2, String(repeating: "b", count: 300))
@@ -72,6 +48,90 @@ struct OpenShellWebSocketMiddlewareTests {
         #expect(forwarded.range(of: frame(opcode: 0x1, "sec", fin: false)) == nil)   // held, never forwarded
     }
 
+    @Test("A binary message is judged once, at its first frame: a denial cuts before any of it goes, an allowed or audited one streams")
+    func binaryJudged() {
+        let ok = frame(opcode: 0x1, "hello")
+        let bin = frame(opcode: 0x2, String(repeating: "b", count: 300))
+        // A fragmented binary message with a ping between its fragments.
+        let fragBin = frame(opcode: 0x2, "ab", fin: false) + frame(opcode: 0x9, "p") + frame(opcode: 0x0, "cd")
+        var asked = 0
+        let allow = OpenShellWebSocket.ClientStream(compression: false, decide: { _ in .allow },
+                                                    decideBinary: { asked += 1; return .allow })
+        let (fwd, stop) = run(allow, ok + bin + fragBin)
+        #expect(!stop && fwd == ok + bin + fragBin)
+        #expect(asked == 2, "once per message, not per frame")
+
+        let audit = OpenShellWebSocket.ClientStream(compression: false, decide: { _ in .allow },
+                                                    decideBinary: { .audit("logged") })
+        let (afwd, astop) = run(audit, bin)
+        #expect(!astop && afwd == bin, "an audit forwards")
+
+        let deny = OpenShellWebSocket.ClientStream(compression: false, decide: { _ in .allow },
+                                                   decideBinary: { .deny("binary_denied") })
+        let (dfwd, dstop) = run(deny, ok + bin + ok)
+        #expect(dstop && deny.closeReason == "binary_denied" && deny.closeCode == 1008)
+        #expect(dfwd == ok, "nothing of the binary message, nor after it, went")
+
+        // A gate without a binary verdict passes them (no OpenShell route).
+        let plain = OpenShellWebSocket.ClientStream(compression: false) { _ in .allow }
+        #expect(run(plain, bin + fragBin) == (bin + fragBin, false))
+    }
+
+    static func wsPolicy(_ endpoint: String, host: String = "ws.example") throws -> OpenShellPolicy {
+        try OpenShellPolicy.parse("""
+        version: 1
+        network_policies:
+          ws:
+            endpoints:
+              - host: \(host)
+                port: 443
+                protocol: websocket
+        """ + endpoint.split(separator: "\n").map { "\n        " + $0 }.joined())
+    }
+
+    @Test("WEBSOCKET_BINARY: the read-write preset takes it, read-only and a text-only rule don't, a GraphQL route never, audit audits")
+    func binaryPolicy() throws {
+        func binary(_ p: OpenShellPolicy, host: String = "ws.example") -> OpenShellWebSocket.MessageVerdict {
+            p.websocketBinaryDecision(host: host, port: 443, target: "/socket")
+        }
+        let rw = try Self.wsPolicy("enforcement: enforce\naccess: read-write")
+        #expect(binary(rw) == .allow)
+        guard case .deny = binary(try Self.wsPolicy("enforcement: enforce\naccess: read-only")) else {
+            Issue.record("read-only took a binary message"); return
+        }
+        let textOnly = try Self.wsPolicy("""
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/socket" }
+          - allow: { method: WEBSOCKET_TEXT, path: "/socket" }
+        """)
+        guard case .deny(let why) = binary(textOnly) else { Issue.record("a text-only route took a binary message"); return }
+        #expect(why.contains("WEBSOCKET_BINARY"), "\(why)")
+        #expect(textOnly.websocketMessageDecision(host: "ws.example", port: 443, target: "/socket", text: "hi") == .allow)
+        let both = try Self.wsPolicy("""
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/socket" }
+          - allow: { method: WEBSOCKET_BINARY, path: "/socket" }
+        """)
+        #expect(binary(both) == .allow)
+        let audited = try Self.wsPolicy("""
+        enforcement: audit
+        rules:
+          - allow: { method: GET, path: "/socket" }
+        """)
+        guard case .audit = binary(audited) else { Issue.record("audit enforcement didn't audit"); return }
+        let gql = try Self.wsPolicy("""
+        enforcement: audit
+        rules:
+          - allow: { method: GET, path: "/socket" }
+          - allow: { operation_type: query }
+        """)
+        guard case .deny(let gwhy) = binary(gql) else { Issue.record("a GraphQL route took a binary message"); return }
+        #expect(gwhy.contains("graphql_ws"), "even under audit: \(gwhy)")
+        #expect(binary(textOnly, host: "elsewhere.example") == .allow, "no route: not judged")
+    }
+
     @Test("Protocol violations end the session: unmasked frames, fragmented control, stray continuation")
     func protocolViolations() {
         let unmasked = Data([0x81, 0x02]) + Data("hi".utf8)
@@ -84,11 +144,8 @@ struct OpenShellWebSocketMiddlewareTests {
     @Test("A compressed text message is inflated before it's judged")
     func compressed() throws {
         let text = Data("please inflate me please inflate me".utf8)
-        var raw = Data(count: 512)
-        let n = raw.withUnsafeMutableBytes { dst in text.withUnsafeBytes { src in
-            compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, 512,
-                                      src.bindMemory(to: UInt8.self).baseAddress!, text.count, nil, COMPRESSION_ZLIB) } }
-        let deflated = raw.prefix(n)
+        // Raw DEFLATE, the platform's codec (Compression.framework / zlib).
+        let deflated = try #require(NPMRegistryTransforms.deflateRaw(text))
         // A masked text frame with RSV1 set.
         let mask: [UInt8] = [9, 8, 7, 6]
         var f = Data([0xC1, 0x80 | UInt8(deflated.count)]) + Data(mask)
@@ -155,7 +212,7 @@ struct OpenShellWebSocketMiddlewareTests {
         let stored = Data([0x00, UInt8(n & 0xFF), UInt8(n >> 8), UInt8(~n & 0xFF), UInt8(~n >> 8)]) + text + Data([0x00])
         #expect(judge(stored) == (false, "judge me"))
         // Ending with its own final block (RFC 7692 7.2.3.4).
-        let final = try #require(Self.deflateRaw(text))
+        let final = try #require(NPMRegistryTransforms.deflateRaw(text))
         #expect(judge(final) == (false, "judge me"))
         // Bytes after that final block: not part of the message.
         #expect(judge(final + Data([0x41, 0x42])).stop)
@@ -286,7 +343,7 @@ struct OpenShellWebSocketMiddlewareTests {
             """)
         }
         let req = Data("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc".utf8)
-        let out = String(decoding: HTTPMitmConnection.replacingBody(of: req, with: Data("hello".utf8)), as: UTF8.self)
+        let out = String(decoding: ProxyPolicy.replacingBody(of: req, with: Data("hello".utf8)), as: UTF8.self)
         #expect(out.hasSuffix("Content-Length: 5\r\n\r\nhello"))
         #expect(!out.contains("Content-Length: 3"))
     }

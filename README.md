@@ -7,7 +7,7 @@
 <h1 align="center">Bromure</h1>
 
 <p align="center">
-  Secure, ephemeral computing in disposable Linux VMs on macOS.
+  Secure, ephemeral computing in disposable Linux VMs, on macOS, Linux and Windows.
 </p>
 
 <h2 align="center">
@@ -16,10 +16,21 @@
 
 ---
 
-This repo ships two sibling apps, both built on Apple's [Virtualization.framework](https://developer.apple.com/documentation/virtualization):
+This repo ships two sibling apps, born on the Mac (Apple's [Virtualization.framework](https://developer.apple.com/documentation/virtualization)) and now running on Linux and Windows too:
 
 - **Bromure** — every browser session runs in a throwaway Linux VM. Close the window, the VM is destroyed.
 - **Bromure Agentic Coding** — a sandboxed environment for AI coding agents (Claude Code, Codex, Grok, Kimi Code, Oh My Pi). A host-side MITM proxy swaps fake credentials for real ones on the wire so secrets never enter the VM, then adds supply-chain scanning, prompt-injection detection, PII protection, a multi-model panel, local inference, and remote access — all enforced at that one boundary.
+
+## Platforms
+
+| | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| **Bromure Agentic Coding** (server: runs the VMs, proxy, guardrails) | ✅ App, Virtualization.framework | ✅ Headless server, KVM (`.deb`) | ✅ Headless server, Hyper-V |
+| **Bromure Client** (drive a server from anywhere) | ✅ Built into the app | ✅ Desktop app (`.deb`, tarball, APT) | ✅ Desktop app (installer) |
+| **Bromure Sidecar** (agents run natively, next to the VMs) | ✅ Menu-bar app | | ✅ Tray app (no WSL, no Hyper-V) |
+| **Bromure** (disposable browser sessions) | ✅ App | | ✅ App, Hyper-V |
+
+The client also runs in any browser at [bromure.io/client](https://bromure.io/client/), and on iPhone, iPad and Apple Vision Pro. A Linux or Windows server is managed from any client, the same way as a remote Mac.
 
 <details>
 <summary><strong>How Bromure Agentic Coding compares</strong></summary>
@@ -105,13 +116,25 @@ A more detailed feature matrix is available at [bromure.io/en/feature-matrix](ht
 
 ## Build
 
+macOS:
+
 ```bash
 ./build.sh                 # browser app
 ./build.sh bromure-ac      # agentic-coding app
-swift test                 # tests
+./scripts/test.sh          # tests
 ```
 
 Outputs land in `.build/arm64-apple-macosx/release/`.
+
+The other platforms build from their own folders:
+
+| What | Where |
+| --- | --- |
+| Linux server | `linux/ACLinux` (`.deb`: `linux/packaging/build-deb.sh`) |
+| Windows server and browser | `win/ACWindows` (`scripts/build.sh`) |
+| Client: web, Linux and Windows | `web-client` (Electron; see its README) |
+| Sidecar (Windows) | `sidecar` (Go) |
+| iPhone / iPad client | `ios` |
 
 ## Architecture
 
@@ -127,8 +150,10 @@ Both apps pre-warm a pool of VMs in the background so new sessions open in under
 
 ## Requirements
 
-- macOS 14 (Sonoma) or later
-- Apple Silicon (M1 or newer) — `Virtualization.framework` only supports ARM64 guest VMs on Apple Silicon hosts.
+- **macOS:** macOS 14 (Sonoma) or later, on Apple Silicon (M1 or newer). `Virtualization.framework` only supports ARM64 guest VMs on Apple Silicon hosts.
+- **Linux server:** x86_64 or ARM64 with KVM (`/dev/kvm`); Ubuntu 24.04 or later for the `.deb`.
+- **Windows server and browser:** Windows 10 or later, with Hyper-V.
+- **Windows Sidecar and client:** Windows 10 1809 or later, or Windows 11, on x64 or ARM64.
 
 ## Author
 

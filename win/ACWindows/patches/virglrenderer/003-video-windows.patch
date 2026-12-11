@@ -1,0 +1,291 @@
+diff --git a/meson.build b/meson.build
+index 69c1bb8..313e351 100644
+--- a/meson.build
++++ b/meson.build
+@@ -135,7 +135,7 @@ if with_drm_renderers
+   conf_data.set('ENABLE_DRM', 1)
+ endif
+ 
+-libdrm_dep = dependency('libdrm', version : '>=2.4.50', required: with_drm_renderers or get_option('video'))
++libdrm_dep = dependency('libdrm', version : '>=2.4.50', required: with_drm_renderers or (get_option('video') and not with_host_windows))
+ libdrm_amdgpu_dep = dependency('libdrm_amdgpu', version : '>=2.4.121', required: with_drm_amdgpu)
+ conf_data.set('ENABLE_LIBDRM', libdrm_dep.found())
+ drm_uapi_dep = declare_dependency(
+@@ -399,12 +399,18 @@ endif
+ 
+ with_video = get_option('video')
+ if with_video
+-  if not have_egl
++  if not have_egl and not with_host_windows
+      error('video require EGL, but it is not available')
+   endif
+   conf_data.set('ENABLE_VIDEO', 1)
+-  libva_dep = dependency('libva')
+-  libvadrm_dep = dependency('libva-drm')
++  if with_host_windows
++    # Windows' H.264 decoder (Media Foundation) on a D3D11 device.
++    video_dep = [cc.find_library('mfplat'), cc.find_library('mfuuid'), cc.find_library('d3d11'),
++                 cc.find_library('ole32')]
++  else
++    libva_dep = dependency('libva')
++    libvadrm_dep = dependency('libva-drm')
++  endif
+ endif
+ 
+ with_tests = get_option('tests')
+diff --git a/src/meson.build b/src/meson.build
+index 138301c..db2b8f8 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -231,8 +231,13 @@ if with_render_server
+ endif
+ 
+ if with_video
+-  virgl_sources += video_sources
+-  virgl_depends += [libva_dep, libvadrm_dep]
++  if with_host_windows
++    virgl_sources += ['vrend/virgl_video_mf.c', 'vrend/vrend_video.c']
++    virgl_depends += video_dep
++  else
++    virgl_sources += video_sources
++    virgl_depends += [libva_dep, libvadrm_dep]
++  endif
+ endif
+ 
+ if with_host_windows
+diff --git a/src/vrend/virgl_video.h b/src/vrend/virgl_video.h
+index e954559..79e104b 100644
+--- a/src/vrend/virgl_video.h
++++ b/src/vrend/virgl_video.h
+@@ -89,6 +89,9 @@ struct virgl_video_dma_buf {
+     uint32_t flags;
+ 
+     uint32_t num_planes;
++#ifdef _WIN32
++    void *native_surface; /* a struct virgl_video_win32_frame; never a guest handle */
++#endif
+     struct virgl_video_dma_buf_plane {
+         uint32_t drm_format;
+         int fd;
+@@ -125,6 +128,15 @@ struct virgl_video_callbacks {
+                              const unsigned *coded_sizes);
+ };
+ 
++#ifdef _WIN32
++/* A decoded NV12 picture in renderer memory (virgl_video_mf.c). */
++struct virgl_video_win32_frame {
++    const uint8_t *y, *uv;
++    uint32_t y_pitch, uv_pitch, width, height;
++};
++void virgl_video_copy_result(struct virgl_video_codec *codec, int result);
++#endif
++
+ int virgl_video_init(int drm_fd,
+                      struct virgl_video_callbacks *cbs,
+                      unsigned int flags);
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 4bf88e0..d96b750 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -2793,6 +2793,19 @@ int vrend_create_sampler_view(struct vrend_context *ctx,
+       if (view->u.tex.first_layer > 0 || view->u.tex.first_level > 0)
+          needs_view = true;
+ 
++#ifdef _WIN32
++      /* A plane of an imported multi-planar picture comes as a layer range
++       * naming the plane (first_layer = plane, last_layer below it), meant
++       * for EGL's per-plane images, which Windows doesn't have: each plane
++       * is its own texture here, so the view is of its layer 0. Still a
++       * view of its own (not the texture): the guest makes one per
++       * component (U and V of one chroma plane), each with its swizzle. */
++      if ((int)view->u.tex.last_layer < (int)view->u.tex.first_layer) {
++         view->u.tex.first_layer = 0;
++         view->u.tex.last_layer = 0;
++         needs_view = true;
++      }
++#endif
+       if (needs_view &&
+           has_bit(view->texture->storage_bits, VREND_STORAGE_GL_IMMUTABLE) &&
+           has_feature(feat_texture_view)) {
+@@ -4904,6 +4917,12 @@ void vrend_clear_surface(struct vrend_context *ctx, uint32_t surf_handle,
+    GLbitfield bits = 0;
+    struct vrend_sub_context *sub_ctx = ctx->sub;
+ 
++   /* Guest Mesa 25's video layer clears template surfaces that have no host
++    * object (handle 0): nothing to clear, and not the context's error (which
++    * would stop all its later work, video decoding included). */
++   if (!surf_handle)
++      return;
++
+    surf = vrend_object_lookup(sub_ctx->object_hash, surf_handle,
+                               VIRGL_OBJECT_SURFACE);
+    if (!surf) {
+diff --git a/src/vrend/vrend_video.c b/src/vrend/vrend_video.c
+index 57341d8..c24e52f 100644
+--- a/src/vrend/vrend_video.c
++++ b/src/vrend/vrend_video.c
+@@ -74,6 +74,12 @@
+ #include "vrend_renderer.h"
+ #include "vrend_video.h"
+ 
++#ifdef _WIN32
++/* No EGL on Windows: decoded pictures arrive in renderer memory. */
++typedef void *EGLImageKHR;
++#define EGL_NO_IMAGE_KHR NULL
++#endif
++
+ struct vrend_context;
+ 
+ struct vrend_video_context {
+@@ -106,6 +112,7 @@ struct vrend_video_buffer {
+     struct list_head head;
+ 
+     uint32_t num_planes;
++    uint32_t format;
+     struct vrend_video_plane planes[3];
+ };
+ 
+@@ -146,9 +153,55 @@ static struct vrend_video_buffer *get_video_buffer(
+ }
+ 
+ 
++#ifdef _WIN32
++/* One plane into a guest resource's texture (R8 or RG8). */
++static int upload_plane(struct vrend_resource *res, const uint8_t *data, uint32_t pitch,
++                        uint32_t width, uint32_t height, GLenum format, unsigned bpp)
++{
++    if (!res || res->target != GL_TEXTURE_2D || width > res->base.width0 || height > res->base.height0)
++        return -1;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / bpp);
++    glBindTexture(GL_TEXTURE_2D, res->gl_id);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, format, GL_UNSIGNED_BYTE, data);
++    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
++    glBindTexture(GL_TEXTURE_2D, 0);
++    return 0;
++}
++#endif
++
+ static int sync_dmabuf_to_video_buffer(struct vrend_video_buffer *buf,
+                                        const struct virgl_video_dma_buf *dmabuf)
+ {
++#ifdef _WIN32
++    const struct virgl_video_win32_frame *f = dmabuf->native_surface;
++    struct vrend_resource *planes[3];
++    if (!f || dmabuf->num_planes != 2 || (buf->num_planes != 2 && buf->num_planes != 3))
++        return -1;
++    for (unsigned i = 0; i < buf->num_planes; ++i) {
++        planes[i] = vrend_renderer_ctx_res_lookup(buf->ctx->ctx, buf->planes[i].res_handle);
++        if (!planes[i]) return -1;
++    }
++    if (upload_plane(planes[0], f->y, f->y_pitch, f->width, f->height, GL_RED, 1)) return -1;
++    if (buf->num_planes == 2)
++        return upload_plane(planes[1], f->uv, f->uv_pitch, f->width / 2, f->height / 2, GL_RG, 2);
++    /* I420 / YV12: the interleaved chroma split in two. */
++    uint32_t cw = f->width / 2, ch = f->height / 2;
++    uint8_t *u = malloc((size_t)cw * ch * 2);
++    if (!u) return -1;
++    uint8_t *v = u + (size_t)cw * ch;
++    for (uint32_t y = 0; y < ch; ++y)
++        for (uint32_t x = 0; x < cw; ++x) {
++            u[(size_t)y * cw + x] = f->uv[(size_t)y * f->uv_pitch + 2 * x];
++            v[(size_t)y * cw + x] = f->uv[(size_t)y * f->uv_pitch + 2 * x + 1];
++        }
++    unsigned ui = buf->format == PIPE_FORMAT_YV12 ? 2 : 1, vi = buf->format == PIPE_FORMAT_YV12 ? 1 : 2;
++    int r = upload_plane(planes[ui], u, cw, cw, ch, GL_RED, 1) || upload_plane(planes[vi], v, cw, cw, ch, GL_RED, 1);
++    free(u);
++    return r ? -1 : 0;
++#else
+     if (!(dmabuf->flags & VIRGL_VIDEO_DMABUF_READ_ONLY)) {
+         virgl_error("%s: dmabuf is not readable\n", __func__);
+         return -1;
+@@ -205,11 +258,16 @@ static int sync_dmabuf_to_video_buffer(struct vrend_video_buffer *buf,
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ 
+     return 0;
++#endif
+ }
+ 
+ static int sync_video_buffer_to_dmabuf(struct vrend_video_buffer *buf,
+                                        const struct virgl_video_dma_buf *dmabuf)
+ {
++#ifdef _WIN32
++    (void)buf; (void)dmabuf;
++    return -1; /* no encoding on Windows */
++#else
+     if (!(dmabuf->flags & VIRGL_VIDEO_DMABUF_WRITE_ONLY)) {
+         virgl_error("%s: dmabuf is not writable\n", __func__);
+         return -1;
+@@ -267,6 +325,7 @@ static int sync_video_buffer_to_dmabuf(struct vrend_video_buffer *buf,
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ 
+     return 0;
++#endif
+ }
+ 
+ 
+@@ -278,7 +337,12 @@ static void vrend_video_decode_completed(
+ 
+     (void)codec;
+ 
+-    sync_dmabuf_to_video_buffer(buf, dmabuf);
++    int result = sync_dmabuf_to_video_buffer(buf, dmabuf);
++#ifdef _WIN32
++    virgl_video_copy_result(codec, result);
++#else
++    (void)result;
++#endif
+ }
+ 
+ 
+@@ -354,8 +418,10 @@ static struct virgl_video_callbacks video_callbacks = {
+ 
+ int vrend_video_init(int drm_fd)
+ {
++#ifndef _WIN32
+     if (drm_fd < 0)
+         return -1;
++#endif
+ 
+     return virgl_video_init(drm_fd, &video_callbacks, 0);
+ }
+@@ -472,6 +538,7 @@ int vrend_video_create_buffer(struct vrend_video_context *ctx,
+     if (!buf)
+         return -1;
+ 
++    buf->format = format;
+     args.format = format;
+     args.width = width;
+     args.height = height;
+@@ -526,8 +593,10 @@ static void destroy_video_buffer(struct vrend_video_buffer *buf)
+ 
+         glDeleteTextures(1, &plane->texture);
+         glDeleteFramebuffers(1, &plane->framebuffer);
++#ifndef _WIN32
+         if (plane->egl_image == EGL_NO_IMAGE_KHR)
+             eglDestroyImageKHR(eglGetCurrentDisplay(), plane->egl_image);
++#endif
+     }
+ 
+     virgl_video_destroy_buffer(buf->buffer);
+@@ -751,6 +820,7 @@ int vrend_video_decode_bitstream(struct vrend_video_context *ctx,
+         return -1;
+     }
+ 
++    if (!num_buffers || num_buffers > 128) return -1;
+     bs_buffers = calloc(num_buffers, sizeof(void *));
+     if (!bs_buffers) {
+         virgl_error("%s: alloc bs_buffers failed\n", __func__);
+@@ -771,6 +841,10 @@ int vrend_video_decode_bitstream(struct vrend_video_context *ctx,
+             continue;
+         }
+ 
++        /* Sizes come from the guest: within the resource, and bounded. */
++        if (res->base.target != PIPE_BUFFER || !buffer_sizes[i] ||
++            buffer_sizes[i] > res->base.width0 || buffer_sizes[i] > 8u * 1024u * 1024u)
++            goto err;
+         vrend_read_from_iovec(res->iov, res->num_iovs, 0,
+                               res->ptr, buffer_sizes[i]);
+         bs_buffers[num_bs] = res->ptr;

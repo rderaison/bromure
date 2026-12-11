@@ -1,7 +1,13 @@
 import Testing
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#endif
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 // Regression (CWE-459): the in-place upload's backup of the old bytes was
 // marked usable without its close being checked. A write the volume
@@ -11,7 +17,7 @@ import Darwin
 @Suite("An in-place upload's backup is only used once it's complete", .serialized)
 struct UploadBackupFlushTests {
     private static let python = "/usr/bin/python3"
-    private static let agentd = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    private static let agentd = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py")
 
@@ -48,6 +54,8 @@ struct UploadBackupFlushTests {
                 Comment(rawValue: String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)))
     }
 
+    // The Mac half: StagedReplace (the Sidecar's HostExec) isn't on Linux.
+    #if !canImport(ACLinux)
     @Test("Mac: a copy isn't complete until its flush and close say so")
     func finishReportsFailure() throws {
         let d = try dir(); defer { try? FileManager.default.removeItem(at: d) }
@@ -61,4 +69,5 @@ struct UploadBackupFlushTests {
         close(g.fileDescriptor)
         #expect(StagedReplace.finish(g) != nil)
     }
+    #endif
 }

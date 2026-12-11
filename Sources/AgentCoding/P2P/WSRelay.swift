@@ -1,6 +1,11 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 #if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
 #endif
 
 // MARK: - ws-relay listener (browser / web-client dialers)
@@ -22,7 +27,32 @@ enum WSRelayNote {
     static let value = "ws-relay"
 }
 
-final class WSRelayListener: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+/// The listener's WebSocket to the relay: binary messages each way, then one
+/// close. Each platform builds it (`openWSRelayLink`): macOS over
+/// URLSessionWebSocketTask (WSRelayLink+URLSession.swift); Linux over SwiftNIO
+/// (ACLinux/WSRelayLinkNIO.swift), because swift-corelibs' task fails a send
+/// once the socket's buffer is full (libcurl error 43, mid-frame) and its
+/// cancel neither sends the close nor closes the connection, which left the
+/// relay and the browser holding a session nobody served.
+protocol WSRelayLink: AnyObject {
+    /// Sends one binary message. `done` runs once the socket has taken it,
+    /// or with the error that ends the link.
+    func send(_ data: Data, done: @escaping @Sendable (Error?) -> Void)
+    /// Sends a close (1000) and closes the connection. Idempotent; the owner
+    /// hears nothing more afterwards.
+    func close()
+}
+
+/// What a WSRelayLink reports, on its own thread, one call at a time.
+protocol WSRelayLinkOwner: AnyObject {
+    /// A binary message from the relay. False stops the link (the owner is
+    /// finishing).
+    func relayLink(received data: Data) -> Bool
+    /// The link ended without `close()`: `why` is for the log.
+    func relayLinkEnded(_ why: String)
+}
+
+final class WSRelayListener: WSRelayLinkOwner, @unchecked Sendable {
     private static let lock = NSLock()
     private static var live: [String: WSRelayListener] = [:]
     /// Bound on concurrent relayed SSH sessions this server carries.
@@ -32,8 +62,7 @@ final class WSRelayListener: NSObject, URLSessionWebSocketDelegate, @unchecked S
     private let url: URL
     private let bearer: String
     private let sshPort: Int
-    private var session: URLSession!
-    private var task: URLSessionWebSocketTask?
+    private var link: WSRelayLink?
     private var fd: Int32 = -1
     private let stateLock = NSLock()
     private var closed = false
@@ -71,11 +100,6 @@ final class WSRelayListener: NSObject, URLSessionWebSocketDelegate, @unchecked S
         self.url = url
         self.bearer = bearer
         self.sshPort = sshPort
-        super.init()
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 60
-        cfg.timeoutIntervalForResource = .infinity
-        session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }
 
     private func start() {
@@ -85,13 +109,14 @@ final class WSRelayListener: NSObject, URLSessionWebSocketDelegate, @unchecked S
             finish(); return
         }
         fd = sock
-        var req = URLRequest(url: url)
-        req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
-        let t = session.webSocketTask(with: req)
-        t.maximumMessageSize = 4 * 1024 * 1024
-        task = t
-        t.resume()
-        receiveLoop()
+        let l = openWSRelayLink(url: url, bearer: bearer, owner: self)
+        // The link may already have ended (and finish() run without it).
+        let late = stateLock.withLock { () -> Bool in
+            if closed { return true }
+            link = l
+            return false
+        }
+        if late { l.close(); return }
         let th = Thread { [weak self] in self?.pumpSSHToRelay() }
         th.stackSize = 512 * 1024
         th.start()
@@ -99,23 +124,15 @@ final class WSRelayListener: NSObject, URLSessionWebSocketDelegate, @unchecked S
     }
 
     // Relay → sshd
-    private func receiveLoop() {
-        task?.receive { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .success(.data(let d)):
-                if !self.writeAll(d) { self.finish(); return }
-                self.receiveLoop()
-            case .success(.string):
-                // The relay is binary-only; a text frame is a protocol error.
-                self.finish()
-            case .success:
-                self.receiveLoop()
-            case .failure(let e):
-                FatClientLog.log("ws-relay: \(self.connectionId) relay ended: \(e.localizedDescription)")
-                self.finish()
-            }
-        }
+    func relayLink(received data: Data) -> Bool {
+        if writeAll(data) { return true }
+        finish()
+        return false
+    }
+
+    func relayLinkEnded(_ why: String) {
+        FatClientLog.log("ws-relay: \(connectionId) relay ended: \(why)")
+        finish()
     }
 
     // sshd → relay (blocking reads on a dedicated thread; sends are sequenced
@@ -128,11 +145,15 @@ final class WSRelayListener: NSObject, URLSessionWebSocketDelegate, @unchecked S
             let n = buf.withUnsafeMutableBytes { Darwin.read(fdNow, $0.baseAddress, $0.count) }
             if n <= 0 { break }
             let data = Data(buf[0..<n])
+            guard let l = stateLock.withLock({ closed ? nil : link }) else { break }
             let sem = DispatchSemaphore(value: 0)
-            var ok = true
-            task?.send(.data(data)) { err in if err != nil { ok = false }; sem.signal() }
+            nonisolated(unsafe) var failure: Error?
+            l.send(data) { err in failure = err; sem.signal() }
             sem.wait()
-            if !ok { break }
+            if let failure {
+                FatClientLog.log("ws-relay: \(connectionId) send to the relay failed: \(failure.localizedDescription)")
+                break
+            }
         }
         finish()
     }
@@ -158,10 +179,10 @@ final class WSRelayListener: NSObject, URLSessionWebSocketDelegate, @unchecked S
         if closed { stateLock.unlock(); return }
         closed = true
         let f = fd; fd = -1
+        let l = link; link = nil
         stateLock.unlock()
         if f >= 0 { Darwin.shutdown(f, SHUT_RDWR); Darwin.close(f) }
-        task?.cancel(with: .normalClosure, reason: nil)
-        session.finishTasksAndInvalidate()
+        l?.close()
         Self.lock.lock(); Self.live[connectionId] = nil; Self.lock.unlock()
         FatClientLog.log("ws-relay: \(connectionId) closed")
     }
@@ -170,13 +191,9 @@ final class WSRelayListener: NSObject, URLSessionWebSocketDelegate, @unchecked S
         let s = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard s >= 0 else { return nil }
         var one: Int32 = 1
-        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
-        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(UInt16(port).bigEndian)
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        setsockopt(s, Int32(IPPROTO_TCP), TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
+        noSigPipe(s)
+        var addr = loopbackAddress(port: port)
         let rc = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.connect(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -186,9 +203,26 @@ final class WSRelayListener: NSObject, URLSessionWebSocketDelegate, @unchecked S
         return s
     }
 
-    // URLSessionWebSocketDelegate
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
-                    didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-        finish()
+    /// A write to this socket once its peer is gone fails instead of raising
+    /// SIGPIPE. Darwin sets that per socket; Linux has no such option, and its
+    /// daemon ignores SIGPIPE for the whole process.
+    private static func noSigPipe(_ s: Int32) {
+        #if canImport(Darwin)
+        var one: Int32 = 1
+        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        #endif
+    }
+
+    /// 127.0.0.1:`port`. (Darwin's sockaddr carries its own length; Linux's
+    /// has no such field.)
+    private static func loopbackAddress(port: Int) -> sockaddr_in {
+        var addr = sockaddr_in()
+        #if canImport(Darwin)
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return addr
     }
 }

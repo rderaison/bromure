@@ -1,5 +1,4 @@
 import Foundation
-import AppKit
 
 /// Consent broker for the `lockfilePrompt` supply-chain layer (and
 /// any other ask-the-user paths the policy fires). Same shape as
@@ -423,3 +422,6 @@ public actor SupplyChainConsentBroker {
         denies.removeAll()
     }
 }
+
+/// The answers the proxy's artifact checks ask for (SupplyChainProxy).
+extension SupplyChainConsentBroker: SupplyChainConsenting {}

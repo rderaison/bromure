@@ -41,6 +41,7 @@ SHARED = [
     "AgentConfigScan.swift",     # the config-import scan Profile.swift's Hermes import calls
     "Mitm/SubscriptionFakeMint.swift",   # the stand-in tokens Profile.swift stages
     "CodingTasks.swift",
+    "CodingTaskCommands.swift", # the guest commands both engines build (relaunch, transcript chunk, clone, branch names)
     "AgentScreen.swift",        # agent-screen shapes + per-agent wording (CodingTasks uses its menu regex)
     "ScheduledAutomations.swift",
     # Policy / token / routing types Profile.swift and the mirror reference.
@@ -54,19 +55,24 @@ SHARED = [
     "Mitm/MintedCredential.swift",  # the record Profile.swift stores (the mint engine stays mac-only)
     "Mitm/SecretsVault.swift",
     "Mitm/SessionTokenPlan.swift",
+    "Mitm/DBWire/WireDatabaseRoute.swift",  # the route SessionTokenPlan builds (the proxy stays mac-only)
     "SubscriptionTokenSwapState.swift",
     "Mitm/ConsentCredentialID.swift",
     "FatForward.swift",
     "FDGuard.swift",  # env-gated fd auditor; kernel guard is macOS-only, no-op on iOS
-    "TestRun.swift",  # isTestRun / testRunDirectory (ProfileStore keeps a test run off the user's folder)
     "Terminal/GridLayoutStore.swift",
     "Terminal/TerminalImagePaste.swift",  # pure upload core (AppKit parts #if'd out)
     # Controller + connect flow (models; iOS provides the views)
     "FatClientController.swift",
     "GuestURLGate.swift",  # the guest-URL host gate (FatClientController opens a published sign-in URL)
     "FatClientConnect.swift",
-    "AgentSessions.swift",      # session model/store + shared row/section views (sessions home)
+    "AgentSessions.swift",      # session model/store (sessions home)
+    "AgentLabels.swift",        # which agent a tab label names (BromureIcons forwards)
+    "PlatformCompat.swift",     # threadAutoreleasepool, tcpSocket, cloneFile (Profile uses cloneFile)
+    "AgentSessionViews.swift",  # shared row/section views (sessions home)
+    "SubscriptionNotifications.swift",  # bromureSubscriptionStoresChanged (the profile editor observes it)
     "InstructionPresets.swift",  # session-instructions presets + editor (fat-client mirror)
+    "InstructionPresetStore.swift",  # the presets and their store (the editor is InstructionPresets.swift)
     "AgentDelegation.swift",    # delegation records + store + notice text (the engine/MCP stay macOS-only)
     "SquelchViews.swift",       # Squelch header popover (numbers from the host)
     "SessionStageViews.swift",  # header / launch / rest / new-session screens (AppKit bits #if'd)
@@ -88,25 +94,33 @@ SHARED = [
     "BACDebug.swift",
     "TerminalAppDefaults.swift",
     "FileExplorer.swift",
+    "ChunkedDownload.swift",  # the pipelined file reads FileExplorer and DisplayCards share
     "FolderUpload.swift",
     "ClaudeShip.swift",  # /ship & /steward model, used by shared Profile/AgentSessions (IOKit guarded)  # write(): atomic temp + rename upload (tar half is macOS-only)
     "FileExplorerViews.swift",
     "AutomationKanbanView.swift",
+    "AutomationBoard.swift",
     "CodingKanbanView.swift",
     "ScheduledAutomationViews.swift",
     "AutomationRunWindow.swift",
     "AutomationRunArchive.swift",
+    "AgentTranscripts.swift",   # transcript models + parsers (the views are in ClaudeTranscriptView)
     "ClaudeTranscriptView.swift",
     "TranscriptFeed.swift",      # the iOS readers' bounded incremental transcript feed
     "TailFollowRule.swift",      # when an iOS chat lets go of its end, and takes it up again
     "TranscriptActivity.swift",
+    "ActivitySummary.swift",    # what a run of activity amounts to (TranscriptActivity's model)
+    "DisplayRequest.swift",     # a display-MCP call, parsed (DisplayCards' model)
+    "GuestExecError.swift",     # guestExec's errors (ACAppDelegate keeps a typealias)
     "MermaidFence.swift",
     "DisplayCards.swift",  # display-MCP cards (show_media / show_chart); vega bundled via gen-ios-project.py  # ```mermaid fences; web view is #if AppKit/UIKit, iOS has no bundle → code-fence fallback
     "PushCrypto.swift",  # HPKE seal/open — shared by the Mac sender + iOS NSE
     "ConversationView.swift",
+    "Conversation.swift",
     "VMDashboard.swift",
     "DockerDashboard.swift",
     "KubeDashboard.swift",      # cluster dashboard + creation sheet (AppKit-only styles #if'd)
+    "TaskReviewData.swift",     # review data, summary and build litter (the window is TaskReviewWindow)
     "TaskReviewWindow.swift",
     "RepoGitPrograms.swift",    # the git TaskLitter runs switches the repository's programs off
     "BranchMergeCommands.swift",  # isSafeBranchName: a task's landing target (CodingTasks)
@@ -118,6 +132,7 @@ SHARED = [
     "P2P/DeviceIdentity.swift",
     "P2P/P2PBroker.swift",
     "P2P/WSRelay.swift",
+    "P2P/WSRelayLink+URLSession.swift",
     "P2P/P2PCandidate.swift",
     "P2P/P2PEnroll.swift",
     "P2P/P2PEnrollmentCoordinator.swift",

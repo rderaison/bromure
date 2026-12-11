@@ -1,0 +1,304 @@
+// Jenkinsfile.browser-image-amd64 — bake the Windows browser image (amd64:
+// Ubuntu + Chromium, the VHDX that Bromure (web) for Windows boots each
+// session from) weekly and publish it to the CDN the app downloads it from
+// on its first run (win/ACWindows/Sources/bromure-browser/ImageDownload.swift):
+//
+//   https://dl.bromure.io/browser-images/img-catalog-amd64.json   (signed, 1 s TTL)
+//   https://dl.bromure.io/browser-images/<uuid>/amd64/{base.vhdx,vmlinuz,initrd}.gz
+//
+// The Windows sibling of Jenkinsfile.browser-image (macOS's arm64 image):
+// same bucket, prefix and signing key; its own catalog (img-catalog-amd64.json),
+// an amd64/ folder in each image's uuid and its own catalog domain separator
+// (bromure-browser-amd64-img-catalog-v1), so neither catalog can be replayed
+// on the other channel. It runs on a Linux KVM agent, as Jenkinsfile.image-amd64
+// (Hyper-V can't boot Alpine's installer, so Windows has no from-scratch Linux):
+//   Version, Toolchain image, Build bromure-ac
+//                Jenkinsfile.image-amd64's: the Linux package built from this
+//                checkout (linux/packaging, in Docker), unpacked into CI_ROOT,
+//                so the program that bakes is this commit's, as the guest scripts.
+//   Bake         `bromure-ac image bake-browser` (BrowserImageFirecrackerBake):
+//                the Alpine netboot installer under Firecracker runs this
+//                checkout's Sources/SandboxEngine/Resources/vm-setup/setup.sh
+//                (TARGET_DISK=/dev/vda DEB_ARCH=amd64 … us true en_US 1 noble
+//                foss) onto an empty 12 GiB disk; then base.vhdx (qemu-img,
+//                dynamic), vmlinuz, initrd.img, kernel-release, image-version
+//                (LinuxImageManager.imageVersion), bake.log.
+//   Boot check   boot-check-browser-image.sh: QEMU boots the image's kernel
+//                and initrd on its VHDX (a snapshot: never written), offline,
+//                to systemd's multi-user target. Not Windows' session check
+//                (verify-browser-image.sh: Hyper-V's SCSI disk, the agents,
+//                Chromium, the GPU), which needs a Windows agent: run it there
+//                on the published image.
+//   Publish      publish-browser-image.sh: stage + sign, the artifacts then
+//                the catalog, the origin and CDN smoke tests, and only then
+//                the previous image's deletion.
+//
+// The agent (label linux-kvm-amd64), as Jenkinsfile.image-amd64's (see its
+// header: /dev/kvm, Docker, node 20+), and passwordless sudo for the agent's
+// account: the Agent setup stage runs
+//     sudo -n bash win/ACWindows/scripts/setup-browser-image-agent.sh <agent user>
+//   which installs qemu-utils (qemu-img, the VHDX) and qemu-system-x86 (the
+//   boot check) when missing, and creates /opt/bromure-browser-image-ci with
+//   its AppArmor profile: this job's own unpack of the .deb, so it never races
+//   Jenkinsfile.image-amd64's /opt/bromure-image-ci on the same agent. Without
+//   sudo, run that once as root by hand, and the stage only checks.
+//   - ~40 GB free in the workspace (the raw disk, the VHDX, its staging).
+// Credentials (Publish only): DO_SPACES_KEY / DO_SPACES_SECRET, and
+// SPARKLE_PRIVATE_KEY (signs the catalog; the app refuses an unsigned one).
+pipeline {
+    agent { label 'linux-kvm-amd64' }
+
+    triggers {
+        // Weekly, Monday early morning, an hour after the amd64 AC image's
+        // window so the multi-GB publishes don't share the uplink.
+        cron('H 5 * * 1')
+    }
+
+    options {
+        // The package build (~30 min cold) + bake (~30-60 min) + boot check
+        // (~2) + gzip + multi-GB upload + up to 1 h of CDN polling.
+        timeout(time: 4, unit: 'HOURS')
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timestamps()
+    }
+
+    parameters {
+        booleanParam(name: 'DRY_RUN', defaultValue: false,
+            description: 'Build, bake, boot-check and stage an UNSIGNED preview catalog, but upload and delete nothing.')
+        booleanParam(name: 'KEEP_PREVIOUS', defaultValue: false,
+            description: 'Publish the new image but keep the previous browser-images/<uuid>/amd64/ objects.')
+        string(name: 'SWIFT_IMAGE', defaultValue: 'swift:6.4-noble',
+            description: 'The Swift image the package\'s toolchain is built on (as Jenkinsfile.linux).')
+    }
+
+    environment {
+        CI = 'true'
+        npm_config_fund = 'false'
+        npm_config_audit = 'false'
+        npm_config_update_notifier = 'false'
+        DO_SPACES_ENDPOINT    = 'https://nyc3.digitaloceanspaces.com'
+        DO_SPACES_REGION      = 'nyc3'
+        DO_SPACES_BUCKET      = 'bromure-dl'
+        DO_SPACES_PUBLIC_BASE = 'https://dl.bromure.io'
+        // Where the .deb is unpacked (the AppArmor profile names this path).
+        CI_ROOT               = '/opt/bromure-browser-image-ci'
+    }
+
+    stages {
+        stage('Version') {
+            steps {
+                // As Jenkinsfile.linux: `git describe` and the commit go in the
+                // binary's build info; the tags first (the SCM credential is
+                // only bound during Checkout SCM).
+                withCredentials([sshUserPrivateKey(
+                    credentialsId: '993ae120-54c2-45af-bdd0-2303d982cac7',
+                    keyFileVariable: 'SSH_KEY')]) {
+                    sh '''
+                        set -eu
+                        export GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+                        git fetch --tags --force --quiet origin || echo "WARNING: tags not fetched; the version falls back to the commit"
+                    '''
+                }
+                sh '''
+                    set -eu
+                    [ "$(uname -m)" = x86_64 ] || { echo "this job builds and bakes natively: an x86_64 agent, not $(uname -m)"; exit 1; }
+                    docker version --format 'docker: client {{.Client.Version}} · daemon {{.Server.Version}}' \
+                        || { echo "docker isn't usable by $(id -un) (the docker group)"; exit 1; }
+                    rm -rf image-ci/pkg image-ci/ctx image-ci/src image-ci/toolchain-ctx
+                    mkdir -p image-ci/pkg
+                    v=$(git describe --tags --always --match 'agentic-coding-v*')
+                    c=$(git rev-parse --short=8 HEAD)
+                    printf 'BROMURE_BUILD_VERSION=%s\\nBROMURE_BUILD_COMMIT=%s\\n' "$v" "$c" > image-ci/version.env
+                    cat image-ci/version.env
+                '''
+            }
+        }
+
+        stage('Agent setup') {
+            steps {
+                // qemu, CI_ROOT and its AppArmor profile (the header): through
+                // sudo when the account has it, else checked only.
+                sh '''
+                    set -eu
+                    me=$(id -un)
+                    if sudo -n true 2>/dev/null; then
+                        sudo -n bash win/ACWindows/scripts/setup-browser-image-agent.sh "$me"
+                    else
+                        echo "no passwordless sudo for $me: checking the agent was set up by hand"
+                        for t in qemu-img qemu-system-x86_64; do
+                            command -v "$t" >/dev/null || { echo "missing $t: once, as root, bash win/ACWindows/scripts/setup-browser-image-agent.sh $me"; exit 1; }
+                        done
+                        [ -d "$CI_ROOT" ] && [ -w "$CI_ROOT" ] || { echo "$CI_ROOT must exist and be $me's: once, as root, bash win/ACWindows/scripts/setup-browser-image-agent.sh $me"; exit 1; }
+                    fi
+                '''
+            }
+        }
+
+        stage('Toolchain image') {
+            steps {
+                // Jenkinsfile.linux's, for a native x86_64 build (no cross
+                // pieces). Its own tag per (Swift image, Dockerfile): a
+                // daemon that kept the layers reuses them.
+                sh '''
+                    set -eu
+                    swift_image="${SWIFT_IMAGE:-swift:6.4-noble}"
+                    mkdir -p image-ci/toolchain-ctx
+                    cp linux/packaging/Dockerfile.toolchain image-ci/toolchain-ctx/Dockerfile
+                    key=$( { echo "$swift_image x86_64"; cat linux/packaging/Dockerfile.toolchain; } | sha256sum | cut -c1-12)
+                    tag="bromure-linux-toolchain:x86_64-$key"
+                    echo "$tag" > image-ci/toolchain-tag
+                    echo "=== toolchain $tag"
+                    docker build --pull -t "$tag" \
+                        --build-arg SWIFT_IMAGE="$swift_image" \
+                        --build-arg TARGET_ARCH=x86_64 \
+                        image-ci/toolchain-ctx
+                '''
+            }
+        }
+
+        stage('Build bromure-ac') {
+            steps {
+                // The committed tree only, built in a container (in with
+                // `docker build`, out with `docker cp`, as Jenkinsfile.linux),
+                // then unpacked where the AppArmor profile expects it.
+                sh '''
+                    set -eu
+                    name="bromure-browser-image-deb-$BUILD_NUMBER"
+                    ctx=image-ci/ctx
+                    mkdir -p "$ctx/src"
+                    git archive --format=tar HEAD | tar -x -C "$ctx/src"
+                    cp image-ci/version.env "$ctx/version.env"
+                    printf 'FROM %s\\nCOPY src /src\\nCOPY version.env /version.env\\nWORKDIR /src\\n' "$(cat image-ci/toolchain-tag)" > "$ctx/Dockerfile"
+                    docker build -q -t "bromure-browser-image-deb-src:$BUILD_NUMBER" "$ctx"
+                    rm -rf "$ctx"
+                    docker rm -f "$name" 2>/dev/null || true
+                    docker run --name "$name" \
+                        -e TARGET_ARCH=x86_64 -e BUILD_NUMBER="$BUILD_NUMBER" \
+                        "bromure-browser-image-deb-src:$BUILD_NUMBER" \
+                        bash -c 'set -a; . /version.env; set +a; linux/packaging/build-deb.sh /out'
+                    rm -rf image-ci/pkg
+                    docker cp "$name:/out" image-ci/pkg
+                    docker rm "$name" >/dev/null
+                    docker rmi "bromure-browser-image-deb-src:$BUILD_NUMBER" >/dev/null || true
+                    ls -l image-ci/pkg
+                    cd image-ci/pkg
+                    debs=$(ls bromure-ac-*_amd64.deb)
+                    [ "$(echo "$debs" | wc -l)" = 1 ] || { echo "expected one amd64 .deb, got: $debs"; exit 1; }
+                    sha256sum -c ./*.sha256
+                    cd "$WORKSPACE"
+                    # A fresh unpack each run (only what's under CI_ROOT/usr).
+                    [ -d "$CI_ROOT" ] && [ -w "$CI_ROOT" ] || { echo "$CI_ROOT must exist and be $(id -un)'s: once, as root, sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh $(id -un)"; exit 1; }
+                    rm -rf "$CI_ROOT/usr"
+                    dpkg-deb -x "image-ci/pkg/$debs" "$CI_ROOT"
+                    B="$CI_ROOT/usr/lib/bromure-ac/bin"
+                    for f in bromure-ac firecracker passt virtiofsd; do
+                        [ -x "$B/$f" ] || { echo "the .deb has no $f"; exit 1; }
+                    done
+                    cat "$B/bromure-ac.build-info.json"
+                '''
+            }
+        }
+
+        stage('Preflight') {
+            steps {
+                sh '''
+                    set -eu
+                    B="$CI_ROOT/usr/lib/bromure-ac/bin"
+                    for t in node npm python3 curl git openssl qemu-img qemu-system-x86_64; do
+                        command -v "$t" >/dev/null || { echo "missing $t (qemu: once, as root, sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh $(id -un))"; exit 1; }
+                    done
+                    node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' || { echo "node 20+ needed"; exit 1; }
+                    [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "/dev/kvm isn't read-write for $(id -un) (the kvm group)"; exit 1; }
+                    # The sandboxes passt and virtiofsd make (user namespaces):
+                    # what the AppArmor profile in the header allows.
+                    d=$(mktemp -d)
+                    trap 'rm -rf "$d"' EXIT
+                    timeout 3 "$B/virtiofsd" --shared-dir "$d" --socket-path "$d/vfs.sock" --sandbox namespace >"$d/vfs.log" 2>&1 || true
+                    [ -S "$d/vfs.sock" ] || { cat "$d/vfs.log"; echo "virtiofsd's sandbox didn't start: the AppArmor profile for $CI_ROOT (once, as root: sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh $(id -un))"; exit 1; }
+                    timeout 3 "$B/passt" -f -4 --map-host-loopback none --map-guest-addr none -t none -u none -s "$d/passt.sock" >"$d/passt.log" 2>&1 || true
+                    [ -S "$d/passt.sock" ] || { cat "$d/passt.log"; echo "passt didn't start: the AppArmor profile for $CI_ROOT (once, as root: sudo bash win/ACWindows/scripts/setup-browser-image-agent.sh $(id -un))"; exit 1; }
+                    df -h "$WORKSPACE" | tail -1
+                    echo "preflight ok: $("$B/firecracker" --version | head -1), $(qemu-img --version | head -1)"
+                    rm -rf image-ci/image image-ci/cdn image-ci/tmp
+                '''
+            }
+        }
+
+        stage('Install release-tool deps') {
+            when { expression { return !params.DRY_RUN } }
+            steps {
+                // tools/spaces-put.mjs and spaces-delete.mjs: npm ci from the
+                // lockfile once every pinned version is at least 12 h old
+                // (the release pipelines' install).
+                sh '''
+                    set -eu
+                    (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
+                '''
+            }
+        }
+
+        stage('Bake') {
+            steps {
+                sh '''
+                    set -eu
+                    B="$CI_ROOT/usr/lib/bromure-ac/bin"
+                    # The .deb's own helpers.
+                    export BROMURE_FIRECRACKER="$B/firecracker" BROMURE_PASST="$B/passt" BROMURE_VIRTIOFSD="$B/virtiofsd"
+                    export BROMURE_AC_RESOURCES="$CI_ROOT/usr/lib/bromure-ac/resources"
+                    # Scratch beside the workspace, not /tmp (the disk is 12 GiB sparse).
+                    mkdir -p image-ci/tmp
+                    export TMPDIR="$WORKSPACE/image-ci/tmp" XDG_CACHE_HOME="$WORKSPACE/image-ci/cache"
+                    "$B/bromure-ac" image bake-browser \
+                        --out "$WORKSPACE/image-ci/image" \
+                        --vm-setup "$WORKSPACE/Sources/SandboxEngine/Resources/vm-setup" \
+                        --qemu-img "$(command -v qemu-img)" --verbose
+                    ls -l image-ci/image
+                '''
+            }
+            post {
+                // The installer's console: bake.log, or bake.log.failed.
+                always { archiveArtifacts(artifacts: 'image-ci/image/bake.log*', allowEmptyArchive: true) }
+            }
+        }
+
+        stage('Boot check') {
+            steps {
+                sh 'bash win/ACWindows/scripts/boot-check-browser-image.sh "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/boot-check.log"'
+            }
+            post {
+                always { archiveArtifacts(artifacts: 'image-ci/boot-check.log', allowEmptyArchive: true) }
+            }
+        }
+
+        stage('Publish') {
+            steps {
+                script {
+                    if (params.DRY_RUN) {
+                        sh 'DRY_RUN=true bash win/ACWindows/scripts/publish-browser-image.sh "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/cdn"'
+                    } else {
+                        withCredentials([
+                            string(credentialsId: 'DO_SPACES_KEY',       variable: 'DO_SPACES_KEY'),
+                            string(credentialsId: 'DO_SPACES_SECRET',    variable: 'DO_SPACES_SECRET'),
+                            string(credentialsId: 'SPARKLE_PRIVATE_KEY', variable: 'SPARKLE_PRIVATE_KEY')
+                        ]) {
+                            sh 'KEEP_PREVIOUS="${KEEP_PREVIOUS:-false}" bash win/ACWindows/scripts/publish-browser-image.sh "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/cdn"'
+                        }
+                    }
+                    archiveArtifacts(artifacts: 'image-ci/cdn/browser-images/img-catalog-amd64.json, image-ci/image/image-version, image-ci/image/kernel-release')
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            // The image and its staging are several GB: never kept between runs.
+            sh '''
+                rm -rf "$WORKSPACE/image-ci/image" "$WORKSPACE/image-ci/cdn" "$WORKSPACE/image-ci/tmp" image-ci/ctx || true
+                docker rm -f "bromure-browser-image-deb-$BUILD_NUMBER" >/dev/null 2>&1 || true
+                docker rmi "bromure-browser-image-deb-src:$BUILD_NUMBER" >/dev/null 2>&1 || true
+            '''
+        }
+    }
+}

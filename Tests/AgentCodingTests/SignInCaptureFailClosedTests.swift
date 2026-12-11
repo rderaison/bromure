@@ -77,8 +77,8 @@ struct SignInCaptureFailClosedTests {
         let ss = try Self.src("Sources/AgentCoding/SessionSignIn.swift")
         let end = try #require(ss.range(of: "func endProxySignIn(_ s: ProxySignIn, success: Bool, message: String?) {"))
         let tail = ss[end.upperBound...].prefix(1400)
-        let arm = try #require(tail.range(of: "signInCaptures.arm(.spentMarker("))
-        let disarm = try #require(tail.range(of: "signInCaptures.disarm(profileID: s.profileID)"))
+        let arm = try #require(tail.range(of: "captures.arm(.spentMarker("))
+        let disarm = try #require(tail.range(of: "captures.disarm(profileID: s.profileID)"))
         #expect(arm.lowerBound < disarm.lowerBound)
     }
 

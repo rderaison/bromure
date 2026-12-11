@@ -14,6 +14,7 @@ import { Markdown } from './markdown';
 import { SegPicker, SF } from './parts';
 import { copyText, guestPath, joinPath, lastPathComponent, prettyGuestPath } from './util';
 import './machines.css';
+import { electron } from '../../platform';
 
 const MIN_WIDTH = 200, DEFAULT_WIDTH = 340;
 
@@ -186,12 +187,25 @@ function Tree({ model }: { model: FileExplorerModel }) {
       ...(isDir ? [{ label: 'Show This Folder', action: () => model.enter(path) }] : []),
     ]);
   };
+  // Drag a file out (desktop app): the system drag starts once the file is
+  // copied here, as long as the button is still held.
+  const startDragOut = (e: React.DragEvent, path: string) => {
+    const bridge = electron?.dragOut;
+    if (!bridge) return;
+    e.preventDefault();
+    let released = false;
+    const up = () => { released = true; };
+    window.addEventListener('mouseup', up, { capture: true, once: true });
+    void model.dragOut(path, bridge, () => released).finally(() => window.removeEventListener('mouseup', up, { capture: true }));
+  };
   const row = (key: string, name: string, depth: number, isDir: boolean, path: string, status?: FileNode['status'], containsChanges = false) => (
     <div key={key} className={cx('fp-row', model.selectedPath === path && 'sel')} title={name}
          style={{ paddingLeft: depth * 12 + 4 }}
          onClick={() => (isDir ? model.toggleExpanded(path) : model.select(path))}
          onDoubleClick={() => { if (isDir) model.enter(path); }}
-         onContextMenu={e => ctxMenu(e, path, isDir)}>
+         onContextMenu={e => ctxMenu(e, path, isDir)}
+         draggable={!isDir && model.canTransfer && !!electron?.dragOut}
+         onDragStart={e => startDragOut(e, path)}>
       {isDir
         ? <span style={{ width: 10, display: 'grid', placeItems: 'center', transform: model.expanded.has(path) ? 'rotate(90deg)' : undefined }} className="mc-tertiary"><SF name="chevron.right" size={8} weight={600} /></span>
         : <span style={{ width: 10 }} />}

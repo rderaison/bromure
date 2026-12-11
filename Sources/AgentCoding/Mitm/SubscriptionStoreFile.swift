@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 /// Why a subscription store refused to read or write. Every case is a HARD
 /// error: a store that can't be read is never overwritten (that would wipe
@@ -185,8 +189,9 @@ final class SubscriptionStoreFile<File: Codable> {
     }
 
     private static func stamp(_ st: stat) -> Stamp {
-        Stamp(dev: Int64(st.st_dev), ino: UInt64(st.st_ino), size: Int64(st.st_size),
-              mtimeSec: st.st_mtimespec.tv_sec, mtimeNsec: st.st_mtimespec.tv_nsec)
+        let mtime = statModificationTime(st)
+        return Stamp(dev: Int64(st.st_dev), ino: UInt64(st.st_ino), size: Int64(st.st_size),
+                     mtimeSec: Int(mtime.tv_sec), mtimeNsec: Int(mtime.tv_nsec))
     }
 
     // MARK: Write

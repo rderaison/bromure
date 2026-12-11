@@ -1,6 +1,10 @@
 import Foundation
 import Observation
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same SHA256 API off Apple platforms
+#endif
 
 // MARK: - Model
 
@@ -1740,7 +1744,15 @@ enum PaneTypeGuard {
 
     /// A tmux window id as tmux prints it.
     nonisolated static func isWindowID(_ s: String) -> Bool {
-        s.count >= 2 && s.first == "@" && s.dropFirst().allSatisfy(\.isNumber)
+        windowNumber(s) != nil
+    }
+
+    /// 12 for "@12"; nil for anything else. tmux numbers its window ids in
+    /// creation order and never reuses one while its server runs.
+    nonisolated static func windowNumber(_ s: String?) -> Int? {
+        guard let s, s.first == "@", s.count >= 2,
+              s.utf8.dropFirst().allSatisfy({ (0x30...0x39).contains($0) }) else { return nil }
+        return Int(s.dropFirst())
     }
 
     /// Single-quoted for sh.
@@ -2022,13 +2034,108 @@ enum PaneTypeGuard {
     /// which it may draw in a colour the reader takes for a placeholder.
     nonisolated static func boxHolds(_ capture: String) -> Bool {
         if case .text = AgentInputBox.content(capture) { return true }
-        // Escapes stripped: the band row's raw text.
+        guard let band = chipRows(capture)?.band else { return false }
+        return band.contains("📄") || band.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+    }
+
+    /// The rows under the agent's status bar (its input band), and the
+    /// paste preview omp may draw just above the bar ("╭── 📄 #1 ──╮" …
+    /// "╰ +182 lines ╯"), escapes stripped; nil without a status bar.
+    private nonisolated static func chipRows(_ capture: String) -> (band: String, preview: String)? {
         let plain = capture.replacingOccurrences(of: "\u{1B}\\[[0-9;:?]*[ -/]*[@-~]", with: "",
                                                  options: .regularExpression)
         let rows = plain.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard let bar = rows.lastIndex(where: AgentInputBox.isStatusBar), bar + 1 < rows.count else { return false }
-        let band = rows[(bar + 1)...].prefix(4).joined(separator: "\n")
-        return band.contains("📄") || band.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+        guard let bar = rows.lastIndex(where: AgentInputBox.isStatusBar) else { return nil }
+        let band = bar + 1 < rows.count ? rows[(bar + 1)...].prefix(4).joined(separator: "\n") : ""
+        var preview = ""
+        if let top = rows[..<bar].lastIndex(where: { $0.contains("╭") && $0.contains("📄") }) {
+            preview = rows[top..<bar].joined(separator: "\n")
+        }
+        return (band, preview)
+    }
+
+    /// Whether what the box holds is `text`, as the agent draws it: its
+    /// start, or a paste's stand-in (omp's chip, "[Pasted text #1 +40
+    /// lines]") that `standInIsOwn` can't rule out. A stand-in alone never
+    /// proves it's ours -- see `confirmTaken`.
+    nonisolated static func boxHoldsOwn(_ capture: String, of text: String) -> Bool {
+        if boxHoldsOwnText(capture, of: text) { return true }
+        guard let paste = pasteStandIn(capture) else { return false }
+        return standInIsOwn(paste, of: text)
+    }
+
+    /// The box shows `text` itself (its start).
+    nonisolated static func boxHoldsOwnText(_ capture: String, of text: String) -> Bool {
+        guard case .text(let draft) = AgentInputBox.content(capture) else { return false }
+        return AgentInputBox.isOwn(draft, of: text)
+    }
+
+    /// The paste stand-in the box holds, with the preview omp draws above
+    /// its status bar; nil when the box holds no paste.
+    nonisolated static func pasteStandIn(_ capture: String) -> String? {
+        let preview = chipRows(capture)?.preview ?? ""
+        if case .text(let draft) = AgentInputBox.content(capture) {
+            return isPasteStandIn(draft) ? draft + "\n" + preview : nil
+        }
+        // The chip band: a paste.
+        guard let chip = chipRows(capture), boxHolds(capture) else { return nil }
+        return chip.band + "\n" + preview
+    }
+
+    /// A paste shown as a placeholder rather than its text.
+    nonisolated static func isPasteStandIn(_ draft: String) -> Bool {
+        draft.hasPrefix("[Pasted") || draft.contains("📄")
+            || draft.range(of: "\\+[0-9]+ lines", options: .regularExpression) != nil
+    }
+
+    /// Whether a paste stand-in can be OURS: one paste (a single "#N"), and
+    /// every line count it shows ("+40 lines") is one `text` would show. A
+    /// stand-in says nothing else of what it holds -- the user's own paste,
+    /// made after ours went, looks the same -- so one with no count, or
+    /// another count, or two pastes, isn't ours, and gets no Enter: an Enter
+    /// would send the user's draft (Finding CWE-362).
+    nonisolated static func standInIsOwn(_ standIn: String, of text: String) -> Bool {
+        guard Set(matches("#([0-9]+)", in: standIn)).count <= 1 else { return false }
+        let counts = matches("\\+([0-9]+) lines", in: standIn)
+        guard !counts.isEmpty else { return false }
+        let ours = standInLineCounts(text)
+        return counts.allSatisfy(ours.contains)
+    }
+
+    /// A stand-in that plainly isn't `text`'s: ONE paste, and a line count
+    /// `text` wouldn't show -- the box holds someone else's paste and not
+    /// ours. Two pastes are not: ours may still be one of them (its Enter
+    /// lost, the user pasted after it), so they say nothing of delivery
+    /// (Finding CWE-362). One with no count may still be ours too.
+    nonisolated static func standInRuledOut(_ standIn: String, of text: String) -> Bool {
+        let ids = matches("#([0-9]+)", in: standIn)
+        let counts = matches("\\+([0-9]+) lines", in: standIn)
+        // Two "#N", or two counts (omp shows one paste's count twice, the
+        // same): two pastes.
+        guard Set(ids).count <= 1, Set(counts).count == 1 else { return false }
+        let ours = standInLineCounts(text)
+        return !counts.contains(where: ours.contains)
+    }
+
+    private nonisolated static func matches(_ pattern: String, in s: String) -> [Int] {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = s as NSString
+        return re.matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap {
+            Int(ns.substring(with: $0.range(at: 1)))
+        }
+    }
+
+    /// The "+N lines" a stand-in for `text` may show: its line breaks (a
+    /// CRLF is one), or its lines -- the agents count one or the other,
+    /// with or without a trailing break.
+    nonisolated static func standInLineCounts(_ text: String) -> Set<Int> {
+        func breaks(_ s: String) -> Int {
+            s.replacingOccurrences(of: "\r\n", with: "\n").filter { $0 == "\n" || $0 == "\r" }.count
+        }
+        var trimmed = Substring(text)
+        while let last = trimmed.last, last == "\n" || last == "\r" { trimmed = trimmed.dropLast() }
+        let a = breaks(text), b = breaks(String(trimmed))
+        return [a, a + 1, b, b + 1]
     }
 
     /// The Enter of a type that said it went in, checked against what
@@ -2040,7 +2147,19 @@ enum PaneTypeGuard {
     /// `unconfirmedMarker`. The guest's own "unconfirmed" with an EMPTY
     /// box: `droppedMarker` (nothing is waiting in the box). The box can't
     /// be read (no answer, an unknown TUI): the guest's verdict stands.
-    nonisolated static func confirmTaken(target: PaneTarget, out: String,
+    /// With `text`, Enter goes only to OUR message: a box holding other text
+    /// is the user's next draft (ours went, they started typing), and an
+    /// Enter would send it -- the verdict stands then too (Finding CWE-362).
+    /// A paste's stand-in looks the same whoever pasted it: it's tied to
+    /// this send only while the guest says the screen never moved after our
+    /// Enter (no turn was taken, so the box still holds what we typed), and
+    /// only if `standInIsOwn` agrees. A stand-in on a screen that moved may
+    /// be the user's own paste made after ours went: no Enter. Plainly
+    /// another paste (`standInRuledOut`: one paste, not our count): ours
+    /// went, the verdict stands. One that could still be ours, or a box
+    /// with two pastes (ours may be one): `unconfirmedMarker`, not known
+    /// delivered -- a moved screen alone doesn't prove the turn was taken.
+    nonisolated static func confirmTaken(target: PaneTarget, out: String, text: String? = nil,
                                          exec: (String) async -> String?,
                                          pause: UInt64 = 700_000_000) async -> String {
         guard typed(in: out) || unconfirmed(in: out) else { return out }
@@ -2050,6 +2169,15 @@ enum PaneTypeGuard {
             guard let screen = await exec(boxProbeCommand(target)), !screen.isEmpty else { return current }
             guard boxHolds(screen) else {
                 return typed(in: current) ? current : droppedMarker
+            }
+            if let text, !boxHoldsOwnText(screen, of: text) {
+                guard let paste = pasteStandIn(screen) else { return current }   // the user's text
+                // Plainly another paste (one, of another count): ours went
+                // -- the verdict stands, as for the user's text. Anything
+                // that may still hold ours (two pastes included): no Enter,
+                // and not known delivered.
+                if standInRuledOut(paste, of: text) { return current }
+                guard unconfirmed(in: current), standInIsOwn(paste, of: text) else { return unconfirmedMarker }
             }
             guard round < 2 else { break }
             guard let again = await exec(enterCommand(target)) else { return current }
@@ -2067,7 +2195,7 @@ enum PaneTypeGuard {
                                     exec: (String) async -> String?) async -> String? {
         guard let out = await typeOnce(target: target, text: text, exec: exec) else { return nil }
         guard target.foreground == .agent else { return out }
-        return await confirmTaken(target: target, out: out, exec: exec)
+        return await confirmTaken(target: target, out: out, text: text, exec: exec)
     }
 
     private nonisolated static func typeOnce(target: PaneTarget, text: String,
@@ -2155,10 +2283,10 @@ final class PendingWork {
 /// (→ Testing), sending review feedback back (→ In Progress), and merging
 /// (→ Done). UI-only moves (backlog edits, dismiss) go straight through
 /// the store.
-#if os(macOS)
+#if os(macOS) || BROMURE_LINUX
 @MainActor
 final class CodingTaskEngine {
-    weak var delegate: ACAppDelegate?
+    weak var delegate: (any CodingTaskHost)?
     let store: CodingTaskStore
     /// Landings this engine is watching (one watcher per task).
     var landingWatches: Set<UUID> = []
@@ -2185,7 +2313,7 @@ final class CodingTaskEngine {
     private static let bootTimeout: TimeInterval = 180
     private static let bootPollInterval: UInt64 = 5_000_000_000  // 5s
 
-    init(store: CodingTaskStore, delegate: ACAppDelegate?) {
+    init(store: CodingTaskStore, delegate: (any CodingTaskHost)?) {
         self.store = store
         self.delegate = delegate
     }
@@ -2356,7 +2484,7 @@ final class CodingTaskEngine {
     /// The workspace answering, booting it first when it isn't: nil once it
     /// answers, else why it won't — a start the app refused, with its reason
     /// (nobody was there to answer its prompt), or the boot timeout.
-    func ensureWorkspaceUp(_ profileID: UUID, delegate: ACAppDelegate,
+    func ensureWorkspaceUp(_ profileID: UUID, delegate: any CodingTaskHost,
                                    detached: Bool = false) async -> String? {
         if (try? await delegate.guestExec(profileID: profileID, command: "true", timeout: 5)) != nil {
             return nil
@@ -2377,7 +2505,7 @@ final class CodingTaskEngine {
         return NSLocalizedString("The workspace did not boot in time", comment: "task start")
     }
 
-    private func runValidation(delegate: ACAppDelegate, profileID: UUID,
+    private func runValidation(delegate: any CodingTaskHost, profileID: UUID,
                                guestPath: String, prompt: String) async -> String {
         // Make sure the workspace is up (same boot courtesy as start()).
         if let why = await ensureWorkspaceUp(profileID, delegate: delegate) {
@@ -2654,7 +2782,7 @@ final class CodingTaskEngine {
                 let sessions = delegate.agentSessionStore
                 var sid: UUID? = t.sessionID.flatMap { id in
                     sessions.session(id).flatMap { ($0.isArchived || $0.isDeleted) ? nil : $0.id } }
-                if sid == nil, let idx = delegate.pane(for: t.profileID)?.model.tabs
+                if sid == nil, let idx = delegate.tabsModel(for: t.profileID)?.tabs
                     .first(where: { $0.worktreeBranch == branch })?.index {
                     sid = sessions.session(profileID: t.profileID, windowIndex: idx)?.id
                 }
@@ -2838,7 +2966,7 @@ final class CodingTaskEngine {
         }
         let knownRoot = task.rootRepo
             ?? task.branch.flatMap { b in
-                delegate?.pane(for: profileID)?.model.tabs.first { $0.worktreeBranch == b }?.rootRepo }
+                delegate?.tabsModel(for: profileID)?.tabs.first { $0.worktreeBranch == b }?.rootRepo }
         store.remove(taskID)
         pumpQueue()
         guard task.branch != nil || task.branchSlug != nil else { return }
@@ -3022,7 +3150,7 @@ final class CodingTaskEngine {
         // branch and checkout this finish looks up.
         guard let task = store.task(taskID),
               task.stage == .inProgress || task.stage == .planning || Self.fillsReview(task) else { return }
-        let tab = delegate?.pane(for: profileID)?.model.tabs
+        let tab = delegate?.tabsModel(for: profileID)?.tabs
             .first { $0.worktreeBranch == branch }
         var dir = tab?.repoRoot?.isEmpty == false ? tab?.repoRoot : tab?.cwd
         var parent = tab?.parentBranch
@@ -3081,7 +3209,7 @@ final class CodingTaskEngine {
     func reviewBranch(_ t: CodingTask) -> String? {
         if let b = t.branch { return b }
         guard let slug = t.branchSlug else { return nil }
-        let tabs = delegate?.pane(for: t.profileID)?.model.tabs.map(\.worktreeBranch) ?? []
+        let tabs = delegate?.tabsModel(for: t.profileID)?.tabs.map(\.worktreeBranch) ?? []
         return Self.onlyBranch(tabs, slug: slug)
     }
 
@@ -3119,7 +3247,7 @@ final class CodingTaskEngine {
         // Merge / Send Back's "still being recorded" is moot once it is.
         if t.lastError == branchPendingText { t.lastError = nil }
         // A delivery's "no worktree" error is moot once there is one.
-        if !(t.worktreeDir ?? "").isEmpty, t.lastError == TaskDispatcher.noWorktreeText(branch) { t.lastError = nil }
+        if !(t.worktreeDir ?? "").isEmpty, t.lastError == TaskReviewSummary.noWorktreeText(branch) { t.lastError = nil }
         return t != before
     }
 
@@ -3196,7 +3324,7 @@ final class CodingTaskEngine {
         // The MCP response needs the transition NOW; metadata capture and
         // the tab close follow asynchronously (the tab lives until then,
         // so the guest queries still see it).
-        let tab = delegate?.pane(for: profileID)?.model.tabs
+        let tab = delegate?.tabsModel(for: profileID)?.tabs
             .first { $0.worktreeBranch == branch }
         store.mutate(task.id) {
             $0.stage = .testing
@@ -3259,7 +3387,7 @@ final class CodingTaskEngine {
         // Done by someone else's session (a board request): the feedback
         // goes back through the delegation, not into a task tab.
         if task.delegationID != nil {
-            guard await delegate.taskDispatcher.sendBack(taskID, feedback: feedback) else { return }
+            guard await delegate.dispatcherSendBack(taskID, feedback: feedback) else { return }
             store.mutate(taskID) {
                 // The steer awaited: a card that landed, was marked done or
                 // discarded meanwhile stays as it is now (the comments still
@@ -3864,14 +3992,6 @@ final class CodingTaskEngine {
         PaneTypeGuard.typeCommand(target: target, text: text)
     }
 
-    /// Type a COMMAND LINE into a tab whose agent exited (a relaunch in
-    /// place): only while a shell — not an agent, which would take it as a
-    /// message — holds the pane, and only in the intended window.
-    nonisolated static func shellLineCommand(target: PaneTarget, line: String) -> String {
-        var t = target
-        t.foreground = .shell
-        return PaneTypeGuard.typeCommand(target: t, text: line)
-    }
 
     /// What `guardedTypeCommand` prints when it held off.
     nonisolated static let typeHeldMarker = PaneTypeGuard.heldMarker
@@ -3901,119 +4021,17 @@ final class CodingTaskEngine {
         return PaneTypeGuard.typeCommand(target: t, text: text)
     }
 
-    /// The guest command that tails a plan session's live agent transcript.
-    /// The agent runs IN the task's configured directory, so the session
-    /// store entry is derived from that path the way each tool encodes it;
-    /// `since` (epoch seconds) skips transcripts of earlier sessions in the
-    /// same directory. Output is capped so a long session stays cheap to
-    /// poll. `agent` is a canonical `BromureIcons` agent kind — nil (or a
-    /// tool without a known store) searches every store and takes the
-    /// newest match, so a tab whose label hasn't resolved yet still reads.
-    /// Nil return when the path has characters we won't quote.
+    /// The guest command that tails a plan session's live agent transcript,
+    /// with no conversation pinned (CodingTaskCommands has the pinned form).
     nonisolated static func planTranscriptCommand(guestCwd: String, since: Int,
                                                   agent: String? = nil,
-                                                  pinnedWindow: Int? = nil,
-                                                  pin: TranscriptPin = TranscriptPin()) -> String? {
-        guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
-        else { return nil }
-        var cmd = transcriptLocatePrefix(path: path, since: since, agent: agent,
-                                         pinnedWindow: pinnedWindow, pin: pin)
-        // iconv -c drops the orphan bytes a byte-cap cut can leave mid
-        // UTF-8 sequence — a strict decode downstream used to collapse the
-        // whole response.
-        cmd += "if [ -n \"$f\" ]; then tail -c 300000 \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi; "
-        if agent == nil || agent == "claude" {
-            // The pq file is a PreToolUse hook's dump of a PENDING
-            // AskUserQuestion (see the guest agent's _seed_question_hooks):
-            // Claude Code doesn't write the assistant turn to the transcript
-            // until the question is answered, so this is the only way the
-            // window can show the question while it's actually being asked.
-            // tr strips newlines so a pretty-printed dump still parses as one
-            // transcript line. The pq name stays LOGICAL-path-encoded — the
-            // hook derives it from $(pwd), which keeps the symlink.
-            let enc2 = path.replacingOccurrences(of: ".", with: "-")
-                .replacingOccurrences(of: "/", with: "-")
-            let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "if [ -n \"$(find \(pq) -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then echo; tr -d '\\n' < \(pq); echo; fi"
-        }
-        return cmd
+                                                  pinnedWindow: Int? = nil) -> String? {
+        planTranscriptCommand(guestCwd: guestCwd, since: since, agent: agent,
+                              pinnedWindow: pinnedWindow, pin: TranscriptPin())
     }
 
-    /// The shell that resolves `$f` — the transcript file a tab's agent is
-    /// writing (its own pinned path first, else the newest store in the
-    /// folder, floored by `since`). Shared by the one-shot tail and the
-    /// beautified view's incremental reader.
-    private nonisolated static func transcriptLocatePrefix(
-        path: String, since: Int, agent: String?, pinnedWindow: Int?,
-        pin: TranscriptPin = TranscriptPin()) -> String {
-        AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,
-                                         pinnedWindow: pinnedWindow, pin: pin)
-    }
 
-    /// The beautified view's transcript reader: one round-trip that resolves
-    /// the file and returns only what the host doesn't hold yet, so the view
-    /// can keep the WHOLE conversation instead of re-reading a small tail on
-    /// every poll. Output (empty when no transcript exists):
-    ///
-    ///     <file path>\n<pending-question line or empty>\n<file size>\n<start>\n<end>\n<bytes…>
-    ///
-    /// `tail` mode: when `$f` is `knownPath`, bytes from file offset
-    /// `knownOffset` to the last complete line; otherwise (first read, another
-    /// file, a truncated one) the last `bytes` of the file, aligned to a line.
-    /// `earlier` mode: the `bytes` before `knownOffset` (the history's start),
-    /// line-aligned, for "load earlier conversation". `start`/`end` are file
-    /// offsets of the returned bytes; whole JSONL lines only, so the chunk is
-    /// valid UTF-8 (the shell agent decodes stdout strictly) and the host can
-    /// simply concatenate chunks.
-    nonisolated static func transcriptChunkCommand(
-        guestCwd: String, since: Int, agent: String? = nil, pinnedWindow: Int? = nil,
-        pin: TranscriptPin = TranscriptPin(),
-        knownPath: String?, knownOffset: Int, bytes: Int, earlier: Bool) -> String? {
-        guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
-        else { return nil }
-        var cmd = transcriptLocatePrefix(path: path, since: since, agent: agent,
-                                         pinnedWindow: pinnedWindow, pin: pin)
-        cmd += "if [ -n \"$f\" ]; then printf '%s\\n' \"$f\"; "
-        if agent == nil || agent == "claude" {
-            // Same pending-AskUserQuestion dump as `planTranscriptCommand`,
-            // on its own header line (it isn't part of the file, so it must
-            // not land in the accumulated history).
-            let enc2 = path.replacingOccurrences(of: ".", with: "-")
-                .replacingOccurrences(of: "/", with: "-")
-            let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "if [ -n \"$(find \(pq) -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then tr -d '\\n' < \(pq); fi; "
-        }
-        cmd += "echo; "
-        let py = transcriptReaderPython
-        cmd += "python3 - \"$f\" \(shellQuote(knownPath ?? "")) \(knownOffset) \(bytes) "
-            + (earlier ? "earlier" : "tail")
-            + " <<'BROMURE_PY' | iconv -f UTF-8 -t UTF-8 -c\n" + py + "\nBROMURE_PY\nfi"
-        return cmd
-    }
 
-    /// The reader `transcriptChunkCommand` runs in the guest (argv: file,
-    /// known path, offset, window bytes, "tail"|"earlier"); prints
-    /// `size\nstart\nend\n` then the file's bytes [start, end) — whole
-    /// lines only, `start` always at a line's beginning.
-    ///
-    /// Bounded both ways, so one exec never ships (or reads) far more than
-    /// its window — what keeps a call over a slow tunnel inside its timeout:
-    /// - a first read aligns BACK to the start of the line the window opens
-    ///   in only within another window's worth; a longer line (a multi-MB
-    ///   tool result or screenshot) is skipped forward past instead — unless
-    ///   it is the last whole line, which must still show;
-    /// - a tail read more than `tailJumpFactor` windows behind the file
-    ///   (the chat was away while the agent wrote tens of MB) starts over
-    ///   from a fresh window at the end; "load earlier" fetches the gap;
-    /// - the line scans walk 64 KB blocks (the old first read loaded the
-    ///   whole file before the window to find one newline: 86 MB for a
-    ///   long Claude session).
-    /// "Earlier" always makes progress: a line longer than the window comes
-    /// back whole rather than as nothing (which stalled "load earlier").
-    nonisolated static var tailJumpFactor: Int { TranscriptChunkReader.tailJumpFactor }
-    nonisolated static var transcriptReaderPython: String { TranscriptChunkReader.python }
 
     /// The guest command that dumps a task session's FULL transcript —
     /// session store keyed by worktree slug where the tool allows it
@@ -4250,37 +4268,6 @@ final class CodingTaskEngine {
             + "|| git init -q; } && " + ensureHeadFragment
     }
 
-    /// Waits (up to 30 s) for the guest's loopback proxy, when the command's
-    /// environment names one (HTTPS_PROXY=http://127.0.0.1:<port>, from
-    /// proxy.env). A workspace answers exec as soon as agentd is up, a few
-    /// seconds before agentd's proxy bridge listens: a clone fired on the
-    /// first answer (an automation on a freshly booted workspace) failed to
-    /// connect. No proxy named (OpenShell), or a port that never opens: no
-    /// wait, or the clone runs anyway and reports git's own error.
-    nonisolated static let proxyReadyFragment =
-        "_bp=\"${HTTPS_PROXY:-${https_proxy:-}}\"; "
-            + "case \"$_bp\" in http://127.0.0.1:[0-9]*) "
-            + "_bp=\"${_bp#http://127.0.0.1:}\"; _bp=\"${_bp%%/*}\"; _bi=0; "
-            + "until (: </dev/tcp/127.0.0.1/\"$_bp\") 2>/dev/null || [ \"$_bi\" -ge 60 ]; "
-            + "do _bi=$((_bi+1)); sleep 0.5; done;; esac; "
-
-    /// The guest command that clones `quotedURL` into `quotedPath` for a task
-    /// with a clone URL — only when the folder holds no repository yet: an
-    /// existing repo is left untouched (restarts never re-clone over work),
-    /// a non-empty non-repo folder is refused rather than clobbered. Never
-    /// prompts: a missing credential fails fast instead of hanging the
-    /// start; an unknown SSH host is pinned on first contact.
-    nonisolated static func cloneRepoCommand(quotedPath: String, quotedURL: String) -> String {
-        "if git -C \(quotedPath) rev-parse --show-toplevel >/dev/null 2>&1; then :; "
-            + "elif [ -e \(quotedPath) ] && [ -n \"$(ls -A \(quotedPath) 2>/dev/null)\" ]; then "
-            + "echo 'the folder exists and is not a git repository' >&2; exit 3; "
-            + "else " + proxyReadyFragment + "mkdir -p \"$(dirname \(quotedPath))\" && "
-            + "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes' "
-            // `--`: a URL that starts with "-" is a URL, never an option
-            // (`--upload-pack=<program>`, `-c core.sshCommand=…`).
-            + "git clone --quiet -- \(quotedURL) \(quotedPath) 2>&1 | tail -5 >&2; "
-            + "test \"${PIPESTATUS[0]}\" -eq 0; fi"
-    }
 
     /// Run the task's clone (if it has a URL). nil = fine (cloned, or
     /// nothing to do); otherwise the reason to revert the start with.
@@ -4303,9 +4290,6 @@ final class CodingTaskEngine {
         }
     }
 
-    nonisolated static func shellQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
 
     /// HEAD-ensure alone, for repos the USER initialized: a brand-new
     /// `git init` with no commits can't host worktrees, so every phase
@@ -4399,7 +4383,7 @@ final class CodingTaskEngine {
     /// pane's roster when there is one; a DETACHED session (planning boots
     /// the VM headless) has no pane, so ask the guest's tmux directly.
     func tabIndex(profileID: UUID, branch: String) async -> Int? {
-        if let i = delegate?.pane(for: profileID)?.model.tabs
+        if let i = delegate?.tabsModel(for: profileID)?.tabs
             .first(where: { $0.worktreeBranch == branch })?.index {
             return i
         }
@@ -4433,9 +4417,7 @@ final class CodingTaskEngine {
         guard let delegate,
               let index = await tabIndex(profileID: profileID, branch: branch),
               await agentAlive(profileID: profileID, windowIndex: index, branch: branch),
-              let out = await PaneTypeGuard.runType(target: .task(branch: branch), text: text, exec: {
-                  try? await delegate.guestExec(profileID: profileID, command: $0, timeout: 20)
-              })
+              let out = await delegate.typeIntoPane(profileID: profileID, target: .task(branch: branch), text: text)
         else { return false }
         // Held (a menu or approval dialog is up) or failed: the box keeps it.
         return PaneTypeGuard.typed(in: out)
@@ -4761,7 +4743,7 @@ final class CodingTaskEngine {
     /// forget the worktree it reopens at boot. True once git no longer has
     /// the branch.
     private func removeCheckout(_ task: CodingTask, branch: String, root: String,
-                                delegate: ACAppDelegate) async -> Bool {
+                                delegate: any CodingTaskHost) async -> Bool {
         await Self.removeCheckoutGuarded(profileID: task.profileID, root: root, branch: branch,
                                          label: "tasks", title: task.title, delegate: delegate)
     }
@@ -4772,7 +4754,7 @@ final class CodingTaskEngine {
     /// session's — so none deletes uncommitted work or ignored files.
     static func removeCheckoutGuarded(profileID: UUID, root: String, branch: String,
                                       label: String, title: String,
-                                      delegate: ACAppDelegate) async -> Bool {
+                                      delegate: any CheckoutRemovalHost) async -> Bool {
         guard isSafeBranchName(branch) else { return false }
         let out = (try? await delegate.guestExec(
             profileID: profileID,
@@ -4892,7 +4874,7 @@ final class CodingTaskEngine {
         }
         guard task.stage == .inProgress else { return Self.stopRefusal(task.stage) }
         if task.delegationID != nil {
-            delegate?.taskDispatcher.recall(taskID)
+            delegate?.dispatcherRecall(taskID)
             return nil
         }
         // The branch is remembered (not just left in the workspace): the
@@ -4902,7 +4884,7 @@ final class CodingTaskEngine {
         // new tab with the parent branch.
         let kept = task.branch ?? liveBranch(of: task) ?? task.branchSlug.map { "wt/" + $0 }
         let tab = kept.flatMap { b in
-            delegate?.pane(for: task.profileID)?.model.tabs.first { $0.worktreeBranch == b } }
+            delegate?.tabsModel(for: task.profileID)?.tabs.first { $0.worktreeBranch == b } }
         putSessionAway(task)
         store.mutate(taskID) {
             if let tab {
@@ -5034,7 +5016,7 @@ final class CodingTaskEngine {
     /// The actual wt/ branch of the task's live tab, if any.
     func liveBranch(of task: CodingTask) -> String? {
         guard let slug = task.branchSlug,
-              let tabs = delegate?.pane(for: task.profileID)?.model.tabs else { return nil }
+              let tabs = delegate?.tabsModel(for: task.profileID)?.tabs else { return nil }
         return tabs.first {
             AutomationBoard.branchMatches($0.worktreeBranch, slug: slug)
         }?.worktreeBranch
@@ -5043,175 +5025,36 @@ final class CodingTaskEngine {
 
 
 extension CodingTaskEngine {
+    // The macOS app's forms (the guest through ACAppDelegate); the rest of
+    // typing-when-free is in CodingTaskCommands.swift.
     /// Type `text` into an agent's tab with `guardedTypeCommand`, trying
     /// again every few seconds while a menu or dialog is open there, for up
     /// to `patience`. True once it went in. Never when the tab turns out to
     /// be someone else's or shows a shell (`PaneTypeGuard`).
     @MainActor
-    static func typeWhenFree(_ delegate: ACAppDelegate, profileID: UUID, tabIndex: Int, text: String,
+    static func typeWhenFree(_ delegate: any CodingTaskHost, profileID: UUID, tabIndex: Int, text: String,
                              patience: TimeInterval = 600) async -> Bool {
         await typeWhenFree(delegate, profileID: profileID, target: .index(tabIndex), text: text,
                            patience: patience)
     }
-
     @MainActor
-    static func typeWhenFree(_ delegate: ACAppDelegate, profileID: UUID, target: PaneTarget, text: String,
+    static func typeWhenFree(_ delegate: any CodingTaskHost, profileID: UUID, target: PaneTarget, text: String,
                              patience: TimeInterval = 600) async -> Bool {
         await typeWhenFreeResult(delegate, profileID: profileID, target: target, text: text,
                                  patience: patience) == .typed
     }
-
-    /// The same, through any machine's exec (an attached Mac's, say).
-    static func typeWhenFree(exec: @escaping (String) async throws -> String, tabIndex: Int, text: String,
-                             patience: TimeInterval = 600) async -> Bool {
-        await typeWhenFreeResult(exec: exec, target: .index(tabIndex), text: text, patience: patience) == .typed
-    }
-
-    enum TypeResult: Equatable {
-        case typed
-        /// A menu or dialog stayed open.
-        case menuOpen
-        /// Someone else's text sat in the agent's input box.
-        case draftInBox
-        /// The guard refused: the window isn't the intended one any more, or
-        /// no agent holds it. Nothing was typed; never retried.
-        case refused(PaneRefusal)
-    }
-
     @MainActor
-    static func typeWhenFreeResult(_ delegate: ACAppDelegate, profileID: UUID, tabIndex: Int, text: String,
+    static func typeWhenFreeResult(_ delegate: any CodingTaskHost, profileID: UUID, tabIndex: Int, text: String,
                                    patience: TimeInterval = 600) async -> TypeResult {
         await typeWhenFreeResult(delegate, profileID: profileID, target: .index(tabIndex), text: text,
                                  patience: patience)
     }
-
     @MainActor
-    static func typeWhenFreeResult(_ delegate: ACAppDelegate, profileID: UUID, target: PaneTarget, text: String,
+    static func typeWhenFreeResult(_ delegate: any CodingTaskHost, profileID: UUID, target: PaneTarget, text: String,
                                    patience: TimeInterval = 600) async -> TypeResult {
         await typeWhenFreeResult(exec: { cmd in try await delegate.guestExec(profileID: profileID, command: cmd, timeout: 20) },
+                                 type: { t, line in await delegate.typeOnMachine(profileID: profileID, target: t, text: line) },
                                  target: target, text: text, patience: patience)
-    }
-
-    /// The pane's bottom rows with their escapes, for `AgentInputBox`.
-    nonisolated static func inputProbeCommand(tabIndex: Int) -> String {
-        inputProbeCommand(target: .index(tabIndex))
-    }
-
-    nonisolated static func inputProbeCommand(target: PaneTarget) -> String {
-        PaneTypeGuard.resolve(target)
-            + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | tail -n 30"
-    }
-
-    nonisolated static func cursorProbeCommand(target: PaneTarget) -> String {
-        PaneTypeGuard.resolve(target)
-            + "[ -n \"$_bt\" ] && { \(AgentInputBox.cursorProbeCommand(target: "\"$_bt\"")); }"
-    }
-
-    /// `typeWhenFree` with why it gave up. Never types onto text already
-    /// in the agent's input box: our own message from an earlier try that
-    /// held off before Enter just gets its Enter; anything else (a user's
-    /// draft, a stray command) holds the text until the box is clear —
-    /// concatenating the two would send neither as meant. A guard refusal
-    /// (wrong window, a shell in the foreground) ends it at once.
-    static func typeWhenFreeResult(exec: @escaping (String) async throws -> String, target: PaneTarget,
-                                   text: String, patience: TimeInterval = 600) async -> TypeResult {
-        let deadline = Date().addingTimeInterval(patience)
-        var last: TypeResult = .menuOpen
-        let label = "\(target.ref)"
-        // Our text went in last round but its Enter never took: what the box
-        // shows now is ours, however the agent drew it (omp's paste chip).
-        var typedUnconfirmed = false
-        var unconfirmedRounds = 0
-        while true {
-            let screen = (try? await exec(inputProbeCommand(target: target))) ?? ""
-            var command: String? = nil   // nil: the guarded type (staged when long)
-            var held = false
-            var box = AgentInputBox.content(screen)
-            if box == .unknown {
-                // No ruled box: the terminal cursor's line (Kimi's prompt).
-                let probe = (try? await exec(cursorProbeCommand(target: target))) ?? ""
-                box = AgentInputBox.cursorContent(probe)
-            }
-            if case .text(let draft) = box {
-                if typedUnconfirmed || AgentInputBox.isOwn(draft, of: text) {
-                    BACDebug.log("type", "\(label): our text is already in the box — Enter only")
-                    command = guardedEnterCommand(target: target)
-                } else {
-                    BACDebug.log("type", "held text for \(label): the input box has text in it")
-                    held = true
-                    last = .draftInBox
-                }
-            }
-            if !held {
-                var agentTarget = target
-                agentTarget.foreground = .agent
-                let run: String?
-                if let command {
-                    run = try? await exec(command)
-                } else {
-                    run = await PaneTypeGuard.runType(target: agentTarget, text: text) { try? await exec($0) }
-                }
-                guard let out = run else {
-                    // The guest couldn't be asked: nothing is known typed.
-                    last = .refused(.gone)
-                    guard Date() < deadline else { return last }
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
-                    continue
-                }
-                if let r = PaneTypeGuard.refusal(in: out) {
-                    BACDebug.log("type", "REFUSED to type into \(label): \(r.rawValue)")
-                    return .refused(r)
-                }
-                if PaneTypeGuard.typed(in: out) { return .typed }
-                if PaneTypeGuard.unconfirmed(in: out) {
-                    BACDebug.log("type", "\(label): the Enter didn't take — confirming again")
-                    typedUnconfirmed = true
-                    unconfirmedRounds += 1
-                    last = .draftInBox
-                    // Never Enter after Enter for long: twice more, then the
-                    // caller says it wasn't delivered.
-                    guard Date() < deadline, unconfirmedRounds < 3 else { return last }
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    continue
-                }
-                if out.contains(typeHeldMarker) {
-                    BACDebug.log("type", "held text for \(label): a menu or dialog is open")
-                    last = .menuOpen
-                } else {
-                    // Ran, but didn't go through (tmux refused it): try
-                    // again — what did land is found in the box next time.
-                    BACDebug.log("type", "typing into \(label) FAILED — retrying")
-                    last = .refused(.gone)
-                }
-            }
-            guard Date() < deadline else { return last }
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-        }
-    }
-
-    /// Enter for text already in the box — unless a menu came up, or the
-    /// window stopped being the intended agent's.
-    nonisolated static func guardedEnterCommand(tabIndex: Int) -> String {
-        guardedEnterCommand(target: .index(tabIndex))
-    }
-
-    nonisolated static func guardedEnterCommand(target: PaneTarget) -> String {
-        PaneTypeGuard.prelude(target) + menuFunction + PaneTypeGuard.confirmFunctions
-            + "if _bg; then if _bm; then echo \(typeHeldMarker); else \(PaneTypeGuard.confirmedEnter); fi; fi"
-    }
-
-    /// The user-facing reason a guarded send typed nothing.
-    nonisolated static func refusalReason(_ r: PaneRefusal, worker: String) -> String {
-        switch r {
-        case .shell:
-            return String(format: NSLocalizedString(
-                "%@ isn't running in the task's session any more (only a shell is left), so nothing was typed — Restart Session to bring it back.",
-                comment: "task send refused"), worker)
-        case .identity, .gone, .agent:
-            return String(format: NSLocalizedString(
-                "The task's session tab is gone or now belongs to something else, so nothing was typed into it — Restart Session to bring %@ back.",
-                comment: "task send refused"), worker)
-        }
     }
 }
 
@@ -5260,6 +5103,7 @@ enum CodingTaskEngine {
     /// the exact name misses. We fall back to the freshest pq written in the
     /// last few minutes (one plan runs at a time per VM), so a live planning
     /// question still surfaces.
+    // @port-skip other-platform: the fat client's own copy (no TranscriptPin), not the macOS engine's twin
     nonisolated static func planTranscriptCommand(guestCwd: String, since: Int,
                                                   agent: String? = nil,
                                                   pinnedWindow: Int? = nil,

@@ -1,0 +1,55 @@
+{
+  "_comment": "Which Linux sources each Windows target compiles (see scripts/link-sources.py). A Windows file with the same name replaces the Linux one; `exclude` lists Linux files with no Windows counterpart yet, each with why.",
+  "targets": {
+    "CACLinuxShims": {
+      "dest": "Sources/CACLinuxShims",
+      "from": [
+        "linux/ACLinux/Sources/CACLinuxShims"
+      ],
+      "suffixes": [
+        ".c",
+        ".h"
+      ],
+      "exclude": [
+        "shims.c"
+      ]
+    },
+    "COrtShim": {
+      "dest": "Sources/COrtShim",
+      "from": [
+        "linux/ACLinux/Sources/COrtShim"
+      ],
+      "suffixes": [
+        ".c",
+        ".h"
+      ],
+      "exclude": []
+    },
+    "SandboxEngine": {
+      "dest": "Sources/SandboxEngine",
+      "from": [
+        "linux/ACLinux/Sources/SandboxEngine"
+      ],
+      "exclude": []
+    },
+    "ACWindows": {
+      "dest": "Sources/ACWindows",
+      "from": [
+        "linux/ACLinux/Sources/ACLinux"
+      ],
+      "exclude": [
+        "FirecrackerMachine.swift"
+      ],
+      "_exclude_why": {
+        "FirecrackerMachine.swift": "replaced by HcsMachine.swift (HCS), with typealias FirecrackerMachine = HcsMachine"
+      }
+    },
+    "bromure-ac": {
+      "dest": "Sources/bromure-ac",
+      "from": [
+        "linux/ACLinux/Sources/bromure-ac"
+      ],
+      "exclude": []
+    }
+  }
+}

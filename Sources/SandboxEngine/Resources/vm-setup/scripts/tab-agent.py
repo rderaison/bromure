@@ -341,6 +341,23 @@ def cdp_simple_post(path):
         conn.close()
 
 
+def _nav_state(t):
+    """(can go back, can go forward) for a page target, or None."""
+    ws = t.get("webSocketDebuggerUrl")
+    if not ws or t.get("type") != "page":
+        return None
+    try:
+        history = cdp_ws_call(ws, "Page.getNavigationHistory", {}, timeout=1)
+    except Exception:
+        return None
+    if not history or history.get("currentIndex") is None:
+        return None
+    idx, n = history["currentIndex"], len(history.get("entries", []))
+    # (identity-agent drops the blank page a session's start page opened
+    # from, so the first page has nothing behind it, as in Edge.)
+    return (idx > 0, idx < n - 1)
+
+
 def cdp_ws_call(ws_url, method, params=None, timeout=3):
     """One-shot WebSocket round-trip to a target. Returns result dict or None.
 
@@ -378,6 +395,68 @@ def cdp_ws_call(ws_url, method, params=None, timeout=3):
             pass
 
 
+_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
+_PEM_RE = re.compile(rb"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", re.S)
+
+
+def _browser_proxy():
+    """The proxy Chromium uses, as host:port: squid when it listens, else
+    Chromium's own --proxy-server if it carries no credentials. None when
+    neither is known (a direct connection would bypass the profile's proxy
+    or VPN routing, so it isn't made)."""
+    try:
+        with socket.create_connection(("127.0.0.1", 3128), timeout=0.5):
+            return "127.0.0.1:3128"
+    except OSError:
+        pass
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                args = f.read().split(b"\0")
+        except OSError:
+            continue
+        for a in args:
+            m = re.match(rb"--proxy-server=http://([A-Za-z0-9.-]+:\d{1,5})$", a)
+            if m:
+                return m.group(1).decode()
+    return None
+
+
+def fetch_chain_via_proxy(origin):
+    """The certificate chain `origin` serves (base64 DER, leaf first), fetched
+    through the browser's proxy with openssl. Untrusted input: the host is
+    checked and passed as an argument, never through a shell."""
+    try:
+        u = urlparse(origin)
+    except ValueError:
+        return []
+    host, port = u.hostname or "", u.port or 443
+    if u.scheme != "https" or not _HOST_RE.match(host):
+        return []
+    proxy = _browser_proxy()
+    if not proxy:
+        log("certificate: no proxy known; not fetching directly")
+        return []
+    try:
+        out = subprocess.run(
+            ["openssl", "s_client", "-showcerts", "-proxy", proxy, "-servername", host,
+             "-connect", f"{host}:{port}"],
+            input=b"", capture_output=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"certificate: openssl failed: {e}")
+        return []
+    certs = []
+    for body in _PEM_RE.findall(out)[:10]:
+        try:
+            certs.append(base64.b64encode(base64.b64decode(b"".join(body.split()))).decode())
+        except ValueError:
+            continue
+    log(f"certificate: {host}: {len(certs)} from the server")
+    return certs
+
+
 # ---------------------------------------------------------------------------
 # Favicon fetching (guest-side; keeps proxy/mTLS in play)
 # ---------------------------------------------------------------------------
@@ -387,20 +466,29 @@ _FAVICON_LOCK = threading.Lock()
 
 
 def _favicon_url_for(tab_url, ws_url):
-    """Resolve a favicon URL for a tab. Prefers <link rel=icon>, falls back
-    to /favicon.ico on the page's origin."""
+    """Resolve a favicon URL for a tab, and the page's user agent (sites
+    such as Wikipedia refuse requests without one). Prefers <link rel=icon>,
+    falls back to /favicon.ico on the page's origin."""
     # Ask the page itself — avoids guessing wrong for SPAs that set it late.
     res = cdp_ws_call(ws_url, "Runtime.evaluate", {
         "expression": (
-            "(() => { const l = document.querySelector("
-            "'link[rel~=\"icon\"], link[rel=\"shortcut icon\"], link[rel=\"apple-touch-icon\"]'); "
-            "return l ? l.href : ''; })()"
+            # rel=icon first, as browsers do: one selector list returns the
+            # first match in document order, often the apple-touch-icon (a
+            # 180 px image with wide margins: a tiny mark in a tab).
+            "(() => { const l = document.querySelector('link[rel~=\"icon\"]')"
+            " || document.querySelector('link[rel=\"apple-touch-icon\"]'); "
+            "return [l ? l.href : '', navigator.userAgent]; })()"
         ),
         "returnByValue": True,
     })
     href = None
+    global _PAGE_UA
     if res and isinstance(res.get("result"), dict):
         v = res["result"].get("value")
+        if isinstance(v, list) and len(v) == 2:
+            if isinstance(v[1], str) and v[1]:
+                _PAGE_UA = v[1][:512]
+            v = v[0]
         if isinstance(v, str) and v:
             href = v
     if not href:
@@ -413,10 +501,15 @@ def _favicon_url_for(tab_url, ws_url):
     return href
 
 
-def _http_get(url, max_bytes):
+# The browser's user agent, as the pages report it (favicon requests).
+_PAGE_UA = ""
+
+
+def _http_get(url, max_bytes, redirects=3):
     p = urlparse(url)
     if p.scheme not in ("http", "https"):
         return None
+    conn = None
     try:
         if p.scheme == "https":
             ctx = ssl.create_default_context()
@@ -425,8 +518,14 @@ def _http_get(url, max_bytes):
             conn = http.client.HTTPSConnection(p.netloc, timeout=4, context=ctx)
         else:
             conn = http.client.HTTPConnection(p.netloc, timeout=4)
-        conn.request("GET", (p.path or "/") + (f"?{p.query}" if p.query else ""))
+        headers = {"Accept": "image/*,*/*;q=0.8"}
+        if _PAGE_UA:
+            headers["User-Agent"] = _PAGE_UA
+        conn.request("GET", (p.path or "/") + (f"?{p.query}" if p.query else ""), headers=headers)
         r = conn.getresponse()
+        if r.status in (301, 302, 303, 307, 308) and redirects > 0:
+            target = r.getheader("Location", "")
+            return _http_get(urljoin(url, target), max_bytes, redirects - 1) if target else None
         if r.status != 200:
             return None
         data = r.read(max_bytes + 1)
@@ -438,7 +537,8 @@ def _http_get(url, max_bytes):
         return None
     finally:
         try:
-            conn.close()
+            if conn:
+                conn.close()
         except Exception:
             pass
 
@@ -1105,6 +1205,10 @@ def handle_cmd(msg, targets_by_id, link):
                     # name is misleading — it's a list of base64-encoded
                     # certificates, not table names).
                     certs = res.get("tableNames", []) or []
+            if not certs:
+                # Network.getCertificate answers nothing for a page's origin
+                # in this Chromium: ask the server, by the page's own path.
+                certs = fetch_chain_via_proxy(origin)
         link.send({"event": "certificate", "request_id": request_id, "certs": certs})
     elif cmd == "get_bookmarks":
         request_id = msg.get("request_id", "")
@@ -1311,7 +1415,7 @@ def main():
             ws = browser_ws_url()
             return cdp_call(ws, method, params) if ws else None
 
-        _shared = Controller(cdp_list_targets, browser_call, scale=int(os.environ.get('DISPLAY_SCALE') or '2'))
+        _shared = Controller(cdp_list_targets, browser_call, scale=int(round(float(os.environ.get('DISPLAY_SCALE') or '2'))))
         threading.Thread(target=_shared.serve, daemon=True).start()
 
     link = HostLink()
@@ -1383,15 +1487,16 @@ def main():
         def work():
             try:
                 res = fetch_favicon(url, ws_url)
-                if res:
-                    favicon_url, mime, b64 = res
-                    link.send({
-                        "event": "favicon",
-                        "id": tid,
-                        "favicon_url": favicon_url,
-                        "mime": mime,
-                        "data": b64,
-                    })
+                # No icon (none on the site): say so, or the host keeps
+                # showing the previous site's icon (empty data = none).
+                favicon_url, mime, b64 = res if res else ("", "image/png", "")
+                link.send({
+                    "event": "favicon",
+                    "id": tid,
+                    "favicon_url": favicon_url,
+                    "mime": mime,
+                    "data": b64,
+                })
             finally:
                 with workers_lock:
                     favicon_workers.discard(tid)
@@ -1460,6 +1565,18 @@ def main():
                 or prev.get("camera") != using_camera
                 or prev.get("microphone") != using_microphone
             )
+            nav = prev.get("nav") if prev else None
+            nav_until = prev.get("nav_until", 0) if prev else 0
+            if prev is None or prev.get("url") != url:
+                nav_until = time.monotonic() + 15
+            if (changed and (prev is None or prev.get("url") != url)) or time.monotonic() < nav_until:
+                # Rechecked for a while after a navigation: history changes
+                # once the page has loaded (the start page's blank entry is
+                # dropped then).
+                fresh = _nav_state(t)
+                if fresh is not None and fresh != nav:
+                    changed = True
+                    nav = fresh
             if changed:
                 link.send({
                     "event": "upsert",
@@ -1470,6 +1587,9 @@ def main():
                     **({'windowId': target_windows.get(tid)} if _shared is not None else {}),
                     "using_camera": using_camera,
                     "using_microphone": using_microphone,
+                    # Whether Back and Forward lead anywhere (the host's
+                    # toolbar shows them as Edge does).
+                    **({"can_go_back": nav[0], "can_go_forward": nav[1]} if nav else {}),
                 })
                 # Record navigations into session history. Fire on URL change
                 # and on title change (the first upsert of a page often lands
@@ -1482,6 +1602,8 @@ def main():
             if url.startswith(("http://", "https://")) and url_origin != prev_origin:
                 schedule_favicon(tid, url, t.get("webSocketDebuggerUrl") or "")
             known[tid] = {
+                "nav": nav,
+                "nav_until": nav_until,
                 "title": title,
                 "url": url,
                 "active": tid in active_ids,

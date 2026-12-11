@@ -1,0 +1,69 @@
+/* The profile settings window: Windows 11 Settings' layout (a navigation
+   pane, a page of cards), macOS's categories and their order. */
+body { display: flex; flex-direction: column; }
+#app { flex: 1; display: flex; min-height: 0; }
+#nav { width: 292px; flex-shrink: 0; padding: 12px 0 12px 12px; display: flex; flex-direction: column; min-height: 0; }
+#who { display: flex; align-items: center; gap: 12px; padding: 14px 12px 18px 8px; }
+#who .avatar {
+  width: 52px; height: 52px; border-radius: 26px; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 22px; font-weight: 600; flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+#who .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#nav-list { overflow-y: auto; padding-right: 8px; }
+.nav-item {
+  display: flex; align-items: center; gap: 14px; height: 36px; padding: 0 12px 0 10px; margin: 3px 0;
+  border-radius: 4px; position: relative; white-space: nowrap;
+}
+.nav-item:hover { background: var(--subtle-hover); }
+.nav-item.selected { background: var(--subtle-hover); }
+.nav-item.selected::before {
+  content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px;
+  background: var(--accent); animation: pill 0.25s cubic-bezier(0, 0, 0, 1);
+}
+@keyframes pill { from { top: 18px; bottom: 18px; } }
+/* macOS's coloured symbol tiles, in Fluent's icon font. */
+.tile {
+  width: 24px; height: 24px; border-radius: 6px; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 13px; flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+#main { flex: 1; min-width: 0; overflow-y: auto; padding: 0 28px 0 16px; scrollbar-gutter: stable; }
+#content { max-width: 1000px; padding: 26px 0 28px; animation: page-in 0.3s cubic-bezier(0, 0, 0, 1); }
+@keyframes page-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+#content > .title { margin-bottom: 2px; }
+#content > .page-sub { color: var(--text-2); margin-bottom: 22px; }
+#content .infobar { margin-bottom: 4px; }
+#content .infobar + .card, #content .infobar + .group { margin-top: 4px; }
+.card + .infobar, .group + .infobar { margin-top: 4px; }
+#footer {
+  display: flex; justify-content: flex-end; gap: 8px; padding: 16px 28px 18px;
+  border-top: 1px solid var(--divider); background: var(--layer);
+}
+#footer .btn { min-width: 120px; }
+#footer .note { margin-right: auto; align-self: center; color: var(--text-2); }
+.list-row { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+.list-row + .list-row { border-top: 1px solid var(--divider); padding-top: 8px; }
+.list-row .icon { color: var(--text-2); font-size: 16px; }
+.preview {
+  position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9;
+  display: flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, 0.7);
+}
+.preview video, .preview canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.preview .none { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.preview .none .icon { font-size: 28px; }
+.previews { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.previews .cap { text-align: center; margin-top: 6px; color: var(--text-2); font-size: 12px; }
+.meter { height: 6px; border-radius: 3px; background: var(--control-stroke-bottom); overflow: hidden; width: 220px; }
+.meter > div { height: 100%; background: var(--success-icon); width: 0; transition: width 0.08s; }
+.thumb { height: 40px; border-radius: 4px; border: 1px solid var(--card-stroke); }
+.thumb.face { width: 48px; height: 48px; border-radius: 24px; object-fit: cover; }
+.eula {
+  white-space: pre-wrap; font-size: 12px; line-height: 17px; max-height: 260px; overflow-y: auto;
+  background: var(--card); border: 1px solid var(--card-stroke); border-radius: 4px; padding: 12px;
+  user-select: text;
+}
+.bullets { display: flex; flex-direction: column; gap: 12px; }
+.bullets .b { display: flex; gap: 12px; }
+.bullets .b .icon { font-size: 16px; color: var(--accent-text); margin-top: 2px; }
+.form-grid .input, .grow > .input, .row > .input.grow { width: 100%; }

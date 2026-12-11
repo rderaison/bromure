@@ -3,6 +3,7 @@
 // a turn that edited files ends with "Changed N files +a −r".
 
 import type { TranscriptItem } from '../transcript/types';
+import { isEaselChartTool } from '../transcript/parse';
 
 // ── Delegation notices (AgentDelegation.swift DelegationNotice) ─────────
 
@@ -27,10 +28,32 @@ export const isHostAside = (t: string) => noticeStrip(t) != null || switchboardS
 export type DisplayRequest =
   | { kind: 'media'; path: string; title?: string; caption?: string }
   | { kind: 'chart'; spec: string; title?: string; caption?: string }
-  | { kind: 'file'; path: string; note?: string };
+  | { kind: 'file'; path: string; note?: string }
+  /** Claude Code's `mcp__easel__chart` mod tool draws in Claude's own terminal
+   *  only (its result is text); the Mac turns its input into a Vega-Lite card
+   *  (EaselChart). The web shows the call's data until a Vega renderer is
+   *  ported. A call without inline data (an earlier result, an id) stays a
+   *  tool row, as on the Mac. */
+  | { kind: 'easel'; data: string; title?: string; form?: string };
+
+function easelRequest(detail: string): DisplayRequest | null {
+  let input: any;
+  try { input = JSON.parse(detail); } catch { return null; }
+  if (!input || typeof input !== 'object') return null;
+  // Inline data is a text table (a header and at least one row, so an
+  // earlier result's id like "r3" isn't) or records (objects).
+  const d = input.data;
+  const table = typeof d === 'string' && d.split(/\r?\n/).filter(l => l.trim()).length >= 2;
+  const records = Array.isArray(d) && d.some(r => r && typeof r === 'object' && !Array.isArray(r));
+  const data = table ? (d as string).trim() : records ? JSON.stringify(d, null, 1) : '';
+  if (!data) return null;
+  const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  return { kind: 'easel', data, title: s(input.title), form: s(input.form) };
+}
 
 export function displayRequest(name: string, detail: string): DisplayRequest | null {
   const n = name.toLowerCase();
+  if (isEaselChartTool(name)) return easelRequest(detail);
   const media = n.endsWith('show_media'), chart = n.endsWith('show_chart'), send = n.endsWith('send_file');
   if (!(media || chart || send)) return null;
   if (!(n.includes('display') || n === 'show_media' || n === 'show_chart' || n === 'send_file')) return null;

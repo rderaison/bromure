@@ -1,0 +1,31 @@
+/* The session recording's viewer (macOS's TraceView): a toolbar, the
+   requests, the selected one's details. */
+body { display: flex; flex-direction: column; }
+#bar { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--divider); }
+#bar .grow { flex: 1; }
+#bar .count { color: var(--text-2); }
+#bar .rec { display: inline-flex; align-items: center; gap: 8px; }
+#bar .rec .live { width: 10px; height: 10px; border-radius: 5px; background: var(--text-3); }
+#bar .rec .live.on { background: #c42b1c; animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+#split { flex: 1; display: flex; min-height: 0; }
+#list { flex: 1; overflow: auto; min-width: 0; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+thead th { position: sticky; top: 0; background: var(--dialog-footer); text-align: left; font-weight: 600; color: var(--text-2);
+  padding: 6px 8px; border-bottom: 1px solid var(--divider); }
+td { padding: 5px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--divider); }
+tr.row:hover { background: var(--subtle-hover); }
+tr.row.sel { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+tr.err td.s { color: var(--danger); font-weight: 600; }
+th.t, td.t { width: 92px; } th.m, td.m { width: 70px; } th.s, td.s { width: 64px; } th.h, td.h { width: 220px; }
+th.k, td.k { width: 130px; } th.d, td.d { width: 84px; text-align: right; }
+#detail { width: 44%; max-width: 640px; border-left: 1px solid var(--divider); overflow: auto; padding: 16px; display: none; }
+#detail.open { display: block; }
+#detail .url { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; word-break: break-all; user-select: text; margin: 6px 0 12px; }
+#detail h3 { font-size: 13px; margin: 16px 0 6px; color: var(--text-2); }
+#detail .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 12px; user-select: text; }
+#detail .kv .k { color: var(--text-2); }
+#detail .kv .v { font-family: "Cascadia Mono", Consolas, monospace; word-break: break-all; }
+#detail pre { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all;
+  background: var(--card); border: 1px solid var(--card-stroke); border-radius: 4px; padding: 10px; max-height: 360px; overflow: auto; user-select: text; }
+.empty { color: var(--text-2); padding: 40px; text-align: center; }

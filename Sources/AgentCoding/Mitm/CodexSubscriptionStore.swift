@@ -1,4 +1,8 @@
 import Foundation
+import SandboxEngine
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Host-owned storage + refresh for an OpenAI **Codex / ChatGPT** subscription
 /// credential, shared across every VM session. The Codex twin of
@@ -390,13 +394,16 @@ public actor CodexSubscriptionRefresher {
     static let forcedRefreshFloor: TimeInterval = 60
 
     private var lastRefreshAt: [String: Date] = [:]
-    /// The HTTP stack the refresh goes out on (tests stub it).
-    private let sessionConfiguration: URLSessionConfiguration
+    /// The HTTP stack the refresh goes out on (tests stub it): one session
+    /// for the refresher's life, its connections reused. (On Linux a freed
+    /// session that had an idle HTTP/2 connection crashes the process: see
+    /// URLSessionRetirement.)
+    private let session: URLSession
 
     public init(store: CodexSubscriptionStore,
                 sessionConfiguration: URLSessionConfiguration = .ephemeral) {
         self.store = store
-        self.sessionConfiguration = sessionConfiguration
+        self.session = URLSession(configuration: sessionConfiguration.withoutCookies())
     }
 
     /// A currently-valid access token, refreshing proactively near expiry.
@@ -494,8 +501,6 @@ public actor CodexSubscriptionRefresher {
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let session = URLSession(configuration: sessionConfiguration)
-        defer { session.finishTasksAndInvalidate() }
         let (data, response) = try await session.data(for: req)
         lastRefreshAt[slot] = Date()
         guard let http = response as? HTTPURLResponse else { throw CodexSubscriptionError.malformedRefreshResponse }

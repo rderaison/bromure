@@ -103,7 +103,10 @@ struct UntilStopRulesTests {
                 do { try endStaleUntilStopRules(booting: &profile) } catch { firewallUnlocked = error }
         """))
         // The periodic sweep no longer decides from what runs now.
+        // (The app's side of FirewallRuleActions lives in its +App file on
+        // linux-port, so the Linux daemon shares the rest.)
         let fw = try src("Sources/AgentCoding/FirewallRuleActions.swift")
+            + src("Sources/AgentCoding/FirewallRuleActions+App.swift")
         #expect(!fw.contains("didLaunchSweep"))
         #expect(!fw.contains("runningSessions[p.id] == nil"))
         // A grant counts for the next boot only when the other process

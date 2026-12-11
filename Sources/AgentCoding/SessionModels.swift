@@ -231,10 +231,15 @@ final class TabsModel {
         /// MITM proxy (working, non-Claude) and Claude's per-window hooks
         /// (working / done / needsInput). Drives the status dot on the icon.
         var agentStatus: AgentStatus = .done
+        /// The tmux window id ("@12"), from the guest's own roster; nil on a
+        /// mirrored one or from an older guest. Never reused while tmux lives,
+        /// unlike `index`: it tells a launch's new tab apart (`AgentSessionStore`).
+        var windowID: String?
         init(label: String, index: Int = 0, containerID: String? = nil,
              cwd: String? = nil, worktreeBranch: String? = nil,
              parentBranch: String? = nil, rootRepo: String? = nil,
-             display: String? = nil, repoRoot: String? = nil, id: UUID = UUID()) {
+             display: String? = nil, repoRoot: String? = nil,
+             windowID: String? = nil, id: UUID = UUID()) {
             self.label = label
             self.index = index
             self.containerID = containerID
@@ -244,6 +249,7 @@ final class TabsModel {
             self.rootRepo = rootRepo
             self.display = display
             self.repoRoot = repoRoot
+            self.windowID = windowID
             self.id = id
         }
 

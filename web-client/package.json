@@ -1,7 +1,7 @@
 {
   "name": "bromure-client-web",
   "private": true,
-  "version": "5.6.0",
+  "version": "5.6.1",
   "description": "Bromure Agentic Coding client \u2014 web (hosted on bromure.io) and Electron (Linux/Windows)",
   "type": "module",
   "main": "dist-electron/main.cjs",

@@ -4,68 +4,35 @@ import SandboxEngine
 import Darwin
 #endif
 
-/// Host-side list of hostnames whose TLS must NOT be intercepted — spliced raw
-/// to the origin instead. Cert-pinners (google et al.) are built in; the
-/// operator adds more in Preferences (`proxy.noMitmDomains`). App-global and
-/// host-side, so the guest cannot influence what is or isn't inspected.
-struct PassthroughList {
-    private let entries: [String]
-
-    /// Domains known to pin certificates (MiTM breaks them), always bypassed.
-    /// Signal and WhatsApp pin theirs too (the messaging connector VM).
-    static let builtins = ["google.com", "gstatic.com", "googleapis.com",
-                           "signal.org", "whatsapp.net", "whatsapp.com"]
-
-    /// Nothing is passed through (strict credential mode inspects everything).
-    static let none = PassthroughList(entries: [])
-
-    private init(entries: [String]) { self.entries = entries }
-
-    init(extra: [String]) {
-        var all = PassthroughList.builtins
-        all.append(contentsOf: extra
-            .map { $0.lowercased().trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty })
-        self.entries = all
-    }
-
-    /// True if `host` equals or is a subdomain of any entry.
-    func matches(_ host: String) -> Bool {
-        let h = EgressPolicy.normalizedHost(host)
-        return entries.contains { h == $0 || h.hasSuffix("." + $0) }
-    }
-
-    /// Built-ins plus the operator's Preferences list.
-    static func current() -> PassthroughList {
-        PassthroughList(extra: UserDefaults.standard.stringArray(forKey: "proxy.noMitmDomains") ?? [])
-    }
-}
-
 enum MitmPassthrough {
     /// Splice `appFD` (the guest side of the flow) to a fresh TCP connection to
     /// `destIP:destPort` — the exact IP the guest chose, never re-resolved, so a
     /// pinned host reaches its real endpoint. Raw bytes both ways; no TLS, no
     /// cert. Closes both fds when either side ends. This is also the fail-open
     /// fallback for unclassifiable flows.
-    static func splice(appFD: Int32, destIP: String, destPort: Int) {
+    /// `profileID`: the workspace whose quarantine cuts the splice.
+    static func splice(appFD: Int32, destIP: String, destPort: Int, profileID: UUID? = nil) {
         guard let upstream = connectRawTCP(ip: destIP, port: destPort) else {
             close(appFD)
             return
         }
-        pumpBothWays(appFD: appFD, upstream: upstream)
+        pumpBothWays(appFD: appFD, upstream: upstream, profileID: profileID)
     }
 
     /// Splice to addresses that already passed the destination checks (a
     /// proxied CONNECT to a `tls: skip` endpoint) — never re-resolved.
-    static func splice(appFD: Int32, addresses: [OpenShellPolicy.IPAddress], destPort: Int) {
+    static func splice(appFD: Int32, addresses: [OpenShellPolicy.IPAddress], destPort: Int, profileID: UUID? = nil) {
         guard let upstream = try? UpstreamPinning.connect(addresses, port: destPort) else {
             close(appFD)
             return
         }
-        pumpBothWays(appFD: appFD, upstream: upstream)
+        pumpBothWays(appFD: appFD, upstream: upstream, profileID: profileID)
     }
 
-    private static func pumpBothWays(appFD: Int32, upstream: Int32) {
+    private static func pumpBothWays(appFD: Int32, upstream: Int32, profileID: UUID? = nil) {
+        // A quarantine shuts both sides, only while they're open (CuttableFDs).
+        let fds = CuttableFDs([appFD, upstream])
+        let cut = profileID.map { pid in WorkspaceQuarantine.shared.onQuarantine(pid) { fds.cut() } }
         let group = DispatchGroup()
         for (from, to) in [(appFD, upstream), (upstream, appFD)] {
             group.enter()
@@ -76,8 +43,8 @@ enum MitmPassthrough {
             }
         }
         group.notify(queue: .global()) {
-            close(appFD)
-            close(upstream)
+            if let cut, let profileID { WorkspaceQuarantine.shared.remove(cut, for: profileID) }
+            fds.close()
         }
     }
 

@@ -74,10 +74,17 @@ struct OpenShellStrictBinariesTests {
     @Test("the firewall's event carries that reason, which the timeline and the agent's note quote")
     func wired() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        // The switch event's report (shared with the Linux daemon) asks the
+        // MiTM engine's guardrails why…
+        let report = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/Mitm/SwitchEgressReport.swift"),
+                                encoding: .utf8)
+        #expect(report.contains(".identityDenialReason(hostnames: ev.hostnames, ip: ev.dstIP, port: ev.port, exe: exe)"))
+        #expect(report.contains(#"eventData["reason"] = .string(why)"#))
+        #expect(report.contains("let why = engine?.guardrailsConfig(for: pid)?.egressPolicy?"))
+        // …of the engine the app reads on the main thread and hands it.
         let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
-        #expect(ac.contains(".identityDenialReason(hostnames: ev.hostnames, ip: ev.dstIP, port: ev.port, exe: exe)"))
-        #expect(ac.contains(#"eventData["reason"] = .string(why)"#))
         #expect(ac.contains("let egressEngine = mitmEngine"))
+        #expect(ac.contains("VMNetSwitch.shared.setEgressObserver { SwitchEgressReport.record($0, engine: egressEngine) }"))
         // Under strict every flow goes through the MiTM: its two denials say it too.
         let mitm = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/Mitm/MitmEngine.swift"), encoding: .utf8)
         #expect(mitm.components(separatedBy: "policy.identityDenialReason(hostnames:").count - 1 == 2)

@@ -1,7 +1,11 @@
 import Foundation
 import Testing
 import SandboxEngine
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// `registry.npmjs.org.` is the fully qualified spelling of npm's registry
 /// (a repo's .npmrc can name it so): every policy decision sees the host
@@ -31,6 +35,9 @@ struct HostTrailingDotTests {
         let list = PassthroughList(extra: ["corp.example"])
         #expect(list.matches("git.corp.example.") && list.matches("CORP.EXAMPLE."))
         #expect(!list.matches("corp.example.evil."))
+        // An operator's entry with the dot still matches (proxy.noMitmDomains).
+        let dotted = PassthroughList(extra: [" Example.COM. "])
+        #expect(dotted.matches("api.example.com") && dotted.matches("example.com."))
     }
 
     @Test func theOpenShellHostMatch() throws {
@@ -62,11 +69,20 @@ struct HostTrailingDotTests {
     @Test func thePeekedPlainHTTPHost() {
         func peek(_ request: String) -> String? {
             var fds: [Int32] = [0, 0]
-            guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { Issue.record("socketpair"); return nil }
+            #if canImport(Glibc)
+            let stream = Int32(SOCK_STREAM.rawValue)
+            #else
+            let stream = SOCK_STREAM
+            #endif
+            guard socketpair(AF_UNIX, stream, 0, &fds) == 0 else { Issue.record("socketpair"); return nil }
             defer { close(fds[0]); close(fds[1]) }
             let bytes = Array(request.utf8)
             _ = bytes.withUnsafeBytes { write(fds[1], $0.baseAddress, bytes.count) }
+            #if canImport(ACLinux)
+            return MitmProxy.peekHTTPHost(fd: fds[0])
+            #else
             return MitmEngine.peekHTTPHost(fd: fds[0])
+            #endif
         }
         #expect(peek("GET /v1/policy HTTP/1.1\r\nHost: Policy.Local.\r\n\r\n") == OpenShellAdvisor.host)
         #expect(peek("GET http://policy.local.:80/v1/policy HTTP/1.1\r\nHost: x\r\n\r\n") == OpenShellAdvisor.host)

@@ -25,7 +25,7 @@
  *   node tools/release-upload.mjs \
  *        --file .build/release/Bromure-2.6.0.zip \
  *        --version 2.6.0 \
- *        [--product bromure|bromure-ac|bromure-sidecar|bromure-sidecar-windows-{x64,arm64,feed}|bromure-client-windows-{x64,arm64,feed}] \
+ *        [--product bromure|bromure-ac|bromure-sidecar|bromure-sidecar-windows-{x64,arm64,feed}|bromure-client-windows-{x64,arm64,feed}|bromure-browser-windows-{x64,feed}] \
  *        [--channel stable] \
  *        [--min-system-version 14.0] \
  *        [--notes-file release-notes-2.6.0.html]
@@ -72,7 +72,7 @@ function die(msg) {
 
 if (!values.file) die("--file is required");
 if (!values.version) die("--version is required");
-if (!values.product) die("--product is required (one of: bromure, bromure-ac, bromure-sidecar, bromure-sidecar-windows-{x64,arm64,feed}, bromure-client-windows-{x64,arm64,feed})");
+if (!values.product) die("--product is required (one of: bromure, bromure-ac, bromure-sidecar, bromure-sidecar-windows-{x64,arm64,feed}, bromure-client-windows-{x64,arm64,feed}, bromure-browser-windows-{x64,feed})");
 if (!/^\d+\.\d+(\.\d+)?(-[A-Za-z0-9._-]+)?$/.test(values.version)) {
   die(`invalid version string: ${values.version}`);
 }
@@ -139,6 +139,19 @@ const PRODUCT_CONFIG = {
     spacesPrefix: "releases-client-windows",
     apiURL: null,
     latestKey: "releases-client-windows/latest.json",
+  },
+  // Bromure (web) for Windows (win/ACWindows, Jenkinsfile.browser-windows):
+  // upload only. The setup, also under a stable name for the download link,
+  // and the update feed its updater reads (Updater.swift: version, url, sha256).
+  "bromure-browser-windows-x64": {
+    spacesPrefix: "releases-browser-windows",
+    apiURL: null,
+    latestKey: "releases-browser-windows/BromureBrowser-x64-setup.exe",
+  },
+  "bromure-browser-windows-feed": {
+    spacesPrefix: "releases-browser-windows",
+    apiURL: null,
+    latestKey: "releases-browser-windows/latest.json",
   },
 };
 if (!PRODUCT_CONFIG[PRODUCT]) {

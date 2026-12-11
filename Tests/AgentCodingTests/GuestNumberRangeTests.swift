@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Regression (CWE-20): a guest's file-op reply is JSON it chose. A size of
 /// 1e100 is a valid JSON number, decoded as a Double no Int holds, and
@@ -8,8 +12,10 @@ import Testing
 @Suite("A guest's out-of-range numbers never trap")
 struct GuestNumberRangeTests {
     /// What JSONSerialization would hand over for each, plus the plain forms.
-    static let hostile: [Any] = [1e100, -1e100, Double.infinity, Double.nan, 2.5, -1,
-                                 NSNumber(value: 1e100), NSNumber(value: -3)]
+    // Computed: a stored [Any] isn't Sendable (Swift 6, the Linux tests).
+    static var hostile: [Any] {
+        [1e100, -1e100, Double.infinity, Double.nan, 2.5, -1, NSNumber(value: 1e100), NSNumber(value: -3)]
+    }
 
     @Test("legacy upload: a hostile size reads as none — the upload fails cleanly, nothing removed")
     func folderUploadLegacy() async throws {
@@ -40,6 +46,8 @@ struct GuestNumberRangeTests {
         }
     }
 
+    // DisplayFileReader is the Mac's display cards (screen-only, not on Linux).
+    #if !canImport(ACLinux)
     @Test("a shown file: a hostile size reads as none")
     func displayReader() async {
         for size in Self.hostile {
@@ -49,6 +57,7 @@ struct GuestNumberRangeTests {
         let ok = DisplayFileReader(read: { _, _ in nil }, op: { _ in ["size": NSNumber(value: 42), "exit_code": 0] })
         #expect(await ok.size("/f") == 42)
     }
+    #endif
 
     struct E: Error, CustomStringConvertible { let description: String; init(_ s: String) { description = s } }
 }

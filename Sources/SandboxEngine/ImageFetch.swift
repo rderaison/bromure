@@ -1,5 +1,10 @@
+#if canImport(CommonCrypto)
 import CommonCrypto
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 // MARK: - Prebuilt-image download plumbing (shared by every channel)
 //
@@ -17,6 +22,9 @@ import Foundation
 public enum ImageFetchError: LocalizedError {
     /// img-catalog.json could not be fetched (or names no image).
     case catalogUnavailable
+    /// img-catalog.json was fetched but refused: its signature is missing
+    /// or doesn't verify, or it's older than one already adopted.
+    case signatureInvalid
     /// An artifact download returned an HTTP error.
     case downloadFailed(Int)
     /// A downloaded artifact failed its sha256 check.
@@ -32,6 +40,10 @@ public enum ImageFetchError: LocalizedError {
             return NSLocalizedString(
                 "The image catalog could not be downloaded.",
                 comment: "Prebuilt image: catalog fetch failed")
+        case .signatureInvalid:
+            return NSLocalizedString(
+                "The image catalog's signature didn't verify.",
+                comment: "Prebuilt image: catalog refused (bad or missing signature, or a rollback)")
         case .downloadFailed(let code):
             return String(format: NSLocalizedString(
                 "Download failed (HTTP %d).",
@@ -118,20 +130,15 @@ public enum ImageFetch {
     public static func sha256Streaming(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        var ctx = CC_SHA256_CTX()
-        CC_SHA256_Init(&ctx)
+        var hasher = StreamingSHA256()
         while true {
             let chunk = try autoreleasepool {
                 try handle.read(upToCount: 4 * 1024 * 1024)
             }
             guard let chunk, !chunk.isEmpty else { break }
-            chunk.withUnsafeBytes {
-                _ = CC_SHA256_Update(&ctx, $0.baseAddress, CC_LONG($0.count))
-            }
+            hasher.update(chunk)
         }
-        var hash = [UInt8](repeating: 0, count: 32)
-        CC_SHA256_Final(&hash, &ctx)
-        return hash.map { String(format: "%02x", $0) }.joined()
+        return hasher.hexDigest()
     }
 
     /// Stream-gunzip a compressed raw disk to `dest`, skipping writes for
@@ -152,6 +159,13 @@ public enum ImageFetch {
         let out = try FileHandle(forWritingTo: dest)
         defer { try? out.close() }
 
+        let chunkSize = 4 * 1024 * 1024
+        #if os(Windows)
+        // No gunzip binary: zlib in process (the Windows server's GzipStream).
+        GzipStream.markSparse(dest.path)
+        let stream = try GzipStream(path: gz.path)
+        let nextChunk = { try stream.read(chunkSize) }
+        #else
         let gunzip = Process()
         gunzip.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
         gunzip.arguments = ["-c", gz.path]
@@ -162,12 +176,13 @@ public enum ImageFetch {
         try gunzip.run()
 
         let reader = outPipe.fileHandleForReading
-        let chunkSize = 4 * 1024 * 1024
+        let nextChunk = { autoreleasepool { reader.readData(ofLength: chunkSize) } }
+        #endif
         let zeroChunk = Data(count: chunkSize)
         var offset: UInt64 = 0
         var lastReported: UInt64 = 0
         while true {
-            let chunk = autoreleasepool { reader.readData(ofLength: chunkSize) }
+            let chunk = try nextChunk()
             if chunk.isEmpty { break }
             let isZero = chunk.count == chunkSize
                 ? chunk == zeroChunk
@@ -177,6 +192,17 @@ public enum ImageFetch {
                 try out.write(contentsOf: chunk)
             }
             offset += UInt64(chunk.count)
+            // More than the catalog says: not this image, stop now.
+            if expectedBytes > 0, offset > UInt64(expectedBytes) {
+                #if !os(Windows)
+                // Our end closed first: gunzip, blocked writing, fails and exits.
+                try? reader.close()
+                gunzip.terminate()
+                gunzip.waitUntilExit()
+                #endif
+                throw ImageFetchError.expandFailed(
+                    "expands past the \(expectedBytes) bytes the catalog says")
+            }
             // 128 MB ≈ 3% steps on the 4.5 GB browser disk — the
             // expansion segment of the install bar moves smoothly.
             if expectedBytes > 0, offset - lastReported >= 128 * 1024 * 1024 {
@@ -184,6 +210,7 @@ public enum ImageFetch {
                 progress("Expanding image… \(offset * 100 / UInt64(expectedBytes))%")
             }
         }
+        #if !os(Windows)
         gunzip.waitUntilExit()
         guard gunzip.terminationStatus == 0 else {
             let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(),
@@ -191,6 +218,7 @@ public enum ImageFetch {
             throw ImageFetchError.expandFailed(
                 "gunzip exited \(gunzip.terminationStatus): \(err.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
+        #endif
         guard Int64(offset) == expectedBytes else {
             throw ImageFetchError.expandFailed(
                 "expanded to \(offset) bytes, catalog says \(expectedBytes)")
@@ -226,7 +254,7 @@ final class LargeFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecke
         // truncated body.
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        defer { URLSessionRetirement.retire(session) }
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             continuation = cont
             session.downloadTask(with: url).resume()
@@ -277,3 +305,25 @@ final class LargeFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecke
         }
     }
 }
+
+#if canImport(CommonCrypto)
+/// SHA-256 over a file's chunks, as `sha256Streaming` reads them
+/// (CommonCrypto; the Linux build has its own over swift-crypto).
+struct StreamingSHA256 {
+    private var ctx = CC_SHA256_CTX()
+
+    init() { CC_SHA256_Init(&ctx) }
+
+    mutating func update(_ chunk: Data) {
+        chunk.withUnsafeBytes {
+            _ = CC_SHA256_Update(&ctx, $0.baseAddress, CC_LONG($0.count))
+        }
+    }
+
+    mutating func hexDigest() -> String {
+        var hash = [UInt8](repeating: 0, count: 32)
+        CC_SHA256_Final(&hash, &ctx)
+        return hash.map { String(format: "%02x", $0) }.joined()
+    }
+}
+#endif

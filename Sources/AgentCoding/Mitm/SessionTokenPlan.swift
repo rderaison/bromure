@@ -102,6 +102,13 @@ public struct SessionTokenPlan: Sendable {
 
     public var entries: [Entry]
 
+    /// The Postgres / MySQL servers the database proxy brokers this session,
+    /// each with the fake password the guest holds.
+    public var wireDatabaseRoutes: [WireDatabaseRoute] = []
+    /// `[(envVar, url)]`: connection URLs carrying the fake password, for the
+    /// wire credentials that name a URL variable.
+    public var wireDatabaseURLExports: [(String, String)] = []
+
     /// Set when this is a Claude **subscription**-mode session and a shared
     /// subscription credential is registered: the bogus `ANTHROPIC_API_KEY`
     /// exported into the guest. Unlike `entries`, this carries NO real secret
@@ -133,8 +140,9 @@ public struct SessionTokenPlan: Sendable {
     /// Build the proxy's swap map. Each entry becomes one fake→real
     /// replacement, scoped to the host the real token belongs to (so a
     /// stray fake leaking to a third-party host is left alone, not
-    /// quietly rewritten with the wrong value).
-#if os(macOS)
+    /// quietly rewritten with the wrong value). Not on iOS: Bromure Remote
+    /// shares this file without the proxy's TokenSwap.
+#if os(macOS) || os(Linux) || os(Windows)
     public func tokenMap() -> TokenMap {
         let mapped = entries.map { e in
             TokenMap.Entry(
@@ -233,7 +241,13 @@ public struct SessionTokenPlan: Sendable {
     /// matched exact-or-subdomain). Feeds the OpenShell provider layer: a
     /// destination Bromure injects a credential for must stay reachable.
     public var credentialHostScopes: [String] {
-        entries.compactMap { hostScope(for: $0.purpose)?.lowercased() }
+        entries.compactMap { e in
+            // A Postgres / MySQL server's scope is host:port, not a domain:
+            // `wireDatabaseRoutes` carries it with its port.
+            if case .httpDatabase(let h, _, _, _) = e.purpose,
+               wireDatabaseRoutes.contains(where: { h == $0.scope }) { return nil }
+            return hostScope(for: e.purpose)?.lowercased()
+        }
     }
 
     private func hostScope(for purpose: Purpose) -> String? {
@@ -261,10 +275,13 @@ public struct SessionTokenPlan: Sendable {
     /// SessionDisk can export the fakes under the user-named variables.
     public var httpDatabaseEnvExports: [(String, String)] {
         var out: [(String, String)] = []
+        var seen = Set<String>()
         for e in entries {
             if case .httpDatabase(_, _, let envVars, let isPrimary) = e.purpose,
                isPrimary {
-                for v in envVars where !v.isEmpty { out.append((v, e.fakeValue)) }
+                // One export per name, the first endpoint's (as with the
+                // connection URLs): a later one would override it.
+                for v in envVars where !v.isEmpty && seen.insert(v).inserted { out.append((v, e.fakeValue)) }
             }
         }
         return out
@@ -745,10 +762,19 @@ public extension Profile {
                 consentDisplayName: "git token (\(user)@\(cred.host))"))
         }
 
+        var wireRoutes: [WireDatabaseRoute] = []
+        var wireURLs: [(String, String)] = []
         for db in httpDatabases where db.isUsable {
             let realSecret = db.secret.trimmingCharacters(in: .whitespacesAndNewlines)
             if realSecret.isEmpty { continue }
-            let host = db.host.lowercased().trimmingCharacters(in: .whitespaces)
+            var host = db.host.lowercased().trimmingCharacters(in: .whitespaces)
+            // A wire server's fake is scoped to host:port: the HTTP swap never
+            // matches it (HTTP doesn't go to a database port), and the
+            // database proxy finds it by that scope.
+            if db.engine.isWire, let port = db.effectivePort {
+                let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                host = WireDatabaseRoute.scope(host: bare, port: port)
+            }
             let fakeSecret = SessionTokenPlan.deriveFake(
                 prefix: "brm-db-", real: realSecret, salt: salt,
                 targetLength: max(32, realSecret.count))
@@ -769,6 +795,28 @@ public extension Profile {
             // Basic auth also rides as `Authorization: Basic base64(user:secret)`
             // — the naked-secret swap can't see through base64, so add the
             // encoded blob pair (no env export; isPrimary=false).
+            if db.engine.isWire, let port = db.effectivePort {
+                let bare = db.host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " []"))
+                assert(host == WireDatabaseRoute.scope(host: bare, port: port))
+                let route = WireDatabaseRoute(
+                    endpointID: db.id, engine: db.engine == .postgres ? .postgres : .mysql,
+                    displayName: db.name.isEmpty ? "\(db.engine.displayName) (\(bare))" : db.name,
+                    host: bare, port: port, username: db.username.trimmingCharacters(in: .whitespaces),
+                    database: db.database.trimmingCharacters(in: .whitespaces), fake: fakeSecret,
+                    tls: db.tls, mode: db.guardrail, requireApproval: db.requireApproval)
+                wireRoutes.append(route)
+                let url = route.connectionURL
+                let urlVar = db.urlEnvVar.trimmingCharacters(in: .whitespaces)
+                // One export per name: a second endpoint on the same name
+                // would be written after the first and win, sending code
+                // meant for the first database to the other. The first row
+                // keeps it (the editor flags the clash).
+                if urlVar.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil,
+                   !wireURLs.contains(where: { $0.0 == urlVar }) {
+                    wireURLs.append((urlVar, url))
+                }
+                continue
+            }
             if db.auth == .basic {
                 let realB64 = Data("\(db.username):\(realSecret)".utf8).base64EncodedString()
                 let fakeB64 = Data("\(db.username):\(fakeSecret)".utf8).base64EncodedString()
@@ -824,6 +872,8 @@ public extension Profile {
 
         var plan = SessionTokenPlan(entries: entries, claudeSubscriptionBogusKey: bogus)
         plan.aliasExports = aliasExports
+        plan.wireDatabaseRoutes = wireRoutes
+        plan.wireDatabaseURLExports = wireURLs
         return plan
     }
 }

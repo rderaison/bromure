@@ -1,7 +1,6 @@
-#if os(macOS)
 import Foundation
 
-// MARK: - Switchboard (macOS)
+// MARK: - Switchboard
 //
 // One agent session that keeps track of all the others: what's running,
 // what's stuck, what needs the user; it relays their answers and starts,
@@ -41,9 +40,20 @@ struct SwitchboardEvent {
     var roomID: UUID? = nil
 }
 
+/// What the Switchboard needs from its host: the sessions and their
+/// panes, the guests, and the attached machines. The macOS app delegate is
+/// one (TaskDispatchHost+App.swift).
+@MainActor
+protocol SwitchboardHost: TaskDispatchHost, CodingTaskHost {
+    func machine(forSession id: UUID) -> AttachedMachine?
+    /// The Macs attached to this one, by workspace id (a session's inbox
+    /// on an attached Mac is under the home it reports).
+    var attachedMachines: [UUID: AttachedMachine] { get }
+}
+
 @MainActor
 final class SwitchboardEngine {
-    weak var delegate: ACAppDelegate?
+    weak var delegate: (any SwitchboardHost)?
     let sessions: AgentSessionStore
     let sessionEngine: AgentSessionEngine
     var profiles: () -> [Profile] = { [] }
@@ -60,26 +70,9 @@ final class SwitchboardEngine {
 
     /// The Switchboard's folder in the guest; its CLAUDE.md is the brief.
     static let folder = "~/.bromure/switchboard"
-    /// The guest-side MCP config (staged in the meta share by SessionDisk)
-    /// and the allow rule that lets its tools run without a prompt each.
-    static let launchFlags = "--mcp-config \(SessionDisk.switchboardMCPConfigGuestPath) --allowedTools mcp__switchboard"
-    /// What gives `tool` the switchboard MCP at launch: Claude its config
-    /// file, Codex `-c` overrides (it has no project-scope config). Grok,
-    /// Kimi and omp read it from the folder's project file, which the guest
-    /// writes (agentd `_switchboard_mcp_setup`). No spaces inside a flag:
-    /// the launcher word-splits them.
-    static func launchFlags(for tool: Profile.Tool) -> String {
-        switch tool {
-        case .claude: return launchFlags
-        case .codex:
-            // env_vars: Codex filters MCP servers' environment; the shim
-            // names its window from TMUX_PANE (see codexMCPConfig).
-            return "-c mcp_servers.switchboard.command=\"python3\" "
-                + "-c mcp_servers.switchboard.args=[\"\(SessionDisk.switchboardMCPShimGuestPath)\"] "
-                + "-c mcp_servers.switchboard.env_vars=[\"TMUX\",\"TMUX_PANE\"]"
-        default: return ""
-        }
-    }
+    // The launch flags and brief live in SwitchboardLaunch (SessionCommands.swift).
+    static var launchFlags: String { SwitchboardLaunch.launchFlags }
+    static func launchFlags(for tool: Profile.Tool) -> String { SwitchboardLaunch.launchFlags(for: tool) }
 
     /// The agent a new Switchboard runs: a room's, its first member's; the
     /// global one's, that of the first session that's up — else the last
@@ -145,7 +138,7 @@ final class SwitchboardEngine {
     /// Answers must quote a message the user typed within this window.
     static let provenanceWindow: TimeInterval = 30 * 60
 
-    init(sessions: AgentSessionStore, sessionEngine: AgentSessionEngine, delegate: ACAppDelegate?) {
+    init(sessions: AgentSessionStore, sessionEngine: AgentSessionEngine, delegate: (any SwitchboardHost)?) {
         self.sessions = sessions
         self.sessionEngine = sessionEngine
         self.delegate = delegate
@@ -292,21 +285,15 @@ final class SwitchboardEngine {
         }
     }
 
-    /// The shell line that writes the brief into the Switchboard's folder
-    /// before its agent starts (AgentSessionEngine.launch). A room's
-    /// Switchboard gets the room section on top of the common brief.
     static func briefCommand(guestFolder: String, roomName: String? = nil) -> String {
-        let q = "'" + guestFolder.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let text = roomName.map { SwitchboardBrief.text + SwitchboardBrief.roomSection($0) } ?? SwitchboardBrief.text
-        let b64 = Data(text.utf8).base64EncodedString()
-        // CLAUDE.md for Claude, AGENTS.md for the others (Codex, Kimi, omp):
-        // whichever agent runs finds it again after a resume.
-        return "mkdir -p \(q) && echo \(b64) | base64 -d > \(q)/CLAUDE.md && cp \(q)/CLAUDE.md \(q)/AGENTS.md"
+        SwitchboardLaunch.briefCommand(guestFolder: guestFolder, roomName: roomName)
     }
 
     // MARK: Events
 
-    private func tick() {
+    /// Every 2 s (the init's timer; a host whose main run loop doesn't run
+    /// calls it itself).
+    func tick() {
         guard let model = listModel() else { return }
         var seen: Set<UUID> = []
         // This host's sessions and its attached machines' (a room can hold both).
@@ -467,7 +454,7 @@ final class SwitchboardEngine {
         let pending = events.filter { $0.seq > (consumed[c.id] ?? 0) && $0.notable && concerns($0, c) }
         guard let newest = pending.last, newest.seq > (noticed[c.id] ?? 0) else { return }
         if let last = lastNotice[c.id], Date().timeIntervalSince(last) < Self.noticeSpacing { return }
-        let status = delegate.pane(for: c.profileID)?.model.tabs.first { $0.index == w }?.agentStatus
+        let status = delegate.tabsModel(for: c.profileID)?.tabs.first { $0.index == w }?.agentStatus
         guard status == nil || status == .done else { return }
         let head = pending.count == 1 ? pending[0].text
             : "\(pending.count) events, latest: \(newest.text)"
@@ -511,7 +498,7 @@ final class SwitchboardEngine {
                 Task {
                     let screen = (try? await delegate.guestExec(profileID: pid,
                         command: "tmux capture-pane -p -t bromure:\(w) 2>/dev/null | tail -n 30", timeout: 10)) ?? ""
-                    let key = BeautifiedSessionModel.interruptKey(screen: screen, agent: tool)
+                    let key = AgentInterrupt.key(screen: screen, agent: tool)
                     _ = try? await delegate.guestExec(profileID: pid,
                                                       command: "tmux send-keys -t bromure:\(w) \(key)", timeout: 10)
                 }
@@ -709,7 +696,7 @@ final class SwitchboardEngine {
     }
 
     func workspaceName(_ id: UUID) -> String {
-        profiles().first { $0.id == id }?.name ?? delegate?.attachedMachines[id]?.name ?? ""
+        profiles().first { $0.id == id }?.name ?? delegate?.attachedMachineName(id) ?? ""
     }
 
     func markTouched(_ id: UUID) { touched.insert(id) }
@@ -974,6 +961,8 @@ final class SwitchboardEngine {
             let typing = Task { await CodingTaskEngine.typeWhenFreeResult(exec: { [weak self] cmd in
                 guard let self else { return "" }
                 return try await self.exec(s, cmd, timeout: 20)
+            }, type: { [weak delegate] t, text in
+                await delegate?.typeOnMachine(profileID: s.profileID, target: t, text: text) ?? .unsupported
             }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line) }
             switch await Self.result(of: typing, within: settle) {
             case .typed?:
@@ -1043,12 +1032,8 @@ final class SwitchboardEngine {
         }
     }
 
-    /// Named keys the Switchboard may press: enough to answer a TUI prompt,
-    /// nothing that can smuggle arbitrary text or escape sequences.
-    static let allowedKeys: Set<String> = [
-        "Enter", "Escape", "Tab", "BTab", "Space", "BSpace", "Up", "Down", "Left", "Right",
-        "C-c", "y", "n", "a", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-    ]
+    /// Named keys the Switchboard may press (SwitchboardKeys).
+    static let allowedKeys = SwitchboardKeys.allowed
 
     func press(_ s: AgentSession, _ keys: [String]) async throws {
         guard let w = s.windowIndex, !s.hasEnded else {
@@ -1107,4 +1092,3 @@ final class SwitchboardEngine {
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
     }
 }
-#endif

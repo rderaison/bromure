@@ -1,0 +1,173 @@
+// Jenkinsfile.browser-windows — build Bromure (web) for Windows (win/ACWindows,
+// the bromure-browser product) on a Windows agent: the release build and its
+// layout, Authenticode signing (SSL.com eSigner through jsign, as Bromure
+// Client and the Sidecar: win/ACWindows/scripts/package-browser.sh reuses
+// sidecar/scripts/esign.sh), the per-user NSIS setup (as Bromure Client's: no
+// administrator rights, so the app's updater replaces it in place, silently)
+// and its update feed, and optionally:
+//
+//   PUSH_RELEASE  the setup and the feed the installed app reads (Updater.swift)
+//     https://dl.bromure.io/releases-browser-windows/BromureBrowser-x64-setup.exe  (stable link)
+//     https://dl.bromure.io/releases-browser-windows/latest.json                   (update feed)
+//
+// The browser image the app downloads on its first run is published by
+// Jenkinsfile.browser-image-amd64 (baked, checked in a session, weekly).
+//
+// Archived: win/ACWindows/dist/BromureBrowser-<ver>-x64-setup.exe and
+// latest-<ver>.json. No secrets live here: signing and upload use Jenkins
+// credentials by id.
+//
+// Agent windows-builder (Windows 10/11 or Server, x64; no Hyper-V needed:
+// nothing here starts a VM): only Git for Windows (its bash.exe runs the
+// steps: GIT_BASH). The Agent setup stage installs all the rest, pinned and
+// checked, as the agent's own account (no administrator rights, no Visual
+// Studio), into BROMURE_TOOLS (default C:\bromure-tools), and keeps it for
+// the next builds (win/ACWindows/scripts/setup-windows-agent.sh): the Swift
+// toolchain (swift.org's installer, unpacked: no msiexec), the Windows SDK's and the MSVC
+// CRT's headers and libraries, MSYS2's UCRT64 gcc, meson and ninja
+// (virglrenderer from source), Python, NSIS, a Java runtime (jsign; SIGN) and
+// Node.js (the upload tools; PUSH_RELEASE). The first build downloads about
+// 3 GB and takes a while longer.
+// Credentials (only when used):
+//   ESIGNER_USERNAME / ESIGNER_PASSWORD / ESIGNER_CREDENTIAL_ID /
+//   ESIGNER_TOTP_SECRET  secret-text credentials, SSL.com eSigner — SIGN
+//   (the same ones Jenkinsfile.client-windows and the Sidecar's use)
+//   DO_SPACES_KEY / DO_SPACES_SECRET — PUSH_RELEASE
+// Steps run in Git for Windows' bash, by its full path through `bat`, as the
+// Sidecar's Windows installer stage uses `bat`: the agent needs nothing on its
+// PATH (the `sh` step wants sh and nohup there). Git's bin\bash.exe puts its
+// own tools (usr\bin: cygpath, curl, ...) on the PATH it runs with. GIT_BASH
+// (an agent or job variable) overrides its place. Each step starts with the
+// Agent setup's tools on its PATH (BROMURE_TOOLS\tools.env).
+def bash(String script) {
+    def file = "${pwd(tmp: true)}/step.sh".replace('\\', '/')
+    def tools = 'if [ -n "${BROMURE_TOOLS:-}" ] && [ -f "$(cygpath -u "$BROMURE_TOOLS")/tools.env" ]; then . "$(cygpath -u "$BROMURE_TOOLS")/tools.env"; fi\n'
+    writeFile(file: file, text: tools + script)
+    withEnv(["BROMURE_STEP=${file}"]) {
+        bat('@"%GIT_BASH%" -eo pipefail "%BROMURE_STEP%"')
+    }
+}
+
+pipeline {
+    agent { label 'windows-builder' }
+
+    parameters {
+        string(
+            name: 'VERSION',
+            defaultValue: '',
+            description: 'The release version, X.Y.Z (the setup\'s and the update feed\'s).'
+        )
+        booleanParam(
+            name: 'SIGN',
+            defaultValue: false,
+            description: 'Authenticode-sign the program, the renderer, the uninstaller and the setup (SSL.com eSigner via jsign; ESIGNER_* credentials). Unsigned builds never update and make SmartScreen warn.'
+        )
+        booleanParam(
+            name: 'PUSH_RELEASE',
+            defaultValue: false,
+            description: 'Upload the setup and the update feed to DigitalOcean Spaces (releases-browser-windows/). Installed copies offer the update within 12 hours. Needs SIGN.'
+        )
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        GIT_BASH = "${env.GIT_BASH ?: 'C:\\Program Files\\Git\\bin\\bash.exe'}"
+        BROMURE_TOOLS = "${env.BROMURE_TOOLS ?: 'C:\\bromure-tools'}"
+        CI = 'true'
+        npm_config_fund = 'false'
+        npm_config_audit = 'false'
+        npm_config_update_notifier = 'false'
+    }
+
+    stages {
+        stage('Check') {
+            steps {
+                script {
+                    if (!(params.VERSION ==~ /^\d+\.\d+\.\d+$/)) {
+                        error("VERSION must be X.Y.Z, got '${params.VERSION}'")
+                    }
+                    // Installed copies run what the feed names (after a yes, and
+                    // only when it's signed by their own publisher): never an
+                    // unsigned build.
+                    if (params.PUSH_RELEASE && !params.SIGN) {
+                        error('PUSH_RELEASE needs SIGN: an unsigned setup is not published to the update feed')
+                    }
+                    echo "Building Bromure (web) for Windows ${params.VERSION}${params.SIGN ? ', signed' : ', UNSIGNED'}"
+                    // A clean output: nothing from an earlier build is archived.
+                    bash 'rm -rf win/ACWindows/dist'
+                }
+            }
+        }
+
+        stage('Agent setup') {
+            steps {
+                script {
+                    // All the build, signing and upload use, installed on the
+                    // agent when it isn't there yet (the first build: about 3 GB,
+                    // a while), else only checked: BROMURE_TOOLS.
+                    def flags = (params.SIGN ? ' --sign' : '') + (params.PUSH_RELEASE ? ' --push' : '')
+                    bash "bash win/ACWindows/scripts/setup-windows-agent.sh${flags}"
+                }
+            }
+        }
+
+        stage('Build & package') {
+            steps {
+                script {
+                    if (params.SIGN) {
+                        // package-browser.sh hands these to jsign through the
+                        // environment only (never argv or the log).
+                        withCredentials([
+                            string(credentialsId: 'ESIGNER_USERNAME',      variable: 'ESIGNER_USERNAME'),
+                            string(credentialsId: 'ESIGNER_PASSWORD',      variable: 'ESIGNER_PASSWORD'),
+                            string(credentialsId: 'ESIGNER_CREDENTIAL_ID', variable: 'ESIGNER_CREDENTIAL_ID'),
+                            string(credentialsId: 'ESIGNER_TOTP_SECRET',   variable: 'ESIGNER_TOTP_SECRET')
+                        ]) {
+                            bash 'bash win/ACWindows/scripts/package-browser.sh --require-sign "$VERSION"'
+                        }
+                    } else {
+                        bash 'bash win/ACWindows/scripts/package-browser.sh "$VERSION"'
+                    }
+                    bash 'ls -l win/ACWindows/dist'
+                    archiveArtifacts(
+                        artifacts: 'win/ACWindows/dist/*-setup.exe, win/ACWindows/dist/latest-*.json',
+                        fingerprint: true
+                    )
+                }
+            }
+        }
+
+        stage('Release') {
+            when { expression { return params.PUSH_RELEASE } }
+            environment {
+                DO_SPACES_ENDPOINT    = 'https://nyc3.digitaloceanspaces.com'
+                DO_SPACES_REGION      = 'nyc3'
+                DO_SPACES_BUCKET      = 'bromure-dl'
+                DO_SPACES_PUBLIC_BASE = 'https://dl.bromure.io'
+            }
+            steps {
+                script {
+                    withCredentials([
+                        string(credentialsId: 'DO_SPACES_KEY',    variable: 'DO_SPACES_KEY'),
+                        string(credentialsId: 'DO_SPACES_SECRET', variable: 'DO_SPACES_SECRET')
+                    ]) {
+                        bash '''
+                            set -euo pipefail
+                            (cd tools && node check-release-age.mjs --min-hours 12 package-lock.json && npm ci --silent --no-audit --no-fund)
+                            v="$VERSION"
+                            # The setup first: the feed must never name a file that isn't there yet.
+                            node tools/release-upload.mjs --product bromure-browser-windows-x64 \
+                                --file "win/ACWindows/dist/BromureBrowser-$v-x64-setup.exe" --version "$v"
+                            node tools/release-upload.mjs --product bromure-browser-windows-feed \
+                                --file "win/ACWindows/dist/latest-$v.json" --version "$v"
+                        '''
+                    }
+                }
+            }
+        }
+    }
+}

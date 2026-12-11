@@ -183,6 +183,24 @@ final class ControlServer: @unchecked Sendable {
             case .failure(let e): reply(e.status, ["error": e.message])
             }
 
+        case ("POST", "/agent-sessions/run"):
+            // An automation's run: {tool, cwd, slug, name, message?, base?}.
+            guard let slug = req.body["slug"] as? String, Worktrees.isBranchSlug(slug) else {
+                reply(400, ["error": "a branch slug is required"]); return
+            }
+            let r = engine.startRun(cwd: (req.body["cwd"] as? String) ?? "~", slug: slug,
+                                    name: (req.body["name"] as? String) ?? slug,
+                                    tool: (req.body["tool"] as? String) ?? "claude",
+                                    message: req.body["message"] as? String,
+                                    base: req.body["base"] as? String)
+            switch r {
+            case .success(let s):
+                var o: [String: Any] = ["ok": true, "id": s.id.uuidString, "window": s.window]
+                if let b = s.branch { o["branch"] = b }
+                reply(200, o)
+            case .failure(let e): reply(e.status, ["error": e.message])
+            }
+
         case ("POST", "/agent-sessions/folders"):
             reply(200, ["folders": Self.folders(at: (req.body["path"] as? String) ?? "~")])
 
@@ -193,6 +211,19 @@ final class ControlServer: @unchecked Sendable {
             }
             if let data = engine.transcript(id) {
                 reply(200, ["transcript": data.base64EncodedString()])
+            } else {
+                reply(404, ["error": "No transcript"])
+            }
+
+        case ("GET", let p) where p.hasPrefix("/agent-sessions/") && p.hasSuffix("/transcript-exact"):
+            // An automation run's archive: the session's own conversation or
+            // nothing (Sessions.transcript(exact:)).
+            let idStr = String(p.dropFirst("/agent-sessions/".count).dropLast("/transcript-exact".count))
+            guard let id = UUID(uuidString: idStr.removingPercentEncoding ?? idStr) else {
+                reply(400, ["error": "Bad session id"]); return
+            }
+            if let data = engine.transcript(id, exact: true) {
+                reply(200, ["transcript": data.base64EncodedString(), "exact": true])
             } else {
                 reply(404, ["error": "No transcript"])
             }

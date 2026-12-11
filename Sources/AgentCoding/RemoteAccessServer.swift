@@ -11,6 +11,13 @@ import SandboxEngine
 
 // MARK: - Remote access (optional embedded SSH server)
 
+/// The TCP keepalive idle-time option: TCP_KEEPALIVE on Darwin, TCP_KEEPIDLE on Linux (and Windows).
+#if os(Linux) || os(Windows)
+private let tcpKeepIdle = TCP_KEEPIDLE
+#else
+private let tcpKeepIdle = TCP_KEEPALIVE
+#endif
+
 /// Optional remote access to bromure-ac over SSH.
 ///
 /// We embed Apple's `swift-nio-ssh` rather than shell out to the system
@@ -54,6 +61,21 @@ final class RemoteAccessServer {
         var bindAddress: String = "0.0.0.0"
         var passwordAuth: Bool = true
         var pubkeyAuth: Bool = true
+        /// Listen on this Unix socket instead of bindAddress:port (the Linux
+        /// gateway's P2P ingress). nil: TCP, as ever.
+        var unixSocketPath: String? = nil
+        /// Listen on this already-bound socket (systemd's socket activation:
+        /// a socket made where this process can't make one). Before
+        /// unixSocketPath and bindAddress:port.
+        var boundSocketFD: Int32? = nil
+        /// Each connection starts with a PROXY protocol v1 line naming the
+        /// client (the Linux gateway's P2P ingress, which only pinned local
+        /// forwarders reach): its address keys the password rate limit.
+        /// Never on a listener anyone else can reach.
+        var proxyHeader: Bool = false
+        /// How long a connection may go without a session open (OpenSSH's
+        /// LoginGraceTime). Shorter only in tests.
+        var loginGrace: TimeAmount = .seconds(120)
     }
 
     private let paths: Paths
@@ -95,6 +117,17 @@ final class RemoteAccessServer {
     /// when the channel died meanwhile (the fd is then still the caller's).
     typealias StreamResolver = @Sendable (_ offer: @escaping @Sendable (Int32) -> Bool) -> Void
     var delegationMCPResolver: StreamResolver?
+
+    /// Several accounts behind this one server (the Linux multi-user gateway,
+    /// see RemoteAccountRouter). nil: this process's own account, as ever.
+    var accountRouter: RemoteAccountRouter?
+
+    /// The account each accepted connection is pinned to, decided from the
+    /// connection itself before anything is read from it (the Linux
+    /// gateway's P2P ingress: its peer's uid); a connection it gives no
+    /// account is closed before the SSH banner. nil: no pin, as ever.
+    typealias AccountPin = @Sendable (Channel) -> EventLoopFuture<String?>
+    var accountPin: AccountPin?
 
     init(paths: Paths = .default) { self.paths = paths }
 
@@ -151,11 +184,13 @@ final class RemoteAccessServer {
         let exe = Bundle.main.executableURL?.path ?? CommandLine.arguments[0]
         let user = NSUserName()
         // Fat clients bridge to this owner-only control socket over SSH.
-        let controlSocketPath = ProfileStore().controlSocketURL.path
+        let controlSocketPath = ProfileStore.controlSocketPathOverride ?? ProfileStore().controlSocketURL.path
         let forwardResolver = self.forwardResolver
         let udpForwardResolver = self.udpForwardResolver
         let browserMCPResolver = self.browserMCPResolver
         let delegationMCPResolver = self.delegationMCPResolver
+        let router = self.accountRouter
+        let accountPin = self.accountPin
 
         let g = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         // Shared across all connections: the per-source-IP password rate
@@ -168,7 +203,8 @@ final class RemoteAccessServer {
             allowPubkey: config.pubkeyAuth,
             authorizedKeys: authorized,
             machineOnlyKeys: machineOnly,
-            throttle: throttle)
+            throttle: throttle,
+            router: router)
         self.authFactory = authFactory   // for hot-reloading keys without a restart
 
         // NOTE: swift-nio-ssh (0.13.0, latest) offers no post-quantum key
@@ -177,8 +213,16 @@ final class RemoteAccessServer {
         // symmetric `transportProtectionSchemes`). So OpenSSH clients print a
         // "not using a post-quantum key exchange" warning. Revisit (offer
         // mlkem768x25519-sha256) once upstream adds PQ KEX.
-        let bootstrap = ServerBootstrap(group: g)
+        let setup = ConnectionSetup(authFactory: authFactory, hostKey: hostKey, exe: exe, user: user,
+                                    controlSocketPath: controlSocketPath, forwardResolver: forwardResolver,
+                                    udpForwardResolver: udpForwardResolver, browserMCPResolver: browserMCPResolver,
+                                    delegationMCPResolver: delegationMCPResolver, router: router,
+                                    loginGrace: config.loginGrace)
+        var bootstrap = ServerBootstrap(group: g)
             .serverChannelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_REUSEADDR), value: 1)
+        // TCP keepalive (below) is TCP's: a Unix socket's peer is local (a
+        // bound socket here is the gateway's Unix ingress).
+        if config.unixSocketPath == nil, config.boundSocketFD == nil { bootstrap = bootstrap
             // Reap dead peers. A fat client that vanishes without a FIN
             // (sleep, force-quit, network drop) used to leave its connection
             // ESTABLISHED forever — with the session child, its pty, and the
@@ -189,72 +233,135 @@ final class RemoteAccessServer {
             // connection → channelInactive → SSHPTYSessionHandler tears the
             // whole session down. Live-but-idle clients just ACK the probes.
             .childChannelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_KEEPALIVE), value: 1)
-            .childChannelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_KEEPALIVE), value: 60)
+            .childChannelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), tcpKeepIdle), value: 60)
             .childChannelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_KEEPINTVL), value: 30)
-            .childChannelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_KEEPCNT), value: 4)
+            .childChannelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_KEEPCNT), value: 4) }
+        let proxyHeader = config.proxyHeader
+        bootstrap = bootstrap
             .childChannelInitializer { channel in
-                // Per-connection delegate carrying this peer's IP for the
-                // rate limiter; the throttle state itself is shared.
-                let peerIP = channel.remoteAddress?.ipAddress ?? "unknown"
-                let delegate = authFactory.make(peerIP: peerIP)
-                let grant = delegate.grant
-                // What this connection's channels may hold together.
-                let budget = RemoteConnectionBudget()
-                // A connection that never gets a session open (one opens only
-                // once signed in) is closed after a login grace, as OpenSSH's
-                // LoginGraceTime: keepalives kept a silent peer's connection
-                // open for good, so enough of them ran this process out of
-                // descriptors.
-                let loginGrace = channel.eventLoop.scheduleTask(in: .seconds(120)) {
-                    FatClientLog.log("srv: \(peerIP): no session within the login grace, closing")
-                    channel.close(promise: nil)
+                // A PROXY line first, where the listener takes one: the SSH
+                // pipeline goes in once it names the client.
+                let install = { (pinned: String?) -> EventLoopFuture<Void> in
+                    guard proxyHeader else { return Self.initializeConnection(channel, pinnedAccount: pinned, peerIP: nil, setup) }
+                    return channel.eventLoop.makeCompletedFuture {
+                        try channel.pipeline.syncOperations.addHandler(ProxyHeaderHandler { ip in
+                            Self.initializeConnection(channel, pinnedAccount: pinned, peerIP: ip, setup)
+                        })
+                    }
                 }
-                channel.closeFuture.whenComplete { _ in loginGrace.cancel() }
-                return channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.addHandlers([
-                        NIOSSHHandler(
-                            role: .server(.init(
-                                hostKeys: [hostKey],
-                                userAuthDelegate: delegate,
-                                globalRequestDelegate: nil)),
-                            allocator: channel.allocator,
-                            inboundChildChannelInitializer: { childChannel, channelType in
-                                guard channelType == .session else {
-                                    return childChannel.eventLoop.makeFailedFuture(RemoteSSHError.invalidChannelType)
-                                }
-                                loginGrace.cancel()   // signed in: a session is opening
-                                guard budget.openChannel() else {
-                                    FatClientLog.log("srv: \(RemoteConnectionBudget.maxChannels) channels open on this connection: refusing another")
-                                    return childChannel.eventLoop.makeFailedFuture(RemoteSSHError.tooManyChannels)
-                                }
-                                childChannel.closeFuture.whenComplete { _ in budget.closeChannel() }
-                                return childChannel.eventLoop.makeCompletedFuture {
-                                    try childChannel.pipeline.syncOperations.addHandler(
-                                        SSHPTYSessionHandler(menuExe: exe, user: user,
-                                                             controlSocketPath: controlSocketPath,
-                                                             forwardResolver: forwardResolver,
-                                                             udpForwardResolver: udpForwardResolver,
-                                                             browserMCPResolver: browserMCPResolver,
-                                                             delegationMCPResolver: delegationMCPResolver,
-                                                             grant: grant, budget: budget))
-                                }
-                            }),
-                        RemoteErrorHandler(),
-                    ])
+                // Pinned: the account first, from the connection alone (it
+                // runs before the channel reads anything); none, closed
+                // before the banner.
+                guard let accountPin else { return install(nil) }
+                return accountPin(channel).flatMap { pinned in
+                    guard let pinned else { return channel.eventLoop.makeFailedFuture(RemoteSSHError.noAccountPin) }
+                    return install(pinned)
                 }
             }
 
         do {
-            let ch = try bootstrap.bind(host: config.bindAddress, port: config.port).wait()
+            let ch = try (config.boundSocketFD.map { bootstrap.withBoundSocket(NIOBSDSocket.Handle($0)) }
+                          ?? config.unixSocketPath.map { bootstrap.bind(unixDomainSocketPath: $0, cleanupExistingSocketFile: true) }
+                          ?? bootstrap.bind(host: config.bindAddress, port: config.port)).wait()
             self.group = g
             self.channel = ch
             self.current = config
             self.running = true
-            SupplyChainLog.shared.record("[remote] embedded SSH server listening on \(config.bindAddress):\(config.port).")
+            SupplyChainLog.shared.record("[remote] embedded SSH server listening on \(config.unixSocketPath ?? "\(config.bindAddress):\(config.port)").")
         } catch {
             try? g.syncShutdownGracefully()
             throw RemoteError.startFailed(Self.describeBindFailure(error, config: config))
         }
+    }
+
+    /// What every accepted connection's pipeline is built from.
+    struct ConnectionSetup: @unchecked Sendable {
+        let authFactory: RemoteAuthDelegateFactory
+        let hostKey: NIOSSHPrivateKey
+        let exe: String, user: String, controlSocketPath: String
+        let forwardResolver: ForwardResolver?
+        let udpForwardResolver: UDPForwardResolver?
+        let browserMCPResolver: BrowserMCPResolver?
+        let delegationMCPResolver: StreamResolver?
+        let router: RemoteAccountRouter?
+        let loginGrace: TimeAmount
+    }
+
+    /// One accepted connection's SSH pipeline: its own auth delegate
+    /// (its peer's IP for the rate limiter, the account it's pinned to if
+    /// any), its channels' budget, the session handlers.
+    /// Runs in NIO's child initializer, off the main actor: it touches
+    /// nothing of the server's own state, only `setup`'s.
+    nonisolated private static func initializeConnection(_ channel: Channel, pinnedAccount: String?, peerIP: String?,
+                                                         _ setup: ConnectionSetup) -> EventLoopFuture<Void> {
+        let (hostKey, exe, user, controlSocketPath) = (setup.hostKey, setup.exe, setup.user, setup.controlSocketPath)
+        let (forwardResolver, udpForwardResolver) = (setup.forwardResolver, setup.udpForwardResolver)
+        let (browserMCPResolver, delegationMCPResolver, router) = (setup.browserMCPResolver, setup.delegationMCPResolver, setup.router)
+        // Per-connection delegate carrying this peer's IP for the
+        // rate limiter; the throttle state itself is shared.
+        // A pinned connection's bucket is its account's at that address: one
+        // client's guesses don't throttle another account's logins.
+        let ip = peerIP ?? channel.remoteAddress?.ipAddress ?? "unknown"
+        let delegate = setup.authFactory.make(peerIP: pinnedAccount.map { "\($0)|\(ip)" } ?? ip, pinnedAccount: pinnedAccount)
+        let grant = delegate.grant
+        // What this connection's channels may hold together.
+        let budget = RemoteConnectionBudget()
+        // A connection that never gets a session open (one opens only
+        // once signed in) is closed after a login grace, as OpenSSH's
+        // LoginGraceTime: keepalives kept a silent peer's connection
+        // open for good, so enough of them ran this process out of
+        // descriptors.
+        let loginGrace = channel.eventLoop.scheduleTask(in: setup.loginGrace) {
+            FatClientLog.log("srv: \(ip): no session within the login grace, closing")
+            channel.close(promise: nil)
+        }
+        channel.closeFuture.whenComplete { _ in loginGrace.cancel() }
+        return channel.eventLoop.makeCompletedFuture {
+            try channel.pipeline.syncOperations.addHandlers([
+                NIOSSHHandler(
+                    role: .server(.init(
+                        hostKeys: [hostKey],
+                        userAuthDelegate: delegate,
+                        globalRequestDelegate: nil)),
+                    allocator: channel.allocator,
+                    inboundChildChannelInitializer: { childChannel, channelType in
+                        guard channelType == .session else {
+                            return childChannel.eventLoop.makeFailedFuture(RemoteSSHError.invalidChannelType)
+                        }
+                        loginGrace.cancel()   // signed in: a session is opening
+                        guard budget.openChannel() else {
+                            FatClientLog.log("srv: \(RemoteConnectionBudget.maxChannels) channels open on this connection: refusing another")
+                            return childChannel.eventLoop.makeFailedFuture(RemoteSSHError.tooManyChannels)
+                        }
+                        childChannel.closeFuture.whenComplete { _ in budget.closeChannel() }
+                        return childChannel.eventLoop.makeCompletedFuture {
+                            try childChannel.pipeline.syncOperations.addHandler(
+                                SSHPTYSessionHandler(menuExe: exe, user: user,
+                                                     controlSocketPath: controlSocketPath,
+                                                     forwardResolver: forwardResolver,
+                                                     udpForwardResolver: udpForwardResolver,
+                                                     browserMCPResolver: browserMCPResolver,
+                                                     delegationMCPResolver: delegationMCPResolver,
+                                                     grant: grant, router: router, budget: budget))
+                        }
+                    }),
+                RemoteErrorHandler(),
+            ])
+        }
+    }
+
+    /// A PROXY protocol v1 line's client address ("PROXY TCP4 <src> <dst>
+    /// <sport> <dport>"; "PROXY UNKNOWN": .some(nil)), or nil when malformed.
+    nonisolated static func proxyClientIP(_ line: String) -> String?? {
+        let f = line.split(separator: " ", omittingEmptySubsequences: false)
+        guard f.first == "PROXY", f.count >= 2 else { return nil }
+        if f[1] == "UNKNOWN" { return .some(nil) }
+        guard f.count == 6, f[1] == "TCP4" || f[1] == "TCP6", Int(f[4]).map({ (0...65535).contains($0) }) == true,
+              Int(f[5]).map({ (0...65535).contains($0) }) == true else { return nil }
+        let ip = String(f[2])
+        var v4 = in_addr(), v6 = in6_addr()
+        guard inet_pton(AF_INET, ip, &v4) == 1 || inet_pton(AF_INET6, ip, &v6) == 1 else { return nil }
+        return .some(ip)
     }
 
     /// Turn an opaque NIO bind error ("NIOCore.IOError error 1") into something
@@ -541,5 +648,59 @@ final class RemoteAccessServer {
         guard fields.count >= 2, let blob = Data(base64Encoded: String(fields[1])) else { return nil }
         let digest = Data(SHA256.hash(data: blob))
         return "SHA256:" + digest.base64EncodedString().replacingOccurrences(of: "=", with: "")
+    }
+}
+
+/// Reads a connection's PROXY protocol v1 line (at most 107 bytes, CRLF,
+/// within `timeout`), then has the SSH pipeline installed behind it with
+/// the client's address, hands it what came after the line, and leaves.
+/// Anything else, or nothing in time: closed.
+final class ProxyHeaderHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+    private var pending: ByteBuffer?
+    private var done = false
+    private let install: (String) -> EventLoopFuture<Void>
+    private let timeout: TimeAmount
+    private var deadline: Scheduled<Void>?
+
+    init(timeout: TimeAmount = .seconds(10), install: @escaping (String) -> EventLoopFuture<Void>) {
+        self.timeout = timeout
+        self.install = install
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        let channel = context.channel
+        deadline = context.eventLoop.scheduleTask(in: timeout) { [weak self] in
+            if self?.done != true { channel.close(promise: nil) }
+        }
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) { deadline?.cancel() }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var chunk = unwrapInboundIn(data)
+        guard !done else { context.fireChannelRead(data); return }
+        if pending == nil { pending = chunk } else { pending!.writeBuffer(&chunk) }
+        guard var buf = pending else { return }
+        let bytes = Array(buf.readableBytesView.prefix(108))
+        guard let cr = bytes.firstIndex(of: UInt8(ascii: "\r")) else {
+            if buf.readableBytes >= 107 { context.close(promise: nil) }
+            return
+        }
+        guard cr + 1 < buf.readableBytes else { return }   // the LF still to come
+        guard cr + 1 < bytes.count, bytes[cr + 1] == UInt8(ascii: "\n"),
+              let line = buf.readString(length: cr),
+              let parsed = RemoteAccessServer.proxyClientIP(line) else { context.close(promise: nil); return }
+        buf.moveReaderIndex(forwardBy: 2)
+        done = true
+        deadline?.cancel()
+        pending = nil
+        let rest = buf
+        install(parsed ?? "unknown").whenComplete { result in
+            guard case .success = result else { context.close(promise: nil); return }
+            if rest.readableBytes > 0 { context.fireChannelRead(self.wrapInboundOut(rest)) }
+            context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
+        }
     }
 }

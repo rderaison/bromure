@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// The pluggable local inference engine. We standardize on `vllm-mlx`
 /// (MLX backend, Anthropic-native `/v1/messages` + OpenAI `/v1/*`,
@@ -377,11 +380,11 @@ public actor InferenceService {
     /// bind retry; picking a *currently-free* port is the whole point (vs.
     /// squatting Ollama's 11434). Returns 0 only if the socket calls fail.
     static func allocateLoopbackPort() -> Int {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = tcpSocket()
         guard fd >= 0 else { return 0 }
         defer { close(fd) }
         var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        setSockaddrLength(&addr)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = 0   // kernel-assigned ephemeral port
         _ = inet_pton(AF_INET, engineHost, &addr.sin_addr)

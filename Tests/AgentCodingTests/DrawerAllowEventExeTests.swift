@@ -96,8 +96,8 @@ struct DrawerAllowEventExeTests {
         #expect(sw.contains("key.exe = denied ? exe : nil"))
         #expect(sw.contains("if denied { event.exe = exe }"))
         // The switch's event names the program (and, since, why it was refused).
-        let ac = try src("Sources/AgentCoding/BromureAC.swift")
-        #expect(ac.contains("if let exe = ev.exe {\n                eventData[\"exe\"] = .string(exe)"))
+        let report = try src("Sources/AgentCoding/Mitm/SwitchEgressReport.swift")
+        #expect(report.contains("if let exe = ev.exe {\n            eventData[\"exe\"] = .string(exe)"))
         #expect(try src("Sources/AgentCoding/CloudEvents.swift").contains("exe: s(\"exe\"))"))
         let drawer = try src("Sources/AgentCoding/PolicyDrawer.swift")
         #expect(!drawer.contains("BinaryIdentityService.shared"))

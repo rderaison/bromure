@@ -1,5 +1,3 @@
-#if os(macOS)
-import AppKit
 import Foundation
 
 // MARK: - Agent session engine (macOS)
@@ -29,14 +27,14 @@ extension Profile.Tool {
 
 @MainActor
 final class AgentSessionEngine {
-    weak var delegate: ACAppDelegate?
+    weak var delegate: (any AgentSessionHost)?
     let store: AgentSessionStore
 
     private var pendingBoots: Set<UUID> = []
     private static let bootTimeout: TimeInterval = 180
     private static let bootPollInterval: UInt64 = 3_000_000_000
 
-    init(store: AgentSessionStore, delegate: ACAppDelegate?) {
+    init(store: AgentSessionStore, delegate: (any AgentSessionHost)?) {
         self.store = store
         self.delegate = delegate
         // A session that leaves the store takes its transcript copy along.
@@ -47,8 +45,7 @@ final class AgentSessionEngine {
         // A new agent run in an ended session's tab became a session of its
         // own: the window showing the old one follows the run.
         store.onSucceeded = { [weak self] old, new in
-            guard let w = self?.delegate?.unifiedWindow, w.selectedSessionID == old else { return }
-            w.selectSession(new)
+            self?.delegate?.followSucceededSession(old: old, new: new)
         }
         // A merge that was being followed when the app quit.
         DispatchQueue.main.async { [weak self] in self?.resumeMergeWatches() }
@@ -124,7 +121,7 @@ final class AgentSessionEngine {
     /// thumbnails), and give back their guest paths. Best effort: a file that
     /// fails to land is left out, the rest still reach the agent.
     private func stageAttachments(_ files: [DroppedFile], sessionID: UUID,
-                                  profileID: UUID, delegate: ACAppDelegate) async -> [String] {
+                                  profileID: UUID, delegate: any AgentSessionHost) async -> [String] {
         guard !files.isEmpty else { return [] }
         func op(_ dict: [String: Any]) async -> Bool {
             (try? await delegate.guestFileOp(profileID: profileID, op: dict, timeout: 60)) != nil
@@ -259,7 +256,7 @@ final class AgentSessionEngine {
         let wasLaunching = s.isLaunching
         store.mutate(id) {
             $0.lastError = nil; $0.archivedAt = nil; $0.providerError = nil
-            if $0.launchingSince == nil { $0.launchingSince = Date(); $0.launchBaselineIndex = nil }
+            if $0.launchingSince == nil { $0.launchingSince = Date(); $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil }
         }
         BACDebug.log("sessions", "resume “\(s.title)”\(message == nil ? "" : " with a message")")
         // Turned away for lack of memory before it ever started: this is that
@@ -282,11 +279,11 @@ final class AgentSessionEngine {
             guard await self.ensureUp(s.profileID, quietly: quietly, remotely: remotely) else {
                 self.store.mutate(id) {
                     $0.lastError = NSLocalizedString("The workspace did not start in time", comment: "session resume")
-                    if !wasLaunching { $0.launchingSince = nil; $0.launchBaselineIndex = nil }
+                    if !wasLaunching { $0.launchingSince = nil; $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil }
                 }
                 return
             }
-            if let w = s.windowIndex, let tab = delegate.pane(for: s.profileID)?.model.tabs
+            if let w = s.windowIndex, let tab = delegate.tabsModel(for: s.profileID)?.tabs
                 .first(where: { $0.index == w }) {
                 // Alive or not? A probe's verdict when there is one; before
                 // the first probe (the app just launched) ask the guest now —
@@ -362,9 +359,10 @@ final class AgentSessionEngine {
                     if s.isSwitchboard {
                         _ = try? await delegate.guestExec(
                             profileID: s.profileID,
-                            command: SwitchboardEngine.briefCommand(
-                                guestFolder: ScheduledAutomationEngine.guestPath(s.cwd),
-                                roomName: delegate.agentRoomStore.room(s.roomID)?.name),
+                            command: SwitchboardLaunch.briefCommand(
+                                guestFolder: SessionHome.guestPath(s.cwd),
+                                roomName: delegate.agentRoomStore.room(s.roomID)?.name,
+                                token: SwitchboardToken.token(for: s.id)),
                             timeout: 15)
                     }
                     // Ours, from this moment: the agent process the probe is
@@ -420,7 +418,7 @@ final class AgentSessionEngine {
             $0.windowIndex = nil
             $0.endedAt = nil
             $0.launchingSince = Date()
-            $0.launchBaselineIndex = nil
+            $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil
             $0.resumedAt = Date()
             $0.agentAlive = nil
             $0.changesSeenAt = nil
@@ -460,7 +458,7 @@ final class AgentSessionEngine {
             } else {
                 self.store.mutate(id) {
                     $0.windowIndex = nil; $0.endedAt = nil
-                    $0.launchingSince = Date(); $0.launchBaselineIndex = nil
+                    $0.launchingSince = Date(); $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil
                     $0.resumedAt = Date(); $0.agentAlive = nil
                 }
                 self.launch(id, prompt: s.openingMessage ?? "", flags: "", alreadyUp: true)
@@ -544,15 +542,13 @@ final class AgentSessionEngine {
         ChatQueueStore.Driver(
             isWorking: { [weak self] in
                 guard let self, self.store.session(id)?.windowIndex == window else { return nil }
-                return self.delegate?.pane(for: profileID)?.chatIsWorking(window: window)
+                return self.delegate?.chatIsWorking(profileID: profileID, window: window)
             },
             deliver: { [weak self] text, target in
                 guard let delegate = self?.delegate else { return .unreachable }
                 var t = target
                 t.foreground = .agent
-                let out = await PaneTypeGuard.runType(target: t, text: text) { cmd in
-                    try? await delegate.guestExec(profileID: profileID, command: cmd, timeout: 20)
-                }
+                let out = await delegate.typeIntoPane(profileID: profileID, target: t, text: text)
                 return ChatQueueStore.Outcome.of(out)
             },
             accepts: { [weak self] q in
@@ -593,8 +589,8 @@ final class AgentSessionEngine {
     /// under Ended so it can be resumed later.
     func close(_ id: UUID) {
         guard let s = store.session(id), let delegate else { return }
-        if let w = s.windowIndex, let pane = delegate.pane(for: s.profileID) {
-            delegate.requestCloseTab(index: w, in: pane)
+        if let w = s.windowIndex, delegate.tabsModel(for: s.profileID) != nil {
+            delegate.requestCloseTab(index: w, profileID: s.profileID)
         }
         store.mutate(id) { $0.windowIndex = nil; $0.endedAt = Date(); $0.launchingSince = nil }
     }
@@ -612,7 +608,7 @@ final class AgentSessionEngine {
     func archive(_ id: UUID) {
         guard let s = store.session(id) else { return }
         BACDebug.log("sessions", "archive “\(s.title)”")
-        if tabClosableNow(s), delegate?.pane(for: s.profileID) != nil { close(id) }
+        if tabClosableNow(s), delegate?.tabsModel(for: s.profileID) != nil { close(id) }
         store.mutate(id) { $0.launchingSince = nil }
         store.setArchived(id, true)
     }
@@ -679,11 +675,11 @@ final class AgentSessionEngine {
     /// binding; the roster catching up is what ends the record.
     private var killSent: Set<String> = []
     private func killTabIfShown(_ s: AgentSession) {
-        guard let w = s.windowIndex, let delegate, let pane = delegate.pane(for: s.profileID) else { return }
+        guard let w = s.windowIndex, let delegate, delegate.tabsModel(for: s.profileID) != nil else { return }
         let key = "\(s.id.uuidString)#\(w)"
         guard !killSent.contains(key) else { return }
         killSent.insert(key)
-        delegate.requestCloseTab(index: w, in: pane)
+        delegate.requestCloseTab(index: w, profileID: s.profileID)
     }
 
     // MARK: Launch
@@ -705,18 +701,17 @@ final class AgentSessionEngine {
     /// words; nil if it fits. Only a VM whose guest reported recently can say
     /// no: an attached machine, or one just booted, is let through as before.
     private func memoryRefusal(for s: AgentSession, now: Date = Date()) -> String? {
-        if delegate?.runningSessions[s.profileID]?.guestUnresponsive == true {
+        let report = delegate?.guestMemoryReport(for: s.profileID)
+        if report?.unresponsive == true {
             return NSLocalizedString("This workspace isn't responding", comment: "beautified: the guest has gone silent")
         }
-        guard let vm = delegate?.runningSessions[s.profileID], let at = vm.vmStatsAt,
-              now.timeIntervalSince(at) < 15 else { return nil }
+        guard let report, let at = report.at, now.timeIntervalSince(at) < 15 else { return nil }
         let others = store.sessions.filter {
             $0.profileID == s.profileID && $0.id != s.id && !$0.isDeleted && !$0.hasEnded
                 && ($0.windowIndex != nil || $0.isLaunching)
         }
         let verdict = MemoryAdmission.decide(
-            GuestMemorySnapshot(availableKB: vm.vmMemTotalKB - vm.vmMemUsedKB, totalKB: vm.vmMemTotalKB,
-                                pressureSome: vm.vmMemPressureSome, pressureFull: vm.vmMemPressureFull),
+            report.snapshot,
             otherAgents: others.count,
             launchingNow: others.filter { $0.isLaunching }.count)
         return MemoryAdmission.refusal(verdict)
@@ -765,7 +760,7 @@ final class AgentSessionEngine {
             // already does).
             let typeOnceUp = Self.typesOpeningMessage(s.tool) && !prompt.isEmpty ? prompt : nil
             if typeOnceUp != nil { prompt = "" }
-            let guestPath = ScheduledAutomationEngine.guestPath(s.cwd)
+            let guestPath = SessionHome.guestPath(s.cwd)
             let q = "'" + guestPath.replacingOccurrences(of: "'", with: "'\\''") + "'"
             if let worktreeSlug {
                 // The folder must be a git checkout; say so now rather than
@@ -815,7 +810,10 @@ final class AgentSessionEngine {
                 }
                 let display = s.title
                 let baseline = await self.tabBaseline(profileID: s.profileID, delegate: delegate)
-                self.store.mutate(id) { $0.launchBaselineIndex = baseline; $0.launchDisplay = display }
+                self.store.mutate(id) {
+                    $0.launchBaselineIndex = baseline.index; $0.launchBaselineWindowID = baseline.windowID
+                    $0.launchDisplay = display
+                }
                 guard delegate.automationWorktreeCommand(
                     profileNameOrID: s.profileID.uuidString, action: "create",
                     args: Self.worktreeCreateArgs(
@@ -851,8 +849,9 @@ final class AgentSessionEngine {
                 // it works on sessions, not on files.
                 _ = try? await delegate.guestExec(
                     profileID: s.profileID,
-                    command: SwitchboardEngine.briefCommand(
-                        guestFolder: guestPath, roomName: delegate.agentRoomStore.room(s.roomID)?.name),
+                    command: SwitchboardLaunch.briefCommand(
+                        guestFolder: guestPath, roomName: delegate.agentRoomStore.room(s.roomID)?.name,
+                        token: SwitchboardToken.token(for: s.id)),
                     timeout: 15)
             } else {
                 // A folder that doesn't exist yet is created — and starts as
@@ -867,7 +866,10 @@ final class AgentSessionEngine {
             }
             let baseline = await self.tabBaseline(profileID: s.profileID, delegate: delegate)
             let display = s.title
-            self.store.mutate(id) { $0.launchBaselineIndex = baseline; $0.launchDisplay = display }
+            self.store.mutate(id) {
+                $0.launchBaselineIndex = baseline.index; $0.launchBaselineWindowID = baseline.windowID
+                $0.launchDisplay = display
+            }
             // The session's instructions, from a file rewritten on every
             // launch (a resume gives them again). Before the resume flags:
             // Codex resumes through a subcommand.
@@ -976,15 +978,55 @@ final class AgentSessionEngine {
 
     /// Which tabs are there before a launch, so the new one can be told
     /// apart — the roster may lag right after a boot, so ask tmux too.
-    private func tabBaseline(profileID: UUID, delegate: ACAppDelegate) async -> Int {
-        var baseline = delegate.pane(for: profileID)?.model.tabs.map(\.index).max() ?? -1
-        if let out = try? await delegate.guestExec(
-            profileID: profileID,
-            command: "tmux list-windows -t bromure -F '#{window_index}' 2>/dev/null | sort -n | tail -1",
-            timeout: 8), let n = Int(out.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            baseline = max(baseline, n)
+    /// The highest window index, and window id number, in the workspace now:
+    /// a launch's tab is one past them (`AgentSessionStore.isPastBaseline`).
+    /// The id is nil when nothing reported one (an older guest agent).
+    private func tabBaseline(profileID: UUID, delegate: any AgentSessionHost) async -> (index: Int, windowID: Int?) {
+        // Mid in-place reboot the pane still shows the previous tmux
+        // server's tabs, and the new server's ids start over: a baseline
+        // taken from both would put every new tab behind the old ones. Wait
+        // (bounded) for the reboot to finish, so the tabs are the new
+        // server's; if it doesn't, leave the old ones out.
+        for _ in 0..<Self.rebootSettleTicks where delegate.rebootInProgress(for: profileID) {
+            try? await Task.sleep(nanoseconds: 250_000_000)
         }
-        return baseline
+        let tabs = Self.baselineTabs(delegate.tabsModel(for: profileID),
+                                     rebooting: delegate.rebootInProgress(for: profileID))
+        var model = (index: tabs.map(\.index).max() ?? -1,
+                     windowID: tabs.compactMap { PaneTypeGuard.windowNumber($0.windowID) }.max())
+        let out = try? await delegate.guestExec(
+            profileID: profileID,
+            command: "tmux list-windows -t bromure -F '#{window_index} #{window_id}' 2>/dev/null",
+            timeout: 8)
+        let probe = Self.parseTabBaseline(out ?? "")
+        model.index = max(model.index, probe.index ?? -1)
+        if let id = probe.windowID { model.windowID = max(model.windowID ?? id, id) }
+        return model
+    }
+
+    /// How long `tabBaseline` waits for an in-place reboot to finish (×250 ms).
+    static let rebootSettleTicks = 120
+
+    /// The pane tabs a launch baseline may count: none while the pane is
+    /// mid-reboot (they're the previous tmux server's).
+    static func baselineTabs(_ model: TabsModel?, rebooting: Bool) -> [TabsModel.Tab] {
+        guard let model, !rebooting else { return [] }
+        return model.tabs
+    }
+
+    /// The highest index and window id number in `list-windows -F
+    /// '#{window_index} #{window_id}'` output; nil for what it has none of.
+    nonisolated static func parseTabBaseline(_ out: String) -> (index: Int?, windowID: Int?) {
+        var index: Int?, windowID: Int?
+        for line in out.split(whereSeparator: \.isNewline) {
+            let f = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard let first = f.first, let i = Int(first) else { continue }
+            index = max(index ?? i, i)
+            if f.count > 1, let id = PaneTypeGuard.windowNumber(String(f[1])) {
+                windowID = max(windowID ?? id, id)
+            }
+        }
+        return (index, windowID)
     }
 
     // MARK: Liveness
@@ -1024,7 +1066,7 @@ final class AgentSessionEngine {
             // An attached Mac's agent: the one-shot tail (the chunk reader
             // needs python3, which a plain Mac may not have). The cache
             // keeps whole records and merges, so this can't shrink it.
-            if delegate.attachedMachines[s.profileID] != nil {
+            if delegate.isAttachedMachine(s.profileID) {
                 guard let raw = await delegate.fetchSessionTranscript(s), !raw.isEmpty else { return }
                 self.transcripts.save(s.id, Data(raw.utf8))
                 return
@@ -1094,7 +1136,7 @@ final class AgentSessionEngine {
                 }
             }
             guard let cmd = CodingTaskEngine.transcriptChunkCommand(
-                    guestCwd: ScheduledAutomationEngine.guestPath(s.cwd), since: since,
+                    guestCwd: SessionHome.guestPath(s.cwd), since: since,
                     agent: s.tool.rawValue, pinnedWindow: s.windowIndex, pin: pin,
                     knownPath: known?.path, knownOffset: known?.end ?? -1,
                     bytes: Self.snapshotFirstBytes, earlier: false),
@@ -1147,7 +1189,7 @@ final class AgentSessionEngine {
             self.snapshotCursor[s.id] = (f.path, f.end)
             if s.tool == .kimi { self.noteJournal(s.id, f.chunk, continues: continues && !newConversation) }
             guard !f.chunk.isEmpty else { return }
-            if let m = TranscriptSearchIndex.liveModel(in: f.chunk) { self.store.setLastModel(s.id, m) }
+            if let m = TranscriptModelSniff.liveModel(in: f.chunk) { self.store.setLastModel(s.id, m) }
             if continues {
                 self.transcripts.append(s.id, f.chunk)
             } else {
@@ -1586,7 +1628,7 @@ final class AgentSessionEngine {
 
     /// `kimi`: the workspace's Kimi approval mode (`Profile.kimiApprovals`).
     static func roleFlags(for s: AgentSession, kimi: KimiApprovals = .neverAsk) -> String {
-        [s.isSwitchboard ? SwitchboardEngine.launchFlags(for: s.tool) : "", autonomyFlags(for: s.tool, kimi: kimi)]
+        [s.isSwitchboard ? SwitchboardLaunch.launchFlags(for: s.tool) : "", autonomyFlags(for: s.tool, kimi: kimi)]
             .filter { !$0.isEmpty }.joined(separator: " ")
     }
 
@@ -1827,7 +1869,7 @@ final class AgentSessionEngine {
             guard let w = s.windowIndex, let tab = entry.model.tabs.first(where: { $0.index == w })
             else { continue }
             let owned = tab.worktreeBranch.map {
-                delegate.codingTaskEngine.ownsLiveTab(profileID: profileID, branch: $0)
+                delegate.codingTaskOwnsLiveTab(profileID: profileID, branch: $0)
             } ?? false
             switch Self.archivedTabVerdict(sessionBoot: s.bootID, probeBoot: boot,
                                            sessionWindowID: s.windowID, probeWindowID: windowIDs[w],
@@ -2039,4 +2081,3 @@ final class AgentSessionEngine {
 private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
-#endif

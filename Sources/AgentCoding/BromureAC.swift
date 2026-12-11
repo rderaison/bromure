@@ -2261,7 +2261,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                         cwd: $0.cwd, worktreeBranch: $0.worktreeBranch,
                                         parentBranch: $0.parentBranch, rootRepo: $0.rootRepo,
                                         display: $0.display, repoRoot: $0.repoRoot,
-                                        id: ids[$0.index] ?? UUID())
+                                        windowID: $0.windowID, id: ids[$0.index] ?? UUID())
                 // No pane: the session record holds what the hooks reported.
                 tab.agentStatus = session.agentStatus[$0.index] ?? .done
                 return tab
@@ -2302,9 +2302,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Squelch on or off for a workspace: saved, and in force from its next
     /// model request (the proxy reads `SquelchSettings`, kept by `profiles`).
     /// Keep a credential the VM minted (`MintedCredential`) in its
-    /// workspace's configuration, dropping ones long expired. No live
-    /// refresh: the proxy registered it already, and nothing in the guest's
-    /// environment changes.
+    /// workspace's configuration, dropping ones long expired. The guest's
+    /// environment isn't refreshed (the proxy registered the key already);
+    /// only the guardrails are re-pushed, below.
     func saveMintedCredential(_ minted: MintedCredential, profileID: Profile.ID) {
         guard let i = profiles.firstIndex(where: { $0.id == profileID }) else { return }
         var p = profiles[i]
@@ -2317,6 +2317,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         runningSessions[profileID]?.profile = p
         if lastStagedProfiles[profileID] != nil {
             lastStagedProfiles[profileID]?.mintedCredentials = p.mintedCredentials
+        }
+        // A minted AWS / DigitalOcean key makes that service managed, and a
+        // write policy applies only to a managed service
+        // (`enforcedGuardrails`): a workspace that started with none had the
+        // policy off in the proxy's snapshot, so push it now, not at the
+        // next launch.
+        if runningSessions[profileID] != nil {
+            mitmEngine?.setGuardrailsConfig(Self.makeGuardrailsConfig(for: p), for: profileID)
         }
     }
 
@@ -2341,26 +2349,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         runningSessions[id]?.profile.comments = text
         refreshSidebar()   // the row's tooltip carries the notes
         return .saved
-    }
-
-    /// An implicit notes save over the API (`_commentsIfStill`) whose base
-    /// isn't the stored notes any more: its `comments` is dropped (true).
-    nonisolated static func dropSupersededComments(_ doc: inout [String: Any], stored: String,
-                                                   ifStill base: String?) -> Bool {
-        guard let base, doc["comments"] != nil, !notesStill(stored, base) else { return false }
-        doc.removeValue(forKey: "comments")
-        return true
-    }
-
-    /// Stored notes still the ones an edit started from: trailing blanks
-    /// aside, as the dashboard saves them.
-    nonisolated static func notesStill(_ stored: String, _ base: String) -> Bool {
-        func trimmed(_ s: String) -> Substring {
-            var t = Substring(s)
-            while t.last?.isWhitespace == true { t.removeLast() }
-            return t
-        }
-        return trimmed(stored) == trimmed(base)
     }
 
     @discardableResult
@@ -3026,6 +3014,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                                    engine: { [weak self] in self?.delegationEngine })
                     }
                     m.onChange = { [weak self] in self?.refreshSidebar() }
+                    m.onPolled = { [weak self, weak m] in
+                        guard let self, let m else { return }
+                        self.scheduledAutomationEngine.machinePolled(m.id) { [weak m] sid in
+                            guard let m, let s = m.sessionStore.session(sid) else { return nil }
+                            return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded,
+                                    s.agentSeenAt != nil)
+                        }
+                    }
                     // A session id this host (or another machine) owns can't
                     // be claimed by this one.
                     m.foreignSessionIDs = { [weak self, weak m] in
@@ -3104,7 +3100,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// workspaces; see KubeCluster.swift / KubeClusterEngine.swift.
     let kubeClusterStore = KubeClusterStore()
     private(set) lazy var kubeClusterEngine: KubeClusterEngine = {
-        let e = KubeClusterEngine(app: self, store: kubeClusterStore)
+        let e = KubeClusterEngine(host: self, store: kubeClusterStore)
+        // LAN service IPs (MetalLB-style ARP) relay through the same vsock path.
+        KubeLANAnnouncer.shared.relayOpener = { [weak e] nodeID, header, completion in
+            MainActor.assumeIsolated {
+                guard let e else { completion(-1); return }
+                e.openRelay(nodeID: nodeID, target: header, completion: completion)
+            }
+        }
         // The user's phone and Slack (messaging connector) talk to the Switchboard.
         e.onConnectorMessage = { [weak self] kind, text in
             self?.switchboardEngine.phoneMessage(kind, text)
@@ -3693,65 +3696,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                              ompProvider: ompProvider)
     }
 
-    /// Whether a workspace's guardrails actually restrict something — for the
-    /// Security Timeline's Overview. `GuardrailsPolicy.isActive` also counts
-    /// the (default-on) `X-bromure-insecure` escape hatch, which relaxes rather
-    /// than restricts, so it isn't used here: a write policy / egress rule the
-    /// proxy enforces, or any credential set to "ask before use".
-    static func guardrailsRestrict(_ p: Profile) -> Bool {
-        if makeGuardrailsConfig(for: p).isActive { return true }
-        return p.apiKeyRequiresApproval
-            || p.additionalTools.contains { $0.requireApproval }
-            || p.gitHTTPSCredentials.contains { $0.requireApproval }
-            || p.manualTokens.contains { $0.requireApproval }
-            || p.dockerRegistries.contains { $0.requireApproval }
-            || p.httpDatabases.contains { $0.requireApproval }
-            || p.kubeconfigs.contains { $0.requireApproval }
-            || p.importedSSHKeys.contains { $0.requireApproval }
-            || p.awsCredentials.requireApproval
-            || p.digitalOceanTokenRequiresApproval
-            || p.linearTokenRequiresApproval
-            || p.twilioCredential.requireApproval
-            || p.sshKeyRequiresApproval
-    }
+    /// Whether a workspace's guardrails actually restrict something
+    /// (`GuardrailsConfig.restricts`).
+    static func guardrailsRestrict(_ p: Profile) -> Bool { GuardrailsConfig.restricts(p) }
 
-    static func makeGuardrailsConfig(for profile: Profile) -> GuardrailsConfig {
-        let kubeHosts = Set(profile.kubeconfigs.compactMap {
-            URL(string: $0.serverURL)?.host?.lowercased()
-        })
-        // Docker registry hosts the profile has creds for. "docker.io" is a
-        // user-facing alias for the real Hub endpoints, so expand it.
-        var dockerHosts = Set<String>()
-        for reg in profile.dockerRegistries {
-            let h = reg.host.lowercased()
-            if h == "docker.io" || h == "index.docker.io" || h == "registry-1.docker.io" {
-                dockerHosts.formUnion(["docker.io", "index.docker.io",
-                                       "registry-1.docker.io", "auth.docker.io"])
-            } else {
-                dockerHosts.insert(h)
-            }
-        }
-        // HTTPS-database guardrails: each configured endpoint contributes its
-        // engine + (user-specified) host + per-endpoint mode.
-        let databases = profile.httpDatabases.compactMap { db -> GuardrailsConfig.DBGuardrail? in
-            let host = db.host.lowercased().trimmingCharacters(in: .whitespaces)
-            guard !host.isEmpty, db.guardrail != .off else { return nil }
-            return GuardrailsConfig.DBGuardrail(engine: db.engine, host: host, mode: db.guardrail)
-        }
-        let g = profile.guardrails
-        var config = GuardrailsConfig(kubernetes: g.kubernetes, kubeHosts: kubeHosts,
-                                      aws: g.aws,
-                                      digitalOcean: g.digitalOcean,
-                                      docker: g.docker, dockerHosts: dockerHosts,
-                                      github: g.github, gitlab: g.gitlab, bitbucket: g.bitbucket,
-                                      databases: databases,
-                                      egressPolicy: profile.resolvedEgressPolicy,
-                                      allowInsecureBypass: g.allowInsecureBypass)
-        config.pinnedCertificates = g.pinnedCertificateFingerprints
-        config.exfiltrationAlertsDisabled = profile.disableExfiltrationAlerts
-        config.strictCredentials = profile.effectiveStrictCredentials
-        return config
-    }
+    /// The proxy's guardrails for a workspace (`GuardrailsConfig.make`).
+    static func makeGuardrailsConfig(for profile: Profile) -> GuardrailsConfig { GuardrailsConfig.make(for: profile) }
 
     /// The port of a guest page's loopback OAuth redirect -- the one the
     /// host's forwarder must own before the page may open (see
@@ -3762,16 +3712,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// code landing on whichever workspace held the port (Finding CWE-441,
     /// "Sign-in refusal ignores a [::1] redirect, so the other workspace
     /// still receives the OAuth code").
-    static func loopbackCallbackPort(from url: URL) -> UInt16? {
-        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let redirect = comps.queryItems?.first(where: { $0.name == "redirect_uri" })?.value,
-              let rc = URLComponents(string: redirect),
-              let host = rc.host, reachesLoopback(host),
-              let port = rc.port, port > 0, port <= 65_535 else {
-            return nil
-        }
-        return UInt16(port)
-    }
+    static func loopbackCallbackPort(from url: URL) -> UInt16? { GuestURLGate.loopbackCallbackPort(from: url) }
 
     // The host checks are GuestURLGate's (shared with Bromure Remote, which
     // opens the same guest sign-in URLs); these keep their names here.
@@ -3822,6 +3763,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             return
         }
         guestURLAsksPending += 1
+        let alert = guestURLOpenAlert(url, workspace: workspace)
+        alert.beginSheetModal(for: window) { response in
+            guestURLAsksPending -= 1
+            if response == .alertSecondButtonReturn { NSWorkspace.shared.open(url) }
+        }
+    }
+
+    /// The "Open a Page from the Workspace?" alert: Cancel first (the
+    /// default), "Open in Browser" second. A fat client asks with the same
+    /// one for a page a remote workspace opened (FatClientController).
+    static func guestURLOpenAlert(_ url: URL, workspace: String?) -> NSAlert {
         let shown = url.absoluteString.count > 400 ? String(url.absoluteString.prefix(400)) + "…" : url.absoluteString
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -3836,10 +3788,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // Cancel is the default: Return doesn't open it.
         alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
         alert.addButton(withTitle: NSLocalizedString("Open in Browser", comment: "guest URL open prompt"))
-        alert.beginSheetModal(for: window) { response in
-            guestURLAsksPending -= 1
-            if response == .alertSecondButtonReturn { NSWorkspace.shared.open(url) }
-        }
+        return alert
     }
 
     /// Per-profile shell bridges (vsock 5800), created for every session —
@@ -3928,27 +3877,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
-    /// Errors from `guestExec`.
-    enum GuestExecError: LocalizedError {
-        case vmNotRunning
-        /// The workspace is powered off — nothing to talk to until it boots.
-        case vmOff
-        /// The workspace is suspended (RAM saved to disk) — resume it first.
-        case vmSuspended
-        case connectionFailed
-        case commandFailed(exitCode: Int, stderr: String)
-        var errorDescription: String? {
-            switch self {
-            case .vmNotRunning: "The VM isn't running"
-            case .vmOff: "The VM is off"
-            case .vmSuspended: "The VM is suspended"
-            case .connectionFailed: "Couldn't reach the VM's shell agent"
-            case .commandFailed(let code, let stderr):
-                stderr.isEmpty ? "Command failed (exit \(code))"
-                               : stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-    }
+    /// Errors from `guestExec` (GuestExecError.swift).
+    typealias GuestExecError = bromure_ac.GuestExecError
 
     /// The error for a guest with no shell bridge: names the VM's actual
     /// state (off / suspended) so the file explorer and the fat client can say
@@ -3968,6 +3898,59 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// IO happens off the main actor, and a non-zero exit throws with stderr.
     /// vsock-only on purpose — keeps working with no virtiofs share mounted
     /// (the future remote-access case), which is why the file explorer uses it.
+    /// A chat message typed by an attached machine itself: the Sidecar's
+    /// `POST /vms/<id>/type` runs the whole guarded paste-and-Enter there.
+    /// Step by step over /exec it is dozens of tmux calls, each a process
+    /// start -- slow enough on Windows that the 20 s exec was cut after the
+    /// paste and before the Enter (the text sat unsent in the box).
+    /// `.unsupported`: not a machine, or a Sidecar without the route.
+    func typeOnMachine(profileID: Profile.ID, target: PaneTarget, text: String) async -> RemoteTypeResult {
+        guard let m = attachedMachines[profileID],
+              let data = try? JSONEncoder().encode(target),
+              let targetJSON = try? JSONSerialization.jsonObject(with: data) else { return .unsupported }
+        // Staging, settling and confirming can take ~20 s there.
+        guard let r = await m.control("POST", "/vms/\(profileID.uuidString)/type",
+                                      ["target": targetJSON, "text": text], timeout: 75) else { return .output(nil) }
+        return await Self.confirmMachineType(Self.machineTypeResult(status: r.status, json: r.json),
+                                             target: target, text: text,
+                                             alreadyConfirmed: r.json["confirmed"] as? Bool == true) { [weak self] cmd in
+            try? await self?.guestExec(profileID: profileID, command: cmd, timeout: 20)
+        }
+    }
+
+    /// The Sidecar calls its Enter taken once the screen moved at all (a
+    /// spinner, the status line); for an agent, the input box decides --
+    /// emptied, or the Enter again, else unconfirmed -- as runType does
+    /// (`confirmTaken`), so a message left in the box isn't reported sent.
+    /// Never a second time: a route that says it confirmed by the box
+    /// itself (`confirmed`, as a Bromure server's runType does) is taken as
+    /// is -- by now the box may hold the user's next draft, and an Enter
+    /// would send it (Finding CWE-362, "Second Sidecar confirmation can
+    /// submit a newly typed draft").
+    nonisolated static func confirmMachineType(_ result: RemoteTypeResult, target: PaneTarget,
+                                               text: String? = nil, alreadyConfirmed: Bool = false,
+                                               pause: UInt64 = 700_000_000,
+                                               exec: (String) async -> String?) async -> RemoteTypeResult {
+        guard case .output(let out?) = result, target.foreground == .agent, !alreadyConfirmed else { return result }
+        return .output(await PaneTypeGuard.confirmTaken(target: target, out: out, text: text, exec: exec, pause: pause))
+    }
+
+    /// A Sidecar's /type answer: its guard's markers, or `.unsupported` when
+    /// it isn't that route answering (an older Sidecar, the macOS one).
+    nonisolated static func machineTypeResult(status: Int, json: [String: Any]) -> RemoteTypeResult {
+        guard json["typeRoute"] as? Bool == true, status != 501 else { return .unsupported }
+        return .output(json["output"] as? String)
+    }
+
+    /// Type a message into a session's pane, guarded: by the machine itself
+    /// when it can (`typeOnMachine`), else step by step over guestExec.
+    func typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int = 20) async -> String? {
+        if case .output(let out) = await typeOnMachine(profileID: profileID, target: target, text: text) { return out }
+        return await PaneTypeGuard.runType(target: target, text: text) { [weak self] cmd in
+            try? await self?.guestExec(profileID: profileID, command: cmd, timeout: timeout)
+        }
+    }
+
     func guestExec(profileID: Profile.ID, command: String, timeout: Int = 30) async throws -> String {
         // An attached native machine (Bromure Sidecar) runs it on that Mac —
         // the board's worktree lookups and reviews reach its sessions too.
@@ -4259,62 +4242,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // DNS answers called it (an agent's own fetch names a host).
         NetworkLineage.shared.hostNames = { VMNetSwitch.shared.hostnames(forIP: $0) }
         NetworkLineage.shared.queriedHostNames = { VMNetSwitch.shared.queriedHostnames(forIP: $0) }
-        VMNetSwitch.shared.setEgressObserver { ev in
-            let proto = ev.proto == 6 ? "tcp" : ev.proto == 17 ? "udp" : ev.proto == 41 ? "ipv6" : "ip\(ev.proto)"
-            let host = ev.proto == 41 ? "(no IPv6 rules)"
-                     : (ev.hostnames.first ?? UtunPacket.ipString(ev.dstIP))
-            let dst = ev.port > 0 ? "\(host):\(ev.port)" : host
-            let action = ev.denied ? "deny" : "allow"
-            let who = ev.profileID.map { String($0.uuidString.prefix(8)) } ?? "-"
-            let ipString = UtunPacket.ipString(ev.dstIP)
-            // The trailing segments of a connection the MiTM just cut (and
-            // reported as "connection closed"): not a second, "deny" row.
-            if ev.denied, ev.midFlow, let pid = ev.profileID,
-               EgressConnectionRegistry.shared.recentlyCut(profileID: pid, hostnames: ev.hostnames,
-                                                           ip: ipString, port: Int(ev.port)) {
-                return
-            }
-            var eventData: [String: AnyJSON] = [
-                "action": .string(action),
-                "layer": .string("l4"),
-                "proto": .string(proto),
-                "host": .of(ev.hostnames.first),
-                "ip": .string(ipString),
-                "port": .int(Int(ev.port)),
-                "hostnames": .array(ev.hostnames.map { .string($0) }),
-                // Which rule decided (nil: the default action, or a
-                // transport drop) — the timeline names it and offers to
-                // switch it off / remove it.
-                "rule": .of(ev.rule),
-                "by_policy": .bool(ev.byPolicy),
-            ]
-            // The program the identity gate denied: the drawer row's Allow names it.
-            if let exe = ev.exe {
-                eventData["exe"] = .string(exe)
-                // And why: the policy allows the destination, but not for this
-                // program. Without it the timeline said "default policy" and the
-                // agent was told the firewall "denies what no rule allows".
-                if ev.denied, let pid = ev.profileID,
-                   let why = egressEngine?.guardrailsConfig(for: pid)?.egressPolicy?
-                    .identityDenialReason(hostnames: ev.hostnames, ip: ev.dstIP, port: ev.port, exe: exe) {
-                    eventData["reason"] = .string(why)
-                }
-            }
-            // One more connection to a destination already listed: count it
-            // on the timeline's folded row (local only — no log line, no
-            // cloud event per connection).
-            if ev.isRepeat {
-                if let pid = ev.profileID {
-                    EgressReportDeduper.countRepeat(profileID: pid, eventData: eventData)
-                }
-                return
-            }
-            // ✗ colors blocks red, → colors allows blue in the Security Log view.
-            SupplyChainLog.shared.record("[firewall] \(ev.denied ? "✗" : "→") \(action) \(proto) \(dst) (\(who))")
-            if let pid = ev.profileID {
-                BACEventEmitter.shared.emitDetached(profileID: pid, eventType: "egress.firewall", eventData: eventData)
-            }
-        }
+        VMNetSwitch.shared.setEgressObserver { SwitchEgressReport.record($0, engine: egressEngine) }
 
         // Refresh the MLX model catalog from the hosted manifest in the
         // background (vLLM.md §5.1). Non-fatal — falls back to the bundled
@@ -6024,9 +5952,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 UUID(uuidString: idOrName) ?? self.resolveRunningSessionID(idOrName)
             }
             guard let id else { return nil }
-            return await PaneTypeGuard.runType(target: target, text: text) { cmd in
-                try? await self.guestExec(profileID: id, command: cmd, timeout: 20)
-            }
+            return await self.typeIntoPane(profileID: id, target: target, text: text)
         }
 
         server.onResolveProfileID = { [weak self] idOrName in
@@ -7334,133 +7260,29 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return ["ok": true, "model": resolved?.id ?? modelID, "repo": resolved?.repo ?? modelID]
     }
 
-    /// Curated, secret-free view of a profile's settings for `profiles describe`.
-    /// Control-socket route for a workspace's OpenShell policy revisions:
-    ///   GET /profiles/{id}/policy/revisions        → every revision (no text)
-    ///   GET /profiles/{id}/policy/revisions/{n}    → one revision, with its policy
+    /// The profile sub-routes' handlers (ProfileSubRoutes, shared with the
+    /// Linux daemon).
     nonisolated static func policyRevisionsRoute(directory: URL, method: String, sub: [String])
         -> (status: Int, body: [String: Any]) {
-        guard method == "GET", sub.count >= 2, sub[1] == "revisions" else {
-            return (405, ["error": "Use GET /policy/revisions[/{version}]"])
-        }
-        let iso = ISO8601DateFormatter()
-        let all = PolicyHistory.shared.revisions(in: directory)
-        func describe(_ r: PolicyHistory.Revision, withPolicy: Bool) -> [String: Any] {
-            var d: [String: Any] = ["version": r.version, "hash": r.hash,
-                                    "saved_at": iso.string(from: r.savedAt), "source": r.source]
-            if withPolicy { d["policy"] = r.policy }
-            return d
-        }
-        if sub.count == 3 {
-            guard let n = Int(sub[2]), let r = all.first(where: { $0.version == n }) else {
-                return (404, ["error": "No revision \(sub[2])"])
-            }
-            return (200, describe(r, withPolicy: true))
-        }
-        return (200, ["current": all.last?.version as Any, "revisions": all.reversed().map { describe($0, withPolicy: false) }])
+        ProfileSubRoutes.policyRevisionsRoute(directory: directory, method: method, sub: sub)
     }
 
-    /// Control-socket route for the OpenShell advisor's proposals — the
-    /// same approve / reject the policy editor offers:
-    ///   GET  /profiles/{id}/proposals                       → every proposal
-    ///   POST /profiles/{id}/proposals/{proposal}/approve
-    ///   POST /profiles/{id}/proposals/{proposal}/reject     {"reason": "…"}
-    /// Runs on the automation server's thread.
-    /// The Sandbox drawer's one-click decisions from a fat client, as its own
-    /// window makes them here: `openshell-allow` (OpenShellAdvisor.allow) and
-    /// `sandbox-path` (a filesystem path into the policy, at the next start).
-    /// Runs on the automation server's thread. 200 {"ok": true}, else
-    /// 400/409 {"error"}.
     nonisolated static func sandboxDecisionRoute(
         profileID: UUID, _ action: String, body: [String: Any],
         allow: @escaping @Sendable (UUID, String, Int, String?) async -> String?,
         addPath: (UUID, String, Bool) -> String?
     ) -> (status: Int, body: [String: Any]) {
-        switch action {
-        case "openshell-allow":
-            guard let host = body["host"] as? String, !host.isEmpty, host.count <= 253,
-                  let port = body["port"] as? Int, (1...65535).contains(port) else {
-                return (400, ["error": "host and port (1-65535) required"])
-            }
-            let exe = (body["exe"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(4096)) }
-            let box = SendableBox<String?>(nil)
-            let done = DispatchSemaphore(value: 0)
-            Task.detached { box.value = await allow(profileID, host, port, exe); done.signal() }
-            if done.wait(timeout: .now() + 30) == .timedOut { return (504, ["error": "Allowing \(host):\(port) timed out"]) }
-            if let error = box.value { return (409, ["error": error]) }
-            return (200, ["ok": true])
-        case "sandbox-path":
-            guard let path = body["path"] as? String, path.hasPrefix("/"), path.count <= 4096,
-                  !path.contains("\n"), !path.contains("\0") else {
-                return (400, ["error": "an absolute path required"])
-            }
-            if let error = addPath(profileID, path, (body["readWrite"] as? Bool) ?? false) {
-                return (409, ["error": error])
-            }
-            return (200, ["ok": true])
-        default:
-            return (404, ["error": "Unknown sandbox decision"])
-        }
+        ProfileSubRoutes.sandboxDecisionRoute(profileID: profileID, action, body: body, allow: allow, addPath: addPath)
     }
 
     nonisolated static func advisorProposalsRoute(profileID: UUID, method: String, sub: [String],
                                                   body: [String: Any], advisor: OpenShellAdvisor = .shared)
         -> (status: Int, body: [String: Any]) {
-        func describe(_ p: OpenShellAdvisor.Proposal) -> [String: Any] {
-            var d: [String: Any] = [
-                "id": p.id, "status": p.status.rawValue, "source": p.source, "intent": p.intent,
-                "host": p.host, "port": Int(p.port), "rule_name": p.rule.name,
-                "binaries": p.rule.binaries, "findings": p.findings, "auto": p.auto,
-                "created_at": ISO8601DateFormatter().string(from: p.createdAt),
-            ]
-            if let r = p.rejectionReason { d["rejection_reason"] = r }
-            if let e = p.applicationError { d["application_error"] = e }
-            return d
-        }
-        switch (method, sub.count) {
-        case ("GET", 1):
-            return (200, ["proposals": advisor.proposals(for: profileID).map(describe),
-                          "packages": advisor.packageRequests(for: profileID).map(advisor.describe)])
-        case ("POST", 3) where sub[1].hasPrefix("pkg-") && (sub[2] == "approve" || sub[2] == "reject"):
-            // A system-package request: approve starts the install and returns.
-            let id = sub[1]
-            guard let r = advisor.packageRequests(for: profileID).first(where: { $0.id == id }) else {
-                return (404, ["error": "No package request \(id)"])
-            }
-            guard r.status == .pending else {
-                return (409, ["error": "Package request \(id) is already \(r.status.rawValue)", "request": advisor.describe(r)])
-            }
-            if sub[2] == "reject" {
-                advisor.rejectPackages(id: id, profileID: profileID, reason: (body["reason"] as? String) ?? "")
-            } else {
-                Task.detached { await advisor.approvePackages(id: id, profileID: profileID) }
-            }
-            return (200, ["ok": true, "request": advisor.packageRequests(for: profileID).first { $0.id == id }.map(advisor.describe) ?? [:]])
-        case ("POST", 3) where sub[2] == "approve" || sub[2] == "reject":
-            let id = sub[1]
-            guard let current = advisor.proposals(for: profileID).first(where: { $0.id == id }) else {
-                return (404, ["error": "No proposal \(id)"])
-            }
-            guard current.status == .pending else {
-                return (409, ["error": "Proposal \(id) is already \(current.status.rawValue)", "proposal": describe(current)])
-            }
-            if sub[2] == "reject" {
-                advisor.reject(id: id, profileID: profileID, reason: (body["reason"] as? String) ?? "")
-            } else {
-                let done = DispatchSemaphore(value: 0)
-                Task.detached { await advisor.approve(id: id, profileID: profileID); done.signal() }
-                if done.wait(timeout: .now() + 30) == .timedOut {
-                    return (504, ["error": "Approving \(id) timed out"])
-                }
-            }
-            let after = advisor.proposals(for: profileID).first { $0.id == id }
-            return (200, ["ok": true, "proposal": after.map(describe) ?? [:]])
-        default:
-            return (405, ["error": "Use GET /proposals or POST /proposals/{id}/approve|reject"])
-        }
+        ProfileSubRoutes.advisorProposalsRoute(profileID: profileID, method: method, sub: sub, body: body, advisor: advisor)
     }
 
-    @MainActor private func automationProfileDescribe(_ key: String) -> [String: Any]? {
+    /// Curated, secret-free view of a profile's settings for `profiles describe`.
+    @MainActor func automationProfileDescribe(_ key: String) -> [String: Any]? {
         guard let p = profileByNameOrID(key) else { return nil }
         let iso = ISO8601DateFormatter()
         var d: [String: Any] = [
@@ -7788,6 +7610,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard let data = try? JSONSerialization.data(withJSONObject: doc) else { return false }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
         guard let automation = try? dec.decode(ScheduledAutomation.self, from: data) else { return false }
+        // An event trigger on a Bromure Sidecar Mac can't poll (no token for
+        // it here): refused while enabled; disabling one is always allowed.
+        if automation.enabled, profile(for: automation.profileID) == nil,
+           attachedMachines[automation.profileID] != nil, automation.trigger.sidecarRefusal != nil {
+            return false
+        }
         saveAutomation(automation)
         return true
     }
@@ -8102,7 +7930,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return !isAttached(profile.id)
     }
 
-    @MainActor private func profileByNameOrID(_ key: String) -> Profile? {
+    @MainActor func profileByNameOrID(_ key: String) -> Profile? {
         if let uuid = UUID(uuidString: key) { return profiles.first { $0.id == uuid } }
         if let byName = profiles.first(where: { $0.name.lowercased() == key.lowercased() }) {
             return byName
@@ -12142,124 +11970,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
-    /// Shared save + app-state reconciliation for a created/edited profile.
-    /// Deliberately AppKit-free (no NSAlert, no window ops) so the headless
-    /// control-socket path can call it too — the GUI-only bits (folder-discard
-    /// alert, SSH-key viewer, live-session restart prompt) stay in the callers.
-    /// Mutates `profile` (may set `sshPublicKey`) and refreshes `profiles` +
-    /// the sidebar. Throws on disk/keychain failure.
-    @MainActor
-    func persistEditedProfile(_ profile: inout Profile, editing: Profile?,
-                              generateSSH: Bool, policySource: String = "user") throws {
-        // The organization boundary is a hard gate on every save, whichever
-        // path it came from (the Sandbox drawer's Allow used to skip it).
-        if let refusal = OpenShellGovernance.shared.refusal(saving: profile, editing: editing) {
-            throw refusal
-        }
-        // An edit of a workspace the other process deleted meanwhile: don't
-        // write it back.
-        if editing != nil, !store.exists(profile) {
-            profiles = store.loadAll()
-            refreshSidebar()
-            throw ProfileStore.ProfileGone(name: profile.name)
-        }
-        // Belt-and-braces: trim every secret before persisting. Pasted tokens
-        // routinely come with trailing whitespace; embedding either in an HTTP
-        // header value at swap time would corrupt the request and trigger a
-        // "401 Invalid API key" upstream.
-        let trim = { (s: String?) in s?.trimmingCharacters(in: .whitespacesAndNewlines) }
-        profile.apiKey = trim(profile.apiKey)
-        profile.additionalTools = profile.additionalTools.map { var s = $0; s.apiKey = trim(s.apiKey); return s }
-        profile.gitHTTPSCredentials = profile.gitHTTPSCredentials.map {
-            var c = $0; c.token = c.token.trimmingCharacters(in: .whitespacesAndNewlines); return c
-        }
-        profile.manualTokens = profile.manualTokens.map {
-            var t = $0; t.realValue = t.realValue.trimmingCharacters(in: .whitespacesAndNewlines); return t
-        }
-
-        // Credentials the VM minted while the editor was open
-        // (`saveMintedCredential`): the editor never edits them, so the app's
-        // copy -- secrets included -- is the current one.
-        if let current = profiles.first(where: { $0.id == profile.id }) {
-            profile.mintedCredentials = current.mintedCredentials
-            // Fields the app saves while settings is open -- the dashboard's
-            // notes, the sidebar's Squelch switch: left as the editor opened
-            // them, they're the stored ones (Finding CWE-362, "Saving
-            // workspace settings overwrites notes edited on the VM
-            // dashboard"). Edited here, the editor's win.
-            if let opened = editing { profile.adoptAppEdits(from: current, opened: opened) }
-        }
-        // The editor's copy is as old as the window: keep what the app
-        // updated meanwhile (lastUsedAt went backwards on a save).
-        try store.saveEdited(&profile)
-        // The OpenShell policy's revision history (identical saves keep the
-        // current version).
-        if profile.usesOpenShellPolicy || !(PolicyHistory.shared.revisions(in: store.profileDirectory(for: profile)).isEmpty) {
-            PolicyHistory.shared.record(policy: profile.networkPolicy, source: policySource,
-                                        in: store.profileDirectory(for: profile))
-        }
-        // Write the managed home with FAKE credentials, not reals. The editor
-        // save previously called prepareHomeDirectory with NO token plan, so
-        // its git / gh / glab / docker writers fell back to the real secret —
-        // and for a virtiofs workspace that home IS the live `/home/ubuntu`,
-        // so a cosmetic save (rename, opacity…) left a real token in the
-        // guest until a later credential-affecting edit happened to rewrite
-        // the fakes. Build the same per-session plan the launch/refresh paths
-        // use so the editor can only ever write fakes. (The plan is
-        // deterministic in (real value, install salt); a not-yet-running
-        // profile gets re-seeded with the same fakes on its next boot.)
-        let editSalt = mitmEngine?.fakeTokenSalt ?? Data(repeating: 0, count: 32)
-        let editPlan = sessionTokenPlan(for: profile, salt: editSalt)
-        try store.prepareHomeDirectory(for: profile, terminalDefaults: terminalDefaults,
-                                       tokenPlan: editPlan)
-        let agentDir = store.profileDirectory(for: profile)
-            .appendingPathComponent("agent", isDirectory: true)
-        if generateSSH {
-            // Agent dir is host-only — never mounted into the VM. The private
-            // seed lives here; the public key gets a courtesy copy into the
-            // VM's ~/.ssh for reference.
-            let pub = try makeSSHKey(in: agentDir)
-            profile.sshPublicKey = pub
-            try store.save(profile)
-        } else if editing == nil,
-                  profile.sshPublicKey != nil,
-                  !FileManager.default.fileExists(atPath:
-                    agentDir.appendingPathComponent("id_ed25519.raw").path) {
-            // New profile that inherited the default public key from the
-            // preferences template — copy the matching private seed in so the
-            // in-process ssh-agent has something to load.
-            try DefaultSSHKey.copy(to: agentDir)
-        }
-        profiles = store.loadAll()
-        refreshSidebar()
-        reconcileBootLaunchAgent()   // a saved bootAtStartup change may flip the plist
-        // The privateMode toggle and enrollment-gated streaming flag both flow
-        // off `profiles`; resync the running session toolbars now so a flip from
-        // public → private (or back) doesn't wait for the next launch.
-        refreshStreamingState()
-        // The stay-signed-in persistence setting only applies at browser
-        // boot (WorkspaceBrowserController captures it at creation) —
-        // recreate this workspace's browser now so the flip takes effect
-        // immediately instead of on the next teardown. Runs after the
-        // `profiles` refresh above so the new controller reads the saved
-        // value.
-        if let original = editing, original.browserDisabled != profile.browserDisabled {
-            // Turned off: the running browser goes and the agents' browser
-            // streams are dropped, so they reconnect to a server that
-            // refuses. Turned on: the pane and the tools come back.
-            unifiedWindow?.browserSettingChanged(for: profile.id)
-            browserMCPBridges[profile.id]?.browserSettingChanged()
-        } else if let original = editing, original.browserBootSettingsDiffer(from: profile) {
-            unifiedWindow?.rebootBrowser(for: profile.id)
-        }
-    }
-
-    /// The workspace's browser is turned off (`Profile.browserDisabled`).
-    /// An unknown workspace counts as off: the browser MCP server refuses.
-    func browserDisabled(_ id: Profile.ID) -> Bool {
-        profiles.first { $0.id == id }?.browserDisabled ?? true
-    }
-
     // MARK: - Headless profile create / edit / export (control socket)
 
     /// Create (`idOrName == nil`) or update a workspace from a JSON document
@@ -12334,145 +12044,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                     terminalDefaults: terminalDefaults, window: nil,
                                     sandbox: session.sandbox)
         }
-    }
-
-    func automationUpsertProfile(idOrName: String?, doc rawDoc: [String: Any]) -> [String: Any] {
-        // Drop transport-only markers before decoding. `generateSSH` is a
-        // control flag (not a Profile field): when set, the host mints a fresh
-        // ed25519 key in the profile's agent dir — host-side, exactly like the
-        // GUI's "Generate SSH key". The private seed never enters the VM.
-        var doc = rawDoc
-        doc.removeValue(forKey: "_secretsRedacted")
-        let generateSSH = (rawDoc["generateSSH"] as? Bool) == true
-        doc.removeValue(forKey: "generateSSH")
-        // `_commentsIfStill`: the notes an implicit dashboard save started
-        // from. Other notes stored since (settings) win: its `comments` is
-        // dropped here, where the check and the write are one step.
-        let commentsIfStill = rawDoc["_commentsIfStill"] as? String
-        doc.removeValue(forKey: "_commentsIfStill")
-        var commentsSuperseded = false
-
-        let profile: Profile
-        let editing: Profile?
-
-        if let idOrName {
-            // ---- Update: full-document replace of a workspace's non-secret
-            // fields, preserving stored secrets the caller didn't re-supply.
-            guard let existing = profileByNameOrID(idOrName) else {
-                return ["ok": false, "error": "Workspace not found: \(idOrName)"]
-            }
-            commentsSuperseded = Self.dropSupersededComments(&doc, stored: existing.comments, ifStill: commentsIfStill)
-            // A partial document (only the fields to change) is overlaid on
-            // the stored workspace; a full one replaces every field it names.
-            var incoming: Profile
-            switch ProfileDocument.merge(doc, over: existing) {
-            case .success(let p): incoming = p
-            case .failure(let e): return ["ok": false, "error": e.message]
-            }
-            // Server-owned identity — never trust the client's copies.
-            incoming.id = existing.id
-            incoming.createdAt = existing.createdAt
-            incoming.lastUsedAt = existing.lastUsedAt
-
-            // Shared-folder edits are incompatible with a suspended VM (same
-            // reasoning as the GUI's discard alert). Headless can't prompt, so
-            // refuse rather than silently discard the snapshot.
-            if existing.folderPaths != incoming.folderPaths {
-                let stateURL = store.profileDirectory(for: existing)
-                    .appendingPathComponent("vm.state")
-                if FileManager.default.fileExists(atPath: stateURL.path) {
-                    return ["ok": false, "error":
-                        "Shared folders changed but this workspace has a suspended VM. "
-                        + "Stop it first (`vm kill \(existing.name)`), then edit folders."]
-                }
-            }
-
-            // Secret preservation: a document round-tripped through describe/
-            // export comes back with blank secrets. Harvest the existing set +
-            // whatever the caller actually typed, overlay the latter on the
-            // former, and re-apply — so untouched secrets survive.
-            var existingCopy = existing
-            let existingSecrets = ProfileSecrets.extract(stripping: &existingCopy)
-            var incomingCopy = incoming
-            let incomingSecrets = ProfileSecrets.extract(stripping: &incomingCopy)
-            var merged = existingSecrets
-            merged.overlay(with: incomingSecrets)
-            merged.apply(to: &incoming)
-            // Minted credentials are the VM's, never the document's: a copy
-            // round-tripped while the VM minted one would drop it (and its
-            // secret), and the next boot would sign its key as the workspace.
-            incoming.mintedCredentials = existing.mintedCredentials
-
-            // Kube contexts are part of this full-document replace: honor the
-            // caller's exact set so removing one in the (redacted) editor sticks.
-            // overlay/apply above already restored each redacted entry's stored
-            // secret and kept existing entries by id; here we drop any context the
-            // caller's document omitted. An absent `kubeconfigs` key means "don't
-            // touch" (partial callers stay safe) — only an explicitly-sent array
-            // is authoritative.
-            if let sentKube = rawDoc["kubeconfigs"] as? [[String: Any]] {
-                let keep = Set(sentKube.compactMap { ($0["id"] as? String).flatMap { UUID(uuidString: $0) } })
-                incoming.kubeconfigs.removeAll { !keep.contains($0.id) }
-            }
-
-            profile = incoming
-            editing = existing
-        } else {
-            // ---- Create: seed from the preferences template (so a new
-            // workspace inherits the user's defaults + default OAuth tokens),
-            // then overlay the caller's fields at the document level so
-            // unspecified keys keep their template value.
-            let name = (doc["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !name.isEmpty else { return ["ok": false, "error": "A workspace name is required."] }
-            let minted = store.newProfileFromTemplate(name: name)
-            var created: Profile
-            switch ProfileDocument.merge(doc, over: minted) {
-            case .success(let p): created = p
-            case .failure(let e): return ["ok": false, "error": e.message]
-            }
-            // Force server-owned identity regardless of what the doc carried.
-            created.id = minted.id
-            created.createdAt = minted.createdAt
-            created.lastUsedAt = nil
-            profile = created
-            editing = nil
-        }
-
-        // An OpenShell policy that doesn't validate would fail closed on the
-        // next session; refuse it here like the GUI's disabled Save.
-        if profile.usesOpenShellPolicy {
-            do { _ = try OpenShellPolicy.parse(profile.networkPolicy) } catch {
-                return ["ok": false, "error": "Invalid OpenShell policy: \(error)"]
-            }
-            if let r = OpenShellGovernance.shared.check(policyYAML: profile.networkPolicy,
-                                                        providerRules: profile.openShellProviderRules),
-               !r.passed {
-                return ["ok": false, "error": "OpenShell policy is outside the organization boundary: \(r.summary)"]
-            }
-        }
-
-        var toSave = profile
-        do {
-            try persistEditedProfile(&toSave, editing: editing, generateSSH: generateSSH, policySource: "api")
-        } catch {
-            var r: [String: Any] = ["ok": false, "error": error.localizedDescription]
-            // The notes it dropped are still the ones that won: a client that
-            // read only "failed" reopened its stale draft.
-            if commentsSuperseded, let editing { r["commentsSuperseded"] = true; r["comments"] = editing.comments }
-            return r
-        }
-
-        // Push host-side cosmetic + live-swap updates into a running session,
-        // matching the GUI (minus the restart prompt, which needs a window).
-        if editing != nil { applyLiveEditToRunningSession(toSave) }
-
-        var result = automationProfileDescribe(toSave.id.uuidString) ?? ["id": toSave.id.uuidString]
-        result["ok"] = true
-        if commentsSuperseded { result["commentsSuperseded"] = true }
-        // Surface the freshly-minted public key so the caller can show it for
-        // pasting into GitHub etc. (public, not a secret).
-        if generateSSH, let pub = toSave.sshPublicKey, !pub.isEmpty { result["sshPublicKey"] = pub }
-        return result
     }
 
     /// Full-fidelity profile export for the `kubectl edit`-style round-trip
@@ -12859,65 +12430,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return changes
     }
 
-    /// True if an edit touches anything the live refresh re-emits: env
-    /// vars, guardrail policy, or any credential (which moves the token
-    /// swap map and/or the api_key.env / proxy.env content). Cosmetic
-    /// edits (name, color, opacity) return false so the guest doesn't
-    /// print a spurious "environment refreshed" line.
-    private func sessionRefreshAffectingChange(from old: Profile, to new: Profile) -> Bool {
-        old.environmentVariables != new.environmentVariables
-            || old.guardrails != new.guardrails
-            // The egress firewall (`egressRules`) is NOT here: it has its own
-            // live path (applyLiveFirewall, run before this guard), so a rule
-            // edit / toggle doesn't re-emit the guest env or print a spurious
-            // "environment refreshed" line. An OpenShell policy and its
-            // providers are: they also carry credentials and the guest
-            // sandbox's policy.
-            || old.networkPolicy != new.networkPolicy
-            || old.openShellProviders != new.openShellProviders
-            || old.supplyChain != new.supplyChain
-            || old.promptInjection != new.promptInjection
-            || old.pii != new.pii
-            || old.httpDatabases != new.httpDatabases
-            || old.tool != new.tool
-            || old.authMode != new.authMode
-            || old.apiKey != new.apiKey
-            || old.additionalTools != new.additionalTools
-            || old.manualTokens != new.manualTokens
-            || old.gitHTTPSCredentials != new.gitHTTPSCredentials
-            || old.digitalOceanToken != new.digitalOceanToken
-            || old.linearToken != new.linearToken
-            || old.twilioCredential != new.twilioCredential
-            || old.dockerRegistries != new.dockerRegistries
-            || old.awsCredentials != new.awsCredentials
-            || old.kubeconfigs != new.kubeconfigs
-            || old.mcpServers != new.mcpServers
-            || old.gitUserName != new.gitUserName
-            || old.gitUserEmail != new.gitUserEmail
-            // `.local` agents carry the REAL model name in their env/config
-            // files, so a model or engine change must re-emit them (the proxy
-            // remaps the retired name for already-running agents).
-            || old.activeModelID != new.activeModelID
-            || old.modelRouting != new.modelRouting
-            || old.localEngineURL != new.localEngineURL
-            || old.localEngineAPIKey != new.localEngineAPIKey
-            // A workspace's own model settings (or dropping them to inherit the
-            // global ones) change what the overlay stages for every agent.
-            || old.modelOverride != new.modelOverride
-            || old.claudeGatewayBaseURL != new.claudeGatewayBaseURL
-            || old.claudeGatewayModels != new.claudeGatewayModels
-            // Approval-gate toggles flip a credential's consentCredentialID in the
-            // token map, so the live refresh must re-emit it.
-            || old.apiKeyRequiresApproval != new.apiKeyRequiresApproval
-            || old.digitalOceanTokenRequiresApproval != new.digitalOceanTokenRequiresApproval
-            || old.linearTokenRequiresApproval != new.linearTokenRequiresApproval
-            // Toggling transparent interception re-emits the meta-share so the
-            // guest re-sources a consistent proxy env for the new mode (see the
-            // applyInterceptDisabled call in applyLiveSessionRefresh).
-            || old.disableTransparentProxy != new.disableTransparentProxy
-            || old.strictCredentials != new.strictCredentials
-    }
-
     /// Apply env-var / credential / guardrail edits to a running session
     /// in place — no reboot. Three live surfaces are refreshed:
     ///
@@ -13034,7 +12546,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             applyLiveFirewall(for: new, sandbox: sandbox)
         }
 
-        guard sessionRefreshAffectingChange(from: old, to: new) else { return }
+        guard Profile.sessionRefreshAffectingChange(from: old, to: new) else { return }
         pushLiveCredentials(for: new, terminalDefaults: terminalDefaults, sandbox: sandbox)
     }
 
@@ -14154,11 +13666,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     ensureBrowser: { [weak self] in self?.unifiedWindow?.ensureBrowserForMCP(pid) },
                     disabled: { [weak self] in self?.browserDisabled(pid) ?? true })
                 self.browserMCPBridges[pid] =
-                    BrowserMCPVsockBridge(socketDevice: dev, server: mcpServer)
+                    BrowserMCPVsockBridge(socketDevice: dev, server: mcpServer, profileID: pid)
                 // Coding-board MCP listener (vsock 5831): typed task tools
                 // for board runs (plan, subtasks, hand-to-review).
                 self.taskMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: TaskBoardMCPServer(
                         profileID: pid,
                         store: { [weak self] in self?.codingTaskStore },
@@ -14168,7 +13680,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // workspace's OWN automations — the bridge is per machine,
                 // so the scope is the VM the call came from, not an argument.
                 self.automationMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: AutomationMCPServer(
                         profileID: pid,
                         store: { [weak self] in self?.scheduledAutomationStore },
@@ -14185,7 +13697,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // clusters and container registries this workspace may use,
                 // with the docs to use them; agents can create new ones.
                 self.kubeMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: KubeMCPServer(
                         profileID: pid,
                         store: { [weak self] in self?.kubeClusterStore },
@@ -14195,7 +13707,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // to another agent's session and hears back; the caller is
                 // the session bound to the tmux window the shim announces.
                 self.delegationMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: DelegationMCPServer(
                         profileID: pid,
                         sessions: { [weak self] in self?.agentSessionStore },
@@ -14204,7 +13716,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // Switchboard MCP listener (vsock 5836): only the Switchboard's
                 // tab is launched with its shim, and only it is answered.
                 self.switchboardMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: SwitchboardMCPServer(
                         profileID: pid,
                         engine: { [weak self] in self?.switchboardEngine }),
@@ -15214,89 +14726,28 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
-    /// Subfolder names of a directory inside a home.img (home-relative
-    /// path, "/" for the home). Pure file IO — run detached.
+    /// Subfolder names of a directory inside a home.img (HomeImageReader).
     nonisolated static func ext4Folders(imagePath: String, path: String) -> [String]? {
-        guard let vol = try? Ext4Volume(path: imagePath),
-              let dirIno = try? vol.resolve(path),
-              let entries = try? vol.listDir(dirIno) else { return nil }
-        var names: [String] = []
-        for e in entries where e.name != "." && e.name != ".." && !e.name.hasPrefix(".") {
-            if e.isDir || ((try? vol.inode(e.ino))?.isDir ?? false) { names.append(e.name) }
-        }
-        return names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        HomeImageReader.folders(imagePath: imagePath, path: path)
     }
 
-    /// Locate + read the newest session transcript for a task inside a
-    /// home.img: candidate project dirs are any `*-<slug>` (worktree
-    /// sessions) plus the Claude-encoded cwd (plain-tab sessions); the
-    /// newest `.jsonl` by inode mtime wins. Pure file IO — run detached.
     /// Claude conversation `id`'s transcript in the home image, whichever
-    /// project folder holds it.
+    /// project folder holds it (HomeImageReader).
     nonisolated static func ext4Transcript(imagePath: String, conversationID id: String) -> String? {
-        guard let r = ext4TranscriptData(imagePath: imagePath, conversationID: id,
-                                         limit: TaskTranscriptArchive.fullReadCap)
-        else { return nil }
-        return String(decoding: r.data, as: UTF8.self)
+        HomeImageReader.claudeTranscript(imagePath: imagePath, conversationID: id)
     }
 
     /// Claude conversation `id`'s transcript in the home image: its first
-    /// `limit` bytes, exact, and the file's whole size. nil when absent or
-    /// empty. (The capped archive read continues the pinned file past
-    /// `fullReadCap` this way when the workspace is off.)
+    /// `limit` bytes and the file's whole size (HomeImageReader).
     nonisolated static func ext4TranscriptData(imagePath: String, conversationID id: String,
                                                limit: Int) -> (data: Data, size: UInt64)? {
-        guard AgentSessionLocator.isConversationUUID(id),
-              let vol = try? Ext4Volume(path: imagePath),
-              let projIno = try? vol.resolve("/.claude/projects"),
-              let entries = try? vol.listDir(projIno) else { return nil }
-        for entry in entries where entry.name != "." && entry.name != ".." {
-            guard let dirInode = try? vol.inode(entry.ino), dirInode.isDir,
-                  let files = try? vol.listDir(entry.ino),
-                  let f = files.first(where: { $0.name == id + ".jsonl" }),
-                  let ino = try? vol.inode(f.ino), ino.isRegular,
-                  let data = try? vol.readData(ino, limit: limit), !data.isEmpty else { continue }
-            return (Data(data.prefix(limit)), ino.size)
-        }
-        return nil
+        HomeImageReader.claudeTranscriptData(imagePath: imagePath, conversationID: id, limit: limit)
     }
 
+    /// A task's newest Claude transcript inside a home.img (HomeImageReader).
     nonisolated static func ext4Transcript(imagePath: String, slug: String,
                                            guestCwd: String) -> String? {
-        guard slug.allSatisfy({ $0.isLowercase || $0.isNumber || $0 == "-" }),
-              !slug.isEmpty,
-              let vol = try? Ext4Volume(path: imagePath) else { return nil }
-        // home.img is mounted at /home/ubuntu → in-image paths are
-        // home-relative.
-        guard let projIno = try? vol.resolve("/.claude/projects"),
-              let entries = try? vol.listDir(projIno) else { return nil }
-        var cwd = guestCwd
-        while cwd.count > 1 && cwd.hasSuffix("/") { cwd = String(cwd.dropLast()) }
-        let enc1 = cwd.replacingOccurrences(of: "/", with: "-")
-        let enc2 = cwd.replacingOccurrences(of: ".", with: "-")
-            .replacingOccurrences(of: "/", with: "-")
-        var newest: (mtime: UInt32, data: [UInt8])?
-        for entry in entries {
-            let name = entry.name
-            guard name != "." && name != "..",
-                  name.hasSuffix("-\(slug)") || name == enc1 || name == enc2,
-                  let dirInode = try? vol.inode(entry.ino), dirInode.isDir,
-                  let files = try? vol.listDir(entry.ino) else { continue }
-            for f in files where f.name.hasSuffix(".jsonl") {
-                guard let ino = try? vol.inode(f.ino), ino.isRegular else { continue }
-                // i_mtime: LE32 at 0x10 of the raw inode record.
-                let r = ino.raw
-                guard r.count >= 0x14 else { continue }
-                let mtime = UInt32(r[0x10]) | (UInt32(r[0x11]) << 8)
-                    | (UInt32(r[0x12]) << 16) | (UInt32(r[0x13]) << 24)
-                if newest == nil || mtime > newest!.mtime,
-                   let data = try? vol.readData(ino, limit: 25_000_000) {
-                    newest = (mtime, data)
-                }
-            }
-        }
-        guard let newest, !newest.data.isEmpty else { return nil }
-        return String(decoding: Data(newest.data.prefix(25_000_000)), as: UTF8.self)
+        HomeImageReader.claudeTranscript(imagePath: imagePath, slug: slug, guestCwd: guestCwd)
     }
 
     /// Tail of the live Claude transcript for a task's planning session.
@@ -15628,23 +15079,27 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// in the slug), by the tab's marker cwd otherwise. No tab roster
     /// needed for the slug path — it works for detached sessions and
     /// clones alike.
+    /// Whether a transcript was kept.
+    @discardableResult
     func pullAutomationTranscript(profileID: Profile.ID, branch: String, runID: UUID,
-                                  tool: Profile.Tool = .claude) async {
+                                  tool: Profile.Tool = .claude) async -> Bool {
         // Slug validity (branchSlug(for:at:) plus the guest's -N suffix) is
         // checked by taskTranscriptCommand — nil means nothing to splice.
         guard let cmd = CodingTaskEngine.taskTranscriptCommand(branch: branch,
                                                                agent: tool)
-        else { return }
+        else { return false }
         do {
             let out = try await guestExec(profileID: profileID, command: cmd, timeout: 60)
             guard !out.isEmpty else {
                 BACDebug.log("automation", "no transcript found in guest for \(branch)")
-                return
+                return false
             }
             try AutomationRunArchive.saveTranscript(Data(out.utf8), runID: runID)
             BACDebug.log("automation", "transcript for \(branch) archived (\(out.count) bytes)")
+            return true
         } catch {
             BACDebug.log("automation", "transcript pull for \(branch) failed: \(error)")
+            return false
         }
     }
 
@@ -15826,15 +15281,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         sendCommand("docker-attach \(containerID) \(safe)", in: pane)
     }
 
-    /// Conservative charset for ids/names interpolated into a guest shell line.
-    private static let dockerIDAllowed = CharacterSet(charactersIn:
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.:@")
-
-    private func sanitizedDockerID(_ raw: String) -> String? {
-        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, t.unicodeScalars.allSatisfy(Self.dockerIDAllowed.contains) else { return nil }
-        return t
-    }
+    private func sanitizedDockerID(_ raw: String) -> String? { DockerGuestVerbs.sanitizedID(raw) }
 
     func requestDockerStart(containerID: String, in pane: SessionPane) {
         guard let id = sanitizedDockerID(containerID) else { return }
@@ -15855,19 +15302,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         sendCommand("docker-logs \(id)", in: pane)
     }
 
-    /// docker's volume-name rule: [a-zA-Z0-9][a-zA-Z0-9_.-]* — stricter than
-    /// `dockerIDAllowed` because create takes a user-typed name.
-    private static let volumeNameFirst = CharacterSet(charactersIn:
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
-    private static let volumeNameRest = volumeNameFirst.union(.init(charactersIn: "_.-"))
-
-    static func sanitizedVolumeName(_ raw: String) -> String? {
-        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = t.unicodeScalars.first, Self.volumeNameFirst.contains(first),
-              t.unicodeScalars.allSatisfy(Self.volumeNameRest.contains)
-        else { return nil }
-        return t
-    }
+    static func sanitizedVolumeName(_ raw: String) -> String? { DockerGuestVerbs.sanitizedVolumeName(raw) }
 
     func requestDockerVolumeCreate(name: String, in pane: SessionPane) {
         guard let n = Self.sanitizedVolumeName(name) else { return }
@@ -15888,20 +15323,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         sendCommand("docker-binfmt-off", in: pane)
     }
 
-    /// User-supplied fields for the "new container" dialog.
-    struct DockerRunSpec {
-        var image: String
-        var name: String = ""
-        var ports: [String] = []     // "8080:80"
-        var env: [String] = []       // "KEY=val"
-        var volumes: [String] = []   // "/host:/container"
-        /// Pass the workspace's whole environment (API tokens, etc.) through.
-        var inheritEnv: Bool = false
-        /// Pass just the HTTP(S) proxy vars (covered by inheritEnv when set).
-        var inheritProxy: Bool = false
-        /// Run with a TTY (-it) in a fresh tmux tab instead of detached (-d).
-        var interactive: Bool = false
-    }
+    typealias DockerRunSpec = DockerGuestVerbs.RunSpec
 
     /// Launch a new container. The whole `docker run -d …` command is assembled
     /// HERE with POSIX single-quoting of every user field, then run on the guest
@@ -15912,50 +15334,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         sendCommand(verb, in: pane)
     }
 
-    /// Assemble the `docker-run …` outbox verb for a run spec (shared by the
-    /// local dashboard and the fat-client `/vms/{id}/docker` route). nil when
-    /// the image is missing.
-    static func dockerRunVerb(spec: DockerRunSpec) -> String? {
-        let image = spec.image.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !image.isEmpty else { return nil }
-        func q(_ s: String) -> String {
-            "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        }
-        var cmd = spec.interactive ? "docker run -it" : "docker run -d"
-        // For interactive runs we need a known container name so the guest can
-        // tag the tmux tab and the sidebar can nest it under its container —
-        // generate one when the user didn't supply it.
-        var name = spec.name.trimmingCharacters(in: .whitespaces)
-        if spec.interactive && name.isEmpty {
-            name = "bromure-" + UUID().uuidString.prefix(6).lowercased()
-        }
-        if !name.isEmpty {
-            cmd += " --name \(q(name))"
-        }
-        for p in spec.ports where !p.trimmingCharacters(in: .whitespaces).isEmpty {
-            cmd += " -p \(q(p.trimmingCharacters(in: .whitespaces)))"
-        }
-        for e in spec.env where !e.trimmingCharacters(in: .whitespaces).isEmpty {
-            cmd += " -e \(q(e.trimmingCharacters(in: .whitespaces)))"
-        }
-        for v in spec.volumes where !v.trimmingCharacters(in: .whitespaces).isEmpty {
-            cmd += " -v \(q(v.trimmingCharacters(in: .whitespaces)))"
-        }
-        cmd += " \(q(image))"
-        cmd = cmd.replacingOccurrences(of: "\n", with: " ")
-        // The guest builds the --env-file by sourcing ONLY the host-injected env
-        // files on the metadata share (tokens from api_key.env, proxy from
-        // proxy.env) — not the whole shell environment — then runs this command
-        // backgrounded so it can't wedge the command loop.
-        let mode = spec.inheritEnv
-            ? (spec.inheritProxy ? "both" : "env")
-            : (spec.inheritProxy ? "proxy" : "none")
-        // <mode> <interactive 0|1> <tag> <image> <command>. <tag> is the
-        // container name interactive tabs nest under ("-" otherwise); <image> is
-        // the bare ref the guest pre-pulls (with progress) for detached runs.
-        let tag = (spec.interactive && !name.isEmpty) ? name : "-"
-        return "docker-run \(mode) \(spec.interactive ? "1" : "0") \(tag) \(image) \(cmd)"
-    }
+    static func dockerRunVerb(spec: DockerRunSpec) -> String? { DockerGuestVerbs.runVerb(spec: spec) }
 
     /// Toggle the guest's expensive dashboard polling (CPU/mem + images) by
     /// creating/removing the `.docker-watch` marker in the outbox. Called when a
@@ -16011,48 +15390,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard let id = resolveRunningSessionID(idOrName), runningSessions[id] != nil else {
             return ["ok": false, "error": "VM not running: \(idOrName)"]
         }
-        let action = (doc["action"] as? String) ?? ""
-        switch action {
-        case "start", "stop", "remove", "logs":
-            guard let cid = sanitizedDockerID(doc["container"] as? String ?? "") else {
-                return ["ok": false, "error": "bad container id"]
-            }
-            sendGuestCommand("docker-\(action) \(cid)", profileID: id)
-        case "attach":
-            guard let cid = sanitizedDockerID(doc["container"] as? String ?? "") else {
-                return ["ok": false, "error": "bad container id"]
-            }
-            let allowed = CharacterSet(charactersIn:
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.")
-            let shell = (doc["shell"] as? String ?? "sh").trimmingCharacters(in: .whitespaces)
-            let safe = !shell.isEmpty && shell.unicodeScalars.allSatisfy(allowed.contains) ? shell : "sh"
-            sendGuestCommand("docker-attach \(cid) \(safe)", profileID: id)
-        case "binfmt":
-            sendGuestCommand("docker-binfmt", profileID: id)
-        case "binfmt-off":
-            sendGuestCommand("docker-binfmt-off", profileID: id)
-        case "volume-create", "volume-remove":
-            guard let name = Self.sanitizedVolumeName(doc["volume"] as? String ?? "") else {
-                return ["ok": false, "error": "bad volume name"]
-            }
-            sendGuestCommand("docker-\(action) \(name)", profileID: id)
-        case "run":
-            var spec = DockerRunSpec(image: doc["image"] as? String ?? "")
-            spec.name = doc["name"] as? String ?? ""
-            spec.ports = doc["ports"] as? [String] ?? []
-            spec.env = doc["env"] as? [String] ?? []
-            spec.volumes = doc["volumes"] as? [String] ?? []
-            spec.inheritEnv = doc["inheritEnv"] as? Bool ?? false
-            spec.inheritProxy = doc["inheritProxy"] as? Bool ?? false
-            spec.interactive = doc["interactive"] as? Bool ?? false
-            guard let verb = Self.dockerRunVerb(spec: spec) else {
-                return ["ok": false, "error": "missing image"]
-            }
-            sendGuestCommand(verb, profileID: id)
-        case "watch":
-            setDockerWatch((doc["on"] as? Bool) ?? false, profileID: id)
-        default:
-            return ["ok": false, "error": "unknown docker action: \(action)"]
+        switch DockerGuestVerbs.automationAction(doc) {
+        case .send(let verb): sendGuestCommand(verb, profileID: id)
+        case .watch(let on): setDockerWatch(on, profileID: id)
+        case .refused(let error): return ["ok": false, "error": error]
         }
         return ["ok": true]
     }
@@ -16953,56 +16294,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 Task.detached {
                     // Only a workspace whose spec is active has a sentry dir.
                     let dir = meta?.appendingPathComponent("sentry", isDirectory: true)
-                    // A waiting guest gives up after ~45 s; a transient failure
-                    // (offline, a failed download) is retried within that,
-                    // and each success is staged at once.
-                    let deadline = Date().addingTimeInterval(waiting ? SentryModuleStore.guestWait : 0)
-                    let short = String(pid.uuidString.prefix(8))
-                    // Each kernel on its own, in parallel, staged (or marked
-                    // unavailable) the moment ITS answer is in: the guest
-                    // reports the running kernel first and then every
-                    // installed one, and a slow download for another kernel
-                    // must not hold back the one it's waiting for.
-                    @Sendable func settle(_ kernel: String, attempt: Int) async -> Bool {
-                        let f = await store.ensureOutcome(kernel: kernel, hash: hash)
-                        if let f, attempt == 0, waiting || kernel == kernels.first {
-                            SentryModuleStore.log("\(short): \(kernel): \(f.reason)")
-                        }
-                        if let dir, FileManager.default.fileExists(atPath: dir.path) {
-                            if let f, f.definitive {
-                                // A guest waiting for a module none will come
-                                // for stops at once, with the host's reason —
-                                // only then: a transient failure leaves it waiting.
-                                store.markUnavailable([kernel: f.reason], in: dir)
-                            } else if f == nil, !store.stage(kernels: [kernel], hash: hash, into: dir).isEmpty {
-                                SentryModuleStore.log("\(short): staged \(kernel) into the running VM\(waiting ? " (the guest is waiting)" : "")")
-                            }
-                        }
-                        return f.map { !$0.definitive } ?? false     // retry?
-                    }
-                    var pending = kernels
-                    var attempt = 0
-                    while !pending.isEmpty {
-                        let round = attempt
-                        pending = await withTaskGroup(of: (String, Bool).self) { group in
-                            for kernel in pending { group.addTask { (kernel, await settle(kernel, attempt: round)) } }
-                            var retry: [String] = []
-                            for await (kernel, again) in group where again { retry.append(kernel) }
-                            return retry
-                        }
-                        attempt += 1
-                        guard !pending.isEmpty, Date().addingTimeInterval(SentryModuleStore.retryInterval) < deadline else { break }
-                        try? await Task.sleep(nanoseconds: UInt64(SentryModuleStore.retryInterval * 1e9))
-                    }
+                    await store.settle(profileID: pid, kernels: kernels, waiting: waiting, hash: hash, sentryDir: dir)
                 }
             }
         }
         let prefetch = profiles.filter { $0.effectiveKernelSentry != .off }
             .map { store.knownKernels(for: $0.id) }.flatMap { $0 }
-        Task.detached {
-            await store.refreshCatalog(hash)
-            for kernel in Set(prefetch) { _ = await store.ensure(kernel: kernel, hash: hash) }
-        }
+        Task.detached { await store.prefetch(prefetch, hash: hash) }
     }
 
     @MainActor
@@ -17010,6 +16308,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard mode == .quarantine, let session = runningSessions[pid] else { return }
         let sandbox = session.sandbox
         sandbox.setNetworkQuarantined(true)
+        // Every other host channel that reaches the network too: the proxy
+        // (its open connections cut), the SSH agent, the MCP servers, the
+        // browser, the model bridge, the AWS credentials.
+        WorkspaceQuarantine.shared.set(true, for: pid)
         FileHandle.standardError.write(Data("[watchdog] quarantined \(session.profile.name)\n".utf8))
         Task { @MainActor in
             if let vm = sandbox.vm, vm.canPause { try? await vm.pause() }
@@ -17042,18 +16344,22 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 choice = await PendingPromptBroker.shared.askAsync(
                     profileID: pid, title: title, message: info, buttons: buttons, fallback: 1, timeout: 180)
             }
+            // The VM the answer is about now: a relaunch (a guest reboot)
+            // while the prompt was up replaced the one captured at the trip.
+            let current = self.runningSessions[pid]?.sandbox ?? sandbox
             switch choice {
             case 2:
-                sandbox.setNetworkQuarantined(false)
+                current.setNetworkQuarantined(false)
+                WorkspaceQuarantine.shared.set(false, for: pid)
                 AgentWatchdog.shared.release(profileID: pid)
-                if let vm = sandbox.vm, vm.state == .paused, (try? await vm.resume()) != nil { sandbox.signalClockResync() }
+                if let vm = current.vm, vm.state == .paused, (try? await vm.resume()) != nil { current.signalClockResync() }
             case 1:
-                if let vm = sandbox.vm, vm.state == .paused, (try? await vm.resume()) != nil { sandbox.signalClockResync() }
+                if let vm = current.vm, vm.state == .paused, (try? await vm.resume()) != nil { current.signalClockResync() }
             default:
                 // A forced stop (the guest is paused and untrusted, so no clean
                 // poweroff) fires no delegate callback: finish the teardown here,
                 // or the session stays listed as running with no VM behind it.
-                if let vm = sandbox.vm { await Self.forceStop(vm) }
+                if let vm = current.vm { await Self.forceStop(vm) }
                 handleSessionStopped(profileID: pid)
             }
         }
@@ -17141,6 +16447,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             Task { @MainActor in
                 guard let self,
                       Self.eventIsForCurrent(sandbox, current: self.runningSessions[pid]?.sandbox) else { return }
+                // A quarantined workspace opens nothing on the host.
+                if WorkspaceQuarantine.shared.refusesURLOpen(url, for: pid) { return }
                 // If this is an OAuth login URL whose redirect_uri points at a
                 // guest loopback port, stand up a forwarder so the host
                 // browser's callback reaches the in-VM CLI before we open it
@@ -17553,6 +16861,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func handleSessionStopped(profileID: Profile.ID) {
         guard let session = runningSessions[profileID] else { return }   // already handled
+        // A quarantine ends with its session.
+        WorkspaceQuarantine.shared.set(false, for: profileID)
         // The boot-failure cycle (if any) dies with the session. A queued
         // remedy only survives on the reboot-relaunch path, which never
         // reaches here.
@@ -17995,7 +17305,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 let tab = TabsModel.Tab(label: $0.label, index: $0.index, containerID: $0.containerID,
                                         cwd: $0.cwd, worktreeBranch: $0.worktreeBranch,
                                         parentBranch: $0.parentBranch, rootRepo: $0.rootRepo,
-                                        display: $0.display, repoRoot: $0.repoRoot)
+                                        display: $0.display, repoRoot: $0.repoRoot,
+                                        windowID: $0.windowID)
                 // What the hooks reported while no window was attached.
                 tab.agentStatus = session.agentStatus[$0.index] ?? .done
                 return tab
@@ -18007,6 +17318,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             pane.model.tabs = [TabsModel.Tab(label: "shell")]
             pane.model.activeIndex = 0
         }
+        // Attached mid in-place reboot: the cached tabs may be the previous
+        // tmux server's. The pane follows the reboot like one that saw it
+        // start (not live until the new server reports; the reboot's end
+        // clears both flags).
+        if session.rebootRequested { pane.rebootRequested = true }
         // Restore display state from the registry.
         pane.model.ipAddress = session.lastIP
         pane.model.fusionConfigurable = fusionConfigurable(profile)
@@ -18341,6 +17657,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                             "[ac] home-seed staging (reboot) failed: \(error)\n".utf8))
                     }
                 }
+                // The new switch port exists once configured: a quarantined
+                // workspace's is cut before the VM runs a cycle on it.
+                if WorkspaceQuarantine.shared.contains(profile.id) { sandbox.setNetworkQuarantined(true) }
                 try await sandbox.start()
             } catch {
                 self.showError(error, message:
@@ -18348,6 +17667,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 win.host?.paneRequestsClose(win)
                 return
             }
+            // A guest reboot gets a new switch port: a quarantined workspace's
+            // stays cut (only Release opens it, as before the reboot).
+            if WorkspaceQuarantine.shared.contains(profile.id) { sandbox.setNetworkQuarantined(true) }
             // `prepare()` above CoW-clones a fresh disk from base.img when
             // there isn't one — which is exactly what a Reset System Disk
             // remedy sets up. Re-stamp the recorded base version like
@@ -18395,11 +17717,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     ensureBrowser: { [weak self] in self?.unifiedWindow?.ensureBrowserForMCP(pid) },
                     disabled: { [weak self] in self?.browserDisabled(pid) ?? true })
                 self.browserMCPBridges[pid] =
-                    BrowserMCPVsockBridge(socketDevice: dev, server: mcpServer)
+                    BrowserMCPVsockBridge(socketDevice: dev, server: mcpServer, profileID: pid)
                 // Coding-board MCP listener (vsock 5831): typed task tools
                 // for board runs (plan, subtasks, hand-to-review).
                 self.taskMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: TaskBoardMCPServer(
                         profileID: pid,
                         store: { [weak self] in self?.codingTaskStore },
@@ -18409,7 +17731,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // workspace's OWN automations — the bridge is per machine,
                 // so the scope is the VM the call came from, not an argument.
                 self.automationMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: AutomationMCPServer(
                         profileID: pid,
                         store: { [weak self] in self?.scheduledAutomationStore },
@@ -18426,7 +17748,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // clusters and container registries this workspace may use,
                 // with the docs to use them; agents can create new ones.
                 self.kubeMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: KubeMCPServer(
                         profileID: pid,
                         store: { [weak self] in self?.kubeClusterStore },
@@ -18435,7 +17757,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // Delegation MCP listener (vsock 5835) — see the matching
                 // block on the warm-boot path.
                 self.delegationMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: DelegationMCPServer(
                         profileID: pid,
                         sessions: { [weak self] in self?.agentSessionStore },
@@ -18443,7 +17765,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     port: SessionDisk.delegationMCPVsockPort)
                 // Switchboard MCP listener (vsock 5836) — see the warm-boot path.
                 self.switchboardMCPBridges[pid] = TaskMCPVsockBridge(
-                    socketDevice: dev,
+                    socketDevice: dev, profileID: pid,
                     server: SwitchboardMCPServer(
                         profileID: pid,
                         engine: { [weak self] in self?.switchboardEngine }),
@@ -18731,7 +18053,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard FileManager.default.fileExists(atPath: path) else {
             throw fail(String(format: NSLocalizedString("No agent socket at %@.", comment: ""), path))
         }
-        return HostAgentClient(socketPath: path, timeout: 10).identities().compactMap { ident in
+        return HostAgentClient(socketPath: path, timeout: 10, hostAgent: true).identities().compactMap { ident in
             // The blob opens with the key type as an ssh-string.
             guard ident.blob.count > 4 else { return nil }
             let n = ident.blob.prefix(4).reduce(0) { $0 << 8 | Int($1) }
@@ -18954,7 +18276,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// it; an OpenSSH-format public key is written to `id_ed25519.pub`
     /// for display + paste-into-GitHub. **No private key file** is
     /// produced — there's literally no plaintext form to leak.
-    private func makeSSHKey(in dir: URL) throws -> String {
+    func makeSSHKey(in dir: URL) throws -> String {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: NSNumber(value: 0o700)])
@@ -19022,7 +18344,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// shared subscription credential is registered, and register the minted
     /// bogus `ANTHROPIC_API_KEY` so the proxy recognizes it. Use this instead
     /// of calling `profile.makeTokenPlan` directly at session-launch sites.
-    private func sessionTokenPlan(for profile: Profile, salt: Data) -> SessionTokenPlan {
+    func sessionTokenPlan(for profile: Profile, salt: Data) -> SessionTokenPlan {
         let available = mitmEngine?.claudeSubscriptionStore.hasCredential(for: profile.id) ?? false
         var plan = profile.makeTokenPlan(salt: salt, claudeSubscriptionAvailable: available)
         if let bogus = plan.claudeSubscriptionBogusKey {
@@ -19115,46 +18437,15 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted])
     }
 
-    /// Grok subscription mode: write a bogus `~/.grok/auth.json` into the
-    /// profile's (host-side, pre-boot) home dir so the guest runs Grok without
-    /// logging in. The bogus token carries a far-future `expires_at` so the
-    /// guest never refreshes; the host owns refresh and the proxy swaps the
-    /// bogus Bearer for the live one on cli-chat-proxy.grok.com.
+    /// Grok subscription mode: the guest's `~/.grok/auth.json` stand-in
+    /// (SubscriptionStandInFiles.seedGrok), in the profile's host-side home.
     /// `homeRoot`: see seedCodexAuthFile.
     func seedGrokAuthFile(for profile: Profile, homeRoot: URL? = nil) {
         guard let engine = mitmEngine,
               profile.allToolSpecs.contains(where: { $0.tool == .grok && $0.authMode == .subscription }),
-              let real = engine.grokSubscriptionStore.record(for: profile.id) else { return }
-        // JWT-shaped stand-ins (real claims, far-future exp, Bromure-marked
-        // signature) — the proxy recognises them by that mark even after an
-        // app restart emptied its registry.
-        let standIn = GrokStandIn.mint(real, profileID: profile.id)
-        let bogusAccess = standIn.access, bogusRefresh = standIn.refresh
-        engine.grokSubscriptionStore.registerBogusKey(bogusAccess, for: profile.id)
-
-        // Rebuild grok's scope entry from the captured template (which carries
-        // the account-specific fields grok's strict serde requires —
-        // auth_mode, team_name, subscription_tier, …) and inject bogus secrets.
-        // `expires_at` must be an RFC 3339 STRING (serde rejects a bare epoch
-        // integer, making the file unreadable). Push it ~10y out.
-        let farFuture = ISO8601DateFormatter().string(
-            from: Date().addingTimeInterval(10 * 365 * 24 * 3600))
-        var entry: [String: Any] = (real.templateJSON.flatMap {
-            (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
-        }) ?? [:]
-        entry["key"] = bogusAccess
-        entry["refresh_token"] = bogusRefresh
-        entry["expires_at"] = farFuture
-        let doc: [String: Any] = [real.scopeKey: entry]
-        let dir = (homeRoot ?? store.homeDirectory(for: profile))
-            .appendingPathComponent(".grok", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("auth.json")
-        if let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted]) {
-            try? data.write(to: url, options: .atomic)
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: url.path)
-        }
+              engine.grokSubscriptionStore.record(for: profile.id) != nil else { return }
+        SubscriptionStandInFiles.seedGrok(store: engine.grokSubscriptionStore, profileID: profile.id,
+                                          homeRoot: homeRoot ?? store.homeDirectory(for: profile))
     }
 
     /// Kimi subscription mode: write a bogus
@@ -19243,59 +18534,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     func seedKimiAuthFile(for profile: Profile, homeRoot: URL? = nil) {
         guard let engine = mitmEngine,
               profile.allToolSpecs.contains(where: { $0.tool == .kimi && $0.authMode == .subscription }),
-              let real = engine.kimiSubscriptionStore.record(for: profile.id) else { return }
-        // Derived through the shared helper so the proxy's bearer swap AND its
-        // answer to a guest refresh (KimiRefreshAnswer) see the same strings.
-        let bogusAccess = KimiStandIn.access(realAccess: real.accessToken, profileID: profile.id)
-        let bogusRefresh = KimiStandIn.refresh(realRefresh: real.refreshToken, profileID: profile.id)
-        engine.kimiSubscriptionStore.registerBogusKey(bogusAccess, for: profile.id)
-
-        // Rebuild the credentials entry from the captured template (scope /
-        // token_type / expires_in as the server issued them) and inject the
-        // bogus secrets. `expires_at` is unix SECONDS in kimi's wire format
-        // (see packages/oauth types.ts) — push it ~10y out.
-        let farFuture = Date().addingTimeInterval(10 * 365 * 24 * 3600).timeIntervalSince1970
-        var entry: [String: Any] = (real.templateJSON.flatMap {
-            (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
-        }) ?? ["scope": "", "token_type": "Bearer", "expires_in": 3600]
-        entry["access_token"] = bogusAccess
-        entry["refresh_token"] = bogusRefresh
-        entry["expires_at"] = Int(farFuture)
-        // The captured template carries the SERVER's short `expires_in` (900s).
-        // kimi's refresh threshold is `expiresAt − now < max(300, expiresIn/2)`,
-        // which the far-future expires_at already clears — but keep the two
-        // fields consistent so nothing reads the token as short-lived.
-        entry["expires_in"] = Int(KimiStandIn.lifetime)
-
-        let kimiHome = (homeRoot ?? store.homeDirectory(for: profile))
-            .appendingPathComponent(".kimi-code", isDirectory: true)
-        let credDir = kimiHome.appendingPathComponent("credentials", isDirectory: true)
-        try? FileManager.default.createDirectory(at: credDir, withIntermediateDirectories: true)
-        try? FileManager.default.setAttributes(
-            [.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: credDir.path)
-        let url = credDir.appendingPathComponent("\(real.credentialName).json")
-        if let data = try? JSONSerialization.data(withJSONObject: entry, options: [.prettyPrinted]) {
-            try? data.write(to: url, options: .atomic)
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: url.path)
-        }
-        // The managed provider + model list `/login` wrote in the registration
-        // VM. Create-if-missing: the guest's own config.toml (and the marker
-        // block the .bashrc appends) owns the file from then on.
-        if let toml = real.configTOML, Self.kimiConfigIsProvisioned(toml) {
-            let cfg = kimiHome.appendingPathComponent("config.toml")
-            // Write when missing — OR when what's there has no managed
-            // provider: the guest's hooks merge creates a hooks-only
-            // config.toml on first boot, and a re-registration (e.g. after
-            // the switch to the .ai region) must land its provider block
-            // even though a file exists. The hooks block is re-merged by
-            // the guest on every shell (marker-guarded), so overwriting
-            // loses nothing Bromure doesn't put back.
-            let existing = (try? String(contentsOf: cfg, encoding: .utf8)) ?? ""
-            if existing.isEmpty || !Self.kimiConfigIsProvisioned(existing) {
-                try? toml.write(to: cfg, atomically: true, encoding: .utf8)
-            }
-        }
+              engine.kimiSubscriptionStore.record(for: profile.id) != nil else { return }
+        SubscriptionStandInFiles.seedKimi(store: engine.kimiSubscriptionStore, profileID: profile.id,
+                                          homeRoot: homeRoot ?? store.homeDirectory(for: profile))
     }
 
     /// Pull `chatgpt_account_id` out of a Codex id-token JWT (best effort).

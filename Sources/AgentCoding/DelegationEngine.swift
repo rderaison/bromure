@@ -154,16 +154,25 @@ final class DelegationEngine {
     /// The connected Bromure Agent Hosts (see AgentHostLink).
     var agentHostLinks: @MainActor () -> [AgentHostLink] = { [] }
     var sessions: DelegationSessions { DelegationSessions(local: localSessions, hosts: agentHostLinks()) }
-    private weak var delegate: ACAppDelegate?
+    private weak var delegate: (any AgentSessionHost)?
 
     /// Scans a text crossing between agents; a non-nil return is the snippet
     /// that tripped the detector and the message is withheld. Injected so
     /// the tests run without the model.
-    var scan: @MainActor (String) async -> String? = { text in
+    var scan: @MainActor (String) async -> String? = { text in await DelegationEngine.classifierScan(text) }
+
+    /// The on-device prompt-injection classifier's verdict on `text`. Where
+    /// the ONNX runtime isn't (the Linux server), nothing is withheld here:
+    /// the host sets `scan` to its own screen.
+    static func classifierScan(_ text: String) async -> String? {
+#if canImport(OnnxRuntimeBindings)
         let t0 = Date()
         let hit = await PromptInjectionClassifier.shared.detect(spans: [(id: nil, content: text)])
         BACDebug.log("delegation", "scan \(text.count) chars took=\(BACDebug.ms(t0))")
         return hit
+#else
+        return nil
+#endif
     }
     /// Every message, delivered or withheld, goes to the Security Timeline
     /// (and the cloud audit for enrolled installs).
@@ -225,7 +234,7 @@ final class DelegationEngine {
     /// A child may delegate in turn, this deep.
     static let maxDepth = 3
     /// Open delegations one session may have at once.
-    static let maxOpenChildren = 8
+    static let maxOpenChildren = 64
     static let defaultWait: TimeInterval = 50
     /// A blocking call (wait, request, ask) returns by this, empty-handed
     /// if nothing came, for the agent to call again: MCP clients give up
@@ -259,7 +268,7 @@ final class DelegationEngine {
     private var ticker: Task<Void, Never>?
 
     init(store: DelegationStore, sessions: AgentSessionStore,
-         sessionEngine: AgentSessionEngine, delegate: ACAppDelegate?) {
+         sessionEngine: AgentSessionEngine, delegate: (any AgentSessionHost)?) {
         self.store = store
         self.localSessions = sessions
         self.sessionEngine = sessionEngine
@@ -308,13 +317,13 @@ final class DelegationEngine {
 
     func guestExec(profileID: UUID, command: String, timeout: Int = 30) async throws -> String {
         if let h = sessions.host(for: profileID) { return try await h.hostExec(command, timeout: timeout) }
-        guard let delegate else { throw ACAppDelegate.GuestExecError.connectionFailed }
+        guard let delegate else { throw GuestExecError.connectionFailed }
         return try await delegate.guestExec(profileID: profileID, command: command, timeout: timeout)
     }
 
     func guestFileOp(profileID: UUID, op: [String: Any], timeout: Int = 30) async throws -> [String: Any] {
         if let h = sessions.host(for: profileID) { return try await h.hostFileOp(op, timeout: timeout) }
-        guard let delegate else { throw ACAppDelegate.GuestExecError.connectionFailed }
+        guard let delegate else { throw GuestExecError.connectionFailed }
         return try await delegate.guestFileOp(profileID: profileID, op: op, timeout: timeout)
     }
 
@@ -1756,6 +1765,9 @@ final class DelegationEngine {
         // and is never typed in or resumed for.
         guard !items.isEmpty, let s = sessions.session(sessionID), delegate != nil, !s.isDeleted, !s.isArchived
         else { return }
+        // A quarantined workspace hears nothing (results of what it sent
+        // elsewhere included): its notices wait on the record for a Release.
+        if WorkspaceQuarantine.shared.contains(s.profileID) { return }
         // About to be put away (a delegate over while its Mac was away, back
         // now): never resumed or typed into first.
         if store.delegations.contains(where: { $0.childSessionID == sessionID && $0.retireWhenBack == true }) { return }
@@ -1763,7 +1775,7 @@ final class DelegationEngine {
         let lines = items.map { d, m in
             m.to == .parent ? DelegationNotice.toParent(m, in: d) : DelegationNotice.toChild(m, in: d)
         }
-        let line = lines.count == 1 ? lines[0] : lines.joined(separator: DelegationNoticeRow.joiner)
+        let line = lines.count == 1 ? lines[0] : lines.joined(separator: DelegationNotice.joiner)
         func markNoticed() {
             store.markNoticed(items.map { $0.1.id })
             // A request the line carried whole is read: no read_inbox needed,
@@ -1803,10 +1815,20 @@ final class DelegationEngine {
             let t0 = Date()
             // Guarded: an Enter into a menu or dialog open in the tab would
             // answer it. Held, the notice stays owed and a later tick retries.
-            let out = (try? await self.guestExec(
-                profileID: s.profileID,
-                command: CodingTaskEngine.guardedTypeCommand(
-                    target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line), timeout: 20)) ?? ""
+            // An attached Sidecar types it itself (`typeOnMachine`): step by
+            // step over its exec is too slow on Windows for the 20 s exec.
+            let target = AgentSessionEngine.paneTarget(s) ?? .index(w)
+            var agentTarget = target
+            agentTarget.foreground = .agent
+            let out: String
+            if let delegate = self.delegate,
+               case .output(let typed) = await delegate.typeOnMachine(profileID: s.profileID, target: agentTarget, text: line) {
+                out = typed ?? ""
+            } else {
+                out = (try? await self.guestExec(
+                    profileID: s.profileID,
+                    command: CodingTaskEngine.guardedTypeCommand(target: target, text: line), timeout: 20)) ?? ""
+            }
             typingNotice.remove(sessionID)
             if let r = PaneTypeGuard.refusal(in: out) {
                 // Not its agent's tab (any more): nothing typed, still owed.
@@ -1847,7 +1869,7 @@ final class DelegationEngine {
         guard let w = s.windowIndex else { return nil }
         if let h = sessions.host(for: s.profileID) { return h.hostTabStatus(window: w) }
         guard let delegate else { return nil }
-        return delegate.pane(for: s.profileID)?.model.tabs.first { $0.index == w }?.agentStatus
+        return delegate.tabsModel(for: s.profileID)?.tabs.first { $0.index == w }?.agentStatus
     }
 
     /// Sessions the host still owes a notice — a first one, or a repeat

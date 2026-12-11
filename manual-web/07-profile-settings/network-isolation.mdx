@@ -27,11 +27,11 @@ All network-isolation settings apply to an open window after a restart.
 
 By default a profile uses the connection mode set in [Network](../08-app-settings/network.mdx): NAT (the VM shares your Mac's connection behind a private address) or bridged (the VM appears on your network as a separate device). Use this setting to put different profiles on different networks — for example a profile bridged to a lab Ethernet adapter while the others stay on NAT.
 
-Bromure keeps one VM booted in advance with the app-wide network mode, which is why new windows open almost instantly. A profile whose **Network Interface** differs from the app-wide mode gets a VM booted on demand with the right network, so its windows take a few seconds longer to open.
+Bromure Web Browser keeps one VM booted in advance with the app-wide network mode, which is why new windows open almost instantly. A profile whose **Network Interface** differs from the app-wide mode gets a VM booted on demand with the right network, so its windows take a few seconds longer to open.
 
 ## Isolate from Local Network
 
-With isolation on, the VM can still reach the internet, its gateway and its DNS servers, but every packet addressed to your local network or to another private address range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, and link-local `169.254.0.0/16`) is dropped. The profile's sessions also can't reach other Bromure VMs.
+With isolation on, the VM can still reach the internet, its gateway and its DNS servers, but every packet addressed to your local network or to another private address range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, and link-local `169.254.0.0/16`) is dropped. The profile's sessions also can't reach other Bromure Web Browser VMs.
 
 Use it for profiles that open untrusted links, so a malicious page can't probe your router, printers or internal services.
 

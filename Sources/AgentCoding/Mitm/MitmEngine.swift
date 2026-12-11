@@ -91,14 +91,7 @@ public final class MitmEngine {
     /// decide whether to record + capture bodies. Lock-protected
     /// (rather than @MainActor) because the proxy hot path runs on
     /// a detached Task — `MainActor.assumeIsolated` would trap there.
-    public struct SessionTrace: Sendable {
-        public let sessionID: UUID
-        public let level: TraceLevel
-        public init(sessionID: UUID, level: TraceLevel) {
-            self.sessionID = sessionID
-            self.level = level
-        }
-    }
+    public typealias SessionTrace = TraceSession
     private let sessionTraceLock = NSLock()
     nonisolated(unsafe) private var sessionTraces: [UUID: SessionTrace] = [:]
 
@@ -138,6 +131,22 @@ public final class MitmEngine {
         if prior != config.egressPolicy { EgressReportDeduper.shared.reset(profileID: profileID) }
         EgressConnectionRegistry.shared.applyPolicy(profileID: profileID, policy: config.egressPolicy)
     }
+    // Brokered Postgres / MySQL servers per workspace (the database proxy),
+    // and the sessions open under them.
+    nonisolated let wireRegistry = WireSessionRegistry()
+
+    /// Set the workspace's brokered database servers, and have the switch
+    /// divert their ports to the proxy. Open sessions whose credential
+    /// changed or went are cut (see `WireSessionRegistry.setRoutes`).
+    public nonisolated func setWireDatabases(_ routes: [WireDatabaseRoute], for profileID: UUID) {
+        wireRegistry.setRoutes(routes, for: profileID)
+        VMNetSwitch.shared.setProfileInterceptPorts(
+            Set(routes.map { UInt16(truncatingIfNeeded: $0.port) }), for: profileID)
+    }
+    public nonisolated func wireDatabases(for profileID: UUID) -> [WireDatabaseRoute] {
+        wireRegistry.routes(for: profileID)
+    }
+
     public nonisolated func guardrailsConfig(for profileID: UUID) -> GuardrailsConfig? {
         guardrailsLock.lock(); defer { guardrailsLock.unlock() }
         return guardrailsConfigs[profileID]
@@ -517,6 +526,9 @@ public final class MitmEngine {
         // Off the cooperative pool: the connection blocks on its sockets.
         MitmTasks.spawn { [weak self] in
             guard let self else { close(appFD); return }
+            // A quarantined workspace's flows go nowhere (a passthrough splice
+            // included; one open when it starts is cut by its own registration).
+            if WorkspaceQuarantine.shared.contains(profileID) { close(appFD); return }
 
             // A frame the guest addressed to loopback / link-local reaches
             // the switch only if it was forged; never dial the Mac's own.
@@ -534,6 +546,26 @@ public final class MitmEngine {
                 identity = await BinaryIdentityService.shared.identity(
                     profileID: profileID, sport: UInt16(truncatingIfNeeded: srcPort),
                     dst: destIP, dport: UInt16(truncatingIfNeeded: destPort))
+            }
+
+            // A brokered Postgres / MySQL server: the database proxy signs in
+            // with the real password. Decided before any peek — both
+            // protocols would stall or misread behind a TLS ClientHello peek.
+            let dbRoutes = self.wireDatabases(for: profileID).filter { $0.port == destPort }
+            if !dbRoutes.isEmpty {
+                let matched = WireDatabaseRoute.matching(
+                    dbRoutes, destIP: destIP, destPort: destPort,
+                    snoopedNames: VMNetSwitch.shared.hostnames(forIP: destIP),
+                    resolve: { host, port in UpstreamPinning.resolve(host, port: port).map { "\($0)" } })
+                if matched.isEmpty {
+                    // Another server on a database port: as before the proxy
+                    // existed, it goes out untouched.
+                    MitmPassthrough.splice(appFD: appFD, destIP: destIP, destPort: destPort)
+                } else {
+                    await DBWireProxy(context: self.wireProxyContext(profileID: profileID, identity: identity),
+                                      routes: matched).run(appFD: appFD)
+                }
+                return
             }
 
             // Plain HTTP (:80) — no TLS. Peek the Host header to identify the
@@ -590,7 +622,7 @@ public final class MitmEngine {
                     }
                 }
                 if shouldSplice {
-                    MitmPassthrough.splice(appFD: appFD, destIP: destIP, destPort: destPort)
+                    MitmPassthrough.splice(appFD: appFD, destIP: destIP, destPort: destPort, profileID: profileID)
                 } else {
                     await self.makeConnection(fd: appFD, profileID: profileID, identity: identity)
                         .runTransparentHTTP(host: host, port: destPort)
@@ -666,7 +698,7 @@ public final class MitmEngine {
                         "[firewall] ✗ deny uninspectable tcp \(destIP):\(destPort) — strict credentials (\(profileID.uuidString.prefix(8)))")
                     close(appFD); return
                 }
-                MitmPassthrough.splice(appFD: appFD, destIP: destIP, destPort: destPort)
+                MitmPassthrough.splice(appFD: appFD, destIP: destIP, destPort: destPort, profileID: profileID)
                 return
             }
 
@@ -796,9 +828,15 @@ public final class MitmEngine {
                                   poller: ExecCredentialPoller, swapper: TokenSwapper) {
         // Each registry swapped in one locked step: a handshake on the
         // proxy's queue never sees the workspace cleared mid-rebuild.
-        identities.replaceAll(mat.clientIdentities.map {
-            (host: $0.host, entry: .init(identity: $0.identity, consentCredentialID: $0.consentCredentialID,
-                                         consentDisplayName: $0.consentDisplayName))
+        // Each imported client certificate made into its SecIdentity here,
+        // once per apply (launch and live refresh alike); one that doesn't
+        // convert is left out, as the materializer used to leave it out.
+        identities.replaceAll(mat.clientIdentities.compactMap { spec in
+            guard let identity = KubeconfigMaterializer.makeSecIdentity(certPEM: spec.certPEM, keyPEM: spec.keyPEM) else {
+                return nil
+            }
+            return (host: spec.host, entry: .init(identity: identity, consentCredentialID: spec.consentCredentialID,
+                                                  consentDisplayName: spec.consentDisplayName))
         }, for: profileID)
         clusterCAs.replaceAll(mat.clusterCAs.map { (pem: $0.caPEM, host: $0.host) }, for: profileID)
         // Unchanged contexts keep their poller (no second run of the same
@@ -811,6 +849,7 @@ public final class MitmEngine {
         // Kill this workspace's signing oracle along with its key maps.
         terminateSSHAgent(for: profileID)
         clearGuardrailsConfig(for: profileID)
+        setWireDatabases([], for: profileID)
         clearSupplyChainPolicy(for: profileID)
         clearFusionEngaged(for: profileID)
         clearRouting(for: profileID)
@@ -898,7 +937,7 @@ private final class ListenerHolder {
             profileID: profileID, sshAgent: sshAgent)
         self.awsDelegate = AWSCredsListenerDelegate(
             profileID: profileID, awsCreds: awsCreds)
-        self.inferenceDelegate = InferenceListenerDelegate()
+        self.inferenceDelegate = InferenceListenerDelegate(profileID: profileID)
 
         self.httpListener = VZVirtioSocketListener()
         self.httpListener.delegate = httpDelegate
@@ -1043,3 +1082,5 @@ private final class AWSCredsListenerDelegate: NSObject, VZVirtioSocketListenerDe
         return true
     }
 }
+
+extension MitmEngine: GuardrailsConfigSource {}

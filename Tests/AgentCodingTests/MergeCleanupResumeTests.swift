@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Regression (CWE-362): after a merge, the session's checkout was removed
 /// two seconds later whatever happened meanwhile. A resume in that window
@@ -23,6 +27,10 @@ struct MergeCleanupResumeTests {
     }
 
     private func settle() async { try? await Task.sleep(nanoseconds: 150_000_000) }
+    /// Waits (up to 5 s) for `done`: a fixed sleep is too short under load.
+    private func until(_ done: () -> Bool) async {
+        for _ in 0..<1000 where !done() { try? await Task.sleep(nanoseconds: 5_000_000) }
+    }
 
     @Test("left alone, the checkout goes and the session is archived")
     func untouched() async {
@@ -72,15 +80,16 @@ struct MergeCleanupResumeTests {
         let calls = Calls()
         engine.scheduleCheckoutCleanup(s.id, root: "/w/repo", branch: "wt/b", afterNanoseconds: 1_000_000) { _ in
             calls.removes += 1
-            try? await Task.sleep(nanoseconds: 80_000_000)
+            // Long enough to be caught running on a loaded machine.
+            try? await Task.sleep(nanoseconds: 500_000_000)
             return true
         }
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        await until { engine.checkoutCleanups[s.id]?.removing == true }
         #expect(engine.checkoutCleanups[s.id]?.removing == true)
         engine.resume(s.id)
         #expect(store.session(s.id)?.lastError != nil)
         #expect(store.session(s.id)?.isLaunching == false)
-        await settle()
+        await until { store.session(s.id)?.folderMissing == true }
         #expect(calls.removes == 1)
         #expect(store.session(s.id)?.folderMissing == true)
         #expect(store.session(s.id)?.isArchived == true)

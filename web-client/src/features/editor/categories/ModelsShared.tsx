@@ -252,7 +252,7 @@ export function useSignIn(ctx: EditorCtxValue) {
     const name = SIGNIN_NAME[p] ?? PROVIDER_NAME[p];
     setAsk({
       title: `Register with ${name} on ${hostName}?`,
-      message: `${name} opens a temporary, isolated VM on the remote Mac with no access to its workspaces or saved secrets. The sign-in page opens in YOUR browser here; the credentials are captured and stored on the remote, then the VM is deleted.`,
+      message: `${name} opens a temporary, isolated VM on the server with no access to its workspaces or saved secrets. The sign-in page opens in YOUR browser here; the credentials are captured and stored on the remote, then the VM is deleted.`,
       ok: 'Continue',
       onOK: async () => {
         try {

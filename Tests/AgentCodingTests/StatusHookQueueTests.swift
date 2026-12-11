@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Regression (E2E 26.2/26.3): each tab reports through one status file,
 /// collected by the host about every half second. A report written before
@@ -52,19 +56,23 @@ struct StatusHookQueueTests {
         func pending(_ s: String) throws { try s.write(to: status, atomically: true, encoding: .utf8) }
     }
 
+    /// What the stand-in host collected (set on its queue, read after the
+    /// semaphore: a class, as Swift 6 wants for a capture that's mutated).
+    final class Seen: @unchecked Sendable { var value: String? }
+
     @Test("a done the host hasn't collected yet is delivered before the next report")
     func doneThenNotification() throws {
         let h = try Hook(); defer { try? FileManager.default.removeItem(at: h.root) }
         try h.pending("done\n")
         // The host collects it a moment later, as its poll does.
         let collected = DispatchSemaphore(value: 0)
-        var seen: String?
+        let seen = Seen()
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
-            seen = h.read(); try? FileManager.default.removeItem(at: h.status); collected.signal()
+            seen.value = h.read(); try? FileManager.default.removeItem(at: h.status); collected.signal()
         }
         let took = try h.run("needsInput")
         collected.wait()
-        #expect(seen?.hasPrefix("done") == true)
+        #expect(seen.value?.hasPrefix("done") == true)
         #expect(h.read()?.hasPrefix("needsInput") == true)
         #expect(took >= 0.3)
     }
@@ -124,7 +132,7 @@ struct StatusHookQueueTests {
 
     @Test("the host no longer asks the guest for a done's branch by window index")
     func noLateLookup() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let ac = try String(contentsOf: root.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
         let fn = try #require(ac.range(of: "private func finishAgentTurn("))

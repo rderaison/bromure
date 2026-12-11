@@ -206,18 +206,17 @@ public final class BACEventEmitter: @unchecked Sendable {
         // Local Security Timeline — ALWAYS, before either gate below. It's an
         // on-device view of what the engines did on the user's own machine,
         // independent of the enrolled-only, cloud-bound telemetry.
-        #if os(macOS)
         // Tell the agent its action was refused by policy (on by default
         // under an OpenShell policy), so it asks instead of routing around.
         // FIRST: the note races the agent's own PostToolUse hook, so it
-        // mustn't wait behind the timeline's main-actor record.
+        // mustn't wait behind the timeline's main-actor record. On every
+        // platform: the Linux server's agents are told the same way.
         PolicySteering.shared.observe(profileID: profileID, eventType: eventType, eventData: eventData)
-        #endif
         await SecurityTimeline.shared.record(profileID: profileID,
                                              eventType: eventType, eventData: eventData)
-        #if os(macOS)
         // OpenShell policy advisor: every firewall denial is evidence for the
-        // agent (`/v1/denials`) and may become a drafted proposal.
+        // agent (`/v1/denials`) and may become a drafted proposal. On every
+        // platform: the Linux server's advisor answers the same agents.
         if eventType == "egress.firewall", case .string(let action)? = eventData["action"], action == "deny" {
             func s(_ k: String) -> String? { if case .string(let v)? = eventData[k] { return v }; return nil }
             var port = 0
@@ -227,6 +226,7 @@ public final class BACEventEmitter: @unchecked Sendable {
                 port: port, method: s("method"), path: s("path"), reason: s("reason") ?? "no matching network policy",
                 ip: s("ip") ?? s("dst_ip"), exe: s("exe"))
         }
+        #if os(macOS)
         // Network lineage: every host decision about a flow (switch L4, MITM
         // L7, binary identity) joins the flow the sentry reports.
         // An event without an action decides nothing (never a guessed allow).
@@ -240,8 +240,10 @@ public final class BACEventEmitter: @unchecked Sendable {
                 profileID: profileID, proto: s("proto") ?? "tcp", dst: dst, dport: port,
                 action: action, layer: layer, reason: s("reason"), host: s("host"))
         }
+        #endif
         // The agent watchdog judges the session as a whole (off by default).
         AgentWatchdog.shared.observe(profileID: profileID, eventType: eventType, eventData: eventData)
+        #if os(macOS) || BROMURE_LINUX
         // OCSF JSONL export (SIEM) — local like the timeline; off by default.
         if OCSFExporter.shared.isEnabled {
             let workspace = await MainActor.run { SecurityTimeline.shared.workspaceName(profileID) }

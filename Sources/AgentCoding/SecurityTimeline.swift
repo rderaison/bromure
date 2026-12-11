@@ -1,5 +1,10 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same API off Apple platforms
+#endif
+import Observation
 
 /// A live, on-device record of what Bromure's security engines actually did —
 /// every credential swap, firewall verdict, package check, prompt-injection
@@ -1888,6 +1893,18 @@ public final class SecurityTimeline {
             return row(NSLocalizedString("Credential used", comment: "Security Timeline engine"), "SSH key “\(label)”\(knd)",
                        NSLocalizedString("signed", comment: "Security Timeline decision"), .allowed)
 
+        case "credential.db_login":
+            // The database proxy signed in to a Postgres / MySQL server with
+            // the real password on the agent's behalf.
+            let engine = str(d, "engine") ?? "Database"
+            let name = str(d, "name").flatMap { $0.isEmpty ? nil : $0 }
+            let user = str(d, "user") ?? ""
+            let host = str(d, "host") ?? ""
+            let who = user.isEmpty ? host : "\(user)@\(host)"
+            let cond = name.map { "\(engine) “\($0)” (\(who))" } ?? "\(engine) \(who)"
+            return row(NSLocalizedString("Credential used", comment: "Security Timeline engine"), cond,
+                       NSLocalizedString("signed in", comment: "Security Timeline decision"), .allowed)
+
         case "credential.aws_sign":
             let svc = str(d, "service") ?? "aws"
             let method = str(d, "method") ?? ""
@@ -2013,4 +2030,20 @@ public final class SecurityTimeline {
             return nil
         }
     }
+}
+
+// The row counts the Overview's totals and the Timeline both use (the
+// Linux daemon builds this file, not the view).
+extension SecurityTimeline.Event {
+    /// How many identical routine events this coalesced row stands for, when
+    /// more than one (nil otherwise). `count` on a non-coalesced row means
+    /// something else (PII values in one request) and is not a repeat.
+    var repeats: Int? {
+        guard coalesceKey != nil, let n = count, n > 1 else { return nil }
+        return n
+    }
+
+    /// How many occurrences the row counts for in a total: its folded
+    /// denials (guest sandbox), else its coalesced repeats, else one.
+    var occurrences: Int { denials ?? max(1, repeats ?? 1) }
 }

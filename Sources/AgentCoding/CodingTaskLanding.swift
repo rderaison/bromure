@@ -136,7 +136,7 @@ enum LandingReportOutcome: Equatable, Sendable {
     }
 }
 
-#if os(macOS)
+#if os(macOS) || BROMURE_LINUX
 extension CodingTaskEngine {
 
     // MARK: Guest commands and prompts (pure)
@@ -210,25 +210,8 @@ extension CodingTaskEngine {
     nonisolated static func safeRemote(_ remote: String?) -> String? { BranchMergeCommands.safeRemote(remote) }
     nonisolated static func pickRemoteShell(repo: String) -> String { BranchMergeCommands.pickRemoteShell(repo: repo) }
 
-    /// A branch name safe to hand git — Bromure's commands and an agent's
-    /// brief alike: what `git check-ref-format --branch` accepts, and never
-    /// an option. Quoting stops the shell, not git: a parent branch named
-    /// `--upload-pack=./pwn.sh` (HEAD can point at one, and the worktree's
-    /// parent is read from HEAD) ran that program from `git pull --rebase`.
-    nonisolated static func isSafeBranchName(_ s: String) -> Bool {
-        BranchMergeCommands.isSafeBranchName(s)
-    }
 
-    /// The first of these names that isn't a plain branch name, if any.
-    nonisolated static func unsafeBranch(_ names: String?...) -> String? {
-        names.compactMap { $0 }.first { !isSafeBranchName($0) }
-    }
 
-    nonisolated static func unsafeBranchWhy(_ name: String) -> String {
-        String(format: NSLocalizedString(
-            "“%@” isn't a plain branch name — git would read it as an option. Rename the branch, then retry.",
-            comment: "task landing: an option-shaped branch name"), name)
-    }
 
     /// `git remote`'s listing → the remote a landing pushes to.
     nonisolated static func pickRemote(_ listing: String) -> String? {
@@ -959,7 +942,7 @@ extension CodingTaskEngine {
             $0.sessionParkedAt = nil
         }
         if task.delegationID != nil {
-            guard await delegate.taskDispatcher.steerLanding(taskID, text: prompt) else {
+            guard await delegate.dispatcherSteerLanding(taskID, text: prompt) else {
                 let steerError = store.task(taskID)?.lastError
                 // The assignee asked while the steer awaited (the brief did
                 // reach it): its question is on every card — the steer's
@@ -1093,9 +1076,6 @@ extension CodingTaskEngine {
             "Couldn't check that it's pushed to %@ — the workspace didn't answer. The branch is kept. Check it's pushed, then mark it done or retry.",
             comment: "task landing: a pushing landing whose machine couldn't be asked"), remote ?? "the remote")
     }
-
-    /// The verify command's word for a checkout whose status can't be read.
-    nonisolated static let treeUnknownWord = "TREEUNKNOWN"
 
     nonisolated static let statusFailedText = NSLocalizedString(
         "Git can't read the task's checkout without running the repository's own filter program, so Bromure can't tell whether it's clean. Merge it yourself, then mark the task Done.",

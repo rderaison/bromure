@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// "Coding tasks → Merge: 3 issues": a merge from a fat client that did
 /// nothing, a question asked while landing that couldn't be answered from
@@ -132,7 +136,7 @@ struct TaskMergeFollowUpTests {
     func agentdKeepsIgnored() {
         let (root, wt) = repo()
         ignoring(root, wt, "'.env' '__pycache__/'")
-        let agentd = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let agentd = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py").path
         let py = { (setup: String) -> String in
@@ -145,7 +149,7 @@ struct TaskMergeFollowUpTests {
     @Test("the build-litter list is the same in the app and in bromure-agentd",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
     func disposableListsMatch() {
-        let agentd = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let agentd = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py").path
         let py = sh("/usr/bin/python3 -I -c \"import importlib.util, sys; s = importlib.util.spec_from_file_location('a', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); sys.stdout.write(m.IGNORED_DISPOSABLE.pattern)\" '\(agentd)'")
@@ -255,6 +259,7 @@ struct TaskMergeFollowUpTests {
     }
     #endif
 
+    #if !canImport(ACLinux)   // the board's card menu: no board on screen on a Linux server
     @Test("a card's own items go first in its menu, ids by position")
     func menuPrepending() {
         let menu = CardMenuItem.list([.init(title: "A"), .divider, .init(title: "B")])
@@ -262,4 +267,5 @@ struct TaskMergeFollowUpTests {
         #expect(all.map(\.title) == ["Answer…", "", "A", "", "B"])
         #expect(all.map(\.id) == Array(0..<5))
     }
+    #endif
 }

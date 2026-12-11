@@ -4526,3 +4526,15 @@
 "Run the agent on this item without the prompt-injection screen" = "Ejecutar el agente sobre este elemento sin el filtro de inyección de prompts";
 
 "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "El filtro de inyección de prompts lo bloqueó (%@). Su texto viene de fuera, y el agente lo leería como sus instrucciones. Ejecútelo solo si confía en él. Si el texto cambia antes de la ejecución, se vuelve a filtrar.";
+"This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac" = "Esta automatización necesita un espacio de trabajo en una máquina virtual (un clon del espacio de trabajo o una vigilancia de repositorio) y no puede ejecutarse en un Mac con Bromure Sidecar";
+"The Mac isn't connected" = "El Mac no está conectado";
+"Update Bromure Sidecar on %@ to run automations there" = "Actualiza Bromure Sidecar en %@ para ejecutar automatizaciones allí";
+"The Mac refused the run (%d)" = "El Mac rechazó la ejecución (%d)";
+"The Mac didn't answer" = "El Mac no respondió";
+"GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac" = "Los disparadores de GitHub y Linear necesitan un espacio de trabajo en una máquina virtual: Bromure no guarda ningún token de GitHub ni clave de Linear para un Mac con Bromure Sidecar";
+"pick a virtual machine workspace for a GitHub or Linear trigger" = "elige un espacio de trabajo en máquina virtual para un disparador de GitHub o Linear";
+
+/* Chart cards: Claude Code's chart tool (easel) */
+"%d more not shown" = "%d más sin mostrar";
+"%d others" = "%d otros";
+"%d values at or below zero left out" = "%d valores menores o iguales a cero omitidos";

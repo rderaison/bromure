@@ -22,6 +22,7 @@ import { sessionCommand, openSurface } from '../../sidebar/actions';
 import { isArchived } from '../../sidebar/model';
 import { isMod } from '../../../platform';
 import { ScratchTerminalDrawer } from '../../terminal/ScratchTerminalDrawer';
+import { pastedFiles } from './pasteFiles';
 import './chat.css';
 
 // ── Model hook ──────────────────────────────────────────────────────────
@@ -177,8 +178,8 @@ export function ChatComposer({ placeholder, text, setText, onSend, disabled, bus
                 onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
                 onChange={e => setText(e.target.value)}
                 onPaste={e => {
-                  const files = [...e.clipboardData.files];
-                  if (files.length && onFiles) { e.preventDefault(); onFiles(files); }
+                  const files = onFiles && pastedFiles(e.clipboardData);
+                  if (files) { e.preventDefault(); onFiles!(files); }
                 }}
                 onKeyDown={e => {
                   if (onKey?.(e)) return;

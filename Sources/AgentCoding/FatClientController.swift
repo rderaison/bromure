@@ -299,7 +299,14 @@ final class RemoteHostController {
     private var lastUptimes: [Profile.ID: Int] = [:]
     /// Boot dates a second sample agreed with (`bootTime`'s `confirmed`).
     private var bootConfirmed = Set<Profile.ID>()
+    /// Guest links (`guestLinks`) already handled here, by id.
+    private var handledGuestLinks: Set<String> = []
 #if os(macOS)
+    /// Guest links being asked about as sheets, so a later poll can take one
+    /// down when another client handled it (its id in `guestLinksDone`).
+    private var openGuestLinks: [String: (alert: NSAlert, window: NSWindow)] = [:]
+    /// Guest links waiting for room (three asks up, or no window), logged once.
+    private var deferredGuestLinks: Set<String> = []
     /// Decision-prompt ids already surfaced to the user (dedupe across polls).
     private var promptedIDs: Set<String> = []
     /// Decision prompts we're currently showing as sheets, so a later poll can
@@ -716,6 +723,93 @@ final class RemoteHostController {
         UIApplication.shared.open(url)
 #endif
         onRegistrationPageOpened?()
+    }
+
+    /// Pages a workspace's guest opened on a server with no screen of its
+    /// own (a Linux server's `guestLinks`): its user's clients open them
+    /// once the user says so (GuestURLGate.relayedDisposition: a local or
+    /// private host refused, every other page asked about, a sign-in-shaped
+    /// one too -- a real sign-in arrives as `pendingRegistration`). The
+    /// Mac's own sheet: Cancel the default, "Open in Browser" enabled after
+    /// a second, at most 3 waiting, none without a window. Each one handled
+    /// is told back (`/guest-links/<id>/done`), so the user's other clients
+    /// drop it; a sheet comes down only when its link was handled elsewhere
+    /// (`done`), never because the server dropped it (the next one would
+    /// appear under the user's pointer). iOS opens none of them: a Mac asks.
+    private func applyGuestLinks(_ links: [[String: Any]]?, done: [String]) {
+        let rows = links ?? []
+        let current = Set(rows.compactMap { $0["id"] as? String })
+        handledGuestLinks.formIntersection(current)
+#if os(macOS)
+        deferredGuestLinks.formIntersection(current)
+        for id in done {
+            guard let open = openGuestLinks.removeValue(forKey: id) else { continue }
+            open.window.endSheet(open.alert.window, returnCode: .abort)
+        }
+#endif
+        for row in rows {
+            guard let id = row["id"] as? String, !handledGuestLinks.contains(id),
+                  let s = row["url"] as? String, let url = URL(string: s) else { continue }
+            switch GuestURLGate.relayedDisposition(for: url) {
+            case .refuse:
+                handledGuestLinks.insert(id)
+                FatClientLog.log("guest link: refused a page with a local/private host: \(url.host ?? "?")")
+                guestLinkDone(id)
+            case .open, .ask:
+#if os(macOS)
+                // Three asks up, or no window: left waiting (shown once
+                // there's room), not marked handled.
+                guard openGuestLinks.count < 3, let window = promptWindow() else {
+                    if deferredGuestLinks.insert(id).inserted {
+                        FatClientLog.log("guest link: waiting (no window to ask in, or asks pending): \(url.host ?? "?")")
+                    }
+                    continue
+                }
+                handledGuestLinks.insert(id)
+                deferredGuestLinks.remove(id)
+                let alert = ACAppDelegate.guestURLOpenAlert(url, workspace: row["workspace"] as? String)
+                // A click meant for something else can't open it: enabled a
+                // second after the sheet is up (a window already showing a
+                // sheet queues this one behind it).
+                let openButton = alert.buttons.count > 1 ? alert.buttons[1] : nil
+                openButton?.isEnabled = false
+                let shown = ObserverToken()
+                shown.token = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didBecomeKeyNotification, object: alert.window, queue: .main) { _ in
+                    shown.remove()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { openButton?.isEnabled = true }
+                }
+                openGuestLinks[id] = (alert, window)
+                alert.beginSheetModal(for: window) { [weak self] response in
+                    shown.remove()
+                    self?.openGuestLinks[id] = nil
+                    // Taken down: another client handled it.
+                    guard response != .abort else { return }
+                    if response == .alertSecondButtonReturn { NSWorkspace.shared.open(url) }
+                    self?.guestLinkDone(id)
+                }
+#else
+                continue
+#endif
+            }
+        }
+    }
+
+#if os(macOS)
+    /// A notification observer's token, removed once (from the observer's
+    /// own block, or when the sheet ends first). Main queue only.
+    private final class ObserverToken: @unchecked Sendable {
+        var token: NSObjectProtocol?
+        func remove() {
+            if let token { NotificationCenter.default.removeObserver(token) }
+            token = nil
+        }
+    }
+#endif
+
+    /// A guest link handled here: the server drops it for every client.
+    private func guestLinkDone(_ id: String) {
+        send("POST", "/guest-links/\(ControlClient.encodeSegment(id))/done", then: false)
     }
 
     /// Shared-folder paths per running VM (feeds the remote file browser's
@@ -1217,6 +1311,8 @@ final class RemoteHostController {
         applyPendingPrompts((snapshot["pendingPrompts"] as? [[String: Any]]) ?? [])
         applySubscriptions((snapshot["subscriptions"] as? [String: Any]) ?? [:])
         applyPendingRegistration(snapshot["pendingRegistration"] as? [String: Any])
+        applyGuestLinks(snapshot["guestLinks"] as? [[String: Any]],
+                        done: snapshot["guestLinksDone"] as? [String] ?? [])
         applyRegistrationSnapshot(pending: snapshot["pendingRegistration"] as? [String: Any],
                                   ended: snapshot["registrationEnded"] as? [String: Any],
                                   endedList: snapshot["registrationsEnded"] as? [[String: Any]])
@@ -2628,7 +2724,7 @@ final class RemoteHostController {
             try RemoteTransport.client(for: host).request("GET", path)
         }.value
         guard resp.status == 200 else {
-            throw ACAppDelegate.GuestExecError.commandFailed(
+            throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "profile fetch failed")
         }
         return resp.json
@@ -2752,7 +2848,7 @@ final class RemoteHostController {
             try RemoteTransport.client(for: host).request("PUT", path, body: doc)
         }.value
         guard resp.status == 200, (resp.json["ok"] as? Bool) == true else {
-            throw ACAppDelegate.GuestExecError.commandFailed(
+            throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "save failed (HTTP \(resp.status))")
         }
         DispatchQueue.main.async { [weak self] in self?.pollOnce() }
@@ -2778,7 +2874,7 @@ final class RemoteHostController {
             try RemoteTransport.client(for: host).request("GET", "/preferences")
         }.value
         guard resp.status == 200 else {
-            throw ACAppDelegate.GuestExecError.commandFailed(
+            throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "preferences fetch failed")
         }
         return resp.json
@@ -2793,7 +2889,7 @@ final class RemoteHostController {
             try RemoteTransport.client(for: host).request("PUT", "/preferences", body: doc)
         }.value
         guard resp.status == 200, (resp.json["ok"] as? Bool) == true else {
-            throw ACAppDelegate.GuestExecError.commandFailed(
+            throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "save failed (HTTP \(resp.status))")
         }
         return resp.json
@@ -2807,7 +2903,7 @@ final class RemoteHostController {
             try RemoteTransport.client(for: host).request("GET", "/models/settings")
         }.value
         guard resp.status == 200 else {
-            throw ACAppDelegate.GuestExecError.commandFailed(
+            throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "model settings fetch failed")
         }
         let data = try JSONSerialization.data(withJSONObject: resp.json)
@@ -2824,7 +2920,7 @@ final class RemoteHostController {
             try RemoteTransport.client(for: host).request("PUT", "/models/settings", body: doc)
         }.value
         guard resp.status == 200, (resp.json["ok"] as? Bool) == true else {
-            throw ACAppDelegate.GuestExecError.commandFailed(
+            throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "save failed (HTTP \(resp.status))")
         }
         DispatchQueue.main.async { [weak self] in self?.pollOnce() }
@@ -2861,7 +2957,7 @@ final class RemoteHostController {
             try RemoteTransport.client(for: host).request("POST", "/profiles", body: doc)
         }.value
         guard resp.status == 201, (resp.json["ok"] as? Bool) == true else {
-            throw ACAppDelegate.GuestExecError.commandFailed(
+            throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "create failed (HTTP \(resp.status))")
         }
         DispatchQueue.main.async { [weak self] in self?.pollOnce() }
@@ -2966,8 +3062,8 @@ final class RemoteHostController {
     /// roster not mirrored yet) fall through and let the host decide.
     private func checkGuestReachable(_ id: Profile.ID) throws {
         switch listModel.profileRows.first(where: { $0.id == id })?.state {
-        case .off:       throw ACAppDelegate.GuestExecError.vmOff
-        case .suspended: throw ACAppDelegate.GuestExecError.vmSuspended
+        case .off:       throw GuestExecError.vmOff
+        case .suspended: throw GuestExecError.vmSuspended
         case .booting, .running, nil: break
         }
     }
@@ -3014,12 +3110,12 @@ final class RemoteHostController {
                          recvTimeoutSeconds: timeout + 15)
         }.value
         guard resp.status == 200 else {
-            throw ACAppDelegate.GuestExecError.commandFailed(
+            throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "exec failed")
         }
         let exitCode = resp.json["exitCode"] as? Int ?? 1
         guard exitCode == 0 else {
-            throw ACAppDelegate.GuestExecError.commandFailed(
+            throw GuestExecError.commandFailed(
                 exitCode: exitCode, stderr: resp.json["stderr"] as? String ?? "")
         }
         return resp.json["stdout"] as? String ?? ""
@@ -3037,10 +3133,10 @@ final class RemoteHostController {
                          recvTimeoutSeconds: timeout + 5)
         }.value
         if let err = resp.json["error"] as? String {
-            throw ACAppDelegate.GuestExecError.commandFailed(exitCode: 1, stderr: err)
+            throw GuestExecError.commandFailed(exitCode: 1, stderr: err)
         }
         guard resp.status == 200 else {
-            throw ACAppDelegate.GuestExecError.connectionFailed
+            throw GuestExecError.connectionFailed
         }
         return resp.json
     }
@@ -4444,13 +4540,16 @@ final class RemoteHostWindow: NSWindow {
         // File-explorer pane sits between the stage and the browser pane;
         // width toggles 0 ↔ N (⌃⌘E / the toolbar's sidebar.right button).
         fileExplorerModel.execProvider = { [weak self] id, command, timeout in
-            guard let self else { throw ACAppDelegate.GuestExecError.vmNotRunning }
+            guard let self else { throw GuestExecError.vmNotRunning }
             return try await self.controller.guestExec(id, command: command, timeout: timeout)
+        }
+        fileExplorerModel.typeProvider = { [weak self] id, target, text in
+            await self?.controller.typeIntoPane(id, target: target, text: text) ?? .unsupported
         }
         // Drag-out / drop-in over the tunnel's file channel, like the
         // remote file browser window.
         fileExplorerModel.fileOpProvider = { [weak self] id, op in
-            guard let self else { throw ACAppDelegate.GuestExecError.vmNotRunning }
+            guard let self else { throw GuestExecError.vmNotRunning }
             // Unpacking a dropped folder can take a while on a big one.
             let timeout = (op["op"] as? String) == "untar" ? 600 : 30
             return try await self.controller.guestFileOp(id, op: op, timeout: timeout)
@@ -5349,6 +5448,7 @@ final class RemoteHostWindow: NSWindow {
             credentials: { [controller] id in
                 controller.credentials(for: id).map { ($0.github, $0.linear) }
             },
+            sidecarIDs: controller.listModel.machineIDs,
             toolSpecs: { [controller] p in controller.readyToolSpecs(for: p) },
             sources: controller.automationSources,
             listFolders: { [controller] pid, path in await controller.listSessionFolders(profileID: pid, path: path) },
@@ -5680,9 +5780,18 @@ final class RemoteHostWindow: NSWindow {
                 guard case .running? = AgentPaneProbe.parse(probe) else { return false }
                 // By the task's branch, re-checked in the guest at send time:
                 // the index above may be another tab's by then.
-                guard let out = await PaneTypeGuard.runType(target: .task(branch: branch), text: text, exec: {
-                    try? await self.controller.guestExec(profileID, command: $0, timeout: 20)
-                }) else { return false }
+                // Typed by the server itself when it can (one request, and
+                // its attached Sidecars type natively), else step by step.
+                let target = PaneTarget.task(branch: branch)
+                let typed: String?
+                if case .output(let o) = await self.controller.typeIntoPane(profileID, target: target, text: text) {
+                    typed = o
+                } else {
+                    typed = await PaneTypeGuard.runType(target: target, text: text, exec: {
+                        try? await self.controller.guestExec(profileID, command: $0, timeout: 20)
+                    })
+                }
+                guard let out = typed else { return false }
                 // Held (a dialog is up) or failed: not typed.
                 return PaneTypeGuard.typed(in: out)
             },
@@ -7585,7 +7694,7 @@ final class RemoteHostWindow: NSWindow {
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = title
-        if case ACAppDelegate.GuestExecError.commandFailed(_, let stderr) = error {
+        if case GuestExecError.commandFailed(_, let stderr) = error {
             a.informativeText = stderr
         } else {
             a.informativeText = error.localizedDescription

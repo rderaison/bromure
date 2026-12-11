@@ -108,7 +108,7 @@ export function CredentialsPane() {
         <div className="edc-empty">
           <SF name="key.slash" size={22} color="var(--label-secondary)" />
           <div className="edc-empty-title">No credentials yet</div>
-          <Caption style={{ textAlign: 'center' }}>Add an API key, token, or SSH key — or import an env file. Real values stay on your Mac; the VM only ever holds a fake.</Caption>
+          <Caption style={{ textAlign: 'center' }}>Add an API key, token, or SSH key — or import an env file. Real values stay on the server; the VM only ever holds a fake.</Caption>
         </div>
       ) : groups.map(([cat, refs]) => (
         <div key={cat} className="edc-vstack" style={{ gap: 4 }}>
@@ -212,7 +212,7 @@ function OpenShellCredentials() {
     <div className="edc-vstack" style={{ gap: 6 }}>
       <div className="edc-hrow" style={{ gap: 4 }}>
         <span className="ed-headline">OpenShell provider profiles</span>
-        <InfoTip text="Import an OpenShell provider profile to add its credentials to this workspace. Bromure keeps the real values on the Mac, gives the VM stand-ins, and only swaps them in on the profile's endpoints (hosts and paths); the profile's endpoints are added as a rule." />
+        <InfoTip text="Import an OpenShell provider profile to add its credentials to this workspace. Bromure keeps the real values on the server, gives the VM stand-ins, and only swaps them in on the profile's endpoints (hosts and paths); the profile's endpoints are added as a rule." />
       </div>
       {providers.map(a => (
         <div key={a.id} className="edc-hrow">
@@ -228,7 +228,7 @@ function OpenShellCredentials() {
         </div>
       ))}
       <Button variant="borderless" icon="plus" disabled
-              title="Attaching a provider profile parses its YAML on the Mac editor; not available in this client yet.">Attach provider profile…</Button>
+              title="Attaching a provider profile parses its YAML in the Mac app's editor; not available in this client yet.">Attach provider profile…</Button>
       <div className="ed-divider" style={{ margin: '2px 0' }} />
       <div className="edc-vstack" style={{ gap: 2 }}>
         <div className="edc-hrow" style={{ gap: 4 }}>

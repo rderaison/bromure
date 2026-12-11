@@ -3,7 +3,7 @@
 // ControlClient: one request per channel, `Connection: close`, an optional
 // raw-DEFLATE body (`X-Bromure-Gzip: 1`, Apple's NSData `.zlib`).
 
-import type { SSHChannel, SSHConnection } from '../ssh/client';
+import { EXEC_TIMEOUT_MS, type SSHChannel, type SSHConnection } from '../ssh/client';
 import { concat, utf8, fromUtf8 } from '../ssh/wire';
 
 export const CONTROL_VERB = 'bromure-fatclient/1 control';
@@ -53,15 +53,30 @@ export interface RequestOptions {
   rawBody?: boolean;
 }
 
+/** Opens the control channel within `budgetMs` (and SSHConnection's own
+ *  exec deadline); returns it with what's left of the budget. The budget
+ *  starts before the open: an open the server never answers must time the
+ *  request out, not hang it. */
+async function openControl(conn: SSHConnection, budgetMs: number, what: string): Promise<{ ch: SSHChannel; leftMs: number }> {
+  const t0 = Date.now();
+  let ch: SSHChannel;
+  try { ch = await conn.exec(CONTROL_VERB, Math.min(budgetMs, EXEC_TIMEOUT_MS)); }
+  catch (e: any) {
+    if (e?.code === 'timeout') throw new ControlError(`request timed out: ${what}`);
+    throw e;
+  }
+  return { ch, leftMs: Math.max(1, budgetMs - (Date.now() - t0)) };
+}
+
 /** One HTTP request over a fresh exec channel. */
 export async function controlRequest(conn: SSHConnection, method: string, path: string, opts: RequestOptions = {}): Promise<ControlResponse> {
-  const ch = await conn.exec(CONTROL_VERB);
+  const { ch, leftMs } = await openControl(conn, opts.timeoutMs ?? 30000, `${method} ${path}`);
   const body = opts.body === undefined ? new Uint8Array(0) : utf8(JSON.stringify(opts.body));
   return new Promise<ControlResponse>((resolve, reject) => {
     let buf: Uint8Array = new Uint8Array(0);
     let expected = -2; // -2 = header not parsed; -1 = to EOF
     let done = false;
-    const timeout = setTimeout(() => finish(new ControlError(`request timed out: ${method} ${path}`)), opts.timeoutMs ?? 30000);
+    const timeout = setTimeout(() => finish(new ControlError(`request timed out: ${method} ${path}`)), leftMs);
     const finish = async (err?: Error) => {
       if (done) return;
       done = true;
@@ -103,11 +118,11 @@ export async function controlRequest(conn: SSHConnection, method: string, path: 
  *  the response header (status 200), for bidirectional raw streaming. */
 export async function controlOpenStream(conn: SSHConnection, method: string, path: string, body: unknown = {},
                                         headers: Record<string, string> = {}): Promise<SSHChannel> {
-  const ch = await conn.exec(CONTROL_VERB);
+  const { ch, leftMs } = await openControl(conn, 15000, `${method} ${path}`);
   return new Promise<SSHChannel>((resolve, reject) => {
     let buf: Uint8Array = new Uint8Array(0);
     let settled = false;
-    const timer = setTimeout(() => fail(new ControlError('Agent closed during handshake')), 15000);
+    const timer = setTimeout(() => fail(new ControlError('Agent closed during handshake')), leftMs);
     const fail = (e: Error) => { if (settled) return; settled = true; clearTimeout(timer); try { ch.close(); } catch {} reject(e); };
     ch.onData = d => {
       if (settled) return;

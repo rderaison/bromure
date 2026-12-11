@@ -4524,3 +4524,15 @@
 "Run the agent on this item without the prompt-injection screen" = "不经提示注入检查，在此项上运行代理";
 
 "The prompt-injection screen blocked it (%@). Its text comes from outside, and the agent would read it as its instructions. Run it only if you trust it. If the text changes before the run, it is screened again." = "提示注入检查拦截了它（%@）。其文本来自外部，代理会将其当作指令读取。仅在您信任它时运行。如果运行前文本发生变化，将再次检查。";
+"This automation needs a virtual machine workspace (a clone of the workspace, or a repository watch) and can't run on a Bromure Sidecar Mac" = "此自动化需要虚拟机工作区（工作区的克隆或仓库监视），无法在运行 Bromure Sidecar 的 Mac 上运行";
+"The Mac isn't connected" = "Mac 未连接";
+"Update Bromure Sidecar on %@ to run automations there" = "请更新 %@ 上的 Bromure Sidecar 以在其上运行自动化";
+"The Mac refused the run (%d)" = "Mac 拒绝了此次运行（%d）";
+"The Mac didn't answer" = "Mac 没有响应";
+"GitHub and Linear triggers need a virtual machine workspace: Bromure keeps no GitHub token or Linear key for a Bromure Sidecar Mac" = "GitHub 和 Linear 触发器需要虚拟机工作区：Bromure 不会为运行 Bromure Sidecar 的 Mac 保存 GitHub 令牌或 Linear 密钥";
+"pick a virtual machine workspace for a GitHub or Linear trigger" = "为 GitHub 或 Linear 触发器选择一个虚拟机工作区";
+
+/* Chart cards: Claude Code's chart tool (easel) */
+"%d more not shown" = "另有 %d 项未显示";
+"%d others" = "其他 %d 项";
+"%d values at or below zero left out" = "已略去 %d 个小于或等于零的值";

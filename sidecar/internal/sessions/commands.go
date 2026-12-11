@@ -533,31 +533,32 @@ func Stage(attachments []map[string]any) []string {
 // Transcript is the session's transcript (Claude's JSONL tail, 24 MB):
 // the path its hook reported, else its conversation or the newest in the
 // folder's project directory.
-func (e *Engine) Transcript(id string) ([]byte, bool) {
+func (e *Engine) Transcript(id string) ([]byte, bool) { return e.transcript(id, false) }
+
+// TranscriptExact is Transcript for an automation run's archive: only the
+// conversation the session's own hooks named -- its reported path (a
+// .jsonl under ~/.claude/projects, symlinks resolved) or its Claude
+// session id's file -- never the folder's newest, which may be another
+// conversation (CWE-200).
+func (e *Engine) TranscriptExact(id string) ([]byte, bool) { return e.transcript(id, true) }
+
+func (e *Engine) transcript(id string, exact bool) ([]byte, bool) {
 	s, ok := e.Session(id)
 	if !ok {
 		return nil, false
 	}
-	p := ""
+	hook := ""
 	if s.TranscriptPath != nil {
 		if r, err := vpath.Default().ToReal(*s.TranscriptPath); err == nil {
-			p = r
+			hook = r
 		}
 	}
-	if _, err := os.Stat(p); p == "" || err != nil {
-		real, _ := vpath.Default().ToReal(s.Cwd)
-		dir := filepath.Join(paths.Home(), ".claude", "projects", ClaudeProjectDir(real))
-		p = ""
-		if s.AgentTranscriptID != nil {
-			c := filepath.Join(dir, *s.AgentTranscriptID+".jsonl")
-			if _, err := os.Stat(c); err == nil {
-				p = c
-			}
-		}
-		if p == "" {
-			p = newest(dir, ".jsonl")
-		}
+	agentID := ""
+	if s.AgentTranscriptID != nil {
+		agentID = *s.AgentTranscriptID
 	}
+	real, _ := vpath.Default().ToReal(s.Cwd)
+	p := PickTranscript(hook, agentID, real, paths.Home(), exact)
 	if p == "" {
 		return nil, false
 	}
@@ -581,6 +582,61 @@ func (e *Engine) Transcript(id string) ([]byte, bool) {
 		}
 	}
 	return data, true
+}
+
+// PickTranscript chooses a session's conversation file: the hook's path,
+// else its session id's file in the folder's Claude project directory,
+// else -- not exact -- the newest there. exact also requires the hook's path
+// to resolve (symlinks too) inside ~/.claude/projects as a .jsonl.
+func PickTranscript(hook, agentID, cwd, home string, exact bool) string {
+	projects := filepath.Join(home, ".claude", "projects")
+	if hook != "" {
+		if _, err := os.Stat(hook); err == nil && (!exact || insideJSONL(hook, projects)) {
+			return hook
+		}
+	}
+	dir := filepath.Join(projects, ClaudeProjectDir(cwd))
+	if IsClaudeSessionID(agentID) {
+		c := filepath.Join(dir, agentID+".jsonl")
+		if _, err := os.Stat(c); err == nil && (!exact || insideJSONL(c, projects)) {
+			return c
+		}
+	}
+	if exact {
+		return ""
+	}
+	return newest(dir, ".jsonl")
+}
+
+// insideJSONL: p, symlinks resolved, is a .jsonl file under root.
+func insideJSONL(p, root string) bool {
+	rp, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	rr, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(rr, rp)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return false
+	}
+	st, err := os.Stat(rp)
+	return err == nil && st.Mode().IsRegular() && strings.EqualFold(filepath.Ext(rp), ".jsonl")
+}
+
+// IsClaudeSessionID: a Claude session id usable as a file name (no path).
+func IsClaudeSessionID(id string) bool {
+	if id == "" || len(id) > 128 || id[0] == '.' {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func min64(a, b int64) int64 {

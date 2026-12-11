@@ -15,55 +15,6 @@ import AVKit
 // inline, with a button to pop it out into its own window (a sheet on iOS).
 // Media bytes come over the chat's own guest file reads.
 
-/// What an agent asked to show, read from its tool call.
-enum DisplayRequest: Equatable {
-    case media(path: String, title: String?, caption: String?)
-    case chart(spec: String, title: String?, caption: String?)
-    /// A file handed to the user to download (`send_file`).
-    case file(path: String, note: String?)
-
-    /// A display-MCP call, whatever the agent calls MCP tools
-    /// (`mcp__display__show_chart`, `display__show_chart`, `display.show_chart`…).
-    static func parse(name: String, detail: String) -> DisplayRequest? {
-        let n = name.lowercased()
-        let media = n.hasSuffix("show_media"), chart = n.hasSuffix("show_chart"), send = n.hasSuffix("send_file")
-        guard media || chart || send,
-              n.contains("display") || n == "show_media" || n == "show_chart" || n == "send_file",
-              let d = detail.data(using: .utf8),
-              let input = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
-        else { return nil }
-        if send {
-            guard let path = input["path"] as? String, path.hasPrefix("/") else { return nil }
-            return .file(path: path, note: (input["note"] as? String).flatMap { $0.isEmpty ? nil : $0 })
-        }
-        let title = (input["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let caption = (input["caption"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        if media {
-            guard let path = input["path"] as? String, path.hasPrefix("/") else { return nil }
-            return .media(path: path, title: title, caption: caption)
-        }
-        // The spec may come as an object or as a JSON string.
-        var spec: Any? = input["spec"]
-        if let s = spec as? String, let d = s.data(using: .utf8) { spec = try? JSONSerialization.jsonObject(with: d) }
-        guard let obj = spec as? [String: Any],
-              let json = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
-              let text = String(data: json, encoding: .utf8) else { return nil }
-        return .chart(spec: text, title: title, caption: caption)
-    }
-
-    var title: String? {
-        switch self {
-        case .media(_, let t, _), .chart(_, let t, _): return t
-        case .file(let path, _): return (path as NSString).lastPathComponent
-        }
-    }
-    var caption: String? {
-        switch self {
-        case .media(_, _, let c), .chart(_, _, let c): return c
-        case .file(_, let note): return note
-        }
-    }
-}
 
 // MARK: Reading the file off the machine
 
@@ -136,25 +87,27 @@ struct DisplayFileReader {
             }
         }()
         let partial = folder.appendingPathComponent(
-            "." + name + "." + UUID().uuidString.prefix(8) + ".bromure-download")
+            DisplayDownloads.partialName(suffix: "bromure-download"))
         let fd = open(partial.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
         guard fd >= 0 else { throw DownloadError.cantWrite }
         let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var done: Int64 = 0
         do {
-            while true {
-                try Task.checkCancellation()
-                guard let r = await op(["op": "read", "path": path, "offset": done, "length": 6 * 1024 * 1024]) else {
-                    throw DownloadError.unavailable
-                }
-                if let e = r["error"] as? String { throw DownloadError.guest(e) }
-                let data = (r["data"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
-                try out.write(contentsOf: data)
-                done += Int64(data.count)
-                let total = (r["size"] as? Int64) ?? (r["size"] as? Int).map(Int64.init) ?? done
-                await progress(done, total)
-                if (r["eof"] as? Bool) ?? true || data.isEmpty { break }
-            }
+            // Several chunks in flight (`ChunkedDownload`).
+            try await ChunkedDownload.run(
+                chunk: 6 * 1024 * 1024,
+                read: { offset, length in
+                    try Task.checkCancellation()
+                    guard let r = await op(["op": "read", "path": path, "offset": offset, "length": length]) else {
+                        throw DownloadError.unavailable
+                    }
+                    if let e = r["error"] as? String { throw DownloadError.guest(e) }
+                    var c = try ChunkedDownload.chunk(fromReply: r)
+                    // A reply without "eof" ends the download, as before.
+                    if r["eof"] == nil { c.eof = true }
+                    return c
+                },
+                write: { offset, data in try out.write(data, at: offset) },
+                progress: { done, total in await progress(done, total ?? done) })
             try out.close()
             return try Self.place(partial, at: dest)
         } catch {
@@ -473,9 +426,30 @@ final class DisplayDownloads: ObservableObject {
     /// The `n`th name to try for `name`: "report.zip", then "report 2.zip", …
     nonisolated static func candidate(_ name: String, _ n: Int) -> String {
         guard n > 1 else { return name }
-        let ext = (name as NSString).pathExtension
-        let stem = (name as NSString).deletingPathExtension
-        return ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
+        return numbered(name, tag: " \(n)")
+    }
+
+    /// `name` with `tag` put before its extension ("report.zip" → "report
+    /// 2.zip"), cut to fit the 255-byte limit of a path component: the stem
+    /// goes first (whole characters), then — when the extension alone
+    /// leaves no room for the tag — the extension's end.
+    nonisolated static func numbered(_ name: String, tag: String) -> String {
+        var ext = (name as NSString).pathExtension
+        var stem = (name as NSString).deletingPathExtension
+        func make() -> String { ext.isEmpty ? stem + tag : stem + tag + "." + ext }
+        while make().utf8.count > maxComponentBytes, !stem.isEmpty { stem.removeLast() }
+        while make().utf8.count > maxComponentBytes, !ext.isEmpty { ext.removeLast() }
+        return make()
+    }
+
+    /// A path component's limit on APFS / HFS+ and most file systems.
+    nonisolated static let maxComponentBytes = 255
+
+    /// A transfer's private file beside its destination: short and of a
+    /// fixed form, so it fits wherever the file's own name does (a name
+    /// built from the file's would not, for a long one).
+    nonisolated static func partialName(suffix: String) -> String {
+        ".bromure-" + UUID().uuidString.prefix(8).lowercased() + "." + suffix
     }
 }
 

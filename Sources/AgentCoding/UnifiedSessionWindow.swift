@@ -958,15 +958,18 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         // shell vsock — never the virtio share (remote-access friendly).
         fileExplorerModel.execProvider = { [weak self] id, command, timeout in
             guard let delegate = self?.acDelegate else {
-                throw ACAppDelegate.GuestExecError.vmNotRunning
+                throw GuestExecError.vmNotRunning
             }
             return try await delegate.guestExec(profileID: id, command: command,
                                                 timeout: timeout)
         }
+        fileExplorerModel.typeProvider = { [weak self] id, target, text in
+            await self?.acDelegate?.typeOnMachine(profileID: id, target: target, text: text) ?? .unsupported
+        }
         // Drag-out / drop-in go over the guest file service.
         fileExplorerModel.fileOpProvider = { [weak self] id, op in
             guard let delegate = self?.acDelegate else {
-                throw ACAppDelegate.GuestExecError.vmNotRunning
+                throw GuestExecError.vmNotRunning
             }
             return try await delegate.guestFileOp(profileID: id, op: op)
         }
@@ -3499,7 +3502,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         automationHosting?.removeFromSuperview()
         let view = AutomationEditorView(
             store: delegate.scheduledAutomationStore,
-            profiles: delegate.profiles,
+            // Bromure Sidecar Macs run automations too (as the fat client lists them).
+            profiles: delegate.profiles + delegate.attachedMachines.values
+                .sorted { $0.shownName.localizedStandardCompare($1.shownName) == .orderedAscending }
+                .map(\.profile),
+            sidecarIDs: Set(delegate.attachedMachines.keys),
             toolSpecs: { [weak delegate] p in delegate?.readyToolSpecs(for: p) ?? p.allToolSpecs },
             listFolders: { [weak delegate] pid, path in await delegate?.listGuestFolders(profileID: pid, path: path) },
             editing: id,

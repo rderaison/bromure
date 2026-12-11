@@ -417,6 +417,56 @@ class LandlockOutcome(object):
         self.skipped = skipped
 
 
+# Rule paths on 9p, pinned for the supervisor's lifetime: `{path: fd}`.
+#
+# A Landlock rule names an inode, and 9p without caching (Bromure's Windows
+# server mounts its shares `cache=none`, so host edits show at once) drops a
+# directory's dentry when its last reference goes and makes a NEW inode on
+# the next lookup. So the rule built from the O_PATH fd below matched
+# nothing once that fd closed: the workload got EACCES under a granted
+# folder (the outbox's urls/ and agent/, the shares). An O_PATH fd kept here
+# holds the dentry, so every later lookup lands on the rule's inode. Never
+# inherited (os.dup is non-inheritable): exec'd workloads don't see them.
+# virtiofs (macOS, Linux) keeps its inodes, so nothing is pinned there.
+_PINNED_9P = {}
+_V9FS_MAGIC = 0x01021997
+
+
+def _is_9p(fd):
+    """Whether `fd` is on a 9p filesystem (fstatfs's f_type, a leading long)."""
+    buf = ctypes.create_string_buffer(256)
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        if libc.fstatfs(fd, buf) != 0:
+            return False
+    except (OSError, AttributeError):
+        return False
+    return ctypes.c_long.from_buffer(buf).value == _V9FS_MAGIC
+
+
+def _pin_if_9p(path, fd):
+    """Keep `path`'s dentry alive when it is on 9p (see _PINNED_9P)."""
+    if not _is_9p(fd):
+        return
+    old = _PINNED_9P.get(path)
+    if old is not None:
+        try:
+            if os.fstat(old).st_ino == os.fstat(fd).st_ino:
+                return
+        except OSError:
+            pass
+        # The host replaced the folder: the pin holds a dead inode.
+        try:
+            os.close(old)
+        except OSError:
+            pass
+        del _PINNED_9P[path]
+    try:
+        _PINNED_9P[path] = os.dup(fd)
+    except OSError:
+        pass
+
+
 def _try_open_path(path, compatibility, path_open_mode, notes):
     """landlock.rs::try_open_path — O_PATH|O_CLOEXEC, with OpenShell's
     per-mode and per-compatibility treatment of every failure."""
@@ -527,6 +577,7 @@ def prepare(policy, workdir=None, path_open_mode=PRIVILEGED, extra_read_only=(),
             if path_fd is None:
                 continue
             opened.append(path_fd)
+            _pin_if_9p(path, path_fd)
             allowed = _access_for_path_fd(path_fd, requested & handled, abi)
             if allowed == 0:
                 # A non-directory with nothing but directory rights requested.

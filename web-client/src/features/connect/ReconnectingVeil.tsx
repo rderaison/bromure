@@ -65,12 +65,12 @@ function KeyHint() {
   const cmd = `bromure-ac remote key add '${key ?? '<generating key…>'}'`;
   return (
     <div className="veil-keyhint">
-      <div className="veil-status-text" style={{ textAlign: 'left' }}>This device authenticates to the remote Bromure by SSH key. If the remote has remote access enabled, authorize this device's key on it:</div>
+      <div className="veil-status-text" style={{ textAlign: 'left' }}>This device authenticates to the server by SSH key. Authorize this device's key on it:</div>
       <div className="veil-keyrow">
         <code className="veil-cmd selectable">{cmd}</code>
         <Button onClick={() => navigator.clipboard?.writeText(cmd).catch(() => {})}>Copy</Button>
       </div>
-      <div className="veil-caption">Enable remote access on the remote with: bromure-ac remote enable</div>
+      <div className="veil-caption">Remote access is turned on on the server with: bromure-ac remote enable</div>
     </div>
   );
 }

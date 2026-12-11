@@ -35,7 +35,7 @@ A write-policy picker appears for:
 - DigitalOcean tokens
 - container registries
 - Kubernetes contexts
-- database endpoints (MongoDB, ClickHouse, Elasticsearch)
+- database endpoints (PostgreSQL, MySQL, MongoDB, ClickHouse, Elasticsearch)
 
 | Mode | Behavior |
 |---|---|
@@ -45,6 +45,8 @@ A write-policy picker appears for:
 | **Read-only** | Every change is blocked; only reads pass. |
 
 New machines use **Prompt before write** for every service (from the Defaults template). Machines created before Guardrails existed load as **Off**.
+
+A write policy only applies to a service the machine has a credential for. Without an AWS credential, for example, writes to AWS hosts pass unchecked, such as an upload to a pre-signed S3 link another service handed out. Add the credential and its policy takes effect.
 
 > **Note:** A write policy is per service, not per credential, as the pane notes: "two credentials for the same service (e.g. two GitHub tokens) share one policy." Changing either row changes both.
 
@@ -65,10 +67,13 @@ Database endpoints are classified by engine:
 | MongoDB (Atlas Data API) | `find`, `findOne`, `aggregate` | `insert`, `update`, `replace` | `deleteOne`, `deleteMany` |
 | ClickHouse | `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `WITH` … | `INSERT`, `CREATE`, `ALTER` … | `DROP`, `TRUNCATE`, `DELETE`, and `ALTER … DELETE` / `DROP COLUMN` / `DROP PARTITION` / `CLEAR` |
 | Elasticsearch | `_search`, `_msearch`, `_count`, `_mget`, `_sql` and other queries (even over `POST`) | `_bulk`, `_update`, indexing | `DELETE`, `_delete_by_query` |
+| PostgreSQL / MySQL | `SELECT`, `SHOW`, `EXPLAIN`, `WITH`, `COPY … TO STDOUT`, transaction and session control (`BEGIN`, `SET` …) | `INSERT`, `UPDATE`, `CREATE`, `ALTER`, `GRANT`, `COPY … FROM`, `CALL`, `SELECT … INTO` / `FOR UPDATE`, and anything unrecognised | `DELETE`, `DROP`, `TRUNCATE`, `ALTER … DROP` |
 
 An orange warning appears when a policy has nothing to apply to — a Kubernetes context without a kubeconfig, a database endpoint without a host.
 
 > **Note:** For ClickHouse, if no SQL text is visible in the request, **Read-only** blocks it (it can't be proven a read) while **Block destructive** lets it through.
+
+> **Note:** For PostgreSQL and MySQL, every statement in a query counts, and the most dangerous one decides. Writes hidden in a read are writes too: a `WITH … DELETE`, an `EXPLAIN ANALYZE UPDATE`, MySQL's `/*! … */` comments. Code inside a statement is judged by what it runs: a Postgres `DO` block or function body, a MySQL `PREPARE … FROM '…'`, including inside a `CREATE EVENT`, `TRIGGER` or `PROCEDURE` body. SQL the classifier can't see at all, such as `PREPARE … FROM @variable`, dynamic `EXECUTE` in a function body, or `CALL` of a stored procedure, counts as a write and is blocked in **Block destructive**. What an existing function does when a `SELECT` calls it is covered only in **Read-only**, where the server enforces read-only too.
 
 ### The write dialog
 

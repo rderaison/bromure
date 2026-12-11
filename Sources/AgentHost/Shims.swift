@@ -8,6 +8,8 @@ import Foundation
 /// `remote/` key directory).
 struct ProfileStore {
     var controlSocketURL: URL { AgentHostPaths.controlSocket }
+    /// Only the Windows server's socket lives elsewhere; never here.
+    static var controlSocketPathOverride: String? { nil }
 }
 
 /// The server's audit breadcrumbs go to the app log.

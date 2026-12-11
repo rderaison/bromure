@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding: "Journal replay appends old repeat batches after newer
 /// shared-log events". The app and the login agent share the timeline's day

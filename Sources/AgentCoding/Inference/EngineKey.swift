@@ -1,5 +1,12 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc    // open / write / rename / unlink: not re-exported by Foundation everywhere
+#endif
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto   // swift-crypto: the same API off Apple platforms
+#endif
 
 /// Per-VM API keys for the local inference engine — persistent across app runs
 /// and VM suspend/reset, and self-identifying so a call can be traced to the
@@ -51,9 +58,13 @@ enum EngineKey {
     /// The master as hex — handed to the engine child via `BROMURE_ENGINE_MASTER`.
     static var masterHex: String { master.hexString }
 
-    private static var masterURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("BromureAC", isDirectory: true)
+    /// Where the master lives instead of Application Support (the Linux
+    /// daemon: its own state directory). Set before the first key is made.
+    nonisolated(unsafe) static var directoryOverride: URL?
+
+    static var masterURL: URL {
+        (directoryOverride ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("BromureAC", isDirectory: true))
             .appendingPathComponent("engine-master.key")
     }
 

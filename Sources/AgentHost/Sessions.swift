@@ -263,6 +263,23 @@ final class SessionEngine: @unchecked Sendable {
         return out
     }
 
+    /// An agent holds window `idx`'s foreground: a process in its tty's
+    /// foreground group (tpgid == pgid) runs one. An agent elsewhere in the
+    /// window (suspended, backgrounded) doesn't count: the shell reads then.
+    static func agentInForeground(_ idx: Int) -> Bool {
+        let tty = Tmux.run(["display-message", "-p", "-t", "\(Tmux.session):\(idx)", "#{pane_tty}"], timeout: 5).out
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tty.hasPrefix("/dev/") else { return false }
+        let r = HostProcess.run(executable: "/bin/ps", args: ["-A", "-o", "tty=", "-o", "tpgid=", "-o", "pgid=", "-o", "args="],
+                                env: ["PATH": "/usr/bin:/bin"], timeout: 5)
+        guard r.status == 0 else { return false }
+        return foregroundAgent(ps: r.stdout, tty: String(tty.dropFirst("/dev/".count))) != nil
+    }
+
+    static func foregroundAgent(ps: String, tty: String) -> String? {
+        ForegroundGroup.agent(ps: ps, tty: tty, agentTool: agentTool)
+    }
+
     /// The agent a command line runs, if any: its program (first word, or
     /// the script an interpreter runs) named after a known agent, or
     /// Claude's versioned native binary.
@@ -304,15 +321,19 @@ final class SessionEngine: @unchecked Sendable {
         var extraArgs: [String] = []
     }
 
+    /// The refusal for an agent this Mac doesn't have, else nil.
+    static func notInstalled(_ tool: String) -> HostError? {
+        guard AgentInstaller.isKnownMissing(tool) else { return nil }
+        let name = AgentSpec.spec(tool)?.name ?? tool
+        return .bad(EmbeddedHost.isEmbedded
+            ? "\(name) isn't installed on this Mac yet. Install it from “Manage Agents…” on This Mac in Bromure."
+            : "\(name) isn't installed on this Mac. Install it from Manage Agents… in the Bromure Sidecar menu.")
+    }
+
     /// Start an agent in a new window; its session id and window index.
     func start(_ req: StartRequest) -> Result<(id: UUID, window: Int), HostError> {
         guard Self.tools.contains(req.tool) else { return .failure(.bad("unknown agent \(req.tool)")) }
-        if AgentInstaller.isKnownMissing(req.tool) {
-            let name = AgentSpec.spec(req.tool)?.name ?? req.tool
-            return .failure(.bad(EmbeddedHost.isEmbedded
-                ? "\(name) isn't installed on this Mac yet. Install it from “Manage Agents…” on This Mac in Bromure."
-                : "\(name) isn't installed on this Mac. Install it from Manage Agents… in the Bromure Sidecar menu."))
-        }
+        if let missing = Self.notInstalled(req.tool) { return .failure(missing) }
         let dir = Self.expand(req.cwd)
         var isDir: ObjCBool = false
         let clone = req.cloneURL.flatMap { $0.isEmpty ? nil : $0 }
@@ -359,7 +380,9 @@ final class SessionEngine: @unchecked Sendable {
         case "resume":
             let message = (body["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             if let live {
-                if let message { DispatchQueue.global().async { Tmux.type(live, message) } }
+                if let message {
+                    DispatchQueue.global().async { Tmux.type(live, message) { Self.agentInForeground(live) } }
+                }
             } else {
                 let inner = Self.launchCommand(tool: s.tool, message: message,
                                                resume: s.agentTranscriptID ?? "", cloneURL: nil)
@@ -376,7 +399,7 @@ final class SessionEngine: @unchecked Sendable {
         case "send":
             guard let text = body["text"] as? String, !text.isEmpty else { return .failure(.bad("text required")) }
             guard let live else { return command(id, "resume", ["message": text]) }
-            DispatchQueue.global().async { Tmux.type(live, text) }
+            DispatchQueue.global().async { Tmux.type(live, text) { Self.agentInForeground(live) } }
         case "keys":
             let keys = (body["keys"] as? [String]) ?? []
             guard let live, !keys.isEmpty, keys.count <= 12 else { return .failure(.bad("keys required on a live session")) }
@@ -563,25 +586,14 @@ final class SessionEngine: @unchecked Sendable {
 
     /// The session's transcript (Claude's JSONL): the path its hook reported,
     /// else the newest one in the folder's project directory.
-    func transcript(_ id: UUID) -> Data? {
+    /// `exact`: only the conversation the session's own hooks named (its
+    /// transcript path, or its Claude session id) -- never the folder's
+    /// newest, which may be another conversation (an automation run's
+    /// archive takes nothing rather than someone else's).
+    func transcript(_ id: UUID, exact: Bool = false) -> Data? {
         guard let s = session(id) else { return nil }
-        let fm = FileManager.default
-        var path = s.transcriptPath
-        if path == nil || !fm.fileExists(atPath: path!) {
-            let enc = String(s.cwd.map { $0.isLetter || $0.isNumber ? $0 : "-" })
-            let dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/projects/\(enc)")
-            if let id = s.agentTranscriptID, fm.fileExists(atPath: dir.appendingPathComponent("\(id).jsonl").path) {
-                path = dir.appendingPathComponent("\(id).jsonl").path
-            } else {
-                let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]))?
-                    .filter { $0.pathExtension == "jsonl" } ?? []
-                path = files.max {
-                    let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                    let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                    return a < b
-                }?.path
-            }
-        }
+        let path = TranscriptFile.pick(hookPath: s.transcriptPath, agentID: s.agentTranscriptID,
+                                       cwd: s.cwd, home: NSHomeDirectory(), exact: exact)
         guard let path, let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
         // The tail, like bromure-ac's host-held history (24 MB).
@@ -603,6 +615,37 @@ final class SessionEngine: @unchecked Sendable {
         case .success(let m): made = m
         case .failure(let e): return .failure(e)
         }
+        return launchBranch(made, name: name, tool: tool, message: message, worktreeOf: parent.id,
+                            from: "“\(parent.title)”")
+    }
+
+    /// An automation's run (the VM guest's `run`): the agent on a new branch
+    /// `wt/<slug>` of the folder when it's a git repository, else in the
+    /// folder itself. The branch, when one was made, comes back too.
+    func startRun(cwd: String, slug: String, name: String, tool: String, message: String?,
+                  base: String?) -> Result<(id: UUID, window: Int, branch: String?), HostError> {
+        guard Self.tools.contains(tool) else { return .failure(.bad("unknown agent \(tool)")) }
+        if let missing = Self.notInstalled(tool) { return .failure(missing) }
+        let dir = Self.expand(cwd)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else {
+            return .failure(.bad("No folder \(dir) on this Mac"))
+        }
+        guard Worktrees.isRepo(dir) else {
+            return start(.init(tool: tool, cwd: dir, message: message)).map { ($0.id, $0.window, nil) }
+        }
+        let made: Worktrees.Made
+        switch Worktrees.make(from: dir, name: name, initGit: false, base: base, tool: tool, exactSlug: slug) {
+        case .success(let m): made = m
+        case .failure(let e): return .failure(e)
+        }
+        return launchBranch(made, name: name, tool: tool, message: message, worktreeOf: nil, from: "an automation")
+            .map { ($0.id, $0.window, made.branch) }
+    }
+
+    /// The agent in a checkout `Worktrees.make` just made, known as its branch.
+    private func launchBranch(_ made: Worktrees.Made, name: String, tool: String, message: String?,
+                              worktreeOf: UUID?, from: String) -> Result<(id: UUID, window: Int), HostError> {
         let id = UUID()
         let msg = message.flatMap { $0.isEmpty ? nil : $0 }
         let inner = Self.launchCommand(tool: tool, message: msg, resume: nil, cloneURL: nil)
@@ -616,7 +659,7 @@ final class SessionEngine: @unchecked Sendable {
         s.launchingSince = Date()
         s.launchDisplay = name
         s.userTitled = true
-        s.worktreeOf = parent.id
+        s.worktreeOf = worktreeOf
         s.worktreeBranch = made.branch
         s.branchParent = made.parent
         s.branchRoot = made.root
@@ -626,7 +669,7 @@ final class SessionEngine: @unchecked Sendable {
             lastRefresh = .distantPast
         }
         notify()
-        AgentHostLog.log("sessions: branch \(made.branch) of “\(parent.title)” → window \(idx)")
+        AgentHostLog.log("sessions: branch \(made.branch) of \(from) → window \(idx)")
         return .success((id, idx))
     }
 

@@ -167,10 +167,23 @@ enum GuestURLGate {
         return .open
     }
 
-    /// Whether `url` may be handed to the user's real browser: it must have a
-    /// PUBLIC host. Empty / local / private / link-local / ULA / `.local`
-    /// hosts are refused. Necessary, not sufficient: see `disposition(for:)`.
+    /// A page a server's workspace opened, relayed to the user's clients (a
+    /// Linux server's `guestLinks`): never opened unasked. A sign-in-shaped
+    /// link there didn't come through the sign-in flow (that one arrives as
+    /// `pendingRegistration`), and opening it would hand a guest device-code
+    /// and consent phishing, again after each one handled.
+    static func relayedDisposition(for url: URL) -> Disposition {
+        disposition(for: url) == .refuse ? .refuse : .ask
+    }
+
+    /// Whether `url` may be handed to the user's real browser: it must be a
+    /// web page (http or https: another scheme opens whatever app claims it,
+    /// or mounts a network share, past the "in your browser" the ask says)
+    /// with a PUBLIC host. Empty / local / private / link-local / ULA /
+    /// `.local` hosts are refused. Necessary, not sufficient: see
+    /// `disposition(for:)`.
     static func opensInRealBrowser(_ url: URL) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
         guard let host = url.host, !host.isEmpty else { return false }
         return !hostIsLocalOrPrivate(host)
     }
@@ -213,5 +226,22 @@ enum GuestURLGate {
             return false
         }
         return false   // a normal public DNS name
+    }
+}
+
+extension GuestURLGate {
+    /// The port of a guest page's loopback OAuth redirect (`redirect_uri` on
+    /// any host the browser takes to its own loopback: 127.0.0.1, localhost,
+    /// [::1]), or nil. The host's listener on that port must be this
+    /// sign-in's before the page may open (the host's loopbackCallbackRefusal).
+    static func loopbackCallbackPort(from url: URL) -> UInt16? {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let redirect = comps.queryItems?.first(where: { $0.name == "redirect_uri" })?.value,
+              let rc = URLComponents(string: redirect),
+              let host = rc.host, reachesLoopback(host),
+              let port = rc.port, port > 0, port <= 65_535 else {
+            return nil
+        }
+        return UInt16(port)
     }
 }

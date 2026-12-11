@@ -12,7 +12,7 @@ import { useEditor } from '../ctx';
 import { val, type Doc } from '../model';
 import { Caption, CaptionTertiary, Field, HostListField, MD, TextArea, Toggle } from '../ui';
 import {
-  DB_ENGINES, isBitbucket, isGitHub, isGitLab, opReference, uuid, type DBEngine, type EditorType,
+  DB_ENGINES, DB_ENGINE_ORDER, WIRE_TLS, isWireEngine, newDatabaseEndpoint, dbSharedNames, setDatabaseField, isBitbucket, isGitHub, isGitLab, opReference, uuid, type DBEngine, type EditorType,
 } from './CredentialsModel';
 
 /** A mutable array field on the (cloned) draft — never the shared default. */
@@ -73,7 +73,7 @@ export function CredentialEditorBody({ type }: { type: EditorType }) {
     case 'docker': return <DockerEditor />;
     case 'database': return (
       <div className="edc-vstack" style={{ gap: 18 }}>
-        {(['mongoDataAPI', 'clickHouse', 'elasticsearch'] as DBEngine[]).map(e => (
+        {DB_ENGINE_ORDER.map(e => (
           <div key={e} className="edc-vstack" style={{ gap: 6 }}>
             <div className="edc-subhead">{DB_ENGINES[e].name}</div>
             <DatabaseSection engine={e} />
@@ -183,13 +183,13 @@ function SSHEditor() {
         <div className="edc-hrow">
           <div className="ed-headline">Imported SSH keys</div>
           <div style={{ flex: 1 }} />
-          {/* The key file and the host's ssh-agent live on the server Mac: no
+          {/* The key file and the host's ssh-agent live on the server: no
               route reaches them from a client (the macOS fat client disables these too). */}
-          <Button variant="borderless" icon="plus" disabled title="Import a key file on the server Mac (not available from a remote client)">Import…</Button>
-          <Button variant="borderless" icon="key.radiowaves.forward" disabled title="Pick keys from the server Mac's ssh-agent (not available from a remote client)">From host agent…</Button>
+          <Button variant="borderless" icon="plus" disabled title="Import a key file on the server (not available from a remote client)">Import…</Button>
+          <Button variant="borderless" icon="key.radiowaves.forward" disabled title="Pick keys from the server's ssh-agent (not available from a remote client)">From host agent…</Button>
         </div>
-        <Caption>Point bromure at any existing SSH private key (RSA, ed25519, ecdsa) — encrypted ones included. The key is loaded into the per-workspace bromure ssh-agent at every session launch; passphrases are stored in the macOS Keychain.</Caption>
-        <Caption>A key that can't be copied — on a YubiKey, in gpg-agent, Secretive or 1Password — can be picked from that ssh-agent instead. The VM sees only the keys you pick, and their signatures are made by the agent on your Mac.</Caption>
+        <Caption>Point bromure at any existing SSH private key (RSA, ed25519, ecdsa) — encrypted ones included. The key is loaded into the per-workspace bromure ssh-agent at every session launch; passphrases are stored in the server's keychain.</Caption>
+        <Caption>A key that can't be copied — on a YubiKey, in gpg-agent, Secretive or 1Password — can be picked from that ssh-agent instead. The VM sees only the keys you pick, and their signatures are made by the agent on the server.</Caption>
         {keys.length === 0
           ? <CaptionTertiary className="edc-emptyline" style={{ padding: '10px 0' }}>No imported keys.</CaptionTertiary>
           : keys.map(k => {
@@ -201,8 +201,8 @@ function SSHEditor() {
                 <div className="edc-vstack grow" style={{ gap: 1 }}>
                   <div className="edc-hrow" style={{ gap: 6 }}>
                     <span className="ed-callout">{k.label}</span>
-                    {k.hostAgentSocket != null && <span className="edc-tiny tertiary" title="Signed by the ssh-agent on your Mac; never copied.">{socketName(k.hostAgentSocket)}</span>}
-                    {k.hasPassphrase && <span className="tertiary" title="Passphrase is in your macOS Keychain."><SF name="lock.fill" size={10} /></span>}
+                    {k.hostAgentSocket != null && <span className="edc-tiny tertiary" title="Signed by the ssh-agent on the server; never copied.">{socketName(k.hostAgentSocket)}</span>}
+                    {k.hasPassphrase && <span className="tertiary" title="Passphrase is in the server's keychain."><SF name="lock.fill" size={10} /></span>}
                   </div>
                   <div className="edc-tiny mono tertiary truncate">{line}</div>
                 </div>
@@ -241,7 +241,7 @@ function AWSEditor() {
       </div>
       {mode === 'staticKeys' ? (
         <>
-          <Caption md>Access key + secret from IAM → Users → Security credentials. The real secret never reaches the VM at all — `~/.aws/config` points at a `credential_process` helper that vends the real access key with a *fake* secret, so the SDK signs a doomed request. The host's MITM proxy strips that signature and re-signs with the real material before the request leaves your Mac. `aws`, terraform, boto3 etc. work out of the box; if anything bypasses the proxy, AWS rejects with InvalidSignatureException — fail-closed.</Caption>
+          <Caption md>Access key + secret from IAM → Users → Security credentials. The real secret never reaches the VM at all — `~/.aws/config` points at a `credential_process` helper that vends the real access key with a *fake* secret, so the SDK signs a doomed request. The host's MITM proxy strips that signature and re-signs with the real material before the request leaves the server. `aws`, terraform, boto3 etc. work out of the box; if anything bypasses the proxy, AWS rejects with InvalidSignatureException — fail-closed.</Caption>
           {row('Access key ID', <Field value={a.accessKeyID ?? ''} onChange={v => set('accessKeyID', v)} placeholder="AKIA…" />)}
           {row('Secret access key', <Field secure value={a.secretAccessKey ?? ''} onChange={v => set('secretAccessKey', v)} placeholder="•••• ••••" />)}
           {row('Session token', <Field secure value={a.sessionToken ?? ''} onChange={v => set('sessionToken', v)} placeholder="Optional — STS only" />)}
@@ -483,9 +483,11 @@ function DockerRow({ id }: { id: string }) {
   );
 }
 
-// ── HTTPS databases ──────────────────────────────────────────────────────
+// ── Databases ────────────────────────────────────────────────────────────
 
 const DB_BLURB: Record<DBEngine, string> = {
+  postgres: 'PostgreSQL servers. The agent connects to the real host with a fake password; Bromure signs in with the real one, records each statement in the trace, and applies the Guardrails mode: DROP/TRUNCATE/DELETE are destructive, INSERT/UPDATE/CREATE are writes, SELECT is a read. Read-only also makes the server enforce it.',
+  mysql: 'MySQL and MariaDB servers. The agent connects to the real host with a fake password; Bromure signs in with the real one, records each statement in the trace, and applies the Guardrails mode. Read-only also makes the server enforce it.',
   mongoDataAPI: 'MongoDB Atlas Data API endpoints. The real API key never enters the VM — bromure injects a fake under your env var(s) and swaps it for the real key on requests to the endpoint host. Set the Guardrails mode under the Guardrails panel: deleteOne/deleteMany are destructive, insert/update are writes, find/aggregate are reads.',
   clickHouse: 'ClickHouse HTTP-interface endpoints (self-hosted or Cloud). The real credential stays on the host; a fake rides in the VM. Guardrails classify the SQL: DROP/TRUNCATE/DELETE (and ALTER…DELETE) are destructive, INSERT/CREATE are writes, SELECT/SHOW are reads.',
   elasticsearch: 'Elasticsearch endpoints. The real credential stays on the host. Guardrails classify by method + path: DELETE and _delete_by_query are destructive, _search/_count/_msearch are reads, _bulk/index/_update are writes.',
@@ -502,7 +504,8 @@ function DatabaseSection({ engine }: { engine: DBEngine }) {
         : matching.map(db => <React.Fragment key={db.id}><DatabaseRow id={db.id} /><div className="ed-divider" /></React.Fragment>)}
       <div className="edc-hrow">
         <Button variant="borderless" icon="plus" onClick={() => update(d => {
-          arr(d, 'httpDatabases').push({ id: uuid(), name: '', engine, host: '', auth: engine === 'mongoDataAPI' ? 'apiKey' : 'basic', username: '', secret: '', envVars: [], guardrail: 'off' });
+          const all = arr(d, 'httpDatabases');
+          all.push(newDatabaseEndpoint(engine, all));
         })}>Add</Button>
       </div>
     </div>
@@ -512,10 +515,14 @@ function DatabaseSection({ engine }: { engine: DBEngine }) {
 function DatabaseRow({ id }: { id: string }) {
   const { doc, update } = useEditor();
   const e = byId(val(doc, 'httpDatabases'), id) ?? {};
-  const set = (k: string, v: any) => update(d => { const x = byId(arr(d, 'httpDatabases'), id); if (x) x[k] = v; });
+  const set = (k: string, v: any) => update(d => setDatabaseField(d, id, k, v));
   const engine = e.engine as DBEngine;
-  const hostPrompt = { mongoDataAPI: 'data.mongodb-api.com', clickHouse: 'myhost.clickhouse.cloud:8443 or self-hosted host', elasticsearch: 'my-deployment.es.io' }[engine] ?? '';
-  const envPrompt = { mongoDataAPI: 'MONGODB_API_KEY', clickHouse: 'CLICKHOUSE_PASSWORD', elasticsearch: 'ELASTIC_PASSWORD' }[engine] ?? '';
+  const wire = isWireEngine(engine);
+  const shared = dbSharedNames(e, val<Doc[]>(doc, 'httpDatabases'));
+  /** Optional fields stay out of the JSON at their default (HTTPDatabaseEndpoint.encode). */
+  const setOpt = (k: string, v: unknown, isDefault: boolean) => update(d => setDatabaseField(d, id, k, v, isDefault));
+  const hostPrompt = { postgres: 'db.example.com', mysql: 'db.example.com', mongoDataAPI: 'data.mongodb-api.com', clickHouse: 'myhost.clickhouse.cloud:8443 or self-hosted host', elasticsearch: 'my-deployment.es.io' }[engine] ?? '';
+  const envPrompt = { postgres: 'PGPASSWORD', mysql: 'MYSQL_PWD', mongoDataAPI: 'MONGODB_API_KEY', clickHouse: 'CLICKHOUSE_PASSWORD', elasticsearch: 'ELASTIC_PASSWORD' }[engine] ?? '';
   const secretPrompt = { basic: 'password', apiKey: 'API key', bearer: 'bearer token' }[e.auth as string] ?? 'password';
   return (
     <div className="edc-card" style={{ gap: 10 }}>
@@ -528,14 +535,34 @@ function DatabaseRow({ id }: { id: string }) {
       <div className="edc-vstack" style={{ gap: 3 }}>
         <Label>Host</Label>
         <Field value={e.host ?? ''} onChange={v => set('host', v)} placeholder={hostPrompt} />
-        <Hint>The hostname the agent connects to — no https:// or path. Both the credential swap and Guardrails scope to this host, so self-hosted instances work.</Hint>
+        <Hint>{wire
+          ? 'The server\'s hostname, as the agent connects to it. Bromure always signs in to this name, whatever address the agent dials.'
+          : 'The hostname the agent connects to — no https:// or path. Both the credential swap and Guardrails scope to this host, so self-hosted instances work.'}</Hint>
       </div>
-      <div className="edc-vstack" style={{ gap: 3 }}>
-        <Label>Authentication</Label>
-        <Segmented value={e.auth ?? 'basic'} onChange={v => set('auth', v)}
-                   options={[{ value: 'basic', label: 'Username + password' }, { value: 'apiKey', label: 'API key' }, { value: 'bearer', label: 'Bearer token' }]} />
-      </div>
-      {(e.auth ?? 'basic') === 'basic' && (
+      {wire ? (
+        <div className="edc-hrow top" style={{ gap: 10 }}>
+          <div className="edc-vstack" style={{ gap: 3, width: 80, flex: 'none' }}>
+            <Label>Port</Label>
+            <Field value={e.port != null ? String(e.port) : ''} placeholder={String(DB_ENGINES[engine].defaultPort ?? '')}
+                   onChange={v => { const t = v.trim(); setOpt('port', /^\d+$/.test(t) ? parseInt(t, 10) : null, !/^\d+$/.test(t)); }} />
+          </div>
+          <div className="edc-vstack grow" style={{ gap: 3 }}>
+            <Label>Database (optional)</Label>
+            <Field value={e.database ?? ''} onChange={v => setOpt('database', v, v === '')} placeholder="app" />
+          </div>
+          <div className="edc-vstack" style={{ gap: 3, flex: 'none' }}>
+            <Label>TLS to the server</Label>
+            <Segmented value={e.tls ?? 'required'} onChange={v => setOpt('tls', v, v === 'required')} options={WIRE_TLS} />
+          </div>
+        </div>
+      ) : (
+        <div className="edc-vstack" style={{ gap: 3 }}>
+          <Label>Authentication</Label>
+          <Segmented value={e.auth ?? 'basic'} onChange={v => set('auth', v)}
+                     options={[{ value: 'basic', label: 'Username + password' }, { value: 'apiKey', label: 'API key' }, { value: 'bearer', label: 'Bearer token' }]} />
+        </div>
+      )}
+      {(wire || (e.auth ?? 'basic') === 'basic') && (
         <div className="edc-vstack" style={{ gap: 3 }}>
           <Label>Username</Label>
           <Field value={e.username ?? ''} onChange={v => set('username', v)} placeholder="default" />
@@ -544,13 +571,27 @@ function DatabaseRow({ id }: { id: string }) {
       <div className="edc-vstack" style={{ gap: 3 }}>
         <Label>Secret</Label>
         <SecretField value={e.secret ?? ''} onChange={v => set('secret', v)} placeholder="•••• ••••" revealPlaceholder={secretPrompt} help={['Show secret', 'Hide secret']} />
-        <Hint>Your real secret. Stays on macOS — the VM only ever sees a fake stand-in.</Hint>
+        <Hint>{wire
+          ? 'Your real password. Stays on the server — the VM only ever sees a fake stand-in. You can also paste a 1Password reference (op://vault/item/field).'
+          : 'Your real secret. Stays on macOS — the VM only ever sees a fake stand-in.'}</Hint>
       </div>
       <div className="edc-vstack" style={{ gap: 3 }}>
         <Label>Environment variable(s)</Label>
         <HostListField hosts={e.envVars ?? []} onChange={v => set('envVars', v)} placeholder={envPrompt} />
         <Hint>Variable(s) the fake secret is exported under in the VM — comma-separated for more than one. Reference these from your code / connection string.</Hint>
       </div>
+      {wire && (
+        <div className="edc-vstack" style={{ gap: 3 }}>
+          <Label>Connection URL variable (optional)</Label>
+          <Field value={e.urlEnvVar ?? ''} onChange={v => setOpt('urlEnvVar', v.trim(), v.trim() === '')} placeholder="DATABASE_URL" />
+          <Hint>Receives a full connection URL (user, fake password, host, port, database).</Hint>
+        </div>
+      )}
+      {shared.length > 0 && (
+        <div className="edc-fhint" style={{ color: 'var(--orange)' }}>
+          <SF name="exclamationmark.triangle.fill" size={10} /> Another endpoint also exports {shared.join(', ')}. Only one value reaches the VM: give this endpoint its own name.
+        </div>
+      )}
     </div>
   );
 }

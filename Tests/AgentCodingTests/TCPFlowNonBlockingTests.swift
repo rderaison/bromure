@@ -1,14 +1,23 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
-/// TCPFlow (shared by the utun tunnel and the switch MITM) against a remote end that never reads: nothing blocks under
+/// TCPFlow (shared by the utun tunnel, the macOS switch MITM and the Linux
+/// interceptor) against a remote end that never reads: nothing blocks under
 /// its lock (a close returns at once), the window it advertises shrinks to
 /// what the socket can take, and opens again when it drains.
 @Suite("TCPFlow against a remote end that never reads", .serialized)
 struct TCPFlowNonBlockingTests {
     final class Rig: @unchecked Sendable {
+#if canImport(Glibc)
+        static let stream = Int32(SOCK_STREAM.rawValue)
+#else
         static let stream = SOCK_STREAM
+#endif
         let lock = NSLock()
         var segments: [UtunPacket.TCPSegment] = []
         var closed = false
@@ -24,7 +33,7 @@ struct TCPFlowNonBlockingTests {
                                             flags: UtunPacket.SYN, window: 65535, payload: [][...])
             let endA = ours
             var me: Rig?
-            flow = TCPFlow(key: UtunForwarder.FlowKey(syn), clientISN: isn, mss: 1400, dial: { endA },
+            flow = TCPFlow(key: UtunPacket.FlowKey(syn), clientISN: isn, mss: 1400, dial: { endA },
                            send: { s in me?.lock.lock(); me?.segments.append(s); me?.lock.unlock() },
                            onClosed: { _ in me?.lock.lock(); me?.closed = true; me?.lock.unlock() })
             me = self

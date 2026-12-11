@@ -2658,9 +2658,12 @@ async function main() {
       const out = cli(["remote", "status"], { allowFail: true });
       if (FAT) {
         // Through the tunnel the front door is, necessarily, on — on the
-        // port section 0 connected to, with the app-minted login listed.
+        // port section 0 connected to, with the app-minted login listed. It
+        // binds loopback, every interface, or (a remote server may) just the
+        // address section 0 reached it on.
         assert(/Remote access:\s*ENABLED \(sshd running\)/.test(out), `expected remote enabled + running, got: ${out}`);
-        assert(new RegExp(`Bind:\\s*(127\\.0\\.0\\.1|0\\.0\\.0\\.0):${FAT_PORT}\\b`).test(out),
+        const reached = FAT_ADDR.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        assert(new RegExp(`Bind:\\s*(127\\.0\\.0\\.1|0\\.0\\.0\\.0|${reached}):${FAT_PORT}\\b`).test(out),
                `expected the bind section 0 used, got: ${out}`);
         assertIncludes(out, `Test login: ${FC.user}`);
         return;
