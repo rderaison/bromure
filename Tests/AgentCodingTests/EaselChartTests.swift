@@ -56,9 +56,11 @@ struct EaselChartTests {
         #expect((e["x"] as? [String: Any])?["title"] as? String == "lines")
         #expect((e["color"] as? [String: Any])?["sort"] as? [String] == ["App code", "Tests"])
         #expect(e["yOffset"] == nil)
+        #if !canImport(ACLinux)   // the chat's rows: no chat on screen on a Linux server
         // A card, not activity folded into "3 commands · …".
         let item = TranscriptItem(id: 1, kind: .toolUse(name: "mcp__easel__chart", summary: "", detail: Self.arkCall))
         #expect(!TranscriptRow.isActivity(item))
+        #endif
     }
 
     @Test("easel is read whatever the agent calls MCP tools; someone else's chart isn't")
