@@ -25,6 +25,8 @@ LDCACHE=$(ldconfig -p)
 for req in libz.so.1:zlib1g libbrotlidec.so.1:libbrotli1; do
   grep -q "${req%%:*} " <<<"$LDCACHE" || { echo "$(basename "$0"): missing ${req%%:*}: install the ${req##*:} package" >&2; exit 1; }
 done
+# Not linked, so only said: PII protection's word list (every Mac has it).
+[ -r /usr/share/dict/words ] || echo "$(basename "$0"): no /usr/share/dict/words: PII protection will also swap ordinary words that are names (\"will\", \"mark\"); install the wamerican package" >&2
 
 L=/usr/local/lib/bromure-ac
 install -d -m 755 $L/bin $L/lib

@@ -1198,10 +1198,12 @@ struct FirecrackerBackendTests {
         #expect(await it.next() == frame)
         #expect(await it.next() == frame.prefix(100))
         // Switch -> VM: far more 64 KiB frames than the socket holds, with
-        // the VM's end not read at first: none may be lost.
+        // the VM's end not read at first: none may be lost. The reader runs
+        // beside the sends: the port's queue (8 MB) and the socket don't hold
+        // all 200, so sendWaiting rightly waits until somebody reads.
         let big = Data(repeating: 0x5A, count: 65_000), n = 200
-        for _ in 0..<n { await port.sendWaiting(big) }
-        let got = await Task.detached { () -> Int in
+        let reader = Task.detached { () -> Int in
+            try? await Task.sleep(for: .milliseconds(200))
             var count = 0, buf = [UInt8](repeating: 0, count: 70_000)
             while count < n {
                 var p = pollfd(fd: peer, events: Int16(POLLIN), revents: 0)
@@ -1209,8 +1211,9 @@ struct FirecrackerBackendTests {
                 if recv(peer, &buf, buf.count, 0) == big.count { count += 1 }
             }
             return count
-        }.value
-        #expect(got == n)
+        }
+        for _ in 0..<n { await port.sendWaiting(big) }
+        #expect(await reader.value == n)
         #expect(port.stats.dropped == 0 && port.sendErrors == 0)
     }
 

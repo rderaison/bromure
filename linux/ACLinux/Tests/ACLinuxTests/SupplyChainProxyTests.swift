@@ -701,10 +701,16 @@ extension DaemonGlobalSuites.SupplyChainProxyTests {
         }
         let replies = await withTaskGroup(of: Data.self) { group in
             for fd in guests.map(\.fd) {
+                // Each on a thread of its own: five blocking reads would take
+                // every thread the proxy's own tasks need on a 4-core host.
                 group.addTask {
-                    var out = Data(), buf = [UInt8](repeating: 0, count: 65536)
-                    while case let n = recv(fd, &buf, buf.count, 0), n > 0 { out.append(contentsOf: buf[0..<n]) }
-                    return out
+                    await withCheckedContinuation { (c: CheckedContinuation<Data, Never>) in
+                        Thread.detachNewThread {
+                            var out = Data(), buf = [UInt8](repeating: 0, count: 65536)
+                            while case let n = recv(fd, &buf, buf.count, 0), n > 0 { out.append(contentsOf: buf[0..<n]) }
+                            c.resume(returning: out)
+                        }
+                    }
                 }
             }
             var all: [Data] = []

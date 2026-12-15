@@ -13,6 +13,12 @@ daemon links these system libraries (Ubuntu/Debian packages):
 The install scripts check the libraries and stop with the package to
 install if one is missing.
 
+PII protection also reads `/usr/share/dict/words` (`wamerican`), which every
+Mac has and a minimal Ubuntu doesn't: with it, a name that is also a word
+("will", "mark") is swapped only where the model saw a name. Without it,
+every "will" in a conversation about a Will is swapped too. The `.deb`
+depends on it; the install scripts say so if it's missing, and go on.
+
 The install scripts also fetch the PII detector's model (Rampart, ~14 MB,
 CC BY 4.0) with `scripts/fetch-pii-model.sh`: a pinned revision, every file
 checked against its SHA-256. It needs `curl` and `shasum` and network access
