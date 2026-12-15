@@ -385,12 +385,16 @@ final class TransparentTrace: ChannelDuplexHandler, @unchecked Sendable {
     static let enabled = ProcessInfo.processInfo.environment["BROMURE_DEBUG_TRANSPARENT"] != nil
     let label: String
     var inBytes = 0, outBytes = 0
+    // @port-skip linux-only: see TransparentTrace
     init(label: String) { self.label = label }
+    // @port-skip linux-only: see TransparentTrace
     private func log(_ s: String) { FileHandle.standardError.write(Data("[transparent] \(label): \(s)\n".utf8)) }
+    // @port-skip linux-only: see TransparentTrace
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         inBytes += unwrapInboundIn(data).readableBytes
         context.fireChannelRead(data)
     }
+    // @port-skip linux-only: see TransparentTrace
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
         outBytes += unwrapOutboundIn(data).readableBytes
         let p = promise ?? context.eventLoop.makePromise()
@@ -398,18 +402,22 @@ final class TransparentTrace: ChannelDuplexHandler, @unchecked Sendable {
         p.futureResult.whenFailure { [self] e in log("write failed at \(at) B out: \(e)") }
         context.write(data, promise: p)
     }
+    // @port-skip linux-only: see TransparentTrace
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         log("error \(error) after \(inBytes) B in, \(outBytes) B out")
         context.fireErrorCaught(error)
     }
+    // @port-skip linux-only: see TransparentTrace
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         log("event \(event)")
         context.fireUserInboundEventTriggered(event)
     }
+    // @port-skip linux-only: see TransparentTrace
     func channelInactive(context: ChannelHandlerContext) {
         log("inactive after \(inBytes) B in, \(outBytes) B out, writable \(context.channel.isWritable)")
         context.fireChannelInactive()
     }
+    // @port-skip linux-only: see TransparentTrace
     func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
         log("close(\(mode)) asked after \(inBytes) B in, \(outBytes) B out")
         context.close(mode: mode, promise: promise)

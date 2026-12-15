@@ -80,6 +80,7 @@ public final class PasstUplink: Uplink {
         public var useFDStore = false
         #if os(Windows)
         /// gvproxy's listening socket (its qemu mode), beside its log.
+        // @port-skip linux-only: the Windows server's gvproxy socket
         public var listenSocket: String {
             ((logPath.map { ($0 as NSString).deletingLastPathComponent } ?? NSTemporaryDirectory()) as NSString)
                 .appendingPathComponent("gvproxy.sock")

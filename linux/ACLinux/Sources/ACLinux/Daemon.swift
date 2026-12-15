@@ -655,7 +655,11 @@ public actor Daemon {
     }
 
     /// A dotted IPv4 in host order (VMNetSwitch.hostnames(forIP:)'s parse).
-    // @port-skip linux-only: the parse VMNetSwitch.hostnames(forIP:) does inline
+    // partial: the two NetworkLineage hooks above (wired with the switch) over dnsCache
+    // @port VMNetSwitch.hostnames(forIP: String) h=cc4c86843f17b9ac @b1189dfc4
+    // @port VMNetSwitch.queriedHostnames(forIP: String) h=78c0f362d2b7ff96 @b1189dfc4
+    // @port ACAppDelegate.applicationDidFinishLaunching(_: Notification) / NetworkLineage.shared.hostNames h=a2b58db50f95e898 @1a4adce28
+    // @port ACAppDelegate.applicationDidFinishLaunching(_: Notification) / NetworkLineage.shared.queriedHostNames h=1e031719590f16f4 @1a4adce28
     static func ipv4(_ ip: String) -> UInt32? {
         let parts = ip.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt32($0) }
         guard parts.count == 4, parts.allSatisfy({ $0 < 256 }) else { return nil }
@@ -831,6 +835,7 @@ public actor Daemon {
     /// the rows past what the client holds (`SecurityTimeline.deltaBody`).
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", let p) where p == "/security-timeline" || p.hasPrefix("/security-timeline?"): h=b0a52cfa857baf84 @d7bd69f5
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onSecurityHistory h=a9a9fc7e99ac7ebd @d3ebbda2
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onSecurityDelta h=4650c1c35aed461f @1a4adce28
     func securityTimelineHistory(_ fullPath: String) async -> ControlResponse {
         var hours = 24
         var after: Int?
@@ -1087,6 +1092,7 @@ public actor Daemon {
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onSecurityTimelineOldest h=7c333763aa5f6b36 @d3ebbda2
     // partial: also read in securityTimelineHistory
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onSecurityTimelineRetention h=fda0927565c529fe @d3ebbda2
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onSecurityTimelineHead h=9f2ecf5a63c16fc9 @1a4adce28
     func stateBody() async -> JSONValue {
         // Decision prompts waiting for a fat client's answer (PendingPromptBroker).
         // The session engine's tab rosters (LinuxSessionHost.tabsModel), from

@@ -35,6 +35,8 @@ final class LinuxSessionHost: AgentSessionHost {
     /// (refreshSidebar): what the Switchboard and the dispatcher read a
     /// session's state from.
     let listModel = SessionListModel()
+    /// Tests: stands in for the guest (guestExec).
+    var guestExecForTesting: ((String) async throws -> String)?
 
     // @port-skip linux-only: daemon wiring
     init(daemon: Daemon, stateDir: String) {
@@ -545,6 +547,7 @@ final class LinuxSessionHost: AgentSessionHost {
 
     // @port-skip linux-only: AgentSessionHost over the daemon (ACAppDelegate.guestExec)
     func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String {
+        if let guestExecForTesting { return try await guestExecForTesting(command) }
         guard let daemon else { throw Daemon.GuestCommandError.unavailable("the daemon is stopping") }
         return try await daemon.guestExec(profileID: profileID, command: command, timeout: timeout)
     }

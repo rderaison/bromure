@@ -331,6 +331,262 @@
   ],
   "skip": [
     {
+      "id": "BaseImageWorkspaceRow.static rows(_: [Input], current: String?)",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "BaseImageWorkspaceRow.var onOlderBase",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "BaseImageDetailsModel.var installable",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "BaseImageDetailsModel.var selectedSteps",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "ACAppDelegate.baseImageDetailsAction(_: Any?)",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "ACAppDelegate.showBaseImageDetails()",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "ACAppDelegate.refreshBaseImageDetails()",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "BaseImageUpdateChoice.var decides",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "BaseImageUpdateChoice.static rows(_: [Workspace], newBase: String, running: Set<UUID>, restoring: Set<UUID>)",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "BaseImageUpdateChooserModel.init(rows: [BaseImageUpdateChoice], newBase: String)",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "BaseImageUpdateChooserModel.setAll(_: Bool)",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "ACAppDelegate.chooseWorkspacesForNewBase(_: String)",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "ACAppDelegate.var isInstallingBaseImage",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "ACAppDelegate.currentBaseVersion()",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "ACAppDelegate.installPostinstallStepsNow(_: [PostinstallStep])",
+      "reason": "screen-only: the Mac GUI's base-image chooser and Base Image details window (headless macOS asks nothing either): on Linux each workspace's next start asks (DaemonBaseImageDrift), and new steps are offered through the user's client (DaemonImageSteps)"
+    },
+    {
+      "id": "ACAppDelegate.acceptedBaseImageUpgradeDue(_: Profile, current: String?)",
+      "reason": "screen-only: acts on baseImageUpgradeAcceptedFor, which only the Mac GUI's chooser sets and which stays on its host"
+    },
+    {
+      "id": "ACAppDelegate.recordBaseImageUpdateChoice(profileID: UUID, current: String, update: Bool)",
+      "reason": "screen-only: acts on baseImageUpgradeAcceptedFor, which only the Mac GUI's chooser sets and which stays on its host"
+    },
+    {
+      "id": "BulkLanePriority.var foregroundBusy",
+      "reason": "fat-client client side: which of a client's own transcript reads goes first on its SSH link"
+    },
+    {
+      "id": "BulkLanePriority.static busy(inFlight: Int, lastEnd: Date, now: Date)",
+      "reason": "fat-client client side: which of a client's own transcript reads goes first on its SSH link"
+    },
+    {
+      "id": "BulkLanePriority.static preloadAffordable(bytesPerSecond: Double?)",
+      "reason": "fat-client client side: which of a client's own transcript reads goes first on its SSH link"
+    },
+    {
+      "id": "BulkLanePriority.foreground(_: ()async->T)",
+      "reason": "fat-client client side: which of a client's own transcript reads goes first on its SSH link"
+    },
+    {
+      "id": "BulkLanePriority.waitForQuiet()",
+      "reason": "fat-client client side: which of a client's own transcript reads goes first on its SSH link"
+    },
+    {
+      "id": "CodexTokenBridge.init(testingWithoutListener: Void)",
+      "reason": "VZ-only: thin wrapper (and its test init) over the shared TokenAgentChannel.accept, which Linux calls directly (LinuxRegistration)"
+    },
+    {
+      "id": "CodexTokenBridge.attach(fd: Int32, owner: AnyObject?)",
+      "reason": "VZ-only: thin wrapper (and its test init) over the shared TokenAgentChannel.accept, which Linux calls directly (LinuxRegistration)"
+    },
+    {
+      "id": "HTTPMitmConnection.static var nousSubscriptionProvider",
+      "reason": "a provider hook MitmEngine sets on the macOS proxy; the Linux proxy reaches the same state through MitmProxy (wireProviders, SubscriptionProviders)"
+    },
+    {
+      "id": "HTTPMitmConnection.static isNousStandIn(_: String, profileID: UUID)",
+      "reason": "HTTPMitmConnection's forwarder to shared code (SubscriptionAuthRewrite), which the Linux proxy calls directly"
+    },
+    {
+      "id": "mitmForwardHeader(_: inoutURLRequest, name: String, value: String)",
+      "reason": "joins a repeated header's lines for URLRequest, which keeps one value per name; the Linux proxy relays the request's own header lines, repeats included"
+    },
+    {
+      "id": "ClientCertChallengeDelegate.static isOriginalEndpoint(_: URLProtectionSpace, host: String, port: Int)",
+      "reason": "Apple-framework-only: the URLSession delegate that keeps a followed redirect off the first host's pin and identity; the Linux proxy never follows a redirect (MitmProxy.connectUpstream: pins and identity belong to the one endpoint dialed)"
+    },
+    {
+      "id": "ClientCertChallengeDelegate.init(identityRegistry: ClientIdentityRegistry, caRegistry: ClusterCATrustRegistry, consent: ConsentBroker, profileID: UUID, host: String, port: Int, insecure: Bool, pinnedFingerprints: Set<String>)",
+      "reason": "Apple-framework-only: the URLSession delegate that keeps a followed redirect off the first host's pin and identity; the Linux proxy never follows a redirect (MitmProxy.connectUpstream: pins and identity belong to the one endpoint dialed)"
+    },
+    {
+      "id": "RemoteSignInProgress.init(panel: NSPanel)",
+      "reason": "fat-client client side: the sign-in progress panel on the client's screen"
+    },
+    {
+      "id": "RemoteSignInProgress.static show(provider: String, host: String, on: NSWindow)",
+      "reason": "fat-client client side: the sign-in progress panel on the client's screen"
+    },
+    {
+      "id": "RemoteSignInProgress.close()",
+      "reason": "fat-client client side: the sign-in progress panel on the client's screen"
+    },
+    {
+      "id": "SubscriptionTokenBridge.init(testingWithoutListener: Void)",
+      "reason": "VZ-only: thin wrapper (and its test init) over the shared TokenAgentChannel.accept, which Linux calls directly (LinuxRegistration)"
+    },
+    {
+      "id": "SubscriptionTokenBridge.attach(fd: Int32, owner: AnyObject?)",
+      "reason": "VZ-only: thin wrapper (and its test init) over the shared TokenAgentChannel.accept, which Linux calls directly (LinuxRegistration)"
+    },
+    {
+      "id": "TailFollowRule.static upwardRun(_: CGFloat, adding: CGFloat)",
+      "reason": "ui: the chat's scroll-follow rule"
+    },
+    {
+      "id": "TailFollowRule.static releases(userScrolling: Bool, offsetDelta: CGFloat, tailY: CGFloat?, viewport: CGFloat)",
+      "reason": "ui: the chat's scroll-follow rule"
+    },
+    {
+      "id": "TailFollowRule.static atRest(sticky: Bool, atBottom: Bool)",
+      "reason": "ui: the chat's scroll-follow rule"
+    },
+    {
+      "id": "TranscriptFeed.var heldBytes",
+      "reason": "client side: the iOS app's incremental transcript reader"
+    },
+    {
+      "id": "TranscriptFeed.var canLoadEarlier",
+      "reason": "client side: the iOS app's incremental transcript reader"
+    },
+    {
+      "id": "TranscriptFeed.init(windowBytes: Int)",
+      "reason": "client side: the iOS app's incremental transcript reader"
+    },
+    {
+      "id": "TranscriptFeed.static parse(_: String)",
+      "reason": "client side: the iOS app's incremental transcript reader"
+    },
+    {
+      "id": "TranscriptFeed.refresh(agent: String?, command: Command, exec: Exec)",
+      "reason": "client side: the iOS app's incremental transcript reader"
+    },
+    {
+      "id": "TranscriptFeed.loadEarlier(agent: String?, command: Command, exec: Exec)",
+      "reason": "client side: the iOS app's incremental transcript reader"
+    },
+    {
+      "id": "TranscriptFeed.trimHead()",
+      "reason": "client side: the iOS app's incremental transcript reader"
+    },
+    {
+      "id": "TranscriptFeed.reparse(agent: String?)",
+      "reason": "client side: the iOS app's incremental transcript reader"
+    },
+    {
+      "id": "UbuntuSandboxVM.var isPollingOutbox",
+      "reason": "debug only: roster-state's outbox-poll fields; the Linux hook reports the daemon's own roster (DaemonDebugEditor)"
+    },
+    {
+      "id": "UbuntuSandboxVM.var polledOutboxPath",
+      "reason": "debug only: roster-state's outbox-poll fields; the Linux hook reports the daemon's own roster (DaemonDebugEditor)"
+    },
+    {
+      "id": "ImagePromotion.static backup(_: URL)",
+      "reason": "the VZ image managers' journaled swap, rolled back after a crash; the Linux bake rolls forward instead (InterimBake.finishPromotion: base.img by one rename, its .new set and marker, finished at the next bake or daemon start)"
+    },
+    {
+      "id": "ImagePromotion.static promote(_: [(from:URL,to:URL)], in: URL)",
+      "reason": "the VZ image managers' journaled swap, rolled back after a crash; the Linux bake rolls forward instead (InterimBake.finishPromotion: base.img by one rename, its .new set and marker, finished at the next bake or daemon start)"
+    },
+    {
+      "id": "ImagePromotion.static replace(_: URL, over: URL)",
+      "reason": "the VZ image managers' journaled swap, rolled back after a crash; the Linux bake rolls forward instead (InterimBake.finishPromotion: base.img by one rename, its .new set and marker, finished at the next bake or daemon start)"
+    },
+    {
+      "id": "ImagePromotion.static recover(in: URL)",
+      "reason": "the VZ image managers' journaled swap, rolled back after a crash; the Linux bake rolls forward instead (InterimBake.finishPromotion: base.img by one rename, its .new set and marker, finished at the next bake or daemon start)"
+    },
+    {
+      "id": "ImagePromotion.static isPending(in: URL)",
+      "reason": "the VZ image managers' journaled swap, rolled back after a crash; the Linux bake rolls forward instead (InterimBake.finishPromotion: base.img by one rename, its .new set and marker, finished at the next bake or daemon start)"
+    },
+    {
+      "id": "ImagePromotion.static recoverLocked(in: URL)",
+      "reason": "the VZ image managers' journaled swap, rolled back after a crash; the Linux bake rolls forward instead (InterimBake.finishPromotion: base.img by one rename, its .new set and marker, finished at the next bake or daemon start)"
+    },
+    {
+      "id": "ImagePromotion.static sync(_: URL)",
+      "reason": "the VZ image managers' journaled swap, rolled back after a crash; the Linux bake rolls forward instead (InterimBake.finishPromotion: base.img by one rename, its .new set and marker, finished at the next bake or daemon start)"
+    },
+    {
+      "id": "ImagePromotion.Lock.init(_: URL, wait: Bool)",
+      "reason": "the VZ image managers' journaled swap, rolled back after a crash; the Linux bake rolls forward instead (InterimBake.finishPromotion: base.img by one rename, its .new set and marker, finished at the next bake or daemon start)"
+    },
+    {
+      "id": "ImagePromotion.Lock.release()",
+      "reason": "the VZ image managers' journaled swap, rolled back after a crash; the Linux bake rolls forward instead (InterimBake.finishPromotion: base.img by one rename, its .new set and marker, finished at the next bake or daemon start)"
+    },
+    {
+      "id": "NetworkRetryQueue.init()",
+      "reason": "browser product: the Bromure web browser (Agentic Coding does not use it)"
+    },
+    {
+      "id": "NetworkRetryQueue.var isEmpty",
+      "reason": "browser product: the Bromure web browser (Agentic Coding does not use it)"
+    },
+    {
+      "id": "NetworkRetryQueue.register(_: UUID, _: @escaping()->Void)",
+      "reason": "browser product: the Bromure web browser (Agentic Coding does not use it)"
+    },
+    {
+      "id": "NetworkRetryQueue.contains(_: UUID)",
+      "reason": "browser product: the Bromure web browser (Agentic Coding does not use it)"
+    },
+    {
+      "id": "NetworkRetryQueue.cancel(_: UUID)",
+      "reason": "browser product: the Bromure web browser (Agentic Coding does not use it)"
+    },
+    {
+      "id": "NetworkRetryQueue.takeAll()",
+      "reason": "browser product: the Bromure web browser (Agentic Coding does not use it)"
+    },
+    {
+      "id": "SharedWindowOperationQueue.init()",
+      "reason": "browser product: the Bromure web browser (Agentic Coding does not use it)"
+    },
+    {
+      "id": "SharedWindowOperationQueue.enqueue(coalescingMotion: Int?, background: Bool, _: @escapingOperation)",
+      "reason": "browser product: the Bromure web browser (Agentic Coding does not use it)"
+    },
+    {
       "id": "URLSessionWSRelayLink.urlSession(_: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol: String?)",
       "reason": "URLSessionWebSocketDelegate callbacks; the Linux ws-relay link is SwiftNIO (WSRelayLinkNIO.swift), where the open is the upgrade and the relay's close arrives as a frame"
     },
@@ -1159,7 +1415,7 @@
       "reason": "Linux's InteractiveExec calls the shared PTYFrame directly"
     },
     {
-      "id": "ACAppDelegate.static openGuestRelayedURL(_: URL, workspace: String?)",
+      "id": "ACAppDelegate.static openGuestRelayedURL(_: URL, workspace: String?, signInFor: String?)",
       "reason": "screen-only: a macOS server opens a guest's page on its own screen (no relay to a fat client); a headless server has none (LinuxSignInHost.guestOpenedURL relays it to the user's clients, GuestLinkRelay; the fat client applies this same disposition)"
     },
     {

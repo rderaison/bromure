@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// The Done archive is read first forever after, so it must come from the
 /// guest's full transcript, not the session's tail-seeded cache. Finding:
@@ -17,6 +21,7 @@ struct TaskTranscriptArchiveOrderTests {
         #expect(TaskTranscriptArchive.readOrder(forArchive: false) == [.archive, .session, .guest])
     }
 
+    #if !canImport(ACLinux)   // the macOS host's wiring (Linux: TaskTranscriptLinuxTests)
     @Test("Reaching Done archives with the full-read order")
     func doneUsesArchiveOrder() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -28,6 +33,7 @@ struct TaskTranscriptArchiveOrderTests {
         let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
         #expect(ac.contains("for source in TaskTranscriptArchive.readOrder(forArchive: forArchive) {"))
     }
+    #endif
 }
 
 @Suite("Task transcript archive: a capped full read")
@@ -147,6 +153,7 @@ struct TaskTranscriptArchivePastCapTests {
 
         // The archive path threads the pinned id through, and only the
         // pinned reads carry one.
+        #if !canImport(ACLinux)   // the macOS host's wiring (Linux: TaskTranscriptLinuxTests)
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
@@ -155,6 +162,7 @@ struct TaskTranscriptArchivePastCapTests {
         #expect(ac.contains("return (out, id)"))
         #expect(ac.contains("}.value.map { ($0, id) }"))
         #expect(ac.contains("? (text, nil) : nil"))
+        #endif
     }
 
     @Test("The whole re-read follows the pinned conversation, not the worktree's newest file")
@@ -194,6 +202,7 @@ struct TaskTranscriptArchivePastCapTests {
         #expect(try run(pinned) == mineBytes)
         #expect(TaskTranscriptArchive.samePrefix(String(decoding: mineBytes, as: UTF8.self), try run(pinned)))
 
+        #if !canImport(ACLinux)   // the macOS host's wiring (Linux: TaskTranscriptLinuxTests)
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
@@ -207,6 +216,7 @@ struct TaskTranscriptArchivePastCapTests {
         #expect(imgBody.contains("Self.ext4TranscriptData(imagePath: img.path, conversationID: id, limit: ceiling)"))
         #expect(imgBody.contains("TaskTranscriptArchive.samePrefix(head, r.data)"))
         #expect(imgBody.contains("return (r.data, r.size <= UInt64(r.data.count))"))
+        #endif
     }
 
     @Test("The re-read is checked against the capped read, in exact chunks")
@@ -237,11 +247,13 @@ struct TaskTranscriptArchivePastCapTests {
             if d.count < 5 { break }
         }
         #expect(got == bytes)
+        #if !canImport(ACLinux)   // the macOS host's wiring (Linux: TaskTranscriptLinuxTests)
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
         #expect(ac.contains("let whole = await wholeGuestTranscript(task, head: text, pinnedID: pinned)"))
         #expect(ac.contains("TaskTranscriptArchive.archiveJoin("))
+        #endif
     }
 }
 
@@ -293,6 +305,7 @@ struct TaskTranscriptArchiveOwnConversationTests {
         #expect(TaskTranscriptArchive.fallbackBelongs(line, tool: "codex", otherConversationIDs: [theirs]))
     }
 
+    #if !canImport(ACLinux)   // the macOS host's wiring (Linux: TaskTranscriptLinuxTests)
     @Test("With its session's id the full read never falls back to the folder's newest")
     func ownIDFirst() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -308,4 +321,5 @@ struct TaskTranscriptArchiveOwnConversationTests {
         #expect(body.contains("}.value.flatMap(mine)"))
         #expect(body.contains("if task.tool == .kimi, task.sessionID == nil {"))
     }
+    #endif
 }

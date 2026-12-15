@@ -7,49 +7,184 @@ import Foundation
 extension LinuxSessionHost: CodingTaskHost, AutomationHost {
     // MARK: The guest
 
-    /// A task's transcript: its archived copy, else the guest's, else (a
-    /// Claude task's, the workspace off) read from its home image.
-    // @port ACAppDelegate.fetchTaskTranscriptRaw(_: CodingTask, forArchive: Bool) h=9aabd79e89c96fa0 @d7bd69f5
-    // partial: calls HomeImageReader.claudeTranscript inline; no capped-read join (forArchive)
-    // @port ACAppDelegate.static ext4Transcript(imagePath: String, slug: String, guestCwd: String) h=d0ebf29eb8eb89b3 @d3ebbda2
-    // `forArchive` isn't acted on here: macOS completes a capped guest read
-    // (past 25 MB) from the session's copy before archiving it; this
-    // reader archives its read as it is.
+    /// A finished task's transcript. On demand: the archive, then the task's
+    /// own session's copy (it outlives the worktree), then the whole file
+    /// from the guest or, the workspace off, its home image.
+    ///
+    /// `forArchive` (the Done archive, which every later read takes first):
+    /// the whole file before the session's copy, which is seeded from a tail
+    /// and can lack a long conversation's start. A read that stopped at its
+    /// cap (the file's first 25 MB) is re-read whole and joined with the
+    /// session copy's tail, where the final report is, only when the two are
+    /// one conversation.
+    // @port ACAppDelegate.fetchTaskTranscriptRaw(_: CodingTask, forArchive: Bool) h=9aabd79e89c96fa0 @1a4adce28
     func fetchTaskTranscriptRaw(_ task: CodingTask, forArchive: Bool = false) async -> String? {
-        if let archived = TaskTranscriptArchive.load(task.id) { return archived }
+        for source in TaskTranscriptArchive.readOrder(forArchive: forArchive) {
+            let text: String?
+            var pinned: String?
+            switch source {
+            case .archive: text = TaskTranscriptArchive.load(task.id)
+            case .session: text = await taskSessionTranscript(task)
+            case .guest:
+                let full = await fullTaskTranscript(task)
+                text = full?.text
+                pinned = full?.pinnedID
+            }
+            guard let text, !text.isEmpty else { continue }
+            if forArchive, source == .guest, TaskTranscriptArchive.mayBeCapped(text) {
+                let whole = await wholeGuestTranscript(task, head: text, pinnedID: pinned)
+                let tail = await taskSessionTranscript(task)
+                let same = TaskTranscriptArchive.sameConversation(
+                    pinnedID: pinned, tool: task.tool.rawValue, head: text, sessionTail: tail)
+                let kept = TaskTranscriptArchive.archiveJoin(
+                    whole: whole?.data ?? Data(text.utf8), complete: whole?.complete ?? false,
+                    sessionTail: tail.map { Data($0.utf8) }, sameConversation: same)
+                return String(decoding: kept, as: UTF8.self)
+            }
+            return text
+        }
+        return nil
+    }
+
+    /// The guest transcript a capped read came from, re-read whole in exact
+    /// chunks up to `wholeReadCeiling`. `complete`: it reached the file's
+    /// end. nil when unreadable, or not the same file as `head`. `pinnedID`:
+    /// the conversation `head` was read by: that file again, not the
+    /// worktree's newest.
+    // @port ACAppDelegate.wholeGuestTranscript(_: CodingTask, head: String, pinnedID: String?) h=8aa0b41e0f09ec4d @1a4adce28
+    private func wholeGuestTranscript(_ task: CodingTask, head: String,
+                                      pinnedID: String?) async -> (data: Data, complete: Bool)? {
+        let locate: String
+        if let pinnedID {
+            let pick = AgentSessionLocator.pinnedFragment(tool: task.tool.rawValue, id: pinnedID, into: "f")
+            guard !pick.isEmpty else { return nil }
+            locate = "f=\"\"; " + pick
+        } else {
+            guard let branch = task.branch ?? task.branchSlug.map({ "wt/" + $0 }),
+                  let byBranch = CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: task.tool)
+            else { return nil }
+            locate = byBranch
+        }
+        let chunk = TaskTranscriptArchive.wholeReadChunk
+        var data = Data()
+        while data.count < TaskTranscriptArchive.wholeReadCeiling {
+            let cmd = locate + TaskTranscriptArchive.chunkEmit(offset: data.count, bytes: chunk)
+            guard let out = try? await guestExec(profileID: task.profileID, command: cmd, timeout: 60),
+                  let d = Data(base64Encoded: out.trimmingCharacters(in: .whitespacesAndNewlines))
+            else {
+                // The workspace is off (the capped head came from the home
+                // image): the pinned file from there, past the cap.
+                guard data.isEmpty, let pinnedID else { return nil }
+                return await wholeImageTranscript(task, head: head, conversationID: pinnedID)
+            }
+            if data.isEmpty, !TaskTranscriptArchive.samePrefix(head, d) { return nil }
+            data.append(d)
+            if d.count < chunk { return (data, true) }
+        }
+        return (data, false)
+    }
+
+    /// `wholeGuestTranscript` with the workspace off: conversation `id`'s
+    /// file from the home image (Claude only), up to `wholeReadCeiling`.
+    // partial: calls HomeImageReader.claudeTranscriptData directly
+    // @port ACAppDelegate.static ext4TranscriptData(imagePath: String, conversationID: String, limit: Int) h=3481c1f3263ac820 @1a4adce28
+    // @port ACAppDelegate.wholeImageTranscript(_: CodingTask, head: String, conversationID: String) h=08246ec7a591cace @1a4adce28
+    private func wholeImageTranscript(_ task: CodingTask, head: String,
+                                      conversationID id: String) async -> (data: Data, complete: Bool)? {
+        guard task.tool == .claude, let img = await homeImage(task.profileID) else { return nil }
+        let ceiling = TaskTranscriptArchive.wholeReadCeiling
+        guard let r = await Task.detached(priority: .userInitiated, operation: {
+            HomeImageReader.claudeTranscriptData(imagePath: img, conversationID: id, limit: ceiling)
+        }).value, TaskTranscriptArchive.samePrefix(head, r.data) else { return nil }
+        return (r.data, r.size <= UInt64(r.data.count))
+    }
+
+    /// The host's copy of the task's own session (cache and live tail).
+    // @port ACAppDelegate.taskSessionTranscript(_: CodingTask) h=9dc3db9235d972c3 @1a4adce28
+    private func taskSessionTranscript(_ task: CodingTask) async -> String? {
+        guard let stores = SessionStores.shared, let sid = task.sessionID, let s = stores.sessions.session(sid),
+              let data = await stores.engine?.readableTranscript(s), !data.isEmpty
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The task's whole transcript file. Its own session's conversation by
+    /// id when that session learned one (the guest's file, else, Claude with
+    /// the workspace off, the home image's), and never the worktree's newest
+    /// file then: another conversation started in the same worktree before
+    /// the Done archive ran would be saved as this task's, for good. Without
+    /// an id: by branch, but not a file that is another session's
+    /// conversation. `pinnedID`: the conversation id the file was read by
+    /// (nil for the by-branch lookups).
+    // partial: calls HomeImageReader.claudeTranscript directly
+    // @port ACAppDelegate.static ext4Transcript(imagePath: String, slug: String, guestCwd: String) h=d0ebf29eb8eb89b3 @1a4adce28
+    // @port ACAppDelegate.static ext4Transcript(imagePath: String, conversationID: String) h=3778c7b0c55aea10 @1a4adce28
+    // @port ACAppDelegate.fullTaskTranscript(_: CodingTask) h=36f4d154d2360788 @1a4adce28
+    private func fullTaskTranscript(_ task: CodingTask) async -> (text: String, pinnedID: String?)? {
         guard let branch = task.branch ?? task.branchSlug.map({ "wt/" + $0 }) else { return nil }
-        // Kimi: the session's own journal by id, when the task's session
-        // learned it — no folder/slug guessing (Kimi cuts bucket names).
-        if task.tool == .kimi {
+        let store = agentSessionStore
+        let emit = "if [ -n \"$f\" ]; then head -c 25000000 \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi"
+        let own = task.sessionID.flatMap { store.session($0) }?.agentTranscriptID
+        if let id = own {
+            let pick = AgentSessionLocator.pinnedFragment(tool: task.tool.rawValue, id: id, into: "f")
+            if !pick.isEmpty {
+                if let out = try? await guestExec(profileID: task.profileID, command: "f=\"\"; " + pick + emit,
+                                                  timeout: 30), !out.isEmpty {
+                    return (out, id)
+                }
+                guard task.tool == .claude, let img = await homeImage(task.profileID) else { return nil }
+                return await Task.detached(priority: .userInitiated) {
+                    HomeImageReader.claudeTranscript(imagePath: img, conversationID: id)
+                }.value.map { ($0, id) }
+            }
+        }
+        let others = Set(store.sessions.compactMap { s -> String? in
+            guard s.id != task.sessionID, s.profileID == task.profileID else { return nil }
+            return s.agentTranscriptID?.lowercased()
+        })
+        func mine(_ text: String) -> (text: String, pinnedID: String?)? {
+            TaskTranscriptArchive.fallbackBelongs(text, tool: task.tool.rawValue, otherConversationIDs: others)
+                ? (text, nil) : nil
+        }
+        // Kimi, a task with no session of its own: the worktree session's
+        // journal by id, no folder/slug guessing (Kimi cuts bucket names).
+        // (A task's own session without an id yet: any other session here
+        // with one is another conversation.)
+        if task.tool == .kimi, task.sessionID == nil {
             let slug = String(branch.dropFirst(3))
-            if let id = agentSessionStore.sessions.first(where: { s in
+            if let id = store.sessions.first(where: { s in
                 s.profileID == task.profileID
                     && (s.worktreeBranch == branch || (s.cwd as NSString).lastPathComponent == slug)
                     && (s.agentTranscriptID.map(AgentSessionLocator.isKimiSessionID) ?? false)
             })?.agentTranscriptID {
-                let cmd = AgentSessionLocator.kimiPinnedFragment(id: id, into: "f")
-                    + "if [ -n \"$f\" ]; then head -c 25000000 \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi"
+                let cmd = AgentSessionLocator.kimiPinnedFragment(id: id, into: "f") + emit
                 if let out = try? await guestExec(profileID: task.profileID, command: cmd, timeout: 30), !out.isEmpty {
-                    return out
+                    return (out, nil)
                 }
             }
         }
         if let cmd = CodingTaskEngine.taskTranscriptCommand(branch: branch, agent: task.tool),
            let out = try? await guestExec(profileID: task.profileID, command: cmd, timeout: 30), !out.isEmpty {
-            return out
+            return mine(out)
         }
         // Offline: read the image directly (read-only; safe even if a VM
         // has the disk attached, as macOS). Claude only: the ext4 walker
         // knows ~/.claude/projects; other tools' stores are reachable while
         // the workspace runs (above).
-        guard task.tool == .claude, let daemon else { return nil }
-        let img = await daemon.vmDir(task.profileID.uuidString.lowercased()) + "/home.img"
-        guard FileManager.default.fileExists(atPath: img) else { return nil }
+        guard task.tool == .claude, let img = await homeImage(task.profileID) else { return nil }
         let slug = String(branch.dropFirst(3))
         let guestCwd = ScheduledAutomationEngine.guestPath(task.repoPath)
         return await Task.detached(priority: .userInitiated) {
             HomeImageReader.claudeTranscript(imagePath: img, slug: slug, guestCwd: guestCwd)
-        }.value
+        }.value.flatMap(mine)
+    }
+
+    /// The workspace's home image, nil when it has none.
+    // @port-skip linux-only: macOS's store.homeImageURL(for:) and its exists check, inline there
+    private func homeImage(_ id: Profile.ID) async -> String? {
+        guard let daemon else { return nil }
+        let img = await daemon.vmDir(id.uuidString.lowercased()) + "/home.img"
+        return FileManager.default.fileExists(atPath: img) ? img : nil
     }
 
     /// Claude's trust dialog, accepted ahead for `dir` in the guest's

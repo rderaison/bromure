@@ -141,6 +141,7 @@ public struct MachineConfig: Sendable {
         #endif
     }
 
+    // @port-skip linux-only: a packaged helper's path (firecracker, passt, virtiofsd), over resolveHelper
     public static func bundledHelper(_ name: String, env: String, system: String) -> String {
         resolveHelper(name, env: ProcessInfo.processInfo.environment[env],
                       executable: Self.ownExecutable,
