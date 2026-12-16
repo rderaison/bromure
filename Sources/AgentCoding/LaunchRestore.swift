@@ -145,7 +145,9 @@ extension ACAppDelegate {
         alert.addButton(withTitle: NSLocalizedString("Restore Workspaces", comment: "crash restore alert button"))
         alert.addButton(withTitle: NSLocalizedString("Not Now", comment: "crash restore alert button"))
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else {
+        // A sheet on the home window, never a modal run from this task: that
+        // would hold the control socket (and every client) until answered.
+        guard await presentStartupPrompt(alert) == .alertFirstButtonReturn else {
             AppLog.stamp("crash restore: declined")
             return
         }

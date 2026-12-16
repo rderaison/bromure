@@ -72,6 +72,19 @@ struct RunningJournalTests {
         #expect(!FileManager.default.fileExists(atPath: RunningJournal.url(pid: 30, in: d).path))
     }
 
+    @Test("the app and its login agent adopting at once lose nothing")
+    func concurrentAdopt() {
+        for _ in 0..<20 {
+            let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+            let entries = (0..<8).map { RunningJournal.Entry(profileID: UUID(), name: "w\($0)") }
+            for (i, e) in entries.enumerated() { RunningJournal.write([e], in: d, pid: Int32(100 + i)) }
+            DispatchQueue.concurrentPerform(iterations: 4) { i in
+                RunningJournal.adoptOrphans(in: d, myPID: Int32(1 + i), isAlive: { _ in false })
+            }
+            #expect(Set(RunningJournal.takeCrashed(in: d).map(\.profileID)) == Set(entries.map(\.profileID)))
+        }
+    }
+
     @Test("this process is alive; pid 0 and negatives are not")
     func alive() {
         #expect(RunningJournal.processAlive(getpid()))
@@ -110,6 +123,9 @@ struct CrashRestoreWiringTests {
         #expect(app.contains("journalClosed = true\n        RunningJournal.remove()"))
         let restore = try Self.src("Sources/AgentCoding/LaunchRestore.swift")
         #expect(restore.contains("await runLaunchRestore(plan, asIs: true)"))
+        // Asked as a sheet, never a modal run from the offer's task.
+        #expect(restore.contains("await presentStartupPrompt(alert)"))
+        #expect(!restore.contains("runModal()"))
         #expect(restore.contains("if asIs { self.restoringAsIs.insert(w.profileID) }"))
     }
 }

@@ -10852,7 +10852,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Mac dismisses it, and a server nobody is looking at then reads as
     /// "the workspace did not boot in time". Headless: nobody to ask, so
     /// "Later".
-    private func presentStartupPrompt(_ alert: NSAlert) async -> NSApplication.ModalResponse {
+    func presentStartupPrompt(_ alert: NSAlert) async -> NSApplication.ModalResponse {
         guard !headless else { return .alertSecondButtonReturn }
         let window: NSWindow = (unifiedWindow as NSWindow?) ?? mainWindow ?? ensureUnifiedWindow()
         return await alert.beginSheetModal(for: window)

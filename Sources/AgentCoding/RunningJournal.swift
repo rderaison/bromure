@@ -61,6 +61,13 @@ struct RunningJournal: Codable, Equatable {
     /// stays. An unreadable one is dropped.
     static func adoptOrphans(in dir: URL = defaultDirectory, myPID: Int32 = getpid(),
                              isAlive: (Int32) -> Bool = RunningJournal.processAlive) {
+        // The app and its login agent both adopt at launch, and a reboot can
+        // start them together: one at a time, or one's merge overwrites the
+        // other's.
+        withLock(dir) { adoptLocked(in: dir, myPID: myPID, isAlive: isAlive) }
+    }
+
+    private static func adoptLocked(in dir: URL, myPID: Int32, isAlive: (Int32) -> Bool) {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         let crashed = crashedURL(in: dir)
         var merged = load(crashed)
@@ -83,12 +90,28 @@ struct RunningJournal: Codable, Equatable {
     /// What crashed processes left running, read AND removed (so a start
     /// that dies while restoring doesn't offer it again), recent ones only.
     static func takeCrashed(in dir: URL = defaultDirectory, now: Date = Date()) -> [Entry] {
+        withLock(dir) { takeLocked(in: dir, now: now) }
+    }
+
+    private static func takeLocked(in dir: URL, now: Date) -> [Entry] {
         let url = crashedURL(in: dir)
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         let j = load(url)
         do { try FileManager.default.removeItem(at: url) } catch { return [] }
         guard let j, now.timeIntervalSince(j.savedAt) < maxAge else { return [] }
         return j.workspaces
+    }
+
+    /// `body` under an exclusive lock on the directory's lock file (taken
+    /// blocking: the other holder only moves a few small files). No lock to
+    /// be had (no directory, no file): `body` runs anyway.
+    private static func withLock<T>(_ dir: URL, _ body: () -> T) -> T {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fd = open(dir.appendingPathComponent(".lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return body() }
+        defer { close(fd) }   // closing drops the flock
+        while flock(fd, LOCK_EX) != 0 && errno == EINTR {}
+        return body()
     }
 
     /// `pid` names a live process (one this user may not signal counts).
