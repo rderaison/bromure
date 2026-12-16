@@ -301,6 +301,63 @@ struct UploadFailedCopyTests {
         #expect(status == 0, Comment(rawValue: err))
     }
 
+    // Regression (CWE-59): a symlink planted at the new file's name while the
+    // fallback copied made the no-replace rename fail, and the in-place
+    // write that followed went through it -- into a file outside the upload's
+    // path. Only a regular file at that name itself is written now.
+    @Test("A symlink planted while the fallback copies is not followed: the upload fails, its target untouched",
+          .enabled(if: FileManager.default.isExecutableFile(atPath: python)))
+    func symlinkPlantedDuringCopy() throws {
+        let d = try dir(); defer { try? FileManager.default.removeItem(at: d) }
+        let (status, err) = try agentd("""
+            dest = os.path.join(d, 'new')
+            victim = stage('victim', 'VICTIM')
+            staged = stage('.f.part', 'UPLOADED')
+            def copy(src, dst, length=0):
+                if getattr(src, 'name', None) == staged and not os.path.lexists(dest):
+                    os.symlink(victim, dest)          # planted while this one copies
+                return real_copy(src, dst, length)
+            m.shutil.copyfileobj = copy
+            try:
+                m._write_in_place(staged, dest, create=True)
+                assert False, 'no error'
+            except OSError as e:
+                assert e.errno == errno.EEXIST, e
+            m.shutil.copyfileobj = real_copy
+            assert open(victim).read() == 'VICTIM', open(victim).read()
+            assert os.path.islink(dest) and os.readlink(dest) == victim
+            assert leftovers() == [], leftovers()
+            """, in: d)
+        #expect(status == 0, Comment(rawValue: err))
+    }
+
+    @Test("Mac: the collision's in-place write takes only a regular file, never a symlink there")
+    func macNoFollowInPlace() throws {
+        let d = try dir(); defer { try? FileManager.default.removeItem(at: d) }
+        let victim = d.appendingPathComponent("victim").path
+        try "VICTIM".write(toFile: victim, atomically: false, encoding: .utf8)
+        let planted = d.appendingPathComponent("new").path
+        #expect(symlink(victim, planted) == 0)
+        let staged = d.appendingPathComponent(".f.part")
+        try "UPLOADED".write(to: staged, atomically: false, encoding: .utf8)
+        let failure = StagedReplace.writeInPlace(staged.path, into: planted, noFollow: true)
+        #expect(failure?.contains("not written through") == true, Comment(rawValue: failure ?? "nil"))
+        #expect((try? String(contentsOfFile: victim, encoding: .utf8)) == "VICTIM")
+        var st = stat()
+        #expect(lstat(planted, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK)
+        // A FIFO there: refused at once, not waited on.
+        let fifo = d.appendingPathComponent("fifo").path
+        #expect(mkfifo(fifo, 0o600) == 0)
+        #expect(StagedReplace.writeInPlace(staged.path, into: fifo, noFollow: true) != nil)
+        // A regular file there is written, as before.
+        let file = d.appendingPathComponent("file").path
+        try "old".write(toFile: file, atomically: false, encoding: .utf8)
+        #expect(StagedReplace.writeInPlace(staged.path, into: file, noFollow: true) == nil)
+        #expect((try? String(contentsOfFile: file, encoding: .utf8)) == "UPLOADED")
+        let left = try FileManager.default.contentsOfDirectory(atPath: d.path).filter { $0.hasPrefix(".bromure-") }
+        #expect(left.isEmpty)
+    }
+
     @Test("Mac: a file that's there by the time the new file lands is kept, written in place")
     func macCreateNewTargetAppeared() throws {
         let d = try dir(); defer { try? FileManager.default.removeItem(at: d) }
