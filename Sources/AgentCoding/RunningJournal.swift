@@ -6,8 +6,8 @@ import Darwin
 /// Which workspaces a Bromure process has running, on disk for as long as
 /// they run: rewritten whenever one starts or stops, removed at a clean
 /// quit. A journal left behind by a process that is gone means it died with
-/// those VMs up (a crash, a kill): the next start of the app offers to bring
-/// them back.
+/// those VMs up (a crash, a SIGKILL; a caught SIGTERM removes it): the next
+/// start of the app offers to bring them back.
 ///
 /// One file per process (`running-<pid>.json`): the app, its login agent
 /// and a test instance beside them each keep their own. At launch, every
