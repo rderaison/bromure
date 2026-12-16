@@ -3176,6 +3176,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         let session = RunningSession(profileID: profile.id, profile: profile, sandbox: sandbox)
         runningSessions[profile.id] = session
+        journalRunningWorkspacesSoon()
         // The boot created the home image an open editor may still think absent.
         NotificationCenter.default.post(name: .bromureWorkspaceStorageChanged, object: profile.id)
         updateStatusMenu()
@@ -3184,6 +3185,24 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // Stop/Restart/Connect).
         refreshSidebar()
         return session
+    }
+
+    /// On disk, what this process has running (`RunningJournal`), so a start
+    /// after a crash can offer it back. Written on the next main-queue turn:
+    /// a Kubernetes node is marked as one (`kubeClusterID`) right after it
+    /// registers, and those come back with their clusters, not from here.
+    private func journalRunningWorkspacesSoon() {
+        guard !journalWriteQueued else { return }
+        journalWriteQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.journalWriteQueued = false
+            guard !self.journalClosed else { return }
+            RunningJournal.write(self.runningSessions.values
+                .filter { $0.kubeClusterID == nil }
+                .map { RunningJournal.Entry(profileID: $0.profileID, name: $0.profile.name) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+        }
     }
 
     /// Drop the registry's strong reference to a profile's VM. The VM
@@ -3197,6 +3216,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         GuestLivenessStore.shared.clear(id)
         runningSessions.removeValue(forKey: id)
         releaseLeaseIfIdle(id)
+        journalRunningWorkspacesSoon()
         updateStatusMenu()
         // "Until the workspace stops" firewall rules end here.
         endUntilStopFirewallRules(for: id)
@@ -3224,6 +3244,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// accepts, and the workspace chooser after it. The launch restore waits
     /// for it, so no workspace is brought back on a base about to change.
     private var launchImageCheck: Task<Void, Never>?
+    /// The offer to bring back what a crash left running, and the restore
+    /// it starts: the image check waits for it (`offerCrashRestore`).
+    private var crashRestore: Task<Void, Never>?
+    /// Workspaces a crashed process left running, taken at launch.
+    private var crashedWorkspaces: [RunningJournal.Entry] = []
+    private var journalWriteQueued = false
+    /// Quitting: the journal is gone and stays gone.
+    private var journalClosed = false
+    /// Booting as they were (a crash restore): no image upgrade asked or
+    /// applied on the way up.
+    var restoringAsIs: Set<Profile.ID> = []
     private var ssoRefreshTasks: [UUID: Task<Void, Never>] = [:]
 
     /// Strong references to the dispatch sources catching abnormal-
@@ -4148,6 +4179,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // `vm run --rm` workspaces a previous run left (quit mid-relaunch,
         // a crash) and whose process is gone.
         sweepStoppedEphemeral(atLaunch: true)
+        // What a process that died (a crash, a kill) left running: its
+        // journal is set aside before this process writes its own. The app
+        // offers it back once its window is up; the login agent leaves it
+        // for the app.
+        RunningJournal.adoptOrphans()
+        if !headless, !ClientOnlyMode.isOn {
+            crashedWorkspaces = RunningJournal.takeCrashed()
+        }
         // First launch after the model-management redesign: seed the global
         // ModelSettings from what the user already configured per-workspace so
         // the new "Models" pane opens pre-populated. Idempotent once configured.
@@ -4517,7 +4556,16 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             //      installed → ask consent, then amend base.img.
             // Either install, once done, asks which workspaces move to the
             // new base (`chooseWorkspacesForNewBase`).
+            // After a crash: offer the workspaces it left running first, and
+            // bring them back as they were -- the image check (which may ask
+            // to update) waits until they're up.
+            if !crashedWorkspaces.isEmpty {
+                let crashed = crashedWorkspaces
+                crashedWorkspaces = []
+                crashRestore = Task { @MainActor [weak self] in await self?.offerCrashRestore(crashed) }
+            }
             launchImageCheck = Task { @MainActor in
+                await self.crashRestore?.value
                 // This Mac only, no image yet: nothing to maintain.
                 guard self.imageManager.hasBaseImage else { return }
                 self.imageManager.migrateLegacyImageStateIfNeeded()
@@ -8603,6 +8651,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func applicationWillTerminate(_ notification: Notification) {
         AppLog.stamp("applicationWillTerminate (clean quit)")
+        // A clean quit: nothing to offer back at the next start (the quit's
+        // own restore plan, below, is what it asked to bring back).
+        journalClosed = true
+        RunningJournal.remove()
         if restoreDecidedAtQuit {
             if let plan = restorePlanAtQuit {
                 LaunchRestorePlan.save(plan)
@@ -10803,7 +10855,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Mac dismisses it, and a server nobody is looking at then reads as
     /// "the workspace did not boot in time". Headless: nobody to ask, so
     /// "Later".
-    private func presentStartupPrompt(_ alert: NSAlert) async -> NSApplication.ModalResponse {
+    func presentStartupPrompt(_ alert: NSAlert) async -> NSApplication.ModalResponse {
         guard !headless else { return .alertSecondButtonReturn }
         let window: NSWindow = (unifiedWindow as NSWindow?) ?? mainWindow ?? ensureUnifiedWindow()
         return await alert.beginSheetModal(for: window)
@@ -13189,7 +13241,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // install: reset its disk onto the new base now, unasked — attended
         // or not, it was the owner's answer. Another boot holding the disk
         // owns the workspace: this launch stops, as after the drift prompt.
-        if acceptedBaseImageUpgradeDue(profile, current: currentBaseVersion),
+        // A crash restore brings the workspace back as it was: no base-image
+        // reset, no drift question (the next start by hand decides).
+        let asIs = restoringAsIs.contains(profile.id)
+        if !asIs, acceptedBaseImageUpgradeDue(profile, current: currentBaseVersion),
            let current = currentBaseVersion {
             if case .diskInUse = applyBaseImageUpgradeAnswer(0, profile: &profile, current: current) {
                 return
@@ -13208,7 +13263,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if !preflightResolved, baseImageUpgradeOfferDue(profile, current: currentBaseVersion),
            let recorded = profile.baseImageVersionAtClone,
            let current = currentBaseVersion {
-            if unattended {
+            if unattended || asIs {
                 // Nobody to ask: launch as-is — the disk is kept, the way the
                 // prompt's "No" keeps it; an upgrade is the owner's call.
                 FileHandle.standardError.write(Data(
