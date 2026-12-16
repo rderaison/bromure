@@ -17,6 +17,9 @@ final class TokenAgentChannel {
     /// in use; nil: the channel owns the fd and closes it.
     private var owner: AnyObject?
     private var readSource: DispatchSourceRead?
+    /// Requests go out off the main thread: an agent that stops reading must
+    /// not freeze the app in write(2).
+    private var writer: FDLineWriter?
     private var pending: [CheckedContinuation<[String: Any], Error>] = []
     private var rxBuffer = Data()
     private(set) var isConnected = false
@@ -38,8 +41,11 @@ final class TokenAgentChannel {
         self.owner = owner
         isConnected = true
         rxBuffer = Data()
-
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+        // A failed write: this connection is dead. (The source's cancel
+        // handler releases the writer, so the cycle ends with it.)
+        let writer = FDLineWriter(fd: fd, owner: owner, label: "tokenagent") { source.cancel() }
+        self.writer = writer
         source.setEventHandler { [weak self] in
             var buf = [UInt8](repeating: 0, count: 64 * 1024)
             let n = read(fd, &buf, buf.count)
@@ -51,7 +57,9 @@ final class TokenAgentChannel {
         }
         let ownsFD = owner == nil
         source.setCancelHandler { [weak self] in
-            if ownsFD { close(fd) }
+            // The fd closes once the writer is done with it (an owner, a VZ
+            // connection that closes it as it goes, is kept until then too).
+            if ownsFD { writer.close { close(fd) } } else { writer.close() }
             MainActor.assumeIsolated {
                 // A replaced connection's cancel mustn't end its successor.
                 // As objects: off Apple platforms DispatchSourceRead isn't
@@ -59,6 +67,7 @@ final class TokenAgentChannel {
                 guard let self, (self.readSource as AnyObject?) === (source as AnyObject)
                         || self.readSource == nil else { return }
                 self.owner = nil
+                self.writer = nil
                 self.fd = -1
                 self.isConnected = false
                 // Fail any in-flight request — caller can retry once the
@@ -74,6 +83,7 @@ final class TokenAgentChannel {
     func stop() {
         readSource?.cancel()
         readSource = nil
+        writer = nil   // the source's cancel handler closes it
         owner = nil
         fd = -1
         isConnected = false
@@ -86,17 +96,10 @@ final class TokenAgentChannel {
         guard isConnected, fd >= 0 else { throw disconnected }
         var line = try JSONSerialization.data(withJSONObject: payload)
         line.append(0x0a)  // newline-delimited
-        let fd = self.fd
+        guard let writer else { throw disconnected }
         return try await withCheckedThrowingContinuation { cont in
             pending.append(cont)
-            line.withUnsafeBytes { ptr in
-                var offset = 0
-                while offset < line.count {
-                    let n = write(fd, ptr.baseAddress! + offset, line.count - offset)
-                    if n <= 0 { break }
-                    offset += n
-                }
-            }
+            writer.send(line)
         }
     }
 

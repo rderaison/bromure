@@ -486,6 +486,9 @@ final class TaskMCPVsockBridge: NSObject {
         private var pending = Data()
         /// The worktree branch the shim announced — binds tool calls to a task.
         private var branch: String?
+        /// Replies go out off the main thread: a guest that stops reading
+        /// must not freeze the app in write(2).
+        private var writer: FDLineWriter!
 
         init(conn: VZVirtioSocketConnection, server: any MCPLineHandler,
              onClose: @escaping (Connection) -> Void) {
@@ -493,6 +496,7 @@ final class TaskMCPVsockBridge: NSObject {
             self.fd = conn.fileDescriptor
             self.server = server
             self.onClose = onClose
+            self.writer = FDLineWriter(fd: fd, owner: conn, label: "taskmcp") { [weak self] in self?.cancel() }
         }
 
         func start() {
@@ -501,13 +505,19 @@ final class TaskMCPVsockBridge: NSObject {
             src.setEventHandler { [weak self] in self?.readAvailable() }
             src.setCancelHandler { [weak self] in
                 guard let self else { return }
-                self.conn.close()
-                self.onClose(self)
+                // The fd closes once the writer is done with it.
+                self.writer.close { [self] in
+                    self.conn.close()
+                    self.onClose(self)
+                }
             }
             src.activate()
         }
 
-        func cancel() { readSource?.cancel(); readSource = nil }
+        func cancel() {
+            readSource?.cancel(); readSource = nil
+            writer.close()   // queued replies are dropped; a blocked write wakes
+        }
 
         private func readAvailable() {
             var buf = [UInt8](repeating: 0, count: 65536)
@@ -536,30 +546,21 @@ final class TaskMCPVsockBridge: NSObject {
                         if BACDebug.enabled, line.contains("\"tools/call\"") {
                             BACDebug.log("mcp", "tools/call dispatched after \(BACDebug.ms(arrived))")
                         }
-                        if let resp = await self.server.handle(line: line, branch: bound),
-                           !self.writeLine(resp) {
-                            self.server.responseNotWritten(to: line, branch: bound)
+                        if let resp = await self.server.handle(line: line, branch: bound) {
+                            self.writeLine(resp) { [weak self] ok in
+                                if !ok { self?.server.responseNotWritten(to: line, branch: bound) }
+                            }
                         }
                     }
                 }
             }
         }
 
-        /// Whether all of it was written (false: the connection is gone).
-        @discardableResult
-        private func writeLine(_ s: String) -> Bool {
-            guard fd >= 0, readSource != nil else { return false }
-            var data = Data(s.utf8); data.append(0x0A)
-            return data.withUnsafeBytes { raw -> Bool in
-                guard let base = raw.baseAddress else { return false }
-                var off = 0, rem = raw.count
-                while rem > 0 {
-                    let w = Darwin.write(fd, base.advanced(by: off), rem)
-                    if w <= 0 { return false }
-                    off += w; rem -= w
-                }
-                return true
-            }
+        /// `done(false)`: not all of it was written (the connection is gone).
+        @MainActor
+        private func writeLine(_ s: String, done: @escaping @MainActor (Bool) -> Void) {
+            guard fd >= 0, readSource != nil else { done(false); return }
+            writer.sendLine(s, done: done)
         }
     }
 }

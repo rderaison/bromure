@@ -128,6 +128,9 @@ final class PlanEventBridge: NSObject {
         /// the hello arrives, and cleared again on a terminal event or when
         /// a reconnect replaces this connection.
         var branch: String?
+        /// Commands go out off the main thread: a driver that stops reading
+        /// must not freeze the app in write(2).
+        private var writer: FDLineWriter!
 
         init(conn: VZVirtioSocketConnection,
              onEvent: @escaping (Connection, PlanEvent) -> Void,
@@ -136,6 +139,7 @@ final class PlanEventBridge: NSObject {
             self.fd = conn.fileDescriptor
             self.onEvent = onEvent
             self.onClose = onClose
+            self.writer = FDLineWriter(fd: fd, owner: conn, label: "planevent") { [weak self] in self?.cancel() }
         }
 
         func start() {
@@ -144,13 +148,19 @@ final class PlanEventBridge: NSObject {
             src.setEventHandler { [weak self] in self?.readAvailable() }
             src.setCancelHandler { [weak self] in
                 guard let self else { return }
-                self.conn.close()
-                self.onClose(self)
+                // The fd closes once the writer is done with it.
+                self.writer.close { [self] in
+                    self.conn.close()
+                    self.onClose(self)
+                }
             }
             src.activate()
         }
 
-        func cancel() { readSource?.cancel(); readSource = nil }
+        func cancel() {
+            readSource?.cancel(); readSource = nil
+            writer.close()   // queued replies are dropped; a blocked write wakes
+        }
 
         private func readAvailable() {
             var buf = [UInt8](repeating: 0, count: 65536)
@@ -167,20 +177,13 @@ final class PlanEventBridge: NSObject {
             }
         }
 
-        /// Write one already-framed NDJSON line; true when fully written.
+        /// Queue one already-framed NDJSON line; false when the connection
+        /// is already gone. A write that fails later cancels the connection
+        /// (its close reports the branch lost, as a dead driver's does).
         func write(_ data: Data) -> Bool {
-            guard fd >= 0 else { return false }
-            var ok = true
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { ok = false; return }
-                var off = 0, rem = raw.count
-                while rem > 0 {
-                    let w = Darwin.write(fd, base.advanced(by: off), rem)
-                    if w <= 0 { ok = false; break }
-                    off += w; rem -= w
-                }
-            }
-            return ok
+            guard fd >= 0, readSource != nil else { return false }
+            writer.send(data)
+            return true
         }
     }
 }

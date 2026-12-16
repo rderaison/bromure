@@ -172,12 +172,17 @@ final class BrowserMCPVsockBridge: NSObject {
         /// connection redirected — it self-cancels the moment the handshake ends.
         var redirectWhenReady = false
 
+        /// Replies go out off the main thread: a guest that stops reading
+        /// must not freeze the app in write(2).
+        private var writer: FDLineWriter!
+
         init(conn: VZVirtioSocketConnection, server: BrowserMCPServer,
              onClose: @escaping (Connection) -> Void) {
             self.conn = conn
             self.fd = conn.fileDescriptor
             self.server = server
             self.onClose = onClose
+            self.writer = FDLineWriter(fd: fd, owner: conn, label: "browsermcp") { [weak self] in self?.cancel() }
         }
 
         func start() {
@@ -186,13 +191,19 @@ final class BrowserMCPVsockBridge: NSObject {
             src.setEventHandler { [weak self] in self?.readAvailable() }
             src.setCancelHandler { [weak self] in
                 guard let self else { return }
-                self.conn.close()
-                self.onClose(self)
+                // The fd closes once the writer is done with it.
+                self.writer.close { [self] in
+                    self.conn.close()
+                    self.onClose(self)
+                }
             }
             src.activate()
         }
 
-        func cancel() { readSource?.cancel(); readSource = nil }
+        func cancel() {
+            readSource?.cancel(); readSource = nil
+            writer.close()   // queued replies are dropped; a blocked write wakes
+        }
 
         private func readAvailable() {
             var buf = [UInt8](repeating: 0, count: 65536)
@@ -208,32 +219,24 @@ final class BrowserMCPVsockBridge: NSObject {
                 MainActor.assumeIsolated {
                     _ = Task { [weak self] in
                         guard let self else { return }
-                        if let resp = await self.server.handle(line: line) {
-                            self.writeLine(resp)
-                        }
-                        // Handshake completes once tools/list is answered; a
-                        // deferred fat-client redirect fires now (the agent
-                        // already holds its tools, so the reconnect+splice to
-                        // the fat client only carries subsequent tool calls).
-                        if !self.handshakeDone, line.contains("\"tools/list\"") {
+                        // Handshake completes once tools/list is answered
+                        // (written: the redirect waits for the reply to go
+                        // out); a deferred fat-client redirect fires then (the
+                        // agent already holds its tools, so the
+                        // reconnect+splice to the fat client only carries
+                        // subsequent tool calls).
+                        let completesHandshake = !self.handshakeDone && line.contains("\"tools/list\"")
+                        let finish: @MainActor (Bool) -> Void = { [weak self] _ in
+                            guard let self, completesHandshake else { return }
                             self.handshakeDone = true
                             if self.redirectWhenReady { self.cancel() }
                         }
+                        if let resp = await self.server.handle(line: line) {
+                            self.writer.sendLine(resp, done: finish)
+                        } else {
+                            finish(true)
+                        }
                     }
-                }
-            }
-        }
-
-        private func writeLine(_ s: String) {
-            guard fd >= 0 else { return }
-            var data = Data(s.utf8); data.append(0x0A)
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                var off = 0, rem = raw.count
-                while rem > 0 {
-                    let w = Darwin.write(fd, base.advanced(by: off), rem)
-                    if w <= 0 { break }
-                    off += w; rem -= w
                 }
             }
         }
