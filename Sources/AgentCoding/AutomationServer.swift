@@ -136,6 +136,10 @@ final class ACAutomationServer {
     /// error}`) — not before, so the client keeps a refused answer's text.
     /// Main-actor: the handler reads and writes the (main-actor) task store.
     var onTaskAnswer: (@MainActor (_ id: UUID, _ body: [String: Any]) async -> [String: Any])?
+    /// `POST /tasks/{id}/plan-cmd`: a user turn, structured answers or an
+    /// interrupt into a streamed plan session, answered once the command was
+    /// written whole to the driver (or couldn't be) -- not when it was queued.
+    var onPlanCommand: (@MainActor (_ id: UUID, _ body: [String: Any]) async -> [String: Any])?
 
     /// The answer route's reply, on the connection's thread: the handler's
     /// verdict, once it has one (on the main actor). No deadline: a reply
@@ -1304,6 +1308,11 @@ final class ACAutomationServer {
             let action = m == "DELETE" ? "delete" : (parts.count > 1 ? parts[1] : "")
             if action == "answer", let answer = onTaskAnswer {
                 sendResponse(fd: fd, status: 200, body: Self.awaitTaskAnswer(answer, id: id, body: bodyJSON))
+                return
+            }
+            if action == "plan-cmd", let command = onPlanCommand {
+                let r = Self.awaitTaskAnswer(command, id: id, body: bodyJSON)
+                sendResponse(fd: fd, status: r["error"] == nil ? 200 : 400, body: r)
                 return
             }
             let r = DispatchQueue.main.sync {

@@ -6760,6 +6760,44 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 return true
             }
         }
+        // Fat-client relay: a user turn / structured answers / an interrupt
+        // into the streamed session, acknowledged once the driver's socket
+        // took the command whole (a queued write can still fail).
+        server.onPlanCommand = { [weak self] id, body in
+            guard let self else { return ["ok": false, "error": "no app"] }
+            guard let task = self.codingTaskStore.task(id),
+                  let slug = task.branchSlug,
+                  let bridge = self.planEventBridges[task.profileID],
+                  self.planStreamHub.isLive(profileID: task.profileID,
+                                            branch: "wt/" + slug)
+            else { return ["ok": false, "error": "no live plan stream"] }
+            let branch = "wt/" + slug
+            let sent: Bool
+            switch body["type"] as? String ?? "" {
+            case "user":
+                sent = await bridge.deliver(branch: branch,
+                                            .user(body["text"] as? String ?? ""))
+            case "answer":
+                guard let session = self.planStreamHub.session(
+                    profileID: task.profileID, branch: branch),
+                      let qid = session.pendingQID
+                else { return ["ok": false, "error": "no pending question"] }
+                let answers = ((body["answers"] as? [[String: Any]]) ?? []).map {
+                    (question: $0["question"] as? String ?? "",
+                     labels: $0["labels"] as? [String] ?? [],
+                     other: $0["other"] as? String)
+                }
+                // Taken while it's written; given back if the write fails.
+                sent = await session.deliverAnswer(qid: qid) {
+                    await bridge.deliver(branch: branch, .answer(qid: qid, answers: answers))
+                }
+            case "interrupt":
+                sent = await bridge.deliver(branch: branch, .interrupt)
+            default:
+                return ["ok": false, "error": "unknown plan-cmd type"]
+            }
+            return ["ok": sent]
+        }
         server.onTaskAnswer = { [weak self] id, body in
             guard let self else { return ["ok": false, "error": "no app"] }
             // Files dropped on a remote client's answer sheet, as its new-session
@@ -6917,40 +6955,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         out["ended"] = ["ok": end.ok, "error": end.error ?? ""]
                     }
                     return out
-                case "plan-cmd":
-                    // Fat-client relay: user turn / structured answers into
-                    // the streamed session.
-                    guard let task = self.codingTaskStore.task(id),
-                          let slug = task.branchSlug,
-                          let bridge = self.planEventBridges[task.profileID],
-                          self.planStreamHub.isLive(profileID: task.profileID,
-                                                    branch: "wt/" + slug)
-                    else { return ["ok": false, "error": "no live plan stream"] }
-                    let branch = "wt/" + slug
-                    let sent: Bool
-                    switch body["type"] as? String ?? "" {
-                    case "user":
-                        sent = bridge.send(branch: branch,
-                                           .user(body["text"] as? String ?? ""))
-                    case "answer":
-                        guard let session = self.planStreamHub.session(
-                            profileID: task.profileID, branch: branch),
-                              let qid = session.pendingQID
-                        else { return ["ok": false, "error": "no pending question"] }
-                        let answers = ((body["answers"] as? [[String: Any]]) ?? []).map {
-                            (question: $0["question"] as? String ?? "",
-                             labels: $0["labels"] as? [String] ?? [],
-                             other: $0["other"] as? String)
-                        }
-                        sent = bridge.send(branch: branch,
-                                           .answer(qid: qid, answers: answers))
-                        if sent { session.markAnswered(qid: qid) }
-                    case "interrupt":
-                        sent = bridge.send(branch: branch, .interrupt)
-                    default:
-                        return ["ok": false, "error": "unknown plan-cmd type"]
-                    }
-                    return ["ok": sent]
                 default:
                     return ["error": "unknown action", "action": action]
                 }
@@ -14463,10 +14467,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                       s.ended == nil, let qid = s.pendingQID,
                       let bridge = self.planEventBridges[task.profileID]
                 else { return false }
-                let sent = bridge.send(branch: "wt/" + slug,
-                                       .answer(qid: qid, answers: answers))
-                if sent { s.markAnswered(qid: qid) }
-                return sent
+                // Taken while it's written; given back if the write fails.
+                return await s.deliverAnswer(qid: qid) {
+                    await bridge.deliver(branch: "wt/" + slug, .answer(qid: qid, answers: answers))
+                }
             },
             sendUser: { [weak self] task, text in
                 guard let self, let slug = task.branchSlug,
@@ -14474,7 +14478,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                                 branch: "wt/" + slug),
                       let bridge = self.planEventBridges[task.profileID]
                 else { return nil }   // not streaming → tmux typing path
-                return bridge.send(branch: "wt/" + slug, .user(text))
+                return await bridge.deliver(branch: "wt/" + slug, .user(text))
             }))
 
     /// Finished-task transcript windows (Done cards) — the transcript is

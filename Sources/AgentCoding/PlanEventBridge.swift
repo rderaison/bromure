@@ -57,6 +57,18 @@ final class PlanEventBridge: NSObject {
         return c.write(cmd.jsonLine())
     }
 
+    /// `send`, answered once the command was written whole (true) or
+    /// couldn't be (false: no session on `branch`, the write failed, the
+    /// connection closed) -- not when it was merely queued.
+    func deliver(branch: String, _ cmd: PlanCommand) async -> Bool {
+        guard let c = bound[branch] else { return false }
+        return await withCheckedContinuation { cont in
+            if !c.write(cmd.jsonLine(), done: { cont.resume(returning: $0) }) {
+                cont.resume(returning: false)
+            }
+        }
+    }
+
     func stop() {
         socketDevice?.removeSocketListener(forPort: Self.vsockPort)
         for (_, c) in connections { c.cancel() }
@@ -178,11 +190,12 @@ final class PlanEventBridge: NSObject {
         }
 
         /// Queue one already-framed NDJSON line; false when the connection
-        /// is already gone. A write that fails later cancels the connection
-        /// (its close reports the branch lost, as a dead driver's does).
-        func write(_ data: Data) -> Bool {
+        /// is already gone (`done` isn't called then). A write that fails
+        /// later cancels the connection (its close reports the branch lost,
+        /// as a dead driver's does). `done`: whether it was written whole.
+        func write(_ data: Data, done: (@MainActor (Bool) -> Void)? = nil) -> Bool {
             guard fd >= 0, readSource != nil else { return false }
-            writer.send(data)
+            writer.send(data, done: done)
             return true
         }
     }

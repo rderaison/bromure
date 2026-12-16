@@ -33,6 +33,14 @@ extension Daemon {
             guard let id = parts.first.map(Self.segment).flatMap(UUID.init(uuidString:)) else { return .error(400, "Bad task id") }
             let action = m == "DELETE" ? "delete" : (parts.count > 1 ? parts[1] : "")
             if action == "answer" { return await taskAnswer(id, doc) }
+            if action == "plan-cmd" {
+                // Answered once the command was written to the driver.
+                let r: [String: Any] = await { @MainActor in
+                    guard let s = SessionStores.shared else { return ["error": "no task engine"] }
+                    return await s.planCommand(id, doc)
+                }()
+                return ControlResponse(r["error"] == nil ? 200 : 400, JSONValue(foundation: r) ?? .object([:]))
+            }
             let r = await MainActor.run { SessionStores.shared?.taskCommand(id, action, doc) ?? ["error": "no task engine"] }
             return ControlResponse(r["error"] == nil ? 200 : 400, JSONValue(foundation: r) ?? .object([:]))
         case ("GET", "/automations"): return await reply { $0.automationList() }
@@ -267,8 +275,6 @@ extension SessionStores {
             engine.destroy(id)
         case "plan-events":
             return planEvents(id, body)
-        case "plan-cmd":
-            return planCommand(id, body)
         default:
             return ["error": "unknown action", "action": action]
         }

@@ -90,9 +90,10 @@ extension SessionStores {
     }
 
     /// `POST /tasks/<id>/plan-cmd {type, …}`: a user turn, structured
-    /// answers or an interrupt into the streamed session.
+    /// answers or an interrupt into the streamed session, answered once the
+    /// command was written whole to the driver (or couldn't be).
     // @port-skip linux-only: the plan-cmd case of onTaskCommand (see planEvents)
-    func planCommand(_ id: UUID, _ body: [String: Any]) -> [String: Any] {
+    func planCommand(_ id: UUID, _ body: [String: Any]) async -> [String: Any] {
         guard let task = codingTasks.task(id),
               let slug = task.branchSlug,
               let bridge = planBridges[task.profileID],
@@ -102,7 +103,7 @@ extension SessionStores {
         let sent: Bool
         switch body["type"] as? String ?? "" {
         case "user":
-            sent = bridge.send(branch: branch, .user(body["text"] as? String ?? ""))
+            sent = await bridge.deliver(branch: branch, .user(body["text"] as? String ?? ""))
         case "answer":
             guard let session = planStreamHub.session(profileID: task.profileID, branch: branch),
                   let qid = session.pendingQID
@@ -112,10 +113,13 @@ extension SessionStores {
                  labels: $0["labels"] as? [String] ?? [],
                  other: $0["other"] as? String)
             }
-            sent = bridge.send(branch: branch, .answer(qid: qid, answers: answers))
-            if sent { session.markAnswered(qid: qid) }
+            // The round stays taken while the answer is written (a second
+            // submit can't send it twice), and comes back if the write fails.
+            sent = await session.deliverAnswer(qid: qid) {
+                await bridge.deliver(branch: branch, .answer(qid: qid, answers: answers))
+            }
         case "interrupt":
-            sent = bridge.send(branch: branch, .interrupt)
+            sent = await bridge.deliver(branch: branch, .interrupt)
         default:
             return ["ok": false, "error": "unknown plan-cmd type"]
         }
