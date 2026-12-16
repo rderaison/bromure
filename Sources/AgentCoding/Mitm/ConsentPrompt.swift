@@ -16,9 +16,11 @@ import Foundation
 ///  • every prompt has a deadline (default 2 minutes, `consent.timeoutSeconds`
 ///    in the app's defaults). No answer means no: it resolves to the deny
 ///    choice, like closing the panel;
-///  • prompts are queued per workspace — one panel per workspace at a time,
-///    the next shows when it's answered — so a chatty agent can't bury the
-///    screen, and one workspace's open prompt never holds up another's.
+///  • prompts are queued per workspace — one question per workspace at a
+///    time, the next shows when it's answered — so a chatty agent can't bury
+///    the screen, and one workspace's open prompt never holds up another's.
+///    Its one-button acknowledgements queue apart, one at a time too, so an
+///    OK nobody clicked never holds a question back.
 ///
 /// Returns the chosen index, or nil for deny / timeout / dismissal, the same
 /// mapping `RemoteConsent` uses.
@@ -666,6 +668,9 @@ final class ConsentPanelWindow: NSObject, ConsentPanelUI, NSWindowDelegate {
         let f = panel.frame
         let anchor = anchorWindow?.frame ?? visible
         var origin = NSPoint(x: anchor.midX - f.width / 2, y: anchor.midY - f.height / 2)
+        // An OK sits down and to the right, so a question of the same
+        // workspace that shows with it isn't hidden right under it.
+        if req.isAcknowledgement { origin.x += 36; origin.y -= 36 }
         origin.x = min(max(origin.x, visible.minX), visible.maxX - f.width)
         origin.y = min(max(origin.y, visible.minY), visible.maxY - f.height)
         panel.setFrameOrigin(origin)
