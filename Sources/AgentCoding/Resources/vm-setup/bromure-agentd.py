@@ -1966,9 +1966,13 @@ def _open_for_write(dest, nofollow):
         if e.errno not in (errno.ELOOP, errno.ENXIO, errno.EMLINK):
             raise
         fd = None
-    if fd is not None and _is_regular(fd):
-        return fd
     if fd is not None:
+        try:
+            if _is_regular(fd):
+                return fd
+        except BaseException:
+            os.close(fd)
+            raise
         os.close(fd)
     raise OSError(errno.EEXIST, "%s: something other than a file appeared there during the "
                   "upload (a symlink?); not written through" % dest)
