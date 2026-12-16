@@ -165,7 +165,7 @@ final class FDLineWriter: @unchecked Sendable {
         let w = fdWrite(fd, p, n)
         return (w, errno)
 #else
-        let w = send(fd, p, n, Int32(MSG_NOSIGNAL))
+        let w = Glibc.send(fd, p, n, Int32(MSG_NOSIGNAL))
         if w < 0, errno == ENOTSOCK {
             let w2 = fdWrite(fd, p, n)
             return (w2, errno)
