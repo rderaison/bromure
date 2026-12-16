@@ -37,7 +37,8 @@ enum EverywherePrompt {
     static func ask(profileID: UUID?, title: String, message: String, buttons: [String],
                     localOnlyButtons: [String] = [], fallback: Int,
                     remoteTimeout: TimeInterval = 180,
-                    style: NSAlert.Style = .warning) async -> Int {
+                    style: NSAlert.Style = .warning,
+                    acknowledgement: Bool = false) async -> Int {
         guard hasLocalSurface else {
             return await PendingPromptBroker.shared.askAsync(
                 profileID: profileID, title: title, message: message,
@@ -61,7 +62,8 @@ enum EverywherePrompt {
                 await ConsentPanelPresenter.shared.presentOffMain(
                     profileID: key, title: title, message: message, choices: all,
                     denyIndex: fallback, style: style, detailText: nil,
-                    timeout: untilAnswered, isNotice: true, token: token)
+                    timeout: untilAnswered, isNotice: true,
+                    isAcknowledgement: acknowledgement, token: token)
             }) } onCancel: { ConsentPrompt.withdrawLocal(token: token) }
         guard let idx, idx >= 0, idx < all.count else { return fallback }
         return idx
@@ -69,9 +71,12 @@ enum EverywherePrompt {
 
     /// A one-button acknowledgement on every surface; returns when it's
     /// acknowledged somewhere (or dropped). Fire-and-forget callers wrap it
-    /// in a Task.
+    /// in a Task. Shown in the workspace's acknowledgement lane: a question
+    /// asked after it (a retried wipe, an upgrade) shows at once beside it
+    /// instead of waiting for its OK.
     static func notice(profileID: UUID?, title: String, message: String) async {
         _ = await ask(profileID: profileID, title: title, message: message,
-                      buttons: [NSLocalizedString("OK", comment: "")], fallback: 0, remoteTimeout: 120)
+                      buttons: [NSLocalizedString("OK", comment: "")], fallback: 0, remoteTimeout: 120,
+                      acknowledgement: true)
     }
 }

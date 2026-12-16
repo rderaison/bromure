@@ -63,6 +63,48 @@ struct ConsentPromptTests {
         #expect(p.openCount == 0)
     }
 
+    @Test("An unacknowledged OK never holds a later question for the same workspace")
+    func acknowledgementDoesNotHoldQuestions() async throws {
+        install()
+        let a = UUID()
+        let p = ConsentPanelPresenter.shared
+        func until(_ ok: () -> Bool) async throws {
+            for _ in 0..<500 where !ok() { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        // A failed wipe's notice, left unclicked (no deadline of its own).
+        let ok1 = Task { @MainActor in
+            await p.present(profileID: a, title: "wipe failed", message: "", choices: ["OK"], denyIndex: 0,
+                            style: .warning, detailText: nil, timeout: 20,
+                            isNotice: true, isAcknowledgement: true)
+        }
+        try await until { p.shownTitles.contains("wipe failed") }
+        // The retry's question shows at once, beside it. (Short deadlines
+        // throughout: held behind the OK, it times out to Keep and the test
+        // fails instead of hanging.)
+        let q = Task { @MainActor in
+            await p.present(profileID: a, title: "wipe again?", message: "", choices: ["Wipe", "Keep"], denyIndex: 1,
+                            style: .warning, detailText: nil, timeout: 20)
+        }
+        try await until { p.shownTitles.contains("wipe again?") }
+        #expect(Set(p.shownTitles) == ["wipe failed", "wipe again?"])
+        // A second notice still waits for the first: one OK at a time.
+        let ok2 = Task { @MainActor in
+            await p.present(profileID: a, title: "upgrade skipped", message: "", choices: ["OK"], denyIndex: 0,
+                            style: .warning, detailText: nil, timeout: 20,
+                            isNotice: true, isAcknowledgement: true)
+        }
+        try await until { p.openCount == 3 }
+        #expect(!p.shownTitles.contains("upgrade skipped"))
+        // `answer` takes the question first; the OKs only when asked for.
+        #expect(p.answer(profileID: a, choice: 0))
+        #expect(await q.value == 0)
+        #expect(p.answer(profileID: a, choice: 0, acknowledgement: true))
+        try await until { p.shownTitles.contains("upgrade skipped") }
+        #expect(p.answer(profileID: a, choice: 0))
+        _ = (await ok1.value, await ok2.value)
+        #expect(p.openCount == 0)
+    }
+
     @Test("No answer means no: the prompt times out to its deny choice")
     func timeout() async {
         install()
