@@ -79,15 +79,18 @@ final class MCPLineListener {
         private var branch: String?
         private var open = true
         private var inFlight = 0
+        /// Replies go out off the main thread (FDLineWriter, as on macOS).
+        private var writer: FDLineWriter!
 
-        // @port TaskMCPVsockBridge.Connection.init(conn: VZVirtioSocketConnection, server: anyMCPLineHandler, onClose: @escaping(Connection)->Void) h=dbdebfa4b52b53c6 @b91fddfb
+        // @port TaskMCPVsockBridge.Connection.init(conn: VZVirtioSocketConnection, server: anyMCPLineHandler, onClose: @escaping(Connection)->Void) h=c601ae22ce758af8 @362bde83
         init(fd: Int32, server: any MCPLineHandler, onClose: @escaping (Connection) -> Void) {
             self.fd = fd
             self.server = server
             self.onClose = onClose
+            self.writer = FDLineWriter(fd: fd, label: "mcp") { [weak self] in self?.cancel() }
         }
 
-        // @port TaskMCPVsockBridge.Connection.start() h=4450c673753a61b9 @b91fddfb
+        // @port TaskMCPVsockBridge.Connection.start() h=f490c22d42a2dfde @362bde83
         func start() {
             let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
             readSource = src
@@ -96,7 +99,7 @@ final class MCPLineListener {
         }
 
         /// Closed now (the listener stops, or the client is gone for good).
-        // @port TaskMCPVsockBridge.Connection.cancel() h=11d33aff786ce484 @b91fddfb
+        // @port TaskMCPVsockBridge.Connection.cancel() h=0a998d04d463f941 @362bde83
         func cancel() {
             stopReading()
             finish()
@@ -112,14 +115,16 @@ final class MCPLineListener {
         private func finish() {
             guard open else { return }
             open = false
-            Glibc.close(fd)
+            // The fd closes once the writer is done with it.
+            let fd = self.fd
+            writer.close { Glibc.close(fd) }
             onClose(self)
         }
 
         /// Reads to EAGAIN (libdispatch on Linux doesn't fire again for an
         /// EOF that arrived with the data), then answers each whole line.
         // partial: non-blocking fd, bounded
-        // @port TaskMCPVsockBridge.Connection.readAvailable() h=26b4e12476cc107f @b91fddfb
+        // @port TaskMCPVsockBridge.Connection.readAvailable() h=d7a0875e3f45531e @362bde83
         private func readAvailable() {
             var buf = [UInt8](repeating: 0, count: 65536)
             var eof = false
@@ -143,11 +148,20 @@ final class MCPLineListener {
                 inFlight += 1
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if let resp = await self.server.handle(line: line, branch: bound), !self.writeLine(resp) {
-                        self.server.responseNotWritten(to: line, branch: bound)
+                    // In flight until the reply is written (or isn't).
+                    let settled: @MainActor () -> Void = { [weak self] in
+                        guard let self else { return }
+                        self.inFlight -= 1
+                        if self.readSource == nil, self.inFlight == 0 { self.finish() }
                     }
-                    self.inFlight -= 1
-                    if self.readSource == nil, self.inFlight == 0 { self.finish() }
+                    if let resp = await self.server.handle(line: line, branch: bound) {
+                        self.writeLine(resp) { [weak self] ok in
+                            if !ok { self?.server.responseNotWritten(to: line, branch: bound) }
+                            settled()
+                        }
+                    } else {
+                        settled()
+                    }
                 }
             }
             if eof {
@@ -156,28 +170,11 @@ final class MCPLineListener {
             }
         }
 
-        /// Whether all of it was written (false: the connection is gone).
-        // @port TaskMCPVsockBridge.Connection.writeLine(_: String) h=83a6dc6c0a3d2d99 @b91fddfb
-        @discardableResult
-        private func writeLine(_ s: String) -> Bool {
-            guard open else { return false }
-            var data = Data(s.utf8)
-            data.append(0x0A)
-            return data.withUnsafeBytes { raw -> Bool in
-                guard let base = raw.baseAddress else { return false }
-                var off = 0
-                while off < raw.count {
-                    let w = Glibc.write(fd, base.advanced(by: off), raw.count - off)
-                    if w > 0 { off += w; continue }
-                    if w < 0, errno == EINTR { continue }
-                    if w < 0, errno == EAGAIN || errno == EWOULDBLOCK {
-                        var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                        if poll(&p, 1, 5000) > 0 { continue }
-                    }
-                    return false
-                }
-                return true
-            }
+        /// `done(false)`: not all of it was written (the connection is gone).
+        // @port TaskMCPVsockBridge.Connection.writeLine(_: String, done: @escaping@MainActor(Bool)->Void) h=a17ab27face6a2c2 @362bde83
+        private func writeLine(_ s: String, done: @escaping @MainActor (Bool) -> Void) {
+            guard open else { done(false); return }
+            writer.sendLine(s, done: done)
         }
     }
 }

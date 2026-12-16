@@ -139,9 +139,22 @@ final class FDLineWriter: @unchecked Sendable {
                 lock.lock(); inWrite = false; lock.unlock()
                 if w > 0 { off += w; continue }
                 if w < 0, err == EINTR { continue }
+                // A non-blocking fd (the Linux daemon's): wait for room, as
+                // long as a blocked write would be allowed to take.
+                if w < 0, err == EAGAIN || err == EWOULDBLOCK, Self.waitWritable(fd, stallTimeout) { continue }
                 return false
             }
             return true
+        }
+    }
+
+    /// `fd` can take more within `timeout` (poll, POLLOUT).
+    private static func waitWritable(_ fd: Int32, _ timeout: TimeInterval) -> Bool {
+        var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        while true {
+            let r = poll(&p, 1, Int32(max(1, min(timeout * 1000, 600_000))))
+            if r < 0, errno == EINTR { continue }
+            return r > 0 && p.revents & Int16(POLLOUT) != 0
         }
     }
 
