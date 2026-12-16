@@ -1761,6 +1761,40 @@ struct MCPLineListenerTests {
         close(fd)
         #expect(got.contains("wt/fix-it|{\"id\":1}\n") && got.contains("wt/fix-it|{\"id\":2}\n"), "\(got)")
     }
+
+    /// Answers once its client is gone, and records what wasn't delivered.
+    final class LateAnswer: MCPLineHandler {
+        var notWritten: [String] = []
+        func handle(line: String, branch: String?) async -> String? {
+            try? await Task.sleep(nanoseconds: 300_000_000)   // the client closes meanwhile
+            return String(repeating: "x", count: 256 * 1024)
+        }
+        func responseNotWritten(to line: String, branch: String?) { notWritten.append(line) }
+    }
+
+    @Test("a reply that can't be written is reported to the server, though its failure closed the connection first")
+    func failedReplyReported() async throws {
+        let d = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: d) }
+        let server = LateAnswer()
+        let l = try MCPLineListener(udsPath: d + "/v.sock", port: 5832, server: server, fdStoreName: "test-mcp-late")
+        defer { l.stop(); FDStore.remove("test-mcp-late") }
+        let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { p in
+            for (i, b) in l.path.utf8.enumerated() { p[i] = b }
+        }
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        #expect(rc == 0)
+        _ = "bromure-hello wt/fix-it\n{\"id\":7}\n".withCString { write(fd, $0, strlen($0)) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        close(fd)   // gone before the answer: its write fails (EPIPE)
+        for _ in 0..<300 where server.notWritten.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(server.notWritten == ["{\"id\":7}"])
+    }
 }
 
 @Suite("Delegation screen")

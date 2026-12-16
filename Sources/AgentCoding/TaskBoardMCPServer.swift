@@ -546,9 +546,15 @@ final class TaskMCPVsockBridge: NSObject {
                         if BACDebug.enabled, line.contains("\"tools/call\"") {
                             BACDebug.log("mcp", "tools/call dispatched after \(BACDebug.ms(arrived))")
                         }
-                        if let resp = await self.server.handle(line: line, branch: bound) {
-                            self.writeLine(resp) { [weak self] ok in
-                                if !ok { self?.server.responseNotWritten(to: line, branch: bound) }
+                        // Held by the completion, not through the connection:
+                        // a failed write cancels the connection (the bridge
+                        // lets go of it) before `done(false)` runs, and what
+                        // answering took (a delegation message) must still be
+                        // given back.
+                        let server = self.server
+                        if let resp = await server.handle(line: line, branch: bound) {
+                            self.writeLine(resp) { ok in
+                                if !ok { server.responseNotWritten(to: line, branch: bound) }
                             }
                         }
                     }
