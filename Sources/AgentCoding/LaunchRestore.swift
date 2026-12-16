@@ -119,6 +119,45 @@ extension ACAppDelegate {
         // The login agent (no window) leaves the plan to the app.
         guard !headless, let plan = LaunchRestorePlan.take(from: planURL) else { return }
         AppLog.stamp("launch restore: \(plan.workspaces.count) workspace(s) from the last quit")
+        Task { @MainActor [weak self] in await self?.runLaunchRestore(plan, asIs: false) }
+    }
+
+    /// After a crash (or a kill) took the VMs down with the app: offer to
+    /// start again the workspaces it had running, then do it -- as they were:
+    /// no base-image update is asked or applied on the way up (`asIs`).
+    /// Returns once the user declined or the restore is over.
+    @MainActor func offerCrashRestore(_ crashed: [RunningJournal.Entry]) async {
+        // Still here, not deleted, not running (here or in the other process).
+        let list = crashed.compactMap { e -> (id: UUID, name: String)? in
+            guard let p = profile(for: e.profileID), sandbox(for: p.id) == nil,
+                  !workspaceOpenElsewhere(p.id) else { return nil }
+            return (id: p.id, name: p.name)
+        }
+        guard !list.isEmpty else { return }
+        AppLog.stamp("crash restore: \(list.count) workspace(s) were running when Bromure last stopped unexpectedly")
+        let alert = NSAlert()
+        alert.messageText = NSLocalizedString("Bromure quit unexpectedly", comment: "crash restore alert title")
+        alert.informativeText = String(
+            format: NSLocalizedString(
+                "These workspaces were running: %@.\n\nStart them again? They come back as they were: no image update is offered or applied while they start.",
+                comment: "crash restore alert: the workspaces that were running"),
+            list.map(\.name).joined(separator: ", "))
+        alert.addButton(withTitle: NSLocalizedString("Restore Workspaces", comment: "crash restore alert button"))
+        alert.addButton(withTitle: NSLocalizedString("Not Now", comment: "crash restore alert button"))
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            AppLog.stamp("crash restore: declined")
+            return
+        }
+        // The sessions that were open in them: their tabs still say so (a
+        // crash unbinds nothing).
+        let plan = LaunchRestorePlan.make(running: list, sessions: agentSessionStore.sessions)
+        await runLaunchRestore(plan, asIs: true)
+    }
+
+    /// Start each workspace of `plan` in turn, then resume its sessions, with
+    /// a progress panel. `asIs`: a crash restore -- no image upgrade.
+    @MainActor func runLaunchRestore(_ plan: LaunchRestorePlan, asIs: Bool) async {
         let progress = LaunchRestoreProgress(plan)
         let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .utilityWindow],
                             backing: .buffered, defer: false)
@@ -131,34 +170,34 @@ extension ACAppDelegate {
         })
         panel.center()
         panel.orderFront(nil)
-        Task { @MainActor [weak self] in
-            for (i, w) in plan.workspaces.enumerated() {
-                guard let self else { return }
-                guard !progress.stopped else { progress.rows[i].state = .skipped; continue }
-                guard self.profile(for: w.profileID) != nil else { progress.rows[i].state = .skipped; continue }
-                progress.rows[i].state = .starting
-                // Quiet and unattended: the stage stays where the user is,
-                // and a gate that would ask a question (a compromised disk,
-                // a model still downloading) declines instead of a modal.
-                guard await self.agentSessionEngine.ensureUp(w.profileID, quietly: true) else {
-                    progress.rows[i].state = .failed(self.unattendedLaunchRefusal(w.profileID)
-                        ?? NSLocalizedString("did not start in time", comment: "launch restore: a workspace that never came up"))
-                    continue
-                }
-                for id in w.sessions {
-                    guard let s = self.agentSessionStore.session(id), !s.isArchived, !s.isDeleted else { continue }
-                    self.agentSessionEngine.resume(id, quietly: true)
-                }
-                progress.rows[i].state = .done
+        for (i, w) in plan.workspaces.enumerated() {
+            guard !progress.stopped else { progress.rows[i].state = .skipped; continue }
+            guard self.profile(for: w.profileID) != nil else { progress.rows[i].state = .skipped; continue }
+            progress.rows[i].state = .starting
+            // Quiet and unattended: the stage stays where the user is,
+            // and a gate that would ask a question (a compromised disk,
+            // a model still downloading) declines instead of a modal.
+            if asIs { self.restoringAsIs.insert(w.profileID) }
+            let up = await self.agentSessionEngine.ensureUp(w.profileID, quietly: true)
+            if asIs { self.restoringAsIs.remove(w.profileID) }
+            guard up else {
+                progress.rows[i].state = .failed(self.unattendedLaunchRefusal(w.profileID)
+                    ?? NSLocalizedString("did not start in time", comment: "launch restore: a workspace that never came up"))
+                continue
             }
-            progress.over = true
-            let failed = progress.rows.contains { if case .failed = $0.state { return true } else { return false } }
-            AppLog.stamp("launch restore: over (\(progress.rows.filter { $0.state == .done }.count) up\(failed ? ", some failed" : ""))")
-            // Nothing to read: out of the way. A failure stays up to be read.
-            if !failed {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                panel.close()
+            for id in w.sessions {
+                guard let s = self.agentSessionStore.session(id), !s.isArchived, !s.isDeleted else { continue }
+                self.agentSessionEngine.resume(id, quietly: true)
             }
+            progress.rows[i].state = .done
+        }
+        progress.over = true
+        let failed = progress.rows.contains { if case .failed = $0.state { return true } else { return false } }
+        AppLog.stamp("launch restore: over (\(progress.rows.filter { $0.state == .done }.count) up\(failed ? ", some failed" : ""))")
+        // Nothing to read: out of the way. A failure stays up to be read.
+        if !failed {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            panel.close()
         }
     }
 }

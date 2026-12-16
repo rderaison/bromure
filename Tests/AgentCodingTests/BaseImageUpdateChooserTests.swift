@@ -142,7 +142,7 @@ struct BaseImageUpdateChooserTests {
         let choose = try #require(body.range(of: "await self.chooseWorkspacesForNewBase(after)"))
         #expect(install.lowerBound < choose.lowerBound)
         // The silent reset comes before the drift question in launch().
-        let reset = try #require(app.range(of: "if acceptedBaseImageUpgradeDue(profile, current: currentBaseVersion)"))
+        let reset = try #require(app.range(of: "acceptedBaseImageUpgradeDue(profile, current: currentBaseVersion),"))
         let drift = try #require(app.range(of: "if !preflightResolved, baseImageUpgradeOfferDue(profile, current: currentBaseVersion)"))
         #expect(reset.lowerBound < drift.lowerBound)
     }

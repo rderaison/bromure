@@ -4538,3 +4538,10 @@
 "%d more not shown" = "%d más sin mostrar";
 "%d others" = "%d otros";
 "%d values at or below zero left out" = "%d valores menores o iguales a cero omitidos";
+
+/* crash restore alert title */
+"Bromure quit unexpectedly" = "Bromure se cerró inesperadamente";
+/* crash restore alert: the workspaces that were running */
+"These workspaces were running: %@.\n\nStart them again? They come back as they were: no image update is offered or applied while they start." = "Estos espacios de trabajo estaban en ejecución: %@.\n\n¿Iniciarlos de nuevo? Vuelven tal como estaban: no se ofrece ni se aplica ninguna actualización de imagen mientras se inician.";
+/* crash restore alert button */
+"Restore Workspaces" = "Restaurar espacios de trabajo";

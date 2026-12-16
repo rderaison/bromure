@@ -1,0 +1,115 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+@Suite("Crash restore: the running-workspace journal")
+struct RunningJournalTests {
+    func dir() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("running-journal-\(UUID().uuidString)")
+    }
+    let a = RunningJournal.Entry(profileID: UUID(), name: "alpha")
+    let b = RunningJournal.Entry(profileID: UUID(), name: "beta")
+
+    @Test("a journal whose process is gone is offered once, then never again")
+    func crashedOnce() {
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        RunningJournal.write([a, b], in: d, pid: 4242)
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in false })
+        #expect(!FileManager.default.fileExists(atPath: RunningJournal.url(pid: 4242, in: d).path))
+        #expect(RunningJournal.takeCrashed(in: d) == [a, b])
+        #expect(RunningJournal.takeCrashed(in: d).isEmpty)
+    }
+
+    @Test("a live process's journal (the other Bromure process) stays where it is")
+    func liveStays() {
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        RunningJournal.write([a], in: d, pid: 4242)
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { $0 == 4242 })
+        #expect(RunningJournal.takeCrashed(in: d).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: RunningJournal.url(pid: 4242, in: d).path))
+    }
+
+    @Test("a journal under this process's own pid is a predecessor's")
+    func samePID() {
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        RunningJournal.write([a], in: d, pid: 7)
+        RunningJournal.adoptOrphans(in: d, myPID: 7, isAlive: { _ in true })
+        #expect(RunningJournal.takeCrashed(in: d) == [a])
+    }
+
+    @Test("a clean quit, or nothing left running, leaves nothing to offer")
+    func cleanQuit() {
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        RunningJournal.write([a], in: d, pid: 10)
+        RunningJournal.remove(in: d, pid: 10)
+        RunningJournal.write([b], in: d, pid: 11)
+        RunningJournal.write([], in: d, pid: 11)
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in false })
+        #expect(RunningJournal.takeCrashed(in: d).isEmpty)
+    }
+
+    @Test("two dead processes' workspaces merge, each once; a stale crash isn't offered")
+    func mergeAndAge() {
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        RunningJournal.write([a, b], in: d, pid: 20)
+        RunningJournal.write([b], in: d, pid: 21)
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in false })
+        #expect(Set(RunningJournal.takeCrashed(in: d).map(\.profileID)) == [a.profileID, b.profileID])
+
+        let old = Date().addingTimeInterval(-RunningJournal.maxAge - 60)
+        RunningJournal.write([a], in: d, pid: 22, now: old)
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in false })
+        #expect(RunningJournal.takeCrashed(in: d).isEmpty)
+    }
+
+    @Test("an unreadable journal is dropped, not offered")
+    func unreadable() throws {
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: RunningJournal.url(pid: 30, in: d))
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in false })
+        #expect(RunningJournal.takeCrashed(in: d).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: RunningJournal.url(pid: 30, in: d).path))
+    }
+
+    @Test("this process is alive; pid 0 and negatives are not")
+    func alive() {
+        #expect(RunningJournal.processAlive(getpid()))
+        #expect(!RunningJournal.processAlive(0))
+        #expect(!RunningJournal.processAlive(-1))
+    }
+}
+
+@Suite("Crash restore: wiring")
+struct CrashRestoreWiringTests {
+    static func src(_ p: String) throws -> String {
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
+    }
+
+    @Test("a restore as it was skips the accepted reset and the drift question")
+    func asIsGates() throws {
+        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        #expect(app.contains("let asIs = restoringAsIs.contains(profile.id)\n        if !asIs, acceptedBaseImageUpgradeDue("))
+        #expect(app.contains("if unattended || asIs {"))
+    }
+
+    @Test("the crash offer comes before the image check, which waits for it; the journal follows the registry")
+    func ordering() throws {
+        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let offer = try #require(app.range(of: "crashRestore = Task { @MainActor [weak self] in await self?.offerCrashRestore(crashed) }"))
+        let check = try #require(app.range(of: "launchImageCheck = Task { @MainActor in\n                await self.crashRestore?.value"))
+        #expect(offer.lowerBound < check.lowerBound)
+        // Set aside before anything this process runs could write its own.
+        let adopt = try #require(app.range(of: "RunningJournal.adoptOrphans()"))
+        let didFinish = try #require(app.range(of: "func applicationDidFinishLaunching("))
+        #expect(didFinish.lowerBound < adopt.lowerBound && adopt.lowerBound < offer.lowerBound)
+        #expect(app.contains("runningSessions[profile.id] = session\n        journalRunningWorkspacesSoon()"))
+        #expect(app.contains("releaseLeaseIfIdle(id)\n        journalRunningWorkspacesSoon()"))
+        #expect(app.contains("journalClosed = true\n        RunningJournal.remove()"))
+        let restore = try Self.src("Sources/AgentCoding/LaunchRestore.swift")
+        #expect(restore.contains("await runLaunchRestore(plan, asIs: true)"))
+        #expect(restore.contains("if asIs { self.restoringAsIs.insert(w.profileID) }"))
+    }
+}
