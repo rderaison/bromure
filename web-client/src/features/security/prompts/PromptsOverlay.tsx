@@ -1,6 +1,6 @@
 // The host's decision prompts (/state.pendingPrompts — MITM consent for a
 // credential, the exfiltration alert's Allow / Block / Shut Down, …) shown as
-// alert sheets on the mirror window, answered with
+// non-modal cards (PromptCards), answered with
 // POST /prompts/<id>/answer {choice}; plus the compromised-workspace remedies
 // ("Wipe and Restore…" / "Clear Compromised Mark…") asked here and done by the
 // server (POST /profiles/<id>/compromised {action}).
@@ -8,14 +8,15 @@
 // Port of RemoteHostController.applyPendingPrompts (FatClientController.swift)
 // and RemoteHostWindow.confirmCompromiseRemedy.
 
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { RemoteHost } from '../../../core/remote/host';
 import { seg } from '../../../core/remote/host';
-import { useRemote } from '../../../app/store';
 import { useOpenListener } from '../../palette/events';
 import { cx } from '../../../ui/kit';
 import { SF } from '../../../ui/icons';
+import { promptInbox } from './inbox';
+import { PromptCards } from './PromptCards';
 import '../security.css';
 
 // ── A small NSAlert-as-sheet queue ───────────────────────────────────────
@@ -85,26 +86,10 @@ export async function confirmCompromiseRemedy(host: RemoteHost, workspaceID: str
 
 // ── The overlay ──────────────────────────────────────────────────────────
 
-interface Prompt { id: string; title: string; message: string; buttons: string[] }
-
 export function PromptsOverlay({ host }: { host: RemoteHost }) {
-  const raw = useRemote(host, s => s.pendingPrompts);
+  const inbox = promptInbox(host);
+  const cards = useSyncExternalStore(inbox.subscribe, inbox.get);
   const alerts = useSyncExternalStore(l => { listeners.add(l); return () => { listeners.delete(l); }; }, () => queue);
-  // Answered here: hidden at once (the next snapshot confirms it's gone).
-  const [answered, setAnswered] = useState<Set<string>>(new Set());
-
-  const prompts: Prompt[] = (raw ?? []).flatMap((p: any) => typeof p?.id === 'string' ? [{
-    id: p.id,
-    title: typeof p.title === 'string' ? p.title : `Bromure — ${host.target.name}`,
-    message: typeof p.message === 'string' ? p.message : '',
-    buttons: Array.isArray(p.buttons) && p.buttons.length ? p.buttons.map(String) : ['OK'],
-  }] : []);
-
-  // Prune answered ids that left /state (answered elsewhere, or here).
-  useEffect(() => {
-    const live = new Set(prompts.map(p => p.id));
-    if ([...answered].some(id => !live.has(id))) setAnswered(a => new Set([...a].filter(id => live.has(id))));
-  }, [raw]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useOpenListener(d => {
     if (d.what !== 'compromise') return;
@@ -113,21 +98,11 @@ export function PromptsOverlay({ host }: { host: RemoteHost }) {
     if (id) confirmCompromiseRemedy(host, id, remedy);
   });
 
-  // One sheet at a time: a window already showing a sheet queues the next.
-  const prompt = prompts.find(p => !answered.has(p.id));
-  if (prompt) {
-    return <AlertSheet key={prompt.id} spec={{
-      title: prompt.title, message: prompt.message, buttons: prompt.buttons,
-      // Destructive-looking prompts shouldn't confirm on a stray Return.
-      noReturn: prompt.buttons[0]?.toLowerCase().includes('wipe'),
-    }} onChoose={choice => {
-      setAnswered(a => new Set(a).add(prompt.id));
-      host.send('POST', `/prompts/${seg(prompt.id)}/answer`, { choice: Math.max(0, Math.min(choice, prompt.buttons.length - 1)) });
-    }} />;
-  }
   const a = alerts[0];
-  if (a) return <AlertSheet key={a.key} spec={a} onChoose={c => finish(a.key, c)} onDismiss={() => finish(a.key, -1)} />;
-  return null;
+  return (<>
+    {a && <AlertSheet key={a.key} spec={a} onChoose={c => finish(a.key, c)} onDismiss={() => finish(a.key, -1)} />}
+    {cards.length > 0 && createPortal(<PromptCards cards={cards} onAnswer={(id, choice) => { inbox.answer(id, choice); }} />, document.body)}
+  </>);
 }
 
 /** NSAlert as a sheet: the app icon (badged for a warning), the message in

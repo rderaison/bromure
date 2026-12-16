@@ -168,6 +168,21 @@
 .sec-alert-buttons .btn { min-width: 76px; }
 .sec-alert-buttons.stacked { flex-direction: column; }
 .sec-alert-buttons.stacked .btn { width: 100%; }
+/* The server's questions: above every sheet, and only the cards take clicks. */
+.sec-prompts {
+  position: fixed; top: 48px; right: 0; z-index: 12500; width: min(424px, 100vw); max-height: calc(100vh - 48px); box-sizing: border-box; padding: 12px;
+  display: flex; flex-direction: column; gap: 10px; overflow-y: auto; overscroll-behavior: contain; pointer-events: none;
+}
+.sec-prompt {
+  pointer-events: auto; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 14px;
+  background: var(--ac-canvas); border: 0.5px solid var(--separator); box-shadow: var(--shadow-popover);
+}
+.sec-prompt-head { display: flex; gap: 10px; align-items: flex-start; }
+.sec-prompt-head .sec-alert-text { min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.sec-prompt-ws { font-size: 11px; color: var(--label-secondary); }
+.sec-prompt-message { max-height: min(240px, 40vh); overflow-y: auto; overflow-wrap: anywhere; }
+.sec-prompt-error { font-size: 11px; color: var(--red); }
+.sec-prompt .sec-alert-buttons { margin-top: 2px; }
 .sec-glyph { width: 13px; height: 13px; border-radius: 50%; display: inline-grid; place-items: center; flex-shrink: 0; }
 .sec-seal { width: 15px; height: 15px; }
 .sec-tabs .segmented button { padding: 0 11px; }
