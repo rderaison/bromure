@@ -5885,15 +5885,18 @@ final class RemoteHostWindow: NSWindow {
                     if let o = a.other { d["other"] = o }
                     return d
                 }
+                // Past the host writer's 30 s stall limit: the host answers
+                // once the driver took the answer (or couldn't), and a reply
+                // cut short here would type it again by keystrokes.
                 let resp = await self.controller.taskCommandReply(
                     task.id, "plan-cmd",
-                    body: ["type": "answer", "answers": payload])
+                    body: ["type": "answer", "answers": payload], recvTimeoutSeconds: 45)
                 return resp?["ok"] as? Bool ?? false
             },
             sendUser: { [weak self] task, text in
                 guard let self else { return nil }
                 let resp = await self.controller.taskCommandReply(
-                    task.id, "plan-cmd", body: ["type": "user", "text": text])
+                    task.id, "plan-cmd", body: ["type": "user", "text": text], recvTimeoutSeconds: 45)
                 // ok:false / error / old host → nil → the tmux typing path.
                 guard resp?["ok"] as? Bool == true else { return nil }
                 return true
