@@ -140,9 +140,16 @@ final class PendingPromptBroker {
     /// no client, the client went away, the timeout, or the asking task was
     /// cancelled (another surface got the answer first; the prompt leaves
     /// `/state` at once).
+    ///
+    /// `holdWithoutListener`: another surface (this Mac's own panel) is
+    /// asking too, so the prompt stays in `/state` whether or not a client is
+    /// connected right now — a client that attaches later still gets it, and
+    /// one that leaves doesn't end the question. It ends on an answer, the
+    /// timeout, or cancellation (the local panel answered first).
     func answerAsync(profileID: UUID?, title: String, message: String,
-                     buttons: [String], fallback: Int, timeout: TimeInterval = 120) async -> Int? {
-        guard Self.hasLiveListener(), !Task.isCancelled else { return nil }
+                     buttons: [String], fallback: Int, timeout: TimeInterval = 120,
+                     holdWithoutListener: Bool = false) async -> Int? {
+        guard holdWithoutListener || Self.hasLiveListener(), !Task.isCancelled else { return nil }
         let id = UUID()
         prompts[id] = Prompt(id: id, profileID: profileID, title: title,
                              message: message, buttons: buttons, fallback: fallback)
@@ -151,7 +158,7 @@ final class PendingPromptBroker {
         while Date() < deadline {
             if let a = prompts[id]?.answer { return a }
             if Task.isCancelled { return nil }
-            if !Self.hasLiveListener() { return nil }   // client gone → fail fast
+            if !holdWithoutListener, !Self.hasLiveListener() { return nil }   // client gone → fail fast
             try? await Task.sleep(nanoseconds: 100_000_000)  // 0.1s; yields the main actor
         }
         return nil

@@ -42,10 +42,14 @@ enum ConsentPrompt {
         // so "No answer within N s" is exactly when the request is refused.
         let deadline = Date().addingTimeInterval(max(1, timeout))
         switch RemoteConsent.route(for: profileID) {
-        case .fatClient:
-            // On the fat client AND here: whoever answers first wins, the
-            // other surface is withdrawn. A local user is never left without
-            // a prompt because a mirror happens to be connected.
+        case .fatClient, .localAlert:
+            // Here AND on every client, connected now or attaching before the
+            // deadline: whoever answers first wins, the other surfaces are
+            // withdrawn (the panel closes; the prompt leaves `/state`, and
+            // each client takes its copy down). A local user is never left
+            // without a prompt because a mirror happens to be connected, and
+            // a client is never left out because none was connected when the
+            // question was asked.
             let body = detailText.map { message + "\n\n" + String($0.prefix(1500)) } ?? message
             let idx = await race(
                 token: token,
@@ -53,7 +57,8 @@ enum ConsentPrompt {
                     await PendingPromptBroker.shared.answerAsync(
                         profileID: profileID, title: title, message: body,
                         buttons: choices, fallback: denyIndex,
-                        timeout: max(1, deadline.timeIntervalSinceNow))
+                        timeout: max(1, deadline.timeIntervalSinceNow),
+                        holdWithoutListener: true)
                 },
                 local: { token in
                     await ConsentPanelPresenter.shared.presentOffMain(
@@ -71,12 +76,6 @@ enum ConsentPrompt {
                                      token: token)
             }.value
             return idx == denyIndex ? nil : idx
-        case .localAlert:
-            let idx = await ConsentPanelPresenter.shared.presentOffMain(
-                profileID: profileID, title: title, message: message, choices: choices,
-                denyIndex: denyIndex, style: style, detailText: detailText, timeout: timeout,
-                token: token, deadline: deadline)
-            return idx == denyIndex ? nil : idx
         }
     }
 }
@@ -87,23 +86,24 @@ extension ConsentPrompt {
     /// session gets none (the caller logs it).
     static func notice(profileID: UUID, title: String, message: String) {
         switch RemoteConsent.route(for: profileID) {
-        case .localAlert:
-            // Non-modal: a runModal here froze the main thread (and the
-            // control socket) until someone clicked OK.
-            Task { @MainActor in
-                _ = await ConsentPanelPresenter.shared.present(
-                    profileID: profileID, title: title, message: message,
-                    choices: [NSLocalizedString("OK", comment: "")], denyIndex: 0,
-                    style: .warning, detailText: nil, timeout: 600, isNotice: true)
-            }
-        case .fatClient:
-            // Surface it on the connected fat client's Mac (over the tunnel).
-            // Fire-and-forget: a one-button acknowledgement, no decision needed.
-            Task { @MainActor in
-                _ = await PendingPromptBroker.shared.askAsync(
-                    profileID: profileID, title: title, message: message,
-                    buttons: [NSLocalizedString("OK", comment: "")],
-                    fallback: 0, timeout: 120)
+        case .localAlert, .fatClient:
+            // A non-modal panel here and the prompt on every client (a
+            // runModal here froze the main thread and the control socket
+            // until someone clicked OK). Acknowledged on one, gone from all.
+            let ok = [NSLocalizedString("OK", comment: "")]
+            Task {
+                _ = await race(
+                    remote: {
+                        await PendingPromptBroker.shared.answerAsync(
+                            profileID: profileID, title: title, message: message,
+                            buttons: ok, fallback: 0, timeout: 600, holdWithoutListener: true)
+                    },
+                    local: { token in
+                        await ConsentPanelPresenter.shared.presentOffMain(
+                            profileID: profileID, title: title, message: message,
+                            choices: ok, denyIndex: 0, style: .warning, detailText: nil,
+                            timeout: 600, isNotice: true, token: token)
+                    })
             }
         case .terminalPump:
             break

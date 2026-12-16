@@ -69,7 +69,7 @@ struct EphemeralRebootTests {
             """))
         #expect(src.contains("guard stop == nil else { self.dropAbandonedEphemeral(profileID); return }"))
         #expect(src.components(separatedBy: "case .cancelled: dropAbandonedEphemeral(profile.id); return").count == 3)
-        let prompts = try body(src, "@MainActor private func resolveRemoteLaunchPrompts(")
+        let prompts = try body(src, "@MainActor private func resolveLaunchPrompts(")
         #expect(prompts.components(separatedBy: "dropAbandonedEphemeral(profile.id)").count == 6)
     }
 
