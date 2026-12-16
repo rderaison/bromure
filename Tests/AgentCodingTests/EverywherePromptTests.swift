@@ -51,6 +51,46 @@ extension ConsentPromptTests {
         #expect(pending(title) == nil)              // gone from /state: every client dismisses
     }
 
+    @Test("A client's earlier denial wins over a later Allow on this Mac clicked before the asker polled")
+    func earlierClientDenialWins() async {
+        stubPanels()
+        PendingPromptBroker.resetFatClientContact()
+        EverywherePrompt.hasLocalSurface = true
+        let pid = UUID()
+        let title = "everywhere-order-\(pid)"
+        let asked = Task { @MainActor in
+            await EverywherePrompt.ask(profileID: pid, title: title, message: "m",
+                                       buttons: ["Shut down", "Block", "Allow"], fallback: 0)
+        }
+        let p = ConsentPanelPresenter.shared
+        await until { pending(title) != nil && p.shownTitles.contains(title) }
+        let id = pending(title)?["id"] as? String ?? ""
+        // In one main-actor turn, inside the broker's 100 ms poll: the client
+        // blocks, then the local user clicks Allow.
+        #expect(PendingPromptBroker.shared.answer(id: id, choice: 1))
+        #expect(p.answer(profileID: pid, choice: 2))
+        #expect(await asked.value == 1)
+        #expect(pending(title) == nil)
+    }
+
+    @Test("A client answering after this Mac decided is told the prompt is no longer open")
+    func lateClientAnswerRefused() async {
+        let claim = SurfaceClaim()
+        let asked = Task { @MainActor in
+            await PendingPromptBroker.shared.answerAsync(
+                profileID: nil, title: "claimed-\(UUID())", message: "", buttons: ["No", "Yes"],
+                fallback: 0, timeout: 5, holdWithoutListener: true, claim: claim)
+        }
+        await until { PendingPromptBroker.shared.pendingList().contains { ($0["title"] as? String)?.hasPrefix("claimed-") == true } }
+        let id = PendingPromptBroker.shared.pendingList()
+            .first { ($0["title"] as? String)?.hasPrefix("claimed-") == true }?["id"] as? String ?? ""
+        #expect(claim.take(remote: false, choice: 0))          // this Mac answered
+        #expect(!PendingPromptBroker.shared.answer(id: id, choice: 1))
+        asked.cancel()
+        #expect(await asked.value == nil)
+        #expect(claim.winner?.remote == false && claim.winner?.choice == 0)
+    }
+
     @Test("Answered on this Mac: the prompt leaves /state, so every client takes its copy down")
     func localAnswerWins() async {
         stubPanels()
