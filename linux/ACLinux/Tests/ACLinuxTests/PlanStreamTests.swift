@@ -127,17 +127,17 @@ extension DaemonGlobalSuites {
             let rig = try Rig(); defer { rig.stop() }
             let d = try FakeDriver(path: rig.bridge.path); defer { d.close() }
             // Nothing is live yet: refused.
-            #expect(rig.stores.taskCommand(rig.task.id, "plan-cmd", ["type": "user", "text": "hi"])["error"] as? String == "no live plan stream")
+            #expect(await rig.stores.planCommand(rig.task.id, ["type": "user", "text": "hi"])["error"] as? String == "no live plan stream")
             d.send(#"{"ev":"hello","branch":"wt/plan-thing","tool":"codex"}"#)
             #expect(await until { rig.bridge.isBound(branch: "wt/plan-thing") })
-            #expect(rig.stores.taskCommand(rig.task.id, "plan-cmd", ["type": "user", "text": "go on"])["ok"] as? Bool == true)
+            #expect(await rig.stores.planCommand(rig.task.id, ["type": "user", "text": "go on"])["ok"] as? Bool == true)
             let userLine = await d.read()
             #expect((try? JSONSerialization.jsonObject(with: Data(userLine.utf8)) as? [String: Any])?["text"] as? String == "go on", "\(userLine)")
             // No pending question: an answer is refused.
-            #expect(rig.stores.taskCommand(rig.task.id, "plan-cmd", ["type": "answer", "answers": []])["error"] as? String == "no pending question")
+            #expect(await rig.stores.planCommand(rig.task.id, ["type": "answer", "answers": []])["error"] as? String == "no pending question")
             d.send(#"{"ev":"question","qid":"q1","questions":[{"question":"Which DB?","header":"DB","multiSelect":false,"options":[{"label":"Postgres","description":""},{"label":"SQLite","description":""}]}]}"#)
             #expect(await until { rig.stores.planStreamHub.session(profileID: rig.pid, branch: "wt/plan-thing")?.pendingQID == "q1" })
-            let r = rig.stores.taskCommand(rig.task.id, "plan-cmd",
+            let r = await rig.stores.planCommand(rig.task.id,
                                            ["type": "answer", "answers": [["question": "Which DB?", "labels": ["SQLite"]]]])
             #expect(r["ok"] as? Bool == true)
             let line = await d.read()
@@ -146,8 +146,8 @@ extension DaemonGlobalSuites {
             #expect((obj["answers"] as? [[String: Any]])?.first?["labels"] as? [String] == ["SQLite"])
             #expect((obj["answers"] as? [[String: Any]])?.first?["other"] is NSNull, "an explicit null, as the protocol shows")
             // Consumed: a second submit reports it.
-            #expect(rig.stores.taskCommand(rig.task.id, "plan-cmd", ["type": "answer", "answers": []])["error"] as? String == "no pending question")
-            #expect(rig.stores.taskCommand(rig.task.id, "plan-cmd", ["type": "bogus"])["error"] as? String == "unknown plan-cmd type")
+            #expect(await rig.stores.planCommand(rig.task.id, ["type": "answer", "answers": []])["error"] as? String == "no pending question")
+            #expect(await rig.stores.planCommand(rig.task.id, ["type": "bogus"])["error"] as? String == "unknown plan-cmd type")
             // The engine's end: the driver is told.
             let (host, _, hdir) = try await SessionListModelTests.host()
             defer { try? FileManager.default.removeItem(atPath: hdir) }
@@ -182,7 +182,7 @@ extension DaemonGlobalSuites {
             let b = try FakeDriver(path: rig.bridge.path); defer { b.close() }
             b.send(#"{"ev":"hello","branch":"wt/plan-thing","tool":"claude"}"#)
             try await Task.sleep(nanoseconds: 300_000_000)
-            #expect(rig.stores.taskCommand(rig.task.id, "plan-cmd", ["type": "interrupt"])["ok"] as? Bool == true)
+            #expect(await rig.stores.planCommand(rig.task.id, ["type": "interrupt"])["ok"] as? Bool == true)
             #expect(await b.read() == #"{"cmd":"interrupt"}"# + "\n", "to the new connection")
             #expect(rig.ended.v.isEmpty, "the replaced connection closing isn't a loss")
             // Now the driver dies without a terminal event, and doesn't come back.
@@ -209,7 +209,7 @@ extension DaemonGlobalSuites {
             let out = rig.stores.taskCommand(rig.task.id, "plan-events", ["since": 0])
             #expect(out["live"] as? Bool == false && (out["items"] as? [Any])?.isEmpty == true, "A's client sees nothing of B's")
             #expect(rig.ended.v.isEmpty || rig.ended.v.allSatisfy { $0.0 == "wt/plan-thing" })
-            #expect(rig.stores.taskCommand(rig.task.id, "plan-cmd", ["type": "user", "text": "x"])["error"] as? String == "no live plan stream",
+            #expect(await rig.stores.planCommand(rig.task.id, ["type": "user", "text": "x"])["error"] as? String == "no live plan stream",
                     "and nothing of A's reaches B's driver")
         }
 
