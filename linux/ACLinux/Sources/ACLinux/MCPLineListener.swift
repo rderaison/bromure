@@ -124,7 +124,7 @@ final class MCPLineListener {
         /// Reads to EAGAIN (libdispatch on Linux doesn't fire again for an
         /// EOF that arrived with the data), then answers each whole line.
         // partial: non-blocking fd, bounded
-        // @port TaskMCPVsockBridge.Connection.readAvailable() h=d7a0875e3f45531e @362bde83
+        // @port TaskMCPVsockBridge.Connection.readAvailable() h=2dea51bf820ff9ff @5c4ec330
         private func readAvailable() {
             var buf = [UInt8](repeating: 0, count: 65536)
             var eof = false
