@@ -8710,6 +8710,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             src.setEventHandler { [weak self] in
                 FileHandle.standardError.write(Data(
                     "[bromure-ac] caught signal \(sig); terminating ssh-agent + engine + exiting\n".utf8))
+                // Asked to stop (`kill`, `pkill`, Ctrl-C, launchctl): not a
+                // crash, so the next start doesn't offer these workspaces
+                // back. Only what can't be caught (a crash, SIGKILL, jetsam)
+                // leaves the journal behind.
+                MainActor.assumeIsolated { self?.journalClosed = true }
+                RunningJournal.remove()
                 self?.mitmEngine?.terminateAllSSHAgents()
                 InferenceService.killIfRunning()
                 CloudflareTunnelSupervisor.killIfRunning()
