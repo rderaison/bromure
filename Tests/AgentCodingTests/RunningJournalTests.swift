@@ -20,6 +20,24 @@ struct RunningJournalTests {
         #expect(RunningJournal.takeCrashed(in: d).isEmpty)
     }
 
+    @Test("a crash file that can't be written keeps the journal for the next start")
+    func failedCrashWriteKeepsJournal() throws {
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        RunningJournal.write([a, b], in: d, pid: 4242)
+        // A directory where crashed.json goes: its write fails, as on a full disk.
+        let crashed = RunningJournal.crashedURL(in: d)
+        try FileManager.default.createDirectory(at: crashed, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: crashed.appendingPathComponent("blocker"))
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in false })
+        #expect(FileManager.default.fileExists(atPath: RunningJournal.url(pid: 4242, in: d).path))
+
+        // The next start, with room again: offered after all.
+        try FileManager.default.removeItem(at: crashed)
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in false })
+        #expect(RunningJournal.takeCrashed(in: d) == [a, b])
+        #expect(!FileManager.default.fileExists(atPath: RunningJournal.url(pid: 4242, in: d).path))
+    }
+
     @Test("a live process's journal (the other Bromure process) stays where it is")
     func liveStays() {
         let d = dir(); defer { try? FileManager.default.removeItem(at: d) }

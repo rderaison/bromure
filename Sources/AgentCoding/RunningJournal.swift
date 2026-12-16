@@ -79,10 +79,12 @@ struct RunningJournal: Codable, Equatable {
                 m.workspaces.append(w)
             }
             m.savedAt = max(m.savedAt, j.savedAt)
-            merged = m
-            // Saved before the journal goes: a failure in between offers it
+            // The journal goes only once the crash file holds it: a write
+            // that failed (a full disk) keeps it for the next start to adopt,
+            // and nothing more is moved now. A failure in between offers it
             // twice at worst, never not at all.
-            save(m, to: crashed)
+            guard save(m, to: crashed) else { return }
+            merged = m
             try? FileManager.default.removeItem(at: f)
         }
     }
@@ -127,12 +129,15 @@ struct RunningJournal: Codable, Equatable {
         return try? dec.decode(RunningJournal.self, from: data)
     }
 
-    private static func save(_ j: RunningJournal, to url: URL) {
+    /// False if `j` isn't on disk at `url` (nothing encoded, the write failed).
+    @discardableResult
+    private static func save(_ j: RunningJournal, to url: URL) -> Bool {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
-        guard let data = try? enc.encode(j) else { return }
+        guard let data = try? enc.encode(j) else { return false }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        do { try data.write(to: url, options: .atomic) } catch { return false }
+        return true
     }
 }
