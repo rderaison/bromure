@@ -16,9 +16,11 @@ import Foundation
 ///  • every prompt has a deadline (default 2 minutes, `consent.timeoutSeconds`
 ///    in the app's defaults). No answer means no: it resolves to the deny
 ///    choice, like closing the panel;
-///  • prompts are queued per workspace — one panel per workspace at a time,
-///    the next shows when it's answered — so a chatty agent can't bury the
-///    screen, and one workspace's open prompt never holds up another's.
+///  • prompts are queued per workspace — one question per workspace at a
+///    time, the next shows when it's answered — so a chatty agent can't bury
+///    the screen, and one workspace's open prompt never holds up another's.
+///    Its one-button acknowledgements queue apart, one at a time too, so an
+///    OK nobody clicked never holds a question back.
 ///
 /// Returns the chosen index, or nil for deny / timeout / dismissal, the same
 /// mapping `RemoteConsent` uses.
@@ -103,7 +105,7 @@ extension ConsentPrompt {
                         await ConsentPanelPresenter.shared.presentOffMain(
                             profileID: profileID, title: title, message: message,
                             choices: ok, denyIndex: 0, style: .warning, detailText: nil,
-                            timeout: 600, isNotice: true, token: token)
+                            timeout: 600, isNotice: true, isAcknowledgement: true, token: token)
                     })
             }
         case .terminalPump:
@@ -168,6 +170,10 @@ final class ConsentPanelPresenter {
         let timeout: TimeInterval
         /// A notice, not a question: no "counts as Don't allow" countdown.
         var isNotice = false
+        /// A one-button acknowledgement ("OK"): shown in its workspace's own
+        /// lane, so a question asked after it (a compromise wipe, an image
+        /// upgrade, a consent) is never held behind an OK nobody clicked.
+        var isAcknowledgement = false
         /// The caller's handle for `withdraw(token:)`.
         var token: UUID? = nil
         /// When no answer becomes the deny answer — fixed when the question
@@ -216,8 +222,20 @@ final class ConsentPanelPresenter {
         ConsentPanelWindow(request: req, answer: answer)
     }
 
-    private var queues: [UUID: [(Request, Reply)]] = [:]
-    private var active: [UUID: (request: Request, cont: Reply, ui: ConsentPanelUI?)] = [:]
+    /// One panel on screen at a time per workspace and lane: its questions
+    /// in one, its acknowledgements in the other.
+    private struct Slot: Hashable {
+        let profileID: UUID
+        let acknowledgement: Bool
+        init(_ req: Request) { self.init(req.profileID, req.isAcknowledgement) }
+        init(_ profileID: UUID, _ acknowledgement: Bool) {
+            self.profileID = profileID
+            self.acknowledgement = acknowledgement
+        }
+    }
+
+    private var queues: [Slot: [(Request, Reply)]] = [:]
+    private var active: [Slot: (request: Request, cont: Reply, ui: ConsentPanelUI?)] = [:]
 
     /// Prompts currently on screen or waiting (all workspaces) — for tests and
     /// the debug state.
@@ -226,11 +244,12 @@ final class ConsentPanelPresenter {
 
     func present(profileID: UUID, title: String, message: String, choices: [String],
                  denyIndex: Int, style: NSAlert.Style, detailText: String?,
-                 timeout: TimeInterval, isNotice: Bool = false, token: UUID? = nil,
-                 deadline: Date? = nil) async -> Int? {
+                 timeout: TimeInterval, isNotice: Bool = false, isAcknowledgement: Bool = false,
+                 token: UUID? = nil, deadline: Date? = nil) async -> Int? {
         let req = Self.request(profileID: profileID, title: title, message: message, choices: choices,
                                denyIndex: denyIndex, style: style, detailText: detailText,
-                               timeout: timeout, isNotice: isNotice, token: token, deadline: deadline)
+                               timeout: timeout, isNotice: isNotice, isAcknowledgement: isAcknowledgement,
+                               token: token, deadline: deadline)
         return await withCheckedContinuation { cont in
             let reply = Reply(cont)
             armWatchdog(req, reply)
@@ -246,10 +265,12 @@ final class ConsentPanelPresenter {
     nonisolated func presentOffMain(profileID: UUID, title: String, message: String, choices: [String],
                                     denyIndex: Int, style: NSAlert.Style, detailText: String?,
                                     timeout: TimeInterval, isNotice: Bool = false,
+                                    isAcknowledgement: Bool = false,
                                     token: UUID? = nil, deadline: Date? = nil) async -> Int? {
         let req = Self.request(profileID: profileID, title: title, message: message, choices: choices,
                                denyIndex: denyIndex, style: style, detailText: detailText,
-                               timeout: timeout, isNotice: isNotice, token: token, deadline: deadline)
+                               timeout: timeout, isNotice: isNotice, isAcknowledgement: isAcknowledgement,
+                               token: token, deadline: deadline)
         return await withCheckedContinuation { cont in
             let reply = Reply(cont)
             // The deadline holds even when the main thread is wedged before
@@ -272,13 +293,14 @@ final class ConsentPanelPresenter {
         guard !req.isNotice || req.deadline != nil else { return }
         let wait = max(0, req.effectiveDeadline().timeIntervalSinceNow)
         let pid = req.profileID
+        let slot = Slot(req)
         let reqID = req.id
         DispatchQueue.global(qos: .userInitiated).asyncAfter(wallDeadline: .now() + wait) { [weak self] in
             guard !reply.isAnswered else { return }
             FileHandle.standardError.write(Data(
                 "[consent] prompt for \(pid.uuidString.prefix(8)) timed out after \(Int(max(1, req.timeout)))s — denied\n".utf8))
             DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated { self?.expire(pid, requestID: reqID) }
+                MainActor.assumeIsolated { self?.expire(slot, requestID: reqID) }
             }
             // A responsive main thread resolves (and closes the panel) first;
             // the background answer is the backstop a quarter second later.
@@ -293,14 +315,14 @@ final class ConsentPanelPresenter {
 
     /// The deadline passed: close the panel (deny), or drop the request from
     /// the queue (deny) if it never showed.
-    private func expire(_ profileID: UUID, requestID: UUID) {
-        if let a = active[profileID], a.request.id == requestID {
-            resolve(profileID, requestID: requestID, choice: nil)
+    private func expire(_ slot: Slot, requestID: UUID) {
+        if let a = active[slot], a.request.id == requestID {
+            resolve(slot, requestID: requestID, choice: nil)
             return
         }
-        if var q = queues[profileID], let i = q.firstIndex(where: { $0.0.id == requestID }) {
+        if var q = queues[slot], let i = q.firstIndex(where: { $0.0.id == requestID }) {
             let (req, reply) = q.remove(at: i)
-            queues[profileID] = q.isEmpty ? nil : q
+            queues[slot] = q.isEmpty ? nil : q
             reply.resume(req.denyIndex)
         }
     }
@@ -309,10 +331,12 @@ final class ConsentPanelPresenter {
     nonisolated private static func request(profileID: UUID, title: String, message: String,
                                             choices: [String], denyIndex: Int, style: NSAlert.Style,
                                             detailText: String?, timeout: TimeInterval,
-                                            isNotice: Bool, token: UUID?, deadline: Date? = nil) -> Request {
+                                            isNotice: Bool, isAcknowledgement: Bool = false,
+                                            token: UUID?, deadline: Date? = nil) -> Request {
         var req = Request(profileID: profileID, title: title, message: message, choices: choices,
                           denyIndex: denyIndex, style: style, detailText: detailText, timeout: timeout)
         req.isNotice = isNotice
+        req.isAcknowledgement = isAcknowledgement
         req.token = token
         // Fixed now, at the ask — not when the panel shows (see `deadline`).
         req.deadline = isNotice ? nil : (deadline ?? Date().addingTimeInterval(max(1, timeout)))
@@ -324,8 +348,8 @@ final class ConsentPanelPresenter {
             reply.resume(req.denyIndex)
             return
         }
-        queues[req.profileID, default: []].append((req, reply))
-        pump(req.profileID)
+        queues[Slot(req), default: []].append((req, reply))
+        pump(Slot(req))
     }
 
     /// Tokens withdrawn before their request arrived (the race's other
@@ -336,16 +360,16 @@ final class ConsentPanelPresenter {
     /// first: its panel closes (or it leaves the queue) and its caller gets
     /// the deny index (ignored by a caller that already has its answer).
     func withdraw(token: UUID) {
-        for (pid, a) in active where a.request.token == token {
-            resolve(pid, requestID: a.request.id, choice: nil)
+        for (slot, a) in active where a.request.token == token {
+            resolve(slot, requestID: a.request.id, choice: nil)
             return
         }
-        for (pid, q) in queues {
+        for (slot, q) in queues {
             if let i = q.firstIndex(where: { $0.0.token == token }) {
                 let (req, cont) = q[i]
                 var rest = q
                 rest.remove(at: i)
-                queues[pid] = rest.isEmpty ? nil : rest
+                queues[slot] = rest.isEmpty ? nil : rest
                 cont.resume(req.denyIndex)
                 return
             }
@@ -353,21 +377,27 @@ final class ConsentPanelPresenter {
         withdrawn.insert(token)
     }
 
-    /// Answer the prompt on screen for `profileID` (tests / automation).
+    /// Answer the prompt on screen for `profileID` (tests / automation): its
+    /// question, else its acknowledgement (`acknowledgement: true`: only that).
     @discardableResult
-    func answer(profileID: UUID, choice: Int?) -> Bool {
-        guard let a = active[profileID] else { return false }
-        resolve(profileID, requestID: a.request.id, choice: choice)
-        return true
+    func answer(profileID: UUID, choice: Int?, acknowledgement: Bool? = nil) -> Bool {
+        let lanes = acknowledgement.map { [$0] } ?? [false, true]
+        for ack in lanes {
+            let slot = Slot(profileID, ack)
+            guard let a = active[slot] else { continue }
+            resolve(slot, requestID: a.request.id, choice: choice)
+            return true
+        }
+        return false
     }
 
-    private func pump(_ profileID: UUID) {
-        guard active[profileID] == nil, var q = queues[profileID], !q.isEmpty else { return }
+    private func pump(_ slot: Slot) {
+        guard active[slot] == nil, var q = queues[slot], !q.isEmpty else { return }
         let (queued, cont) = q.removeFirst()
         var req = queued
-        queues[profileID] = q.isEmpty ? nil : q
+        queues[slot] = q.isEmpty ? nil : q
         // Already answered (its deadline passed while it waited): next.
-        if cont.isAnswered { pump(profileID); return }
+        if cont.isAnswered { pump(slot); return }
         // Its deadline is up, its watchdog not run yet (questions asked
         // together share a deadline: the first one's expiry pumps the next
         // at the same instant). Deny without a panel: one built now would
@@ -375,7 +405,7 @@ final class ConsentPanelPresenter {
         // stay on screen at "0 s" for good — a stack of them, one per package.
         if !req.isNotice, req.effectiveDeadline() <= Date() {
             cont.resume(req.denyIndex)
-            pump(profileID)
+            pump(slot)
             return
         }
         if req.deadline == nil {
@@ -385,21 +415,21 @@ final class ConsentPanelPresenter {
         }
         // A question keeps the deadline fixed when it was asked — the
         // panel, the watchdog (armed then) and the held request share it.
-        active[profileID] = (req, cont, nil)
+        active[slot] = (req, cont, nil)
         let ui = makeUI(req) { [weak self] choice in
-            self?.resolve(profileID, requestID: req.id, choice: choice)
+            self?.resolve(slot, requestID: req.id, choice: choice)
         }
         // Answered while being built: nothing will close it but this.
-        if active[profileID]?.request.id == req.id { active[profileID]?.ui = ui } else { ui?.dismiss() }
+        if active[slot]?.request.id == req.id { active[slot]?.ui = ui } else { ui?.dismiss() }
     }
 
-    private func resolve(_ profileID: UUID, requestID: UUID, choice: Int?) {
-        guard let a = active[profileID], a.request.id == requestID else { return }
-        active[profileID] = nil
+    private func resolve(_ slot: Slot, requestID: UUID, choice: Int?) {
+        guard let a = active[slot], a.request.id == requestID else { return }
+        active[slot] = nil
         a.ui?.dismiss()
         a.cont.resume(choice.map { $0 >= 0 && $0 < a.request.choices.count ? $0 : a.request.denyIndex }
                       ?? a.request.denyIndex)
-        pump(profileID)
+        pump(slot)
     }
 }
 
@@ -646,6 +676,9 @@ final class ConsentPanelWindow: NSObject, ConsentPanelUI, NSWindowDelegate {
         let f = panel.frame
         let anchor = anchorWindow?.frame ?? visible
         var origin = NSPoint(x: anchor.midX - f.width / 2, y: anchor.midY - f.height / 2)
+        // An OK sits down and to the right, so a question of the same
+        // workspace that shows with it isn't hidden right under it.
+        if req.isAcknowledgement { origin.x += 36; origin.y -= 36 }
         origin.x = min(max(origin.x, visible.minX), visible.maxX - f.width)
         origin.y = min(max(origin.y, visible.minY), visible.maxY - f.height)
         panel.setFrameOrigin(origin)
