@@ -53,6 +53,26 @@ extension DaemonGlobalSuites {
             await d.shutdown()
         }
 
+        @Test("a stop that was cut short is no crash: nothing offered for it, an earlier crash still is")
+        func stopCutShort() async throws {
+            let (d, rec, dir) = try await Self.setup()
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            let earlier = RunningJournal.Entry(profileID: UUID(), name: "earlier")
+            RunningJournal.write([earlier], in: d.runningJournalDir)
+            // Asked to stop, then killed with "left" still recorded running.
+            d.noteStopAsked()
+            await d.adoptRunning()
+            #expect(await d.registry.find(rec.id)?.state == .stopped)
+            #expect(RunningJournal.takeCrashed(in: d.runningJournalDir) == [earlier])
+            // The note is for that stop only: a crash after it is one.
+            #expect(!d.wasStopAsked())
+            try await d.registerForTesting(rec)
+            await d.adoptRunning()
+            #expect(RunningJournal.takeCrashed(in: d.runningJournalDir) == [Self.entry(rec)])
+            await d.shutdown()
+            #expect(d.wasStopAsked(), "every stop says so, before it ends anything")
+        }
+
         @Test("cluster machines, sign-in machines and rescues aren't offered")
         func onlyWorkspaces() {
             var r = RepairMarksTests.stopped()

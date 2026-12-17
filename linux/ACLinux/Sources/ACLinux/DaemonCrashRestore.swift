@@ -5,7 +5,10 @@ import Foundation
 /// VMs outlive a daemon restarted under systemd (adoptRunning takes them
 /// back), so what is left is what a power cut, a kernel panic or a daemon
 /// without its fd store took: records still `running` whose VM can't be
-/// taken back. A daemon that stops cleanly leaves none.
+/// taken back. A daemon that stops cleanly leaves none; one asked to stop
+/// (SIGTERM, SIGINT, SIGHUP) but killed before it was done (the unit's
+/// TimeoutStopSec, a `kill -9`) leaves some, and a note that it was
+/// no crash.
 ///
 /// The registry is the running journal. What adoption finds goes into
 /// macOS's `crashed.json` (in the state dir), which stays there until a
@@ -17,6 +20,24 @@ extension Daemon {
     nonisolated var runningJournalDir: URL {
         URL(fileURLWithPath: config.stateDir + "/running", isDirectory: true)
     }
+
+    // @port-skip linux-only: the stop note's path (macOS removes its journal at a signal; here the records must stay, for the next start to end their VMs)
+    nonisolated var stopAskedFile: String { runningJournalDir.path + "/stop-asked" }
+
+    /// A stop was asked for: the workspaces it leaves behind, if it's cut
+    /// short, aren't offered at the next start (macOS: the signal handler
+    /// removes the journal).
+    // @port-skip linux-only: RunningJournal.remove, as a note beside the registry
+    nonisolated func noteStopAsked() {
+        try? FileManager.default.createDirectory(atPath: runningJournalDir.path, withIntermediateDirectories: true)
+        _ = FileManager.default.createFile(atPath: stopAskedFile, contents: nil)
+    }
+
+    // @port-skip linux-only: see noteStopAsked
+    nonisolated func wasStopAsked() -> Bool { FileManager.default.fileExists(atPath: stopAskedFile) }
+
+    // @port-skip linux-only: see noteStopAsked
+    nonisolated func forgetStopAsked() { try? FileManager.default.removeItem(atPath: stopAskedFile) }
 
     /// What a record not taken back is offered as: a workspace (a cluster's
     /// machine comes back with its cluster, a sign-in's is over).

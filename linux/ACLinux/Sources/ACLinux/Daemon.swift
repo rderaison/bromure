@@ -2331,6 +2331,10 @@ public actor Daemon {
         // user again (DaemonCrashRestore.swift). On disk before each record
         // says stopped, so a daemon that dies here loses none.
         adoptRunningJournals()
+        // Unless it was asked to stop: what that stop didn't get to end in
+        // time isn't offered. Forgotten once every record is settled.
+        let stopAsked = wasStopAsked()
+        defer { forgetStopAsked() }
         var lost: [RunningJournal.Entry] = []
         defer { if !lost.isEmpty { adoptRunningJournals() } }
         for rec in registry.records where (rec.state == .running || rec.state == .starting) && rec.rescueFor == nil {
@@ -2488,7 +2492,7 @@ public actor Daemon {
                     FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': not re-adopted (\(error)); killed its Firecracker (pid \(rec.pid ?? 0))\(gone ? "" : ", which or whose virtiofsds didn't exit in time")\n".utf8))
                 }
                 CIDAllocator.shared.release(rec.cid)
-                if let e = Self.crashEntry(rec) {
+                if !stopAsked, let e = Self.crashEntry(rec) {
                     lost.append(e)
                     RunningJournal.write(lost, in: runningJournalDir)
                 }
@@ -2937,9 +2941,11 @@ public actor Daemon {
 
     /// Ends every VM (each workspace by its close action, then a stop, then
     /// a kill: see drainRunningVMs) and passt.
-    // partial: Squelch and timeline flush, ssh-agents, RemoteAccess stop; no LaunchRestorePlan, and no journal to remove (a clean stop leaves no running record: DaemonCrashRestore); ephemeral --rm sweep done at the next start instead
+    // partial: Squelch and timeline flush, ssh-agents, RemoteAccess stop; no LaunchRestorePlan; the journal's removal is noteStopAsked (DaemonCrashRestore); ephemeral --rm sweep done at the next start instead
     // @port ACAppDelegate.applicationWillTerminate(_: Notification) h=b396fcd57adefed1 @45993dbcc
     public func shutdown() async {
+        // First: whatever cuts this stop short, it isn't a crash.
+        noteStopAsked()
         // A stopping daemon leaves nothing for a next one to take back (each
         // VM's teardown drops its fd store entries).
         unwireWatchdog()

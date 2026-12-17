@@ -22,8 +22,8 @@ enum ConsentPrompt {
         return v >= 10 ? v : 120
     }
 
-    // partial: clients only (PendingPromptBroker): no local panel to race
-    // @port ConsentPrompt.static choose(profileID: UUID, title: String, message: String, choices: [String], denyIndex: Int, style: NSAlert.Style, detailText: String?, timeout: TimeInterval, token: UUID) h=eaaa8512a4205178 @45993dbcc
+    // partial: one surface per question (the clients or the terminal, never both), so no race and no SurfaceClaim: the broker keeps the first client's answer
+    // @port ConsentPrompt.static choose(profileID: UUID, title: String, message: String, choices: [String], denyIndex: Int, style: NSAlert.Style, detailText: String?, timeout: TimeInterval, token: UUID) h=6a31f87f31c92636 @c60abd713
     static func choose(profileID: UUID, title: String, message: String,
                        choices: [String], denyIndex: Int,
                        style: Style = .informational,
@@ -68,7 +68,7 @@ enum ConsentPrompt {
     /// now or within its 10 minutes; a headless terminal session gets none
     /// (the caller logs it), and there's no local panel to show it in.
     // partial: clients only (no local panel)
-    // @port ConsentPrompt.static notice(profileID: UUID, title: String, message: String) h=dcbf61f0eecfd247 @45993dbcc
+    // @port ConsentPrompt.static notice(profileID: UUID, title: String, message: String) h=046718525b9e20c0 @c60abd713
     static func notice(profileID: UUID, title: String, message: String) {
         if case .terminalPump = RemoteConsent.route(for: profileID) { return }
         Task { @MainActor in

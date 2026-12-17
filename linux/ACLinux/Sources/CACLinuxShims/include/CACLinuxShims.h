@@ -70,7 +70,7 @@ int acl_sd_notify_fds(const char *state, const int *fds, int nfds);
 /// Returns the stream (to the guest's `port`), or -errno.
 int acl_hybrid_vsock_connect(const char *path, unsigned int port, int timeout_ms);
 
-/// Unblocks SIGTERM and SIGINT in the calling thread's (and so the
+/// Unblocks SIGTERM, SIGINT and SIGHUP in the calling thread's (and so the
 /// process's future threads') mask: a parent that spawned us with them blocked
 /// (Foundation's Process does) mustn't take away the graceful-stop path.
 /// Returns 0, or -errno.

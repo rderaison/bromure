@@ -47,7 +47,10 @@ Workspaces that were running when the server went down without stopping them
 (a power cut, a kernel panic) are offered again to the next client that
 connects: "Restore Workspaces" starts them one after the other, without an
 image update, and resumes the sessions that were open. The offer lapses
-after 14 days.
+after 14 days. A daemon that was asked to stop (systemctl stop, kill, Ctrl-C,
+its terminal closing) never leads to it, even when the stop was cut short.
+A daemon run by hand now also stops its workspaces when its terminal closes;
+start it with nohup to keep it running.
 
 ### PII protection
 

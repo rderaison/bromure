@@ -191,6 +191,7 @@ int acl_unblock_term_signals(void) {
     sigemptyset(&set);
     sigaddset(&set, SIGTERM);
     sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGHUP);
     int r = pthread_sigmask(SIG_UNBLOCK, &set, NULL);
     return r == 0 ? 0 : -r;
 }

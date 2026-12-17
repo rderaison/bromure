@@ -84,7 +84,7 @@ struct Daemon: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Run the daemon. On a multi-user server each user's runs as bromure-ac@<user>, started when they first use bromure-ac.")
 
-    // partial: the systemd user service (not an NSApplication): the control socket (inherited from systemd) and SIGTERM/SIGINT through DispatchSource to Daemon.shutdown
+    // partial: the systemd user service (not an NSApplication): the control socket (inherited from systemd) and SIGTERM/SIGINT/SIGHUP through DispatchSource to Daemon.shutdown (a SIGHUP ignored at the start, by nohup, stays ignored)
     // @port Run.run() h=9e6fb971a835c20c @d3ebbda2
     // @port ACAppDelegate.startControlSocket() h=20105dbaabcdf0eb @a6207770d
     // @port ACAppDelegate.installCleanupSignalHandlers() h=e9237a20c80659ef @1eac6cb2
@@ -114,13 +114,16 @@ struct Daemon: AsyncParsableCommand {
                                                    peers: config.controlPeers) { req in await daemon.handle(req) }
         FileHandle.standardError.write(Data("bromure-ac daemon: \(config.controlSocketPath)\n".utf8))
         _ = acl_sd_notify("READY=1\nSTATUS=serving \(config.controlSocketPath)")
-        // SIGTERM (systemctl stop) / SIGINT: stop the VMs and passt, then exit.
+        // SIGTERM (systemctl stop) / SIGINT / SIGHUP (the terminal it was
+        // started from closed): stop the VMs and passt, then exit.
         // (A parent that spawned us with signals blocked still gets SIGKILL;
         // passt follows us then via the socketpair; the VMs wait for a next
         // daemon under systemd, or are ended by stop-post.)
         let stop = AsyncStream<Int32> { cont in
-            for sig in [SIGTERM, SIGINT] {
-                signal(sig, SIG_IGN)
+            for sig in [SIGTERM, SIGINT, SIGHUP] {
+                let was = unsafeBitCast(signal(sig, SIG_IGN), to: Int.self)
+                // `nohup bromure-ac daemon &`: meant to outlive its terminal.
+                if sig == SIGHUP, was == unsafeBitCast(SIG_IGN, to: Int.self) { continue }
                 let src = DispatchSource.makeSignalSource(signal: sig)
                 src.setEventHandler { cont.yield(sig) }
                 src.resume()
