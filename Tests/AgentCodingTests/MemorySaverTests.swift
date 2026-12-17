@@ -131,6 +131,7 @@ struct MemorySaverTests {
         #expect(MemorySaver.busyReason(.init(onScreen: true)) != nil)
         #expect(MemorySaver.busyReason(.init(remoteViewer: true)) != nil)
         #expect(MemorySaver.busyReason(.init(sessionLaunching: true)) != nil)
+        #expect(MemorySaver.busyReason(.init(switchboardHere: true)) != nil)
         #expect(MemorySaver.busyReason(.init(agentStatuses: [.done, .working])) != nil)
         #expect(MemorySaver.busyReason(.init(agentStatuses: [.needsInput])) != nil)
         #expect(MemorySaver.busyReason(.init(runningContainers: 1)) != nil)

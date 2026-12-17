@@ -169,6 +169,9 @@ enum MemorySaver {
         /// someone may be watching it from there.
         var remoteViewer = false
         var sessionLaunching = false
+        /// A Switchboard lives here: phone messages and findings are typed
+        /// straight into it, with no wake on the way.
+        var switchboardHere = false
         var agentStatuses: [AgentStatus] = []
         var runningContainers = 0
     }
@@ -178,6 +181,7 @@ enum MemorySaver {
         if s.onScreen { return "a window shows it" }
         if s.remoteViewer { return "a remote console has it open" }
         if s.sessionLaunching { return "a session is starting" }
+        if s.switchboardHere { return "the Switchboard runs here" }
         if s.agentStatuses.contains(.working) { return "an agent is working" }
         if s.agentStatuses.contains(.needsInput) { return "an agent is waiting for an answer" }
         if s.runningContainers > 0 { return "\(s.runningContainers) container(s) running" }

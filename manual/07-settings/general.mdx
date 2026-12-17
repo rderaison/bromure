@@ -43,7 +43,7 @@ A running machine holds its memory even when nothing happens in it. With **Memor
 
 - every agent session in it is idle: none is starting, working, or waiting for your answer;
 - no other program runs in it beyond the VM's own services, shells at a prompt, and what the agents started for themselves (their MCP servers). A server listening on a port, such as a dev server an agent left running, keeps it up, and so does Hermes's gateway, which answers messages from outside the machine;
-- no container runs;
+- no container runs, and the [Switchboard](../06e-switchboard.mdx) doesn't live in it;
 - its CPU is low;
 - no window shows it (its sessions, a room holding one, or the Grid); a minimized window or a hidden app doesn't count;
 - nobody typed in one of its terminals, and no remote console ([Remote access](../14-remote-access.mdx)) that was used lately has a terminal open on it.

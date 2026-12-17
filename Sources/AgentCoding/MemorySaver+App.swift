@@ -106,6 +106,8 @@ final class MemorySaverMonitor {
             remoteViewer: TerminalAttaches.shared.count(id.uuidString) > 0
                 && ConsolePresence.shared.remoteActive(within: MemorySaver.idleAfter),
             sessionLaunching: app.agentSessionEngine.store.sessions.contains { $0.profileID == id && $0.isLaunching },
+            switchboardHere: app.agentSessionEngine.store.sessions.contains {
+                $0.profileID == id && $0.isSwitchboard && !$0.hasEnded && !$0.isArchived },
             agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),
             runningContainers: s.dockerContainers.filter { $0.state == "running" }.count)
     }
