@@ -153,16 +153,29 @@ struct MemorySaverTests {
         #expect(MemorySaver.netRate(from: 5_000, to: 100, seconds: 10) == nil)
     }
 
-    @Test("Terminal attaches are counted per workspace, typing is stamped")
-    func attaches() {
+    @Test("Typing is stamped per workspace")
+    func typing() {
         let t = TerminalAttaches()
-        #expect(t.count("A") == 0 && t.lastInput("A") == nil)
-        t.attached("A"); t.attached("A"); t.detached("A")
-        #expect(t.count("A") == 1)
-        t.detached("A"); t.detached("A")
-        #expect(t.count("A") == 0)
+        #expect(t.lastInput("A") == nil)
         t.typed("A")
         #expect(t.lastInput("A") != nil && t.lastInput("B") == nil)
+    }
+
+    @Test("A fat client keeps up only the workspaces it says it shows")
+    func remoteViewers() {
+        // Regression: activity in a client viewing A used to count for every
+        // workspace with a terminal attached (one global "remote active").
+        let a = UUID(), b = UUID()
+        let v = RemoteViewers()
+        let t0 = Date()
+        v.note(header: " \(a.uuidString.lowercased()) ", at: t0)   // as the server reads it
+        #expect(v.watching(a, within: 15, now: t0.addingTimeInterval(5)))
+        #expect(!v.watching(b, within: 15, now: t0.addingTimeInterval(5)))
+        // No longer reported (the client moved on, or went away): released.
+        #expect(!v.watching(a, within: 15, now: t0.addingTimeInterval(20)))
+        // Several at once; junk ignored.
+        v.note(header: "\(a.uuidString),not-a-uuid,\(b.uuidString)", at: t0)
+        #expect(v.watching(a, within: 15, now: t0) && v.watching(b, within: 15, now: t0))
     }
 
     @Test("Memory saver is on unless a workspace turns it off; only off is written")

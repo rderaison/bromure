@@ -1154,15 +1154,16 @@ final class RemoteHostController {
         lastPollStart = Date()
         polling = true
         let host = self.host
+        let viewing = viewingHeader
         pollQueue.async { [weak self] in
             let client = RemoteTransport.client(for: host)
             // Console-presence: report how recently THIS client's user was
             // active, so the server can route agent browser streams to the
-            // console used last (see ConsolePresence).
-            let resp = try? client.request(
-                "GET", "/state",
-                extraHeaders: [("X-Bromure-Console-Idle-Ms",
-                                String(ConsolePresence.shared.idleMillis()))])
+            // console used last (see ConsolePresence); and which of its
+            // workspaces are on screen here (its Memory saver keeps those up).
+            var headers = [("X-Bromure-Console-Idle-Ms", String(ConsolePresence.shared.idleMillis()))]
+            if let viewing { headers.append(("X-Bromure-Viewing", viewing)) }
+            let resp = try? client.request("GET", "/state", extraHeaders: headers)
             // No answer at all: what SSH said about the dial (auth rejected,
             // host key changed, or plain unreachable).
             let verdict = resp == nil ? SSHDialer.shared.lastDialVerdict(hostID: host.id) : nil
@@ -1908,6 +1909,24 @@ final class RemoteHostController {
     /// The sessions the user is looking at now (the window is key, the app
     /// active; on iOS the screen marks its own).
     var watching: () -> [UUID] = { [] }
+
+    /// Memory saver on the server: the workspaces this client has on screen,
+    /// sent with every `/state` poll (`X-Bromure-Viewing`) so the server
+    /// keeps exactly those up. The Mac window reports its own
+    /// (`workspacesOnScreen`); views elsewhere register what they show
+    /// (`ShowsWorkspaces`).
+    @ObservationIgnored var viewingWorkspaces: () -> [Profile.ID] = { [] }
+    @ObservationIgnored private var shownWorkspaces: [Profile.ID: Int] = [:]
+    func beginShowing(_ id: Profile.ID) { shownWorkspaces[id, default: 0] += 1 }
+    func endShowing(_ id: Profile.ID) {
+        let n = (shownWorkspaces[id] ?? 1) - 1
+        shownWorkspaces[id] = n > 0 ? n : nil
+    }
+    /// The header's value; nil when nothing of this server's is on screen.
+    var viewingHeader: String? {
+        let ids = Set(viewingWorkspaces()).union(shownWorkspaces.keys)
+        return ids.isEmpty ? nil : ids.map(\.uuidString).sorted().joined(separator: ",")
+    }
 
     /// The user saw a session's replies: the mark goes at once, here and —
     /// through the server — on every other client.
@@ -4228,6 +4247,7 @@ final class RemoteHostWindow: NSWindow {
         observeSending()
         showGrid()
         controller.watching = { [weak self] in self?.sessionsOnScreen ?? [] }
+        controller.viewingWorkspaces = { [weak self] in self?.workspacesOnScreen ?? [] }
         controller.onSnapshotApplied = { [weak self] in
             self?.preloadNextChat()
             guard let self else { return }
@@ -6738,6 +6758,28 @@ final class RemoteHostWindow: NSWindow {
         guard NSApp.isActive, isKeyWindow, isVisible, !isMiniaturized, !model.newSessionSelected else { return [] }
         if let rc = roomController { return rc.onScreenIDs }
         return model.selectedSessionID.map { [$0] } ?? []
+    }
+
+    /// Memory saver on the server: the workspaces this window shows — its
+    /// stage (a session, a room's, a machine, the grid) and its popped-out
+    /// terminals — open: not minimized, the app not hidden (behind other
+    /// windows still counts, as the server counts its own).
+    var workspacesOnScreen: [Profile.ID] {
+        guard !NSApp.isHidden else { return [] }
+        var ids = Set(popOutWindows.filter { $0.value.isVisible && !$0.value.isMiniaturized }.map(\.key))
+        guard isVisible, !isMiniaturized else { return Array(ids) }
+        let model = controller.listModel
+        let sessions = controller.sessionStore
+        if model.gridSelected {
+            ids.formUnion(model.profileRows.filter { $0.state == .running || $0.state == .booting }.map(\.id))
+        } else if let rc = roomController {
+            ids.formUnion(rc.onScreenIDs.compactMap { sessions.session($0)?.profileID })
+        } else if let sid = selectedSessionID, let s = sessions.session(sid) {
+            ids.insert(s.profileID)
+        } else if let w = shownWorkspace {
+            ids.insert(w)
+        }
+        return Array(ids)
     }
 
     /// Back to this window (or to the app): what's on its stage is seen.
@@ -9943,5 +9985,35 @@ enum TabDrops {
     /// What of `pending` to keep hiding, given the indices the server lists.
     static func stillPending(_ pending: [Int: Date], listed: Set<Int>, now: Date = Date()) -> [Int: Date] {
         pending.filter { index, at in listed.contains(index) && now.timeIntervalSince(at) < patience }
+    }
+}
+
+/// Memory saver on the server: a view showing these workspaces says so to
+/// its controller while it is on screen and the app in front — sent on the
+/// controller's next `/state` poll (`RemoteHostController.viewingHeader`).
+struct ShowsWorkspaces: ViewModifier {
+    let controller: RemoteHostController
+    let ids: Set<Profile.ID>
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var held: Set<Profile.ID> = []
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { hold(scenePhase == .active ? ids : []) }
+            .onChange(of: ids) { _, new in hold(scenePhase == .active ? new : []) }
+            .onChange(of: scenePhase) { _, phase in hold(phase == .active ? ids : []) }
+            .onDisappear { hold([]) }
+    }
+
+    private func hold(_ new: Set<Profile.ID>) {
+        for id in new.subtracting(held) { controller.beginShowing(id) }
+        for id in held.subtracting(new) { controller.endShowing(id) }
+        held = new
+    }
+}
+
+extension View {
+    func showsWorkspaces(_ ids: Set<Profile.ID>, on controller: RemoteHostController) -> some View {
+        modifier(ShowsWorkspaces(controller: controller, ids: ids))
     }
 }
