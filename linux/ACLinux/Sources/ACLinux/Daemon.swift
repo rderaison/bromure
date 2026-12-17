@@ -255,7 +255,11 @@ public actor Daemon {
     /// The kernel sentry's module cache (DaemonSentry.swift); nil without a catalog.
     nonisolated let sentryModules: SentryModuleStore?
     /// VMs whose stop is being recorded (vmStopped).
-    private(set) var stopping: [String: Task<Void, Never>] = [:]
+    // @port-skip linux-only: the daemon's stop bookkeeping, published to LinuxSessionHost.workspaceStopping
+    private(set) var stopping: [String: Task<Void, Never>] = [:] {
+        // The session engine's wake waits a stop out (workspaceStopping).
+        didSet { publishStopping() }
+    }
     /// Cluster machines whose disks the host is repairing (never started meanwhile).
     nonisolated let repairMarks = RepairMarks()
     /// VMs between start's checks and their `live` entry: launch awaits in
@@ -737,7 +741,12 @@ public actor Daemon {
         case ("GET", "/state"):
             // Only the fat client stamps its polls: it is connected, and can
             // show consent prompts (RemoteConsent.route).
-            if req.headers["x-bromure-console-idle-ms"] != nil { PendingPromptBroker.recordFatClientContact() }
+            if let idle = req.headers["x-bromure-console-idle-ms"] {
+                // Its user's idle time: Memory saver keeps a terminal they
+                // have open up while they use the client (ConsolePresence).
+                ConsolePresence.shared.noteRemote(idleMs: Int(idle.prefix(while: \.isNumber)) ?? Int.max / 2)
+                PendingPromptBroker.recordFatClientContact()
+            }
             return await state()
         case ("POST", let p) where p.hasPrefix("/guest-links/") && p.hasSuffix("/done"):
             // A client handled a guest link (GuestLinkRelay).
@@ -974,7 +983,7 @@ public actor Daemon {
     /// non-empty: tmux is up), its vitals, its listening ports and its
     /// docker state (GuestOutboxReports, as macOS's outbox poll reads them).
     // partial: VMRecord.json + outbox keys; attached always false; 8-char shortId
-    // @port ACAppDelegate.automationVMList() h=3ee9a916e8df7fdc @d3ebbda2
+    // @port ACAppDelegate.automationVMList() h=e89514cc366eba96 @0c733b453
     func vmEntry(_ rec: VMRecord) -> JSONValue {
         guard case .object(var o) = rec.json else { return rec.json }
         // macOS's id: the workspace's UUID as Foundation spells it
@@ -990,6 +999,12 @@ public actor Daemon {
         o["tabs"] = .array(GuestOutbox.parseRoster(GuestOutbox.read(outbox + "tabs.txt") ?? "").map(GuestOutbox.tabJSON))
         for (k, v) in GuestOutbox.vitalsJSON(GuestOutbox.read(outbox + "vmstat.txt") ?? "") { o[k] = v }
         o["guestUnresponsive"] = .bool(guestSilent.contains(rec.id))
+        // Memory saver: idle for how long, and what last kept it up; a server
+        // has no window to show it.
+        let pid = UUID(uuidString: rec.id)
+        o["idleSeconds"] = pid.flatMap(LinuxMemorySaver.idleSeconds).map { .number(Double($0)) } ?? .null
+        o["idleBusyReason"] = pid.flatMap(LinuxMemorySaver.busyReason).map(JSONValue.string) ?? .null
+        o["onScreen"] = .bool(pid.map(LinuxMemorySaver.workspaceOnScreen) ?? false)
         o["kubeClusterID"] = .string(rec.kube ?? "")
         if let p = existingProfile(for: rec) {
             o["tool"] = .string(p.tool.rawValue)
@@ -1753,7 +1768,7 @@ public actor Daemon {
     /// the bytes are pumped both ways unchanged (the frames are between the
     /// CLI and agentd's pty) until either side closes, but for the consent
     /// prompts a terminal gate shows the user in between (ConsentPump).
-    // @port ACAutomationServer.handleInteractiveExec(clientFD: Int32, profileID: String, bodyJSON: [String:Any]) h=2d264f1f134ea9eb @7dd92fdf
+    // @port ACAutomationServer.handleInteractiveExec(clientFD: Int32, profileID: String, bodyJSON: [String:Any]) h=c527d3f9c2817432 @84f4ec349
     func interactiveExec(_ rec: VMRecord, _ body: JSONValue) async -> ControlResponse {
         guard let l = live[rec.id], rec.state == .running else {
             let s = rec.state == .stopped ? "off" : rec.state.rawValue
@@ -1789,6 +1804,9 @@ public actor Daemon {
             "[consent] interactive attach pid=\(attachKey.prefix(8)) guiConsent=\(guiConsent) → \(guiConsent ? "no terminal gate (fat client)" : "terminal consent gate")\n".utf8))
         let shell = l.shell
         return .streaming { client in
+            // Memory saver: a terminal attached to the workspace, and its typing.
+            TerminalAttaches.shared.attached(attachKey)
+            defer { TerminalAttaches.shared.detached(attachKey) }
             let gate = guiConsent ? nil : ACAutomationServer.PumpConsentGate()
             if let gate { ACAutomationServer.registerGate(gate, for: attachKey) }
             defer { if let gate { ACAutomationServer.unregisterGate(gate, for: attachKey) } }
@@ -1799,7 +1817,7 @@ public actor Daemon {
                 try await outbound.write(head)
                 await ConsentPump.run(client: client.inbound, toClient: { try await client.write($0) },
                                       guest: inbound, toGuest: { try await outbound.write($0) },
-                                      gate: gate, afterConsent: {
+                                      gate: gate, onInput: { TerminalAttaches.shared.typed(attachKey) }, afterConsent: {
                     // Repaint the guest's tmux over where the prompt was: a
                     // tmux command, not pane input (no keystrokes into the agent).
                     _ = try? await shell.exec("tmux refresh-client 2>/dev/null || true", timeout: 5, wait: .seconds(5))

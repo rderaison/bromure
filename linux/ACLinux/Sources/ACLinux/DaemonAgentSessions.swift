@@ -135,6 +135,10 @@ extension Daemon {
                     SessionStores.shared?.switchboardEngine?.tick()
                 }
             }
+            // Memory saver: idle workspaces shut down (DaemonMemorySaver.swift).
+            let saver = LinuxMemorySaver(daemon: me)
+            LinuxMemorySaver.shared = saver
+            saver.start()
             // The guests' hook reports, read as they come (macOS polls 40 ms).
             Task { @MainActor in
                 while true {

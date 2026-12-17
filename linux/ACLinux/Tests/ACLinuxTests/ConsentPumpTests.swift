@@ -41,10 +41,14 @@ struct ConsentPumpTests {
         let user = Side(), guest = Side()
         let gate = ACAutomationServer.PumpConsentGate()
         let repainted = NIOLockedValueBox(0)
+        // Memory saver's typing stamps: what the user sends the guest, never
+        // a prompt's answer (macOS: onInput, outside presentConsent).
+        let typed = NIOLockedValueBox(0)
         let pump = Task {
             await ConsentPump.run(client: user.stream, toClient: { user.write($0) },
                                   guest: guest.stream, toGuest: { guest.write($0) },
                                   gate: gate, poll: .milliseconds(10),
+                                  onInput: { typed.withLockedValue { $0 += 1 } },
                                   afterConsent: { repainted.withLockedValue { $0 += 1 } })
         }
         defer { pump.cancel() }
@@ -70,10 +74,12 @@ struct ConsentPumpTests {
         #expect(Array(user.bytes.dropFirst(2 + prompt.count)) == Screen.clear + Array("output meanwhile".utf8),
                 "cleared, then the guest's held output")
         #expect(guest.bytes == Array("ls\r".utf8), "the answer never reached the guest")
+        #expect(typed.withLockedValue { $0 } == 1, "an answer isn't typing")
 
         user.send(Array("q".utf8))
         try await Self.until(guest.bytes.count == 4)
         #expect(guest.bytes == Array("ls\rq".utf8), "and the user's bytes flow again")
+        #expect(typed.withLockedValue { $0 } == 2)
     }
 
     @Test func enterDeniesAndTheAttachEndingDeniesWhatsLeft() async throws {

@@ -61,10 +61,14 @@ public struct VMRecord: Codable, Sendable, Equatable {
     /// fat client's sidebar reads: `state` running, booting, suspended or off.
     // partial: no profile fields (tool, accent, auth, fonts, tokens, disk sizes)
     // partial: from the VM record's state (running/starting/suspended/off), not the saved-state file
-    // @port ACAppDelegate.runState(for: Profile, cached: Bool) h=49fa9646fbcbe84a @d3ebbda2
+    // @port ACAppDelegate.runState(for: Profile, cached: Bool) h=007e98433a3d5668 @0c733b453
     public var workspaceJSON: JSONValue {
         let s: String
         switch state {
+        // Memory saver is shutting it down: off already, as far as its
+        // sessions go — a message now resumes (and the wake waits the stop
+        // out) instead of being typed into a machine about to power off.
+        case .running where UUID(uuidString: id).map(LinuxMemorySaver.isShuttingDown) == true: s = "off"
         case .running: s = "running"
         case .starting: s = "booting"
         case .suspended: s = "suspended"
