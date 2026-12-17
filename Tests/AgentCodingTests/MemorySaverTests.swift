@@ -149,6 +149,8 @@ struct MemorySaverTests {
         #expect(runs("fish --command true", "fish") && runs("bash -- script.sh"))
         #expect(!runs("-bash") && !runs("bash -l") && !runs("bash --login -i"))
         #expect(!runs("bash --rcfile /etc/x.rc") && !runs("zsh -o vi", "zsh") && !runs("fish -C x", "fish"))
+        #expect(runs("fish --command=true", "fish") && runs("sh -C ./wait-for-it.sh", "sh"))
+        #expect(runs("dash -e script.sh", "dash") && !runs("fish -p /tmp/prof", "fish"))
         #expect(!runs("python3 -c x", "python3"))
     }
 

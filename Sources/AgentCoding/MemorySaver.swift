@@ -105,15 +105,17 @@ enum MemorySaver {
     /// process, so with no child left it is the busy one.
     static func shellRunsCommand(_ p: Proc) -> Bool {
         guard shells.contains(p.comm) else { return false }
-        // Options that take a value: the value isn't a script.
-        let valued: Set<String> = ["--rcfile", "--init-file", "-o", "+o", "-O", "+O",
-                                   "-C", "--init-command"]
+        // Options that take a value: the value isn't a script. (fish's -C
+        // is its init command; elsewhere -C is noclobber, valueless.)
+        let valued: Set<String> = p.comm == "fish"
+            ? ["-C", "--init-command", "-p", "--profile", "-f", "--features", "-d", "--debug"]
+            : ["--rcfile", "--init-file", "-o", "+o", "-O", "+O"]
         var args = p.args.split(separator: " ").map(String.init).dropFirst()
         while let a = args.first {
             args = args.dropFirst()
             if a == "--" { return !args.isEmpty }                    // a script follows
             if valued.contains(a) { args = args.dropFirst(); continue }
-            if a == "--command" { return true }                      // fish
+            if a == "--command" || a.hasPrefix("--command=") { return true }   // fish
             if a.hasPrefix("--") { continue }
             if a.hasPrefix("-") || a.hasPrefix("+") {
                 if a.dropFirst().contains("c") { return true }       // -c, -lc, -ec…
