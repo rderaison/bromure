@@ -6427,8 +6427,16 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     return ["ok": true]
                 case (let sid?, "resume"):
                     guard self.agentSessionStore.session(sid) != nil else { return ["error": "unknown session"] }
-                    self.agentSessionEngine.resume(sid, message: body["message"] as? String, remotely: true)
-                    return ["ok": true]
+                    // Files dropped on a sleeping session elsewhere (an
+                    // attached Mac's host window): staged here once the
+                    // machine is up, like a local drop. The count says they
+                    // were taken (an older app ignored them).
+                    let wire = (body["attachments"] as? [[String: Any]]) ?? []
+                    let attachments = wire.compactMap(DroppedFile.init(wire:))
+                    guard attachments.count == wire.count else { return ["error": "unreadable attachment"] }
+                    self.agentSessionEngine.resume(sid, message: body["message"] as? String,
+                                                   attachments: attachments, remotely: true)
+                    return ["ok": true, "attachments": attachments.count]
                 case (let sid?, "close"):
                     guard self.agentSessionStore.session(sid) != nil else { return ["error": "unknown session"] }
                     self.agentSessionEngine.close(sid)

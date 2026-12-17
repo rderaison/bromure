@@ -961,6 +961,15 @@ extension AttachedMachine: AgentHostLink {
         Task { _ = await call("POST", "/agent-sessions/\(sid.uuidString)/\(action)", body) }
     }
 
+    /// A sleeping session of the machine resumed with a message and files.
+    func hostResume(_ sid: UUID, message: String, files: [DroppedFile]) async -> ResumeDelivery {
+        guard let wire = await DroppedFile.wire(files) else { return .failed }
+        var body: [String: Any] = ["message": message]
+        if !wire.isEmpty { body["attachments"] = wire }
+        let r = await call("POST", "/agent-sessions/\(sid.uuidString)/resume", body)
+        return ResumeDelivery.from(status: r?.status, json: r?.json ?? [:], files: wire.count)
+    }
+
     func hostStartSession(tool: Profile.Tool, cwd: String, message: String) async -> UUID? {
         let r = await call("POST", "/agent-sessions/start",
                            ["profile": id.uuidString, "tool": tool.rawValue, "cwd": cwd, "message": message])

@@ -324,7 +324,8 @@ struct SessionStageActions {
     var resumeWith: (UUID, String) -> Void = { _, _ in }
     /// The same with files dropped or pasted on the composer (nil: this
     /// surface can't send files to a sleeping session — none are taken).
-    var resumeWithFiles: ((UUID, String, [DroppedFile]) -> Void)? = nil
+    /// Says what got there: what didn't stays on the composer.
+    var resumeWithFiles: (@MainActor (UUID, String, [DroppedFile]) async -> ResumeDelivery)? = nil
     var forget: (UUID) -> Void = { _ in }
     /// Put the conversation away: ends the agent, moves the row to the
     /// Archived fold. Still readable; resuming brings it back.
@@ -1517,7 +1518,19 @@ struct SessionRestView: View {
         draft = ""
         attachments = []
         if !files.isEmpty, let withFiles = actions.resumeWithFiles {
-            withFiles(s.id, text, files)
+            Task { @MainActor in
+                switch await withFiles(s.id, text, files) {
+                case .sent: return
+                case .filesRefused:
+                    // The message went (an older app on the other side):
+                    // the files are still here, to send again or drop.
+                    attachments = files + attachments
+                case .failed:
+                    draft = draft.isEmpty ? text : text + "\n\n" + draft
+                    attachments = files + attachments
+                }
+                sending = false
+            }
         } else {
             actions.resumeWith(s.id, text)
         }

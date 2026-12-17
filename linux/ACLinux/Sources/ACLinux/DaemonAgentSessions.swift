@@ -298,8 +298,13 @@ extension Daemon {
                 return host.remoteSignIn(sid)
             case (let sid?, "resume"):
                 guard store.session(sid) != nil else { return ["error": "unknown session"] }
-                engine.resume(sid, message: doc["message"] as? String, remotely: true)
-                return ["ok": true]
+                // Files dropped on the sleeping session elsewhere; the count
+                // says they were taken (as the Mac app's).
+                let wire = (doc["attachments"] as? [[String: Any]]) ?? []
+                let attachments = wire.compactMap(DroppedFile.init(wire:))
+                guard attachments.count == wire.count else { return ["error": "unreadable attachment"] }
+                engine.resume(sid, message: doc["message"] as? String, attachments: attachments, remotely: true)
+                return ["ok": true, "attachments": attachments.count]
             case (let sid?, "close"):
                 guard store.session(sid) != nil else { return ["error": "unknown session"] }
                 engine.close(sid)
