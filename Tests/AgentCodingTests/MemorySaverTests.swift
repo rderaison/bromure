@@ -180,6 +180,36 @@ struct MemorySaverTests {
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(after.joined(separator: "\n"))) == [])
     }
 
+    @Test("A shell running builtins keeps it up; one at a prompt, or whose child decides, doesn't")
+    func shellBuiltins() {
+        // Regression: every bash/sh/… was the VM's own by its name, so
+        // `bash -c 'read -t 600 answer; …'` (no child, no CPU) was shut down.
+        let lines = [
+            "1\t0\tsystemd\t0\t/sbin/init",
+            "10\t1\ttmux: server\t0\ttmux new-session -d -s bromure",
+            "11\t10\tbash\t0\t-bash",
+            "12\t11\tbash\t0\tbash -c read -t 600 answer; printf %s $answer",
+        ].joined(separator: "\n")
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(lines)) == ["bash"])
+        // A script of builtins too; at a prompt, a shell is idle.
+        let script = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tsh\t0\tsh ./wait-for-it.sh\n21\t1\tzsh\t0\tzsh -i"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(script)) == ["sh"])
+        // Under an agent, a shell its tool runs is a job too (see agentJobs).
+        let agent = "1\t0\tsystemd\t0\t/sbin/init\n30\t1\tclaude\t0\tclaude\n31\t30\tbash\t0\t/bin/bash -c read -t 600"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(agent)) == ["bash"])
+
+        func runs(_ args: String, _ comm: String = "bash") -> Bool {
+            MemorySaver.shellRunsCommand(.init(pid: 5, ppid: 1, comm: comm, listening: false, args: args))
+        }
+        #expect(runs("bash -c true") && runs("bash -lc true") && runs("/bin/sh script.sh"))
+        #expect(runs("fish --command true", "fish") && runs("bash -- script.sh"))
+        #expect(!runs("-bash") && !runs("bash -l") && !runs("bash --login -i"))
+        #expect(!runs("bash --rcfile /etc/x.rc") && !runs("zsh -o vi", "zsh") && !runs("fish -C x", "fish"))
+        #expect(runs("fish --command=true", "fish") && runs("sh -C ./wait-for-it.sh", "sh"))
+        #expect(runs("dash -e script.sh", "dash") && !runs("fish -p /tmp/prof", "fish"))
+        #expect(!runs("python3 -c x", "python3"))
+    }
+
     @Test("The host's own signals: a window, a starting session, a turn, a question, a container")
     func busyReasons() {
         #expect(MemorySaver.busyReason(.init()) == nil)

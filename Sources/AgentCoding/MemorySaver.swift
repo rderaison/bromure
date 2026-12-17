@@ -113,6 +113,35 @@ enum MemorySaver {
         "snapd", "ModemManager", "networkd-dispat", "packagekitd", "unattended-upgr",
         "tmux: server", "bash", "sh", "dash", "zsh", "fish", "sudo", "su",
     ]
+    static let shells: Set<String> = ["bash", "sh", "dash", "zsh", "fish"]
+
+    /// A shell running a command — `bash -c '…'`, `sh script.sh` — rather
+    /// than one waiting at a prompt (`-bash`, `bash -l`, `zsh -i`). Its own
+    /// work (`read -t 600`, a `while` loop of builtins) shows no other
+    /// process, so with no child left it is the busy one.
+    static func shellRunsCommand(_ p: Proc) -> Bool {
+        guard shells.contains(p.comm) else { return false }
+        // Options that take a value: the value isn't a script. (fish's -C
+        // is its init command; elsewhere -C is noclobber, valueless.)
+        let valued: Set<String> = p.comm == "fish"
+            ? ["-C", "--init-command", "-p", "--profile", "-f", "--features", "-d", "--debug"]
+            : ["--rcfile", "--init-file", "-o", "+o", "-O", "+O"]
+        var args = p.args.split(separator: " ").map(String.init).dropFirst()
+        while let a = args.first {
+            args = args.dropFirst()
+            if a == "--" { return !args.isEmpty }                    // a script follows
+            if valued.contains(a) { args = args.dropFirst(); continue }
+            if a == "--command" || a.hasPrefix("--command=") { return true }   // fish
+            if a.hasPrefix("--") { continue }
+            if a.hasPrefix("-") || a.hasPrefix("+") {
+                if a.dropFirst().contains("c") { return true }       // -c, -lc, -ec…
+                continue
+            }
+            return true                                              // a script
+        }
+        return false
+    }
+
     /// The VM's own: `baselineCommands`, and any systemd service (they come
     /// and go on demand — systemd-timedated, systemd-hostnamed…).
     static func isBaseline(_ p: Proc) -> Bool {
@@ -189,11 +218,16 @@ enum MemorySaver {
             }
             return false
         }
+        let parents = Set(procs.map(\.ppid))
         var out: [String] = []
         for p in procs.sorted(by: { $0.pid < $1.pid }) {
             if p.pid <= 2 || p.ppid == 2 { continue }                // init, kernel threads
             if p.args.contains(probeMarker) { continue }
-            let mine = isBaseline(p) || isHelper(p)
+            // A shell at a prompt is the VM's own; one running a command with
+            // no child is running it itself (builtins). With children, those
+            // say whether it's busy (`bash -c claude` is the agent's).
+            let working = shellRunsCommand(p) && !parents.contains(p.pid)
+            let mine = (isBaseline(p) && !working) || isHelper(p)
             // Listening: a server, wherever it was started — unless it is the
             // VM's own (agentd's ports, systemd-resolved). An agent that
             // listens stays busy too: Hermes's gateway takes messages from
