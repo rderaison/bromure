@@ -33,7 +33,7 @@ enum MemorySaver {
     /// idle VM with an agent at its prompt reads 2–3 %.
     static let busyCPUPercent: Double = 15
 
-    /// Network traffic (bytes received on all the guest's interfaces, per
+    /// Network traffic (bytes in and out on all the guest's interfaces, per
     /// second since the last probe) at or above which the workspace is busy.
     /// An idle VM with an agent at its prompt moves ~0.6 KB/s (loopback).
     static let busyNetBytesPerSecond: Double = 8 * 1024
