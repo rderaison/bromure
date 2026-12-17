@@ -95,6 +95,19 @@ final class PlanStreamListener {
         return c.write(cmd.jsonLine())
     }
 
+    /// `send`, answered once the command was written whole (true) or
+    /// couldn't be (false: no session on `branch`, the write failed, the
+    /// connection closed) -- not when it was merely queued.
+    // @port PlanEventBridge.deliver(branch: String, _: PlanCommand) h=e9e2a089d0df4dc8 @9284d2c1
+    func deliver(branch: String, _ cmd: PlanCommand) async -> Bool {
+        guard let c = bound[branch] else { return false }
+        return await withCheckedContinuation { cont in
+            if !c.write(cmd.jsonLine(), done: { cont.resume(returning: $0) }) {
+                cont.resume(returning: false)
+            }
+        }
+    }
+
     /// The VM is gone: the listener and every connection closed, the socket file removed.
     // @port PlanEventBridge.stop() h=08aec554b7e4500c @7a5b82ab
     func stop() {
@@ -323,11 +336,12 @@ final class PlanStreamListener {
         }
 
         /// Queue one already-framed NDJSON line; false when the connection
-        /// is already closed. A write that fails later closes it.
-        // @port PlanEventBridge.Connection.write(_: Data) h=162c3eab40da69e3 @362bde83
-        func write(_ data: Data) -> Bool {
+        /// is already closed (`done` isn't called then). A write that fails
+        /// later closes it. `done`: whether it was written whole.
+        // @port PlanEventBridge.Connection.write(_: Data, done: (@MainActor(Bool)->Void)?) h=8157ad10d50212b8 @9284d2c1
+        func write(_ data: Data, done: (@MainActor (Bool) -> Void)? = nil) -> Bool {
             guard open else { return false }
-            writer.send(data)
+            writer.send(data, done: done)
             return true
         }
     }

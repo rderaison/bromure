@@ -719,7 +719,7 @@ public actor Daemon {
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", let p) where p.hasPrefix("/agent-sessions/"): h=6e93bc54d13b28c6 @70394ddf0
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / default: h=be4becd88b5244ad @f127f8ab
     // partial: router calls daemon functions directly; none of the debug UI command's fixtures (seed-board-demo, seed-hub-demo…) or window actions
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) h=219806c1d3839428 @a6207770d
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) h=54f73b54fe44165a @c092d8ef
     public func handle(_ req: ControlRequest) async -> ControlResponse {
         // A mutating request moves /state's generation on as it starts and
         // as its response goes out (macOS: route's noteMutation pair).

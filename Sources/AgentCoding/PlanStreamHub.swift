@@ -23,6 +23,10 @@ final class PlanStreamSession {
     /// The unanswered structured question round, if any (qid the driver
     /// expects back in the answer command).
     private(set) var pendingQID: String?
+    /// The round an answer is on its way for (`markAnswered`, until the
+    /// write's outcome): restored by `answerNotDelivered` unless the driver
+    /// moved on meanwhile.
+    private var answeringQID: String?
     /// Set on result/fatal — the session is over; `hasLiveStream` turns false.
     private(set) var ended: (ok: Bool, error: String?)?
 
@@ -60,29 +64,59 @@ final class PlanStreamSession {
             append(.toolResult(tool: name, content: summary, isError: !ok))
         case .question(let qid, let questions):
             pendingQID = qid
+            answeringQID = nil
             // One item per question — the window's trailing-run batch logic
             // (openBatch) picks them up exactly like transcript questions.
             for q in questions { append(.question(q)) }
         case .questionResolved(let qid):
             if pendingQID == qid { pendingQID = nil }
+            if answeringQID == qid { answeringQID = nil }
             return false
         case .result(let ok, let error):
             ended = (ok, error)
             pendingQID = nil
+            answeringQID = nil
         case .fatal(let error):
             ended = (false, error)
             pendingQID = nil
+            answeringQID = nil
             append(.assistantText(String(format: NSLocalizedString(
                 "The planning session failed: %@", comment: "plan stream"), error)))
         }
         return true
     }
 
-    /// An answer for `qid` was successfully forwarded to the driver —
-    /// consume the pending round so a second submit reports "no pending
-    /// question" instead of a fake success the driver would discard.
+    /// An answer for `qid` is on its way to the driver — consume the
+    /// pending round so a second submit reports "no pending question"
+    /// instead of a second answer the driver would discard. Called before
+    /// the write; `answerNotDelivered` gives the round back if it fails.
     func markAnswered(qid: String) {
-        if pendingQID == qid { pendingQID = nil }
+        guard pendingQID == qid else { return }
+        pendingQID = nil
+        answeringQID = qid
+    }
+
+    /// The answer for `qid` never reached the driver (the write failed):
+    /// the round is pending again, for a retry -- unless the driver has
+    /// moved on since (resolved it, asked another, ended).
+    func answerNotDelivered(qid: String) {
+        guard answeringQID == qid, pendingQID == nil, ended == nil else { return }
+        answeringQID = nil
+        pendingQID = qid
+    }
+
+    /// The answer for `qid` was written whole.
+    func answerDelivered(qid: String) {
+        if answeringQID == qid { answeringQID = nil }
+    }
+
+    /// `markAnswered`, the write `deliver` (true once all of it was
+    /// written), then the round consumed or given back. False: not sent.
+    func deliverAnswer(qid: String, _ deliver: () async -> Bool) async -> Bool {
+        markAnswered(qid: qid)
+        let ok = await deliver()
+        if ok { answerDelivered(qid: qid) } else { answerNotDelivered(qid: qid) }
+        return ok
     }
 }
 
