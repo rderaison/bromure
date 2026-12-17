@@ -64,9 +64,7 @@ final class MemorySaverMonitor {
                     SessionHome.quietEcho[r.id] = nil
                 }
             }
-            guard s.profile.memorySaver, s.kubeClusterID == nil, !s.stopping,
-                  !s.rebootRequested, !s.guestUnresponsive,
-                  s.sandbox.vm?.state == .running, !shuttingDown.contains(id) else {
+            guard watches(id, s) else {
                 noteBusy(id, "not watched")
                 continue
             }
@@ -131,9 +129,19 @@ final class MemorySaverMonitor {
             runningContainers: s.dockerContainers.filter { $0.state == "running" }.count)
     }
 
+    /// Memory saver may shut workspace `id` down: the setting on, the VM up
+    /// and answering, not a cluster's machine, not being stopped or rebooted.
+    private func watches(_ id: Profile.ID, _ s: RunningSession) -> Bool {
+        s.profile.memorySaver && s.kubeClusterID == nil && !s.stopping
+            && !s.rebootRequested && !s.guestUnresponsive
+            && s.sandbox.vm?.state == .running && !shuttingDown.contains(id)
+    }
+
     private func shutDown(_ id: Profile.ID) async {
-        guard let app, let s = app.runningSessions[id], !s.stopping,
-              !shuttingDown.contains(id) else { return }
+        // The whole rule again after the probe's await: the setting may have
+        // been turned off, a reboot begun or the guest gone silent meanwhile.
+        // From here to the stop nothing awaits.
+        guard let app, let s = app.runningSessions[id], watches(id, s) else { return }
         // Last look: a message may have started a turn since the probe.
         if let why = MemorySaver.busyReason(snapshot(id, s, app)) { noteBusy(id, why); return }
         if let typed = TerminalAttaches.shared.lastInput(id.uuidString),
