@@ -68,9 +68,9 @@ final class LinuxMemorySaver {
     }
 
     /// The guest's CPU, as each vitals report brings it.
-    // @port MemorySaverMonitor.noteCPU(_: Profile.ID, _: Double) h=3d1d3f8cc179eaaf @af92f1cc0
+    // @port MemorySaverMonitor.noteCPU(_: Profile.ID, _: Double) h=d98027a683f280bc @5fcf2b0dd
     func noteCPU(_ id: UUID, _ cpu: Double) {
-        if cpu >= MemorySaver.busyCPUPercent { noteBusy(id, "CPU \(Int(cpu)) %") }
+        if cpu >= MemorySaver.busyCPUPercent { noteBusy(id, "CPU \(MemorySaver.whole(cpu)) %") }
     }
 
     /// Seconds workspace `id` has been idle (nil: not watched).
@@ -105,7 +105,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: the workspaces and their state from the daemon (Daemon.memorySaverViews); no window ever shows one
-    // @port MemorySaverMonitor.tick() h=264fa721f3616712 @af92f1cc0
+    // @port MemorySaverMonitor.tick() h=31c01af2bc52a890 @5fcf2b0dd
     func tick() async {
         guard let daemon else { return }
         let views = await daemon.memorySaverViews()
@@ -162,7 +162,7 @@ final class LinuxMemorySaver {
                            let rate = MemorySaver.netRate(from: prev.bytes, to: bytes,
                                                           seconds: now.timeIntervalSince(prev.at)),
                            rate >= MemorySaver.busyNetBytesPerSecond {
-                            self.noteBusy(id, "network: \(Int(rate / 1024)) KB/s")
+                            self.noteBusy(id, "network: \(MemorySaver.whole(rate / 1024)) KB/s")
                         }
                         self.lastNet[id] = (bytes, now)
                     }

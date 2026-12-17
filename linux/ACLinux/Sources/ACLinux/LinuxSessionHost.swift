@@ -179,8 +179,8 @@ final class LinuxSessionHost: AgentSessionHost {
             switch p[0] {
             case "mem_used_kb": used = Int(p[1]) ?? 0
             case "mem_total_kb": total = Int(p[1]) ?? 0
-            case "mem_psi_some": some = Double(p[1]) ?? 0
-            case "mem_psi_full": full = Double(p[1]) ?? 0
+            case "mem_psi_some": some = GuestOutboxReports.vitalsNumber(String(p[1]), in: GuestOutboxReports.percentRange)
+            case "mem_psi_full": full = GuestOutboxReports.vitalsNumber(String(p[1]), in: GuestOutboxReports.percentRange)
             default: break
             }
         }
