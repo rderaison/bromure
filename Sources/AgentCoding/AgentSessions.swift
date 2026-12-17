@@ -37,6 +37,23 @@ struct DroppedFile: Equatable {
         return d
     }
 
+    /// Files for the remote session API, a folder packed for the trip; nil
+    /// when one couldn't be (a folder that won't pack).
+    static func wire(_ files: [DroppedFile]) async -> [[String: Any]]? {
+        var out: [[String: Any]] = []
+        for f in files {
+            #if os(macOS)
+            if let folder = f.folder {
+                guard let data = try? await FolderUpload.packed(folder) else { return nil }
+                out.append(DroppedFile(name: f.name, data: data, isImage: false, packedFolder: true).wireDictionary)
+                continue
+            }
+            #endif
+            out.append(f.wireDictionary)
+        }
+        return out
+    }
+
     init(name: String, data: Data, isImage: Bool, folder: URL? = nil, packedFolder: Bool = false) {
         self.name = name; self.data = data; self.isImage = isImage
         self.folder = folder; self.packedFolder = packedFolder
@@ -49,6 +66,30 @@ struct DroppedFile: Equatable {
         self.init(name: name, data: data, isImage: wire["isImage"] as? Bool ?? false,
                   packedFolder: wire["folder"] as? Bool ?? false)
     }
+}
+
+/// What a resume with files got to: all of it, the message without the
+/// files, or nothing.
+enum ResumeDelivery: Equatable {
+    case sent, filesRefused, failed
+
+    /// A host's reply to `/agent-sessions/<id>/resume` carrying `files`:
+    /// it counts the files it took (an older one says only ok).
+    static func from(status: Int?, json: [String: Any], files: Int) -> ResumeDelivery {
+        guard status == 200, json["ok"] as? Bool == true else { return .failed }
+        if files == 0 { return .sent }
+        switch json["attachments"] as? Int {
+        case files?: return .sent
+        // An older app: it took the message, not the files.
+        case nil: return .filesRefused
+        // A host that counts but got fewer read the body wrong (cut short):
+        // the message didn't get there either.
+        default: return .failed
+        }
+    }
+
+    /// Under the hosts' 16 MiB request cap, with room for the JSON around.
+    static let maxBodyBytes = 15 * 1024 * 1024
 }
 
 /// What the new-session screen hands to whoever starts sessions: the local

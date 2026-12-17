@@ -2047,16 +2047,7 @@ final class RemoteHostController {
         // the machine once it's up, exactly like a local drop.
         // A folder is packed here and unpacked on the server.
         var wire: [[String: Any]] = []
-        for a in attachments {
-            #if os(macOS)
-            if let folder = a.folder {
-                guard let data = try? await FolderUpload.packed(folder) else { continue }
-                wire.append(DroppedFile(name: a.name, data: data, isImage: false, packedFolder: true).wireDictionary)
-                continue
-            }
-            #endif
-            wire.append(a.wireDictionary)
-        }
+        for a in attachments { wire += await DroppedFile.wire([a]) ?? [] }   // a folder that won't pack: skipped
         if !wire.isEmpty { body["attachments"] = wire }
         // Starting a session here IS using this console: stamp the start with
         // the presence header (any route parses it) so the server routes the

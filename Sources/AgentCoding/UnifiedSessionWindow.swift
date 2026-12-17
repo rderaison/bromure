@@ -1784,11 +1784,14 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self?.sessionStageDidChange()
             },
             resumeWithFiles: { [weak self] id, text, files in
-                // Another machine's session: the message alone (its files
-                // can't ride the route).
-                if self?.routeToMachine(id, "resume", ["message": text]) == true { return }
+                // Another machine's session: the files ride the route, and
+                // its answer says whether they got there.
+                if let m = self?.acDelegate?.machine(forSession: id) {
+                    return await m.hostResume(id, message: text, files: files)
+                }
                 self?.acDelegate?.agentSessionEngine.resume(id, message: text, attachments: files)
                 self?.sessionStageDidChange()
+                return .sent
             },
             forget: { [weak self] id in
                 guard let self else { return }
