@@ -15,6 +15,8 @@ final class MemorySaverMonitor {
     private var lastBusy: [Profile.ID: Date] = [:]
     private var lastReason: [Profile.ID: String] = [:]
     private var probing: Set<Profile.ID> = []
+    /// The guest's network byte counter at its last probe, and when.
+    private var lastNet: [Profile.ID: (bytes: UInt64, at: Date)] = [:]
     private var shuttingDown: Set<Profile.ID> = []
 
     func start(_ app: ACAppDelegate) {
@@ -52,6 +54,7 @@ final class MemorySaverMonitor {
         for id in Array(lastBusy.keys) where app.runningSessions[id] == nil {
             lastBusy[id] = nil; lastReason[id] = nil
         }
+        for id in Array(lastNet.keys) where app.runningSessions[id] == nil { lastNet[id] = nil }
         for (id, s) in app.runningSessions {
             // Up again: its sessions are live, no longer resting.
             if !s.stopping, !shuttingDown.contains(id) {
@@ -74,6 +77,10 @@ final class MemorySaverMonitor {
             }
             if let why = MemorySaver.busyReason(snapshot(id, s, app)) {
                 noteBusy(id, why)
+                // Traffic is measured afresh once it's quiet: a rate averaged
+                // over a busy stretch would hide what runs now. The clock's
+                // 30 s leave room for two readings before a shutdown.
+                lastNet[id] = nil
                 continue
             }
             guard !probing.contains(id) else { continue }
@@ -84,6 +91,18 @@ final class MemorySaverMonitor {
                 do {
                     let out = try await app.guestExec(profileID: id, command: MemorySaver.probeCommand, timeout: 15)
                     busy = MemorySaver.busyPrograms(MemorySaver.parse(out))
+                    // Traffic since the last probe: a download, an upload, a
+                    // stream — whoever's behind it (an agent's own child too).
+                    if let bytes = MemorySaver.netBytes(out) {
+                        let now = Date()
+                        if let prev = self.lastNet[id],
+                           let rate = MemorySaver.netRate(from: prev.bytes, to: bytes,
+                                                          seconds: now.timeIntervalSince(prev.at)),
+                           rate >= MemorySaver.busyNetBytesPerSecond {
+                            self.noteBusy(id, "network: \(Int(rate / 1024)) KB/s")
+                        }
+                        self.lastNet[id] = (bytes, now)
+                    }
                 } catch {
                     self.noteBusy(id, "probe failed")
                     return

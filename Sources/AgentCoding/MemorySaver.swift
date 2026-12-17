@@ -10,6 +10,9 @@ import Foundation
 //   • an agent session is starting, working, or waiting on the user;
 //   • a container runs;
 //   • the guest's CPU is at `busyCPUPercent` or more;
+//   • network traffic: the guest's interfaces (loopback included — what goes
+//     through the proxy reaches it on agentd's local port) move
+//     `busyNetBytesPerSecond` or more;
 //   • a program runs beyond an idle VM's own: `baselineCommands`, Bromure's
 //     guest helpers and what they run, shells at a prompt, and the agents
 //     with what they started (their MCP servers) — unless it listens on a
@@ -30,14 +33,28 @@ enum MemorySaver {
     /// idle VM with an agent at its prompt reads 2–3 %.
     static let busyCPUPercent: Double = 15
 
+    /// Network traffic (bytes received on all the guest's interfaces, per
+    /// second since the last probe) at or above which the workspace is busy.
+    /// An idle VM with an agent at its prompt moves ~0.6 KB/s (loopback).
+    static let busyNetBytesPerSecond: Double = 8 * 1024
+
     /// Marks the probe, so it never counts itself.
     static let probeMarker = "bromure-idle-probe"
-    /// One line per process: `pid⇥ppid⇥comm⇥listening(0/1)⇥args`. Listening
+    /// First `#net⇥<bytes>` (received + sent, all interfaces, since boot),
+    /// then one line per process: `pid⇥ppid⇥comm⇥listening(0/1)⇥args`. Listening
     /// = holds a TCP socket in LISTEN (another user's sockets, root's
     /// daemons, aren't readable: those are the VM's own).
     static let probeCommand = """
         /usr/bin/python3 -I -c '# \(probeMarker)
         import os
+        try:
+            tot = 0
+            for line in open("/proc/net/dev").read().splitlines()[2:]:
+                f = line.split(":", 1)[1].split()
+                tot += int(f[0]) + int(f[8])
+            print("#net\\t%d" % tot)
+        except (OSError, IndexError, ValueError):
+            pass
         inodes = set()
         for t in ("/proc/net/tcp", "/proc/net/tcp6"):
             try:
@@ -159,6 +176,21 @@ enum MemorySaver {
             if !out.contains(name) { out.append(name) }
         }
         return out
+    }
+
+    /// The probe's network byte counter (nil: none reported).
+    static func netBytes(_ out: String) -> UInt64? {
+        for raw in out.split(whereSeparator: \.isNewline) where raw.hasPrefix("#net\t") {
+            return UInt64(raw.dropFirst(5))
+        }
+        return nil
+    }
+
+    /// Bytes per second between two readings of the counter; nil when it
+    /// went backwards (the guest rebooted) or no time passed.
+    static func netRate(from old: UInt64, to new: UInt64, seconds: TimeInterval) -> Double? {
+        guard new >= old, seconds > 0 else { return nil }
+        return Double(new - old) / seconds
     }
 
     /// What a workspace looks like at one check, before the process probe

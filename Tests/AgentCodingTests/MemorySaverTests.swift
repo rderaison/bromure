@@ -137,6 +137,22 @@ struct MemorySaverTests {
         #expect(MemorySaver.busyReason(.init(runningContainers: 1)) != nil)
     }
 
+    @Test("Network traffic: the probe's counter, and its rate between probes")
+    func network() {
+        #expect(MemorySaver.netBytes("#net\t123456\n1\t0\tsystemd\t0\t/sbin/init") == 123456)
+        #expect(MemorySaver.netBytes("1\t0\tsystemd\t0\t/sbin/init") == nil)
+        // The counter line isn't a process.
+        #expect(MemorySaver.parse("#net\t99\n1\t0\tsystemd\t0\t/sbin/init").count == 1)
+        // An idle VM (measured: ~5.7 KB per 10 s on loopback) is quiet; a
+        // download isn't.
+        let idle = MemorySaver.netRate(from: 1_000_000, to: 1_005_744, seconds: 10)!
+        #expect(idle < MemorySaver.busyNetBytesPerSecond)
+        let download = MemorySaver.netRate(from: 1_000_000, to: 6_000_000, seconds: 10)!
+        #expect(download >= MemorySaver.busyNetBytesPerSecond)
+        // A rebooted guest's counter starts over: no rate.
+        #expect(MemorySaver.netRate(from: 5_000, to: 100, seconds: 10) == nil)
+    }
+
     @Test("Terminal attaches are counted per workspace, typing is stamped")
     func attaches() {
         let t = TerminalAttaches()
