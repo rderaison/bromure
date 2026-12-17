@@ -87,7 +87,7 @@ enum AgentConfigScan {
         // and its hooks and plugin paths name this Mac's folders. What
         // carries is the rest: instructions, skills, commands.
         Source(tool: .muse, dir: ".config/muse", deny: [
-            "auth.json", "settings.json", ".bromure-applied", "plugins", "sessions",
+            "auth.json", "settings.json", ".env", ".bromure-applied", "plugins", "sessions",
             "logs", "log", "cache", "history", "history.jsonl",
         ]),
     ]

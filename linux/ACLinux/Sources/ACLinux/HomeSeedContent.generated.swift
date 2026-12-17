@@ -707,14 +707,20 @@ enum HomeSeedContent {
     #    approvals stay as the user sets them. A root install (the image's
     #    /opt/muse) can't update itself: `muse update` installs this user's
     #    own in ~/.local/bin (first on PATH), which then updates itself.
+    # The stamp covers what Bromure applies from AND the settings.json it
+    # left: an edit there (an MCP server removed, by hand or by an agent)
+    # re-applies at the next launch.
+    _bromure_muse_stamp() {
+        local bin="$1"
+        { cat "$HOME/.bromure/muse-plugin/.muse-plugin/plugin.json" "$HOME"/.bromure/muse-plugin/hooks/*.sh \\
+              /mnt/bromure-meta/mcp/claude.json "${XDG_CONFIG_HOME:-$HOME/.config}/muse/settings.json" 2>/dev/null
+          readlink -f "$bin"; cat "$(dirname "$(readlink -f "$bin")")/.muse-version" 2>/dev/null
+        } | sha256sum | cut -c1-32
+    }
     _bromure_muse_apply() {
-        local stamp="$HOME/.config/muse/.bromure-applied" want have bin
+        local stamp="$HOME/.config/muse/.bromure-applied" bin
         bin=$(command -v muse) || return 0
-        want=$( { cat "$HOME/.bromure/muse-plugin/.muse-plugin/plugin.json" "$HOME"/.bromure/muse-plugin/hooks/*.sh \\
-                     /mnt/bromure-meta/mcp/claude.json 2>/dev/null; readlink -f "$bin"; \\
-                   cat "$(dirname "$(readlink -f "$bin")")/.muse-version" 2>/dev/null; } | sha256sum | cut -c1-32)
-        have=$(cat "$stamp" 2>/dev/null)
-        [ "$want" = "$have" ] && return 0
+        [ "$(_bromure_muse_stamp "$bin")" = "$(cat "$stamp" 2>/dev/null)" ] && return 0
         mkdir -p "$HOME/.config/muse"
         {
             if [ -r "$HOME/.bromure/muse-plugin/.muse-plugin/plugin.json" ]; then
@@ -733,7 +739,7 @@ enum HomeSeedContent {
                     command muse mcp add-json "$_mn" "$_mj"
                 done
             fi
-        } >>/tmp/bromure-muse-apply.log 2>&1 && printf '%s\\n' "$want" > "$stamp"
+        } >>/tmp/bromure-muse-apply.log 2>&1 && _bromure_muse_stamp "$bin" > "$stamp"
     }
     muse() {
         case "${1:-}" in
