@@ -194,6 +194,16 @@ enum MemorySaver {
         return out
     }
 
+    /// The workspace runs the Switchboard: one starting, or bound to a live
+    /// tab. A record left by a launch that failed (no tab, not starting,
+    /// not ended either) isn't — it kept the machine up for good.
+    static func runsSwitchboard(_ id: Profile.ID, in sessions: [AgentSession]) -> Bool {
+        sessions.contains {
+            $0.profileID == id && $0.isSwitchboard && !$0.isArchived && !$0.isDeleted
+                && ($0.isLaunching || $0.windowIndex != nil)
+        }
+    }
+
     /// The probe's network byte counter (nil: none reported).
     static func netBytes(_ out: String) -> UInt64? {
         for raw in out.split(whereSeparator: \.isNewline) where raw.hasPrefix("#net\t") {
