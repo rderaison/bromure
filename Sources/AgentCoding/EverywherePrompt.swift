@@ -58,12 +58,12 @@ enum EverywherePrompt {
                     buttons: buttons, fallback: fallback,
                     timeout: untilAnswered, holdWithoutListener: true, claim: claim)
             },
-            local: { token in
+            local: { token, claim in
                 await ConsentPanelPresenter.shared.presentOffMain(
                     profileID: key, title: title, message: message, choices: all,
                     denyIndex: fallback, style: style, detailText: nil,
                     timeout: untilAnswered, isNotice: true,
-                    isAcknowledgement: acknowledgement, token: token)
+                    isAcknowledgement: acknowledgement, token: token, claim: claim)
             }) } onCancel: { ConsentPrompt.withdrawLocal(token: token) }
         guard let idx, idx >= 0, idx < all.count else { return fallback }
         return idx

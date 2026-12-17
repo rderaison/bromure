@@ -62,11 +62,11 @@ enum ConsentPrompt {
                         timeout: max(1, deadline.timeIntervalSinceNow),
                         holdWithoutListener: true, claim: claim)
                 },
-                local: { token in
+                local: { token, claim in
                     await ConsentPanelPresenter.shared.presentOffMain(
                         profileID: profileID, title: title, message: message, choices: choices,
                         denyIndex: denyIndex, style: style, detailText: detailText, timeout: timeout,
-                        token: token, deadline: deadline)
+                        token: token, deadline: deadline, claim: claim)
                 }) ?? denyIndex
             return idx == denyIndex ? nil : idx
         case .terminalPump:
@@ -101,11 +101,12 @@ extension ConsentPrompt {
                             buttons: ok, fallback: 0, timeout: 600, holdWithoutListener: true,
                             claim: claim)
                     },
-                    local: { token in
+                    local: { token, claim in
                         await ConsentPanelPresenter.shared.presentOffMain(
                             profileID: profileID, title: title, message: message,
                             choices: ok, denyIndex: 0, style: .warning, detailText: nil,
-                            timeout: 600, isNotice: true, isAcknowledgement: true, token: token)
+                            timeout: 600, isNotice: true, isAcknowledgement: true, token: token,
+                            claim: claim)
                     })
             }
         case .terminalPump:
@@ -127,20 +128,21 @@ extension ConsentPrompt {
     /// the local panel closed (`withdraw(token:)`).
     ///
     /// The winner is the first answer SUBMITTED, not the first task to
-    /// return: `remote` gets the shared `SurfaceClaim` to hand the broker
-    /// (`answerAsync(claim:)`), which takes it as the client's answer
-    /// arrives — up to a poll before its task returns. A local answer in that
-    /// gap loses to it.
+    /// return: both surfaces get the shared `SurfaceClaim` and take it as
+    /// their answer arrives — the broker (`answerAsync(claim:)`) as the
+    /// client's answer comes in, the panel (`present…(claim:)`) as it
+    /// accepts a click or its deadline. Whichever took it first is the
+    /// answer, whatever order the tasks then return in.
     static func race(token: UUID = UUID(), remote: @escaping @Sendable (SurfaceClaim) async -> Int?,
-                     local: @escaping @Sendable (UUID) async -> Int?) async -> Int? {
+                     local: @escaping @Sendable (UUID, SurfaceClaim) async -> Int?) async -> Int? {
         let claim = SurfaceClaim()
         return await withTaskGroup(of: (Bool, Int?).self) { group in
             group.addTask { (true, await remote(claim)) }
-            group.addTask { (false, await local(token)) }
+            group.addTask { (false, await local(token, claim)) }
             var localDone = false
             while let (isRemote, idx) = await group.next() {
                 if isRemote, idx == nil { continue }
-                // A no-op when the client's answer already took it.
+                // A no-op when a surface's answer already took it.
                 claim.take(remote: isRemote, choice: idx)
                 localDone = !isRemote
                 break
@@ -204,13 +206,25 @@ final class ConsentPanelPresenter {
     final class Reply: @unchecked Sendable {
         private let lock = NSLock()
         private var cont: CheckedContinuation<Int?, Never>?
-        init(_ cont: CheckedContinuation<Int?, Never>) { self.cont = cont }
+        /// The race's shared decision (`ConsentPrompt.race`): taken for this
+        /// panel's answer the moment the panel accepts it — a click, its
+        /// deadline — not when the racing task gets round to it. A client's
+        /// answer arriving in between found the claim free and won, though
+        /// the Mac user had already said Block.
+        private let claim: SurfaceClaim?
+        init(_ cont: CheckedContinuation<Int?, Never>, claim: SurfaceClaim? = nil) {
+            self.cont = cont
+            self.claim = claim
+        }
         /// False when it was already answered.
         @discardableResult
         func resume(_ value: Int?) -> Bool {
             lock.lock()
             let c = cont
             cont = nil
+            // Under the lock, before the asker resumes: a no-op when the
+            // other surface already has it (the withdrawal of a loser).
+            if c != nil { claim?.take(remote: false, choice: value) }
             lock.unlock()
             guard let c else { return false }
             c.resume(returning: value)
@@ -249,13 +263,13 @@ final class ConsentPanelPresenter {
     func present(profileID: UUID, title: String, message: String, choices: [String],
                  denyIndex: Int, style: NSAlert.Style, detailText: String?,
                  timeout: TimeInterval, isNotice: Bool = false, isAcknowledgement: Bool = false,
-                 token: UUID? = nil, deadline: Date? = nil) async -> Int? {
+                 token: UUID? = nil, deadline: Date? = nil, claim: SurfaceClaim? = nil) async -> Int? {
         let req = Self.request(profileID: profileID, title: title, message: message, choices: choices,
                                denyIndex: denyIndex, style: style, detailText: detailText,
                                timeout: timeout, isNotice: isNotice, isAcknowledgement: isAcknowledgement,
                                token: token, deadline: deadline)
         return await withCheckedContinuation { cont in
-            let reply = Reply(cont)
+            let reply = Reply(cont, claim: claim)
             armWatchdog(req, reply)
             enqueue(req, reply)
         }
@@ -270,13 +284,14 @@ final class ConsentPanelPresenter {
                                     denyIndex: Int, style: NSAlert.Style, detailText: String?,
                                     timeout: TimeInterval, isNotice: Bool = false,
                                     isAcknowledgement: Bool = false,
-                                    token: UUID? = nil, deadline: Date? = nil) async -> Int? {
+                                    token: UUID? = nil, deadline: Date? = nil,
+                                    claim: SurfaceClaim? = nil) async -> Int? {
         let req = Self.request(profileID: profileID, title: title, message: message, choices: choices,
                                denyIndex: denyIndex, style: style, detailText: detailText,
                                timeout: timeout, isNotice: isNotice, isAcknowledgement: isAcknowledgement,
                                token: token, deadline: deadline)
         return await withCheckedContinuation { cont in
-            let reply = Reply(cont)
+            let reply = Reply(cont, claim: claim)
             // The deadline holds even when the main thread is wedged before
             // the panel could be put up, or the prompt waits in the queue.
             armWatchdog(req, reply)
