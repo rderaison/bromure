@@ -13,7 +13,7 @@ struct DropLoadsTests {
         var attachments: [DroppedFile] = []
         var sent: [[DroppedFile]] = []
         let (gate, open) = AsyncStream<Void>.makeStream()
-        drops.track({
+        let load = drops.track({
             for await _ in gate { break }
             return [DroppedFile(name: "shot.png", data: Data([1]), isImage: true)]
         }, into: { attachments.append(contentsOf: $0) })
@@ -24,21 +24,30 @@ struct DropLoadsTests {
         #expect(sent.isEmpty)
 
         open.yield()
-        while drops.isLoading { await Task.yield() }
+        await load.value
         #expect(sent.count == 1)
         #expect(sent.first?.map(\.name) == ["shot.png"])
     }
 
-    @Test("With nothing loading a send goes at once; a failed load still releases it")
+    @Test("With nothing loading a send goes at once; a failed load releases it; a cancel drops it")
     func immediateAndFailed() async {
         let drops = DropLoads()
         var ran = 0
         drops.whenSettled { ran += 1 }
         #expect(ran == 1)
 
-        drops.track({ [] }, into: { _ in Issue.record("nothing to deliver") })
+        let failed = drops.track({ [] }, into: { _ in Issue.record("nothing to deliver") })
         drops.whenSettled { ran += 1 }
-        while drops.isLoading { await Task.yield() }
+        await failed.value
+        #expect(ran == 2)
+
+        // Cancelled (the sheet closed) while a drop loaded: no send.
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let cancelled = drops.track({ for await _ in gate { break }; return [] }, into: { _ in })
+        drops.whenSettled { ran += 1 }
+        drops.cancelWaiting()
+        open.yield()
+        await cancelled.value
         #expect(ran == 2)
 
         drops.end()                                           // unbalanced: ignored

@@ -2296,6 +2296,8 @@ struct TaskAnswerSheet: View {
         .padding(20)
         .frame(minWidth: hSize == .compact ? nil : 560, idealWidth: 640,
                minHeight: hSize == .compact ? nil : 480, idealHeight: 560)
+        // Cancelled while a drop loaded: the queued answer doesn't go.
+        .onDisappear { drops.cancelWaiting() }
         // Files dropped anywhere on the sheet go with the answer.
         .onDrop(of: onAttach == nil ? [] : [.fileURL, .image], isTargeted: $dropTargeted) { providers in
             guard let onAttach else { return false }

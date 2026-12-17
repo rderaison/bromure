@@ -384,6 +384,8 @@ struct MobileRoomScreen: View {
                               renaming: $renaming, deleting: $deleting))
         .onChange(of: controller.roomStore.room(roomID) == nil) { _, gone in if gone { onGone() } }
         .onAppear { settleFocus(); markShownRead() }
+        // Left while a drop loaded: the queued send doesn't go.
+        .onDisappear { drops.cancelWaiting() }
         .onChange(of: onScreen.map { "\($0.id):\($0.replies ?? 0)" }) { _, _ in markShownRead() }
         .onChange(of: scenePhase) { _, _ in markShownRead() }
         #if DEBUG

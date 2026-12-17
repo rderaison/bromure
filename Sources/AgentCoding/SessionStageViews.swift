@@ -1500,6 +1500,7 @@ struct SessionRestView: View {
             }
             .background(Color.platformTextBackground)
             .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { handleDrop($0) }
+            .onDisappear { drops.cancelWaiting() }
             .task(id: s.id) { await loadTranscript(s, bucket: bucket) }
             .onChange(of: live) { _, new in if new != nil { actions.represent(s.id) } }
             .onChange(of: s.launchingSince) { _, _ in actions.represent(s.id) }
@@ -1920,6 +1921,8 @@ struct NewSessionView: View {
     /// once it has understood the task.
     var body: some View {
         content
+            // Cancelled while a drop loaded: the queued start doesn't go.
+            .onDisappear { drops.cancelWaiting() }
             // Another machine: its own agent (the one last used there, else
             // the one it's set up for).
             .onChange(of: profileID) { _, pid in
@@ -3310,6 +3313,10 @@ final class DropLoads {
         for body in run { body() }
     }
 
+    /// The composer went away (Cancel, another screen): a send queued on a
+    /// drop doesn't go after all — the files still land, unsent.
+    func cancelWaiting() { waiting = [] }
+
     /// `body` once every load begun so far has landed; now when none is on
     /// its way. A send queued twice (Return pressed again) runs once.
     func whenSettled(_ body: @escaping @MainActor () -> Void) {
@@ -3323,10 +3330,11 @@ final class DropLoads {
         track({ await DroppedFile.load(providers) }, into: deliver)
     }
 
+    @discardableResult
     func track(_ work: @escaping () async -> [DroppedFile],
-               into deliver: @escaping @MainActor ([DroppedFile]) -> Void) {
+               into deliver: @escaping @MainActor ([DroppedFile]) -> Void) -> Task<Void, Never> {
         begin()
-        Task { @MainActor in
+        return Task { @MainActor in
             let files = await work()
             if !files.isEmpty { deliver(files) }
             end()
