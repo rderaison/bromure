@@ -70,7 +70,9 @@ struct BrowserMCPRelayIDMap {
 @MainActor
 final class RelayMux {
     private let remoteFd: Int32
-    private let writeLock = NSLock()
+    /// Lines to the client go out off the main thread: a client that stops
+    /// reading must not freeze the app in write(2).
+    private var remoteWriter: FDLineWriter!
     private var ids = BrowserMCPRelayIDMap()
     private var agents: [ObjectIdentifier: RelayedAgent] = [:]
     private(set) var isAlive = true
@@ -81,6 +83,7 @@ final class RelayMux {
         self.remoteFd = remoteFd
         self.onDrop = onDrop
         let fd = remoteFd
+        remoteWriter = FDLineWriter(fd: fd, label: "browsermcp-relay") { [weak self] in self?.remoteEnded() }
         // Strong on purpose: the reader is what closes the fd once it has
         // left. The bridge lets go of a relay as it closes it (a client's new
         // dial, a detach, a drop) — held weakly, the mux was gone by then and
@@ -144,22 +147,8 @@ final class RelayMux {
     /// An agent's line, outbound: requests get a channel-unique id.
     fileprivate func send(from agent: RelayedAgent, line: String) {
         guard isAlive else { return }
-        if !writeRemote(ids.outbound(line, from: ObjectIdentifier(agent))) { remoteEnded() }
-    }
-
-    private func writeRemote(_ line: String) -> Bool {
-        writeLock.lock(); defer { writeLock.unlock() }
-        var data = Data(line.utf8); data.append(0x0A)
-        return data.withUnsafeBytes { raw -> Bool in
-            guard let base = raw.baseAddress else { return false }
-            var off = 0, rem = raw.count
-            while rem > 0 {
-                let w = LibC.write(remoteFd, base.advanced(by: off), rem)
-                if w <= 0 { return false }
-                off += w; rem -= w
-            }
-            return true
-        }
+        // A failed write ends the relay (the writer's onFailure).
+        remoteWriter.sendLine(ids.outbound(line, from: ObjectIdentifier(agent)))
     }
 
     /// The client's line, inbound: back to the agent that asked.
@@ -184,7 +173,11 @@ final class RelayMux {
 
     private func readerExited() {
         remoteEnded()
-        if !fdClosed { fdClosed = true; LibC.close(remoteFd) }
+        guard !fdClosed else { return }
+        fdClosed = true
+        // Closed once the writer is done with it (never under a write).
+        let fd = remoteFd
+        remoteWriter.close { LibC.close(fd) }
     }
 }
 
@@ -197,11 +190,15 @@ private final class RelayedAgent {
     private weak var mux: RelayMux?
     private var readSource: DispatchSourceRead?
     private var pending = Data()
+    /// Answers to the agent go out off the main thread: an agent that stops
+    /// reading must not freeze the app in write(2).
+    private var writer: FDLineWriter!
 
     init(fd: Int32, close: @escaping () -> Void, mux: RelayMux) {
         self.fd = fd
         self.closeConnection = close
         self.mux = mux
+        writer = FDLineWriter(fd: fd, label: "browsermcp-agent") { [weak self] in self?.cancel() }
     }
 
     func start() {
@@ -210,13 +207,19 @@ private final class RelayedAgent {
         src.setEventHandler { [weak self] in self?.readAvailable() }
         src.setCancelHandler { [weak self] in
             guard let self else { return }
-            self.closeConnection()
-            self.mux?.agentClosed(self)
+            // The fd closes once the writer is done with it.
+            self.writer.close { [self] in
+                self.closeConnection()
+                self.mux?.agentClosed(self)
+            }
         }
         src.activate()
     }
 
-    func cancel() { readSource?.cancel(); readSource = nil }
+    func cancel() {
+        readSource?.cancel(); readSource = nil
+        writer.close()   // queued answers are dropped; a blocked write wakes
+    }
 
     /// Reads while more is waiting, so an EOF that came in with the last
     /// line is seen now: Linux's libdispatch doesn't fire again for it, and
@@ -247,15 +250,6 @@ private final class RelayedAgent {
 
     func write(_ s: String) {
         guard fd >= 0 else { return }
-        var data = Data(s.utf8); data.append(0x0A)
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            var off = 0, rem = raw.count
-            while rem > 0 {
-                let w = LibC.write(fd, base.advanced(by: off), rem)
-                if w <= 0 { break }
-                off += w; rem -= w
-            }
-        }
+        writer.sendLine(s)
     }
 }

@@ -4539,3 +4539,10 @@
 "%d more not shown" = "另有 %d 項未顯示";
 "%d others" = "其他 %d 項";
 "%d values at or below zero left out" = "已略去 %d 個小於或等於零的值";
+
+/* crash restore alert title */
+"Bromure quit unexpectedly" = "Bromure 意外結束";
+/* crash restore alert: the workspaces that were running */
+"These workspaces were running: %@.\n\nStart them again? They come back as they were: no image update is offered or applied while they start." = "以下工作區當時正在執行：%@。\n\n要重新啟動它們嗎？它們會依原樣還原：啟動期間不會提供或套用任何映像更新。";
+/* crash restore alert button */
+"Restore Workspaces" = "還原工作區";

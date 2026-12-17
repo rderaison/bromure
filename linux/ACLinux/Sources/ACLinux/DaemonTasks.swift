@@ -12,7 +12,7 @@ extension Daemon {
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", "/tasks"): h=2b0018397b4d82e0 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/tasks"): h=8bf6fcc99c5cc833 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", let p) where p.hasPrefix("/tasks/") && p.hasSuffix("/transcript"): h=3f4c3f73c062b4c0 @f127f8ab
-    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/tasks/"): h=246559f981c3fb35 @f127f8ab
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/tasks/"): h=6c1a3c0ce6c2f877 @c092d8ef
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/automation-runs/"): h=35e13a4ebf88588d @a6207770d
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onRunAnywayRun h=b038cf6d0898b730 @a6207770d
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p == "/watches" || p.hasPrefix("/watches/")                 || p.hasPrefix("/findings/"): h=569897f14eb6e2f1 @f127f8ab
@@ -33,6 +33,14 @@ extension Daemon {
             guard let id = parts.first.map(Self.segment).flatMap(UUID.init(uuidString:)) else { return .error(400, "Bad task id") }
             let action = m == "DELETE" ? "delete" : (parts.count > 1 ? parts[1] : "")
             if action == "answer" { return await taskAnswer(id, doc) }
+            if action == "plan-cmd" {
+                // Answered once the command was written to the driver.
+                let r: [String: Any] = await { @MainActor in
+                    guard let s = SessionStores.shared else { return ["error": "no task engine"] }
+                    return await s.planCommand(id, doc)
+                }()
+                return ControlResponse(r["error"] == nil ? 200 : 400, JSONValue(foundation: r) ?? .object([:]))
+            }
             let r = await MainActor.run { SessionStores.shared?.taskCommand(id, action, doc) ?? ["error": "no task engine"] }
             return ControlResponse(r["error"] == nil ? 200 : 400, JSONValue(foundation: r) ?? .object([:]))
         case ("GET", "/automations"): return await reply { $0.automationList() }
@@ -160,7 +168,7 @@ extension SessionStores {
     /// `DELETE /tasks/<id>`): macOS's, less what needs its task dispatcher
     /// (assign, answer, recall, locate); the plan stream's relay is
     /// DaemonPlanStreams.swift's.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=7c4821d661300f22 @419a8ef59
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=6fd346ff49fcdf90 @c092d8ef
     func taskCommand(_ id: UUID, _ action: String, _ body: [String: Any]) -> [String: Any] {
         guard let engine = codingTaskEngine else { return ["error": "no task engine"] }
         guard codingTasks.task(id) != nil else { return ["error": "unknown task"] }
@@ -267,8 +275,6 @@ extension SessionStores {
             engine.destroy(id)
         case "plan-events":
             return planEvents(id, body)
-        case "plan-cmd":
-            return planCommand(id, body)
         default:
             return ["error": "unknown action", "action": action]
         }

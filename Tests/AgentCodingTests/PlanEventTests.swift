@@ -140,3 +140,55 @@ struct PlanEventTests {
         }
     }
 }
+
+/// A structured answer is acknowledged only once the driver's socket took it
+/// whole: a write that fails gives the question round back for a retry.
+@Suite("Plan stream answers: delivered, not just queued")
+@MainActor
+struct PlanAnswerDeliveryTests {
+    private func session(asking qid: String) -> PlanStreamSession {
+        let s = PlanStreamSession(profileID: UUID(), branch: "wt/x")
+        _ = s.apply(.question(qid: qid, questions: [
+            TranscriptQuestion(question: "Which?", header: "", multiSelect: false, options: [])]))
+        return s
+    }
+
+    @Test("a failed write gives the round back, and a retry can answer it")
+    func failedWriteRestores() async {
+        let s = session(asking: "q1")
+        let sent = await s.deliverAnswer(qid: "q1") { false }
+        #expect(!sent)
+        #expect(s.pendingQID == "q1")
+        #expect(await s.deliverAnswer(qid: "q1") { true })
+        #expect(s.pendingQID == nil)
+    }
+
+    @Test("while an answer is being written the round is taken: a second submit finds none")
+    func inFlightIsTaken() async {
+        let s = session(asking: "q1")
+        var pendingDuringWrite: String? = "unset"
+        _ = await s.deliverAnswer(qid: "q1") {
+            pendingDuringWrite = s.pendingQID
+            return true
+        }
+        #expect(pendingDuringWrite == nil)
+        #expect(s.pendingQID == nil)
+    }
+
+    @Test("a failed write doesn't bring back a round the driver moved on from")
+    func movedOnNotRestored() async {
+        let s = session(asking: "q1")
+        _ = await s.deliverAnswer(qid: "q1") {
+            _ = s.apply(.questionResolved(qid: "q1"))
+            return false
+        }
+        #expect(s.pendingQID == nil)
+
+        let t = session(asking: "q1")
+        _ = await t.deliverAnswer(qid: "q1") {
+            _ = t.apply(.question(qid: "q2", questions: []))
+            return false
+        }
+        #expect(t.pendingQID == "q2")
+    }
+}

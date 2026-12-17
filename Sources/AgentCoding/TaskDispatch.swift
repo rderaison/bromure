@@ -436,7 +436,16 @@ final class TaskDispatcher {
         guard let delegate, let task = delegate.codingTaskStore.task(taskID), Self.mayReturnToReview(task),
               let slug = task.branchSlug else { return }
         let branch = "wt/\(slug)"
-        if let found = await findDelivery(task, branch: branch, childSessionID: d.childSessionID) {
+        // A machine that didn't answer (a dropped link, a busy Mac's
+        // timeout) is asked again before the card says there's no worktree:
+        // one failed call left a delivered card with no diff and no Merge.
+        var look = await findDelivery(task, branch: branch, childSessionID: d.childSessionID)
+        for pause in Self.deliveryRetryPauses where look == .unreachable {
+            try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
+            guard let now = delegate.codingTaskStore.task(taskID), Self.mayReturnToReview(now) else { return }
+            look = await findDelivery(now, branch: branch, childSessionID: d.childSessionID)
+        }
+        if case .found(let found) = look {
             delegate.codingTaskStore.mutate(taskID) {
                 guard Self.mayReturnToReview($0) else { return }
                 Self.point(&$0, at: found, branch: branch)
@@ -469,8 +478,10 @@ final class TaskDispatcher {
     /// diff. The lookup at delivery is one exec on the assignee's machine:
     /// a machine out of reach for that moment left the card without a diff
     /// for good. True when the card now points at the worktree.
+    /// `quiet`: the background re-look (`relookStuckDeliveries`) — the card
+    /// doesn't show "Looking for the worktree…" for it.
     @discardableResult
-    func relocateDelivery(_ taskID: UUID) async -> Bool {
+    func relocateDelivery(_ taskID: UUID, quiet: Bool = false) async -> Bool {
         guard let delegate, let task = delegate.codingTaskStore.task(taskID), task.awaitsRelocation,
               let slug = task.branchSlug else { return false }
         let branch = "wt/\(slug)"
@@ -479,13 +490,16 @@ final class TaskDispatcher {
         // Looking: the card isn't "no code" until this ends (no one-click
         // Mark Done while the worktree may yet turn up).
         let started = Date()
-        delegate.codingTaskStore.mutate(taskID) { $0.locatingSince = started }
+        if !quiet { delegate.codingTaskStore.mutate(taskID) { $0.locatingSince = started } }
         defer {
-            delegate.codingTaskStore.mutate(taskID) {
-                if $0.locatingSince == started { $0.locatingSince = nil }
+            if !quiet {
+                delegate.codingTaskStore.mutate(taskID) {
+                    if $0.locatingSince == started { $0.locatingSince = nil }
+                }
             }
         }
-        guard let found = await findDelivery(task, branch: branch, childSessionID: child) else { return false }
+        guard case .found(let found) = await findDelivery(task, branch: branch, childSessionID: child)
+        else { return false }
         var moved = false
         delegate.codingTaskStore.mutate(taskID) {
             // The card may have moved on during the lookup.
@@ -500,7 +514,7 @@ final class TaskDispatcher {
 
     nonisolated static func noWorktreeText(_ branch: String) -> String { TaskReviewSummary.noWorktreeText(branch) }
 
-    struct FoundDelivery {
+    struct FoundDelivery: Equatable {
         var profileID: UUID
         var dir: String
         var root: String
@@ -518,10 +532,22 @@ final class TaskDispatcher {
         if let p = f.parent, p != branch, CodingTaskEngine.isSafeBranchName(p) { t.parentBranch = p }
     }
 
+    /// What looking for a delivered branch's worktree came to.
+    enum DeliveryLook: Equatable {
+        case found(FoundDelivery)
+        /// Every machine asked answered: no worktree on the branch.
+        case missing
+        /// Not found, and a machine didn't answer: it may be there.
+        case unreachable
+    }
+
+    /// Pauses before asking a machine that didn't answer again, at delivery.
+    nonisolated static let deliveryRetryPauses: [TimeInterval] = [3, 10]
+
     /// Where a delivered branch's worktree is: looked for in the session
     /// that delivered, or — through a room — every session in the room.
-    private func findDelivery(_ task: CodingTask, branch: String, childSessionID: UUID?) async -> FoundDelivery? {
-        guard let delegate else { return nil }
+    private func findDelivery(_ task: CodingTask, branch: String, childSessionID: UUID?) async -> DeliveryLook {
+        guard let delegate else { return .unreachable }
         var candidates: [AgentSession] = []
         if let id = childSessionID, let s = delegate.sessionRecord(id), !s.isSwitchboard {
             candidates.append(s)
@@ -545,13 +571,61 @@ final class TaskDispatcher {
             $0.parentSessionID.map(parents.contains) ?? false
         }
         var seen = Set<String>()
+        var unanswered = false
         for s in candidates where seen.insert("\(s.profileID)|\(s.cwd)").inserted {
-            let m = await delegate.codingTaskEngine.resolveWorktreeMetadata(
+            let look = await delegate.codingTaskEngine.lookUpWorktree(
                 profileID: s.profileID, branch: branch, repoPath: s.cwd)
+            if look == .unreachable { unanswered = true; continue }
+            let m = look.metadata
             guard let dir = m.dir, let root = m.root else { continue }
-            return FoundDelivery(profileID: s.profileID, dir: dir, root: root, parent: m.parent)
+            return .found(FoundDelivery(profileID: s.profileID, dir: dir, root: root, parent: m.parent))
         }
-        return nil
+        return unanswered ? .unreachable : .missing
+    }
+
+    // MARK: Stuck deliveries
+
+    /// Background re-looks per card: how many, and when the last one began.
+    private var relooks: [UUID: (count: Int, at: Date)] = [:]
+    private var relooking: Set<UUID> = []
+
+    /// The pause after the `count`th background re-look: 30 s, doubling,
+    /// at most 10 minutes.
+    nonisolated static func relookPause(after count: Int) -> TimeInterval {
+        min(30 * pow(2, Double(max(0, min(count, 10)) - 1)), 600)
+    }
+
+    /// How long after delivery a card without a worktree is still looked for.
+    nonisolated static let relookFor: TimeInterval = 3 * 86_400
+
+    /// Whether a card without its worktree is due another background look.
+    nonisolated static func relookDue(_ t: CodingTask, count: Int, last: Date?, now: Date) -> Bool {
+        guard t.awaitsRelocation, !t.isLocating else { return false }
+        if let since = t.testingAt, now.timeIntervalSince(since) > relookFor { return false }
+        guard let last else { return true }
+        return now.timeIntervalSince(last) >= relookPause(after: count)
+    }
+
+    /// A delivered card whose worktree wasn't found is looked for again in
+    /// the background, until it is: a card in that state shows no Merge, and
+    /// the only other look was the review window's — which a card nobody
+    /// opened never got.
+    func relookStuckDeliveries(now: Date = Date()) {
+        guard let delegate else { return }
+        let tasks = delegate.codingTaskStore.tasks
+        let stuck = Set(tasks.filter(\.awaitsRelocation).map(\.id))
+        relooks = relooks.filter { stuck.contains($0.key) }
+        for t in tasks where stuck.contains(t.id) && !relooking.contains(t.id) {
+            let r = relooks[t.id]
+            guard Self.relookDue(t, count: r?.count ?? 0, last: r?.at, now: now) else { continue }
+            relooks[t.id] = ((r?.count ?? 0) + 1, now)
+            relooking.insert(t.id)
+            let id = t.id
+            Task { @MainActor [weak self] in
+                await self?.relocateDelivery(id, quiet: true)
+                self?.relooking.remove(id)
+            }
+        }
     }
 
     // MARK: Board → assignee
@@ -750,6 +824,7 @@ final class TaskDispatcher {
     func sync() {
         guard let delegate else { return }
         pump()
+        relookStuckDeliveries()
         let engine = delegate.delegationEngine
         let tasks = delegate.codingTaskStore.tasks
         // A gone one too (its machine away): left alone, a deleted or finished

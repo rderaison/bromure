@@ -95,6 +95,19 @@ final class PlanStreamListener {
         return c.write(cmd.jsonLine())
     }
 
+    /// `send`, answered once the command was written whole (true) or
+    /// couldn't be (false: no session on `branch`, the write failed, the
+    /// connection closed) -- not when it was merely queued.
+    // @port PlanEventBridge.deliver(branch: String, _: PlanCommand) h=e9e2a089d0df4dc8 @9284d2c1
+    func deliver(branch: String, _ cmd: PlanCommand) async -> Bool {
+        guard let c = bound[branch] else { return false }
+        return await withCheckedContinuation { cont in
+            if !c.write(cmd.jsonLine(), done: { cont.resume(returning: $0) }) {
+                cont.resume(returning: false)
+            }
+        }
+    }
+
     /// The VM is gone: the listener and every connection closed, the socket file removed.
     // @port PlanEventBridge.stop() h=08aec554b7e4500c @7a5b82ab
     func stop() {
@@ -224,8 +237,10 @@ final class PlanStreamListener {
         /// The worktree branch this connection's hello claimed; nil until
         /// the hello, and again after a terminal event or a replacement.
         var branch: String?
+        /// Commands go out off the main thread (FDLineWriter, as on macOS).
+        private var writer: FDLineWriter!
 
-        // @port PlanEventBridge.Connection.init(conn: VZVirtioSocketConnection, onEvent: @escaping(Connection,PlanEvent)->Void, onClose: @escaping(Connection)->Void) h=43af0ce4aa6fe33a @7a5b82ab
+        // @port PlanEventBridge.Connection.init(conn: VZVirtioSocketConnection, onEvent: @escaping(Connection,PlanEvent)->Void, onClose: @escaping(Connection)->Void) h=5b7f4d1c7584c78a @362bde83
         init(fd: Int32, order: Int, lineBytes: Int, readBudget: Int,
              onEvent: @escaping (Connection, PlanEvent, Int) -> Void,
              onTurn: @escaping (Duration) -> Void = { _ in },
@@ -237,9 +252,10 @@ final class PlanStreamListener {
             self.onEvent = onEvent
             self.onTurn = onTurn
             self.onClose = onClose
+            self.writer = FDLineWriter(fd: fd, label: "planstream") { [weak self] in self?.cancel() }
         }
 
-        // @port PlanEventBridge.Connection.start() h=4450c673753a61b9 @7a5b82ab
+        // @port PlanEventBridge.Connection.start() h=f490c22d42a2dfde @362bde83
         func start() {
             let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
             readSource = src
@@ -248,13 +264,15 @@ final class PlanStreamListener {
         }
 
         /// Closed now; reported to the listener once.
-        // @port PlanEventBridge.Connection.cancel() h=11d33aff786ce484 @7a5b82ab
+        // @port PlanEventBridge.Connection.cancel() h=0a998d04d463f941 @362bde83
         func cancel() {
             readSource?.cancel()
             readSource = nil
             guard open else { return }
             open = false
-            Glibc.close(fd)
+            // The fd closes once the writer is done with it.
+            let fd = self.fd
+            writer.close { Glibc.close(fd) }
             onClose(self)
         }
 
@@ -317,30 +335,14 @@ final class PlanStreamListener {
             return true
         }
 
-        /// Write one already-framed NDJSON line; true when fully written
-        /// (the socket is non-blocking: a full buffer is waited out briefly).
-        // @port PlanEventBridge.Connection.write(_: Data) h=e7c3404efb6592ef @7a5b82ab
-        func write(_ data: Data) -> Bool {
+        /// Queue one already-framed NDJSON line; false when the connection
+        /// is already closed (`done` isn't called then). A write that fails
+        /// later closes it. `done`: whether it was written whole.
+        // @port PlanEventBridge.Connection.write(_: Data, done: (@MainActor(Bool)->Void)?) h=8157ad10d50212b8 @9284d2c1
+        func write(_ data: Data, done: (@MainActor (Bool) -> Void)? = nil) -> Bool {
             guard open else { return false }
-            var ok = true
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { ok = false; return }
-                var off = 0, rem = raw.count, waits = 0
-                while rem > 0 {
-                    let w = Glibc.send(fd, base.advanced(by: off), rem, Int32(MSG_NOSIGNAL))
-                    if w > 0 { off += w; rem -= w; continue }
-                    if w < 0, errno == EINTR { continue }
-                    if w < 0, errno == EAGAIN || errno == EWOULDBLOCK, waits < 200 {
-                        waits += 1
-                        var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                        _ = poll(&p, 1, 10)
-                        continue
-                    }
-                    ok = false
-                    break
-                }
-            }
-            return ok
+            writer.send(data, done: done)
+            return true
         }
     }
 }

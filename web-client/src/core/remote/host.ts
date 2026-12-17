@@ -58,6 +58,8 @@ export class RemoteHost {
   private stopped = false;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private streamGen = 0;
+  /** States the push stream has delivered (see `pollOnce`). */
+  private pushes = 0;
   /** Where a start's time went until the first state (logged once, see `mark`). */
   private timing: { t0: number; last: number; parts: string[] } | null =
     { t0: performance.now(), last: performance.now(), parts: [] };
@@ -281,7 +283,13 @@ export class RemoteHost {
   }
 
   private async pollOnce() {
-    try { this.applyState(await this.request<RemoteState>('GET', '/state')); } catch {}
+    const pushes = this.pushes;
+    try {
+      const s = await this.request<RemoteState>('GET', '/state');
+      // A push that came in meanwhile is newer: this one would bring back
+      // what it removed (an answered prompt).
+      if (pushes === this.pushes) this.applyState(s);
+    } catch {}
   }
 
   private startStateFeed() {
@@ -343,7 +351,7 @@ export class RemoteHost {
                 } else base = obj;
                 changed = true;
               }
-              if (changed && gen === this.streamGen) this.applyState(base, 'subscribe');
+              if (changed && gen === this.streamGen) { this.pushes++; this.applyState(base, 'subscribe'); }
             });
           };
           ch.onClose = () => { clearTimeout(idle); resolve(); };

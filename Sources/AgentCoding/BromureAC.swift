@@ -3176,6 +3176,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         let session = RunningSession(profileID: profile.id, profile: profile, sandbox: sandbox)
         runningSessions[profile.id] = session
+        journalRunningWorkspacesSoon()
         // The boot created the home image an open editor may still think absent.
         NotificationCenter.default.post(name: .bromureWorkspaceStorageChanged, object: profile.id)
         updateStatusMenu()
@@ -3184,6 +3185,24 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // Stop/Restart/Connect).
         refreshSidebar()
         return session
+    }
+
+    /// On disk, what this process has running (`RunningJournal`), so a start
+    /// after a crash can offer it back. Written on the next main-queue turn:
+    /// a Kubernetes node is marked as one (`kubeClusterID`) right after it
+    /// registers, and those come back with their clusters, not from here.
+    private func journalRunningWorkspacesSoon() {
+        guard !journalWriteQueued else { return }
+        journalWriteQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.journalWriteQueued = false
+            guard !self.journalClosed else { return }
+            RunningJournal.write(self.runningSessions.values
+                .filter { $0.kubeClusterID == nil }
+                .map { RunningJournal.Entry(profileID: $0.profileID, name: $0.profile.name) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+        }
     }
 
     /// Drop the registry's strong reference to a profile's VM. The VM
@@ -3197,6 +3216,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         GuestLivenessStore.shared.clear(id)
         runningSessions.removeValue(forKey: id)
         releaseLeaseIfIdle(id)
+        journalRunningWorkspacesSoon()
         updateStatusMenu()
         // "Until the workspace stops" firewall rules end here.
         endUntilStopFirewallRules(for: id)
@@ -3224,6 +3244,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// accepts, and the workspace chooser after it. The launch restore waits
     /// for it, so no workspace is brought back on a base about to change.
     private var launchImageCheck: Task<Void, Never>?
+    /// The offer to bring back what a crash left running, and the restore
+    /// it starts: the image check waits for it (`offerCrashRestore`).
+    private var crashRestore: Task<Void, Never>?
+    /// Workspaces a crashed process left running, taken at launch.
+    private var crashedWorkspaces: [RunningJournal.Entry] = []
+    private var journalWriteQueued = false
+    /// Quitting: the journal is gone and stays gone.
+    private var journalClosed = false
+    /// Booting as they were (a crash restore): no image upgrade asked or
+    /// applied on the way up.
+    var restoringAsIs: Set<Profile.ID> = []
     private var ssoRefreshTasks: [UUID: Task<Void, Never>] = [:]
 
     /// Strong references to the dispatch sources catching abnormal-
@@ -4055,6 +4086,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         self.imageManager = imageManager
         self.headless = headless
         super.init()
+        // The headless login agent has no screen: its questions go to the
+        // connected clients only.
+        EverywherePrompt.hasLocalSurface = !headless
     }
 
     // MARK: - Lifecycle
@@ -4145,6 +4179,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // `vm run --rm` workspaces a previous run left (quit mid-relaunch,
         // a crash) and whose process is gone.
         sweepStoppedEphemeral(atLaunch: true)
+        // What a process that died (a crash, a kill) left running: its
+        // journal is set aside before this process writes its own. The app
+        // offers it back once its window is up; the login agent leaves it
+        // for the app.
+        RunningJournal.adoptOrphans()
+        if !headless, !ClientOnlyMode.isOn {
+            crashedWorkspaces = RunningJournal.takeCrashed()
+        }
         // First launch after the model-management redesign: seed the global
         // ModelSettings from what the user already configured per-workspace so
         // the new "Models" pane opens pre-populated. Idempotent once configured.
@@ -4514,7 +4556,16 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             //      installed → ask consent, then amend base.img.
             // Either install, once done, asks which workspaces move to the
             // new base (`chooseWorkspacesForNewBase`).
+            // After a crash: offer the workspaces it left running first, and
+            // bring them back as they were -- the image check (which may ask
+            // to update) waits until they're up.
+            if !crashedWorkspaces.isEmpty {
+                let crashed = crashedWorkspaces
+                crashedWorkspaces = []
+                crashRestore = Task { @MainActor [weak self] in await self?.offerCrashRestore(crashed) }
+            }
             launchImageCheck = Task { @MainActor in
+                await self.crashRestore?.value
                 // This Mac only, no image yet: nothing to maintain.
                 guard self.imageManager.hasBaseImage else { return }
                 self.imageManager.migrateLegacyImageStateIfNeeded()
@@ -6709,6 +6760,44 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 return true
             }
         }
+        // Fat-client relay: a user turn / structured answers / an interrupt
+        // into the streamed session, acknowledged once the driver's socket
+        // took the command whole (a queued write can still fail).
+        server.onPlanCommand = { [weak self] id, body in
+            guard let self else { return ["ok": false, "error": "no app"] }
+            guard let task = self.codingTaskStore.task(id),
+                  let slug = task.branchSlug,
+                  let bridge = self.planEventBridges[task.profileID],
+                  self.planStreamHub.isLive(profileID: task.profileID,
+                                            branch: "wt/" + slug)
+            else { return ["ok": false, "error": "no live plan stream"] }
+            let branch = "wt/" + slug
+            let sent: Bool
+            switch body["type"] as? String ?? "" {
+            case "user":
+                sent = await bridge.deliver(branch: branch,
+                                            .user(body["text"] as? String ?? ""))
+            case "answer":
+                guard let session = self.planStreamHub.session(
+                    profileID: task.profileID, branch: branch),
+                      let qid = session.pendingQID
+                else { return ["ok": false, "error": "no pending question"] }
+                let answers = ((body["answers"] as? [[String: Any]]) ?? []).map {
+                    (question: $0["question"] as? String ?? "",
+                     labels: $0["labels"] as? [String] ?? [],
+                     other: $0["other"] as? String)
+                }
+                // Taken while it's written; given back if the write fails.
+                sent = await session.deliverAnswer(qid: qid) {
+                    await bridge.deliver(branch: branch, .answer(qid: qid, answers: answers))
+                }
+            case "interrupt":
+                sent = await bridge.deliver(branch: branch, .interrupt)
+            default:
+                return ["ok": false, "error": "unknown plan-cmd type"]
+            }
+            return ["ok": sent]
+        }
         server.onTaskAnswer = { [weak self] id, body in
             guard let self else { return ["ok": false, "error": "no app"] }
             // Files dropped on a remote client's answer sheet, as its new-session
@@ -6866,40 +6955,6 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         out["ended"] = ["ok": end.ok, "error": end.error ?? ""]
                     }
                     return out
-                case "plan-cmd":
-                    // Fat-client relay: user turn / structured answers into
-                    // the streamed session.
-                    guard let task = self.codingTaskStore.task(id),
-                          let slug = task.branchSlug,
-                          let bridge = self.planEventBridges[task.profileID],
-                          self.planStreamHub.isLive(profileID: task.profileID,
-                                                    branch: "wt/" + slug)
-                    else { return ["ok": false, "error": "no live plan stream"] }
-                    let branch = "wt/" + slug
-                    let sent: Bool
-                    switch body["type"] as? String ?? "" {
-                    case "user":
-                        sent = bridge.send(branch: branch,
-                                           .user(body["text"] as? String ?? ""))
-                    case "answer":
-                        guard let session = self.planStreamHub.session(
-                            profileID: task.profileID, branch: branch),
-                              let qid = session.pendingQID
-                        else { return ["ok": false, "error": "no pending question"] }
-                        let answers = ((body["answers"] as? [[String: Any]]) ?? []).map {
-                            (question: $0["question"] as? String ?? "",
-                             labels: $0["labels"] as? [String] ?? [],
-                             other: $0["other"] as? String)
-                        }
-                        sent = bridge.send(branch: branch,
-                                           .answer(qid: qid, answers: answers))
-                        if sent { session.markAnswered(qid: qid) }
-                    case "interrupt":
-                        sent = bridge.send(branch: branch, .interrupt)
-                    default:
-                        return ["ok": false, "error": "unknown plan-cmd type"]
-                    }
-                    return ["ok": sent]
                 default:
                     return ["error": "unknown action", "action": action]
                 }
@@ -8600,6 +8655,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func applicationWillTerminate(_ notification: Notification) {
         AppLog.stamp("applicationWillTerminate (clean quit)")
+        // A clean quit: nothing to offer back at the next start (the quit's
+        // own restore plan, below, is what it asked to bring back).
+        journalClosed = true
+        RunningJournal.remove()
         if restoreDecidedAtQuit {
             if let plan = restorePlanAtQuit {
                 LaunchRestorePlan.save(plan)
@@ -10800,7 +10859,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Mac dismisses it, and a server nobody is looking at then reads as
     /// "the workspace did not boot in time". Headless: nobody to ask, so
     /// "Later".
-    private func presentStartupPrompt(_ alert: NSAlert) async -> NSApplication.ModalResponse {
+    func presentStartupPrompt(_ alert: NSAlert) async -> NSApplication.ModalResponse {
         guard !headless else { return .alertSecondButtonReturn }
         let window: NSWindow = (unifiedWindow as NSWindow?) ?? mainWindow ?? ensureUnifiedWindow()
         return await alert.beginSheetModal(for: window)
@@ -13089,18 +13148,19 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             }
             return
         }
-        // Remote-initiated launches arrive on a main-queue callout (the control
-        // socket's Task job), where the sync prompt broker's run-loop pump
-        // can't drain the main queue — /state and the answer route wedge, so
-        // the client never even receives the question and the whole server
-        // control plane looks hung (the same trap promptCloseActionAsync
-        // documents on the close path). Resolve the compromise-wipe and
-        // drift-reset prompts by SUSPENDING first, then re-enter with
-        // `preflightResolved` so the gates below don't re-ask.
-        if remoteInitiated, !preflightResolved, launchNeedsPreflightPrompt(profile) {
+        // The compromise-wipe and base-image upgrade questions go to every
+        // surface — this Mac's panel and every connected client — whoever
+        // started the launch: resolve them by SUSPENDING first, then re-enter
+        // with `preflightResolved` so the gates below don't re-ask. (A modal
+        // here asked this Mac only, and a remote-initiated launch runs on a
+        // main-queue callout, where a modal or the sync broker's run-loop
+        // pump wedged `/state` and the answer route for every client.) An
+        // unattended launch asks nobody: the gates below decide.
+        if !unattended, !preflightResolved, launchNeedsPreflightPrompt(profile) {
             Task { @MainActor [weak self] in
-                await self?.resolveRemoteLaunchPrompts(
-                    profile, detached: detached, freshBootFallback: freshBootFallback, quiet: quiet)
+                await self?.resolveLaunchPrompts(
+                    profile, detached: detached, freshBootFallback: freshBootFallback,
+                    remoteInitiated: remoteInitiated, quiet: quiet)
             }
             return
         }
@@ -13185,7 +13245,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // install: reset its disk onto the new base now, unasked — attended
         // or not, it was the owner's answer. Another boot holding the disk
         // owns the workspace: this launch stops, as after the drift prompt.
-        if acceptedBaseImageUpgradeDue(profile, current: currentBaseVersion),
+        // A crash restore brings the workspace back as it was: no base-image
+        // reset, no drift question (the next start by hand decides).
+        let asIs = restoringAsIs.contains(profile.id)
+        if !asIs, acceptedBaseImageUpgradeDue(profile, current: currentBaseVersion),
            let current = currentBaseVersion {
             if case .diskInUse = applyBaseImageUpgradeAnswer(0, profile: &profile, current: current) {
                 return
@@ -13204,7 +13267,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if !preflightResolved, baseImageUpgradeOfferDue(profile, current: currentBaseVersion),
            let recorded = profile.baseImageVersionAtClone,
            let current = currentBaseVersion {
-            if unattended {
+            if unattended || asIs {
                 // Nobody to ask: launch as-is — the disk is kept, the way the
                 // prompt's "No" keeps it; an upgrade is the owner's call.
                 FileHandle.standardError.write(Data(
@@ -14404,10 +14467,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                       s.ended == nil, let qid = s.pendingQID,
                       let bridge = self.planEventBridges[task.profileID]
                 else { return false }
-                let sent = bridge.send(branch: "wt/" + slug,
-                                       .answer(qid: qid, answers: answers))
-                if sent { s.markAnswered(qid: qid) }
-                return sent
+                // Taken while it's written; given back if the write fails.
+                return await s.deliverAnswer(qid: qid) {
+                    await bridge.deliver(branch: "wt/" + slug, .answer(qid: qid, answers: answers))
+                }
             },
             sendUser: { [weak self] task, text in
                 guard let self, let slug = task.branchSlug,
@@ -14415,7 +14478,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                                 branch: "wt/" + slug),
                       let bridge = self.planEventBridges[task.profileID]
                 else { return nil }   // not streaming → tmux typing path
-                return bridge.send(branch: "wt/" + slug, .user(text))
+                return await bridge.deliver(branch: "wt/" + slug, .user(text))
             }))
 
     /// Finished-task transcript windows (Done cards) — the transcript is
@@ -15539,8 +15602,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// answer route keep flowing to the fat client), apply the chosen
     /// actions, then re-enter `launch` with `preflightResolved` so the sync
     /// gates don't re-ask.
-    @MainActor private func resolveRemoteLaunchPrompts(
-        _ profile: Profile, detached: Bool, freshBootFallback: Bool, quiet: Bool = false) async {
+    @MainActor private func resolveLaunchPrompts(
+        _ profile: Profile, detached: Bool, freshBootFallback: Bool,
+        remoteInitiated: Bool, quiet: Bool = false) async {
         var profile = profile
         // A question already up for this workspace (another start's): that
         // one decides, and its launch boots.
@@ -15556,26 +15620,26 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // through the same prompt channel the question came on.
                 launchQuestions.end(profile.id); asking = false
                 let (title, message) = Self.wipeSkippedParts(profile.name)
-                _ = await PendingPromptBroker.shared.askAsync(
-                    profileID: profile.id, title: title, message: message,
-                    buttons: [NSLocalizedString("OK", comment: "")], fallback: 0)
+                // A notice on every surface; the launch doesn't wait for its OK.
+                Task { await EverywherePrompt.notice(
+                    profileID: profile.id, title: title, message: message) }
                 dropAbandonedEphemeral(profile.id)
                 return
             case .failed(let left):
                 launchQuestions.end(profile.id); asking = false
-                _ = await PendingPromptBroker.shared.askAsync(
+                // A notice on every surface; the launch doesn't wait for its OK.
+                Task { await EverywherePrompt.notice(
                     profileID: profile.id,
                     title: String(format: NSLocalizedString("Couldn't wipe “%@”", comment: "compromised workspace"), profile.name),
-                    message: Self.wipeFailedMessage(left),
-                    buttons: [NSLocalizedString("OK", comment: "")], fallback: 0)
+                    message: Self.wipeFailedMessage(left)) }
                 dropAbandonedEphemeral(profile.id)
                 return
             case .markCleared:
                 launchQuestions.end(profile.id); asking = false
                 let (title, message) = Self.markClearedParts(profile.name)
-                _ = await PendingPromptBroker.shared.askAsync(
-                    profileID: profile.id, title: title, message: message,
-                    buttons: [NSLocalizedString("OK", comment: "")], fallback: 0)
+                // A notice on every surface; the launch doesn't wait for its OK.
+                Task { await EverywherePrompt.notice(
+                    profileID: profile.id, title: title, message: message) }
                 dropAbandonedEphemeral(profile.id)
                 return
             }
@@ -15586,7 +15650,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             let (title, message) = Self.driftPromptParts(recorded: recorded, current: current)
             // Nobody listening answers "Remind me later": launch as-is, ask
             // again after a day.
-            let index = await PendingPromptBroker.shared.askAsync(
+            let index = await EverywherePrompt.ask(
                 profileID: profile.id, title: title, message: message,
                 buttons: Self.baseImageUpgradeButtons, fallback: 2)
             launchQuestions.end(profile.id); asking = false
@@ -15596,9 +15660,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // through the same prompt channel the question came on.
                 if skipped {
                     let (title, message) = Self.upgradeSkippedParts(profile.name)
-                    _ = await PendingPromptBroker.shared.askAsync(
-                        profileID: profile.id, title: title, message: message,
-                        buttons: [NSLocalizedString("OK", comment: "")], fallback: 0)
+                    // A notice on every surface; the launch doesn't wait for its OK.
+                    Task { await EverywherePrompt.notice(
+                        profileID: profile.id, title: title, message: message) }
                 }
                 dropAbandonedEphemeral(profile.id)
                 return
@@ -15607,7 +15671,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // Deleted while the prompts were up: nothing to boot.
         guard profiles.contains(where: { $0.id == profile.id }) else { return }
         launch(profile, detached: detached, freshBootFallback: freshBootFallback,
-               remoteInitiated: true, preflightResolved: true, quiet: quiet)
+               remoteInitiated: remoteInitiated, preflightResolved: true, quiet: quiet)
     }
 
     /// Title + body for the compromise-wipe prompt, shared by the local
@@ -15905,12 +15969,15 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     @MainActor private func confirmWipeAndProceedAsync(profile: Profile) async -> CompromiseWipe {
         let (title, info) = Self.compromisePromptParts(profile: profile)
         // Fallback (timeout / client gone) is Cancel — never auto-wipe.
+        // Every surface (this Mac's panel and every client); cancelled — the
+        // mark cleared elsewhere, or the start cancelled — it's withdrawn
+        // everywhere and counts as Cancel.
         let ask = Task { @MainActor in
-            await PendingPromptBroker.shared.answerAsync(
+            await EverywherePrompt.ask(
                 profileID: profile.id, title: title, message: info,
                 buttons: [NSLocalizedString("Wipe and Launch", comment: ""),
                           NSLocalizedString("Cancel", comment: "")],
-                fallback: 1)
+                fallback: 1, style: .critical)
         }
         final class Dismissed { var yes = false }
         let dismissed = Dismissed()
@@ -15922,11 +15989,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return Self.compromiseWipe(confirmed: answer == 0, wiped: { wipeCompromised(profile: profile) })
     }
 
-    /// True while a compromise alert is up on screen. The swap-time
-    /// detector can fire many times back-to-back (one per outbound
-    /// request the VM attempts); without this flag we'd stack alerts
-    /// behind each other instead of letting the user act once.
-    private var compromiseAlertActive: Bool = false
+    /// Workspaces with a compromise alert up. The swap-time detector can
+    /// fire many times back-to-back (one per outbound request the VM
+    /// attempts); without this we'd stack alerts behind each other instead
+    /// of letting the user act once. Per workspace: another workspace's
+    /// open alert must not swallow this one's (its VM would never pause).
+    private var compromiseAlertsActive: Set<Profile.ID> = []
 
     /// Handle a compromise event: pause the VM immediately so no further
     /// outbound bytes flow, then present the alert. The user picks
@@ -15934,7 +16002,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// VM accordingly.
     @MainActor
     func handleCompromise(_ event: CompromiseEvent) {
-        if compromiseAlertActive { return }
+        if compromiseAlertsActive.contains(event.profileID) { return }
         // Per-workspace opt-out. The proxy already blocked the leak (451) and
         // recorded it in the Security Timeline; this flag only suppresses the
         // interruptive modal + VM pause. Read live (pane, then session snapshot)
@@ -15956,14 +16024,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // its pop-out forward) so the frozen frame is actually on screen.
         revealSession(event.profileID)
 
-        compromiseAlertActive = true
+        compromiseAlertsActive.insert(event.profileID)
 
         // Pause now — synchronous from the user's perspective. If pause
         // is unavailable (already paused or VM in error state) we just
         // proceed: the proxy already wrote a 451 back to the guest, so
         // the malicious request was blocked regardless.
         Task { @MainActor in
-            defer { self.compromiseAlertActive = false }
+            defer { self.compromiseAlertsActive.remove(event.profileID) }
             if vm.canPause {
                 do { try await vm.pause() }
                 catch {
@@ -15996,7 +16064,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 // mark — the user has already classified this VM as
                 // suspicious and shouldn't be allowed to launch it
                 // again without an explicit wipe.
-                if let dest = self.askForInvestigationDestination(profileName: window.profile.name),
+                if let dest = await self.askForInvestigationDestination(profileName: window.profile.name),
                    let session = sandbox.sessionDisk {
                     do {
                         try self.exportForInvestigation(
@@ -16078,12 +16146,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Modal NSOpenPanel asking the user where to drop the
     /// investigation bundle. Returns nil if the user cancels.
     @MainActor
-    private func askForInvestigationDestination(profileName: String) -> URL? {
-        // A file picker can't be relayed to a fat client and would wedge a
-        // headless/mirrored server. The compromise prompt already withholds the
-        // "Save for Investigation" button in that case, so this is a backstop:
-        // skip the export (nil) rather than block. The VM is still shut down.
-        guard canPresentBlockingModal else { return nil }
+    private func askForInvestigationDestination(profileName: String) async -> URL? {
+        // Only this Mac's panel offers "Save for Investigation" (a folder
+        // picker can't be relayed to a client); the headless agent has none,
+        // so this is a backstop: skip the export (nil). The VM is still shut down.
+        guard EverywherePrompt.hasLocalSurface else { return nil }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -16096,7 +16163,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 comment: ""),
             profileName)
         NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let dir = panel.url else { return nil }
+        // `begin`, never `runModal()`: this runs in a main-actor Task, where a
+        // modal loop would hold every main-queue job (`/state`, the control
+        // socket) until the user picks.
+        let response = await withCheckedContinuation { cont in
+            panel.begin { cont.resume(returning: $0) }
+        }
+        guard response == .OK, let dir = panel.url else { return nil }
         return dir
     }
 
@@ -16205,69 +16278,30 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 leak.observedHost)
         }
 
-        // Headless or mirrored by a fat client: never wedge the control server
-        // with a modal nobody here can dismiss. Relay a two-way choice — the
-        // "Save for Investigation" flow needs a local folder picker, so it's
-        // local-GUI only. Must be the ASYNC broker wait: this runs inside a
-        // Task job (a main-queue block), where the sync `ask`'s run-loop pump
-        // can't service other main-queue work — it would wedge the automation
-        // server's main.sync snapshot build and freeze `/state` for the very
-        // client that has to render this prompt. With no client listening the
-        // broker returns the fallback at once: contain the breach by shutting
-        // the VM down.
-        guard canPresentBlockingModal else {
-            let choice = await PendingPromptBroker.shared.askAsync(
-                profileID: event.profileID,
-                title: title,
-                message: info + "\n" + NSLocalizedString(
-                    "Allow trusts this destination for the rest of this session (the credential will be sent there). Block stops just this request. Shutting the VM down is the safest choice.",
-                    comment: "Compromise remote-prompt guidance"),
-                buttons: [NSLocalizedString("Shut down", comment: ""),
-                          NSLocalizedString("Block", comment: ""),
-                          NSLocalizedString("Allow", comment: "")],
-                fallback: 0, timeout: 180)
-            switch choice {
-            case 2:  return .allow
-            case 1:  return .block
-            default: return .shutdown
-            }
-        }
-
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        // NSAlert.critical paints a tiny yellow caution badge over the
-        // app icon by default, which doesn't read as "stop everything"
-        // at a glance. Replace the icon with a 64-pt red
-        // exclamationmark.octagon (the macOS "danger" symbol) so the
-        // alert visually screams the way the situation deserves.
-        if let symbol = NSImage(
-            systemSymbolName: "exclamationmark.octagon.fill",
-            accessibilityDescription: "VM compromise warning") {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 64, weight: .bold)
-                .applying(.init(paletteColors: [.systemRed]))
-            alert.icon = symbol.withSymbolConfiguration(cfg)
-        }
-        alert.messageText = title
-        info += "\n" + NSLocalizedString(
-            "Allow trusts this destination for the rest of this session only — the credential will be swapped in and sent there (and future requests to it won't be flagged). Block stops just this request and keeps the VM running. Save for Investigation copies the disk image and gzipped archives of the home directory and shared folders to a folder you pick; the VM's RAM state is discarded, the VM is shut down, and the workspace is marked compromised.",
-            comment: "")
-        alert.informativeText = info
-        // Order: the default (enter) button is the first one added; keep the
-        // safest action there. Allow is the dangerous one, so it never gets a
-        // key equivalent — it must be an explicit click.
-        alert.addButton(withTitle: NSLocalizedString("Shut down", comment: ""))
-        alert.addButton(withTitle: NSLocalizedString("Block", comment: ""))
-        alert.addButton(withTitle: NSLocalizedString("Allow", comment: ""))
-        alert.addButton(withTitle: NSLocalizedString("Save for Investigation", comment: ""))
-        // Strip key equivalents from Block/Allow/Save so no stray
-        // enter/esc/space press can resume or (worse) allow the leak.
-        for b in alert.buttons.dropFirst() { b.keyEquivalent = "" }
-        NSApp.activate(ignoringOtherApps: true)
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:  return .shutdown
-        case .alertSecondButtonReturn: return .block
-        case .alertThirdButtonReturn:  return .allow
-        default:                        return .saveForInvestigation  // 4th button
+        // Every surface at once — this Mac's panel and every connected client
+        // — first answer wins, the others are withdrawn. Never a modal: this
+        // runs in a main-actor Task, where `runModal()` held every main-queue
+        // job (`/state`, the control socket), so no client could see the
+        // prompt and the whole app froze until someone clicked here. "Save
+        // for Investigation" needs a folder picker on this Mac: local only.
+        // Closing the panel, or no answer at all from the clients of a
+        // headless agent, contains the breach: shut the VM down.
+        let choice = await EverywherePrompt.ask(
+            profileID: event.profileID,
+            title: title,
+            message: info + "\n" + NSLocalizedString(
+                "Allow trusts this destination for the rest of this session only — the credential will be swapped in and sent there (and future requests to it won't be flagged). Block stops just this request and keeps the VM running. Save for Investigation copies the disk image and gzipped archives of the home directory and shared folders to a folder you pick; the VM's RAM state is discarded, the VM is shut down, and the workspace is marked compromised.",
+                comment: ""),
+            buttons: [NSLocalizedString("Shut down", comment: ""),
+                      NSLocalizedString("Block", comment: ""),
+                      NSLocalizedString("Allow", comment: "")],
+            localOnlyButtons: [NSLocalizedString("Save for Investigation", comment: "")],
+            fallback: 0, remoteTimeout: 180, style: .critical)
+        switch choice {
+        case 1:  return .block
+        case 2:  return .allow
+        case 3:  return .saveForInvestigation
+        default: return .shutdown
         }
     }
 
@@ -16324,26 +16358,15 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             let buttons = [NSLocalizedString("Shut down", comment: ""),
                            NSLocalizedString("Keep quarantined", comment: "watchdog: resume with network cut"),
                            NSLocalizedString("Release", comment: "watchdog: restore network and resume")]
-            let choice: Int
-            if canPresentBlockingModal {
-                let alert = NSAlert()
-                alert.alertStyle = .critical
-                alert.messageText = title
-                alert.informativeText = info + "\n" + NSLocalizedString(
+            // Every surface at once, never a modal (a `runModal()` in this
+            // Task froze the app and hid the prompt from every client). With
+            // no answer it stays quarantined.
+            let choice = await EverywherePrompt.ask(
+                profileID: pid, title: title,
+                message: info + "\n" + NSLocalizedString(
                     "Keep quarantined resumes the VM with its network still cut, so you can look inside. Release restores the network.",
-                    comment: "")
-                for b in buttons { alert.addButton(withTitle: b) }
-                for b in alert.buttons.dropFirst() { b.keyEquivalent = "" }
-                NSApp.activate(ignoringOtherApps: true)
-                switch alert.runModal() {
-                case .alertSecondButtonReturn: choice = 1
-                case .alertThirdButtonReturn:  choice = 2
-                default:                        choice = 0
-                }
-            } else {
-                choice = await PendingPromptBroker.shared.askAsync(
-                    profileID: pid, title: title, message: info, buttons: buttons, fallback: 1, timeout: 180)
-            }
+                    comment: ""),
+                buttons: buttons, fallback: 1, remoteTimeout: 180, style: .critical)
             // The VM the answer is about now: a relaunch (a guest reboot)
             // while the prompt was up replaced the one captured at the trip.
             let current = self.runningSessions[pid]?.sandbox ?? sandbox

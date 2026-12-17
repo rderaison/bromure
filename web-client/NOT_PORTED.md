@@ -70,9 +70,12 @@ could not be carried over, or that works differently, and why.
 - **SF Symbols** for the tiles/engines are Lucide glyphs; the filled
   "checkmark.circle.fill" / "xmark.circle.fill" marks are drawn as tinted
   discs.
-- **Alert sheets** (host prompts, compromise remedies) are drawn in the page,
-  not NSAlert: the app icon is a shield glyph; button order/Return/Escape
-  follow NSAlert (first button rightmost; no Return on "Wipe").
+- **Alert sheets** (compromise remedies) are drawn in the page, not NSAlert:
+  the app icon is a shield glyph; button order/Return/Escape follow NSAlert
+  (first button rightmost; no Return on "Wipe").
+- **Host prompts** (`/state.pendingPrompts`) are cards in the window's corner,
+  all of them at once, where the Mac hangs one sheet at a time from its
+  window: nothing is blocked, and no window-wide key answers one.
 - **Credential Approvals…** (Window menu) lists the LOCAL consent broker's
   grants; there is no remote route, so it is not available on a mirrored host
   (the Mac's fat client doesn't offer it either).

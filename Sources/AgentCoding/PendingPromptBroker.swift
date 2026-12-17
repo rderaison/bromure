@@ -2,6 +2,34 @@ import Foundation
 
 // MARK: - Remote decision prompts (fat client)
 
+/// The one decision of a question asked on several surfaces at once (this
+/// Mac's panel and every client): the first answer SUBMITTED wins, on every
+/// surface. A client's answer takes it in `PendingPromptBroker.answer`, the
+/// moment it arrives (not when the asking task next polls); the local panel
+/// takes it when its answer comes back. Whoever comes second gets the
+/// winner's answer: an earlier "Don't allow" from a client is never
+/// overturned by a later "Allow" here, and a client answering after the
+/// local user is told the prompt is no longer open.
+final class SurfaceClaim: @unchecked Sendable {
+    private let lock = NSLock()
+    private var won: (remote: Bool, choice: Int?)?
+
+    /// Take the decision for `choice`; false if another surface has it.
+    @discardableResult
+    func take(remote: Bool, choice: Int?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard won == nil else { return false }
+        won = (remote, choice)
+        return true
+    }
+
+    /// The winning answer, once there is one.
+    var winner: (remote: Bool, choice: Int?)? {
+        lock.lock(); defer { lock.unlock() }
+        return won
+    }
+}
+
 /// Routes lifecycle decision prompts (storage upgrade, drift reset, compromise
 /// wipe, …) to the interface that initiated the action. A locally-initiated
 /// launch keeps its NSAlert; a remote-initiated one (fat client, over the
@@ -28,6 +56,8 @@ final class PendingPromptBroker {
         /// Index returned when nobody answers before the timeout.
         let fallback: Int
         var answer: Int?
+        /// Shared with the other surfaces asking the same question.
+        var claim: SurfaceClaim? = nil
     }
 
     private(set) var prompts: [UUID: Prompt] = [:]
@@ -89,11 +119,14 @@ final class PendingPromptBroker {
         prompts.values.contains { $0.profileID == profileID && $0.answer == nil }
     }
 
-    /// Deliver a client's answer. False for unknown/expired prompts or an
-    /// out-of-range choice.
+    /// Deliver a client's answer. False for unknown/expired prompts, an
+    /// out-of-range choice, or a question another surface already answered.
     func answer(id: String, choice: Int) -> Bool {
         guard let uuid = UUID(uuidString: id), var p = prompts[uuid], p.answer == nil,
               choice >= 0, choice < p.buttons.count else { return false }
+        // Decided here and now, not at the asker's next poll: a local click
+        // in between can't overturn it.
+        if let claim = p.claim, !claim.take(remote: true, choice: choice) { return false }
         p.answer = choice
         prompts[uuid] = p
         return true
@@ -140,18 +173,28 @@ final class PendingPromptBroker {
     /// no client, the client went away, the timeout, or the asking task was
     /// cancelled (another surface got the answer first; the prompt leaves
     /// `/state` at once).
+    ///
+    /// `holdWithoutListener`: another surface (this Mac's own panel) is
+    /// asking too, so the prompt stays in `/state` whether or not a client is
+    /// connected right now — a client that attaches later still gets it, and
+    /// one that leaves doesn't end the question. It ends on an answer, the
+    /// timeout, or cancellation (the local panel answered first).
+    ///
+    /// `claim`: the decision shared with the other surfaces (`SurfaceClaim`):
+    /// a client's answer takes it the moment it arrives.
     func answerAsync(profileID: UUID?, title: String, message: String,
-                     buttons: [String], fallback: Int, timeout: TimeInterval = 120) async -> Int? {
-        guard Self.hasLiveListener(), !Task.isCancelled else { return nil }
+                     buttons: [String], fallback: Int, timeout: TimeInterval = 120,
+                     holdWithoutListener: Bool = false, claim: SurfaceClaim? = nil) async -> Int? {
+        guard holdWithoutListener || Self.hasLiveListener(), !Task.isCancelled else { return nil }
         let id = UUID()
         prompts[id] = Prompt(id: id, profileID: profileID, title: title,
-                             message: message, buttons: buttons, fallback: fallback)
+                             message: message, buttons: buttons, fallback: fallback, claim: claim)
         defer { prompts[id] = nil }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let a = prompts[id]?.answer { return a }
             if Task.isCancelled { return nil }
-            if !Self.hasLiveListener() { return nil }   // client gone → fail fast
+            if !holdWithoutListener, !Self.hasLiveListener() { return nil }   // client gone → fail fast
             try? await Task.sleep(nanoseconds: 100_000_000)  // 0.1s; yields the main actor
         }
         return nil
