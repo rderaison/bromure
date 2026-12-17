@@ -32,6 +32,11 @@ struct VisionGridScreen: View {
     }
 
     var body: some View {
+        // Memory saver on the server: what this screen shows stays up.
+        screen.showsWorkspaces(Set(cells.map(\.profileID)), on: controller)
+    }
+
+    @ViewBuilder private var screen: some View {
         Group {
             if cells.isEmpty {
                 ContentUnavailableView("No grid",

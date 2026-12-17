@@ -6776,7 +6776,10 @@ final class RemoteHostWindow: NSWindow {
             ids.formUnion(rc.onScreenIDs.compactMap { sessions.session($0)?.profileID })
         } else if let sid = selectedSessionID, let s = sessions.session(sid) {
             ids.insert(s.profileID)
-        } else if let w = shownWorkspace {
+        } else if let w = shownWorkspace ?? model.selectedID {
+            // A machine: its terminal, or its dashboard (Info, VM, Docker…),
+            // which leaves no terminal mounted — `selectedID`, as the local
+            // window's `stageProfileID`. The boards clear it.
             ids.insert(w)
         }
         return Array(ids)
