@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Memory saver: what counts as busy in a workspace (captured from a real
 /// guest with `MemorySaver.probeCommand`), and the setting itself.
