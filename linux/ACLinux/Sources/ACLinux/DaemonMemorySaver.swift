@@ -105,7 +105,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: the workspaces and their state from the daemon (Daemon.memorySaverViews); no window ever shows one
-    // @port MemorySaverMonitor.tick() h=264fa721f3616712 @af92f1cc0
+    // @port MemorySaverMonitor.tick() h=ee1cbc83a57dd99e @af92f1cc0
     func tick() async {
         guard let daemon else { return }
         let views = await daemon.memorySaverViews()
@@ -197,10 +197,10 @@ final class LinuxMemorySaver {
     }
 
     // partial: the stop is the daemon's shutdown (deleteVM, 20 s grace); the session list refreshed through reconcileSessions
-    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=a911ace73d134e5d @af92f1cc0
+    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=56a4b5fb6eff88bb @af92f1cc0
     private func shutDown(_ id: UUID) async {
         guard let daemon, let v = await daemon.memorySaverViews().first(where: { $0.id == id }),
-              !v.stopping, !Self.isShuttingDown(id) else { return }
+              v.watched, !v.stopping, !Self.isShuttingDown(id) else { return }
         // Last look: a message may have started a turn since the probe.
         if let why = MemorySaver.busyReason(snapshot(v)) { noteBusy(id, why); return }
         if let typed = TerminalAttaches.shared.lastInput(id.uuidString),
@@ -255,7 +255,7 @@ extension Daemon {
             guard let rec = registry.find(key), !rec.managed, rec.rescueFor == nil,
                   let id = UUID(uuidString: key), let p = profiles[id] else { return nil }
             let stoppingNow = stopping[key] != nil || suspending.contains(key) || pendingStops[key] != nil
-            let watched = p.memorySaver && rec.kube == nil && !stoppingNow
+            let watched = MemorySaver.watches(p, ephemeral: profileStore.isEphemeral(p)) && rec.kube == nil && !stoppingNow
                 && !rebooting.contains(key) && !guestRebootIntents.contains(key)
                 && !guestSilent.contains(key) && pauseHolds[key] == nil && rec.state == .running
             let docker = GuestOutboxReports.dockerContainers(GuestOutbox.read(vmDir(key) + "/outbox/docker.txt") ?? "")
@@ -268,6 +268,9 @@ extension Daemon {
     // @port-skip linux-only: the daemon's side of MemorySaverMonitor.shutDown's stopSession
     func memorySaverShutDown(_ id: UUID) async {
         guard let rec = registry.find(id.uuidString.lowercased()) else { return }
+        // A `vm run --rm` workspace's stop deletes it (dropAbandonedEphemeral):
+        // looked at again here, the marker may be newer than the last check.
+        if let p = existingProfile(for: rec), !MemorySaver.watches(p, ephemeral: profileStore.isEphemeral(p)) { return }
         _ = await deleteVM(rec, action: "shutdown")
     }
 
