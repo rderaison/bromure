@@ -51,11 +51,11 @@ enum EverywherePrompt {
         // the panel is withdrawn by its token.
         let idx = await withTaskCancellationHandler { await ConsentPrompt.race(
             token: token,
-            remote: {
+            remote: { claim in
                 await PendingPromptBroker.shared.answerAsync(
                     profileID: profileID, title: title, message: message,
                     buttons: buttons, fallback: fallback,
-                    timeout: untilAnswered, holdWithoutListener: true)
+                    timeout: untilAnswered, holdWithoutListener: true, claim: claim)
             },
             local: { token in
                 await ConsentPanelPresenter.shared.presentOffMain(

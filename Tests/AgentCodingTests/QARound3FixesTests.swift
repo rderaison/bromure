@@ -363,7 +363,7 @@ extension ConsentPromptTests {
         }
         let pid = UUID()
         let local = await ConsentPrompt.race(
-            remote: { nil },
+            remote: { _ in nil },
             local: { token in
                 await ConsentPanelPresenter.shared.present(
                     profileID: pid, title: "inj", message: "", choices: ["Block", "Allow"], denyIndex: 0,
@@ -375,7 +375,7 @@ extension ConsentPromptTests {
         var shown = 0
         p.makeUI = { _, _ in shown += 1; return RaceStub() }
         let remote = await ConsentPrompt.race(
-            remote: {
+            remote: { _ in
                 try? await Task.sleep(nanoseconds: 80_000_000)
                 return 1
             },

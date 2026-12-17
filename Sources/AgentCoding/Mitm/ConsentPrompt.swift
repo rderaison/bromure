@@ -53,12 +53,12 @@ enum ConsentPrompt {
             let body = detailText.map { message + "\n\n" + String($0.prefix(1500)) } ?? message
             let idx = await race(
                 token: token,
-                remote: {
+                remote: { claim in
                     await PendingPromptBroker.shared.answerAsync(
                         profileID: profileID, title: title, message: body,
                         buttons: choices, fallback: denyIndex,
                         timeout: max(1, deadline.timeIntervalSinceNow),
-                        holdWithoutListener: true)
+                        holdWithoutListener: true, claim: claim)
                 },
                 local: { token in
                     await ConsentPanelPresenter.shared.presentOffMain(
@@ -93,10 +93,11 @@ extension ConsentPrompt {
             let ok = [NSLocalizedString("OK", comment: "")]
             Task {
                 _ = await race(
-                    remote: {
+                    remote: { claim in
                         await PendingPromptBroker.shared.answerAsync(
                             profileID: profileID, title: title, message: message,
-                            buttons: ok, fallback: 0, timeout: 600, holdWithoutListener: true)
+                            buttons: ok, fallback: 0, timeout: 600, holdWithoutListener: true,
+                            claim: claim)
                     },
                     local: { token in
                         await ConsentPanelPresenter.shared.presentOffMain(
@@ -122,22 +123,29 @@ extension ConsentPrompt {
     /// answers (a dismissal or its deadline is its deny). The loser is
     /// withdrawn: the remote task is cancelled (its prompt leaves `/state`),
     /// the local panel closed (`withdraw(token:)`).
-    static func race(token: UUID = UUID(), remote: @escaping @Sendable () async -> Int?,
+    ///
+    /// The winner is the first answer SUBMITTED, not the first task to
+    /// return: `remote` gets the shared `SurfaceClaim` to hand the broker
+    /// (`answerAsync(claim:)`), which takes it as the client's answer
+    /// arrives — up to a poll before its task returns. A local answer in that
+    /// gap loses to it.
+    static func race(token: UUID = UUID(), remote: @escaping @Sendable (SurfaceClaim) async -> Int?,
                      local: @escaping @Sendable (UUID) async -> Int?) async -> Int? {
+        let claim = SurfaceClaim()
         return await withTaskGroup(of: (Bool, Int?).self) { group in
-            group.addTask { (true, await remote()) }
+            group.addTask { (true, await remote(claim)) }
             group.addTask { (false, await local(token)) }
-            var answer: Int?
             var localDone = false
             while let (isRemote, idx) = await group.next() {
                 if isRemote, idx == nil { continue }
-                answer = idx
+                // A no-op when the client's answer already took it.
+                claim.take(remote: isRemote, choice: idx)
                 localDone = !isRemote
                 break
             }
             group.cancelAll()
             if !localDone { await ConsentPanelPresenter.shared.withdraw(token: token) }
-            return answer
+            return claim.winner?.choice
         }
     }
 }
