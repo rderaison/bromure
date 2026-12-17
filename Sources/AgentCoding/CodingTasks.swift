@@ -3258,21 +3258,44 @@ final class CodingTaskEngine {
     func resolveWorktreeMetadata(profileID: UUID, branch: String,
                                  repoPath: String) async
         -> (dir: String?, parent: String?, root: String?) {
+            await lookUpWorktree(profileID: profileID, branch: branch, repoPath: repoPath).metadata
+    }
+
+    /// What a worktree lookup came to: the machine's answer, or no answer.
+    enum WorktreeLookup: Equatable {
+        case answered(dir: String?, parent: String?, root: String?)
+        /// The command never ran to an answer (the machine out of reach,
+        /// the call timed out): says nothing about the worktree.
+        case unreachable
+
+        var metadata: (dir: String?, parent: String?, root: String?) {
+            if case let .answered(d, p, r) = self { return (d, p, r) }
+            return (nil, nil, nil)
+        }
+    }
+
+    /// `resolveWorktreeMetadata`, telling a machine that said "no such
+    /// worktree" from one that didn't answer.
+    func lookUpWorktree(profileID: UUID, branch: String, repoPath: String) async -> WorktreeLookup {
             guard let delegate, Self.isSafeBranch(branch) else {
-                return (nil, nil, nil)
+                return .answered(dir: nil, parent: nil, root: nil)
             }
             let cmd = Self.worktreeMetadataCommand(
                 repoPath: ScheduledAutomationEngine.guestPath(repoPath), branch: branch)
             guard let out = try? await delegate.guestExec(
                 profileID: profileID, command: cmd, timeout: 15) else {
-                return (nil, nil, nil)
+                return .unreachable
             }
+            return Self.parseWorktreeMetadata(out)
+    }
+
+    nonisolated static func parseWorktreeMetadata(_ out: String) -> WorktreeLookup {
             let lines = out.split(separator: "\n", omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
             func v(_ i: Int) -> String? {
                 lines.indices.contains(i) && !lines[i].isEmpty ? lines[i] : nil
             }
-            return (v(0), v(1), v(2))
+            return .answered(dir: v(0), parent: v(1), root: v(2))
     }
 
     /// The guest command behind `resolveWorktreeMetadata`: prints the
