@@ -308,6 +308,8 @@ struct MobileRoomScreen: View {
     /// Staged for the next message: uploaded on send, into the machine of
     /// whoever it goes to.
     @State private var attachments: [ComposerAttachment] = []
+    /// Drops and photos still loading: a send waits for them.
+    @State private var drops = DropLoads()
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var pickingPhotos = false
     @State private var pickingFiles = false
@@ -724,7 +726,7 @@ struct MobileRoomScreen: View {
                         }
                         .accessibilityLabel("Hide Keyboard")
                     }
-                    Button(action: send) {
+                    Button { drops.whenSettled { send() } } label: {
                         ZStack {
                             if let uploadProgress {
                                 // Uploading: the button fills as the bytes go.
@@ -765,7 +767,8 @@ struct MobileRoomScreen: View {
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
             photoItems = []
-            Task { await addPhotos(items) }
+            drops.begin()
+            Task { await addPhotos(items); drops.end() }
         }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item],
                       allowsMultipleSelection: true, onCompletion: addFiles)
@@ -852,7 +855,8 @@ struct MobileRoomScreen: View {
 
     private var sendable: Bool {
         !sending && targetID != nil
-            && (!attachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            && (!attachments.isEmpty || drops.isLoading
+                || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     /// Upload what's staged into the target's machine (the paths join the
@@ -968,18 +972,26 @@ struct MobileRoomScreen: View {
         for p in providers {
             if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                 took = true
+                drops.begin()
                 _ = p.loadDataRepresentation(for: .image) { data, _ in
-                    guard let data else { return }
                     let name = p.suggestedName.map { $0.contains(".") ? $0 : $0 + ".png" } ?? "image.png"
-                    Task { @MainActor in stage(ComposerAttachment(name: name, data: data, thumbnail: UIImage(data: data))) }
+                    Task { @MainActor in
+                        if let data { stage(ComposerAttachment(name: name, data: data, thumbnail: UIImage(data: data))) }
+                        drops.end()
+                    }
                 }
             } else if p.hasItemConformingToTypeIdentifier(UTType.data.identifier),
                       !p.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
                 took = true
+                drops.begin()
                 _ = p.loadFileRepresentation(for: .data, openInPlace: false) { url, _, _ in
-                    guard let url, let data = try? Data(contentsOf: url) else { return }
-                    let name = url.lastPathComponent
-                    Task { @MainActor in stage(ComposerAttachment(name: name, data: data, thumbnail: nil)) }
+                    // Read here: the file is gone once this returns.
+                    let data = url.flatMap { try? Data(contentsOf: $0) }
+                    let name = url?.lastPathComponent ?? "file"
+                    Task { @MainActor in
+                        if let data { stage(ComposerAttachment(name: name, data: data, thumbnail: nil)) }
+                        drops.end()
+                    }
                 }
             }
         }

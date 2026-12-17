@@ -2191,6 +2191,7 @@ struct TaskAnswerSheet: View {
     var onCancel: () -> Void
     @FocusState private var editorFocused: Bool
     @State private var dropTargeted = false
+    @State private var drops = DropLoads()
     @Environment(\.horizontalSizeClass) private var hSize
 
     private var trimmed: String { reply.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -2206,7 +2207,7 @@ struct TaskAnswerSheet: View {
 
     /// Send can go: something to say (words or files), and nothing in the way.
     var canSend: Bool {
-        (!trimmed.isEmpty || !attachments.isEmpty) && !stale && !sending && !overLimit
+        (!trimmed.isEmpty || !attachments.isEmpty || drops.isLoading) && !stale && !sending && !overLimit
     }
 
     var body: some View {
@@ -2282,7 +2283,11 @@ struct TaskAnswerSheet: View {
                 if sending { ProgressView().controlSize(.small) }
                 Button(NSLocalizedString("Cancel", comment: ""), role: .cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)
-                Button(NSLocalizedString("Send", comment: "")) { onSend(trimmed) }
+                // A drop still loading goes with the answer.
+                Button(NSLocalizedString("Send", comment: "")) {
+                    let text = trimmed
+                    drops.whenSettled { onSend(text) }
+                }
                     .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.borderedProminent)
                     .disabled(!canSend)
@@ -2294,10 +2299,7 @@ struct TaskAnswerSheet: View {
         // Files dropped anywhere on the sheet go with the answer.
         .onDrop(of: onAttach == nil ? [] : [.fileURL, .image], isTargeted: $dropTargeted) { providers in
             guard let onAttach else { return false }
-            Task { @MainActor in
-                let files = await DroppedFile.load(providers)
-                if !files.isEmpty { onAttach(files) }
-            }
+            drops.load(providers) { onAttach($0) }
             return true
         }
         .overlay {
