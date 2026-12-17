@@ -2907,6 +2907,7 @@
 
 /* Added 2026-09-26: manual + bug-fix pass */
 "%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model." = "%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model.";
+"%@ runs only its own provider’s models, so it runs its own default instead. Pick another model." = "%@ runs only its own provider’s models, so it runs its own default instead. Pick another model.";
 "%d sessions whose machine or folder is gone" = "%d sessions whose machine or folder is gone";
 "(empty)" = "(empty)";
 "The sign-in page the agent opened points at this Mac or its local network, so Bromure didn't open it." = "The sign-in page the agent opened points at this Mac or its local network, so Bromure didn't open it.";

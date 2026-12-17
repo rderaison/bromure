@@ -662,7 +662,15 @@ struct ModelsSettingsView: View {
     /// can't route that provider for it and falls back to the agent's own
     /// provider — or nil when it routes fine.
     private func unroutableProvider(_ agent: ModelAgent?, _ ref: ModelRef?) -> String? {
-        guard let agent, let ref, case .provider(let p) = ref.source,
+        guard let agent, let ref else { return nil }
+        // An agent tied to its own provider (Muse Code) ignores a custom
+        // server or on-device model too (`Profile.modelRef(for:in:)`).
+        if ref.isLocal, !agent.runsOtherProviders {
+            return String(format: NSLocalizedString("%@ runs only its own provider’s models, so it runs its own default instead. Pick another model.",
+                                                    comment: "model chip tooltip: agent"),
+                          agent.displayName)
+        }
+        guard case .provider(let p) = ref.source,
               !p.canRoute(agent, native: agent.defaultNativeProvider) else { return nil }
         return String(format: NSLocalizedString("%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model.",
                                                 comment: "model chip tooltip: agent, provider"),
