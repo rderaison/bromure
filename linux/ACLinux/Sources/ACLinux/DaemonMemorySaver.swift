@@ -105,7 +105,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: the workspaces and their state from the daemon (Daemon.memorySaverViews); no window ever shows one
-    // @port MemorySaverMonitor.tick() h=31c01af2bc52a890 @5fcf2b0dd
+    // @port MemorySaverMonitor.tick() h=4c6d486f55c500cc @ee1a81de1
     func tick() async {
         guard let daemon else { return }
         let views = await daemon.memorySaverViews()
@@ -197,8 +197,10 @@ final class LinuxMemorySaver {
     }
 
     // partial: the stop is the daemon's shutdown (deleteVM, 20 s grace); the session list refreshed through reconcileSessions
-    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=56a4b5fb6eff88bb @af92f1cc0
+    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=b3b2943ea3430692 @ee1a81de1
     private func shutDown(_ id: UUID) async {
+        // Looked at again after the probe's await: the setting may have been
+        // turned off, a reboot or pause begun, a stop asked meanwhile.
         guard let daemon, let v = await daemon.memorySaverViews().first(where: { $0.id == id }),
               v.watched, !v.stopping, !Self.isShuttingDown(id) else { return }
         // Last look: a message may have started a turn since the probe.
@@ -215,12 +217,23 @@ final class LinuxMemorySaver {
         }
         let idle = Int(Date().timeIntervalSince(Self.state.withLockedValue { $0.lastBusy[id] } ?? Date()))
         AppLog.stamp("Memory saver: '\(v.name)' idle for \(idle) s — shutting it down")
+        var rested: [UUID] = []
         if let store = SessionStores.shared?.sessions {
-            for r in store.sessions where r.profileID == id && !r.hasEnded && !r.isArchived {
+            for r in store.sessions where r.profileID == id && !r.hasEnded && !r.isArchived && r.restingIdle != true {
                 store.mutate(r.id) { $0.restingIdle = true }
+                rested.append(r.id)
             }
         }
-        await daemon.memorySaverShutDown(id)
+        // The daemon looks once more on its own actor, right before the stop.
+        guard await daemon.memorySaverShutDown(id) else {
+            // Not stopped after all: its sessions aren't resting.
+            if let store = SessionStores.shared?.sessions {
+                for sid in rested { store.mutate(sid) { $0.restingIdle = nil } }
+            }
+            AppLog.stamp("Memory saver: '\(v.name)' no longer eligible — left up")
+            noteBusy(id, "not watched")
+            return
+        }
         Self.state.withLockedValue { $0.lastBusy[id] = nil; $0.lastReason[id] = nil }
     }
 
@@ -255,23 +268,45 @@ extension Daemon {
             guard let rec = registry.find(key), !rec.managed, rec.rescueFor == nil,
                   let id = UUID(uuidString: key), let p = profiles[id] else { return nil }
             let stoppingNow = stopping[key] != nil || suspending.contains(key) || pendingStops[key] != nil
-            let watched = MemorySaver.watches(p, ephemeral: profileStore.isEphemeral(p)) && rec.kube == nil && !stoppingNow
-                && !rebooting.contains(key) && !guestRebootIntents.contains(key)
-                && !guestSilent.contains(key) && pauseHolds[key] == nil && rec.state == .running
+            let watched = memorySaverWatches(key, rec, p)
             let docker = GuestOutboxReports.dockerContainers(GuestOutbox.read(vmDir(key) + "/outbox/docker.txt") ?? "")
             return MemorySaverView(id: id, name: p.name, stopping: stoppingNow, watched: watched,
                                    runningContainers: docker.filter { $0.state == "running" }.count)
         }
     }
 
+    /// Whether Memory saver may shut the workspace down now (its view's `watched`).
+    // @port-skip linux-only: the daemon's state behind MemorySaverMonitor.tick's guard
+    func memorySaverWatches(_ key: String, _ rec: VMRecord, _ p: Profile) -> Bool {
+        Self.memorySaverWatches(
+            setting: MemorySaver.watches(p, ephemeral: profileStore.isEphemeral(p)), cluster: rec.kube != nil, running: live[key] != nil && rec.state == .running,
+            stopping: stopping[key] != nil || suspending.contains(key) || pendingStops[key] != nil,
+            rebooting: rebooting.contains(key) || guestRebootIntents.contains(key),
+            unresponsive: guestSilent.contains(key), paused: pauseHolds[key] != nil)
+    }
+
+    /// The rule itself: the setting on, the VM up and answering -- not a
+    /// cluster's machine, not being stopped or rebooted, not held paused.
+    // partial: over the daemon's state (no window; its pause holds and reboot intents added)
+    // @port MemorySaverMonitor.watches(_: Profile.ID, _: RunningSession) h=b5c6ee22a219da14 @ee1a81de1
+    static func memorySaverWatches(setting: Bool, cluster: Bool, running: Bool, stopping: Bool,
+                                   rebooting: Bool, unresponsive: Bool, paused: Bool) -> Bool {
+        setting && !cluster && running && !stopping && !rebooting && !unresponsive && !paused
+    }
+
     /// Memory saver's stop: a shutdown, as a client's (macOS: stopSession(_, .shutdown)).
+    /// Its eligibility looked at again here, on the daemon's actor with no
+    /// await before the stop begins: whatever changed while the monitor
+    /// probed (the setting off, a reboot, a pause, a stop) is seen. False:
+    /// not stopped.
     // @port-skip linux-only: the daemon's side of MemorySaverMonitor.shutDown's stopSession
-    func memorySaverShutDown(_ id: UUID) async {
-        guard let rec = registry.find(id.uuidString.lowercased()) else { return }
-        // A `vm run --rm` workspace's stop deletes it (dropAbandonedEphemeral):
-        // looked at again here, the marker may be newer than the last check.
-        if let p = existingProfile(for: rec), !MemorySaver.watches(p, ephemeral: profileStore.isEphemeral(p)) { return }
+    func memorySaverShutDown(_ id: UUID) async -> Bool {
+        let key = id.uuidString.lowercased()
+        guard let rec = registry.find(key), !rec.managed, rec.rescueFor == nil,
+              let p = profileStore.loadAll().first(where: { $0.id == id }),
+              memorySaverWatches(key, rec, p) else { return false }
         _ = await deleteVM(rec, action: "shutdown")
+        return true
     }
 
     /// Being stopped right now (a stop under way, or Memory saver's), for
