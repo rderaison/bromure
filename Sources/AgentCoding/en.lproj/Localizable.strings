@@ -4579,4 +4579,3 @@
 "Restore Workspaces" = "Restore Workspaces";
 "Memory saver" = "Memory saver";
 "When nothing has run in this workspace for 5 minutes — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "When nothing has run in this workspace for 5 minutes — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off.";
-"Ready. Memory saver turned its workspace off while it was idle; your next message starts it again and picks up from here." = "Ready. Memory saver turned its workspace off while it was idle; your next message starts it again and picks up from here.";

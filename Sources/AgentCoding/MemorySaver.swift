@@ -79,6 +79,11 @@ enum MemorySaver {
         "snapd", "ModemManager", "networkd-dispat", "packagekitd", "unattended-upgr",
         "tmux: server", "bash", "sh", "dash", "zsh", "fish", "sudo", "su",
     ]
+    /// The VM's own: `baselineCommands`, and any systemd service (they come
+    /// and go on demand — systemd-timedated, systemd-hostnamed…).
+    static func isBaseline(_ p: Proc) -> Bool {
+        baselineCommands.contains(p.comm) || p.comm.hasPrefix("systemd-")
+    }
     /// Bromure's guest helpers: agentd, the MCP servers and the token agents
     /// run from the meta share; agentd's fast-boot launcher (which runs it in
     /// its own process once the image has it) from /usr/local/lib/bromure.
@@ -114,7 +119,7 @@ enum MemorySaver {
     /// The program is an agent: its name, or the script its interpreter
     /// runs (`node …/codex.js`). Not a shell whose command names one.
     static func isAgent(_ p: Proc) -> Bool {
-        if baselineCommands.contains(p.comm) { return false }
+        if isBaseline(p) { return false }
         let tokens = [p.comm] + p.args.split(separator: " ").prefix(2).map { ($0 as NSString).lastPathComponent }
         return tokens.contains { t in
             agentPattern.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
@@ -142,7 +147,7 @@ enum MemorySaver {
         for p in procs.sorted(by: { $0.pid < $1.pid }) {
             if p.pid <= 2 || p.ppid == 2 { continue }                // init, kernel threads
             if p.args.contains(probeMarker) { continue }
-            let mine = baselineCommands.contains(p.comm) || isHelper(p)
+            let mine = isBaseline(p) || isHelper(p)
             // Listening: a server, wherever it was started — unless it is the
             // VM's own (agentd's ports, systemd-resolved). An agent that
             // listens stays busy too: Hermes's gateway takes messages from

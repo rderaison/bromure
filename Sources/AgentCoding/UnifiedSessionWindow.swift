@@ -1783,6 +1783,13 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self?.acDelegate?.agentSessionEngine.resume(id, message: text)
                 self?.sessionStageDidChange()
             },
+            resumeWithFiles: { [weak self] id, text, files in
+                // Another machine's session: the message alone (its files
+                // can't ride the route).
+                if self?.routeToMachine(id, "resume", ["message": text]) == true { return }
+                self?.acDelegate?.agentSessionEngine.resume(id, message: text, attachments: files)
+                self?.sessionStageDidChange()
+            },
             forget: { [weak self] id in
                 guard let self else { return }
                 if self.routeToMachine(id, "forget") {
@@ -2410,6 +2417,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                    Date().timeIntervalSince(s.createdAt) < 600 {
                     pane.beautifiedSeeds[w] = msg
                     delegate.agentSessionStore.mutate(s.id) { $0.openingShown = true }
+                } else if let echo = SessionHome.quietEcho.removeValue(forKey: s.id) {
+                    // Memory saver's wake: the message just sent is in the
+                    // chat from its first frame, the agent on it.
+                    pane.beautifiedSeeds[w] = echo
                 }
             }
             // selectTab clears the other overlays and mounts the pane — as

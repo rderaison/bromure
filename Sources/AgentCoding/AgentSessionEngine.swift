@@ -229,7 +229,11 @@ final class AgentSessionEngine {
     /// is one, the moment the agent can hear it: right away if it's alive,
     /// else once the relaunch has it running.
     /// `remotely`: a fat client asked — see `start`.
-    func resume(_ id: UUID, message: String? = nil, quietly: Bool = false, remotely: Bool = false) {
+    /// `attachments`: files dropped or pasted on its composer while it was
+    /// asleep — staged in the machine once it's up, and sent as paths with
+    /// the message (as a drop in the live chat sends them).
+    func resume(_ id: UUID, message: String? = nil, attachments: [DroppedFile] = [],
+                quietly: Bool = false, remotely: Bool = false) {
         guard let s = store.session(id) else { return }
         // Just merged, its checkout about to go: that's called off — or,
         // once the removal is running, the resume waits for it.
@@ -247,7 +251,11 @@ final class AgentSessionEngine {
                 "The folder no longer exists on the machine.", comment: "session resume") }
             return
         }
-        let message = message?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        let typed = message?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        var message = typed
+        // Memory saver's wake, from wherever the message came (the composer,
+        // the API, a delegation): in its chat from the first frame.
+        if let typed, SessionHome.isQuiet(s) { SessionHome.quietEcho[id] = typed }
         // Picking it back up is what brings an archived conversation back.
         // And it is under way from this moment: while the machine wakes (a
         // fresh boot, often) the session reads "Waking up…" over its
@@ -265,7 +273,7 @@ final class AgentSessionEngine {
         if let refused = refusedLaunches.removeValue(forKey: id) {
             let opening = [refused.prompt, message ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
             launch(id, prompt: opening, flags: refused.flags, worktreeSlug: refused.worktreeSlug,
-                   attachments: refused.attachments, remotely: remotely)
+                   attachments: refused.attachments + attachments, remotely: remotely)
             return
         }
         /// The resume didn't open a tab of its own (the agent was there, or
@@ -282,6 +290,20 @@ final class AgentSessionEngine {
                     if !wasLaunching { $0.launchingSince = nil; $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil }
                 }
                 return
+            }
+            // Its files, now that the machine is up: their paths ride with
+            // the message — and a quiet (Memory saver) wake's chat shows the
+            // message as it was sent, paths and all.
+            var message = message
+            if !attachments.isEmpty {
+                let staged = await self.stageAttachments(attachments, sessionID: id,
+                                                         profileID: s.profileID, delegate: delegate)
+                if !staged.isEmpty {
+                    message = ([typed ?? ""] + staged).filter { !$0.isEmpty }.joined(separator: " ")
+                }
+            }
+            if let message, SessionHome.isQuiet(self.store.session(id) ?? s) {
+                SessionHome.quietEcho[id] = message
             }
             if let w = s.windowIndex, let tab = delegate.tabsModel(for: s.profileID)?.tabs
                 .first(where: { $0.index == w }) {

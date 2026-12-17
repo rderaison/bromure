@@ -101,6 +101,8 @@ struct MemorySaverTests {
             "30\t1\tpython3\t1\t/usr/bin/python3 /mnt/bromure-meta/bromure-agentd.py",
             "31\t30\tbash\t0\tbash -c tmux list-panes",
             "32\t31\tps\t0\tps -t pts/1 -o args=",
+            // A systemd service started on demand.
+            "35\t1\tsystemd-timedat\t0\t/usr/lib/systemd/systemd-timedated",
             // agentd from its fast-boot launcher (a later boot of the image).
             "40\t1\tpython3\t1\t/usr/bin/python3 -s /usr/local/lib/bromure/agentd-launch.py",
             "41\t40\tbash\t0\tbash -c tmux list-windows",

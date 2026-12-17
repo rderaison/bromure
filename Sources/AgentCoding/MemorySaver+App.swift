@@ -53,8 +53,10 @@ final class MemorySaverMonitor {
         for (id, s) in app.runningSessions {
             // Up again: its sessions are live, no longer resting.
             if !s.stopping, !shuttingDown.contains(id) {
-                for r in store.sessions where r.profileID == id && r.restingIdle == true {
+                // Not mid-launch: a wake stays quiet until its chat is up.
+                for r in store.sessions where r.profileID == id && r.restingIdle == true && !r.isLaunching {
                     store.mutate(r.id) { $0.restingIdle = nil }
+                    SessionHome.quietEcho[r.id] = nil
                 }
             }
             guard s.profile.memorySaver, s.kubeClusterID == nil, !s.stopping,

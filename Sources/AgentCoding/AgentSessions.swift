@@ -2181,12 +2181,23 @@ enum SessionHome {
         model.profileRows.first { $0.id == s.profileID }?.state ?? .off
     }
 
+    /// Memory saver put the session to rest, and it isn't back yet (its
+    /// machine off, or booting for the next message): the machine's coming
+    /// and going is kept out of sight — no Paused, no Resume, no "Waking up".
+    static func isQuiet(_ s: AgentSession) -> Bool {
+        s.restingIdle == true && !s.hasEnded && !s.isArchived
+    }
+
     /// Memory saver shut the session's workspace down while it sat idle,
     /// and it is still off: ready for a message (which boots it).
     @MainActor
     static func isResting(_ s: AgentSession, in model: SessionListModel) -> Bool {
-        s.restingIdle == true && !s.hasEnded && workspaceState(of: s, in: model) == .off
+        isQuiet(s) && workspaceState(of: s, in: model) == .off
     }
+
+    /// What was just sent to a quiet session, shown at the end of its
+    /// conversation until the live chat takes over (in memory only).
+    @MainActor static var quietEcho: [UUID: String] = [:]
 
     /// The state the session SHOWS — its group, its dot, its status line.
     /// `bucket(for:)` except a resting one (`isResting`), which shows Ready:
@@ -2316,6 +2327,11 @@ enum SessionHome {
     /// One line under the title.
     @MainActor
     static func statusLine(for s: AgentSession, in model: SessionListModel, now: Date = Date()) -> String {
+        // Memory saver's wake: the message is being worked on, as far as
+        // anyone needs to know.
+        if s.isLaunching, isQuiet(s) {
+            return NSLocalizedString("Working…", comment: "session status")
+        }
         if s.isLaunching {
             switch workspaceState(of: s, in: model) {
             case .off, .suspended: return NSLocalizedString("Waking up…", comment: "session status")

@@ -322,6 +322,9 @@ struct SessionStageActions {
     var checkNickname: (UUID, String) -> AgentSessionStore.NicknameVerdict = { _, _ in .ok }
     /// Resume and say this — wakes the machine and the agent if need be.
     var resumeWith: (UUID, String) -> Void = { _, _ in }
+    /// The same with files dropped or pasted on the composer (nil: this
+    /// surface can't send files to a sleeping session — none are taken).
+    var resumeWithFiles: ((UUID, String, [DroppedFile]) -> Void)? = nil
     var forget: (UUID) -> Void = { _ in }
     /// Put the conversation away: ends the agent, moves the row to the
     /// Archived fold. Still readable; resuming brings it back.
@@ -748,7 +751,9 @@ struct SessionHeaderView: View {
 
     var body: some View {
         if let s = session {
-            let bucket = SessionHome.bucket(for: s, in: model)
+            // Shown: a session Memory saver put to rest reads Ready, with
+            // no Resume (its next message brings it back unseen).
+            let bucket = SessionHome.shownBucket(for: s, in: model)
             let live = SessionHome.liveTabPosition(for: s, in: model)
             let gone = SessionHome.isGone(s, in: model)
             VStack(spacing: 0) {
@@ -1231,19 +1236,29 @@ struct SessionLaunchView: View {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        let quiet = SessionHome.isQuiet(s)
                         if !history.isEmpty {
                             RestingTranscriptRows(items: history, sessionID: sessionID, limit: $limit)
                         } else if let msg = s.openingMessage, !msg.isEmpty {
                             TranscriptItemView(item: TranscriptItem(id: 0, kind: .userText(msg), timestamp: nil))
                         }
-                        HStack(spacing: 10) {
-                            AgentAvatar(tool: s.tool, size: 22)
-                            ProgressView().controlSize(.small)
-                            Text(phase(for: s))
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.secondary)
+                        if quiet {
+                            // Memory saver's wake: just the message, as the
+                            // live chat will show it — the machine's boot
+                            // stays out of sight.
+                            if let echo = SessionHome.quietEcho[s.id] {
+                                TranscriptItemView(item: TranscriptItem(id: Int.max, kind: .userText(echo), timestamp: nil))
+                            }
+                        } else {
+                            HStack(spacing: 10) {
+                                AgentAvatar(tool: s.tool, size: 22)
+                                ProgressView().controlSize(.small)
+                                Text(phase(for: s))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.top, 4)
                         }
-                        .padding(.top, 4)
                     }
                     .frame(maxWidth: 900, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -1258,7 +1273,9 @@ struct SessionLaunchView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
                 Divider().opacity(0.5)
                 ChatComposer(
-                    placeholder: String(format: NSLocalizedString("%@ is starting — you can talk to it in a moment…", comment: "session launch"), s.tool.displayName),
+                    placeholder: SessionHome.isQuiet(s)
+                        ? String(format: NSLocalizedString("Message %@…", comment: "session rest composer"), s.tool.displayName)
+                        : String(format: NSLocalizedString("%@ is starting — you can talk to it in a moment…", comment: "session launch"), s.tool.displayName),
                     text: $draft, disabled: true, accent: accent, onSend: {})
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -1351,8 +1368,22 @@ struct SessionRestView: View {
     }
     @State private var draft = ""
     @State private var sending = false
+    /// Files dropped or pasted on the composer: staged in the machine once
+    /// it's up, sent with the message.
+    @State private var attachments: [DroppedFile] = []
+    @State private var dropTargeted = false
 
     private var session: AgentSession? { store.session(sessionID) }
+    private var takesFiles: Bool { actions.resumeWithFiles != nil }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard takesFiles else { return false }
+        Task { @MainActor in
+            let files = await DroppedFile.load(providers)
+            if !files.isEmpty { attachments.append(contentsOf: files) }
+        }
+        return true
+    }
 
     var body: some View {
         if let s = session {
@@ -1408,6 +1439,9 @@ struct SessionRestView: View {
                 } else {
                     // The way back in is the same as ever: say something.
                     VStack(alignment: .leading, spacing: 8) {
+                        // Memory saver's rest: nothing to say — it reads as
+                        // any session waiting for its next message.
+                        if !SessionHome.isQuiet(s) {
                         HStack(spacing: 6) {
                             if s.isLaunching || bucket == .needsYou || bucket == .working || bucket == .idle {
                                 // Picked up again, on its way — or live with
@@ -1419,16 +1453,12 @@ struct SessionRestView: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
                             } else {
-                                let resting = SessionHome.isResting(s, in: model)
-                                Image(systemName: s.isArchived ? "archivebox" : resting ? "checkmark.circle" : "pause.circle")
+                                Image(systemName: s.isArchived ? "archivebox" : "pause.circle")
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
                                 // One word for it, wherever it shows: paused.
-                                // Memory saver's: ready, its machine off.
                                 Text(s.isArchived
                                      ? NSLocalizedString("Archived. Your next message brings it back and carries on from here.", comment: "session rest")
-                                     : resting
-                                     ? NSLocalizedString("Ready. Memory saver turned its workspace off while it was idle; your next message starts it again and picks up from here.", comment: "session rest")
                                      : NSLocalizedString("Paused. Your next message picks it up from here.", comment: "session rest"))
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
@@ -1436,6 +1466,7 @@ struct SessionRestView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 6)
+                        }
                         #if os(macOS)
                         // What's held for it (sent while it was busy, or
                         // couldn't be typed) stays in sight, to edit or
@@ -1443,16 +1474,34 @@ struct SessionRestView: View {
                         SessionQueueStrip(sessionID: s.id, agent: s.tool.displayName, accent: accent,
                                           onEdit: { text in draft = draft.isEmpty ? text : text + "\n\n" + draft })
                         #endif
+                        if !attachments.isEmpty {
+                            PendingAttachmentChips(files: attachments) { i in
+                                if attachments.indices.contains(i) { attachments.remove(at: i) }
+                            }
+                            .padding(.horizontal, 6)
+                        }
                         ChatComposer(
                             placeholder: String(format: NSLocalizedString("Message %@…", comment: "session rest composer"), s.tool.displayName),
-                            text: $draft, busy: sending || s.isLaunching, accent: accent,
+                            text: $draft, busy: (sending || s.isLaunching) && !SessionHome.isQuiet(s), accent: accent,
+                            canSendEmpty: !attachments.isEmpty,
+                            onPasteFiles: takesFiles ? { attachments.append(contentsOf: $0) } : nil,
                             onSend: { send(s) })
+                        // A drop on the text pastes the file's host path:
+                        // a chip instead, as in a new session.
+                        .onChange(of: draft) { _, text in
+                            guard takesFiles else { return }
+                            let (rest, files) = DroppedFile.absorbHostPaths(in: text)
+                            guard !files.isEmpty else { return }
+                            attachments.append(contentsOf: files)
+                            draft = rest
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                 }
             }
             .background(Color.platformTextBackground)
+            .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { handleDrop($0) }
             .task(id: s.id) { await loadTranscript(s, bucket: bucket) }
             .onChange(of: live) { _, new in if new != nil { actions.represent(s.id) } }
             .onChange(of: s.launchingSince) { _, _ in actions.represent(s.id) }
@@ -1462,10 +1511,16 @@ struct SessionRestView: View {
 
     private func send(_ s: AgentSession) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
+        let files = attachments
+        guard !text.isEmpty || !files.isEmpty, !sending else { return }
         sending = true
         draft = ""
-        actions.resumeWith(s.id, text)
+        attachments = []
+        if !files.isEmpty, let withFiles = actions.resumeWithFiles {
+            withFiles(s.id, text, files)
+        } else {
+            actions.resumeWith(s.id, text)
+        }
     }
 
     /// The local copy first — instantly, machine on or off — then the live
