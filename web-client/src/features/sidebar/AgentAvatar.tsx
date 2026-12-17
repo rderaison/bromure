@@ -14,6 +14,7 @@ const STROKE: Record<string, { w: number; d: React.ReactNode }> = {
   grok: { w: 20, d: <><circle cx="128" cy="128" r="82" /><path d="M170 86 L92 164" /></> },
   hermes: { w: 20, d: <><path d="M36 122 L220 40 L172 218 L124 146 Z" /><path d="M124 146 L220 40" /></> },
   kimi: { w: 20, d: <path d="M128 46 A82 82 0 0 0 128 210 A52 82 0 0 1 128 46 Z" /> },
+  muse: { w: 20, d: <path d="M128 36 L148 108 L220 128 L148 148 L128 220 L108 148 L36 128 L108 108 Z" /> },
   omp: { w: 20, d: <><path d="M40 74 L96 74 L160 182 L216 182" /><path d="M150 74 L216 74" /></> },
   robot: { w: 12, d: <>
     <circle cx="128" cy="42" r="17" /><path d="M128 59v24" /><path d="M111 88h34" />
@@ -36,7 +37,7 @@ export function AgentGlyph({ tool, size = 13, color, style }: { tool: string; si
 }
 
 export const AGENT_TINT: Record<string, string> = {
-  claude: '#D97757', codex: '#2B2B2E', grok: '#4B5563', kimi: '#4F46E5', omp: '#0E9F6E', hermes: '#7C5CFF',
+  claude: '#D97757', codex: '#2B2B2E', grok: '#4B5563', kimi: '#4F46E5', omp: '#0E9F6E', hermes: '#7C5CFF', muse: '#0866FF',
 };
 
 export const STATUS_COLOR: Record<AgentStatus, string> = { working: 'var(--orange)', done: 'var(--green)', needsInput: 'var(--red)' };

@@ -153,6 +153,7 @@ export function kimiSessionIDInPath(path: string): string | null {
 
 /** Where the Hermes hook mirrors sessions (a shell word, $HOME-relative). */
 export const HERMES_TRANSCRIPT_ROOT = '$HOME/.hermes/bromure-transcripts';
+export const MUSE_TRANSCRIPT_ROOT = '$HOME/.bromure/muse-transcripts';
 
 /** RFC 3986 percent-encoding with an empty safe set (Grok's session-folder rule). */
 export function grokPercentEncode(s: string): string {
@@ -199,6 +200,16 @@ export function hermesFragment(since: number, varName: string): string {
   return "h1=$(printf %s \"$d\" | tr -c 'a-zA-Z0-9' '-'); "
     + "h2=$(printf %s \"$r\" | tr -c 'a-zA-Z0-9' '-'); "
     + varName + "=$(find \"" + HERMES_TRANSCRIPT_ROOT + "/$h1\" \"" + HERMES_TRANSCRIPT_ROOT + "/$h2\" "
+    + "-maxdepth 1 -name '*.jsonl' -newermt @" + findEpoch(since) + " "
+    + "2>/dev/null | sort -u | xargs -r ls -t 2>/dev/null | head -1); ";
+}
+
+/** Muse Code store fragment: newest transcript its hook mirrors (Claude's
+ *  shape), <root>/<enc cwd>/*.jsonl, into `varName`. */
+export function museFragment(since: number, varName: string): string {
+  return "m1=$(printf %s \"$d\" | tr -c 'a-zA-Z0-9' '-'); "
+    + "m2=$(printf %s \"$r\" | tr -c 'a-zA-Z0-9' '-'); "
+    + varName + "=$(find \"" + MUSE_TRANSCRIPT_ROOT + "/$m1\" \"" + MUSE_TRANSCRIPT_ROOT + "/$m2\" "
     + "-maxdepth 1 -name '*.jsonl' -newermt @" + findEpoch(since) + " "
     + "2>/dev/null | sort -u | xargs -r ls -t 2>/dev/null | head -1); ";
 }
@@ -301,6 +312,7 @@ export function locateBlock(path: string, since: number, agent: string | null | 
     case 'kimi': cmd += kimiFragment(since, 'f', kimiCreatedSince, kimiExclude); break;
     case 'omp': cmd += ompFragment(since, 'f'); break;
     case 'hermes': cmd += hermesFragment(since, 'f'); break;
+    case 'muse': cmd += museFragment(since, 'f'); break;
     default:
       cmd += claudeFragment(path, since, 'tc');
       cmd += codexFragment(since, 'tx');
@@ -308,7 +320,8 @@ export function locateBlock(path: string, since: number, agent: string | null | 
       cmd += kimiFragment(since, 'tk');
       cmd += ompFragment(since, 'to');
       cmd += hermesFragment(since, 'th');
-      cmd += "set --; for c in \"$tc\" \"$tx\" \"$tg\" \"$tk\" \"$to\" \"$th\"; do "
+      cmd += museFragment(since, 'tm');
+      cmd += "set --; for c in \"$tc\" \"$tx\" \"$tg\" \"$tk\" \"$to\" \"$th\" \"$tm\"; do "
         + "[ -n \"$c\" ] && set -- \"$@\" \"$c\"; done; "
         + "f=\"\"; [ $# -gt 0 ] && f=$(ls -t \"$@\" 2>/dev/null | head -1); ";
   }
@@ -697,7 +710,7 @@ export function isForeignConversation(path: string, agent: string | null | undef
 // MARK: - AgentPaneProbe
 
 /** Agent names as they show in a process's arguments (whole words). */
-export const AGENT_NAMES = 'claude|codex|kimi|grok|omp|hermes|aider|goose|opencode|gemini';
+export const AGENT_NAMES = 'claude|codex|kimi|grok|omp|hermes|muse|aider|goose|opencode|gemini';
 /** Process-args lines that are shells (by name or path). */
 export const SHELL_LINES = '^-?([^ ]*/)?(bash|sh|zsh|dash|fish|login|tmux)( |$)';
 

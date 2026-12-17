@@ -658,13 +658,13 @@ export function humanTool(name: string): string {
 const KNOWN = ['claude', 'codex', 'grok', 'kimi', 'omp'];
 
 function resolveAgent(text: string, agent?: string): string {
-  if (agent === 'hermes') return 'claude';
+  if (agent === 'hermes' || agent === 'muse') return 'claude';
   if (agent && KNOWN.includes(agent)) return agent;
   return sniffAgent(text);
 }
 
 /** Every transcript render: the parser for the agent that wrote the file
- *  (`hermes` mirrors Claude's format; unknown/absent agents are sniffed),
+ *  (`hermes` and `muse` mirror Claude's format; unknown/absent agents are sniffed),
  *  then stable ids. `cleared`: a Claude `/clear` started the chat over. */
 export function parseTranscript(text: string, agent?: string): { items: TranscriptItem[]; cleared: boolean } {
   let raw: Raw[];

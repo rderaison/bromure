@@ -199,13 +199,13 @@ export function restartRequiringChanges(old: Doc, now: Doc): boolean {
 }
 
 /** Profile.Tool display names (Profile.swift `displayName`). */
-export const TOOLS = ['claude', 'codex', 'grok', 'kimi', 'omp', 'hermes'] as const;
+export const TOOLS = ['claude', 'codex', 'grok', 'kimi', 'omp', 'hermes', 'muse'] as const;
 export type Tool = typeof TOOLS[number];
 export const TOOL_NAME: Record<Tool, string> = {
-  claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build', kimi: 'Kimi Code', omp: 'Oh My Pi', hermes: 'Hermes Agent',
+  claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build', kimi: 'Kimi Code', omp: 'Oh My Pi', hermes: 'Hermes Agent', muse: 'Muse Code',
 };
 export const TOOL_SYMBOL: Record<Tool, string> = {
-  claude: 'sparkles', codex: 'terminal.fill', grok: 'bolt.fill', kimi: 'moon.stars.fill', omp: 'option', hermes: 'paperplane',
+  claude: 'sparkles', codex: 'terminal.fill', grok: 'bolt.fill', kimi: 'moon.stars.fill', omp: 'option', hermes: 'paperplane', muse: 'sparkle',
 };
 
 export const PROFILE_COLORS = ['blue', 'red', 'green', 'orange', 'purple', 'pink', 'teal', 'gray'] as const;

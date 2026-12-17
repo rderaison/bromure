@@ -37,9 +37,9 @@ export interface CodingTask {
   [k: string]: unknown;
 }
 
-export const toolName = (t?: string) => ({ claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build', kimi: 'Kimi Code', omp: 'Oh My Pi', hermes: 'Hermes Agent' } as Record<string, string>)[t ?? ''] ?? (t || 'Claude Code');
+export const toolName = (t?: string) => ({ claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build', kimi: 'Kimi Code', omp: 'Oh My Pi', hermes: 'Hermes Agent', muse: 'Muse Code' } as Record<string, string>)[t ?? ''] ?? (t || 'Claude Code');
 export const authName = (a?: string) => ({ token: 'API token', subscription: 'Subscription (interactive login)', bedrock: 'Bedrock (AWS)', local: 'Local model' } as Record<string, string>)[a ?? ''] ?? (a || 'API token');
-export const reliableDone = (t?: string) => ['claude', 'kimi', 'codex', 'grok'].includes(t ?? 'claude');
+export const reliableDone = (t?: string) => ['claude', 'kimi', 'codex', 'grok', 'muse'].includes(t ?? 'claude');
 
 const ms = (d?: string) => (d ? Date.parse(d) : NaN);
 export const tasksOf = (s?: RemoteState | null): CodingTask[] => (s?.tasks?.tasks ?? []) as CodingTask[];

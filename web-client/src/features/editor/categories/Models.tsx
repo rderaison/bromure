@@ -10,12 +10,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { probeCustomServer } from './probeServer';
 import { Button, Popover, Segmented, Spinner, cx, useMenu, type MenuItem } from '../../../ui/kit';
 import { SF } from '../../../ui/icons';
+import { hostHasAgent, hostHasProvider } from '../../../core/remote/supports';
 import { useEditor } from '../ctx';
 import type { EditorCtxValue } from '../ctx';
 import {
   AGENTS, AGENT_NAME, AskSheet, CLOUD_PROVIDERS, Check, FIT_BADGE, NATIVE_AGENT, NATIVE_PROVIDER, PROVIDER_NAME, REDACTED,
-  SUPPORTS_SUBSCRIPTION, TIER_HINT, TIER_NAME, canRoute, credential, decodeOverride, decodeSettings, defaultNativeProvider,
-  displayName, encodeOverride, encodeSettings, isUsable, ramFit, relative, resolved as resolveOverride, sameSource, sourceOf,
+  SUPPORTS_SUBSCRIPTION, TIER_HINT, TIER_NAME, canRoute, canRun, credential, decodeOverride, decodeSettings, defaultNativeProvider,
+  displayName, encodeOverride, encodeSettings, isUsable, ramFit, relative, runsOtherProviders, resolved as resolveOverride, sameSource, sourceOf,
   subFor, useLocalModels, useSignIn, useSubscriptions, wireSource,
   type Agent, type Ask, type Cred, type Override, type Provider, type Ref, type Settings, type Source, type Tier,
 } from './ModelsShared';
@@ -104,7 +105,7 @@ const sid = (s: SourceID) => s.kind === 'provider' ? `p.${s.p}` : s.kind;
 const SUGGESTIONS: Record<Provider, Record<Tier, string[]> | string[]> = {
   anthropic: { large: ['claude-opus-5', 'claude-fable-5-1', 'claude-opus-4-8', 'claude-sonnet-5'], medium: ['claude-sonnet-5', 'claude-sonnet-4-6', 'claude-opus-5'], small: ['claude-haiku-4-5-20251001', 'claude-sonnet-5'] },
   openai: ['gpt-5.5', 'gpt-5.2', 'gpt-5', 'gpt-4o'], xai: ['grok-4', 'grok-4-fast', 'grok-3'], zai: ['glm-5.3', 'glm-5.3-flash', 'glm-4.6'],
-  moonshot: ['kimi-k2.5', 'kimi-k2', 'kimi-k2-turbo-preview'], nous: ['anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5', 'openai/gpt-5.5'],
+  moonshot: ['kimi-k2.5', 'kimi-k2', 'kimi-k2-turbo-preview'], meta: ['muse-spark-1.3', 'muse-spark-1.2'], nous: ['anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5', 'openai/gpt-5.5'],
   openrouter: ['anthropic/claude-sonnet-4.6', 'openai/gpt-5.2'],
   bedrock: { large: ['us.anthropic.claude-opus-4-8', 'us.anthropic.claude-sonnet-4-6'], medium: ['us.anthropic.claude-sonnet-4-6', 'openai.gpt-oss-120b-1:0'], small: ['us.anthropic.claude-haiku-4-5-20251001-v1:0', 'openai.gpt-oss-20b-1:0'] },
   custom: [],
@@ -156,7 +157,10 @@ export function ModelsBoard({ ctx, settings, onChange, layer }: {
     if (savedAt(p) && status(p) !== 'excluded') return { provider: p, useSubscription: true };
     return undefined;
   };
-  const usableProviders = CLOUD_PROVIDERS.filter(p => isUsable(effCred(p)));
+  // Only what this host knows (supports.ts).
+  const providers = CLOUD_PROVIDERS.filter(p => hostHasProvider(ctx.host.state, p));
+  const agents = AGENTS.filter(a => hostHasAgent(ctx.host.state, a));
+  const usableProviders = providers.filter(p => isUsable(effCred(p)));
   const providerAllowed = (p: Provider, agent: Agent | null) => {
     const c = effCred(p); if (!c || !isUsable(c)) return false;
     if (agent && !canRoute(p, agent, defaultNativeProvider(agent))) return false;
@@ -201,19 +205,21 @@ export function ModelsBoard({ ctx, settings, onChange, layer }: {
       for (const id of modelOptions(p, tier)) items.push({ label: id, action: () => assign(agent, tier, { kind: 'provider', p }, id) });
       items.push({ label: 'Custom id…', action: () => customID(agent, tier, { kind: 'provider', p }) });
     }
-    if (res.localServer) {
+    const server = runsOtherProviders(agent) ? res.localServer : null;
+    const installed = runsOtherProviders(agent) ? local.installed : [];
+    if (server) {
       if (items.length) items.push({ separator: true });
       items.push({ header: 'Custom server' });
       if (!serverModels.length) items.push({ label: 'Test the connection to list models', disabled: true });
       for (const id of serverModels) items.push({ label: id, action: () => assign(agent, tier, { kind: 'localServer' }, id) });
       items.push({ label: 'Custom id…', action: () => customID(agent, tier, { kind: 'localServer' }) });
     }
-    if (local.installed.length) {
+    if (installed.length) {
       if (items.length) items.push({ separator: true });
       items.push({ header: 'On-device' });
-      for (const m of local.installed) items.push({ label: displayName(m), action: () => assign(agent, tier, { kind: 'localRun', id: m.id }, m.id) });
+      for (const m of installed) items.push({ label: displayName(m), action: () => assign(agent, tier, { kind: 'localRun', id: m.id }, m.id) });
     }
-    if (!allowed.length && !res.localServer && !local.installed.length) {
+    if (!allowed.length && !server && !installed.length) {
       const msg = !usableProviders.length ? 'Configure a provider first'
         : agent && usableProviders.some(p => effCred(p)?.useSubscription !== true) ? `No configured provider can power ${AGENT_NAME[agent]}`
         : 'A subscription can only power its own agent';
@@ -237,6 +243,7 @@ export function ModelsBoard({ ctx, settings, onChange, layer }: {
       const s = sourceOf(eff);
       if (s.kind === 'provider' && !canRoute(s.p, agent, defaultNativeProvider(agent)))
         unroutable = `${AGENT_NAME[agent]} can’t use ${PROVIDER_NAME[s.p]} models, so it runs on its own provider instead. Pick another model.`;
+      else if (!canRun(agent, s)) unroutable = `${AGENT_NAME[agent]} runs only ${PROVIDER_NAME[defaultNativeProvider(agent)]} models, so it runs its own default instead.`;
     }
     const color = unroutable ? DOT.orange : eff ? srcColor(sourceOf(eff)) : undefined;
     const ctxRef = ex && takesContextWindow(sourceOf(ex)) ? ex : null;
@@ -300,7 +307,7 @@ export function ModelsBoard({ ctx, settings, onChange, layer }: {
   };
 
   // ── sources ──
-  const sources: SourceID[] = [...CLOUD_PROVIDERS.map(p => ({ kind: 'provider' as const, p })), { kind: 'customServer' }, { kind: 'onDevice' }];
+  const sources: SourceID[] = [...providers.map(p => ({ kind: 'provider' as const, p })), { kind: 'customServer' }, { kind: 'onDevice' }];
   const sourceName = (s: SourceID) => s.kind === 'provider' ? PROVIDER_NAME[s.p] : s.kind === 'customServer' ? 'Custom server' : 'On-device';
   const sourceSubtitle = (s: SourceID): string | null => {
     if (s.kind === 'provider') {
@@ -518,7 +525,7 @@ export function ModelsBoard({ ctx, settings, onChange, layer }: {
           <div className="mdl-gb">
             {agentRow(null)}
             <div className="mdl-rule" />
-            {AGENTS.map((a, i) => <React.Fragment key={a}>{agentRow(a)}{i < AGENTS.length - 1 && <div className="mdl-rule" />}</React.Fragment>)}
+            {agents.map((a, i) => <React.Fragment key={a}>{agentRow(a)}{i < agents.length - 1 && <div className="mdl-rule" />}</React.Fragment>)}
           </div>
         </div>
       </div>

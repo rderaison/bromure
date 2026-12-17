@@ -161,7 +161,7 @@ export function liveTabPosition(s: AgentSession, m: ListModel): number | undefin
   return i >= 0 ? i : undefined;
 }
 
-const KNOWN_AGENTS = ['claude', 'codex', 'grok', 'kimi', 'omp', 'hermes', 'aider', 'goose', 'amp', 'opencode', 'gemini', 'cursor'];
+const KNOWN_AGENTS = ['claude', 'codex', 'grok', 'kimi', 'omp', 'hermes', 'muse', 'aider', 'goose', 'amp', 'opencode', 'gemini', 'cursor'];
 const AGENT_ALIASES: Record<string, string> = { 'kimi-code': 'kimi', 'kimi-co': 'kimi' };
 
 /** BromureIcons.agentKind(forLabel:) */

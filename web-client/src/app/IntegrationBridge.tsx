@@ -11,10 +11,11 @@ import { showSheet, showAlert, RoomNameSheet } from '../features/sidebar/Dialogs
 import { NewBranchSheet } from '../features/stage/Sheets';
 import { Button, PopUp, TextField } from '../ui/kit';
 import { seg } from '../core/remote/host';
+import { hostHasAgent } from '../core/remote/supports';
 import { hasBrowser, toggleBrowser } from '../features/browser/browserWindow';
 import { composing } from '../ui/keys';
 
-const TOOLS = ['claude', 'codex', 'kimi', 'grok', 'omp', 'hermes'];
+const TOOLS = ['claude', 'codex', 'kimi', 'grok', 'omp', 'hermes', 'muse'];
 /** AgentSession.worktreeSlug: diacritics folded, ASCII alnum, dash runs, ≤40. */
 const slug = (s: string) => s.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase()
   .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/^-+|-+$/g, '') || 'worktree';
@@ -73,7 +74,7 @@ export function IntegrationBridge() {
           const s = st?.agentSessions?.find(x => x.profileID === pid && x.windowIndex === d.index && !x.deletedAt && !x.endedAt);
           if (s) { openSurface('new-branch', { sessionID: s.id }); break; }
           if (!tab?.cwd) break;
-          showSheet(380, close => <NewWorktreeSheet close={close} tool={toolOf(pid)} onCreate={(n, t, p) =>
+          showSheet(380, close => <NewWorktreeSheet close={close} tool={toolOf(pid)} tools={TOOLS.filter(t => hostHasAgent(st, t))} onCreate={(n, t, p) =>
             worktree(pid, 'create', [tab.cwd, slug(n), `${n} (${t})`, t, p])} />);
           break;
         }
@@ -112,8 +113,8 @@ export function IntegrationBridge() {
   return null;
 }
 
-function NewWorktreeSheet({ close, tool, onCreate }: { close: () => void; tool: string; onCreate: (name: string, tool: string, prompt: string) => void }) {
-  const [name, setName] = useState(''), [t, setT] = useState(TOOLS.includes(tool) ? tool : 'claude'), [prompt, setPrompt] = useState('');
+function NewWorktreeSheet({ close, tool, tools, onCreate }: { close: () => void; tool: string; tools: string[]; onCreate: (name: string, tool: string, prompt: string) => void }) {
+  const [name, setName] = useState(''), [t, setT] = useState(tools.includes(tool) ? tool : 'claude'), [prompt, setPrompt] = useState('');
   const ok = !!name.trim();
   return (
     <div className="sb-namesheet">
@@ -122,7 +123,7 @@ function NewWorktreeSheet({ close, tool, onCreate }: { close: () => void; tool: 
         <div className="sb-namesheet-sub">Creates a git worktree branched from this tab's current commit and opens a nested agent in it.</div>
       </div>
       <TextField autoFocus value={name} placeholder="Task name (e.g. Website refactoring)" onChange={e => setName(e.target.value)} />
-      <PopUp bordered value={t} options={TOOLS.map(v => ({ value: v, label: v }))} onChange={setT} />
+      <PopUp bordered value={t} options={tools.map(v => ({ value: v, label: v }))} onChange={setT} />
       <TextField value={prompt} placeholder="Initial prompt (optional)" onChange={e => setPrompt(e.target.value)}
                  onKeyDown={e => { if (e.key === 'Enter' && !composing(e) && ok) { onCreate(name.trim(), t, prompt.trim()); close(); } }} />
       <div className="sb-namesheet-buttons">

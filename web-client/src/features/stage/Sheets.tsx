@@ -8,7 +8,7 @@ import { SF } from '../../ui/icons';
 import { useHostCtx } from '../../app/hostContext';
 import type { AgentSession } from '../../core/remote/types';
 import { seg } from '../../core/remote/host';
-import { AGENTS } from '../newsession/agents';
+import { agentsFor } from '../newsession/agents';
 import { prettyGuestPath } from './sessionState';
 
 export function NewBranchSheet({ s, close }: { s: AgentSession; close: () => void }) {
@@ -50,7 +50,7 @@ export function NewBranchSheet({ s, close }: { s: AgentSession; close: () => voi
         </div>
         <div className="chat-vstack" style={{ gap: 6 }}>
           <span className="stage-sheet-label">Agent</span>
-          <PopUp bordered value={tool} options={AGENTS.map(a => ({ value: a.id as string, label: a.displayName }))} onChange={setTool} />
+          <PopUp bordered value={tool} options={agentsFor(host.state).map(a => ({ value: a.id as string, label: a.displayName }))} onChange={setTool} />
         </div>
       </div>
       <Checkbox checked={initGit} onChange={setInitGit}>If it isn't a git repository, make it one</Checkbox>

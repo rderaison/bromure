@@ -1,6 +1,8 @@
 // The coding agents a session can run (Profile.Tool). Avatars: sidebar/AgentAvatar.
 
-export type ToolID = 'claude' | 'codex' | 'grok' | 'kimi' | 'omp' | 'hermes';
+import { hostHasAgent } from '../../core/remote/supports';
+
+export type ToolID = 'claude' | 'codex' | 'grok' | 'kimi' | 'omp' | 'hermes' | 'muse';
 
 export interface AgentKind {
   id: ToolID;
@@ -19,7 +21,11 @@ export const AGENTS: AgentKind[] = [
   { id: 'kimi', displayName: 'Kimi Code', tint: '#4F46E5', needsModelToStart: false, switchesProvider: false },
   { id: 'omp', displayName: 'Oh My Pi', tint: '#0E9F6E', needsModelToStart: false, switchesProvider: true },
   { id: 'hermes', displayName: 'Hermes Agent', tint: '#7C5CFF', needsModelToStart: true, switchesProvider: true },
+  { id: 'muse', displayName: 'Muse Code', tint: '#0866FF', needsModelToStart: false, switchesProvider: false },
 ];
+
+/** The agents this host can run. */
+export const agentsFor = (s: Parameters<typeof hostHasAgent>[0]) => AGENTS.filter(a => hostHasAgent(s, a.id));
 
 export function agentKind(tool: string | undefined): AgentKind {
   return AGENTS.find(a => a.id === tool) ?? { ...AGENTS[0], id: (tool ?? 'claude') as ToolID, displayName: tool ?? 'Agent' };

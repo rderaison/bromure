@@ -190,6 +190,7 @@ function toolHosts(t: string): string[] {
     case 'codex': return ['openai.com'];
     case 'grok': return ['x.ai'];
     case 'kimi': return ['moonshot.ai', 'kimi.ai', 'kimi.com'];
+    case 'muse': return ['api.meta.ai'];
     default: return ['anthropic.com', 'openai.com', 'x.ai', 'z.ai'];
   }
 }

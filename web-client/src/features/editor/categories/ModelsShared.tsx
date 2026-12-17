@@ -17,29 +17,32 @@ import { composing } from '../../../ui/keys';
 
 // ── providers / agents / tiers ──────────────────────────────────────────
 
-export const PROVIDERS = ['anthropic', 'openai', 'xai', 'zai', 'moonshot', 'bedrock', 'openrouter', 'custom', 'nous'] as const;
+export const PROVIDERS = ['anthropic', 'openai', 'xai', 'zai', 'moonshot', 'bedrock', 'openrouter', 'custom', 'nous', 'meta'] as const;
 export type Provider = typeof PROVIDERS[number];
 export const PROVIDER_NAME: Record<Provider, string> = {
   anthropic: 'Anthropic (Claude)', openai: 'OpenAI', xai: 'xAI (Grok)', zai: 'z.ai (GLM)', moonshot: 'Moonshot (Kimi)',
-  bedrock: 'Amazon Bedrock', openrouter: 'OpenRouter', custom: 'Custom (OpenAI-compatible)', nous: 'Nous Portal',
+  bedrock: 'Amazon Bedrock', openrouter: 'OpenRouter', custom: 'Custom (OpenAI-compatible)', nous: 'Nous Portal', meta: 'Meta (Muse)',
 };
 /** Custom is a UI concept (the custom server), not a listed cloud provider. */
 export const CLOUD_PROVIDERS = PROVIDERS.filter(p => p !== 'custom');
 export const SUPPORTS_SUBSCRIPTION = new Set<Provider>(['anthropic', 'openai', 'xai', 'moonshot', 'nous']);
-const OPENAI_COMPATIBLE = new Set<Provider>(['openrouter', 'xai', 'moonshot']);
+const OPENAI_COMPATIBLE = new Set<Provider>(['openrouter', 'xai', 'moonshot', 'meta']);
 const ANTHROPIC_GATEWAY = new Set<Provider>(['openrouter', 'zai']);
 const OMP_PROVIDERS = new Set<Provider>(['anthropic', 'openai', 'xai', 'zai', 'custom', 'nous']);
 
-export const AGENTS = ['claude', 'codex', 'grok', 'kimi', 'omp', 'hermes'] as const;
+export const AGENTS = ['claude', 'codex', 'grok', 'kimi', 'omp', 'hermes', 'muse'] as const;
 export type Agent = typeof AGENTS[number];
-export const AGENT_NAME: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', kimi: 'Kimi', omp: 'omp', hermes: 'Hermes' };
-export const NATIVE_PROVIDER: Partial<Record<Agent, Provider>> = { claude: 'anthropic', codex: 'openai', grok: 'xai', kimi: 'moonshot' };
+export const AGENT_NAME: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', kimi: 'Kimi', omp: 'omp', hermes: 'Hermes', muse: 'Muse' };
+/** ModelAgent.runsOtherProviders: Muse Code runs Meta's models on Meta's API only. */
+export const runsOtherProviders = (a: Agent | null) => a !== 'muse';
+export const NATIVE_PROVIDER: Partial<Record<Agent, Provider>> = { claude: 'anthropic', codex: 'openai', grok: 'xai', kimi: 'moonshot', muse: 'meta' };
 export const defaultNativeProvider = (a: Agent): Provider => NATIVE_PROVIDER[a] ?? 'anthropic';
-export const NATIVE_AGENT: Partial<Record<Provider, Agent>> = { anthropic: 'claude', bedrock: 'claude', openai: 'codex', xai: 'grok', moonshot: 'kimi', nous: 'hermes' };
+export const NATIVE_AGENT: Partial<Record<Provider, Agent>> = { anthropic: 'claude', bedrock: 'claude', openai: 'codex', xai: 'grok', moonshot: 'kimi', nous: 'hermes', meta: 'muse' };
 
 /** ModelProvider.canRoute(agent, native:) */
 export function canRoute(p: Provider, agent: Agent, native: Provider): boolean {
   if (p === 'nous') return agent === 'hermes';
+  if (!runsOtherProviders(agent)) return p === native;
   if (p === native || p === 'bedrock') return true;
   if ((agent === 'omp' || agent === 'hermes') && OMP_PROVIDERS.has(p)) return true;
   return agent === 'claude' ? ANTHROPIC_GATEWAY.has(p) : OPENAI_COMPATIBLE.has(p);
@@ -115,6 +118,17 @@ export function isUsable(c?: Cred | null): boolean {
   return c.provider === 'custom' && !!(c.baseURL ?? '').trim();
 }
 export const refFor = (s: Settings, agent: Agent, tier: Tier) => s.agentTiers[agent]?.[tier] ?? s.tiers[tier];
+
+/** Profile.modelRef(for:in:): the model an agent runs on. One tied to its own
+ *  provider ignores any other it would inherit and runs its own default. */
+export function modelRef(s: Settings, agent: Agent): Ref | undefined {
+  const ref = refFor(s, agent, 'medium') ?? refFor(s, agent, 'large') ?? refFor(s, agent, 'small');
+  return ref && canRun(agent, sourceOf(ref)) ? ref : undefined;
+}
+/** Whether `agent` can be pointed at `s` at all (a custom server or an
+ *  on-device model powers every agent but Muse). */
+export const canRun = (agent: Agent, s: Source): boolean =>
+  runsOtherProviders(agent) || (s.kind === 'provider' && s.p === defaultNativeProvider(agent));
 
 export interface Override { inheritsGlobal: boolean; settings: Settings; excludedProviders: Provider[] }
 export function decodeOverride(raw: any): Override | null {

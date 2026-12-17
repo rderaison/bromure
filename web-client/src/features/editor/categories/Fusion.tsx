@@ -9,16 +9,17 @@ import { PopUp } from '../../../ui/kit';
 import { SF } from '../../../ui/icons';
 import { useEditor, type EditorCtxValue } from '../ctx';
 import { TOOL_SYMBOL, val, type Tool } from '../model';
+import { hostHasAgent } from '../../../core/remote/supports';
 import { BetaBadge } from '../ui';
 import {
-  Check, NATIVE_PROVIDER, credential, effectiveSettings, isRedactedSecret, isUsable, refFor, sourceOf,
+  Check, NATIVE_PROVIDER, credential, effectiveSettings, isRedactedSecret, isUsable, modelRef, sourceOf,
   subscribedProviders, useLocalModels, useSubscriptions, displayName, type Agent, type Provider, type Settings,
 } from './ModelsShared';
 
-const LEGS: Tool[] = ['claude', 'codex', 'grok', 'kimi', 'omp'];
+const LEGS: Tool[] = ['claude', 'codex', 'grok', 'kimi', 'omp', 'muse'];
 const BACKEND_LABEL: Record<Tool, string> = {
   claude: 'Claude Code (Anthropic) — your session', codex: 'Codex (OpenAI)', grok: 'Grok (xAI)',
-  kimi: 'Kimi Code (Moonshot AI)', omp: 'Oh My Pi', hermes: 'Hermes Agent',
+  kimi: 'Kimi Code (Moonshot AI)', omp: 'Oh My Pi', hermes: 'Hermes Agent', muse: 'Muse Code (Meta)',
 };
 const FUSION_OMP = new Set<Provider>(['anthropic', 'openai', 'xai']);
 const SUPPORTS_SUB = new Set<Provider>(['anthropic', 'openai', 'xai', 'moonshot', 'nous']);
@@ -30,7 +31,7 @@ function storedSpec(doc: any, t: Tool): { authMode: string; apiKey?: string; omp
 }
 
 /** Profile.hasUsableCredential(for:) on the overlaid (effective) profile. */
-function legUsable(doc: any, t: Tool, s: Settings, subscribed: Set<Provider>): boolean {
+export function legUsable(doc: any, t: Tool, s: Settings, subscribed: Set<Provider>): boolean {
   if (t === 'hermes') return false;
   const hasProviders = s.providers.some(isUsable);
   const hasTiers = Object.keys(s.tiers).length > 0 || Object.values(s.agentTiers).some(x => x && Object.keys(x).length);
@@ -39,7 +40,7 @@ function legUsable(doc: any, t: Tool, s: Settings, subscribed: Set<Provider>): b
     // overlaidWithGlobalModels: every agent is enabled for the launch copy.
     spec = spec ? { ...spec } : { authMode: 'token' };
     const agent = t as Agent;
-    const ref = refFor(s, agent, 'medium') ?? refFor(s, agent, 'large') ?? refFor(s, agent, 'small');
+    const ref = modelRef(s, agent);
     if (ref) {
       const src = sourceOf(ref);
       if (src.kind !== 'provider') return false;                 // local → not a cloud leg
@@ -55,7 +56,7 @@ function legUsable(doc: any, t: Tool, s: Settings, subscribed: Set<Provider>): b
   if (!spec) return false;
   switch (spec.authMode) {
     case 'token': return (t !== 'omp' || FUSION_OMP.has((spec.ompProvider as Provider) ?? 'anthropic')) && !!(spec.apiKey ?? '').trim();
-    case 'subscription': return t !== 'omp';
+    case 'subscription': return t !== 'omp' && t !== 'muse';   // Muse: by API key only
     case 'bedrock': return t === 'claude' && isUsable(credential(s, 'bedrock'));
     default: return false;
   }
@@ -68,7 +69,8 @@ export function FusionPane() {
   const local = useLocalModels(host);
   const settings = effectiveSettings(ctx);
   const subscribed = subscribedProviders(subs);
-  const usable = LEGS.filter(t => legUsable(doc, t, settings, subscribed));
+  const offered = LEGS.filter(t => hostHasAgent(host.state, t));
+  const usable = offered.filter(t => legUsable(doc, t, settings, subscribed));
   const legs: Tool[] = val(doc, 'fusionLegs');
   const localLeg: string | undefined = doc.fusionLocalLeg ?? undefined;
   const externalEngine = !!(doc.localEngineURL ?? '').trim();
@@ -95,7 +97,7 @@ export function FusionPane() {
       <div className="fu-rule" />
       <div className="fu-sub">Models to fuse</div>
       <div className="mdl-caption">Your Claude Code session is always one of the fused models; pick the others.</div>
-      {LEGS.map(t => {
+      {offered.map(t => {
         const ok = usable.includes(t);
         return (
           <Check key={t} disabled={!ok} checked={ok && legs.includes(t)} className="fu-leg"

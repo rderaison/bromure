@@ -10,7 +10,8 @@ import { useHostCtx } from '../../app/hostContext';
 import { useRemote } from '../../app/store';
 import { isMac } from '../../platform';
 import type { RemoteState, Workspace } from '../../core/remote/types';
-import { AGENTS, agentKind, type ToolID } from './agents';
+import { hostHasAgent } from '../../core/remote/supports';
+import { agentsFor, agentKind, type ToolID } from './agents';
 import { AgentAvatar } from '../sidebar/AgentAvatar';
 import { isSwitchboard, isDeleted } from '../sidebar/model';
 
@@ -129,7 +130,10 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
   useEffect(() => { if (!profileID && initialPID) setProfileID(initialPID); }, [initialPID, profileID]);
   const profile = profiles.find(p => p.id === profileID);
   const rememberedTool = (pid: string) => pref.get(`${LAST_TOOL}.${pid}`);
-  const [tool, setTool] = useState<string>(() => rememberedTool(initialPID) ?? profiles.find(p => p.id === initialPID)?.tool ?? pref.get(LAST_TOOL) ?? 'claude');
+  const agents = agentsFor(st);
+  const [pickedTool, setTool] = useState<string>(() => rememberedTool(initialPID) ?? profiles.find(p => p.id === initialPID)?.tool ?? pref.get(LAST_TOOL) ?? 'claude');
+  // An agent last used on another host that this one can't run.
+  const tool = hostHasAgent(st, pickedTool) ? pickedTool : 'claude';
   const pickProfile = (pid: string) => {
     setProfileID(pid);
     const t = rememberedTool(pid) ?? profiles.find(p => p.id === pid)?.tool;
@@ -158,7 +162,7 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
   useEffect(() => { if (instructionsID && presets && !presets.some(p => p.id === instructionsID)) setInstructionsID(null); }, [presets, instructionsID]);
 
   const configured: string[] = profile
-    ? (profile.readyTools ? profile.readyTools.map(t => t.tool) : AGENTS.map(a => a.id))
+    ? (profile.readyTools ? profile.readyTools.map(t => t.tool) : agents.map(a => a.id))
     : [];
   const agentNeedsModel = agentKind(tool).needsModelToStart && !!profile && !configured.includes(tool);
 
@@ -373,7 +377,7 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
       {popover?.which === 'agent' && (
         <Popover anchor={popover.anchor} onClose={() => setPopover(null)} width={300}>
           <div className="ns-pop-list">
-            {AGENTS.map(a => {
+            {agents.map(a => {
               const isConfigured = configured.includes(a.id);
               const blocked = !isConfigured && a.needsModelToStart;
               const sel = a.id === tool;

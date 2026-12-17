@@ -45,4 +45,4 @@ export interface TranscriptItem {
   timestamp?: number;
 }
 
-export type AgentKind = 'claude' | 'codex' | 'grok' | 'kimi' | 'omp' | 'hermes' | string;
+export type AgentKind = 'claude' | 'codex' | 'grok' | 'kimi' | 'omp' | 'hermes' | 'muse' | string;

@@ -15,7 +15,7 @@ import { actions } from './actions';
 import { composing } from '../../ui/keys';
 
 const TOOL_NAMES: Record<string, string> = {
-  claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build', kimi: 'Kimi Code', omp: 'Oh My Pi', hermes: 'Hermes Agent',
+  claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build', kimi: 'Kimi Code', omp: 'Oh My Pi', hermes: 'Hermes Agent', muse: 'Muse Code',
 };
 const AUTH_NAMES: Record<string, string> = {
   token: 'API token', subscription: 'Subscription (interactive login)', bedrock: 'Bedrock (AWS)', local: 'Local model',

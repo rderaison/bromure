@@ -550,6 +550,7 @@ function providerGroups(doc: Record<string, any>) {
   const DOMAINS: Record<string, string[]> = {
     claude: ['anthropic.com', 'claude.ai', 'claude.com'], codex: ['openai.com', 'chatgpt.com'], grok: ['x.ai'],
     kimi: ['kimi.ai', 'kimi.com', 'moonshot.ai', 'moonshot.cn'], omp: [], hermes: ['nousresearch.com'],
+    muse: ['meta.ai', 'auth.meta.com', 'lookaside.facebook.com'],
   };
   const groups: { name: string; endpoints: string[] }[] = [];
   for (const t of tools) if (t?.tool && t.authMode !== 'local') groups.push({ name: t.tool, endpoints: (DOMAINS[t.tool] ?? []).flatMap(dom) });

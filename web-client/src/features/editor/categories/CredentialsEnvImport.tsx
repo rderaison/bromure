@@ -9,6 +9,7 @@ import { SF } from '../../../ui/icons';
 import { TOOL_NAME, val, type Doc, type Tool } from '../model';
 import type { EditorCtxValue } from '../ctx';
 import { Caption, Field, Toggle } from '../ui';
+import { hostHasProvider } from '../../../core/remote/supports';
 import { arr, newManualToken } from './CredentialsEditors';
 import { awsUsable, gitUsable, opReference, twilioUsable, uuid } from './CredentialsModel';
 
@@ -22,6 +23,7 @@ function slotFor(name: string): Slot | null {
     case 'OPENAI_API_KEY': return { k: 'toolKey', tool: 'codex' };
     case 'XAI_API_KEY': return { k: 'toolKey', tool: 'grok' };
     case 'MOONSHOT_API_KEY': case 'KIMI_API_KEY': return { k: 'toolKey', tool: 'kimi' };
+    case 'META_API_KEY': return { k: 'toolKey', tool: 'muse' };
     case 'GH_TOKEN': case 'GITHUB_TOKEN': return { k: 'gitToken', host: 'github.com' };
     case 'GITLAB_TOKEN': case 'GLAB_TOKEN': return { k: 'gitToken', host: 'gitlab.com' };
     case 'DIGITALOCEAN_ACCESS_TOKEN': case 'DIGITALOCEAN_TOKEN': case 'DO_TOKEN': return { k: 'digitalOcean' };
@@ -106,7 +108,7 @@ function agentSettings(ctx: EditorCtxValue): Doc {
   for (const own of o.settings?.providers ?? []) { out.providers = out.providers.filter((p: Doc) => p.provider !== own.provider); out.providers.push(own); }
   return out;
 }
-const NATIVE: Record<Tool, string> = { claude: 'anthropic', codex: 'openai', grok: 'xai', kimi: 'moonshot', omp: 'anthropic', hermes: 'anthropic' };
+const NATIVE: Record<Tool, string> = { claude: 'anthropic', codex: 'openai', grok: 'xai', kimi: 'moonshot', omp: 'anthropic', hermes: 'anthropic', muse: 'meta' };
 
 function slotConfigured(ctx: EditorCtxValue, s: Slot): boolean {
   const d = ctx.doc;
@@ -129,7 +131,9 @@ export function importEnvText(ctx: EditorCtxValue, text: string, fileName: strin
   const vars = parseEnv(text).filter(v => v.value !== '');
   const recognized: RecognizedRow[] = [], unrecognized: UnrecognizedRow[] = [];
   for (const v of vars) {
-    const s = slotFor(v.name);
+    let s = slotFor(v.name);
+    // A provider this host doesn't know can't hold the key: it's a variable like any other.
+    if (s?.k === 'toolKey' && !hostHasProvider(ctx.host.state, NATIVE[s.tool])) s = null;
     if (s) {
       const already = slotConfigured(ctx, s);
       recognized.push({ key: uuid(), slot: s, name: v.name, value: v.value, include: !already,

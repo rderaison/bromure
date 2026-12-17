@@ -43,7 +43,7 @@ import './sidebar.css';
 export { StagePlaceholder } from './StagePlaceholder';
 
 const DRAG_TYPE = 'application/x-bromure-session';
-const AGENT_GLYPHS = ['claude', 'codex', 'grok', 'kimi', 'omp', 'hermes'];
+const AGENT_GLYPHS = ['claude', 'codex', 'grok', 'kimi', 'omp', 'hermes', 'muse'];
 
 /** Re-render every 30 s so "now" / "3m" stay true. */
 function useNow(ms = 30_000) {
