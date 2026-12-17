@@ -27,6 +27,14 @@ enum MemorySaver {
         let v = UserDefaults.standard.double(forKey: "memorySaver.idleSeconds")
         return v >= 10 ? v : 30
     }
+    /// A reading as a whole number for a log line or a busy reason, never
+    /// trapping (Int(_:) does on a non-finite or huge Double; the guest
+    /// feeds these).
+    static func whole(_ d: Double) -> String {
+        guard d.isFinite else { return "?" }
+        return String(Int(max(-1e15, min(1e15, d))))
+    }
+
     /// How often each running workspace is looked at.
     static let checkEvery: TimeInterval = 10
     /// Guest CPU (all cores, %) at or above which the workspace is busy. An

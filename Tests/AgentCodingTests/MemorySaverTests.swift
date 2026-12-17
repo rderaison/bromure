@@ -169,6 +169,20 @@ struct MemorySaverTests {
         #expect(t.lastInput("A") != nil && t.lastInput("B") == nil)
     }
 
+    @Test("Guest numbers never trap: vitals are bounded, log lines clamp (CWE-681)")
+    func guestNumbers() {
+        #expect(GuestOutboxReports.vitalsNumber("1e30", in: GuestOutboxReports.percentRange) == 0)
+        #expect(GuestOutboxReports.vitalsNumber("nan", in: GuestOutboxReports.percentRange) == 0)
+        #expect(GuestOutboxReports.vitalsNumber("-inf", in: GuestOutboxReports.loadRange) == 0)
+        #expect(GuestOutboxReports.vitalsNumber("42.5", in: GuestOutboxReports.percentRange) == 42.5)
+        #expect(MemorySaver.whole(1e30) == "1000000000000000")
+        #expect(MemorySaver.whole(.nan) == "?" && MemorySaver.whole(.infinity) == "?")
+        #expect(MemorySaver.whole(37.9) == "37")
+        // A guest counter jump over a short interval: a huge rate, still a line.
+        let rate = MemorySaver.netRate(from: 0, to: UInt64.max, seconds: 0.001)!
+        #expect(MemorySaver.whole(rate / 1024) == "1000000000000000")
+    }
+
     @Test("Memory saver is on unless a workspace turns it off; only off is written")
     func setting() throws {
         let fresh = Profile(name: "w", tool: .claude, authMode: .token)

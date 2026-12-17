@@ -47,6 +47,19 @@ fileprivate struct DockerVolumeJSON: Decodable {
 /// listening ports and the docker loops' files, each a raw file in, the
 /// session models out.
 enum GuestOutboxReports {
+    /// A number the guest wrote in vmstat.txt, kept only when finite and in
+    /// `range` (else 0). The guest is untrusted: a `cpu 1e30` or `nan` must
+    /// never reach a threshold as a reading, an Int conversion (a trap) or a
+    /// JSON encode.
+    static func vitalsNumber(_ v: String, in range: ClosedRange<Double>) -> Double {
+        guard let d = Double(v), d.isFinite, range.contains(d) else { return 0 }
+        return d
+    }
+    /// CPU (all cores) and memory pressure: percentages.
+    static let percentRange = 0.0...100.0
+    /// The load average: a count of runnable tasks.
+    static let loadRange = 0.0...1_000_000.0
+
     /// Parse `ss -tuln` output (one socket per line: netid, state, queues,
     /// local, peer, and — under sudo `-p` — the users:(("name",pid,fd))
     /// process column) into listening ports. Header-tolerant and

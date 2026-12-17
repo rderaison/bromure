@@ -1507,14 +1507,14 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                             guard p.count == 2 else { continue }
                             let v = String(p[1])
                             switch p[0] {
-                            case "cpu":           cpu = Double(v) ?? 0
+                            case "cpu":           cpu = GuestOutboxReports.vitalsNumber(v, in: GuestOutboxReports.percentRange)
                             case "mem_used_kb":   used = Int(v) ?? 0
                             case "mem_total_kb":  total = Int(v) ?? 0
-                            case "load":          load = Double(v) ?? 0
+                            case "load":          load = GuestOutboxReports.vitalsNumber(v, in: GuestOutboxReports.loadRange)
                             case "disk_used_kb":  diskUsed = Int(v) ?? 0
                             case "disk_total_kb": diskTotal = Int(v) ?? 0
-                            case "mem_psi_some":  psiSome = Double(v) ?? 0
-                            case "mem_psi_full":  psiFull = Double(v) ?? 0
+                            case "mem_psi_some":  psiSome = GuestOutboxReports.vitalsNumber(v, in: GuestOutboxReports.percentRange)
+                            case "mem_psi_full":  psiFull = GuestOutboxReports.vitalsNumber(v, in: GuestOutboxReports.percentRange)
                             default: break
                             }
                         }

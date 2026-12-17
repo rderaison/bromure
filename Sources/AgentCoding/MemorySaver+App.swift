@@ -37,7 +37,7 @@ final class MemorySaverMonitor {
 
     /// The guest's CPU, as each vitals report brings it.
     func noteCPU(_ id: Profile.ID, _ cpu: Double) {
-        if cpu >= MemorySaver.busyCPUPercent { noteBusy(id, "CPU \(Int(cpu)) %") }
+        if cpu >= MemorySaver.busyCPUPercent { noteBusy(id, "CPU \(MemorySaver.whole(cpu)) %") }
     }
 
     /// Seconds workspace `id` has been idle (nil: not watched).
@@ -99,7 +99,7 @@ final class MemorySaverMonitor {
                            let rate = MemorySaver.netRate(from: prev.bytes, to: bytes,
                                                           seconds: now.timeIntervalSince(prev.at)),
                            rate >= MemorySaver.busyNetBytesPerSecond {
-                            self.noteBusy(id, "network: \(Int(rate / 1024)) KB/s")
+                            self.noteBusy(id, "network: \(MemorySaver.whole(rate / 1024)) KB/s")
                         }
                         self.lastNet[id] = (bytes, now)
                     }
