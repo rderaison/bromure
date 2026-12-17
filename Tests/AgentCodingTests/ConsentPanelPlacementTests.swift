@@ -85,7 +85,11 @@ struct ConsentPanelPlacementTests {
         #expect(ConsentPanelPlacement.yields(isQuestion: false, to: [ok]) == nil)
         #expect(ConsentPanelPlacement.yields(isQuestion: true, to: [ok, q]) == nil)
     }
+}
 
+/// The presenter's part, in ConsentPromptTests' serialized suite: it drives
+/// the process-wide panel presenter, like the other consent tests.
+extension ConsentPromptTests {
     final class Placed: ConsentPanelUI {
         let shown: ConsentPanelPlacement.Shown
         init(_ s: ConsentPanelPlacement.Shown) { shown = s }
@@ -104,7 +108,6 @@ struct ConsentPanelPlacementTests {
             return Placed(.init(frame: NSRect(x: 100 * n, y: 0, width: 400, height: 200), windowNumber: 100 + n,
                                 isQuestion: !req.isAcknowledgement))
         }
-        defer { p.makeUI = { req, answer in ConsentPanelWindow(request: req, answer: answer) } }
         func until(_ ok: () -> Bool) async throws {
             for _ in 0..<500 where !ok() { try await Task.sleep(nanoseconds: 10_000_000) }
         }

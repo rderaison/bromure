@@ -557,7 +557,11 @@ final class ConsentPanelWindow: NSObject, ConsentPanelUI, NSWindowDelegate {
         panel.becomesKeyOnlyIfNeeded = false
         panel.delegate = self
 
-        let anchorWindow = show ? (NSApp.keyWindow ?? NSApp.mainWindow) : nil
+        // The window that asked: the key window, else the main one — never
+        // a consent panel already up (its screen and centre both).
+        let panels = Set(req.onScreen.map(\.windowNumber))
+        let anchorWindow = (show ? [NSApp.keyWindow, NSApp.mainWindow] : []).compactMap { $0 }
+            .first { !panels.contains($0.windowNumber) }
         let visible = screenFrame
             ?? (anchorWindow?.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1366, height: 768)
@@ -743,9 +747,7 @@ final class ConsentPanelWindow: NSObject, ConsentPanelUI, NSWindowDelegate {
         // already up; always inside the visible frame.
         let f = panel.frame
         let shown = req.onScreen
-        let panels = Set(shown.map(\.windowNumber))
-        let anchor = (show ? [NSApp.keyWindow, NSApp.mainWindow] : []).compactMap { $0 }
-            .first { !panels.contains($0.windowNumber) }?.frame ?? visible
+        let anchor = anchorWindow?.frame ?? visible
         panel.setFrameOrigin(ConsentPanelPlacement.origin(
             size: f.size, anchor: anchor, visible: visible, avoiding: shown.map(\.frame)))
 
