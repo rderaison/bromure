@@ -1894,7 +1894,7 @@ def _replace_across(staged, dest):
     return True
 
 
-def _write_in_place(staged, dest, create=False):
+def _write_in_place(staged, dest, create=False, nofollow=False):
     """Write `staged`'s bytes into `dest` itself (its inode, links and
     metadata stay). It needs only what a plain upload needs, write access to
     `dest` (CWE-732): the staged file -- this user's own, which
@@ -1905,17 +1905,22 @@ def _write_in_place(staged, dest, create=False):
     gets its old bytes back from a copy taken
     first (owner-only, beside `staged`; kept and named in the error if even
     that fails). A `dest` this user may not read can't be copied aside: it
-    is written as a plain upload would, without."""
+    is written as a plain upload would, without.
+
+    `nofollow`: `dest` is a file that appeared while this upload created it
+    (`_create_new`), not one the user named: only a regular file there
+    itself is written -- never through a symlink planted there meanwhile,
+    which would carry the upload to a file outside its path (CWE-59)."""
     os.chmod(staged, 0o600)
     if create and not os.path.exists(dest):
         _create_new(staged, dest)
         return
     with open(staged, "rb") as src:
-        with os.fdopen(os.open(dest, os.O_WRONLY | os.O_CLOEXEC), "wb") as out:
+        with os.fdopen(_open_for_write(dest, nofollow), "wb") as out:
             # Set-id bits and file capabilities a write strips: read now,
             # put back after (CWE-732).
             kept = _setid_snapshot(out.fileno())
-            backup = _copy_aside(dest, staged)
+            backup = _copy_aside(dest, staged, same_as=out.fileno() if nofollow else None)
             try:
                 shutil.copyfileobj(src, out, 1 << 20)
                 out.truncate()
@@ -1949,6 +1954,34 @@ def _write_in_place(staged, dest, create=False):
     os.unlink(staged)
 
 
+def _open_for_write(dest, nofollow):
+    """`dest` opened write-only. `nofollow`: only a regular file at that
+    name itself -- not a symlink (not followed), a FIFO or a device (no
+    wait for a reader: non-blocking)."""
+    if not nofollow:
+        return os.open(dest, os.O_WRONLY | os.O_CLOEXEC)
+    try:
+        fd = os.open(dest, os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno not in (errno.ELOOP, errno.ENXIO, errno.EMLINK):
+            raise
+        fd = None
+    if fd is not None:
+        try:
+            if _is_regular(fd):
+                return fd
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+    raise OSError(errno.EEXIST, "%s: something other than a file appeared there during the "
+                  "upload (a symlink?); not written through" % dest)
+
+
+def _is_regular(fd):
+    return (os.fstat(fd).st_mode & 0o170000) == 0o100000
+
+
 def _create_new(staged, dest):
     """`dest` doesn't exist (or is a dangling symlink, into another
     filesystem maybe): `staged`'s bytes go into a file of this upload's own,
@@ -1960,7 +1993,10 @@ def _create_new(staged, dest):
     only where nothing is yet (`_rename_noreplace`): a file another writer
     put there while this one copied is kept, and written in place as the
     existing file it now is -- its inode, metadata and links stay, with the
-    usual backup -- as the exclusive create this replaced did (CWE-362)."""
+    usual backup -- as the exclusive create this replaced did (CWE-362).
+    That file is the one at `target`, the name the rename was refused at,
+    written only if it is a regular file there: a symlink planted there
+    meanwhile is not followed (CWE-59) -- the upload fails instead."""
     target = os.path.realpath(dest)
     folder = os.path.dirname(target)
     tmp = os.path.join(folder, ".bromure-%s.part" % uuid.uuid4().hex)
@@ -1979,7 +2015,7 @@ def _create_new(staged, dest):
             os.unlink(tmp)
         except OSError:
             pass
-        _write_in_place(staged, dest)
+        _write_in_place(staged, target, nofollow=True)
         return
     except BaseException:
         try:
@@ -2011,15 +2047,28 @@ def _rename_noreplace(src, dst):
     os.unlink(src)
 
 
-def _copy_aside(dest, staged):
+def _copy_aside(dest, staged, same_as=None):
     """A copy of `dest`'s bytes in an owner-only file beside `staged`, to put
     back if writing it fails; its path. None when `dest` may not be read
     (write-only): nothing to copy, as a plain upload had none. Any other
-    failure raises before `dest` is touched."""
+    failure raises before `dest` is touched.
+
+    `same_as`: the descriptor `dest` is being written through; the copy is
+    taken only from that same file, `dest` opened without following a
+    symlink (`_write_in_place`'s `nofollow`)."""
     try:
-        src = open(dest, "rb")
+        if same_as is None:
+            src = open(dest, "rb")
+        else:
+            src = os.fdopen(os.open(dest, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+                                    | os.O_NONBLOCK), "rb")
     except PermissionError:
         return None
+    if same_as is not None:
+        a, b = os.fstat(src.fileno()), os.fstat(same_as)
+        if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):
+            src.close()
+            raise OSError(errno.EEXIST, "%s changed during the upload; not written" % dest)
     backup = os.path.join(os.path.dirname(staged), ".bromure-%s.old" % uuid.uuid4().hex)
     with src:
         fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL

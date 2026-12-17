@@ -113,6 +113,11 @@ enum StagedReplace {
     private static func copyAll(from src: String, to out: FileHandle) -> String? {
         guard let input = FileHandle(forReadingAtPath: src) else { return String(cString: strerror(errno)) }
         defer { try? input.close() }
+        return copyAll(from: input, to: out)
+    }
+
+    /// `input`'s bytes from its offset on, written from `out`'s; nil when all went.
+    private static func copyAll(from input: FileHandle, to out: FileHandle) -> String? {
         do {
             while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
                 try out.write(contentsOf: chunk)
@@ -176,35 +181,56 @@ enum StagedReplace {
     /// first (owner-only, beside `staged`; kept and named in the error if
     /// even that fails). A `dest` this user may not read (write-only 0200)
     /// can't be copied aside: it is written as a plain upload would, without.
-    static func writeInPlace(_ staged: String, into dest: String, create: Bool = false) -> String? {
+    ///
+    /// `noFollow`: `dest` is a file that appeared while this upload created
+    /// it (`createNew`), not one the user named: only a regular file there
+    /// itself is written — never through a symlink planted there meanwhile,
+    /// which would carry the upload to a file outside its path (CWE-59).
+    static func writeInPlace(_ staged: String, into dest: String, create: Bool = false,
+                             noFollow: Bool = false) -> String? {
         makeReadable(staged)
         if create {
             var st = stat()
             if stat(dest, &st) != 0 { return createNew(staged, at: dest) }
         }
-        let fd = open(dest, O_WRONLY | O_CLOEXEC)
-        guard fd >= 0 else { return String(cString: strerror(errno)) }
+        // No-follow: not through a symlink, and no wait on a FIFO's reader.
+        let guarded = noFollow ? O_NOFOLLOW | O_NONBLOCK : 0
+        let fd = open(dest, O_WRONLY | O_CLOEXEC | guarded)
+        let appeared = "\(dest): something other than a file appeared there during the upload (a symlink?); not written through"
+        guard fd >= 0 else {
+            if noFollow, errno == ELOOP || errno == ENXIO { return appeared }
+            return String(cString: strerror(errno))
+        }
         let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? out.close() }
+        var wst = stat()
+        if noFollow, fstat(fd, &wst) != 0 || (wst.st_mode & S_IFMT) != S_IFREG { return appeared }
         // Set-id bits a write strips: read now, put back after (CWE-732).
         let kept = setIDMode(fd)
         var backup: String?
-        let rfd = open(dest, O_RDONLY | O_CLOEXEC)
+        let rfd = open(dest, O_RDONLY | O_CLOEXEC | guarded)
         if rfd >= 0 {
-            close(rfd)
+            let input = FileHandle(fileDescriptor: rfd, closeOnDealloc: true)
+            defer { try? input.close() }
+            // The copy aside comes from the very file being written.
+            var rst = stat()
+            if noFollow, fstat(rfd, &rst) != 0 || rst.st_dev != wst.st_dev || rst.st_ino != wst.st_ino {
+                return "\(dest) changed during the upload; not written"
+            }
             let path = ((staged as NSString).deletingLastPathComponent as NSString)
                 .appendingPathComponent(".bromure-\(UUID().uuidString).old")
             let bfd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard bfd >= 0 else { return String(cString: strerror(errno)) }
             let old = FileHandle(fileDescriptor: bfd, closeOnDealloc: true)
             // A backup cut short would put the wrong bytes back.
-            if let copied = copyAll(from: dest, to: old) ?? finish(old) {
+            if let copied = copyAll(from: input, to: old) ?? finish(old) {
                 try? old.close()
                 unlink(path)
                 return copied
             }
             backup = path
         } else if errno != EACCES && errno != EPERM {
+            if noFollow, errno == ELOOP { return appeared }
             return String(cString: strerror(errno))
         }
         func fill(_ from: String) -> String? {
@@ -245,7 +271,10 @@ enum StagedReplace {
     /// another writer put there while this one copied is kept, and written
     /// in place as the existing file it now is — its inode, metadata and
     /// links stay, with the usual backup — as the exclusive create this
-    /// replaced did (CWE-362).
+    /// replaced did (CWE-362). That file is the one at `target`, the name
+    /// the rename was refused at, written only if it is a regular file
+    /// there: a symlink planted there meanwhile is not followed (CWE-59) —
+    /// the upload fails instead.
     static func createNew(_ staged: String, at dest: String) -> String? {
         let target = resolvedTarget(dest)
         let folder = (target as NSString).deletingLastPathComponent
@@ -262,7 +291,7 @@ enum StagedReplace {
         guard renameNoReplace(tmp, target) == 0 else {
             let e = errno
             unlink(tmp)
-            if e == EEXIST { return writeInPlace(staged, into: dest) }
+            if e == EEXIST { return writeInPlace(staged, into: target, noFollow: true) }
             return String(cString: strerror(e))
         }
         unlink(staged)
