@@ -1871,6 +1871,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         runningSessions[id]?.stopping == true || MemorySaverMonitor.shared.isShuttingDown(id)
     }
 
+    func workspaceUp(_ id: Profile.ID) -> Bool? {
+        guard profiles.contains(where: { $0.id == id }) else { return nil }
+        return runningSessions[id] != nil && !workspaceStopping(id)
+    }
+
     func startProfileQuietly(_ id: Profile.ID) {
         guard let profile = profiles.first(where: { $0.id == id }) else { return }
         launch(profile, freshBootFallback: false, unattended: true, quiet: true)
