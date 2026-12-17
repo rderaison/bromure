@@ -6,7 +6,8 @@ import Foundation
 /// Mac's panel and every client): the first answer SUBMITTED wins, on every
 /// surface. A client's answer takes it in `PendingPromptBroker.answer`, the
 /// moment it arrives (not when the asking task next polls); the local panel
-/// takes it when its answer comes back. Whoever comes second gets the
+/// takes it as it accepts its answer (`ConsentPanelPresenter.Reply`), not
+/// when the racing task gets round to it. Whoever comes second gets the
 /// winner's answer: an earlier "Don't allow" from a client is never
 /// overturned by a later "Allow" here, and a client answering after the
 /// local user is told the prompt is no longer open.
