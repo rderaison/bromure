@@ -59,6 +59,10 @@ extension SessionDisk {
                 value = tokenPlan?.fakeForXAI() ?? real
             case .kimi:
                 value = tokenPlan?.fakeForKimi() ?? real
+            case .muse:
+                // Only in API-key mode: META_API_KEY wins over Muse Code's
+                // Meta sign-in, so a subscription workspace never gets one.
+                value = tokenPlan?.fakeForMeta() ?? real
             case .omp:
                 value = tokenPlan?.fakeForOmp() ?? real
             case .hermes:

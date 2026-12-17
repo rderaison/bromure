@@ -552,7 +552,7 @@ struct ModelsSettingsView: View {
                         Button("Custom id…") { beginCustomID(agent, tier, source: .provider(p)) }
                     }
                 }
-                if resolved.localServer != nil {
+                if resolved.localServer != nil, agent?.runsOtherProviders != false {
                     Menu("Custom server") {
                         if localServerModels.isEmpty {
                             Text("Test the connection to list models").foregroundStyle(.secondary)
@@ -564,7 +564,7 @@ struct ModelsSettingsView: View {
                         Button("Custom id…") { beginCustomID(agent, tier, source: .localServer) }
                     }
                 }
-                let installed = installedOnDevice
+                let installed = agent?.runsOtherProviders == false ? [] : installedOnDevice
                 if !installed.isEmpty {
                     Menu("On-device") {
                         ForEach(installed) { m in
@@ -573,7 +573,8 @@ struct ModelsSettingsView: View {
                     }
                 }
                 let allowed = usableProviders.filter { providerAllowed($0, for: agent) }
-                if allowed.isEmpty, resolved.localServer == nil, installedOnDevice.isEmpty {
+                if allowed.isEmpty, resolved.localServer == nil || agent?.runsOtherProviders == false,
+                   installed.isEmpty {
                     // Distinguish "nothing registered" from "registered, but a
                     // subscription can't power this agent" (EULA).
                     if usableProviders.isEmpty {

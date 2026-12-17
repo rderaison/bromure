@@ -42,6 +42,7 @@ enum EnvFileImport {
         case "OPENAI_API_KEY":                             return .toolKey(.codex)
         case "XAI_API_KEY":                                return .toolKey(.grok)
         case "MOONSHOT_API_KEY", "KIMI_API_KEY":           return .toolKey(.kimi)
+        case "META_API_KEY":                               return .toolKey(.muse)
         case "GH_TOKEN", "GITHUB_TOKEN":                   return .gitToken(host: "github.com")
         case "GITLAB_TOKEN", "GLAB_TOKEN":                 return .gitToken(host: "gitlab.com")
         case "DIGITALOCEAN_ACCESS_TOKEN", "DIGITALOCEAN_TOKEN", "DO_TOKEN": return .digitalOcean
@@ -64,6 +65,7 @@ enum EnvFileImport {
         case .toolKey(.codex):   return ["openai.com"]
         case .toolKey(.grok):    return ["x.ai"]
         case .toolKey(.kimi):    return ["moonshot.ai"]
+        case .toolKey(.muse):    return [MuseCode.apiHost]
         // omp is provider-agnostic; no env var maps to `.toolKey(.omp)` (its
         // provider keys are imported under the matching single-provider tool
         // instead, so a Claude key isn't misattributed to omp), but the

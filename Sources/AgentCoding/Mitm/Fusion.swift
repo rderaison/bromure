@@ -133,6 +133,7 @@ enum Fusion {
         case grokSubscription(String)    // cli-chat-proxy.grok.com Bearer (best-effort)
         case kimiKey(String)             // api.moonshot.ai Bearer (OpenAI-compatible)
         case kimiSubscription(String)    // api.kimi.ai/coding Bearer (OpenAI-compatible)
+        case muse(String)                // api.meta.ai Bearer, key or sign-in (OpenAI-compatible)
         case local(base: String, key: String)  // local engine (built-in or user-supplied), OpenAI-compatible
     }
 
@@ -217,6 +218,8 @@ enum Fusion {
             guard let (_, r) = HTTPMitmConnection.kimiSubscriptionProvider?(),
                   let tok = try? await r.accessToken(for: profileID) else { return nil }
             return .kimiSubscription(tok)
+        case (.muse, .token):
+            return realFor([MuseCode.apiHost], swapper, profileID).map(Cred.muse)
         case (.omp, .token), (.hermes, .token):
             // omp is API-key only and speaks whichever provider it's switched
             // to; its key is swapped on that provider's host, so read it there.
@@ -285,6 +288,10 @@ enum Fusion {
         case .kimiKey(let key):
             return await askOpenAIChat(base: "https://api.moonshot.ai", model: model, system: system,
                                        question: question, maxTokens: maxTokens, token: key,
+                                       session: session, callLog: callLog)
+        case .muse(let tok):
+            return await askOpenAIChat(base: MuseCode.apiBase, model: model, system: system,
+                                       question: question, maxTokens: maxTokens, token: tok,
                                        session: session, callLog: callLog)
         case .kimiSubscription(let tok):
             // The managed Kimi Code endpoint is OpenAI-compatible, just on a
@@ -576,6 +583,8 @@ enum Fusion {
                let t = try? await r.accessToken(for: profileID) { cred = .kimiSubscription(t) }
         case (.kimi, _):
             cred = apiKey.map(Cred.kimiKey)
+        case (.muse, _):
+            cred = apiKey.map(Cred.muse)
         case (.omp, _), (.hermes, _):
             // omp is API-key only (no subscription). The Fusion judge picker
             // only has the Tool here, not the ompProvider, so it uses the
@@ -594,6 +603,7 @@ enum Fusion {
         case .codex:  return ["gpt-5.5-2026-04-23", "gpt-5", "gpt-4o"]
         case .grok:   return ["grok-build", "grok-4", "grok-3"]
         case .kimi:   return ["kimi-k2.5", "kimi-k2", "kimi-k2-turbo-preview"]
+        case .muse:   return MuseCode.models
         case .omp, .hermes: return ["claude-opus-5", "claude-sonnet-5", "claude-fable-5-1", "claude-haiku-4-5-20251001"]
         }
     }
@@ -614,6 +624,7 @@ enum Fusion {
             case .grokSubscription(let t): return ("https://cli-chat-proxy.grok.com", ("Authorization", "Bearer \(t)"))
             case .kimiKey(let k):         return ("https://api.moonshot.ai", ("Authorization", "Bearer \(k)"))
             case .kimiSubscription(let t): return (KimiRegion.apiBase, ("Authorization", "Bearer \(t)"))
+            case .muse(let t):            return (MuseCode.apiBase, ("Authorization", "Bearer \(t)"))
             case .local(let base, let key): return (base, ("Authorization", "Bearer \(key)"))
             }
         }()
@@ -1051,6 +1062,7 @@ enum Fusion {
         case .codex:  return authMode == .subscription ? "gpt-5.5" : "gpt-5.5-2026-04-23"
         case .grok:   return "grok-build"
         case .kimi:   return "kimi-k2.5"
+        case .muse:   return MuseCode.defaultModel
         case .omp, .hermes:
             // The default of the provider omp / Hermes speaks to (same as that
             // provider's own agent leg, in API-key mode).

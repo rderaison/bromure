@@ -2419,7 +2419,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     ///   - omp:    the --hook module ~/.omp/agent/hooks/agent-status.ts
     ///   - hermes: shell hooks in ~/.hermes/config.yaml calling
     ///             ~/.bromure/hermes-hook.py (Profile.hermesHookScript)
-    static let hookDrivenAgents: Set<String> = ["claude", "kimi", "codex", "grok", "omp", "hermes"]
+    static let hookDrivenAgents: Set<String> = ["claude", "kimi", "codex", "grok", "omp", "hermes", "muse"]
 
     func noteAgentActivity(_ id: Profile.ID) {
         setNonClaudeAgentTabs(id, .working)
@@ -15224,7 +15224,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let nameField = NSTextField(frame: NSRect(x: 0, y: 68, width: 320, height: 24))
         nameField.placeholderString = NSLocalizedString("Task name (e.g. Website refactoring)", comment: "")
         let toolPopup = NSPopUpButton(frame: NSRect(x: 0, y: 36, width: 320, height: 24))
-        let tools = ["claude", "codex", "grok", "kimi", "omp", "hermes"]
+        let tools = ["claude", "codex", "grok", "kimi", "omp", "hermes", "muse"]
         toolPopup.addItems(withTitles: tools)
         toolPopup.selectItem(withTitle: tools.contains(defaultTool) ? defaultTool : "claude")
         let promptField = NSTextField(frame: NSRect(x: 0, y: 4, width: 320, height: 24))
@@ -19042,7 +19042,7 @@ extension ModelProvider {
         case .xai:       return "grok"
         case .moonshot:  return "kimi"
         case .nous:      return "hermes"
-        case .zai, .bedrock, .openrouter, .custom: return nil
+        case .zai, .bedrock, .openrouter, .custom, .meta: return nil
         }
     }
 }
@@ -19065,7 +19065,7 @@ extension ACAppDelegate {
         case .xai:       return e.grokSubscriptionStore.health(for: profileID)
         case .moonshot:  return e.kimiSubscriptionStore.health(for: profileID)
         case .nous:      return e.nousSubscriptionStore.health(for: profileID)
-        case .zai, .bedrock, .openrouter, .custom: return nil
+        case .zai, .bedrock, .openrouter, .custom, .meta: return nil
         }
     }
 }

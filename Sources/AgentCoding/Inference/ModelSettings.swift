@@ -21,6 +21,9 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
     /// Nous Research's Portal: a subscription (OAuth device sign-in) only,
     /// and only Hermes Agent reaches it (its own `nous` provider).
     case nous
+    /// Meta's Model API (Muse Spark): an API key or a Meta sign-in (Muse
+    /// Code's device-code login).
+    case meta
 
     public var displayName: String {
         switch self {
@@ -33,6 +36,7 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
         case .openrouter: return "OpenRouter"
         case .custom:    return "Custom (OpenAI-compatible)"
         case .nous:      return "Nous Portal"
+        case .meta:      return "Meta (Muse)"
         }
     }
 
@@ -49,6 +53,7 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
         case .openrouter: return "https://openrouter.ai/api"
         case .xai:        return "https://api.x.ai"
         case .moonshot:   return "https://api.moonshot.ai"
+        case .meta:       return MuseCode.apiBase
         // Nous: only Hermes, natively — its sign-in never powers another agent.
         case .anthropic, .openai, .zai, .bedrock, .custom, .nous: return nil
         }
@@ -67,7 +72,7 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
         // Hermes's own provider list (`switchesProvider`) — omp has no Nous;
         // `canRoute` keeps it to Hermes.
         case .nous:      return .nous
-        case .moonshot, .bedrock, .openrouter: return nil
+        case .moonshot, .bedrock, .openrouter, .meta: return nil
         }
     }
 
@@ -98,6 +103,9 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
         // Nous Portal powers Hermes alone: omp has no Nous provider, and
         // no other agent has a route to it.
         if self == .nous { return agent == .hermes }
+        // Muse Code runs on Meta's models only (Muse Spark): its client
+        // speaks Meta's API and nothing else.
+        if !agent.runsOtherProviders { return self == native }
         if self == native || self == .bedrock { return true }
         // omp speaks to every provider it has built in, each with its own
         // key — switching it is a setting, not a route (the launch overlay
@@ -118,6 +126,7 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
         case .xai:       return "api.x.ai"
         case .zai:       return "api.z.ai"
         case .moonshot:  return "api.moonshot.ai"
+        case .meta:      return MuseCode.apiHost
         case .bedrock:   return ""
         case .openrouter: return "openrouter.ai"
         case .custom:    return ""
@@ -135,7 +144,7 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
         case .anthropic, .bedrock:   return .anthropic
         case .openai:                return .openaiResponses
         case .xai, .zai, .moonshot,
-             .openrouter, .custom, .nous: return .openaiChat
+             .openrouter, .custom, .nous, .meta: return .openaiChat
         }
     }
 
@@ -157,7 +166,7 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
     public var supportsSubscription: Bool {
         switch self {
         case .anthropic, .openai, .xai, .moonshot, .nous: return true
-        case .zai, .bedrock, .openrouter, .custom: return false
+        case .zai, .bedrock, .openrouter, .custom, .meta: return false
         }
     }
 }
@@ -166,7 +175,7 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
 /// global default. `ModelSettings.tiers` is the default that applies to every
 /// agent; `ModelSettings.agentTiers[agent]` overrides it for one agent.
 public enum ModelAgent: String, Codable, CaseIterable, Sendable {
-    case claude, codex, grok, kimi, omp, hermes
+    case claude, codex, grok, kimi, omp, hermes, muse
 
     public var displayName: String {
         switch self {
@@ -176,8 +185,14 @@ public enum ModelAgent: String, Codable, CaseIterable, Sendable {
         case .kimi:   return "Kimi"
         case .omp:    return "omp"
         case .hermes: return "Hermes"
+        case .muse:   return "Muse"
         }
     }
+
+    /// Whether this agent can be pointed at another provider, a custom
+    /// server or an on-device model. Muse Code can't: it runs Meta's models
+    /// on Meta's API only.
+    public var runsOtherProviders: Bool { self != .muse }
 
     /// Only Claude Code resolves three distinct tiers (haiku/sonnet/opus). Every
     /// other agent is single-model and uses `medium` alone.
@@ -193,6 +208,7 @@ public enum ModelAgent: String, Codable, CaseIterable, Sendable {
         case .codex:  return .openai
         case .grok:   return .xai
         case .kimi:   return .moonshot
+        case .muse:   return .meta
         case .omp, .hermes: return nil
         }
     }

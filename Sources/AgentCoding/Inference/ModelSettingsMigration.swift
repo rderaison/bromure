@@ -16,6 +16,7 @@ public extension ModelProvider {
         case .codex:  return .openai
         case .grok:   return .xai
         case .kimi:   return .moonshot
+        case .muse:   return .meta
         case .omp, .hermes: return .anthropic   // their own provider is resolved separately
         }
     }

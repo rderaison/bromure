@@ -21,6 +21,8 @@ extension Profile.Tool {
         case .omp:    return "--continue"
         case .grok:   return "-c"
         case .hermes: return "-c"
+        // `muse resume --last`: its root flags may follow the subcommand.
+        case .muse:   return "resume --last"
         }
     }
 }
@@ -106,10 +108,12 @@ final class AgentSessionEngine {
         store.upsert(s)
         BACDebug.log("sessions", "start “\(title)” (\(req.tool.rawValue) in \(cwd))"
                      + (s.instructions == nil ? "" : " with instructions"))
-        // Grok has no way to take them for an interactive session: they open
-        // its first message instead (the session's own message stays clean).
+        // Grok, Hermes and Muse Code have no way to take them for an
+        // interactive session (no system-prompt flag: `instructionFlags`):
+        // they open its first message instead (the session's own message
+        // stays clean).
         var prompt = message ?? ""
-        if req.tool == .grok, let text = s.instructions {
+        if [.grok, .hermes, .muse].contains(req.tool), let text = s.instructions {
             prompt = Self.openingWithInstructions(text, message: prompt)
         }
         launch(s.id, prompt: prompt, flags: "", attachments: req.attachments, remotely: remotely)
@@ -1585,7 +1589,8 @@ final class AgentSessionEngine {
         case .kimi:   return resuming ? "" : "--agent-file \(path)"
         // Hermes: no system-prompt flag -- like Grok, the instructions ride
         // on the opening message.
-        case .grok, .hermes: return ""
+        // Muse Code: no system-prompt flag either.
+        case .grok, .hermes, .muse: return ""
         }
     }
 
