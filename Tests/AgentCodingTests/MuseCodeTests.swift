@@ -140,6 +140,43 @@ struct MuseCodeTests {
         #expect(line?.contains("meta-brm-") == true)
     }
 
+    @Test("A Muse session resumes its own conversation by id")
+    @MainActor func resumeByID() {
+        let uuid = "01a284d2-7780-7992-8a9a-9b9c52f2bf0d"   // a Muse session id
+        var s = AgentSession(profileID: UUID(), tool: .muse, title: "t")
+        #expect(AgentSessionEngine.resumeFlags(for: s) == "resume --last")
+        #expect(AgentSessionEngine.resumeFlags(for: s, sharedFolder: true) == "")
+        s.agentTranscriptID = uuid
+        #expect(AgentSessionEngine.resumeFlags(for: s) == "resume \(uuid)")
+        #expect(AgentSessionEngine.resumeFlags(for: s, sharedFolder: true) == "resume \(uuid)")
+        // The probe reads the id off the mirror the hook pinned.
+        #expect(AgentSessionEngine.parseProbe("2\tmuse\t\(uuid)\tTitle").first?.transcriptID == uuid)
+    }
+
+    /// Runs `filter` (a shell pipeline) on `input`; its output, trimmed.
+    private func shell(_ filter: String, _ input: String) throws -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", filter]
+        let i = Pipe(), o = Pipe()
+        p.standardInput = i
+        p.standardOutput = o
+        try p.run()
+        i.fileHandleForWriting.write(Data(input.utf8))
+        try i.fileHandleForWriting.close()
+        p.waitUntilExit()
+        return String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @Test("A tab running Muse counts as an agent's (its launcher execs muse-bin-<version>)")
+    func seenRunning() throws {
+        // A tab the session launched, as `ps -t <tty> -o args=` lists it.
+        let ps = "-bash\n/home/ubuntu/.local/bin/muse-bin-1.5.0-R11039.1 resume --last\n"
+        #expect(try shell(AgentPaneProbe.agentFilter, ps) == "muse")
+        #expect(try shell("grep -E -o -m1 '\(AgentSessionEngine.agentNames)' | head -1", ps) == "muse")
+    }
+
     @Test("Sessions resume with `muse resume --last`; instructions open the first message")
     @MainActor func launchFlags() {
         #expect(Profile.Tool.muse.resumeFlags == "resume --last")

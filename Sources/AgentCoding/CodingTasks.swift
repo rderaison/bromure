@@ -1551,7 +1551,7 @@ enum AgentPaneProbe {
     /// Agent names as they show in a process's arguments (path or
     /// interpreter script), whole words only — "omp" inside "compile" is no
     /// agent.
-    nonisolated static let agentNames = "claude|codex|kimi|grok|omp|hermes|aider|goose|opencode|gemini"
+    nonisolated static let agentNames = "claude|codex|kimi|grok|omp|hermes|muse|aider|goose|opencode|gemini"
     nonisolated static let shellLines = "^-?([^ ]*/)?(bash|sh|zsh|dash|fish|login|tmux)( |$)"
 
     /// One line: `pane gone`, `pane none`, or `pane <agent>`.

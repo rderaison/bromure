@@ -1251,7 +1251,7 @@ final class AgentSessionEngine {
 
     /// The tty process probe, one window: is an agent in its foreground?
     /// nil when the guest can't be asked.
-    static let agentNames = "(claude|codex|kimi|grok|omp|hermes|aider|goose|amp|opencode|gemini|cursor)"
+    static let agentNames = "(claude|codex|kimi|grok|omp|hermes|muse|aider|goose|amp|opencode|gemini|cursor)"
     private static let shellNames = "^-?(bash|sh|zsh|dash|login|tmux)( |$)"
     /// `shellNames` on a `pid args` line.
     private static let procShellNames = "^[0-9]+ -?(bash|sh|zsh|dash|login|tmux)( |$)"
@@ -1698,6 +1698,11 @@ final class AgentSessionEngine {
         // Hermes home (outside a git repo), whichever tab or folder began it.
         if s.tool == .hermes, let id = s.agentTranscriptID, AgentSessionLocator.isHermesSessionID(id) {
             return "--resume \(id)"
+        }
+        // Muse: likewise — `resume --last` takes the folder's latest. Its
+        // hook names the mirrored transcript after Muse's session UUID.
+        if s.tool == .muse, let id = s.agentTranscriptID, isTranscriptID(id) {
+            return "resume \(id)"
         }
         return sharedFolder ? "" : s.tool.resumeFlags
     }
