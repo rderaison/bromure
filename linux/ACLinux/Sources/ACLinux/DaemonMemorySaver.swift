@@ -105,7 +105,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: the workspaces and their state from the daemon (Daemon.memorySaverViews); no window ever shows one
-    // @port MemorySaverMonitor.tick() h=4c6d486f55c500cc @ee1a81de1
+    // @port MemorySaverMonitor.tick() h=c13f6b0f2b47cece @76cd16fbe
     func tick() async {
         guard let daemon else { return }
         let views = await daemon.memorySaverViews()
@@ -197,7 +197,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: the stop is the daemon's shutdown (deleteVM, 20 s grace); the session list refreshed through reconcileSessions
-    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=b3b2943ea3430692 @ee1a81de1
+    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=b3b2943ea3430692 @76cd16fbe
     private func shutDown(_ id: UUID) async {
         // Looked at again after the probe's await: the setting may have been
         // turned off, a reboot or pause begun, a stop asked meanwhile.
@@ -288,7 +288,7 @@ extension Daemon {
     /// The rule itself: the setting on, the VM up and answering -- not a
     /// cluster's machine, not being stopped or rebooted, not held paused.
     // partial: over the daemon's state (no window; its pause holds and reboot intents added)
-    // @port MemorySaverMonitor.watches(_: Profile.ID, _: RunningSession) h=b5c6ee22a219da14 @ee1a81de1
+    // @port MemorySaverMonitor.watches(_: Profile.ID, _: RunningSession) h=014b2cb4a3e72848 @76cd16fbe
     static func memorySaverWatches(setting: Bool, cluster: Bool, running: Bool, stopping: Bool,
                                    rebooting: Bool, unresponsive: Bool, paused: Bool) -> Bool {
         setting && !cluster && running && !stopping && !rebooting && !unresponsive && !paused
