@@ -3290,6 +3290,16 @@ async function main() {
                 assert(made.ok === true && made.id, `POST /profiles: ${JSON.stringify(made).slice(0, 200)}`);
                 const boxed = made.id;
                 try {
+                  // In the mirror first: `select` takes any id, and the shield
+                  // shows for one the mirror doesn't know yet — the next
+                  // snapshot then drops that selection as a gone workspace.
+                  let listed = false;
+                  for (let i = 0; i < 20 && !listed; i++) {
+                    const s = await fc("get-mirror-state");
+                    listed = (s.workspaces || []).some((w) => String(w.id).toUpperCase() === String(boxed).toUpperCase());
+                    if (!listed) await sleep(500);
+                  }
+                  assert(listed, "the sandboxed workspace never appeared in the mirror snapshot");
                   let r = null;
                   for (let i = 0; i < 20; i++) {
                     await fc("select", { workspace: boxed });
