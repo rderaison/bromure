@@ -87,7 +87,7 @@ struct Daemon: AsyncParsableCommand {
     // partial: the systemd user service (not an NSApplication): the control socket (inherited from systemd) and SIGTERM/SIGINT through DispatchSource to Daemon.shutdown
     // @port Run.run() h=9e6fb971a835c20c @d3ebbda2
     // @port ACAppDelegate.startControlSocket() h=20105dbaabcdf0eb @a6207770d
-    // @port ACAppDelegate.installCleanupSignalHandlers() h=7476028d960792d2 @d3ebbda2
+    // @port ACAppDelegate.installCleanupSignalHandlers() h=e9237a20c80659ef @1eac6cb2
     func run() async throws {
         // Before anything spawns threads that inherit the mask.
         _ = acl_unblock_term_signals()

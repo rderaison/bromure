@@ -73,6 +73,52 @@ extension ConsentPromptTests {
         #expect(pending(title) == nil)
     }
 
+    /// Finding (CWE-362): the panel's answer took the shared claim only
+    /// when the race's task got round to it, so a client's Allow arriving in
+    /// that gap won over the Block the Mac user had already clicked.
+    @Test("A denial clicked on this Mac before a client's approval arrives is the answer")
+    func earlierLocalDenialWins() async {
+        stubPanels()
+        PendingPromptBroker.resetFatClientContact()
+        EverywherePrompt.hasLocalSurface = true
+        let pid = UUID()
+        let title = "everywhere-local-first-\(pid)"
+        let asked = Task { @MainActor in
+            await EverywherePrompt.ask(profileID: pid, title: title, message: "m",
+                                       buttons: ["Shut down", "Block", "Allow"], fallback: 0)
+        }
+        let p = ConsentPanelPresenter.shared
+        await until { pending(title) != nil && p.shownTitles.contains(title) }
+        let id = pending(title)?["id"] as? String ?? ""
+        // In one main-actor turn, before the race's task sees the panel's
+        // answer: this Mac blocks, then the client's Allow comes in.
+        #expect(p.answer(profileID: pid, choice: 1))
+        #expect(!PendingPromptBroker.shared.answer(id: id, choice: 2))
+        #expect(await asked.value == 1)
+        await until { pending(title) == nil }
+        #expect(pending(title) == nil)
+    }
+
+    @Test("The panel takes the shared decision as it accepts a click, before any task runs")
+    func panelClaimsAtOnce() async {
+        stubPanels()
+        let p = ConsentPanelPresenter.shared
+        let pid = UUID()
+        let title = "claim-at-click-\(pid)"
+        let claim = SurfaceClaim()
+        let asked = Task { @MainActor in
+            await p.present(profileID: pid, title: title, message: "", choices: ["Block", "Allow"],
+                            denyIndex: 0, style: .warning, detailText: nil, timeout: 30, claim: claim)
+        }
+        await until { p.shownTitles.contains(title) }
+        #expect(claim.winner == nil)
+        #expect(p.answer(profileID: pid, choice: 0))
+        // Same main-actor turn: the asker hasn't run, the click already won.
+        #expect(claim.winner?.remote == false && claim.winner?.choice == 0)
+        #expect(!claim.take(remote: true, choice: 1))
+        #expect(await asked.value == 0)
+    }
+
     @Test("A client answering after this Mac decided is told the prompt is no longer open")
     func lateClientAnswerRefused() async {
         let claim = SurfaceClaim()

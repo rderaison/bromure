@@ -62,11 +62,11 @@ enum ConsentPrompt {
                         timeout: max(1, deadline.timeIntervalSinceNow),
                         holdWithoutListener: true, claim: claim)
                 },
-                local: { token in
+                local: { token, claim in
                     await ConsentPanelPresenter.shared.presentOffMain(
                         profileID: profileID, title: title, message: message, choices: choices,
                         denyIndex: denyIndex, style: style, detailText: detailText, timeout: timeout,
-                        token: token, deadline: deadline)
+                        token: token, deadline: deadline, claim: claim)
                 }) ?? denyIndex
             return idx == denyIndex ? nil : idx
         case .terminalPump:
@@ -101,11 +101,12 @@ extension ConsentPrompt {
                             buttons: ok, fallback: 0, timeout: 600, holdWithoutListener: true,
                             claim: claim)
                     },
-                    local: { token in
+                    local: { token, claim in
                         await ConsentPanelPresenter.shared.presentOffMain(
                             profileID: profileID, title: title, message: message,
                             choices: ok, denyIndex: 0, style: .warning, detailText: nil,
-                            timeout: 600, isNotice: true, isAcknowledgement: true, token: token)
+                            timeout: 600, isNotice: true, isAcknowledgement: true, token: token,
+                            claim: claim)
                     })
             }
         case .terminalPump:
@@ -127,20 +128,21 @@ extension ConsentPrompt {
     /// the local panel closed (`withdraw(token:)`).
     ///
     /// The winner is the first answer SUBMITTED, not the first task to
-    /// return: `remote` gets the shared `SurfaceClaim` to hand the broker
-    /// (`answerAsync(claim:)`), which takes it as the client's answer
-    /// arrives — up to a poll before its task returns. A local answer in that
-    /// gap loses to it.
+    /// return: both surfaces get the shared `SurfaceClaim` and take it as
+    /// their answer arrives — the broker (`answerAsync(claim:)`) as the
+    /// client's answer comes in, the panel (`present…(claim:)`) as it
+    /// accepts a click or its deadline. Whichever took it first is the
+    /// answer, whatever order the tasks then return in.
     static func race(token: UUID = UUID(), remote: @escaping @Sendable (SurfaceClaim) async -> Int?,
-                     local: @escaping @Sendable (UUID) async -> Int?) async -> Int? {
+                     local: @escaping @Sendable (UUID, SurfaceClaim) async -> Int?) async -> Int? {
         let claim = SurfaceClaim()
         return await withTaskGroup(of: (Bool, Int?).self) { group in
             group.addTask { (true, await remote(claim)) }
-            group.addTask { (false, await local(token)) }
+            group.addTask { (false, await local(token, claim)) }
             var localDone = false
             while let (isRemote, idx) = await group.next() {
                 if isRemote, idx == nil { continue }
-                // A no-op when the client's answer already took it.
+                // A no-op when a surface's answer already took it.
                 claim.take(remote: isRemote, choice: idx)
                 localDone = !isRemote
                 break
@@ -184,6 +186,10 @@ final class ConsentPanelPresenter {
         /// the time really left instead of a fresh full timeout the request
         /// didn't have.)
         var deadline: Date? = nil
+        /// The consent panels already on screen when this one shows (set by
+        /// the presenter): it's placed clear of them, and an OK arriving
+        /// while a question is up stays behind it, without the keyboard.
+        var onScreen: [ConsentPanelPlacement.Shown] = []
         /// The deadline in force (`deadline`, else `timeout` from now).
         func effectiveDeadline(now: Date = Date()) -> Date {
             deadline ?? now.addingTimeInterval(max(1, timeout))
@@ -200,13 +206,25 @@ final class ConsentPanelPresenter {
     final class Reply: @unchecked Sendable {
         private let lock = NSLock()
         private var cont: CheckedContinuation<Int?, Never>?
-        init(_ cont: CheckedContinuation<Int?, Never>) { self.cont = cont }
+        /// The race's shared decision (`ConsentPrompt.race`): taken for this
+        /// panel's answer the moment the panel accepts it — a click, its
+        /// deadline — not when the racing task gets round to it. A client's
+        /// answer arriving in between found the claim free and won, though
+        /// the Mac user had already said Block.
+        private let claim: SurfaceClaim?
+        init(_ cont: CheckedContinuation<Int?, Never>, claim: SurfaceClaim? = nil) {
+            self.cont = cont
+            self.claim = claim
+        }
         /// False when it was already answered.
         @discardableResult
         func resume(_ value: Int?) -> Bool {
             lock.lock()
             let c = cont
             cont = nil
+            // Under the lock, before the asker resumes: a no-op when the
+            // other surface already has it (the withdrawal of a loser).
+            if c != nil { claim?.take(remote: false, choice: value) }
             lock.unlock()
             guard let c else { return false }
             c.resume(returning: value)
@@ -245,13 +263,13 @@ final class ConsentPanelPresenter {
     func present(profileID: UUID, title: String, message: String, choices: [String],
                  denyIndex: Int, style: NSAlert.Style, detailText: String?,
                  timeout: TimeInterval, isNotice: Bool = false, isAcknowledgement: Bool = false,
-                 token: UUID? = nil, deadline: Date? = nil) async -> Int? {
+                 token: UUID? = nil, deadline: Date? = nil, claim: SurfaceClaim? = nil) async -> Int? {
         let req = Self.request(profileID: profileID, title: title, message: message, choices: choices,
                                denyIndex: denyIndex, style: style, detailText: detailText,
                                timeout: timeout, isNotice: isNotice, isAcknowledgement: isAcknowledgement,
                                token: token, deadline: deadline)
         return await withCheckedContinuation { cont in
-            let reply = Reply(cont)
+            let reply = Reply(cont, claim: claim)
             armWatchdog(req, reply)
             enqueue(req, reply)
         }
@@ -266,13 +284,14 @@ final class ConsentPanelPresenter {
                                     denyIndex: Int, style: NSAlert.Style, detailText: String?,
                                     timeout: TimeInterval, isNotice: Bool = false,
                                     isAcknowledgement: Bool = false,
-                                    token: UUID? = nil, deadline: Date? = nil) async -> Int? {
+                                    token: UUID? = nil, deadline: Date? = nil,
+                                    claim: SurfaceClaim? = nil) async -> Int? {
         let req = Self.request(profileID: profileID, title: title, message: message, choices: choices,
                                denyIndex: denyIndex, style: style, detailText: detailText,
                                timeout: timeout, isNotice: isNotice, isAcknowledgement: isAcknowledgement,
                                token: token, deadline: deadline)
         return await withCheckedContinuation { cont in
-            let reply = Reply(cont)
+            let reply = Reply(cont, claim: claim)
             // The deadline holds even when the main thread is wedged before
             // the panel could be put up, or the prompt waits in the queue.
             armWatchdog(req, reply)
@@ -415,6 +434,9 @@ final class ConsentPanelPresenter {
         }
         // A question keeps the deadline fixed when it was asked — the
         // panel, the watchdog (armed then) and the held request share it.
+        // The panels already up (every workspace's): the new one goes clear
+        // of them, and an OK yields to a question.
+        req.onScreen = active.values.compactMap { $0.ui?.shownPanel }
         active[slot] = (req, cont, nil)
         let ui = makeUI(req) { [weak self] choice in
             self?.resolve(slot, requestID: req.id, choice: choice)
@@ -436,6 +458,66 @@ final class ConsentPanelPresenter {
 @MainActor
 protocol ConsentPanelUI: AnyObject {
     func dismiss()
+    /// Where the panel is on screen (nil: no window — stubs).
+    var shownPanel: ConsentPanelPlacement.Shown? { get }
+}
+
+extension ConsentPanelUI {
+    var shownPanel: ConsentPanelPlacement.Shown? { nil }
+}
+
+/// Where a consent panel goes, given the ones already up. Each centred on
+/// the key window, an OK opening while a question of the same workspace was
+/// up (a Depi sign-in failure during a credential consent) landed 36 pt off
+/// it, on top and key: it covered the question's text and buttons, and a
+/// time-limited question could run out unseen — to Don't allow.
+enum ConsentPanelPlacement {
+    struct Shown: Equatable {
+        var frame: NSRect
+        var windowNumber: Int
+        /// A question (anything but an OK acknowledgement): what an OK
+        /// yields to.
+        var isQuestion: Bool
+    }
+
+    static let gap: CGFloat = 12
+
+    /// The origin for a panel of `size`: centred on `anchor` when that's
+    /// clear of `avoiding`; else beside one of them (right, left, below,
+    /// above) — the first spot inside `visible` that overlaps none; else,
+    /// with no room for that, the spot overlapping them least.
+    static func origin(size: NSSize, anchor: NSRect, visible: NSRect, avoiding: [NSRect]) -> NSPoint {
+        func clamp(_ p: NSPoint) -> NSPoint {
+            NSPoint(x: min(max(p.x, visible.minX), visible.maxX - size.width),
+                    y: min(max(p.y, visible.minY), visible.maxY - size.height))
+        }
+        func overlap(_ p: NSPoint) -> CGFloat {
+            let r = NSRect(origin: p, size: size)
+            return avoiding.reduce(0) { acc, o in
+                let i = r.intersection(o)
+                return acc + (i.isNull ? 0 : i.width * i.height)
+            }
+        }
+        let centred = clamp(NSPoint(x: anchor.midX - size.width / 2, y: anchor.midY - size.height / 2))
+        if overlap(centred) == 0 { return centred }
+        var candidates: [NSPoint] = []
+        for o in avoiding {
+            let midY = o.midY - size.height / 2, midX = o.midX - size.width / 2
+            candidates += [NSPoint(x: o.maxX + gap, y: midY), NSPoint(x: o.minX - gap - size.width, y: midY),
+                           NSPoint(x: midX, y: o.minY - gap - size.height), NSPoint(x: midX, y: o.maxY + gap)]
+        }
+        // Kept on screen: a spot the screen's edge pushes back may still be
+        // clear of the others.
+        let onScreen = candidates.map(clamp)
+        if let clear = onScreen.first(where: { overlap($0) == 0 }) { return clear }
+        return ([centred] + onScreen).min { overlap($0) < overlap($1) } ?? centred
+    }
+
+    /// An OK shown while a question is up stays behind it and doesn't take
+    /// the keyboard (a Return meant for the question would dismiss the OK).
+    static func yields(isQuestion: Bool, to shown: [Shown]) -> Shown? {
+        isQuestion ? nil : shown.first(where: \.isQuestion)
+    }
 }
 
 /// One floating, non-modal consent panel with a live countdown.
@@ -490,7 +572,11 @@ final class ConsentPanelWindow: NSObject, ConsentPanelUI, NSWindowDelegate {
         panel.becomesKeyOnlyIfNeeded = false
         panel.delegate = self
 
-        let anchorWindow = show ? (NSApp.keyWindow ?? NSApp.mainWindow) : nil
+        // The window that asked: the key window, else the main one — never
+        // a consent panel already up (its screen and centre both).
+        let panels = Set(req.onScreen.map(\.windowNumber))
+        let anchorWindow = (show ? [NSApp.keyWindow, NSApp.mainWindow] : []).compactMap { $0 }
+            .first { !panels.contains($0.windowNumber) }
         let visible = screenFrame
             ?? (anchorWindow?.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1366, height: 768)
@@ -671,17 +757,14 @@ final class ConsentPanelWindow: NSObject, ConsentPanelUI, NSWindowDelegate {
             section.reflectScrolledClipView(section.contentView)
         }
 
-        // Centred on the window that asked (the key window), else the
-        // screen, and always inside the visible frame.
+        // Centred on the window that asked (the key window — not another
+        // consent panel), else the screen; clear of the consent panels
+        // already up; always inside the visible frame.
         let f = panel.frame
+        let shown = req.onScreen
         let anchor = anchorWindow?.frame ?? visible
-        var origin = NSPoint(x: anchor.midX - f.width / 2, y: anchor.midY - f.height / 2)
-        // An OK sits down and to the right, so a question of the same
-        // workspace that shows with it isn't hidden right under it.
-        if req.isAcknowledgement { origin.x += 36; origin.y -= 36 }
-        origin.x = min(max(origin.x, visible.minX), visible.maxX - f.width)
-        origin.y = min(max(origin.y, visible.minY), visible.maxY - f.height)
-        panel.setFrameOrigin(origin)
+        panel.setFrameOrigin(ConsentPanelPlacement.origin(
+            size: f.size, anchor: anchor, visible: visible, avoiding: shown.map(\.frame)))
 
         guard show else { return }
         if !req.isNotice {
@@ -700,9 +783,19 @@ final class ConsentPanelWindow: NSObject, ConsentPanelUI, NSWindowDelegate {
                 options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
                 reason: "Bromure approval countdown")
         }
+        if let question = ConsentPanelPlacement.yields(isQuestion: !req.isAcknowledgement, to: shown) {
+            // Behind the question, which keeps the keyboard.
+            panel.order(.below, relativeTo: question.windowNumber)
+            return
+        }
         panel.orderFrontRegardless()
         panel.makeKey()
         NSApp.requestUserAttention(.criticalRequest)
+    }
+
+    var shownPanel: ConsentPanelPlacement.Shown? {
+        panel.isVisible
+            ? .init(frame: panel.frame, windowNumber: panel.windowNumber, isQuestion: !req.isAcknowledgement) : nil
     }
 
     /// A read-only, selectable text block in a scroll view, with its natural

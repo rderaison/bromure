@@ -364,10 +364,10 @@ extension ConsentPromptTests {
         let pid = UUID()
         let local = await ConsentPrompt.race(
             remote: { _ in nil },
-            local: { token in
+            local: { token, claim in
                 await ConsentPanelPresenter.shared.present(
                     profileID: pid, title: "inj", message: "", choices: ["Block", "Allow"], denyIndex: 0,
-                    style: .warning, detailText: nil, timeout: 30, token: token)
+                    style: .warning, detailText: nil, timeout: 30, token: token, claim: claim)
             })
         #expect(local == 0)
 
@@ -379,10 +379,10 @@ extension ConsentPromptTests {
                 try? await Task.sleep(nanoseconds: 80_000_000)
                 return 1
             },
-            local: { token in
+            local: { token, claim in
                 await ConsentPanelPresenter.shared.present(
                     profileID: pid, title: "inj2", message: "", choices: ["Block", "Allow"], denyIndex: 0,
-                    style: .warning, detailText: nil, timeout: 30, token: token)
+                    style: .warning, detailText: nil, timeout: 30, token: token, claim: claim)
             })
         #expect(remote == 1)
         #expect(shown == 1)
