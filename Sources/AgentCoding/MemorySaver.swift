@@ -123,8 +123,14 @@ enum MemorySaver {
     /// than one waiting at a prompt (`-bash`, `bash -l`, `zsh -i`). Its own
     /// work (`read -t 600`, a `while` loop of builtins) shows no other
     /// process, so with no child left it is the busy one.
-    static func shellRunsCommand(_ p: Proc) -> Bool {
-        guard shells.contains(p.comm) else { return false }
+    static func shellRunsCommand(_ p: Proc) -> Bool { shellRun(p) != nil }
+
+    /// A shell's command: given inline (`-c`, fish's `--command`) or a script
+    /// file. An agent's tool calls are inline; a script it starts itself
+    /// (Hermes's process supervisor) is its own machinery.
+    enum ShellRun { case inline, script }
+    static func shellRun(_ p: Proc) -> ShellRun? {
+        guard shells.contains(p.comm) else { return nil }
         // Options that take a value: the value isn't a script. (fish's -C
         // is its init command; elsewhere -C is noclobber, valueless.)
         let valued: Set<String> = p.comm == "fish"
@@ -133,17 +139,17 @@ enum MemorySaver {
         var args = p.args.split(separator: " ").map(String.init).dropFirst()
         while let a = args.first {
             args = args.dropFirst()
-            if a == "--" { return !args.isEmpty }                    // a script follows
+            if a == "--" { return args.isEmpty ? nil : .script }     // a script follows
             if valued.contains(a) { args = args.dropFirst(); continue }
-            if a == "--command" || a.hasPrefix("--command=") { return true }   // fish
+            if a == "--command" || a.hasPrefix("--command=") { return .inline }   // fish
             if a.hasPrefix("--") { continue }
             if a.hasPrefix("-") || a.hasPrefix("+") {
-                if a.dropFirst().contains("c") { return true }       // -c, -lc, -ec…
+                if a.dropFirst().contains("c") { return .inline }    // -c, -lc, -ec…
                 continue
             }
-            return true                                              // a script
+            return .script
         }
-        return false
+        return nil
     }
 
     /// The VM's own: `baselineCommands`, and any systemd service (they come
@@ -198,23 +204,21 @@ enum MemorySaver {
         p.args.contains(probeMarker) || isHelper(p) || isAgent(p)
     }
 
-    /// Shells, by `comm`: how an agent runs a command it was asked to.
-    static let shellCommands: Set<String> = ["bash", "sh", "dash", "zsh", "fish"]
-
     /// The programs that keep the VM busy, by name, without repeats.
     static func busyPrograms(_ procs: [Proc]) -> [String] {
         let byPID = Dictionary(procs.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         // An agent's own programs (its MCP servers, which it starts itself
         // and which run as long as it does) are its; a job its tool started
-        // through a shell (`bash -c 'make'`, a background build) is work
-        // still going after the agent's turn ended — not covered.
+        // through a shell (`bash -c 'make'`, a background build, or a shell
+        // it keeps for its commands) is work still going after the agent's
+        // turn ended — not covered. A script it runs itself is its own.
         func covered(_ p: Proc) -> Bool {
             var cur: Proc? = p
             var below: Proc?
             var n = 0
             while let c = cur, c.pid > 1, n < 64 {
                 if covers(c) {
-                    if let b = below, isAgent(c), shellCommands.contains(b.comm) { return false }
+                    if let b = below, isAgent(c), shells.contains(b.comm), shellRun(b) != .script { return false }
                     return true
                 }
                 below = c

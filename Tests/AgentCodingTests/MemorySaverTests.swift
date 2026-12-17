@@ -178,6 +178,10 @@ struct MemorySaverTests {
         // Once the job is over, nothing.
         let after = lines.split(separator: "\n").filter { !$0.hasPrefix("13\t") && !$0.hasPrefix("14\t") && !$0.hasPrefix("15\t") }
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(after.joined(separator: "\n"))) == [])
+        // A script the agent runs itself (Hermes's supervisor) is its own,
+        // childless or not.
+        let supervisor = "1\t0\tsystemd\t0\t/sbin/init\n50\t1\tclaude\t0\tclaude\n51\t50\tsh\t0\t/bin/sh ./supervisor.sh 50"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(supervisor)) == [])
     }
 
     @Test("A shell running builtins keeps it up; one at a prompt, or whose child decides, doesn't")
