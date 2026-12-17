@@ -144,7 +144,9 @@ enum MemorySaver {
             if p.args.contains(probeMarker) { continue }
             let mine = baselineCommands.contains(p.comm) || isHelper(p)
             // Listening: a server, wherever it was started — unless it is the
-            // VM's own (agentd's ports, systemd-resolved).
+            // VM's own (agentd's ports, systemd-resolved). An agent that
+            // listens stays busy too: Hermes's gateway takes messages from
+            // outside and runs its own schedule, which an off VM can't.
             let busy = p.listening ? !mine : !(mine || covered(p))
             guard busy else { continue }
             let name = p.comm.isEmpty ? p.args : p.comm

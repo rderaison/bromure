@@ -105,10 +105,17 @@ struct MemorySaverTests {
             "40\t1\tpython3\t1\t/usr/bin/python3 -s /usr/local/lib/bromure/agentd-launch.py",
             "41\t40\tbash\t0\tbash -c tmux list-windows",
             "42\t41\ttmux\t0\ttmux list-windows -t bromure",
+            // Hermes's gateway: the agent itself, listening (it answers
+            // messages from outside) — it keeps the VM up. Its MCP servers and
+            // supervisor are its own.
+            "50\t1\thermes\t1\t/opt/hermes/tools/python-3.14.9/bin/python3 -m hermes_cli.main --profile default gateway run --quiet --idle-exit",
+            "51\t50\tsh\t0\t/bin/sh /opt/hermes/hermes-agent/hermes_cli/process_supervisor.sh 50",
+            "52\t50\tpython3\t0\t/usr/bin/python3 /mnt/bromure-meta/bromure-infra-mcp.py",
         ].joined(separator: "\n")
         // codex's MCP server is its own; the dev server it started listens;
-        // vim in a shell is the user's; agentd's commands are the VM's.
-        #expect(MemorySaver.busyPrograms(MemorySaver.parse(lines)) == ["node", "vim"])
+        // vim in a shell is the user's; agentd's commands are the VM's;
+        // Hermes's gateway listens.
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(lines)) == ["node", "vim", "hermes"])
         #expect(MemorySaver.isAgent(.init(pid: 12, ppid: 11, comm: "node", listening: false,
                                           args: "node /usr/lib/node_modules/@openai/codex/bin/codex.js")))
         #expect(!MemorySaver.isAgent(.init(pid: 11, ppid: 10, comm: "bash", listening: false,
