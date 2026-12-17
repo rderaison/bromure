@@ -120,10 +120,23 @@ struct MemorySaverTests {
         #expect(MemorySaver.busyReason(.init()) == nil)
         #expect(MemorySaver.busyReason(.init(agentStatuses: [.done, .done])) == nil)
         #expect(MemorySaver.busyReason(.init(onScreen: true)) != nil)
+        #expect(MemorySaver.busyReason(.init(remoteViewer: true)) != nil)
         #expect(MemorySaver.busyReason(.init(sessionLaunching: true)) != nil)
         #expect(MemorySaver.busyReason(.init(agentStatuses: [.done, .working])) != nil)
         #expect(MemorySaver.busyReason(.init(agentStatuses: [.needsInput])) != nil)
         #expect(MemorySaver.busyReason(.init(runningContainers: 1)) != nil)
+    }
+
+    @Test("Terminal attaches are counted per workspace, typing is stamped")
+    func attaches() {
+        let t = TerminalAttaches()
+        #expect(t.count("A") == 0 && t.lastInput("A") == nil)
+        t.attached("A"); t.attached("A"); t.detached("A")
+        #expect(t.count("A") == 1)
+        t.detached("A"); t.detached("A")
+        #expect(t.count("A") == 0)
+        t.typed("A")
+        #expect(t.lastInput("A") != nil && t.lastInput("B") == nil)
     }
 
     @Test("Memory saver is on unless a workspace turns it off; only off is written")

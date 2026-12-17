@@ -5,7 +5,8 @@ import Foundation
 // A workspace with `Profile.memorySaver` on is shut down once nothing has run
 // in it for `idleAfter`, and booted again by the next message (its agents
 // resume their conversations) or window. Busy, any one of:
-//   • a window shows it;
+//   • a window shows it; someone typed in one of its terminals; a terminal
+//     is attached while a fat client (Mac or iPad) is in use;
 //   • an agent session is starting, working, or waiting on the user;
 //   • a container runs;
 //   • the guest's CPU is at `busyCPUPercent` or more;
@@ -156,6 +157,9 @@ enum MemorySaver {
     /// (run only when this says idle).
     struct Snapshot {
         var onScreen = false
+        /// A terminal is attached and a fat client's user was active lately:
+        /// someone may be watching it from there.
+        var remoteViewer = false
         var sessionLaunching = false
         var agentStatuses: [AgentStatus] = []
         var runningContainers = 0
@@ -164,10 +168,33 @@ enum MemorySaver {
     /// Why the workspace is busy now; nil when nothing here keeps it up.
     static func busyReason(_ s: Snapshot) -> String? {
         if s.onScreen { return "a window shows it" }
+        if s.remoteViewer { return "a remote console has it open" }
         if s.sessionLaunching { return "a session is starting" }
         if s.agentStatuses.contains(.working) { return "an agent is working" }
         if s.agentStatuses.contains(.needsInput) { return "an agent is waiting for an answer" }
         if s.runningContainers > 0 { return "\(s.runningContainers) container(s) running" }
         return nil
     }
+}
+
+/// Terminals attached to each workspace through the server's interactive
+/// pump — the app's own terminal surfaces, a fat client's (Mac or iPad), the
+/// SSH menu's and `vm attach` — and when someone last typed in one. Keyed by
+/// the workspace's id (uuidString). Fed from the pump threads.
+final class TerminalAttaches: @unchecked Sendable {
+    static let shared = TerminalAttaches()
+    private let lock = NSLock()
+    private var live: [String: Int] = [:]
+    private var lastTyped: [String: Date] = [:]
+
+    func attached(_ id: String) { lock.lock(); live[id, default: 0] += 1; lock.unlock() }
+    func detached(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        let n = (live[id] ?? 1) - 1
+        live[id] = n > 0 ? n : nil
+    }
+    func typed(_ id: String) { lock.lock(); lastTyped[id] = Date(); lock.unlock() }
+
+    func count(_ id: String) -> Int { lock.lock(); defer { lock.unlock() }; return live[id] ?? 0 }
+    func lastInput(_ id: String) -> Date? { lock.lock(); defer { lock.unlock() }; return lastTyped[id] }
 }

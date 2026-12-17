@@ -60,6 +60,12 @@ final class ConsolePresence: @unchecked Sendable {
         return max(0, Int(now.timeIntervalSince(last) * 1000))
     }
 
+    /// A fat client (Mac or iPad) reported its user active within `seconds`.
+    func remoteActive(within seconds: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return Date().timeIntervalSince(lastRemote) < seconds
+    }
+
     func noteLocal() {
         flipAware { lastLocal = Date() }
     }

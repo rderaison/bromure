@@ -64,13 +64,11 @@ final class MemorySaverMonitor {
                 continue
             }
             if lastBusy[id] == nil { noteBusy(id, "booted") }
-            let live = Set(s.tabs.map(\.index))
-            let snap = MemorySaver.Snapshot(
-                onScreen: app.workspaceOnScreen(id),
-                sessionLaunching: store.sessions.contains { $0.profileID == id && $0.isLaunching },
-                agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),
-                runningContainers: s.dockerContainers.filter { $0.state == "running" }.count)
-            if let why = MemorySaver.busyReason(snap) {
+            if let typed = TerminalAttaches.shared.lastInput(id.uuidString),
+               typed > (lastBusy[id] ?? .distantPast) {
+                lastBusy[id] = typed; lastReason[id] = "typing in a terminal"
+            }
+            if let why = MemorySaver.busyReason(snapshot(id, s, app)) {
                 noteBusy(id, why)
                 continue
             }
@@ -97,17 +95,26 @@ final class MemorySaverMonitor {
         }
     }
 
+    private func snapshot(_ id: Profile.ID, _ s: RunningSession, _ app: ACAppDelegate) -> MemorySaver.Snapshot {
+        let live = Set(s.tabs.map(\.index))
+        return MemorySaver.Snapshot(
+            onScreen: app.workspaceOnScreen(id),
+            remoteViewer: TerminalAttaches.shared.count(id.uuidString) > 0
+                && ConsolePresence.shared.remoteActive(within: MemorySaver.idleAfter),
+            sessionLaunching: app.agentSessionEngine.store.sessions.contains { $0.profileID == id && $0.isLaunching },
+            agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),
+            runningContainers: s.dockerContainers.filter { $0.state == "running" }.count)
+    }
+
     private func shutDown(_ id: Profile.ID) async {
         guard let app, let s = app.runningSessions[id], !s.stopping,
               !shuttingDown.contains(id) else { return }
         // Last look: a message may have started a turn since the probe.
-        let live = Set(s.tabs.map(\.index))
-        let snap = MemorySaver.Snapshot(
-            onScreen: app.workspaceOnScreen(id),
-            sessionLaunching: app.agentSessionEngine.store.sessions.contains { $0.profileID == id && $0.isLaunching },
-            agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),
-            runningContainers: s.dockerContainers.filter { $0.state == "running" }.count)
-        if let why = MemorySaver.busyReason(snap) { noteBusy(id, why); return }
+        if let why = MemorySaver.busyReason(snapshot(id, s, app)) { noteBusy(id, why); return }
+        if let typed = TerminalAttaches.shared.lastInput(id.uuidString),
+           Date().timeIntervalSince(typed) < MemorySaver.idleAfter {
+            noteBusy(id, "typing in a terminal"); return
+        }
         shuttingDown.insert(id)
         defer { shuttingDown.remove(id) }
         let idle = Int(Date().timeIntervalSince(lastBusy[id] ?? Date()))

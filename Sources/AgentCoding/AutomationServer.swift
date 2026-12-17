@@ -2449,11 +2449,16 @@ final class ACAutomationServer {
         // terminal, where consent prompts go to a tmux popup instead of an
         // NSAlert nobody would see.
         let guiConsent = bodyJSON["guiConsent"] as? Bool ?? false
+        // Memory saver: a terminal attached to the workspace, and its typing.
+        let viewerKey = (DispatchQueue.main.sync { self.onResolveProfileID?(profileID) }) ?? profileID
+        TerminalAttaches.shared.attached(viewerKey)
+        defer { TerminalAttaches.shared.detached(viewerKey) }
+        let onInput = { TerminalAttaches.shared.typed(viewerKey) }
         let gateNote = guiConsent ? "no tmux gate (NSAlert/fat-client)" : "tmux consent gate"
         FileHandle.standardError.write(Data(
             "[consent] interactive attach pid=\(profileID.prefix(8)) guiConsent=\(guiConsent) → \(gateNote)\n".utf8))
         if guiConsent {
-            Self.pump(clientFD, vsockFD)   // plain transparent pump, no consent gate
+            Self.pump(clientFD, vsockFD, onInput: onInput)   // plain transparent pump, no consent gate
         } else {
             // Key by the canonical UUID (the CLI may pass a name/short id) so the
             // consent broker, which queries by UUID, actually matches.
@@ -2465,7 +2470,7 @@ final class ACAutomationServer {
             let gate = PumpConsentGate()
             Self.registerGate(gate, for: attachKey)
             defer { Self.unregisterGate(gate, for: attachKey) }
-            Self.pump(clientFD, vsockFD, gate: gate, afterConsent: { [weak self] in
+            Self.pump(clientFD, vsockFD, gate: gate, onInput: onInput, afterConsent: { [weak self] in
                 // Repaint the guest's tmux over where the prompt was — a tmux
                 // command, not pane input, so we never inject keystrokes into
                 // the agent.
@@ -2479,6 +2484,7 @@ final class ACAutomationServer {
 
     /// Bidirectional raw byte pump between two fds until either closes.
     private static func pump(_ a: Int32, _ b: Int32, gate: PumpConsentGate? = nil,
+                             onInput: (() -> Void)? = nil,
                              afterConsent: (() -> Void)? = nil) {
         var buf = [UInt8](repeating: 0, count: 65536)
         let bad = Int16(POLLHUP | POLLERR | POLLNVAL)
@@ -2499,6 +2505,7 @@ final class ACAutomationServer {
             if fds[0].revents & Int16(POLLIN) != 0 {
                 let r = Darwin.read(a, &buf, buf.count)
                 if r <= 0 { break }
+                onInput?()
                 if !writeAll(b, buf, r) { break }
             }
             if fds[1].revents & Int16(POLLIN) != 0 {
