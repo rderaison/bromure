@@ -128,6 +128,29 @@ struct MemorySaverTests {
                                            args: "bash -c claude --continue")))
     }
 
+    @Test("A Switchboard keeps its workspace up while starting or running, not after a failed launch")
+    func switchboardRecord() {
+        // Regression: a launch that failed left a record with no tab, not
+        // starting and not ended — counted as running, the workspace never
+        // shut down.
+        let ws = UUID()
+        var sb = AgentSession(profileID: ws, tool: .claude, title: "Switchboard")
+        sb.role = AgentSession.switchboardRole
+        sb.launchingSince = Date()
+        #expect(MemorySaver.runsSwitchboard(ws, in: [sb]))             // starting
+        sb.launchingSince = nil
+        sb.lastError = "agent-tab: workspace unreachable"
+        #expect(!MemorySaver.runsSwitchboard(ws, in: [sb]))            // failed
+        sb.windowIndex = 3
+        #expect(MemorySaver.runsSwitchboard(ws, in: [sb]))             // running
+        #expect(!MemorySaver.runsSwitchboard(UUID(), in: [sb]))        // another workspace
+        sb.archivedAt = Date()
+        #expect(!MemorySaver.runsSwitchboard(ws, in: [sb]))
+        // An ordinary session is no Switchboard.
+        let plain = AgentSession(profileID: ws, tool: .claude, title: "x", windowIndex: 1)
+        #expect(!MemorySaver.runsSwitchboard(ws, in: [plain]))
+    }
+
     @Test("The host's own signals: a window, a starting session, a turn, a question, a container")
     func busyReasons() {
         #expect(MemorySaver.busyReason(.init()) == nil)
