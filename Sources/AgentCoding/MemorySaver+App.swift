@@ -64,7 +64,8 @@ final class MemorySaverMonitor {
                     SessionHome.quietEcho[r.id] = nil
                 }
             }
-            guard s.profile.memorySaver, s.kubeClusterID == nil, !s.stopping,
+            guard MemorySaver.watches(s.profile, ephemeral: app.isEphemeralWorkspace(s.profile)),
+                  s.kubeClusterID == nil, !s.stopping,
                   !s.rebootRequested, !s.guestUnresponsive,
                   s.sandbox.vm?.state == .running, !shuttingDown.contains(id) else {
                 noteBusy(id, "not watched")
@@ -134,6 +135,11 @@ final class MemorySaverMonitor {
     private func shutDown(_ id: Profile.ID) async {
         guard let app, let s = app.runningSessions[id], !s.stopping,
               !shuttingDown.contains(id) else { return }
+        // A `vm run --rm` workspace's stop deletes it: never, even if it was
+        // marked since the last look.
+        guard MemorySaver.watches(s.profile, ephemeral: app.isEphemeralWorkspace(s.profile)) else {
+            noteBusy(id, "not watched"); return
+        }
         // Last look: a message may have started a turn since the probe.
         if let why = MemorySaver.busyReason(snapshot(id, s, app)) { noteBusy(id, why); return }
         if let typed = TerminalAttaches.shared.lastInput(id.uuidString),

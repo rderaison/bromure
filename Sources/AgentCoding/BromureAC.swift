@@ -16899,6 +16899,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         refreshSidebar()
     }
 
+    /// `p` is a `vm run --rm` workspace (marked on disk, or in memory when
+    /// the marker couldn't be written): its stop deletes it. Memory saver
+    /// leaves it alone.
+    func isEphemeralWorkspace(_ p: Profile) -> Bool {
+        ephemeralProfiles.contains(p.id) || store.isEphemeral(p)
+    }
+
     /// `p` is a `vm run --rm` workspace this process may delete: its
     /// on-disk mark is ours, or its owner is gone -- never a live other
     /// process's (the login agent's or the GUI's: it may be running it).

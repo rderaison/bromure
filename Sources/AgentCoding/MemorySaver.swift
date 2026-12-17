@@ -35,6 +35,14 @@ enum MemorySaver {
         return String(Int(max(-1e15, min(1e15, d))))
     }
 
+    /// Whether Memory saver may shut workspace `p` down: its setting on, and
+    /// not a `vm run --rm` workspace (`ephemeral`) -- that one's stop
+    /// deletes it with its disk, so there would be nothing for the next
+    /// message to wake, and its guest-only work would be gone.
+    static func watches(_ p: Profile, ephemeral: Bool) -> Bool {
+        p.memorySaver && !ephemeral
+    }
+
     /// How often each running workspace is looked at.
     static let checkEvery: TimeInterval = 10
     /// Guest CPU (all cores, %) at or above which the workspace is busy. An

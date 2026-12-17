@@ -183,6 +183,21 @@ struct MemorySaverTests {
         #expect(MemorySaver.whole(rate / 1024) == "1000000000000000")
     }
 
+    @Test("A vm run --rm workspace is never shut down: its stop would delete it")
+    func ephemeralNotWatched() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ms-rm-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProfileStore(rootDir: root)
+        let p = Profile(name: "rm", tool: .claude, authMode: .token)
+        _ = try store.save(p)
+        #expect(MemorySaver.watches(p, ephemeral: store.isEphemeral(p)))
+        store.markEphemeral(p)
+        #expect(!MemorySaver.watches(p, ephemeral: store.isEphemeral(p)))
+        var off = p
+        off.memorySaver = false
+        #expect(!MemorySaver.watches(off, ephemeral: false))
+    }
+
     @Test("Memory saver is on unless a workspace turns it off; only off is written")
     func setting() throws {
         let fresh = Profile(name: "w", tool: .claude, authMode: .token)
