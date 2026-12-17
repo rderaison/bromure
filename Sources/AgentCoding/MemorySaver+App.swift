@@ -1,0 +1,122 @@
+import AppKit
+import Foundation
+
+/// Memory saver's clock (see `MemorySaver`): every `checkEvery`, each running
+/// workspace with the setting on is looked at; one idle for `idleAfter` is
+/// shut down. Its idle sessions are marked `restingIdle` first, so they read
+/// Ready while it is off; their next message boots it.
+@MainActor
+final class MemorySaverMonitor {
+    static let shared = MemorySaverMonitor()
+
+    private weak var app: ACAppDelegate?
+    private var timer: Timer?
+    /// When each workspace was last seen busy, and why (for the log).
+    private var lastBusy: [Profile.ID: Date] = [:]
+    private var lastReason: [Profile.ID: String] = [:]
+    private var probing: Set<Profile.ID> = []
+    private var shuttingDown: Set<Profile.ID> = []
+
+    func start(_ app: ACAppDelegate) {
+        self.app = app
+        timer?.invalidate()
+        let t = Timer(timeInterval: MemorySaver.checkEvery, repeats: true) { _ in
+            MainActor.assumeIsolated { MemorySaverMonitor.shared.tick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    /// Something ran in workspace `id` just now.
+    func noteBusy(_ id: Profile.ID, _ why: String) {
+        lastBusy[id] = Date()
+        lastReason[id] = why
+    }
+
+    /// The guest's CPU, as each vitals report brings it.
+    func noteCPU(_ id: Profile.ID, _ cpu: Double) {
+        if cpu >= MemorySaver.busyCPUPercent { noteBusy(id, "CPU \(Int(cpu)) %") }
+    }
+
+    /// Seconds workspace `id` has been idle (nil: not watched).
+    func idleSeconds(_ id: Profile.ID) -> Int? {
+        lastBusy[id].map { Int(Date().timeIntervalSince($0)) }
+    }
+    func busyReason(_ id: Profile.ID) -> String? { lastReason[id] }
+
+    func tick() {
+        guard let app else { return }
+        let store = app.agentSessionEngine.store
+        for id in Array(lastBusy.keys) where app.runningSessions[id] == nil {
+            lastBusy[id] = nil; lastReason[id] = nil
+        }
+        for (id, s) in app.runningSessions {
+            // Up again: its sessions are live, no longer resting.
+            if !s.stopping, !shuttingDown.contains(id) {
+                for r in store.sessions where r.profileID == id && r.restingIdle == true {
+                    store.mutate(r.id) { $0.restingIdle = nil }
+                }
+            }
+            guard s.profile.memorySaver, s.kubeClusterID == nil, !s.stopping,
+                  !s.rebootRequested, !s.guestUnresponsive,
+                  s.sandbox.vm?.state == .running, !shuttingDown.contains(id) else {
+                noteBusy(id, "not watched")
+                continue
+            }
+            if lastBusy[id] == nil { noteBusy(id, "booted") }
+            let live = Set(s.tabs.map(\.index))
+            let snap = MemorySaver.Snapshot(
+                onScreen: app.workspaceOnScreen(id),
+                sessionLaunching: store.sessions.contains { $0.profileID == id && $0.isLaunching },
+                agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),
+                runningContainers: s.dockerContainers.filter { $0.state == "running" }.count)
+            if let why = MemorySaver.busyReason(snap) {
+                noteBusy(id, why)
+                continue
+            }
+            guard !probing.contains(id) else { continue }
+            probing.insert(id)
+            Task { @MainActor in
+                defer { self.probing.remove(id) }
+                let busy: [String]
+                do {
+                    let out = try await app.guestExec(profileID: id, command: MemorySaver.probeCommand, timeout: 15)
+                    busy = MemorySaver.busyPrograms(MemorySaver.parse(out))
+                } catch {
+                    self.noteBusy(id, "probe failed")
+                    return
+                }
+                if !busy.isEmpty {
+                    self.noteBusy(id, "running: " + busy.prefix(4).joined(separator: ", "))
+                    return
+                }
+                guard let since = self.lastBusy[id],
+                      Date().timeIntervalSince(since) >= MemorySaver.idleAfter else { return }
+                await self.shutDown(id)
+            }
+        }
+    }
+
+    private func shutDown(_ id: Profile.ID) async {
+        guard let app, let s = app.runningSessions[id], !s.stopping,
+              !shuttingDown.contains(id) else { return }
+        // Last look: a message may have started a turn since the probe.
+        let live = Set(s.tabs.map(\.index))
+        let snap = MemorySaver.Snapshot(
+            onScreen: app.workspaceOnScreen(id),
+            sessionLaunching: app.agentSessionEngine.store.sessions.contains { $0.profileID == id && $0.isLaunching },
+            agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),
+            runningContainers: s.dockerContainers.filter { $0.state == "running" }.count)
+        if let why = MemorySaver.busyReason(snap) { noteBusy(id, why); return }
+        shuttingDown.insert(id)
+        defer { shuttingDown.remove(id) }
+        let idle = Int(Date().timeIntervalSince(lastBusy[id] ?? Date()))
+        AppLog.stamp("Memory saver: '\(s.profile.name)' idle for \(idle) s — shutting it down")
+        let store = app.agentSessionEngine.store
+        for r in store.sessions where r.profileID == id && !r.hasEnded && !r.isArchived {
+            store.mutate(r.id) { $0.restingIdle = true }
+        }
+        await app.stopSession(id, action: .shutdown)
+        lastBusy[id] = nil; lastReason[id] = nil
+    }
+}

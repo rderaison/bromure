@@ -1419,12 +1419,16 @@ struct SessionRestView: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
                             } else {
-                                Image(systemName: s.isArchived ? "archivebox" : "pause.circle")
+                                let resting = SessionHome.isResting(s, in: model)
+                                Image(systemName: s.isArchived ? "archivebox" : resting ? "checkmark.circle" : "pause.circle")
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
                                 // One word for it, wherever it shows: paused.
+                                // Memory saver's: ready, its machine off.
                                 Text(s.isArchived
                                      ? NSLocalizedString("Archived. Your next message brings it back and carries on from here.", comment: "session rest")
+                                     : resting
+                                     ? NSLocalizedString("Ready. Memory saver turned its workspace off while it was idle; your next message starts it again and picks up from here.", comment: "session rest")
                                      : NSLocalizedString("Paused. Your next message picks it up from here.", comment: "session rest"))
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)

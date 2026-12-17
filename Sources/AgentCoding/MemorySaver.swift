@@ -1,0 +1,173 @@
+import Foundation
+
+// MARK: - Memory saver: shut an idle workspace down
+//
+// A workspace with `Profile.memorySaver` on is shut down once nothing has run
+// in it for `idleAfter`, and booted again by the next message (its agents
+// resume their conversations) or window. Busy, any one of:
+//   • a window shows it;
+//   • an agent session is starting, working, or waiting on the user;
+//   • a container runs;
+//   • the guest's CPU is at `busyCPUPercent` or more;
+//   • a program runs beyond an idle VM's own: `baselineCommands`, Bromure's
+//     guest helpers and what they run, shells at a prompt, and the agents
+//     with what they started (their MCP servers) — unless it listens on a
+//     port (a dev server an agent left running).
+// Each one seen resets the clock.
+
+enum MemorySaver {
+    /// How long a workspace sits idle before it is shut down. Trials shorten
+    /// it with the `memorySaver.idleSeconds` default (30 s at least).
+    static var idleAfter: TimeInterval {
+        let v = UserDefaults.standard.double(forKey: "memorySaver.idleSeconds")
+        return v >= 30 ? v : 300
+    }
+    /// How often each running workspace is looked at.
+    static let checkEvery: TimeInterval = 30
+    /// Guest CPU (all cores, %) at or above which the workspace is busy. An
+    /// idle VM with an agent at its prompt reads 2–3 %.
+    static let busyCPUPercent: Double = 15
+
+    /// Marks the probe, so it never counts itself.
+    static let probeMarker = "bromure-idle-probe"
+    /// One line per process: `pid⇥ppid⇥comm⇥listening(0/1)⇥args`. Listening
+    /// = holds a TCP socket in LISTEN (another user's sockets, root's
+    /// daemons, aren't readable: those are the VM's own).
+    static let probeCommand = """
+        /usr/bin/python3 -I -c '# \(probeMarker)
+        import os
+        inodes = set()
+        for t in ("/proc/net/tcp", "/proc/net/tcp6"):
+            try:
+                for line in open(t).read().splitlines()[1:]:
+                    f = line.split()
+                    if len(f) > 9 and f[3] == "0A":
+                        inodes.add(f[9])
+            except OSError:
+                pass
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                stat = open("/proc/%s/stat" % d, "rb").read()
+                ppid = stat.rsplit(b")", 1)[1].split()[1].decode()
+                comm = open("/proc/%s/comm" % d).read().strip()
+                args = open("/proc/%s/cmdline" % d, "rb").read().replace(b"\\0", b" ").strip().decode("utf-8", "replace")
+            except (OSError, IndexError):
+                continue
+            listening = 0
+            if inodes:
+                try:
+                    for fd in os.listdir("/proc/%s/fd" % d):
+                        l = os.readlink("/proc/%s/fd/%s" % (d, fd))
+                        if l.startswith("socket:[") and l[8:-1] in inodes:
+                            listening = 1
+                            break
+                except OSError:
+                    pass
+            print("\\t".join((d, ppid, comm.replace("\\t", " "), str(listening), args.replace("\\t", " ").replace("\\n", " "))))
+        '
+        """
+
+    /// What an idle VM runs (`comm`, at most 15 characters).
+    static let baselineCommands: Set<String> = [
+        "systemd", "(sd-pam)", "systemd-journal", "systemd-udevd", "systemd-network",
+        "systemd-resolve", "systemd-logind", "systemd-timesyn", "systemd-userdbd",
+        "systemd-userwor", "dbus-daemon", "agetty", "login", "containerd", "dockerd",
+        "cron", "rsyslogd", "polkitd", "chronyd", "irqbalance", "udisksd", "multipathd",
+        "snapd", "ModemManager", "networkd-dispat", "packagekitd", "unattended-upgr",
+        "tmux: server", "bash", "sh", "dash", "zsh", "fish", "sudo", "su",
+    ]
+    /// Bromure's guest helpers: agentd, the MCP servers and the token agents
+    /// run from the meta share; agentd's fast-boot launcher (which runs it in
+    /// its own process once the image has it) from /usr/local/lib/bromure.
+    /// What they run is the VM's own too: agentd runs the host's probes and
+    /// polls.
+    static let helperPaths = ["/mnt/bromure-meta/", "/usr/local/lib/bromure/"]
+    static func isHelper(_ p: Proc) -> Bool { helperPaths.contains { p.args.contains($0) } }
+
+    struct Proc: Equatable {
+        let pid: Int
+        let ppid: Int
+        let comm: String
+        let listening: Bool
+        let args: String
+    }
+
+    static func parse(_ out: String) -> [Proc] {
+        out.split(whereSeparator: \.isNewline).compactMap { raw in
+            let f = raw.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
+            guard f.count == 5, let pid = Int(f[0]), let ppid = Int(f[1]) else { return nil }
+            return Proc(pid: pid, ppid: ppid, comm: f[2], listening: f[3] == "1",
+                        args: f[4].isEmpty ? f[2] : f[4])
+        }
+    }
+
+    /// The agents, by the names their processes show (as the session
+    /// engine's tab probe knows them).
+    static let agentPattern: NSRegularExpression = {
+        let names = AgentSessionEngine.agentNames.trimmingCharacters(in: CharacterSet(charactersIn: "()"))
+        return try! NSRegularExpression(pattern: "(^|[^A-Za-z0-9])(\(names))([^A-Za-z]|$)")
+    }()
+
+    /// The program is an agent: its name, or the script its interpreter
+    /// runs (`node …/codex.js`). Not a shell whose command names one.
+    static func isAgent(_ p: Proc) -> Bool {
+        if baselineCommands.contains(p.comm) { return false }
+        let tokens = [p.comm] + p.args.split(separator: " ").prefix(2).map { ($0 as NSString).lastPathComponent }
+        return tokens.contains { t in
+            agentPattern.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
+        }
+    }
+
+    /// A program whose descendants are the VM's own or an agent's.
+    private static func covers(_ p: Proc) -> Bool {
+        p.args.contains(probeMarker) || isHelper(p) || isAgent(p)
+    }
+
+    /// The programs that keep the VM busy, by name, without repeats.
+    static func busyPrograms(_ procs: [Proc]) -> [String] {
+        let byPID = Dictionary(procs.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
+        func covered(_ p: Proc) -> Bool {
+            var cur: Proc? = p
+            var n = 0
+            while let c = cur, c.pid > 1, n < 64 {
+                if covers(c) { return true }
+                cur = byPID[c.ppid]; n += 1
+            }
+            return false
+        }
+        var out: [String] = []
+        for p in procs.sorted(by: { $0.pid < $1.pid }) {
+            if p.pid <= 2 || p.ppid == 2 { continue }                // init, kernel threads
+            if p.args.contains(probeMarker) { continue }
+            let mine = baselineCommands.contains(p.comm) || isHelper(p)
+            // Listening: a server, wherever it was started — unless it is the
+            // VM's own (agentd's ports, systemd-resolved).
+            let busy = p.listening ? !mine : !(mine || covered(p))
+            guard busy else { continue }
+            let name = p.comm.isEmpty ? p.args : p.comm
+            if !out.contains(name) { out.append(name) }
+        }
+        return out
+    }
+
+    /// What a workspace looks like at one check, before the process probe
+    /// (run only when this says idle).
+    struct Snapshot {
+        var onScreen = false
+        var sessionLaunching = false
+        var agentStatuses: [AgentStatus] = []
+        var runningContainers = 0
+    }
+
+    /// Why the workspace is busy now; nil when nothing here keeps it up.
+    static func busyReason(_ s: Snapshot) -> String? {
+        if s.onScreen { return "a window shows it" }
+        if s.sessionLaunching { return "a session is starting" }
+        if s.agentStatuses.contains(.working) { return "an agent is working" }
+        if s.agentStatuses.contains(.needsInput) { return "an agent is waiting for an answer" }
+        if s.runningContainers > 0 { return "\(s.runningContainers) container(s) running" }
+        return nil
+    }
+}

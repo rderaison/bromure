@@ -1633,6 +1633,27 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// The pane currently showing `id`'s VM, in whichever window hosts it.
     func pane(for id: Profile.ID) -> SessionPane? { panes[id] }
 
+    /// Memory saver: an open window shows workspace `id` — its own
+    /// popped-out window, or the main window's stage (the workspace, one of
+    /// its sessions, a room holding one, or the grid). Open: not minimized,
+    /// the app not hidden; behind other windows still counts (one click
+    /// brings it back).
+    func workspaceOnScreen(_ id: Profile.ID) -> Bool {
+        func visible(_ w: NSWindow?) -> Bool {
+            guard let w, w.isVisible, !w.isMiniaturized, !NSApp.isHidden else { return false }
+            return true
+        }
+        if visible(profileWindows[id]) { return true }
+        guard let w = unifiedWindow, visible(w) else { return false }
+        let m = w.listModel
+        if m.automationBoardSelected || m.taskBoardSelected { return false }
+        if m.gridSelected { return true }
+        if let room = m.selectedRoomID {
+            return agentSessionEngine.store.sessions.contains { $0.roomID == room && $0.profileID == id }
+        }
+        return m.stageProfileID == id
+    }
+
     /// Register a pane as the live UI surface for its profile. Called by every
     /// host (the unified window and popped-out windows) when it starts drawing
     /// a pane.
@@ -4471,6 +4492,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // adding a perceptible pause on the first session and racing
         // the VM boot path).
         _ = mitmEngine
+        // Memory saver: idle workspaces shut down (MemorySaver.swift).
+        MemorySaverMonitor.shared.start(self)
         if let engine = mitmEngine {
             FileHandle.standardError.write(Data(
                 "[mitm] engine ready; CA loaded from \(engine.ca.certificate.subject)\n".utf8))
@@ -7464,6 +7487,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 "diskTotalKB": pane(for: s.profileID)?.model.vmDiskTotalKB ?? s.vmDiskTotalKB,
                 "hasStats": (pane(for: s.profileID)?.model.vmMemTotalKB ?? s.vmMemTotalKB) > 0,
                 "guestUnresponsive": s.guestUnresponsive,
+                // Memory saver: idle for how long, and what last kept it up.
+                "idleSeconds": MemorySaverMonitor.shared.idleSeconds(s.profileID) ?? NSNull(),
+                "idleBusyReason": MemorySaverMonitor.shared.busyReason(s.profileID) ?? NSNull(),
+                "onScreen": workspaceOnScreen(s.profileID),
                 "networkMode": s.profile.networkMode.rawValue,
                 "macAddress": MACBindings.shared.macAddress(for: s.profileID),
                 "diskPath": diskURL.path,
@@ -16625,6 +16652,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             Task { @MainActor in
                 guard let self else { return }
                 self.runningSessions[pid]?.vmStatsAt = Date()
+                MemorySaverMonitor.shared.noteCPU(pid, cpu)
                 // Mirror into the session so /vms reports vitals even detached
                 // (a fat client reads these; there may be no local pane).
                 if let s = self.runningSessions[pid] {

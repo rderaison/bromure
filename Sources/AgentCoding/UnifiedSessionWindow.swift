@@ -2872,7 +2872,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         let sessions = delegate.allSessionRecords.filter { !$0.isDeleted && !$0.isSwitchboard }
         let ordered = SessionHome.orderedAll(sessions, in: listModel) + SessionHome.archived(sessions)
         for s in ordered {
-            let bucket = SessionHome.bucket(for: s, in: listModel)
+            let bucket = SessionHome.shownBucket(for: s, in: listModel)
             let ws = listModel.profileRows.first { $0.id == s.profileID }?.name ?? ""
             items.append(PaletteItem(section: .sessions,
                                      title: SessionHome.distinctTitle(s, among: sessions, in: listModel),
@@ -4562,7 +4562,7 @@ private struct CompactRail: View {
                     ForEach(SessionHome.orderedAll(sessionStore.sessions, in: model)) { s in
                         RailSessionButton(
                             session: s,
-                            bucket: SessionHome.bucket(for: s, in: model),
+                            bucket: SessionHome.shownBucket(for: s, in: model),
                             statusLine: SessionHome.statusLine(for: s, in: model),
                             accentHex: model.profileRows.first { $0.id == s.profileID }?.accentHex ?? "#888888",
                             isActive: model.selectedSessionID == s.id

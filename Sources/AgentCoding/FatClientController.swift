@@ -6943,7 +6943,7 @@ final class RemoteHostWindow: NSWindow {
         }
         let sessions = c.sessionStore.sessions.filter { !$0.isDeleted && !$0.isSwitchboard }
         for s in SessionHome.orderedAll(sessions, in: model) + SessionHome.archived(sessions) {
-            let bucket = SessionHome.bucket(for: s, in: model)
+            let bucket = SessionHome.shownBucket(for: s, in: model)
             let ws = model.profileRows.first { $0.id == s.profileID }?.name ?? ""
             items.append(PaletteItem(section: .sessions,
                                      title: SessionHome.distinctTitle(s, among: sessions, in: model),

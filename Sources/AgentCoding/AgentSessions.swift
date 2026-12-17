@@ -323,6 +323,10 @@ struct AgentSession: Identifiable, Codable, Equatable, Sendable {
     var providerError: String?
     /// When the session was last resumed — restarts the starting grace.
     var resumedAt: Date?
+    /// Memory saver shut its workspace down while the session sat idle: it
+    /// reads Ready, not Paused — the next message boots the workspace and
+    /// picks the conversation up. Cleared once the workspace runs again.
+    var restingIdle: Bool?
     /// The opening message has been echoed into the live chat once.
     var openingShown: Bool?
     /// The user named this session by hand — the agent's own title never
@@ -2177,6 +2181,23 @@ enum SessionHome {
         model.profileRows.first { $0.id == s.profileID }?.state ?? .off
     }
 
+    /// Memory saver shut the session's workspace down while it sat idle,
+    /// and it is still off: ready for a message (which boots it).
+    @MainActor
+    static func isResting(_ s: AgentSession, in model: SessionListModel) -> Bool {
+        s.restingIdle == true && !s.hasEnded && workspaceState(of: s, in: model) == .off
+    }
+
+    /// The state the session SHOWS — its group, its dot, its status line.
+    /// `bucket(for:)` except a resting one (`isResting`), which shows Ready:
+    /// the next message picks it up as from any idle session. What to do
+    /// with a message (type it, or resume) still goes by `bucket(for:)`.
+    @MainActor
+    static func shownBucket(for s: AgentSession, in model: SessionListModel) -> SessionBucket {
+        let b = bucket(for: s, in: model)
+        return b == .asleep && isResting(s, in: model) ? .idle : b
+    }
+
     @MainActor
     static func bucket(for s: AgentSession, in model: SessionListModel) -> SessionBucket {
         // Manual / App Store screenshots: a fixture session's state, here
@@ -2305,7 +2326,7 @@ enum SessionHome {
         if let why = goneReason(s, in: model) { return why }
         if let e = s.lastError, !e.isEmpty { return NSLocalizedString("Couldn't start", comment: "session status") }
         // Short, so it fits beside the machine's name in a narrow sidebar.
-        switch bucket(for: s, in: model) {
+        switch shownBucket(for: s, in: model) {
         case .needsYou:
             if s.needsSignIn == true { return NSLocalizedString("Sign in needed", comment: "session status") }
             if s.providerError == nil, s.awaitingAnswer == true {

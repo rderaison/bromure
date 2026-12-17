@@ -4543,3 +4543,6 @@
 "These workspaces were running: %@.\n\nStart them again? They come back as they were: no image update is offered or applied while they start." = "以下工作区当时正在运行：%@。\n\n要重新启动它们吗？它们将按原样恢复：启动期间不会提供或应用任何映像更新。";
 /* crash restore alert button */
 "Restore Workspaces" = "恢复工作区";
+"Memory saver" = "节省内存";
+"When nothing has run in this workspace for 5 minutes — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "当此工作区 5 分钟内没有任何运行（所有代理都空闲、没有其他程序、没有容器、没有窗口显示它）时，其虚拟机会关机以释放内存。其会话保持就绪：你的下一条消息会再次启动它，每个代理都会从中断处继续对话。";
+"Ready. Memory saver turned its workspace off while it was idle; your next message starts it again and picks up from here." = "就绪。由于工作区空闲，节省内存已将其关闭；你的下一条消息会再次启动它并从这里继续。";

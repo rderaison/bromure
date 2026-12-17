@@ -4543,3 +4543,6 @@
 "These workspaces were running: %@.\n\nStart them again? They come back as they were: no image update is offered or applied while they start." = "Estes espaços de trabalho estavam em execução: %@.\n\nIniciá-los novamente? Eles voltam como estavam: nenhuma atualização de imagem é oferecida ou aplicada enquanto iniciam.";
 /* crash restore alert button */
 "Restore Workspaces" = "Restaurar espaços de trabalho";
+"Memory saver" = "Economia de memória";
+"When nothing has run in this workspace for 5 minutes — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "Quando nada é executado neste espaço de trabalho por 5 minutos (todos os agentes ociosos, nenhum outro programa, nenhum contêiner, nenhuma janela mostrando-o), a VM dele é desligada para liberar a memória. As sessões continuam prontas: sua próxima mensagem o inicia novamente, e cada agente retoma a conversa de onde parou.";
+"Ready. Memory saver turned its workspace off while it was idle; your next message starts it again and picks up from here." = "Pronta. A economia de memória desligou o espaço de trabalho enquanto estava ocioso; sua próxima mensagem o inicia novamente e continua daqui.";

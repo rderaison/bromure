@@ -2336,6 +2336,12 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// via the LaunchAgent installed while any profile has this on). Default off.
     public var bootAtStartup: Bool
 
+    /// Memory saver: once nothing has run in the workspace for a few minutes
+    /// (every agent idle, no other program, no container, no window showing
+    /// it), its VM is shut down; the next message or window boots it again.
+    /// Default on.
+    public var memorySaver: Bool
+
     /// What happens when a coding task done in this workspace is approved
     /// on the board: merged into its branch, or opened as a pull request.
     /// nil = the app-wide default (Preferences, i.e. the template's own
@@ -2550,6 +2556,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         keyRepeatRateHz: Int? = nil,
         closeAction: CloseAction = .ask,
         bootAtStartup: Bool = false,
+        memorySaver: Bool = true,
         mcpServers: [MCPServer] = [],
         // New profiles get the ext4 home image; only the decoder (old
         // JSON) and the registration scratch profile use .virtiofs.
@@ -2636,6 +2643,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         self.fontLigatures = fontLigatures
         self.closeAction = closeAction
         self.bootAtStartup = bootAtStartup
+        self.memorySaver = memorySaver
         self.mcpServers = mcpServers
         self.homeModel = homeModel
     }
@@ -2718,6 +2726,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case sshKeyRequiresApproval
         case closeAction
         case bootAtStartup
+        case memorySaver
         case taskFinish
         case kimiApprovals
         case mcpServers
@@ -2868,6 +2877,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         sshKeyRequiresApproval = try c.decodeIfPresent(Bool.self, forKey: .sshKeyRequiresApproval) ?? false
         closeAction = try c.decodeIfPresent(CloseAction.self, forKey: .closeAction) ?? .ask
         bootAtStartup = try c.decodeIfPresent(Bool.self, forKey: .bootAtStartup) ?? false
+        memorySaver = try c.decodeIfPresent(Bool.self, forKey: .memorySaver) ?? true
         taskFinish = try c.decodeIfPresent(TaskFinish.self, forKey: .taskFinish)
         // An unknown value (a newer build's) falls back to the default.
         kimiApprovals = (try? c.decodeIfPresent(KimiApprovals.self, forKey: .kimiApprovals)) ?? .neverAsk
@@ -3089,6 +3099,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         if sshKeyRequiresApproval { try c.encode(true, forKey: .sshKeyRequiresApproval) }
         try c.encode(closeAction, forKey: .closeAction)
         if bootAtStartup { try c.encode(bootAtStartup, forKey: .bootAtStartup) }
+        if !memorySaver { try c.encode(memorySaver, forKey: .memorySaver) }
         try c.encodeIfPresent(taskFinish, forKey: .taskFinish)
         if kimiApprovals != .neverAsk { try c.encode(kimiApprovals, forKey: .kimiApprovals) }
         // Encode homeModel unconditionally: its ABSENCE is what marks a

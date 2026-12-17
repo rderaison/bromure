@@ -1556,6 +1556,8 @@ struct ProfileEditorView: View {
 
             closeActionPicker
 
+            memorySaverToggle
+
             taskFinishPicker
 
             kimiApprovalsPicker
@@ -1603,6 +1605,7 @@ struct ProfileEditorView: View {
             LabeledContent(NSLocalizedString("When closing the window", comment: "")) {
                 closeActionPicker.labelsHidden()
             }
+            memorySaverToggle
             LabeledContent(NSLocalizedString("When a task is approved", comment: "task finish preference")) {
                 taskFinishPicker.labelsHidden()
             }
@@ -1624,6 +1627,17 @@ struct ProfileEditorView: View {
             }
         }
         #endif
+    }
+
+    /// Memory saver (`Profile.memorySaver`): shut the VM down when idle.
+    private var memorySaverToggle: some View {
+        Toggle(isOn: $draft.memorySaver) {
+            HStack(spacing: 6) {
+                Text(NSLocalizedString("Memory saver", comment: "workspace setting: shut the VM down when idle"))
+                InfoTip(verbatim: NSLocalizedString("When nothing has run in this workspace for 5 minutes — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off.",
+                                                    comment: "Memory saver setting: explanation"))
+            }
+        }
     }
 
     /// How an approved coding task leaves the board. In Preferences (the

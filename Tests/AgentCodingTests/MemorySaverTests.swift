@@ -1,0 +1,142 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+/// Memory saver: what counts as busy in a workspace (captured from a real
+/// guest with `MemorySaver.probeCommand`), and the setting itself.
+@Suite("Memory saver")
+struct MemorySaverTests {
+    /// An idle workspace: the VM's own, a shell in tab 0, Claude Code at its
+    /// prompt in tab 1 with Bromure's MCP servers under it, a kernel thread
+    /// and the probe itself.
+    static let idle = """
+        1\t0\tsystemd\t0\t/sbin/init
+        200\t1\tsystemd-journal\t0\t/usr/lib/systemd/systemd-journald
+        269\t1\tsystemd-udevd\t0\t/usr/lib/systemd/systemd-udevd
+        280\t1\tsystemd-network\t0\t/usr/lib/systemd/systemd-networkd
+        347\t1\tsystemd-resolve\t0\t/usr/lib/systemd/systemd-resolved
+        355\t1\tpython3\t1\t/usr/bin/python3 /mnt/bromure-meta/bromure-agentd.py
+        356\t1\tdbus-daemon\t0\t@dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslo
+        359\t1\tsystemd-logind\t0\t/usr/lib/systemd/systemd-logind
+        366\t1\tagetty\t0\t/sbin/agetty -o -p -- \\u --keep-baud 115200,57600,38400,9600 - vt220
+        369\t1\tlogin\t0\t/bin/login -f --
+        377\t1\tcontainerd\t0\t/usr/bin/containerd
+        1074\t1\tsystemd\t0\t/usr/lib/systemd/systemd --user
+        1086\t1074\t(sd-pam)\t0\t(sd-pam)
+        1341\t369\tbash\t0\t-bash
+        1965\t1\tdockerd\t0\t/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock
+        2224\t1\ttmux: server\t0\ttmux new-session -d -s bromure -c /home/ubuntu
+        2225\t2224\tbash\t0\t-bash
+        3525\t2224\tbash\t0\tbash -l
+        3567\t3525\tclaude\t0\tclaude
+        3644\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-automations-mcp.py
+        3645\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-browser-mcp.py
+        3646\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-delegation-mcp.py
+        3699\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-display-mcp.py
+        3700\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-infra-mcp.py
+        3702\t1074\tdbus-daemon\t0\t/usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activ
+        3\t2\tpool_workqueue_release\t0\t
+        39606\t355\tpython3\t0\t/usr/bin/python3 -I -c # bromure-idle-probe import os
+        """
+
+    /// The same with `sleep 900` in tab 0 and `python3 -m http.server` in a
+    /// new tab (listening).
+    static let busy = """
+        1\t0\tsystemd\t0\t/sbin/init
+        200\t1\tsystemd-journal\t0\t/usr/lib/systemd/systemd-journald
+        269\t1\tsystemd-udevd\t0\t/usr/lib/systemd/systemd-udevd
+        280\t1\tsystemd-network\t0\t/usr/lib/systemd/systemd-networkd
+        347\t1\tsystemd-resolve\t0\t/usr/lib/systemd/systemd-resolved
+        355\t1\tpython3\t1\t/usr/bin/python3 /mnt/bromure-meta/bromure-agentd.py
+        356\t1\tdbus-daemon\t0\t@dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslo
+        359\t1\tsystemd-logind\t0\t/usr/lib/systemd/systemd-logind
+        366\t1\tagetty\t0\t/sbin/agetty -o -p -- \\u --keep-baud 115200,57600,38400,9600 - vt220
+        369\t1\tlogin\t0\t/bin/login -f --
+        377\t1\tcontainerd\t0\t/usr/bin/containerd
+        1074\t1\tsystemd\t0\t/usr/lib/systemd/systemd --user
+        1086\t1074\t(sd-pam)\t0\t(sd-pam)
+        1341\t369\tbash\t0\t-bash
+        1965\t1\tdockerd\t0\t/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock
+        2224\t1\ttmux: server\t0\ttmux new-session -d -s bromure -c /home/ubuntu
+        2225\t2224\tbash\t0\t-bash
+        3525\t2224\tbash\t0\tbash -l
+        3567\t3525\tclaude\t0\tclaude
+        3644\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-automations-mcp.py
+        3645\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-browser-mcp.py
+        3646\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-delegation-mcp.py
+        3699\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-display-mcp.py
+        3700\t3567\tpython3\t0\tpython3 /mnt/bromure-meta/bromure-infra-mcp.py
+        3702\t1074\tdbus-daemon\t0\t/usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activ
+        40074\t2225\tsleep\t0\tsleep 900
+        40076\t2224\tbash\t0\t-bash
+        40129\t40076\tpython3\t1\tpython3 -m http.server 8765
+        """
+
+    @Test("An idle VM with an agent at its prompt runs nothing that keeps it up")
+    func idleVM() {
+        let procs = MemorySaver.parse(Self.idle)
+        #expect(procs.count >= 25)
+        #expect(procs.contains { $0.comm == "claude" })
+        #expect(procs.first { $0.args.contains("bromure-agentd.py") }?.listening == true)
+        #expect(MemorySaver.busyPrograms(procs) == [])
+    }
+
+    @Test("A quiet command in a shell and a server in another tab keep it up")
+    func busyVM() {
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(Self.busy)) == ["sleep", "python3"])
+    }
+
+    @Test("What an agent runs is its own, unless it listens on a port")
+    func agentChildren() {
+        let lines = [
+            "1\t0\tsystemd\t0\t/sbin/init",
+            "10\t1\ttmux: server\t0\ttmux new-session -d -s bromure",
+            "11\t10\tbash\t0\tbash -l",
+            "12\t11\tnode\t0\tnode /usr/lib/node_modules/@openai/codex/bin/codex.js",
+            "13\t12\tnode\t0\tnode /home/ubuntu/.npm/_npx/x/mcp-server-git",
+            "14\t12\tbash\t0\t/bin/bash -c npm run dev",
+            "15\t14\tnode\t1\tnode /home/ubuntu/app/node_modules/.bin/vite",
+            "20\t10\tbash\t0\t-bash",
+            "21\t20\tvim\t0\tvim notes.md",
+            "30\t1\tpython3\t1\t/usr/bin/python3 /mnt/bromure-meta/bromure-agentd.py",
+            "31\t30\tbash\t0\tbash -c tmux list-panes",
+            "32\t31\tps\t0\tps -t pts/1 -o args=",
+            // agentd from its fast-boot launcher (a later boot of the image).
+            "40\t1\tpython3\t1\t/usr/bin/python3 -s /usr/local/lib/bromure/agentd-launch.py",
+            "41\t40\tbash\t0\tbash -c tmux list-windows",
+            "42\t41\ttmux\t0\ttmux list-windows -t bromure",
+        ].joined(separator: "\n")
+        // codex's MCP server is its own; the dev server it started listens;
+        // vim in a shell is the user's; agentd's commands are the VM's.
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(lines)) == ["node", "vim"])
+        #expect(MemorySaver.isAgent(.init(pid: 12, ppid: 11, comm: "node", listening: false,
+                                          args: "node /usr/lib/node_modules/@openai/codex/bin/codex.js")))
+        #expect(!MemorySaver.isAgent(.init(pid: 11, ppid: 10, comm: "bash", listening: false,
+                                           args: "bash -c claude --continue")))
+    }
+
+    @Test("The host's own signals: a window, a starting session, a turn, a question, a container")
+    func busyReasons() {
+        #expect(MemorySaver.busyReason(.init()) == nil)
+        #expect(MemorySaver.busyReason(.init(agentStatuses: [.done, .done])) == nil)
+        #expect(MemorySaver.busyReason(.init(onScreen: true)) != nil)
+        #expect(MemorySaver.busyReason(.init(sessionLaunching: true)) != nil)
+        #expect(MemorySaver.busyReason(.init(agentStatuses: [.done, .working])) != nil)
+        #expect(MemorySaver.busyReason(.init(agentStatuses: [.needsInput])) != nil)
+        #expect(MemorySaver.busyReason(.init(runningContainers: 1)) != nil)
+    }
+
+    @Test("Memory saver is on unless a workspace turns it off; only off is written")
+    func setting() throws {
+        let fresh = Profile(name: "w", tool: .claude, authMode: .token)
+        #expect(fresh.memorySaver)
+        let on = String(decoding: try JSONEncoder().encode(fresh), as: UTF8.self)
+        #expect(!on.contains("memorySaver"))
+        var off = fresh
+        off.memorySaver = false
+        let data = try JSONEncoder().encode(off)
+        #expect(String(decoding: data, as: UTF8.self).contains("\"memorySaver\":false"))
+        #expect(try JSONDecoder().decode(Profile.self, from: data).memorySaver == false)
+        #expect(try JSONDecoder().decode(Profile.self, from: try JSONEncoder().encode(fresh)).memorySaver)
+    }
+}
