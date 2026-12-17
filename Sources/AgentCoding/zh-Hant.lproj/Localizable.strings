@@ -4547,4 +4547,4 @@
 /* crash restore alert button */
 "Restore Workspaces" = "還原工作區";
 "Memory saver" = "節省記憶體";
-"When nothing has run in this workspace for 5 minutes — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "當此工作區 5 分鐘內沒有任何執行（所有代理都閒置、沒有其他程式、沒有容器、沒有視窗顯示它）時，其虛擬機會關機以釋放記憶體。其工作階段保持就緒：你的下一則訊息會再次啟動它，每個代理都會從中斷處繼續對話。";
+"When nothing has run in this workspace for 30 seconds — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "當此工作區 30 秒內沒有任何執行（所有代理都閒置、沒有其他程式、沒有容器、沒有視窗顯示它）時，其虛擬機會關機以釋放記憶體。其工作階段保持就緒：你的下一則訊息會再次啟動它，每個代理都會從中斷處繼續對話。";

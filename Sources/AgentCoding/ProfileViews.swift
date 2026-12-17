@@ -1634,7 +1634,7 @@ struct ProfileEditorView: View {
         Toggle(isOn: $draft.memorySaver) {
             HStack(spacing: 6) {
                 Text(NSLocalizedString("Memory saver", comment: "workspace setting: shut the VM down when idle"))
-                InfoTip(verbatim: NSLocalizedString("When nothing has run in this workspace for 5 minutes — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off.",
+                InfoTip(verbatim: NSLocalizedString("When nothing has run in this workspace for 30 seconds — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off.",
                                                     comment: "Memory saver setting: explanation"))
             }
         }

@@ -4544,4 +4544,4 @@
 /* crash restore alert button */
 "Restore Workspaces" = "ワークスペースを復元";
 "Memory saver" = "メモリ節約";
-"When nothing has run in this workspace for 5 minutes — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "このワークスペースで 5 分間何も実行されていないとき（すべてのエージェントが待機中、他のプログラムなし、コンテナなし、表示しているウインドウなし）、その VM はシャットダウンしてメモリを解放します。セッションは準備完了のままです。次のメッセージで再び起動し、各エージェントは中断したところから会話を再開します。";
+"When nothing has run in this workspace for 30 seconds — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "このワークスペースで 30 秒間何も実行されていないとき（すべてのエージェントが待機中、他のプログラムなし、コンテナなし、表示しているウインドウなし）、その VM はシャットダウンしてメモリを解放します。セッションは準備完了のままです。次のメッセージで再び起動し、各エージェントは中断したところから会話を再開します。";

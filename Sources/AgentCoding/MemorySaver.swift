@@ -17,14 +17,15 @@ import Foundation
 // Each one seen resets the clock.
 
 enum MemorySaver {
-    /// How long a workspace sits idle before it is shut down. Trials shorten
-    /// it with the `memorySaver.idleSeconds` default (30 s at least).
+    /// How long a workspace sits idle before it is shut down — short: a boot
+    /// takes seconds, and the next message brings it back unseen. The
+    /// `memorySaver.idleSeconds` default overrides it (10 s at least).
     static var idleAfter: TimeInterval {
         let v = UserDefaults.standard.double(forKey: "memorySaver.idleSeconds")
-        return v >= 30 ? v : 300
+        return v >= 10 ? v : 30
     }
     /// How often each running workspace is looked at.
-    static let checkEvery: TimeInterval = 30
+    static let checkEvery: TimeInterval = 10
     /// Guest CPU (all cores, %) at or above which the workspace is busy. An
     /// idle VM with an agent at its prompt reads 2–3 %.
     static let busyCPUPercent: Double = 15
