@@ -2056,7 +2056,15 @@ final class AgentSessionEngine {
 
     func ensureUp(_ profileID: UUID, quietly: Bool = false, remotely: Bool = false) async -> Bool {
         guard let delegate else { return false }
-        if (try? await delegate.guestExec(profileID: profileID, command: "true", timeout: 5)) != nil {
+        // Being stopped (Memory saver's idle shutdown, most often): its guest
+        // still answers for a few seconds, and what's typed then dies with
+        // it. Wait the stop out, then boot it again below.
+        let stopDeadline = Date().addingTimeInterval(90)
+        while delegate.workspaceStopping(profileID), Date() < stopDeadline, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        if !delegate.workspaceStopping(profileID),
+           (try? await delegate.guestExec(profileID: profileID, command: "true", timeout: 5)) != nil {
             return true
         }
         if !pendingBoots.contains(profileID) {

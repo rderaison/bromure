@@ -43,6 +43,8 @@ final class MemorySaverMonitor {
         lastBusy[id].map { Int(Date().timeIntervalSince($0)) }
     }
     func busyReason(_ id: Profile.ID) -> String? { lastReason[id] }
+    /// Shutting workspace `id` down right now.
+    func isShuttingDown(_ id: Profile.ID) -> Bool { shuttingDown.contains(id) }
 
     func tick() {
         guard let app else { return }
@@ -118,7 +120,8 @@ final class MemorySaverMonitor {
             noteBusy(id, "typing in a terminal"); return
         }
         shuttingDown.insert(id)
-        defer { shuttingDown.remove(id) }
+        app.refreshSidebar()   // its sessions read off from now (see runState)
+        defer { shuttingDown.remove(id); app.refreshSidebar() }
         let idle = Int(Date().timeIntervalSince(lastBusy[id] ?? Date()))
         AppLog.stamp("Memory saver: '\(s.profile.name)' idle for \(idle) s — shutting it down")
         let store = app.agentSessionEngine.store

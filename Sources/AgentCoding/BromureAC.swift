@@ -1867,6 +1867,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// joins the sidebar without taking the stage from what the user is
     /// reading — the reported bug was a delegation into another workspace
     /// swapping the delegator's chat for the new session's.
+    func workspaceStopping(_ id: Profile.ID) -> Bool {
+        runningSessions[id]?.stopping == true || MemorySaverMonitor.shared.isShuttingDown(id)
+    }
+
     func startProfileQuietly(_ id: Profile.ID) {
         guard let profile = profiles.first(where: { $0.id == id }) else { return }
         launch(profile, freshBootFallback: false, unattended: true, quiet: true)
@@ -2305,6 +2309,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private func runState(for profile: Profile, cached: Bool = false) -> SessionListModel.RunState {
         if DemoMode.isRunning(profile.id) { return .running }   // manual screenshots
         if bootsInFlight.contains(profile.id) { return .booting }
+        // Memory saver is shutting it down: off already, as far as its
+        // sessions go — a message now resumes (and the wake waits the stop
+        // out) instead of being typed into a machine about to power off.
+        if MemorySaverMonitor.shared.isShuttingDown(profile.id) { return .off }
         if let session = runningSessions[profile.id] {
             switch session.sandbox.state {
             case .running:            return .running
