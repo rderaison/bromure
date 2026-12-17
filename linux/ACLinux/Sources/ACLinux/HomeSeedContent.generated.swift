@@ -628,7 +628,7 @@ enum HomeSeedContent {
     # agents are baked as ROOT installs the workspace user can't update in place,
     # but each one's own updater already writes to a user-owned, PATH-first dir
     # (~/.npm-global, ~/.grok/bin — the latter added to PATH above) and works.
-    # Two need a small nudge; the rest (codex, omp) already do the right thing:
+    # Three need a small nudge; omp already does the right thing:
     #
     #  • claude: `claude update` updates the npm-global build in place and nags
     #    about a "native vs npm-global" mismatch. Redirect it to a clean NATIVE
@@ -652,6 +652,20 @@ enum HomeSeedContent {
                 cut=$(_bromure_npm_cutoff) && npm install -g --before="$cut" @moonshot-ai/kimi-code
                 hash -r 2>/dev/null || true ;;
             *) command kimi "$@" ;;
+        esac
+    }
+    #  • codex: `codex update` updates the install it was launched from — the
+    #    image's root-owned /usr/lib/node_modules/@openai/codex — so as the
+    #    workspace user it fails, and only root could update it. Install into
+    #    the user-owned ~/.npm-global (first on PATH) instead, as kimi's: the
+    #    newest release at least 12 h old. Other codex calls pass through.
+    codex() {
+        case "$1" in
+            update|upgrade)
+                local cut
+                cut=$(_bromure_npm_cutoff) && npm install -g --before="$cut" @openai/codex
+                hash -r 2>/dev/null || true ;;
+            *) command codex "$@" ;;
         esac
     }
     #  • grok: keep the approval mode Grok's OWN config names. Grok ≥ 1.0.46
