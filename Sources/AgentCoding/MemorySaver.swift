@@ -165,14 +165,26 @@ enum MemorySaver {
         p.args.contains(probeMarker) || isHelper(p) || isAgent(p)
     }
 
+    /// Shells, by `comm`: how an agent runs a command it was asked to.
+    static let shellCommands: Set<String> = ["bash", "sh", "dash", "zsh", "fish"]
+
     /// The programs that keep the VM busy, by name, without repeats.
     static func busyPrograms(_ procs: [Proc]) -> [String] {
         let byPID = Dictionary(procs.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
+        // An agent's own programs (its MCP servers, which it starts itself
+        // and which run as long as it does) are its; a job its tool started
+        // through a shell (`bash -c 'make'`, a background build) is work
+        // still going after the agent's turn ended — not covered.
         func covered(_ p: Proc) -> Bool {
             var cur: Proc? = p
+            var below: Proc?
             var n = 0
             while let c = cur, c.pid > 1, n < 64 {
-                if covers(c) { return true }
+                if covers(c) {
+                    if let b = below, isAgent(c), shellCommands.contains(b.comm) { return false }
+                    return true
+                }
+                below = c
                 cur = byPID[c.ppid]; n += 1
             }
             return false

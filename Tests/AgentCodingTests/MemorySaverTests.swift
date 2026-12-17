@@ -151,6 +151,35 @@ struct MemorySaverTests {
         #expect(!MemorySaver.runsSwitchboard(ws, in: [plain]))
     }
 
+    @Test("A job an agent's tool started keeps it up after the turn; the agent's own servers don't")
+    func agentJobs() {
+        // Regression: everything under an agent was its own, so a background
+        // build it started (no port, little CPU) was killed by a shutdown
+        // once the agent said done.
+        let lines = [
+            "1\t0\tsystemd\t0\t/sbin/init",
+            "10\t1\ttmux: server\t0\ttmux new-session -d -s bromure",
+            "11\t10\tbash\t0\tbash -l",
+            "12\t11\tclaude\t0\tclaude",
+            // Its Bash tool's background job.
+            "13\t12\tbash\t0\t/bin/bash -c -l make all 2>&1 | tee build.log",
+            "14\t13\tmake\t0\tmake all",
+            "15\t13\ttee\t0\ttee build.log",
+            // An MCP server it started itself, through npx (whose own shell
+            // is under npm, not the agent).
+            "20\t12\tnpm exec\t0\tnpm exec @modelcontextprotocol/server-git",
+            "21\t20\tsh\t0\tsh -c mcp-server-git",
+            "22\t21\tnode\t0\tnode /home/ubuntu/.npm/_npx/x/mcp-server-git",
+            "23\t12\tuvx\t0\tuvx mcp-server-fetch",
+            // A shell it keeps open between commands, idle.
+            "30\t12\tbash\t0\tbash",
+        ].joined(separator: "\n")
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(lines)) == ["make", "tee"])
+        // Once the job is over, nothing.
+        let after = lines.split(separator: "\n").filter { !$0.hasPrefix("13\t") && !$0.hasPrefix("14\t") && !$0.hasPrefix("15\t") }
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(after.joined(separator: "\n"))) == [])
+    }
+
     @Test("The host's own signals: a window, a starting session, a turn, a question, a container")
     func busyReasons() {
         #expect(MemorySaver.busyReason(.init()) == nil)
