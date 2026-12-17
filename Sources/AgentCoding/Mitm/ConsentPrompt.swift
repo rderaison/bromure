@@ -184,6 +184,10 @@ final class ConsentPanelPresenter {
         /// the time really left instead of a fresh full timeout the request
         /// didn't have.)
         var deadline: Date? = nil
+        /// The consent panels already on screen when this one shows (set by
+        /// the presenter): it's placed clear of them, and an OK arriving
+        /// while a question is up stays behind it, without the keyboard.
+        var onScreen: [ConsentPanelPlacement.Shown] = []
         /// The deadline in force (`deadline`, else `timeout` from now).
         func effectiveDeadline(now: Date = Date()) -> Date {
             deadline ?? now.addingTimeInterval(max(1, timeout))
@@ -415,6 +419,9 @@ final class ConsentPanelPresenter {
         }
         // A question keeps the deadline fixed when it was asked — the
         // panel, the watchdog (armed then) and the held request share it.
+        // The panels already up (every workspace's): the new one goes clear
+        // of them, and an OK yields to a question.
+        req.onScreen = active.values.compactMap { $0.ui?.shownPanel }
         active[slot] = (req, cont, nil)
         let ui = makeUI(req) { [weak self] choice in
             self?.resolve(slot, requestID: req.id, choice: choice)
@@ -436,6 +443,66 @@ final class ConsentPanelPresenter {
 @MainActor
 protocol ConsentPanelUI: AnyObject {
     func dismiss()
+    /// Where the panel is on screen (nil: no window — stubs).
+    var shownPanel: ConsentPanelPlacement.Shown? { get }
+}
+
+extension ConsentPanelUI {
+    var shownPanel: ConsentPanelPlacement.Shown? { nil }
+}
+
+/// Where a consent panel goes, given the ones already up. Each centred on
+/// the key window, an OK opening while a question of the same workspace was
+/// up (a Depi sign-in failure during a credential consent) landed 36 pt off
+/// it, on top and key: it covered the question's text and buttons, and a
+/// time-limited question could run out unseen — to Don't allow.
+enum ConsentPanelPlacement {
+    struct Shown: Equatable {
+        var frame: NSRect
+        var windowNumber: Int
+        /// A question (anything but an OK acknowledgement): what an OK
+        /// yields to.
+        var isQuestion: Bool
+    }
+
+    static let gap: CGFloat = 12
+
+    /// The origin for a panel of `size`: centred on `anchor` when that's
+    /// clear of `avoiding`; else beside one of them (right, left, below,
+    /// above) — the first spot inside `visible` that overlaps none; else,
+    /// with no room for that, the spot overlapping them least.
+    static func origin(size: NSSize, anchor: NSRect, visible: NSRect, avoiding: [NSRect]) -> NSPoint {
+        func clamp(_ p: NSPoint) -> NSPoint {
+            NSPoint(x: min(max(p.x, visible.minX), visible.maxX - size.width),
+                    y: min(max(p.y, visible.minY), visible.maxY - size.height))
+        }
+        func overlap(_ p: NSPoint) -> CGFloat {
+            let r = NSRect(origin: p, size: size)
+            return avoiding.reduce(0) { acc, o in
+                let i = r.intersection(o)
+                return acc + (i.isNull ? 0 : i.width * i.height)
+            }
+        }
+        let centred = clamp(NSPoint(x: anchor.midX - size.width / 2, y: anchor.midY - size.height / 2))
+        if overlap(centred) == 0 { return centred }
+        var candidates: [NSPoint] = []
+        for o in avoiding {
+            let midY = o.midY - size.height / 2, midX = o.midX - size.width / 2
+            candidates += [NSPoint(x: o.maxX + gap, y: midY), NSPoint(x: o.minX - gap - size.width, y: midY),
+                           NSPoint(x: midX, y: o.minY - gap - size.height), NSPoint(x: midX, y: o.maxY + gap)]
+        }
+        // Kept on screen: a spot the screen's edge pushes back may still be
+        // clear of the others.
+        let onScreen = candidates.map(clamp)
+        if let clear = onScreen.first(where: { overlap($0) == 0 }) { return clear }
+        return ([centred] + onScreen).min { overlap($0) < overlap($1) } ?? centred
+    }
+
+    /// An OK shown while a question is up stays behind it and doesn't take
+    /// the keyboard (a Return meant for the question would dismiss the OK).
+    static func yields(isQuestion: Bool, to shown: [Shown]) -> Shown? {
+        isQuestion ? nil : shown.first(where: \.isQuestion)
+    }
 }
 
 /// One floating, non-modal consent panel with a live countdown.
@@ -671,17 +738,16 @@ final class ConsentPanelWindow: NSObject, ConsentPanelUI, NSWindowDelegate {
             section.reflectScrolledClipView(section.contentView)
         }
 
-        // Centred on the window that asked (the key window), else the
-        // screen, and always inside the visible frame.
+        // Centred on the window that asked (the key window — not another
+        // consent panel), else the screen; clear of the consent panels
+        // already up; always inside the visible frame.
         let f = panel.frame
-        let anchor = anchorWindow?.frame ?? visible
-        var origin = NSPoint(x: anchor.midX - f.width / 2, y: anchor.midY - f.height / 2)
-        // An OK sits down and to the right, so a question of the same
-        // workspace that shows with it isn't hidden right under it.
-        if req.isAcknowledgement { origin.x += 36; origin.y -= 36 }
-        origin.x = min(max(origin.x, visible.minX), visible.maxX - f.width)
-        origin.y = min(max(origin.y, visible.minY), visible.maxY - f.height)
-        panel.setFrameOrigin(origin)
+        let shown = req.onScreen
+        let panels = Set(shown.map(\.windowNumber))
+        let anchor = (show ? [NSApp.keyWindow, NSApp.mainWindow] : []).compactMap { $0 }
+            .first { !panels.contains($0.windowNumber) }?.frame ?? visible
+        panel.setFrameOrigin(ConsentPanelPlacement.origin(
+            size: f.size, anchor: anchor, visible: visible, avoiding: shown.map(\.frame)))
 
         guard show else { return }
         if !req.isNotice {
@@ -700,9 +766,19 @@ final class ConsentPanelWindow: NSObject, ConsentPanelUI, NSWindowDelegate {
                 options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
                 reason: "Bromure approval countdown")
         }
+        if let question = ConsentPanelPlacement.yields(isQuestion: !req.isAcknowledgement, to: shown) {
+            // Behind the question, which keeps the keyboard.
+            panel.order(.below, relativeTo: question.windowNumber)
+            return
+        }
         panel.orderFrontRegardless()
         panel.makeKey()
         NSApp.requestUserAttention(.criticalRequest)
+    }
+
+    var shownPanel: ConsentPanelPlacement.Shown? {
+        panel.isVisible
+            ? .init(frame: panel.frame, windowNumber: panel.windowNumber, isQuestion: !req.isAcknowledgement) : nil
     }
 
     /// A read-only, selectable text block in a scroll view, with its natural
