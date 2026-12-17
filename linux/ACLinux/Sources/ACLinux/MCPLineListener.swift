@@ -124,7 +124,7 @@ final class MCPLineListener {
         /// Reads to EAGAIN (libdispatch on Linux doesn't fire again for an
         /// EOF that arrived with the data), then answers each whole line.
         // partial: non-blocking fd, bounded
-        // @port TaskMCPVsockBridge.Connection.readAvailable() h=d7a0875e3f45531e @362bde83
+        // @port TaskMCPVsockBridge.Connection.readAvailable() h=2dea51bf820ff9ff @5c4ec330
         private func readAvailable() {
             var buf = [UInt8](repeating: 0, count: 65536)
             var eof = false
@@ -154,9 +154,14 @@ final class MCPLineListener {
                         self.inFlight -= 1
                         if self.readSource == nil, self.inFlight == 0 { self.finish() }
                     }
-                    if let resp = await self.server.handle(line: line, branch: bound) {
-                        self.writeLine(resp) { [weak self] ok in
-                            if !ok { self?.server.responseNotWritten(to: line, branch: bound) }
+                    // Held by the completion, not through the connection: a
+                    // failed write closes the connection (the listener lets
+                    // go of it) before `done(false)` runs, and what answering
+                    // took (a delegation message) must still be given back.
+                    let server = self.server
+                    if let resp = await server.handle(line: line, branch: bound) {
+                        self.writeLine(resp) { ok in
+                            if !ok { server.responseNotWritten(to: line, branch: bound) }
                             settled()
                         }
                     } else {
