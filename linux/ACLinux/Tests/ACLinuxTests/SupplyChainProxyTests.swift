@@ -186,7 +186,7 @@ struct SupplyChainProxyTests {
         #expect(NPMRegistryTransforms.inspectTarball(rawResponse: reply).result == .noScripts, "stripped: no install scripts left")
     }
 
-    /// npm ci's bypass prompt: nobody can answer on this host, so the
+    /// npm ci's bypass prompt: nobody answers by its deadline, so the
     /// lockfile-pinned install is refused, before it goes upstream.
     @Test func npmCiIsRefusedWhenNobodyCanAllowIt() async throws {
         let (proxy, pid, registry, dir) = try Self.setUp(SupplyChainPolicy(ageGateEnabled: false, lockfilePrompt: true)) { _ in
@@ -195,6 +195,8 @@ struct SupplyChainProxyTests {
         defer { registry.stop(); try? FileManager.default.removeItem(atPath: dir) }
         let g = try await Guest(proxy: proxy, pid: pid, host: "registry.npmjs.org")
         defer { g.close() }
+        ConsentPrompt.timeoutForTesting.withLockedValue { $0[pid] = 1 }
+        defer { ConsentPrompt.timeoutForTesting.withLockedValue { $0[pid] = nil } }
         g.send("GET /demo/-/demo-1.0.0.tgz HTTP/1.1\r\nHost: registry.npmjs.org\r\nnpm-command: ci\r\n\r\n")
         let reply = String(decoding: g.readAll(), as: UTF8.self)
         #expect(reply.hasPrefix("HTTP/1.1 451 ") && reply.contains("lockfile-pinned"), "\(reply.prefix(300))")

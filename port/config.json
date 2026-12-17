@@ -55,6 +55,7 @@
     "Sources/AgentCoding/Ext4/Ext4Journal.swift",
     "Sources/AgentCoding/Ext4/Ext4Volume.swift",
     "Sources/AgentCoding/Ext4/Ext4Writer.swift",
+    "Sources/AgentCoding/FDLineWriter.swift",
     "Sources/AgentCoding/FatClient.swift",
     "Sources/AgentCoding/FatClientTypes.swift",
     "Sources/AgentCoding/FatForward.swift",
@@ -255,6 +256,7 @@
     "Sources/AgentCoding/RepoGitPrograms.swift",
     "Sources/AgentCoding/RepoWatch.swift",
     "Sources/AgentCoding/RepoWatchEngine.swift",
+    "Sources/AgentCoding/RunningJournal.swift",
     "Sources/AgentCoding/ScheduledAutomations.swift",
     "Sources/AgentCoding/SecurityTimeline.swift",
     "Sources/AgentCoding/SentryModuleStore.swift",
@@ -1295,8 +1297,12 @@
       "reason": "screen-only (a headless server has no screen)"
     },
     {
+      "path": "Sources/AgentCoding/EverywherePrompt.swift",
+      "reason": "screen-only: races the Mac's own panel against the clients; without a screen it is PendingPromptBroker.askAsync, which the daemon's questions call"
+    },
+    {
       "path": "Sources/AgentCoding/LaunchRestore.swift",
-      "reason": "macos-app-lifecycle (the daemon keeps VMs across restarts; one daemon per user)"
+      "reason": "macos-app-lifecycle (the quit's restore plan and its progress panel: the daemon keeps VMs across restarts; the crash offer is DaemonCrashRestore)"
     },
     {
       "path": "Sources/AgentCoding/QuitDeadline.swift",
@@ -3807,11 +3813,19 @@
       "reason": "Apple-framework-only: SecIdentity entry struct; Linux keeps KubeUpstreamTrust.Identity (NIOSSL chain/key + the same consent fields), built in replaceAll"
     },
     {
-      "id": "ConsentPrompt.static race(token: UUID, remote: @escaping@Sendable()async->Int?, local: @escaping@Sendable(UUID)async->Int?)",
+      "id": "ConsentPrompt.static race(token: UUID, remote: @escaping@Sendable(SurfaceClaim)async->Int?, local: @escaping@Sendable(UUID)async->Int?)",
       "reason": "screen-only: races the local panel against the fat client; a server has only the remote surface (Linux choose awaits PendingPromptBroker alone)"
     },
     {
       "id": "ConsentPanelPresenter.Request.effectiveDeadline(now: Date)",
+      "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
+    },
+    {
+      "id": "ConsentPanelPresenter.Slot.init(_: Request)",
+      "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
+    },
+    {
+      "id": "ConsentPanelPresenter.Slot.init(_: UUID, _: Bool)",
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {
@@ -3835,11 +3849,11 @@
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump (test hook)"
     },
     {
-      "id": "ConsentPanelPresenter.present(profileID: UUID, title: String, message: String, choices: [String], denyIndex: Int, style: NSAlert.Style, detailText: String?, timeout: TimeInterval, isNotice: Bool, token: UUID?, deadline: Date?)",
+      "id": "ConsentPanelPresenter.present(profileID: UUID, title: String, message: String, choices: [String], denyIndex: Int, style: NSAlert.Style, detailText: String?, timeout: TimeInterval, isNotice: Bool, isAcknowledgement: Bool, token: UUID?, deadline: Date?)",
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {
-      "id": "ConsentPanelPresenter.presentOffMain(profileID: UUID, title: String, message: String, choices: [String], denyIndex: Int, style: NSAlert.Style, detailText: String?, timeout: TimeInterval, isNotice: Bool, token: UUID?, deadline: Date?)",
+      "id": "ConsentPanelPresenter.presentOffMain(profileID: UUID, title: String, message: String, choices: [String], denyIndex: Int, style: NSAlert.Style, detailText: String?, timeout: TimeInterval, isNotice: Bool, isAcknowledgement: Bool, token: UUID?, deadline: Date?)",
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {
@@ -3847,11 +3861,11 @@
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {
-      "id": "ConsentPanelPresenter.expire(_: UUID, requestID: UUID)",
+      "id": "ConsentPanelPresenter.expire(_: Slot, requestID: UUID)",
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {
-      "id": "ConsentPanelPresenter.static request(profileID: UUID, title: String, message: String, choices: [String], denyIndex: Int, style: NSAlert.Style, detailText: String?, timeout: TimeInterval, isNotice: Bool, token: UUID?, deadline: Date?)",
+      "id": "ConsentPanelPresenter.static request(profileID: UUID, title: String, message: String, choices: [String], denyIndex: Int, style: NSAlert.Style, detailText: String?, timeout: TimeInterval, isNotice: Bool, isAcknowledgement: Bool, token: UUID?, deadline: Date?)",
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {
@@ -3863,15 +3877,15 @@
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {
-      "id": "ConsentPanelPresenter.answer(profileID: UUID, choice: Int?)",
+      "id": "ConsentPanelPresenter.answer(profileID: UUID, choice: Int?, acknowledgement: Bool?)",
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {
-      "id": "ConsentPanelPresenter.pump(_: UUID)",
+      "id": "ConsentPanelPresenter.pump(_: Slot)",
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {
-      "id": "ConsentPanelPresenter.resolve(_: UUID, requestID: UUID, choice: Int?)",
+      "id": "ConsentPanelPresenter.resolve(_: Slot, requestID: UUID, choice: Int?)",
       "reason": "screen-only: local consent panel (NSPanel queue/countdown); Linux routes every consent to the fat client (PendingPromptBroker) or the terminal pump"
     },
     {

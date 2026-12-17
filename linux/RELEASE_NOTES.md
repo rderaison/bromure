@@ -31,6 +31,24 @@ numbers…) and says so in the daemon's log, as macOS does.
 
 ## Upgrading
 
+### Consent questions wait for a client
+
+A credential, guardrail, supply-chain or prompt-injection question asked
+while no client or terminal is attached is no longer refused at once: the
+request is held, and any client that attaches before the deadline (2
+minutes) can answer it. Without an answer it's refused, as before. So on a
+server nobody watches, such a request now takes 2 minutes to fail; as on
+macOS, `consent.timeoutSeconds` in the daemon's defaults shortens that (10
+at least).
+
+### Workspaces a power cut took down are offered back
+
+Workspaces that were running when the server went down without stopping them
+(a power cut, a kernel panic) are offered again to the next client that
+connects: "Restore Workspaces" starts them one after the other, without an
+image update, and resumes the sessions that were open. The offer lapses
+after 14 days.
+
 ### PII protection
 
 A workspace with PII protection on now has personal data in its model

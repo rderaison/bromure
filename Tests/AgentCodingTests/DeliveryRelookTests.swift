@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// A delivered card whose worktree lookup failed once (the assignee's
 /// machine — a Bromure Sidecar — didn't answer that one call) said "no
@@ -63,7 +67,7 @@ struct DeliveryRelookTests {
 
     @Test("wiring: delivery asks again while the machine doesn't answer; the timer re-looks stuck cards")
     func wiring() throws {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let src = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/TaskDispatch.swift"),
                              encoding: .utf8)

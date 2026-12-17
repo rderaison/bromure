@@ -165,7 +165,7 @@ extension Daemon {
     /// Keep quarantined (resumed, network still cut), or Release (network
     /// back, resumed, then a fresh window). No answer in 180 s keeps it
     /// quarantined. Alert mode only records (the watchdog's own event).
-    // @port ACAppDelegate.handleWatchdogTrip(_: UUID, mode: AgentWatchdogMode, signals: [AgentWatchdog.Signal]) h=d826e390f4843f1e @d7bd69f5
+    // @port ACAppDelegate.handleWatchdogTrip(_: UUID, mode: AgentWatchdogMode, signals: [AgentWatchdog.Signal]) h=cc56cd983a57b9f8 @45993dbcc
     func handleWatchdogTrip(_ pid: UUID, mode: AgentWatchdogMode, signals: [AgentWatchdog.Signal]) async {
         guard mode == .quarantine else { return }
         await quarantineAndAsk(pid, signals: signals)
@@ -232,6 +232,9 @@ extension Daemon {
             "“%@” behaved outside its normal pattern (%@) within a minute. Its network is cut and the VM is paused.",
             comment: "watchdog alert body"), workspace, kinds.isEmpty ? "asked again after a restart" : kinds) + "\n\n"
         for s in signals.suffix(8) { info += "  • \(s.kind): \(s.detail)\n" }
+        info += "\n" + NSLocalizedString(
+            "Keep quarantined resumes the VM with its network still cut, so you can look inside. Release restores the network.",
+            comment: "")
         let buttons = [NSLocalizedString("Shut down", comment: ""),
                        NSLocalizedString("Keep quarantined", comment: "watchdog: resume with network cut"),
                        NSLocalizedString("Release", comment: "watchdog: restore network and resume")]

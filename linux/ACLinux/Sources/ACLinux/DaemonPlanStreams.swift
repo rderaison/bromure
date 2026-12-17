@@ -92,7 +92,7 @@ extension SessionStores {
     /// `POST /tasks/<id>/plan-cmd {type, …}`: a user turn, structured
     /// answers or an interrupt into the streamed session, answered once the
     /// command was written whole to the driver (or couldn't be).
-    // @port-skip linux-only: the plan-cmd case of onTaskCommand (see planEvents)
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onPlanCommand h=6a90594b124162b3 @45993dbcc
     func planCommand(_ id: UUID, _ body: [String: Any]) async -> [String: Any] {
         guard let task = codingTasks.task(id),
               let slug = task.branchSlug,

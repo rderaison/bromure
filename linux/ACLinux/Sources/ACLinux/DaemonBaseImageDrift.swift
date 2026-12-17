@@ -2,7 +2,7 @@ import Foundation
 import NIOConcurrencyHelpers
 
 /// Base-image drift (macOS: ACAppDelegate's drift check in launch and
-/// resolveRemoteLaunchPrompts): a workspace records which base its system
+/// resolveLaunchPrompts): a workspace records which base its system
 /// disk was cloned from; once a newer base is on disk, its next start offers
 /// the upgrade (a disk reset), unless the user said "No" to that very base
 /// or "Remind me later" within the day. Asked through the client
@@ -175,12 +175,12 @@ extension Daemon {
     }
 
     /// The start's drift question (macOS: launch's drift check, and
-    /// resolveRemoteLaunchPrompts for a remote start): nil to go on booting
+    /// resolveLaunchPrompts for a remote start): nil to go on booting
     /// (no offer due, unattended, "No", "Remind me later", or "Yes" with the
     /// disk reset), else why this start stops (a question already up, or the
     /// workspace started meanwhile). Nobody answering is "Remind me later".
     // partial: its drift half (a compromised workspace's start is refused, Daemon.start); the outcome is in the start's response
-    // @port ACAppDelegate.resolveRemoteLaunchPrompts(_: Profile, detached: Bool, freshBootFallback: Bool, quiet: Bool) h=dfb9e70adf2469a8 @4237c02e
+    // @port ACAppDelegate.resolveLaunchPrompts(_: Profile, detached: Bool, freshBootFallback: Bool, remoteInitiated: Bool, quiet: Bool) h=75bdcf6bd5e136fb @45993dbcc
     // partial: drift half only. The compromised half is a 409 refusal in Daemon.start (see confirmWipeAndProceedAsync)
     // @port ACAppDelegate.launchNeedsPreflightPrompt(_: Profile) h=4c595c376c12e021 @d3ebbda2
     func resolveDriftPrompt(_ rec: VMRecord, unattended: Bool) async -> ControlResponse? {

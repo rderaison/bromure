@@ -167,7 +167,7 @@ extension Daemon {
     /// ask the same; their Allow lets exactly those credentials through for
     /// the session, to any host (macOS's semantics).
     // partial: Save for Investigation needs a local folder picker (macOS-only, as on a headless Mac)
-    // @port ACAppDelegate.handleCompromise(_: CompromiseEvent) h=7d6443976f44e527 @d7bd69f5
+    // @port ACAppDelegate.handleCompromise(_: CompromiseEvent) h=c70f96edfb8ad4de @45993dbcc
     func handleCompromise(_ event: CompromiseEvent, session raised: UInt64? = nil) async {
         let pid = event.profileID
         // The workspace's session (a stop starts the next): the event's, or
@@ -243,7 +243,7 @@ extension Daemon {
 
     /// The question's title and text (macOS: presentCompromiseAlert's).
     // partial: broker question Shut down/Block/Allow (handleCompromise asks it). No Save for Investigation (as macOS remote)
-    // @port ACAppDelegate.presentCompromiseAlert(event: CompromiseEvent, profileName: String) h=547e3c42b283f232 @d3ebbda2
+    // @port ACAppDelegate.presentCompromiseAlert(event: CompromiseEvent, profileName: String) h=7ebfcf064d6eac4e @45993dbcc
     static func compromiseQuestion(_ event: CompromiseEvent, workspace: String) -> (String, String) {
         let lines = event.leaks.map {
             "• \($0.fakeTokenPreview) (\($0.credentialDisplayName)): meant for \($0.declaredHost), sent to \(sanitizedHost($0.observedHost))"
@@ -425,7 +425,7 @@ extension Daemon {
     /// wipe), through the client, as macOS asks a remote start. nil: wiped,
     /// boot it; otherwise why it didn't start.
     // partial: an unattended start (an agent's, an automation's) is refused, as before: nobody to ask
-    // @port ACAppDelegate.confirmWipeAndProceedAsync(profile: Profile) h=55b2cb4c6b8adf35 @d3ebbda2
+    // @port ACAppDelegate.confirmWipeAndProceedAsync(profile: Profile) h=9c5c131e42447f89 @45993dbcc
     // partial: the answer and the wipe's outcome mapped inline (wipeCompromised's reply)
     // @port ACAppDelegate.static compromiseWipe(confirmed: Bool, wiped: ()->CompromiseWipeStep) h=520e47ef500f357c @d3ebbda2
     func resolveCompromisePrompt(_ rec: VMRecord, _ profile: Profile, unattended: Bool) async -> ControlResponse? {

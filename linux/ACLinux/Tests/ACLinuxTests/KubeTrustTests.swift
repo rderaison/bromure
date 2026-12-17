@@ -377,6 +377,9 @@ struct KubeUpstreamTrustTests {
     @Test func consentGatedCertificateWithNobodyToAskIsDenied() throws {
         let rig = try KubeRig(); defer { rig.stop() }
         rig.pin(identity: try rig.client(), consent: "kube-test-cred")
+        // Held for a client until its deadline; none comes.
+        ConsentPrompt.timeoutForTesting.withLockedValue { $0[rig.pid] = 1 }
+        defer { ConsentPrompt.timeoutForTesting.withLockedValue { $0[rig.pid] = nil } }
         let out = try rig.get()
         #expect(out.hasPrefix("HTTP/1.1 403") && out.contains("client-certificate use denied"), "got: \(out.prefix(300))")
         #expect(rig.server.connections.value == 0, "a denied certificate never dials")

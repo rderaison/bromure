@@ -419,7 +419,7 @@ public actor Daemon {
     }
 
     // partial: server-side launch is spread over Daemon.start/startSessionEngine. Legacy migrations (Bedrock/omp/local engine, ModelSettings seedIfEmpty) absent (macOS-legacy data)
-    // @port ACAppDelegate.applicationDidFinishLaunching(_: Notification) h=138d76020eb95fdb @a6207770d
+    // @port ACAppDelegate.applicationDidFinishLaunching(_: Notification) h=a2b01989a732718c @45993dbcc
     public static func start(_ config: DaemonConfig) async throws -> Daemon {
         raiseFDLimit()
         // A state dir with no registry and no workspaces yet: a new user's
@@ -558,9 +558,14 @@ public actor Daemon {
         await d.setUpRemoteAccess()
         // The workspaces set to boot at login, in the background.
         Task { await d.bootFlaggedWorkspacesAtStartup() }
-        // Catalog steps published since the image was built: offered once a
-        // client is there (DaemonImageSteps.swift).
-        Task { await d.offerNewPostinstallSteps() }
+        // Once a client is there to ask: the workspaces that went down with
+        // the server (DaemonCrashRestore.swift), back as they were; then the
+        // catalog steps published since the image was built
+        // (DaemonImageSteps.swift).
+        Task {
+            await d.offerCrashRestore()
+            await d.offerNewPostinstallSteps()
+        }
         return d
     }
 
@@ -1580,7 +1585,7 @@ public actor Daemon {
     // @port ACAppDelegate.whileHoldingDisk(_: Profile.ID, _: ()async->Void) h=66286a4f5ecf53b6 @d3ebbda2
     // partial: start, launch and launchVM. No model-download gate (MLX), no window/pane, no virtiofs home migration
     // partial: no base-image chooser on Linux, so a workspace's baseImageUpgradeAcceptedFor (set by macOS's chooser) isn't acted on here: the drift offer only skips it
-    // @port ACAppDelegate.launch(_: Profile, detached: Bool, freshBootFallback: Bool, remoteInitiated: Bool, preflightResolved: Bool, unattended: Bool, quiet: Bool, kimiProvisioned: Bool) h=167de0670a06bc2f @70394ddf0
+    // @port ACAppDelegate.launch(_: Profile, detached: Bool, freshBootFallback: Bool, remoteInitiated: Bool, preflightResolved: Bool, unattended: Bool, quiet: Bool, kimiProvisioned: Bool) h=49acba6b1bd3d355 @45993dbcc
     // partial: the `starting` set (starting.insert) instead of BootsInFlight.begin
     // @port BootsInFlight.begin(_: UUID) h=2184acaea508c831 @22b7d4bb
     // partial: defer { starting.remove } in start
@@ -1830,7 +1835,7 @@ public actor Daemon {
 
     /// Stages the VM's files, plugs it into the switch, starts Firecracker.
     // partial: live[] insert; no lease/status menu/storage notification; stop-during-boot not deferred (see whileHoldingDisk)
-    // @port ACAppDelegate.registerSession(_: UbuntuSandboxVM, profile: Profile) h=6c27833c206af8d1 @d3ebbda2
+    // @port ACAppDelegate.registerSession(_: UbuntuSandboxVM, profile: Profile) h=c22ee9c92ae53d91 @45993dbcc
     // partial: Linux's running-VM record (+ VMRecord.bootedAt)
     // @port RunningSession.init(profileID: Profile.ID, profile: Profile, sandbox: UbuntuSandboxVM) h=ad45d5f4e57e093c @d3ebbda2
     private func launch(_ rec: inout VMRecord, restoreFrom: String? = nil) async throws {
@@ -2322,6 +2327,12 @@ public actor Daemon {
         defer { for (_, fd) in storedNet { close(fd) } }
         dropLeftoverRegistrations()
         await dropLeftoverRescues()
+        // Workspaces found running that can't be taken back: offered to the
+        // user again (DaemonCrashRestore.swift). On disk before each record
+        // says stopped, so a daemon that dies here loses none.
+        adoptRunningJournals()
+        var lost: [RunningJournal.Entry] = []
+        defer { if !lost.isEmpty { adoptRunningJournals() } }
         for rec in registry.records where (rec.state == .running || rec.state == .starting) && rec.rescueFor == nil {
             var r = rec
             do {
@@ -2477,6 +2488,10 @@ public actor Daemon {
                     FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': not re-adopted (\(error)); killed its Firecracker (pid \(rec.pid ?? 0))\(gone ? "" : ", which or whose virtiofsds didn't exit in time")\n".utf8))
                 }
                 CIDAllocator.shared.release(rec.cid)
+                if let e = Self.crashEntry(rec) {
+                    lost.append(e)
+                    RunningJournal.write(lost, in: runningJournalDir)
+                }
                 r.state = .stopped
                 r.pid = nil
                 r.pidStart = nil
@@ -2762,7 +2777,7 @@ public actor Daemon {
     // partial: no windows, panes, status menu or activation policy on a server; a queued boot remedy runs through this stop (it ends in performBootRemedy)
     // @port ACAppDelegate.handleSessionStopped(profileID: Profile.ID) h=772a84595772dbe3 @4237c02e
     // partial: ends until-stop firewall rules; no loopback forwarders/lease
-    // @port ACAppDelegate.unregisterSession(_: Profile.ID) h=597c09688ea45ecf @d3ebbda2
+    // @port ACAppDelegate.unregisterSession(_: Profile.ID) h=85d3c0d56d947943 @45993dbcc
     private func finishStop(_ id: String, _ l: Live, _ info: FirecrackerMachine.StopInfo) async {
         guard var rec = registry.find(id) else { return }
         // A boot failure ends with its session (macOS: handleSessionStopped).
@@ -2922,8 +2937,8 @@ public actor Daemon {
 
     /// Ends every VM (each workspace by its close action, then a stop, then
     /// a kill: see drainRunningVMs) and passt.
-    // partial: Squelch and timeline flush, ssh-agents, RemoteAccess stop; no LaunchRestorePlan (skipped file); ephemeral --rm sweep done at the next start instead
-    // @port ACAppDelegate.applicationWillTerminate(_: Notification) h=85f05340abc03e51 @a6207770d
+    // partial: Squelch and timeline flush, ssh-agents, RemoteAccess stop; no LaunchRestorePlan, and no journal to remove (a clean stop leaves no running record: DaemonCrashRestore); ephemeral --rm sweep done at the next start instead
+    // @port ACAppDelegate.applicationWillTerminate(_: Notification) h=b396fcd57adefed1 @45993dbcc
     public func shutdown() async {
         // A stopping daemon leaves nothing for a next one to take back (each
         // VM's teardown drops its fd store entries).
