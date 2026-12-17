@@ -671,6 +671,13 @@ final class ACAutomationServer {
             // show consent prompts (see `RemoteConsent.route`).
             if path == "/state" { PendingPromptBroker.recordFatClientContact() }
         }
+        // Memory saver: the workspaces a fat client has on screen (same
+        // owner-only socket rule — a process on the loopback listener can't
+        // keep VMs up by claiming to watch them).
+        if isTrustedLocal, let r = headerBlock.lowercased().range(of: "x-bromure-viewing:") {
+            let value = headerBlock.lowercased()[r.upperBound...].prefix(while: { $0 != "\r" && $0 != "\n" })
+            RemoteViewers.shared.note(header: String(value))
+        }
 
         var bodyJSON: [String: Any] = [:]
         let bodyBytes = data.count > start ? Array(data[start...]) : []
@@ -2451,8 +2458,6 @@ final class ACAutomationServer {
         let guiConsent = bodyJSON["guiConsent"] as? Bool ?? false
         // Memory saver: a terminal attached to the workspace, and its typing.
         let viewerKey = (DispatchQueue.main.sync { self.onResolveProfileID?(profileID) }) ?? profileID
-        TerminalAttaches.shared.attached(viewerKey)
-        defer { TerminalAttaches.shared.detached(viewerKey) }
         let onInput = { TerminalAttaches.shared.typed(viewerKey) }
         let gateNote = guiConsent ? "no tmux gate (NSAlert/fat-client)" : "tmux consent gate"
         FileHandle.standardError.write(Data(

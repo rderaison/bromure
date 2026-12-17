@@ -367,6 +367,11 @@ struct MobileRoomScreen: View {
     }
 
     var body: some View {
+        // Memory saver on the server: what this screen shows stays up.
+        screen.showsWorkspaces(Set((members + [switchboard].compactMap { $0 }).map(\.profileID)), on: controller)
+    }
+
+    @ViewBuilder private var screen: some View {
         Group {
             if let room {
                 stage(room)

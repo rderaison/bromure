@@ -88,6 +88,11 @@ struct WorkspaceScreen: View {
     }
 
     var body: some View {
+        // Memory saver on the server: what this screen shows stays up.
+        screen.showsWorkspaces([profileID], on: controller)
+    }
+
+    @ViewBuilder private var screen: some View {
         VStack(spacing: 0) {
             if !terminalFullBleed && !isSessionStage {
                 panePicker

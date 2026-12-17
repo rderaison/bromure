@@ -5,8 +5,8 @@ import Foundation
 // A workspace with `Profile.memorySaver` on is shut down once nothing has run
 // in it for `idleAfter`, and booted again by the next message (its agents
 // resume their conversations) or window. Busy, any one of:
-//   • a window shows it; someone typed in one of its terminals; a terminal
-//     is attached while a fat client (Mac or iPad) is in use;
+//   • a window shows it — here, or a fat client's (Mac or iPad), as the client
+//     reports it; someone typed in one of its terminals;
 //   • an agent session is starting, working, or waiting on the user;
 //   • a container runs;
 //   • the guest's CPU is at `busyCPUPercent` or more;
@@ -53,6 +53,10 @@ enum MemorySaver {
     /// second since the last probe) at or above which the workspace is busy.
     /// An idle VM with an agent at its prompt moves ~0.6 KB/s (loopback).
     static let busyNetBytesPerSecond: Double = 8 * 1024
+
+    /// How recently a fat client must have said it shows a workspace for it
+    /// to count as watched: a few of its polls (every 0.75–5 s).
+    static let remoteViewerFresh: TimeInterval = 15
 
     /// Marks the probe, so it never counts itself.
     static let probeMarker = "bromure-idle-probe"
@@ -269,8 +273,8 @@ enum MemorySaver {
     /// (run only when this says idle).
     struct Snapshot {
         var onScreen = false
-        /// A terminal is attached and a fat client's user was active lately:
-        /// someone may be watching it from there.
+        /// A fat client (Mac or iPad) has it on screen, as it reported on a
+        /// recent poll.
         var remoteViewer = false
         var sessionLaunching = false
         /// A Switchboard lives here: phone messages and findings are typed
@@ -293,24 +297,42 @@ enum MemorySaver {
     }
 }
 
-/// Terminals attached to each workspace through the server's interactive
-/// pump — the app's own terminal surfaces, a fat client's (Mac or iPad), the
-/// SSH menu's and `vm attach` — and when someone last typed in one. Keyed by
-/// the workspace's id (uuidString). Fed from the pump threads.
+/// When someone last typed in a terminal attached to each workspace through
+/// the server's interactive pump — the app's own terminal surfaces, a fat
+/// client's (Mac or iPad), the SSH menu's and `vm attach`. Keyed by the
+/// workspace's id (uuidString). Fed from the pump threads.
 final class TerminalAttaches: @unchecked Sendable {
     static let shared = TerminalAttaches()
     private let lock = NSLock()
-    private var live: [String: Int] = [:]
     private var lastTyped: [String: Date] = [:]
 
-    func attached(_ id: String) { lock.lock(); live[id, default: 0] += 1; lock.unlock() }
-    func detached(_ id: String) {
-        lock.lock(); defer { lock.unlock() }
-        let n = (live[id] ?? 1) - 1
-        live[id] = n > 0 ? n : nil
-    }
     func typed(_ id: String) { lock.lock(); lastTyped[id] = Date(); lock.unlock() }
-
-    func count(_ id: String) -> Int { lock.lock(); defer { lock.unlock() }; return live[id] ?? 0 }
     func lastInput(_ id: String) -> Date? { lock.lock(); defer { lock.unlock() }; return lastTyped[id] }
+}
+
+/// The workspaces fat clients (Mac or iPad) show, as each says on its
+/// `/state` polls (`X-Bromure-Viewing`): per workspace, when a client last
+/// said it had it on screen. A client's activity elsewhere — another
+/// workspace, a terminal it left attached to this one — says nothing here.
+final class RemoteViewers: @unchecked Sendable {
+    static let shared = RemoteViewers()
+    private let lock = NSLock()
+    private var seen: [UUID: Date] = [:]
+
+    /// A poll's header value: workspace ids, comma-separated.
+    func note(header: String, at now: Date = Date()) {
+        let ids = header.split(separator: ",").compactMap {
+            UUID(uuidString: $0.trimmingCharacters(in: .whitespaces))
+        }
+        guard !ids.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        for id in ids { seen[id] = now }
+    }
+
+    /// A client said it shows workspace `id` within the last `seconds`.
+    func watching(_ id: UUID, within seconds: TimeInterval, now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let at = seen[id] else { return false }
+        return now.timeIntervalSince(at) < seconds
+    }
 }

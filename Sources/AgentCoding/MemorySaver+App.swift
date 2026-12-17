@@ -120,8 +120,7 @@ final class MemorySaverMonitor {
         let live = Set(s.tabs.map(\.index))
         return MemorySaver.Snapshot(
             onScreen: app.workspaceOnScreen(id),
-            remoteViewer: TerminalAttaches.shared.count(id.uuidString) > 0
-                && ConsolePresence.shared.remoteActive(within: MemorySaver.idleAfter),
+            remoteViewer: RemoteViewers.shared.watching(id, within: MemorySaver.remoteViewerFresh),
             sessionLaunching: app.agentSessionEngine.store.sessions.contains { $0.profileID == id && $0.isLaunching },
             switchboardHere: MemorySaver.runsSwitchboard(id, in: app.agentSessionEngine.store.sessions),
             agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),
