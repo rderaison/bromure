@@ -964,6 +964,10 @@ extension AttachedMachine: AgentHostLink {
     /// A sleeping session of the machine resumed with a message and files.
     func hostResume(_ sid: UUID, message: String, files: [DroppedFile]) async -> ResumeDelivery {
         guard let wire = await DroppedFile.wire(files) else { return .failed }
+        // The host reads at most 16 MiB of a request: a bigger one would
+        // arrive cut, unparsed — not sent at all, the composer keeps it.
+        let bytes = wire.reduce(0) { $0 + (($1["data"] as? String)?.utf8.count ?? 0) } + message.utf8.count
+        guard bytes <= ResumeDelivery.maxBodyBytes else { return .failed }
         var body: [String: Any] = ["message": message]
         if !wire.isEmpty { body["attachments"] = wire }
         let r = await call("POST", "/agent-sessions/\(sid.uuidString)/resume", body)

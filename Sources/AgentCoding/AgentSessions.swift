@@ -78,8 +78,18 @@ enum ResumeDelivery: Equatable {
     static func from(status: Int?, json: [String: Any], files: Int) -> ResumeDelivery {
         guard status == 200, json["ok"] as? Bool == true else { return .failed }
         if files == 0 { return .sent }
-        return (json["attachments"] as? Int) == files ? .sent : .filesRefused
+        switch json["attachments"] as? Int {
+        case files?: return .sent
+        // An older app: it took the message, not the files.
+        case nil: return .filesRefused
+        // A host that counts but got fewer read the body wrong (cut short):
+        // the message didn't get there either.
+        default: return .failed
+        }
     }
+
+    /// Under the hosts' 16 MiB request cap, with room for the JSON around.
+    static let maxBodyBytes = 15 * 1024 * 1024
 }
 
 /// What the new-session screen hands to whoever starts sessions: the local

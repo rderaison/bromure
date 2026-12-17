@@ -13,7 +13,9 @@ struct ResumeDeliveryTests {
         #expect(ResumeDelivery.from(status: 200, json: ["ok": true], files: 0) == .sent)
         // An older app: resumed with the message, ignored the files.
         #expect(ResumeDelivery.from(status: 200, json: ["ok": true], files: 1) == .filesRefused)
-        #expect(ResumeDelivery.from(status: 200, json: ["ok": true, "attachments": 1], files: 2) == .filesRefused)
+        // A host that counts fewer read a cut body (over its size cap): the
+        // message didn't get there either.
+        #expect(ResumeDelivery.from(status: 200, json: ["ok": true, "attachments": 0], files: 2) == .failed)
         // Refused, or no answer: nothing went.
         #expect(ResumeDelivery.from(status: 200, json: ["error": "unknown session"], files: 1) == .failed)
         #expect(ResumeDelivery.from(status: nil, json: [:], files: 1) == .failed)
