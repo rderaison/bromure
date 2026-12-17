@@ -21,6 +21,10 @@ struct RunningJournal: Codable, Equatable {
         var name: String
     }
     var pid: Int32
+    /// When that process started (`processStartTime`): with the pid, which
+    /// macOS hands out again, its identity. nil in a journal from before
+    /// it was recorded, or where it can't be read.
+    var processStart: Double? = nil
     var savedAt: Date
     var workspaces: [Entry]
 
@@ -44,11 +48,14 @@ struct RunningJournal: Codable, Equatable {
 
     /// Record what runs now; nothing running: no journal.
     static func write(_ workspaces: [Entry], in dir: URL = defaultDirectory,
-                      pid: Int32 = getpid(), now: Date = Date()) {
+                      pid: Int32 = getpid(), processStart: Double? = myStart, now: Date = Date()) {
         let url = url(pid: pid, in: dir)
         guard !workspaces.isEmpty else { try? FileManager.default.removeItem(at: url); return }
-        save(RunningJournal(pid: pid, savedAt: now, workspaces: workspaces), to: url)
+        save(RunningJournal(pid: pid, processStart: processStart, savedAt: now, workspaces: workspaces), to: url)
     }
+
+    /// This process's start time, read once.
+    static let myStart: Double? = processStartTime(getpid())
 
     /// A clean quit: nothing to offer at the next start.
     static func remove(in dir: URL = defaultDirectory, pid: Int32 = getpid()) {
@@ -59,21 +66,37 @@ struct RunningJournal: Codable, Equatable {
     /// predecessor with the same pid) is merged into the crashed file and
     /// removed. A journal whose process lives (the other process, still up)
     /// stays. An unreadable one is dropped.
+    ///
+    /// Alive means the same process, not just the same pid: macOS gives a
+    /// dead process's pid to another, and a crash's journal must not pass
+    /// for a live one's while that other runs. Its recorded start time must
+    /// match the one now running under the pid (`startTime`).
     static func adoptOrphans(in dir: URL = defaultDirectory, myPID: Int32 = getpid(),
-                             isAlive: (Int32) -> Bool = RunningJournal.processAlive) {
+                             isAlive: (Int32) -> Bool = RunningJournal.processAlive,
+                             startTime: (Int32) -> Double? = RunningJournal.processStartTime) {
         // The app and its login agent both adopt at launch, and a reboot can
         // start them together: one at a time, or one's merge overwrites the
         // other's.
-        withLock(dir) { adoptLocked(in: dir, myPID: myPID, isAlive: isAlive) }
+        withLock(dir) { adoptLocked(in: dir, myPID: myPID, isAlive: isAlive, startTime: startTime) }
     }
 
-    private static func adoptLocked(in dir: URL, myPID: Int32, isAlive: (Int32) -> Bool) {
+    /// The journal's own process is the one running under its pid now.
+    private static func isLive(_ j: RunningJournal, isAlive: (Int32) -> Bool,
+                               startTime: (Int32) -> Double?) -> Bool {
+        guard isAlive(j.pid) else { return false }
+        // A journal from before the start time was kept: the pid alone.
+        guard let started = j.processStart else { return true }
+        return startTime(j.pid) == started
+    }
+
+    private static func adoptLocked(in dir: URL, myPID: Int32, isAlive: (Int32) -> Bool,
+                                    startTime: (Int32) -> Double?) {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         let crashed = crashedURL(in: dir)
         var merged = load(crashed)
         for f in files where f.lastPathComponent.hasPrefix("running-") && f.pathExtension == "json" {
             guard let j = load(f) else { try? FileManager.default.removeItem(at: f); continue }
-            if j.pid != myPID, isAlive(j.pid) { continue }
+            if j.pid != myPID, isLive(j, isAlive: isAlive, startTime: startTime) { continue }
             var m = merged ?? RunningJournal(pid: j.pid, savedAt: j.savedAt, workspaces: [])
             for w in j.workspaces where !m.workspaces.contains(where: { $0.profileID == w.profileID }) {
                 m.workspaces.append(w)
@@ -112,6 +135,22 @@ struct RunningJournal: Codable, Equatable {
         defer { close(fd) }   // closing drops the flock
         while flock(fd, LOCK_EX) != 0 && errno == EINTR {}
         return body()
+    }
+
+    /// When the process `pid` started (seconds since 1970, to the
+    /// microsecond, as the kernel keeps it); nil when there is none or it
+    /// can't be read.
+    static func processStartTime(_ pid: Int32) -> Double? {
+        #if canImport(Darwin)
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let t = info.kp_proc.p_un.__p_starttime
+        return Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000
+        #else
+        return nil
+        #endif
     }
 
     /// `pid` names a live process (one this user may not signal counts).

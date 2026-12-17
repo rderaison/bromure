@@ -23,10 +23,46 @@ struct RunningJournalTests {
     @Test("a live process's journal (the other Bromure process) stays where it is")
     func liveStays() {
         let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
-        RunningJournal.write([a], in: d, pid: 4242)
-        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { $0 == 4242 })
+        RunningJournal.write([a], in: d, pid: 4242, processStart: 100)
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { $0 == 4242 }, startTime: { _ in 100 })
         #expect(RunningJournal.takeCrashed(in: d).isEmpty)
         #expect(FileManager.default.fileExists(atPath: RunningJournal.url(pid: 4242, in: d).path))
+    }
+
+    @Test("a crashed process's pid, now another process's, doesn't make its journal look live")
+    func pidReused() {
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        RunningJournal.write([a, b], in: d, pid: 4242, processStart: 100)
+        // Alive under that pid -- but started later: someone else.
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in true }, startTime: { _ in 250 })
+        #expect(RunningJournal.takeCrashed(in: d) == [a, b])
+        #expect(!FileManager.default.fileExists(atPath: RunningJournal.url(pid: 4242, in: d).path))
+    }
+
+    @Test("a journal from before the start time was recorded: the pid alone decides, as it did")
+    func legacyJournalByPID() throws {
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        let old = #"{"pid":4242,"savedAt":"\#(ISO8601DateFormatter().string(from: Date()))","workspaces":[{"profileID":"\#(a.profileID.uuidString)","name":"alpha"}]}"#
+        try Data(old.utf8).write(to: RunningJournal.url(pid: 4242, in: d))
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in true }, startTime: { _ in 250 })
+        #expect(FileManager.default.fileExists(atPath: RunningJournal.url(pid: 4242, in: d).path))
+        RunningJournal.adoptOrphans(in: d, myPID: 1, isAlive: { _ in false }, startTime: { _ in nil })
+        #expect(RunningJournal.takeCrashed(in: d) == [a])
+    }
+
+    @Test("this process's start time reads, and is what its journal records")
+    func ownStartTime() throws {
+        let t = try #require(RunningJournal.processStartTime(getpid()))
+        #expect(t == RunningJournal.myStart)
+        #expect(t <= Date().timeIntervalSince1970 && t > Date().timeIntervalSince1970 - 7 * 24 * 3600)
+        #expect(RunningJournal.processStartTime(-1) == nil)
+        // The real check: this process's own journal looks live to another.
+        let d = dir(); defer { try? FileManager.default.removeItem(at: d) }
+        RunningJournal.write([a], in: d)
+        RunningJournal.adoptOrphans(in: d, myPID: 1)
+        #expect(RunningJournal.takeCrashed(in: d).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: RunningJournal.url(pid: getpid(), in: d).path))
     }
 
     @Test("a journal under this process's own pid is a predecessor's")
