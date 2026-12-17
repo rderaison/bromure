@@ -1372,6 +1372,7 @@ struct SessionRestView: View {
     /// Files dropped or pasted on the composer: staged in the machine once
     /// it's up, sent with the message.
     @State private var attachments: [DroppedFile] = []
+    @State private var drops = DropLoads()
     @State private var dropTargeted = false
 
     private var session: AgentSession? { store.session(sessionID) }
@@ -1379,10 +1380,7 @@ struct SessionRestView: View {
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         guard takesFiles else { return false }
-        Task { @MainActor in
-            let files = await DroppedFile.load(providers)
-            if !files.isEmpty { attachments.append(contentsOf: files) }
-        }
+        drops.load(providers) { attachments.append(contentsOf: $0) }
         return true
     }
 
@@ -1484,9 +1482,9 @@ struct SessionRestView: View {
                         ChatComposer(
                             placeholder: String(format: NSLocalizedString("Message %@…", comment: "session rest composer"), s.tool.displayName),
                             text: $draft, busy: (sending || s.isLaunching) && !SessionHome.isQuiet(s), accent: accent,
-                            canSendEmpty: !attachments.isEmpty,
+                            canSendEmpty: !attachments.isEmpty || drops.isLoading,
                             onPasteFiles: takesFiles ? { attachments.append(contentsOf: $0) } : nil,
-                            onSend: { send(s) })
+                            onSend: { drops.whenSettled { send(s) } })
                         // A drop on the text pastes the file's host path:
                         // a chip instead, as in a new session.
                         .onChange(of: draft) { _, text in
@@ -1503,6 +1501,7 @@ struct SessionRestView: View {
             }
             .background(Color.platformTextBackground)
             .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { handleDrop($0) }
+            .onDisappear { drops.cancelWaiting() }
             .task(id: s.id) { await loadTranscript(s, bucket: bucket) }
             .onChange(of: live) { _, new in if new != nil { actions.represent(s.id) } }
             .onChange(of: s.launchingSince) { _, _ in actions.represent(s.id) }
@@ -1764,6 +1763,7 @@ struct NewSessionView: View {
     /// Files dropped on the composer: staged in the machine when the
     /// session starts and handed to the agent with the opening message.
     @State private var attachments: [DroppedFile] = []
+    @State private var drops = DropLoads()
     @State private var dropTargeted = false
     /// The folder picker sheet ("Choose…" in the Where popover).
     @State private var folderPicker = false
@@ -1908,6 +1908,11 @@ struct NewSessionView: View {
     }
 
     private func start() {
+        // A file still loading from a drop goes with the opening message.
+        drops.whenSettled { startNow() }
+    }
+
+    private func startNow() {
         guard canStart else { return }
         UserDefaults.standard.set(profileID.uuidString, forKey: Self.lastProfileKey)
         UserDefaults.standard.set(tool.rawValue, forKey: Self.lastToolKey)
@@ -1920,10 +1925,7 @@ struct NewSessionView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        Task { @MainActor in
-            let files = await DroppedFile.load(providers)
-            if !files.isEmpty { attachments.append(contentsOf: files) }
-        }
+        drops.load(providers) { attachments.append(contentsOf: $0) }
         return true
     }
 
@@ -1932,6 +1934,8 @@ struct NewSessionView: View {
     /// once it has understood the task.
     var body: some View {
         content
+            // Cancelled while a drop loaded: the queued start doesn't go.
+            .onDisappear { drops.cancelWaiting() }
             // Another machine: its own agent (the one last used there, else
             // the one it's set up for).
             .onChange(of: profileID) { _, pid in
@@ -3296,5 +3300,57 @@ struct TaskBriefCard: View {
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(accent.opacity(0.06)))
+    }
+}
+
+/// Drops (and picks) still loading into a composer. A drop returns at once
+/// and its files arrive a moment later; a send in between used to go without
+/// them (the chip landing in a composer already sent from). Senders run
+/// through `whenSettled`, which waits for those files — at once when none
+/// are on their way.
+@MainActor
+@Observable
+final class DropLoads {
+    private(set) var pending = 0
+    @ObservationIgnored private var waiting: [@MainActor () -> Void] = []
+
+    var isLoading: Bool { pending > 0 }
+
+    func begin() { pending += 1 }
+    func end() {
+        guard pending > 0 else { return }
+        pending -= 1
+        guard pending == 0 else { return }
+        let run = waiting
+        waiting = []
+        for body in run { body() }
+    }
+
+    /// The composer went away (Cancel, another screen): a send queued on a
+    /// drop doesn't go after all — the files still land, unsent.
+    func cancelWaiting() { waiting = [] }
+
+    /// `body` once every load begun so far has landed; now when none is on
+    /// its way. A send queued twice (Return pressed again) runs once.
+    func whenSettled(_ body: @escaping @MainActor () -> Void) {
+        guard isLoading else { body(); return }
+        if waiting.isEmpty { waiting.append(body) }
+    }
+
+    /// A drop's files, loaded and handed to `deliver` before any send
+    /// waiting on them runs.
+    func load(_ providers: [NSItemProvider], into deliver: @escaping @MainActor ([DroppedFile]) -> Void) {
+        track({ await DroppedFile.load(providers) }, into: deliver)
+    }
+
+    @discardableResult
+    func track(_ work: @escaping () async -> [DroppedFile],
+               into deliver: @escaping @MainActor ([DroppedFile]) -> Void) -> Task<Void, Never> {
+        begin()
+        return Task { @MainActor in
+            let files = await work()
+            if !files.isEmpty { deliver(files) }
+            end()
+        }
     }
 }

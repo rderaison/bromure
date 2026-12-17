@@ -2362,6 +2362,8 @@ final class BeautifiedSessionModel: ObservableObject {
     /// Files dropped on the window, pending as composer attachments (thumbnail
     /// chips) until the user hits Send — TUI parity: the drop attaches, Send
     /// transmits your text plus the staged paths as ONE message.
+    /// Drops still loading: a send waits for their files.
+    let drops = DropLoads()
     @Published var pendingAttachments: [DroppedFile] = [] {
         didSet { if let draftKey { ComposerDrafts[draftKey].attachments = pendingAttachments } }
     }
@@ -2395,6 +2397,8 @@ final class BeautifiedSessionModel: ObservableObject {
     /// (just the paths — the agent reads them, like the TUI). Host file paths
     /// pasted/dropped into the TextField are translated the same way.
     func send() {
+        // A drop still loading goes with this message: send once it lands.
+        if drops.isLoading { drops.whenSettled { [weak self] in self?.send() }; return }
         let raw = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let atts = pendingAttachments
         guard !raw.isEmpty || !atts.isEmpty, !sending else { return }
@@ -3709,7 +3713,7 @@ struct BeautifiedSessionView: View {
                 autofocus: true,
                 busy: model.sending,
                 accent: model.accent,
-                canSendEmpty: !model.pendingAttachments.isEmpty,
+                canSendEmpty: !model.pendingAttachments.isEmpty || model.drops.isLoading,
                 working: model.working,
                 onStop: { model.interrupt() },
                 onKey: { handlePaletteKey($0) },
@@ -4429,10 +4433,8 @@ struct BeautifiedSessionView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        Task { @MainActor in
-            let files = await DroppedFile.load(providers)
-            if !files.isEmpty { model.drop(files) }
-        }
+        let model = model
+        model.drops.load(providers) { model.drop($0) }
         return true
     }
 
