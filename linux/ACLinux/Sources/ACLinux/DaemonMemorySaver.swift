@@ -105,7 +105,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: the workspaces and their state from the daemon (Daemon.memorySaverViews); no window ever shows one
-    // @port MemorySaverMonitor.tick() h=c13f6b0f2b47cece @76cd16fbe
+    // @port MemorySaverMonitor.tick() h=701b4da04bd683cd @c7d00d9c9
     func tick() async {
         guard let daemon else { return }
         let views = await daemon.memorySaverViews()
@@ -115,6 +115,7 @@ final class LinuxMemorySaver {
         }
         for id in lastNet.keys where !running.contains(id) { lastNet[id] = nil }
         for id in lastVitals.keys where !running.contains(id) { lastVitals[id] = nil }
+        RemoteViewers.shared.keep(only: running)
         let store = SessionStores.shared?.sessions
         for v in views {
             let id = v.id
