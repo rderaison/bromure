@@ -204,13 +204,47 @@ enum MemorySaver {
     }()
 
     /// The program is an agent: its name, or the script its interpreter
-    /// runs (`node …/codex.js`). Not a shell whose command names one.
+    /// runs (`node …/codex.js`, `python3 -m hermes_cli.main`). Not a shell
+    /// whose command names one — nor any other program's argument: `gzip
+    /// 'backup gemini.tar'` is a job, not Gemini (its file name was matched,
+    /// and the job, taken for an idle agent, could be shut down mid-run).
     static func isAgent(_ p: Proc) -> Bool {
         if isBaseline(p) { return false }
-        let tokens = [p.comm] + p.words.prefix(2).map { ($0 as NSString).lastPathComponent }
-        return tokens.contains { t in
+        func named(_ t: String) -> Bool {
             agentPattern.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
         }
+        let words = p.words
+        let program = words.first.map { ($0 as NSString).lastPathComponent } ?? ""
+        if named(p.comm) || named(program) { return true }
+        guard isInterpreter(p.comm) || isInterpreter(program),
+              let script = scriptArgument(words.dropFirst()) else { return false }
+        return named((script as NSString).lastPathComponent)
+    }
+
+    /// node, bun, deno, python…, ruby, perl: a program that runs a script
+    /// (named after its agent: `codex.js`).
+    static func isInterpreter(_ name: String) -> Bool {
+        ["node", "nodejs", "bun", "deno", "ruby", "perl"].contains(name) || name.hasPrefix("python")
+    }
+
+    /// The script an interpreter runs: its first argument that isn't an
+    /// option (or an option's value, or `deno`/`bun`'s `run`), or a Python
+    /// `-m` module. nil for inline code (`-c`, `-e`).
+    static func scriptArgument(_ args: ArraySlice<String>) -> String? {
+        let valued: Set<String> = ["-r", "--require", "--import", "--loader", "-W", "-X", "-I", "--config"]
+        var it = args.makeIterator()
+        var first = true
+        while let a = it.next() {
+            defer { first = false }
+            if a == "-m" { return it.next() }
+            if a == "-c" || a == "-e" || a == "--eval" || a == "-p" || a == "--print" { return nil }
+            if a == "--" { return it.next() }
+            if valued.contains(a) { _ = it.next(); continue }
+            if a.hasPrefix("-") { continue }
+            if first, a == "run" { continue }   // deno run …, bun run …
+            return a
+        }
+        return nil
     }
 
     /// A program whose descendants are the VM's own or an agent's.
