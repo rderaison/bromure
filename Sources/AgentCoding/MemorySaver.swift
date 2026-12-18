@@ -243,7 +243,10 @@ enum MemorySaver {
             if agentPackage(stem) { return true }
             // A package directory: under node_modules, site-packages….
             let installs: Set<String> = ["node_modules", "site-packages", "dist-packages"]
-            guard let root = parts.lastIndex(where: installs.contains) else { return false }
+            // Not the leaf itself: a script named `node_modules` made the
+            // range below run backwards, a trap that took the host app down
+            // on a guest's command line (Finding CWE-248).
+            guard let root = parts.dropLast().lastIndex(where: installs.contains) else { return false }
             return parts[(root + 1)..<(parts.count - 1)].prefix(2).contains(where: agentPackage)
         }
     }
