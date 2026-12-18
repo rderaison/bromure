@@ -182,6 +182,24 @@ struct MemorySaverTests {
         // childless or not.
         let supervisor = "1\t0\tsystemd\t0\t/sbin/init\n50\t1\tclaude\t0\tclaude\n51\t50\tsh\t0\t/bin/sh ./supervisor.sh 50"
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(supervisor)) == [])
+        // Behind a sandbox (Claude Code's and Codex's bwrap on Linux) or
+        // another launcher, a tool's job is still a job; the agent's own
+        // programs behind one are still its.
+        let sandboxed = [
+            "1\t0\tsystemd\t0\t/sbin/init",
+            "60\t1\tclaude\t0\tclaude",
+            "61\t60\tbwrap\t0\tbwrap --ro-bind / / --dev /dev -- bash -c python3 process.py",
+            "62\t61\tbwrap\t0\tbwrap --ro-bind / / --dev /dev -- bash -c python3 process.py",
+            "63\t62\tbash\t0\tbash -c python3 process.py",
+            "64\t63\tpython3\t0\tpython3 process.py",
+            "70\t1\tcodex\t0\tcodex",
+            "71\t70\ttimeout\t0\ttimeout 600 bash -lc make",
+            "72\t71\tbash\t0\tbash -lc make",
+            "73\t72\tmake\t0\tmake",
+            "80\t60\tbwrap\t0\tbwrap -- node mcp-server.js",
+            "81\t80\tnode\t0\tnode mcp-server.js",
+        ].joined(separator: "\n")
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(sandboxed)) == ["python3", "make"])
     }
 
     @Test("A stdio MCP server configured through a shell is the agent's own; a tool's shell job still isn't")
