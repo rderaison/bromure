@@ -3159,11 +3159,30 @@ final class CodingTaskEngine {
         }
     }
 
+    /// Which run of a task an async step works for: Stop & Return to
+    /// Backlog, a discard, or a new start changes it (stage, its start
+    /// time, its branch), so a step that awaited can tell its run is over.
+    struct RunMark: Equatable {
+        let stage: CodingTask.Stage
+        let startedAt: Date?
+        let branch: String?
+    }
+
+    nonisolated static func runMark(_ t: CodingTask) -> RunMark {
+        RunMark(stage: t.stage, startedAt: t.startedAt, branch: t.branch)
+    }
+
+    /// The task still exists and is on the run `mark` was taken in.
+    func stillRun(_ taskID: UUID, _ mark: RunMark) -> Bool {
+        store.task(taskID).map(Self.runMark) == mark
+    }
+
     /// Start a task that was stopped back to the Backlog: on its kept
     /// branch and checkout, the agent's conversation resumed. A branch
     /// that's gone since means a fresh start.
     private func resumeStopped(_ taskID: UUID, branch: String) {
         guard let task = store.task(taskID), let delegate else { return }
+        let priorStage = task.stage
         store.mutate(taskID) { $0.startingAt = Date(); $0.queuedAt = nil; $0.lastError = nil }
         Task { [weak self] in
             guard let self else { return }
@@ -3195,6 +3214,11 @@ final class CodingTaskEngine {
             case .ok, .worktreeMissing:
                 break
             }
+            // Removed, or started some other way, while the checks ran.
+            guard let now = self.store.task(taskID), now.isStarting, now.stage == priorStage else {
+                self.store.mutate(taskID) { $0.startingAt = nil }
+                return
+            }
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
                 $0.branch = branch
@@ -3208,9 +3232,18 @@ final class CodingTaskEngine {
                 $0.pendingRefusal = nil   // an earlier run's
             }
             BACDebug.log("tasks", "“\(task.title)”: resuming on its kept branch \(branch)")
+            // This run: Stop & Return to Backlog during the copy below ends
+            // it, and nothing may be launched for it after that (Finding
+            // CWE-362, "Stopping a resumed task during file transfer still
+            // launches the agent").
+            guard let run = self.store.task(taskID).map(Self.runMark) else { return }
             // Its attached files (some may have been added while it was
             // stopped) go in again, as on a first start.
             let staged = await self.stageAttachments(taskID, profileID: task.profileID, delegate: delegate)
+            guard self.stillRun(taskID, run) else {
+                BACDebug.log("tasks", "“\(task.title)”: stopped while its files were copied — not resumed")
+                return
+            }
             let prompt = Self.resumePrompt(for: self.store.task(taskID) ?? task,
                                            attached: staged.paths, notAttached: staged.failed)
             if await self.relaunchConversation(taskID, branch: branch, prompt: prompt, closeWindow: nil) {
@@ -3841,9 +3874,12 @@ final class CodingTaskEngine {
     func deliverToConversation(_ taskID: UUID, branch: String, text: String) async -> Bool {
         guard let delegate, let task = store.task(taskID) else { return false }
         let profileID = task.profileID
+        let run = Self.runMark(task)
         let idx = await tabIndex(profileID: profileID, branch: branch)
         let state: AgentPaneProbe.State? = idx == nil ? nil
             : await agentState(profileID: profileID, windowIndex: idx!, confirmShell: true)
+        // Stopped while the tab was probed: nothing is typed for it.
+        guard stillRun(taskID, run) else { return false }
         let ok: Bool
         switch AgentPaneProbe.route(window: idx, state: state) {
         case .type:
@@ -3889,6 +3925,9 @@ final class CodingTaskEngine {
                                       closeWindow: Int?) async -> Bool {
         guard let delegate, let task = store.task(taskID) else { return false }
         let profileID = task.profileID
+        // The run this relaunch is for: stopped, discarded or restarted
+        // while the checks below await, nothing is launched or typed for it.
+        let run = Self.runMark(task)
         @MainActor func fail(_ reason: String, restart: Bool = false) {
             store.mutate(taskID) {
                 $0.lastError = reason
@@ -3904,6 +3943,7 @@ final class CodingTaskEngine {
         // killed.
         if let w = closeWindow {
             if case .running? = await agentState(profileID: profileID, windowIndex: w) {
+                guard stillRun(taskID, run) else { return false }
                 BACDebug.log("tasks", "“\(task.title)”: agent came up in tab \(w) — typing instead")
                 let r = await Self.typeWhenFreeResult(delegate, profileID: profileID,
                                                       target: .task(branch: branch),
@@ -3941,6 +3981,12 @@ final class CodingTaskEngine {
             delegate.agentSessionStore.setArchived(sid, false)
         }
         let typed = AgentPaneProbe.typesOpeningMessage(task.tool)
+        // Last look before the agent is launched (and the archived session
+        // brought back for it, above).
+        guard stillRun(taskID, run) else {
+            BACDebug.log("tasks", "“\(task.title)”: stopped before its relaunch — not launched")
+            return false
+        }
         guard delegate.automationWorktreeCommand(
             profileNameOrID: profileID.uuidString, action: "task-resume",
             args: [root, branch, store.task(taskID)?.parentBranch ?? "",
