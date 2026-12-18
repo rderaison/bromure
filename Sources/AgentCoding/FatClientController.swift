@@ -5340,13 +5340,28 @@ final class RemoteHostWindow: NSWindow {
         showNewestTab(id, notIn: existing)
     }
 
-    /// The tab a Workspaces-menu tab action means: the window shown, else
-    /// the active tab of the workspace in view.
+    /// The tab a Workspaces-menu tab action means: the one on stage -- a
+    /// mounted terminal, or the window a mounted chat is for -- else, with
+    /// nothing on stage, the active tab of the workspace in view.
     var tabInView: (id: Profile.ID, tab: TabsModel.Tab)? {
         let scope = stageScope
         guard let id = scope.workspace, scope.tabsOnStage, let m = controller.tabsModel(for: id) else { return nil }
-        let shown = shownWorkspace == id ? shownWindowIndex.flatMap { i in m.tabs.first { $0.index == i } } : nil
-        return (shown ?? m.activeTab).map { (id, $0) }
+        let displayed: (Profile.ID, Int)? =
+            mountedBeautifiedHost != nil ? beautifiedWorkspace.flatMap { w in beautifiedTabIndex.map { (w, $0) } }
+            : shownWorkspace.flatMap { w in shownWindowIndex.map { (w, $0) } }
+        return Self.tabInView(id, displayed: displayed, tabs: m.tabs, active: m.activeTab).map { (id, $0) }
+    }
+
+    /// `tabInView`'s choice. A chat on stage clears `shownWindowIndex`, and
+    /// the roster's active tab can move under it (a selection on the server,
+    /// a poll) -- Attach Terminal then ran in, and Merge/Discard asked about,
+    /// a tab other than the chat in view. The tab on stage is resolved by
+    /// its own index; gone from the roster means no tab (the items disable),
+    /// never the active one.
+    static func tabInView(_ id: Profile.ID, displayed: (Profile.ID, Int)?,
+                          tabs: [TabsModel.Tab], active: TabsModel.Tab?) -> TabsModel.Tab? {
+        guard let (w, i) = displayed, w == id else { return active }
+        return tabs.first { $0.index == i }
     }
 
     /// Workspaces → New Worktree / Merge / Discard / Terminal, on the tab in
