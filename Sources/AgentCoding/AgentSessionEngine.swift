@@ -119,16 +119,21 @@ final class AgentSessionEngine {
     /// Stage the files dropped on the new-session composer in the machine
     /// (same folder and naming as a drop in the chat, so the chat shows their
     /// thumbnails), and give back their guest paths. Best effort: a file that
-    /// fails to land is left out, the rest still reach the agent.
+    /// fails to land is left out — named in `failed` — the rest still reach
+    /// the agent.
+    struct StagedFiles: Equatable { var paths: [String] = []; var failed: [String] = [] }
     private func stageAttachments(_ files: [DroppedFile], sessionID: UUID,
-                                  profileID: UUID, delegate: any AgentSessionHost) async -> [String] {
-        guard !files.isEmpty else { return [] }
+                                  profileID: UUID, delegate: any AgentSessionHost) async -> StagedFiles {
+        guard !files.isEmpty else { return StagedFiles() }
         func op(_ dict: [String: Any]) async -> Bool {
             (try? await delegate.guestFileOp(profileID: profileID, op: dict, timeout: 60)) != nil
         }
-        guard await op(["op": "mkdir", "path": GuestDrop.baseDir]) else { return [] }
+        guard await op(["op": "mkdir", "path": GuestDrop.baseDir]) else {
+            return StagedFiles(failed: files.map(\.name))
+        }
         let stamp = GuestDrop.stamp()
         var paths: [String] = []
+        var failed: [String] = []
         for (i, f) in files.enumerated() {
             let path = GuestDrop.path(index: i, name: "\(stamp)_\(f.name)")
             // A folder: its contents at `path` (see `FolderUpload`).
@@ -140,17 +145,31 @@ final class AgentSessionEngine {
                     paths.append(path)
                 } catch {
                     BACDebug.log("sessions", "folder attachment \(f.name) failed: \(error)")
+                    failed.append(f.name)
                 }
                 continue
             }
             var ok = true
             for w in GuestDrop.writeOps(guestPath: path, data: f.data) where !(await op(w)) { ok = false; break }
-            guard ok else { continue }
+            guard ok else { failed.append(f.name); continue }
             if f.isImage { DropImageStore.store(f.data, for: path) }
             paths.append(path)
         }
         BACDebug.log("sessions", "staged \(paths.count)/\(files.count) attachment(s) for \(sessionID)")
-        return paths
+        return StagedFiles(paths: paths, failed: failed)
+    }
+
+    /// The message the agent gets: the words, the staged files' paths, and
+    /// — when some didn't land — which, so neither the agent nor the user
+    /// (it's in the chat) takes the text for the whole delivery. nil: nothing
+    /// to say.
+    static func message(_ text: String?, with staged: StagedFiles) -> String? {
+        var parts = [text ?? ""] + staged.paths
+        if !staged.failed.isEmpty {
+            parts.append("[Not delivered — couldn't be copied into the machine: "
+                         + staged.failed.joined(separator: ", ") + "]")
+        }
+        return parts.filter { !$0.isEmpty }.joined(separator: " ").nonEmpty
     }
 
     /// A new session in a git worktree branched off `parentID`'s folder at
@@ -232,24 +251,28 @@ final class AgentSessionEngine {
     /// `attachments`: files dropped or pasted on its composer while it was
     /// asleep — staged in the machine once it's up, and sent as paths with
     /// the message (as a drop in the live chat sends them).
+    /// Returns why it was turned away on the spot (nothing started, the
+    /// message and files not taken — a caller must not acknowledge them);
+    /// nil when it's under way.
+    @discardableResult
     func resume(_ id: UUID, message: String? = nil, attachments: [DroppedFile] = [],
-                quietly: Bool = false, remotely: Bool = false) {
-        guard let s = store.session(id) else { return }
+                quietly: Bool = false, remotely: Bool = false) -> String? {
+        guard let s = store.session(id) else { return "unknown session" }
         // Just merged, its checkout about to go: that's called off — or,
         // once the removal is running, the resume waits for it.
         if let busy = cancelCheckoutCleanup(id) {
             store.mutate(id) { $0.lastError = busy }
-            return
+            return busy
         }
         // Its workspace was deleted: nothing to wake. It stays archived
         // (a resume used to clear that first, and a failed boot left it
         // un-archived — back in every peer's list).
-        if refuseGoneWorkspace(s) { return }
-        guard let delegate else { return }
+        if refuseGoneWorkspace(s) { return store.session(id)?.lastError ?? "workspace deleted" }
+        guard let delegate else { return "no workspace host" }
         if s.folderMissing == true {
-            store.mutate(id) { $0.lastError = NSLocalizedString(
-                "The folder no longer exists on the machine.", comment: "session resume") }
-            return
+            let why = NSLocalizedString("The folder no longer exists on the machine.", comment: "session resume")
+            store.mutate(id) { $0.lastError = why }
+            return why
         }
         let typed = message?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         var message = typed
@@ -274,7 +297,7 @@ final class AgentSessionEngine {
             let opening = [refused.prompt, message ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
             launch(id, prompt: opening, flags: refused.flags, worktreeSlug: refused.worktreeSlug,
                    attachments: refused.attachments + attachments, remotely: remotely)
-            return
+            return nil
         }
         /// The resume didn't open a tab of its own (the agent was there, or
         /// it was relaunched in its tab): no launch to wait for.
@@ -298,9 +321,7 @@ final class AgentSessionEngine {
             if !attachments.isEmpty {
                 let staged = await self.stageAttachments(attachments, sessionID: id,
                                                          profileID: s.profileID, delegate: delegate)
-                if !staged.isEmpty {
-                    message = ([typed ?? ""] + staged).filter { !$0.isEmpty }.joined(separator: " ")
-                }
+                message = Self.message(typed, with: staged)
             }
             if let message, SessionHome.isQuiet(self.store.session(id) ?? s) {
                 SessionHome.quietEcho[id] = message
@@ -431,6 +452,7 @@ final class AgentSessionEngine {
             }
             self.relaunchInFreshTab(id, s, message: message)
         }
+        return nil
     }
 
     /// Tab gone (or workspace was rebooted): a fresh tab in the same
@@ -770,8 +792,8 @@ final class AgentSessionEngine {
             var prompt = prompt
             let staged = await self.stageAttachments(attachments, sessionID: id,
                                                      profileID: s.profileID, delegate: delegate)
-            if !staged.isEmpty {
-                prompt = prompt.isEmpty ? staged.joined(separator: " ") : prompt + " " + staged.joined(separator: " ")
+            if staged != StagedFiles() {
+                prompt = Self.message(prompt, with: staged) ?? prompt
                 let echoed = prompt
                 self.store.mutate(id) { $0.openingMessage = echoed }
             }

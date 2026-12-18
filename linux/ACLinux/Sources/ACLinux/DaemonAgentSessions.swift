@@ -307,7 +307,11 @@ extension Daemon {
                 let wire = (doc["attachments"] as? [[String: Any]]) ?? []
                 let attachments = wire.compactMap(DroppedFile.init(wire:))
                 guard attachments.count == wire.count else { return ["error": "unreadable attachment"] }
-                engine.resume(sid, message: doc["message"] as? String, attachments: attachments, remotely: true)
+                // Turned away on the spot: nothing taken (as the Mac app's).
+                if let why = engine.resume(sid, message: doc["message"] as? String,
+                                           attachments: attachments, remotely: true) {
+                    return ["error": why]
+                }
                 return ["ok": true, "attachments": attachments.count]
             case (let sid?, "close"):
                 guard store.session(sid) != nil else { return ["error": "unknown session"] }
