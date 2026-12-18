@@ -282,6 +282,30 @@ struct MemorySaverTests {
         let amp = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tpython3\t0\t"
             + "python3 /work/AMP.py\tpython3\u{1F}/work/AMP.py"
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(amp)) == ["python3"])
+        // Regression (CWE-248): a script named after an install directory
+        // ran a range backwards and crashed the host. A job, not an agent.
+        for dir in ["node_modules", "site-packages", "dist-packages"] {
+            for argv in [["perl", "-0x/srv/M", dir, "input.txt"], ["node", dir], ["python3", "/srv/\(dir)"]] {
+                #expect(!MemorySaver.isAgent(proc(argv[0], argv)), "\(argv)")
+                let probe = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\t\(argv[0])\t0\t"
+                    + argv.joined(separator: " ") + "\t" + argv.joined(separator: "\u{1F}")
+                #expect(MemorySaver.busyPrograms(MemorySaver.parse(probe)) == [argv[0]], "\(argv)")
+            }
+        }
+        // A guest controls every word of these: no command line may trap
+        // the parser (it runs in the host app). Random ones, from pieces.
+        let pieces = ["-", "--", "-0", "-0x", "-0xff", "-l", "-e", "-m", "-M", "-x", "-mX", "-I", "-c", "--cwd",
+                      "--eval=1", "-r", "=", ".", "/", "//", "a/", "/a", "node_modules", "site-packages",
+                      "dist-packages", "node_modules/", "/node_modules", "@x/claude-code", "claude", "a.b.c",
+                      "x.", ".x", "-W", "-X", "-C", "-i", "-F", ""]
+        var rng = SystemRandomNumberGenerator()
+        for _ in 0..<3000 {
+            let prog = ["perl", "node", "python3", "bun", "deno", "ruby"].randomElement(using: &rng)!
+            let argv = [prog] + (0..<Int.random(in: 0...5, using: &rng)).map { _ in
+                (0..<Int.random(in: 1...3, using: &rng)).map { _ in pieces.randomElement(using: &rng)! }.joined()
+            }
+            _ = MemorySaver.isAgent(proc(prog, argv))
+        }
         // The agents' own entry points still are.
         for argv in [["python3", "-m", "hermes_cli.main", "gateway"], ["python3", "-maider"],
                      ["node", "/usr/bin/claude"], ["node", "/usr/local/bin/gemini", "-p", "x"],
