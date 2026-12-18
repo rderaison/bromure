@@ -150,12 +150,14 @@ enum AgentStatus: String, Sendable {
     case working, done, needsInput
 
     /// Parse a guest-hook signal ("working"/"done"/"idle"/"needsInput"/
-    /// "needs-input"). Only its first line: the reporter adds the hook's
+    /// "needs-input"; a hand-in is a `done`, see `handsIn`). Only its first line: the reporter adds the hook's
     /// session id on a second one (`AgentStatusReport`).
     init?(signal: String) {
         switch Self.firstLine(signal) {
         case "working": self = .working
-        case "done", "idle": self = .done
+        // `handin`: what a reporter staged before hand-ins existed writes
+        // for one (a workspace that has run since launch); see `handsIn`.
+        case "done", "idle", "handin": self = .done
         case "needsinput", "needs-input", "needs_input": self = .needsInput
         default: return nil
         }
@@ -170,6 +172,19 @@ enum AgentStatus: String, Sendable {
     /// automation").
     static func endsTurn(signal: String) -> Bool {
         firstLine(signal) != "idle"
+    }
+
+    /// Whether the report is a task agent's deliberate hand-in
+    /// (`agent-status.sh handin`): a `done` carrying a `handin` line. A plain
+    /// `done` is only a turn's end -- a provider crash ends one too -- and
+    /// hands no task in (`CodingTask.explicitHandIn`). No hook sends it.
+    /// A reporter staged before this (a workspace up since before the app
+    /// was updated) writes the word as its first line instead.
+    static func handsIn(signal: String) -> Bool {
+        if firstLine(signal) == "handin" { return true }
+        guard firstLine(signal) == "done" else { return false }
+        return signal.split(whereSeparator: \.isNewline).dropFirst()
+            .contains { $0.trimmingCharacters(in: .whitespaces) == "handin" }
     }
 
     /// The branch the hook read from the reporting pane itself when the

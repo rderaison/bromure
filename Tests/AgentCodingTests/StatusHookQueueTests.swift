@@ -144,10 +144,10 @@ struct StatusHookQueueTests {
         #expect(!body.contains("bromure:"))
         #expect(!ac.contains("'#{@worktree}' 2>/dev/null\",\n                timeout: 8)"))
         #expect(ac.contains("let branch = Self.turnBranch(signal: signal, filedUnder: index, route: route)"))
-        #expect(ac.contains("routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil)"))
+        #expect(ac.contains("routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil,"))
         // The hook's branch wins over the roster's tab at that index.
-        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch, routedTab: routedTab)"))
-        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch, routedTab: routedTab)"))
+        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch,"))
+        #expect(ac.contains("finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch,"))
     }
 
     // Finding: "Rerouted Codex turn end loses branch before roster catches

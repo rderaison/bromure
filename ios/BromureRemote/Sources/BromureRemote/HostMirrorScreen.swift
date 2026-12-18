@@ -708,6 +708,10 @@ struct CodingBoardScreen: View {
                 mergeNeedsConfirm: true,
                 delete: { controller.deleteTask($0) },
                 save: { controller.upsertTask($0) },
+                takesAttachments: { controller.hostTakesAttachments },
+                saveWithAttachments: { task, add, remove, done in
+                    Task { @MainActor in done(await controller.saveTask(task, adding: add, removing: remove)) }
+                },
                 validate: { controller.upsertTask($0) },
                 openPlanSession: { _ in },
                 destroy: { controller.taskCommand($0, "destroy") },

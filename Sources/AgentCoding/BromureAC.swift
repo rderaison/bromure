@@ -1875,7 +1875,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     func workspaceUp(_ id: Profile.ID) -> Bool? {
-        guard profiles.contains(where: { $0.id == id }) else { return nil }
+        // An attached Mac's isn't one of this host's VMs (no running
+        // session here, up or not): it can't say, as documented -- a "down"
+        // would have every live session there resumed for each message.
+        guard profiles.contains(where: { $0.id == id }), attachedMachines[id] == nil else { return nil }
         return runningSessions[id] != nil && !workspaceStopping(id)
     }
 
@@ -2597,9 +2600,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// `reportedBranch`: the branch the hook read from its own pane as the
     /// turn ended. It wins over the roster's: a tab closed since gave its
     /// index to the next, which the roster already lists on its own branch.
+    /// `handIn`: the task agent handed its task in (`agent-status.sh
+    /// handin`), not merely ended a turn (`AgentStatus.handsIn`).
     func setTabAgentStatus(_ id: Profile.ID, index: Int, _ status: AgentStatus,
                            turnEnded: Bool = true, reportedBranch: String? = nil,
-                           routedTab: TabIdentity? = nil) {
+                           routedTab: TabIdentity? = nil, handIn: Bool = false) {
         // Always on the session too: a workspace the fat client drives has no
         // pane here, and dropping the report left every tab of it "Ready".
         let recorded = runningSessions[id]?.agentStatus[index]
@@ -2626,7 +2631,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // moves to Testing.
             if status == .done {
                 if turnEnded {
-                    finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch, routedTab: routedTab)
+                    finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch,
+                                    routedTab: routedTab, handIn: handIn)
                 }
                 // A request or a reply held while this agent worked goes now.
                 delegationEngine.promptFreed(profileID: id, window: index)
@@ -2645,7 +2651,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // the tab opened): still finished, on the branch the hook reported.
         let tab = runningSessions[id]?.tabs.first(where: { $0.index == index })
         if turnEnded {
-            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch, routedTab: routedTab)
+            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch,
+                            routedTab: routedTab, handIn: handIn)
         }
         if tab != nil { delegationEngine.promptFreed(profileID: id, window: index) }
     }
@@ -2700,12 +2707,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// for the tab by its window id -- never reused -- and only while it
     /// still sits at this index, in the same boot (Finding: "Rerouted Codex
     /// turn end loses branch before roster catches up"). No branch: nothing
-    /// finishes.
+    /// finishes. `handIn`: the agent handed its task in -- a task told to do
+    /// so moves to Review only then, not at any turn's end.
     private func finishAgentTurn(_ id: Profile.ID, index: Int, branch: String?,
-                                 routedTab: TabIdentity? = nil) {
+                                 routedTab: TabIdentity? = nil, handIn: Bool = false) {
         func finish(_ branch: String) {
             scheduledAutomationEngine.agentFinished(profileID: id, worktreeBranch: branch)
-            codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch)
+            codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch, handIn: handIn)
         }
         if let branch { return finish(branch) }
         guard let tab = routedTab else {
@@ -6805,14 +6813,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         server.onUpsertTask = { [weak self] doc in
             MainActor.assumeIsolated {
-                guard let self,
-                      let data = try? JSONSerialization.data(withJSONObject: doc)
-                else { return false }
-                let dec = JSONDecoder()
-                dec.dateDecodingStrategy = .iso8601
-                guard let task = try? dec.decode(CodingTask.self, from: data) else { return false }
-                self.codingTaskStore.upsert(task)
-                return true
+                guard let self else { return false }
+                // Files to attach ride the doc's `attachments` (with bytes).
+                let saved = self.codingTaskStore.upsert(doc: doc) { doc in
+                    guard let data = try? JSONSerialization.data(withJSONObject: doc) else { return nil }
+                    let dec = JSONDecoder()
+                    dec.dateDecodingStrategy = .iso8601
+                    return try? dec.decode(CodingTask.self, from: data)
+                }
+                if case .failure(let e) = saved { BACDebug.log("tasks", "POST /tasks refused: \(e.message)") }
+                if case .success = saved { return true }
+                return false
             }
         }
         // Fat-client relay: a user turn / structured answers / an interrupt
@@ -6869,6 +6880,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             MainActor.assumeIsolated {
                 guard let self else { return ["error": "no app"] }
                 guard self.codingTaskStore.task(id) != nil else { return ["error": "unknown task"] }
+                // attachments, attachments/<aid>: add / remove a file.
+                if let r = self.codingTaskStore.attachmentCommand(id, action: action, body: body) { return r }
                 switch action {
                 case "start":
                     self.codingTaskEngine.start(id)
@@ -9663,6 +9676,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     @objc func openTraceInspectorAction(_ sender: Any?) {
+        // A fat client's window in front: that host's traces, not this Mac's.
+        if let rw = keyRemoteWindow { rw.openTraceInspectorFromMenu(); return }
         openTraceInspector(for: nil)
     }
 
@@ -9927,11 +9942,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// the credential wizard first, so the workspace starts pre-filled from the
     /// config files already on this Mac instead of an empty editor.
     @objc func newWorkspaceAction(_ sender: Any?) {
+        // A fat client's window in front: the workspace is created on the
+        // host it mirrors, not on this Mac.
+        if let rw = keyRemoteWindow {
+            rw.newWorkspaceFromMenu(withWizard: NSEvent.modifierFlags.contains(.option)); return
+        }
         beginNewWorkspace(withWizard: NSEvent.modifierFlags.contains(.option))
     }
 
     /// The alternate ("New Workspace from My Configs…") menu item.
     @objc func newWorkspaceFromConfigsAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.newWorkspaceFromMenu(withWizard: true); return }
         beginNewWorkspace(withWizard: true)
     }
 
@@ -9957,15 +9978,21 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    // The tab actions below: with a fat client's window in front, ITS tab
+    // in view -- never the local window's selection behind it (a Merge or
+    // Discard there would act on this Mac's worktree).
     @objc func newTabAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.newTabFromMenu(); return }
         if let ctx = currentWorkspaceContext() { spawnNewTab(in: ctx.pane) }
     }
 
     @objc func addTerminalToGridAction(_ sender: Any?) {
+        if keyRemoteWindow != nil { return }   // no grid there
         if let ctx = currentWorkspaceContext() { addActiveTerminalToGrid(in: ctx.pane) }
     }
 
     @objc func showAutomationBoardAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.showAutomationBoard(); return }
         let w = ensureUnifiedWindow()
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
@@ -9977,6 +10004,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     @objc func showTaskBoardAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.showTaskBoard(); return }
         let w = ensureUnifiedWindow()
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
@@ -9986,7 +10014,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// The fat-client window that has the focus, if one does: a "create"
     /// from the menu bar then means the machine it mirrors — the cluster or
     /// registry is provisioned there, on that Mac.
-    private var keyRemoteWindow: RemoteHostWindow? { NSApp.keyWindow as? RemoteHostWindow }
+    /// A sheet or child window of one counts as that window (a confirmation
+    /// open on it mustn't send the menu back to this Mac).
+    private var keyRemoteWindow: RemoteHostWindow? {
+        guard let w = NSApp.keyWindow ?? NSApp.mainWindow else { return nil }
+        return (w as? RemoteHostWindow) ?? (w.sheetParent as? RemoteHostWindow) ?? (w.parent as? RemoteHostWindow)
+    }
 
     @objc func newKubeClusterAction(_ sender: Any?) {
         if let rw = keyRemoteWindow { rw.showNewKubeCluster(); return }
@@ -10400,33 +10433,42 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// ⌥⌘U — the selected session's terminal tab; from that terminal, the
     /// session again.
     @objc func toggleLinuxAction(_ sender: Any?) {
+        // A fat client's window in front: ITS session on stage flips.
+        if let rw = keyRemoteWindow { rw.toggleLinux(); return }
         unifiedWindow?.toggleLinux(nil)
     }
 
     /// Deletes the machine on stage (the session's machine while a session
     /// is shown) — not a stale machine pick behind a session. After a word.
     @objc func deleteWorkspaceAction(_ sender: Any?) {
+        // A fat client's window in front: ITS workspace on stage -- never
+        // the one this Mac's window happens to show behind it.
+        if let rw = keyRemoteWindow { rw.deleteWorkspaceOnStageFromMenu(); return }
         if let id = unifiedWindow?.machineOnStage, let p = profiles.first(where: { $0.id == id }) {
             deleteProfile(p)
         }
     }
 
     @objc func newWorktreeAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.tabActionFromMenu(.newWorktree); return }
         if let ctx = currentWorkspaceContext() {
             unifiedWindow?.handleTabAction(profileID: ctx.id, index: ctx.index, action: .newWorktree)
         }
     }
     @objc func mergeWorktreeAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.tabActionFromMenu(.merge); return }
         if let ctx = currentWorkspaceContext() {
             unifiedWindow?.handleTabAction(profileID: ctx.id, index: ctx.index, action: .merge)
         }
     }
     @objc func discardWorktreeAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.tabActionFromMenu(.removeWorktree); return }
         if let ctx = currentWorkspaceContext() {
             unifiedWindow?.handleTabAction(profileID: ctx.id, index: ctx.index, action: .removeWorktree)
         }
     }
     @objc func attachTerminalAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.tabActionFromMenu(.attachTerminal); return }
         if let ctx = currentWorkspaceContext() {
             unifiedWindow?.handleTabAction(profileID: ctx.id, index: ctx.index, action: .attachTerminal)
         }
@@ -10435,6 +10477,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Grey out Workspaces items that don't apply to the current selection/tab.
     /// Only affects items targeting this delegate; everything else stays enabled.
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if let rw = keyRemoteWindow, let ok = validateForRemote(item, rw) { return ok }
         switch item.action {
         case #selector(newTabAction(_:)):
             return unifiedWindow?.selectedID != nil
@@ -10456,6 +10499,27 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             return ctx.pane.model.tabs[ctx.index].isWorktree
         default:
             return true
+        }
+    }
+
+    /// `validateMenuItem` with a fat client's window in front: its stage
+    /// and its tab in view decide, by the same rules. nil: not one of these.
+    private func validateForRemote(_ item: NSMenuItem, _ rw: RemoteHostWindow) -> Bool? {
+        switch item.action {
+        case #selector(newTabAction(_:)):
+            return rw.workspaceInView != nil
+        case #selector(deleteWorkspaceAction(_:)):
+            return rw.workspaceOnStage != nil
+        case #selector(addTerminalToGridAction(_:)):
+            return false
+        case #selector(newWorktreeAction(_:)):
+            guard let t = rw.tabInView?.tab else { return false }
+            return t.isGitRepo || t.isWorktree
+        case #selector(mergeWorktreeAction(_:)), #selector(discardWorktreeAction(_:)),
+             #selector(attachTerminalAction(_:)):
+            return rw.tabInView?.tab.isWorktree ?? false
+        default:
+            return nil
         }
     }
 
@@ -16771,7 +16835,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 self.setTabAgentStatus(pid, index: w, status,
                                        turnEnded: AgentStatus.endsTurn(signal: signal),
                                        reportedBranch: branch,
-                                       routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil)
+                                       routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil,
+                                       handIn: AgentStatus.handsIn(signal: signal))
                 // Line 3, at a turn's end: the tab's /ship watch, if any.
                 if case .some(let ref) = ClaudeShip.watch(inStatus: signal),
                    let s = self.agentSessionStore.session(profileID: pid, windowIndex: w) {

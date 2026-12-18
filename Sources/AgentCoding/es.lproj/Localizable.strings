@@ -4550,3 +4550,24 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "El mensaje se envió, los archivos no: la otra máquina usa una versión anterior de Bromure. Envíalos de nuevo o quítalos.";
 "Not sent: the other machine didn't take it. Send again." = "No enviado: la otra máquina no lo aceptó. Envíalo de nuevo.";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "Los archivos son demasiado grandes para enviarlos con el inicio: el servidor acepta 16 MB como máximo. Adjunta menos archivos o archivos más pequeños.";
+"Stopped without handing in" = "Se detuvo sin entregar";
+"The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review." = "El turno del agente terminó sin que entregara la tarea. Si el trabajo está terminado, pásala a revisión.";
+
+/* Coding tasks: attached files */
+"That task no longer exists." = "Esa tarea ya no existe.";
+"The task has started — its attachments can't change any more." = "La tarea ya ha comenzado: sus archivos adjuntos ya no pueden cambiar.";
+"A task can carry at most %d files." = "Una tarea puede llevar como máximo %d archivos.";
+"A file can be at most %@." = "Un archivo puede ocupar como máximo %@.";
+"That attachment no longer exists." = "Ese archivo adjunto ya no existe.";
+"The file couldn't be saved." = "No se pudo guardar el archivo.";
+"The task couldn't be saved." = "No se pudo guardar la tarea.";
+"Attached Files" = "Archivos adjuntos";
+"Attach Files…" = "Adjuntar archivos…";
+"Files copied into the workspace when the task starts — the agent is told where they are." = "Archivos que se copian en el espacio de trabajo cuando empieza la tarea; al agente se le indica dónde están.";
+"Drop files here to attach them." = "Suelta archivos aquí para adjuntarlos.";
+"No files attached." = "No hay archivos adjuntos.";
+"Remove Attachment" = "Quitar archivo adjunto";
+"Remove %@" = "Quitar %@";
+"Not attached (a folder, unreadable, or over %@): %@" = "No adjuntados (una carpeta, ilegibles o de más de %@): %@";
+"Some files weren't attached" = "Algunos archivos no se adjuntaron";
+"%d attached files" = "%d archivos adjuntos";

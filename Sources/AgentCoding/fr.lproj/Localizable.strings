@@ -4548,3 +4548,24 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "Le message est parti, pas les fichiers : l’autre machine utilise une ancienne version de Bromure. Renvoyez-les ou retirez-les.";
 "Not sent: the other machine didn't take it. Send again." = "Non envoyé : l’autre machine ne l’a pas pris. Renvoyez-le.";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "Les fichiers sont trop volumineux pour partir avec le démarrage : le serveur accepte 16 Mo au maximum. Joignez moins de fichiers ou des fichiers plus petits.";
+"Stopped without handing in" = "Arrêté sans rendre la tâche";
+"The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review." = "Le tour de l’agent s’est terminé sans qu’il rende la tâche. Si le travail est fini, passez-la en revue.";
+
+/* Coding tasks: attached files */
+"That task no longer exists." = "Cette tâche n’existe plus.";
+"The task has started — its attachments can't change any more." = "La tâche a démarré — ses pièces jointes ne peuvent plus changer.";
+"A task can carry at most %d files." = "Une tâche peut contenir au plus %d fichiers.";
+"A file can be at most %@." = "Un fichier peut faire au plus %@.";
+"That attachment no longer exists." = "Cette pièce jointe n’existe plus.";
+"The file couldn't be saved." = "Le fichier n’a pas pu être enregistré.";
+"The task couldn't be saved." = "La tâche n’a pas pu être enregistrée.";
+"Attached Files" = "Fichiers joints";
+"Attach Files…" = "Joindre des fichiers…";
+"Files copied into the workspace when the task starts — the agent is told where they are." = "Fichiers copiés dans l’espace de travail au démarrage de la tâche — l’agent est informé de leur emplacement.";
+"Drop files here to attach them." = "Déposez des fichiers ici pour les joindre.";
+"No files attached." = "Aucun fichier joint.";
+"Remove Attachment" = "Retirer la pièce jointe";
+"Remove %@" = "Retirer %@";
+"Not attached (a folder, unreadable, or over %@): %@" = "Non joints (dossier, illisible ou plus de %@) : %@";
+"Some files weren't attached" = "Certains fichiers n’ont pas été joints";
+"%d attached files" = "%d fichiers joints";

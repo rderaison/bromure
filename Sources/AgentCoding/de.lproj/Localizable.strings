@@ -4548,3 +4548,24 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "Die Nachricht ist angekommen, die Dateien nicht: Auf dem anderen Rechner läuft eine ältere Bromure-Version. Sende sie erneut oder entferne sie.";
 "Not sent: the other machine didn't take it. Send again." = "Nicht gesendet: Der andere Rechner hat es nicht angenommen. Sende es erneut.";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "Die Dateien sind zu groß, um mit dem Start gesendet zu werden: Der Server nimmt höchstens 16 MB an. Hänge weniger oder kleinere Dateien an.";
+"Stopped without handing in" = "Ohne Übergabe angehalten";
+"The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review." = "Der Zug des Agenten ist beendet, aber er hat die Aufgabe nicht übergeben. Ist die Arbeit fertig, verschieben Sie sie in die Prüfung.";
+
+/* Coding tasks: attached files */
+"That task no longer exists." = "Diese Aufgabe existiert nicht mehr.";
+"The task has started — its attachments can't change any more." = "Die Aufgabe wurde gestartet – ihre Anhänge können nicht mehr geändert werden.";
+"A task can carry at most %d files." = "Eine Aufgabe kann höchstens %d Dateien enthalten.";
+"A file can be at most %@." = "Eine Datei darf höchstens %@ groß sein.";
+"That attachment no longer exists." = "Dieser Anhang existiert nicht mehr.";
+"The file couldn't be saved." = "Die Datei konnte nicht gespeichert werden.";
+"The task couldn't be saved." = "Die Aufgabe konnte nicht gespeichert werden.";
+"Attached Files" = "Angehängte Dateien";
+"Attach Files…" = "Dateien anhängen …";
+"Files copied into the workspace when the task starts — the agent is told where they are." = "Dateien, die beim Start der Aufgabe in den Workspace kopiert werden – der Agent erfährt, wo sie liegen.";
+"Drop files here to attach them." = "Dateien hier ablegen, um sie anzuhängen.";
+"No files attached." = "Keine Dateien angehängt.";
+"Remove Attachment" = "Anhang entfernen";
+"Remove %@" = "%@ entfernen";
+"Not attached (a folder, unreadable, or over %@): %@" = "Nicht angehängt (ein Ordner, nicht lesbar oder größer als %@): %@";
+"Some files weren't attached" = "Einige Dateien wurden nicht angehängt";
+"%d attached files" = "%d angehängte Dateien";

@@ -4548,3 +4548,24 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "消息已发送，但文件未发送：另一台机器运行的是旧版 Bromure。请重新发送或移除这些文件。";
 "Not sent: the other machine didn't take it. Send again." = "未发送：另一台机器未接收。请重新发送。";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "文件太大，无法随启动一起发送：服务器最多接收 16 MB。请减少文件数量或附加更小的文件。";
+"Stopped without handing in" = "未交回即停止";
+"The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review." = "智能体的回合已结束，但没有交回任务。如果工作已完成，请将其移至审查。";
+
+/* Coding tasks: attached files */
+"That task no longer exists." = "该任务已不存在。";
+"The task has started — its attachments can't change any more." = "任务已开始——其附件无法再更改。";
+"A task can carry at most %d files." = "一个任务最多可附带 %d 个文件。";
+"A file can be at most %@." = "单个文件最大为 %@。";
+"That attachment no longer exists." = "该附件已不存在。";
+"The file couldn't be saved." = "无法保存文件。";
+"The task couldn't be saved." = "无法保存任务。";
+"Attached Files" = "附件";
+"Attach Files…" = "添加附件…";
+"Files copied into the workspace when the task starts — the agent is told where they are." = "任务开始时会复制到工作区的文件——智能体会被告知它们的位置。";
+"Drop files here to attach them." = "将文件拖到此处以添加附件。";
+"No files attached." = "没有附件。";
+"Remove Attachment" = "移除附件";
+"Remove %@" = "移除 %@";
+"Not attached (a folder, unreadable, or over %@): %@" = "未添加（文件夹、无法读取或超过 %@）：%@";
+"Some files weren't attached" = "部分文件未能添加";
+"%d attached files" = "%d 个附件";

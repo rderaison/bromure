@@ -34,6 +34,9 @@ protocol CodingTaskHost: CheckoutRemovalHost, MachineTypeHost {
     // The guest.
     func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String
     func automationWorktreeCommand(profileNameOrID: String, action: String, args: [String]) -> Bool
+    /// One guest file-service op (mkdir / write / read …) — how a task's
+    /// attached files reach its workspace.
+    func guestFileOp(profileID: Profile.ID, op: [String: Any], timeout: Int) async throws -> [String: Any]
     /// `forArchive`: the read the archive keeps (a capped guest read is
     /// completed from the session's copy) -- macOS's `TaskTranscriptArchive`.
     func fetchTaskTranscriptRaw(_ task: CodingTask, forArchive: Bool) async -> String?
