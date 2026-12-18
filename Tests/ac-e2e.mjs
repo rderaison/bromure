@@ -4185,7 +4185,10 @@ echo "ISSUER=$ISSUER"; echo "POST443=$POST443"`,
   // transcript for its folder, reports each turn through the per-tab status
   // hook (~/.bromure/agent-status.sh — which also pins the transcript to the
   // tab, exactly as Claude's own hooks do), answers every typed line with a
-  // canned reply, draws a picker for `/ace2e-menu`, and logs every start and
+  // canned reply, draws a picker for `/ace2e-menu`, asks a question round
+  // for `/ace2e-ask <tag>` and shows a permission box for `/ace2e-permit
+  // <cmd>` (`/ace2e-permit-swap <a> <b>`: a's box, then b's once the harness
+  // touches ~/.ace2e-swap), and logs every start and
   // every line it received — with its tmux window — to ~/.ace2e-stub.log.
   // That log is the ground truth for "which tab got this text".
   // ======================================================================
@@ -4281,6 +4284,82 @@ def menu():
     print("ace2e stub agent idle", flush=True)
 
 CTRL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x1f\x7f]")
+
+def append(obj):
+    with open(path, "a") as f:
+        f.write(json.dumps(obj) + "\n")
+
+def ask(tag):
+    # An AskUserQuestion round, the way Claude writes and draws it: the
+    # tool_use in the transcript, the picker on screen (its footer says
+    # "Enter to select"), the hook saying it needs the user. The answer's
+    # digit (+ Enter) arrives as one line; a tool_result resolves the round.
+    tuid = "toolu_" + uuid.uuid4().hex[:20]
+    q = "ace2e pick a color " + tag
+    append({"type": "assistant", "uuid": str(uuid.uuid4()), "sessionId": sid, "cwd": cwd, "timestamp": stamp(),
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "ace2e-stub asks: " + tag},
+                {"type": "tool_use", "id": tuid, "name": "AskUserQuestion", "input": {"questions": [
+                    {"question": q, "header": "Color", "multiSelect": False, "options": [
+                        {"label": "Red", "description": "warm"},
+                        {"label": "Blue", "description": "cool"}]}]}}]}})
+    for l in ["", " ☐ Color", "", " " + q, "", " ❯ 1. Red", "      warm", "   2. Blue", "      cool",
+              "   3. Type something.", "", " Enter to select · ↑/↓ to navigate · Esc to cancel"]:
+        print(l, flush=True)
+    status("needsInput")
+    raw = sys.stdin.readline()
+    text = CTRL.sub("", raw).strip()
+    log("answer w%s sid=%s %s" % (W, sid, json.dumps(text)))
+    pick = {"1": "Red", "2": "Blue"}.get(text[:1], "")
+    append({"type": "user", "uuid": str(uuid.uuid4()), "sessionId": sid, "cwd": cwd, "timestamp": stamp(),
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tuid, "content": "User answered: " + pick}]},
+            "toolUseResult": {"answers": {q: pick}}})
+    sys.stdout.write("\033[2J\033[H")
+    status("working")
+    record("assistant", "ace2e-stub picked: " + pick)
+    print("ace2e-stub picked: " + pick, flush=True)
+    status("done")
+
+def draw_permit(cmd):
+    sys.stdout.write("\033[2J\033[H")
+    for l in ["╭──────────────────────────────────────────────────────────╮",
+              "│ Bash command                                             │",
+              "│                                                          │",
+              "│   echo " + cmd,
+              "│   ace2e permission                                       │",
+              "│                                                          │",
+              "│ Do you want to proceed?                                  │",
+              "│ ❯ 1. Yes                                                 │",
+              "│   2. No, and tell Claude what to do differently (esc)    │",
+              "╰──────────────────────────────────────────────────────────╯"]:
+        print(l, flush=True)
+
+def permit(cmd, swap):
+    # A permission box. With "swap", a different command's box replaces it
+    # after a few seconds — answering the first one must not answer this.
+    import threading
+    shown = [cmd]
+    draw_permit(cmd)
+    status("needsInput")
+    if swap:
+        # Swapped when the harness says so (it touches ~/.ace2e-swap once
+        # the inbox has read the first box): no race against a timer.
+        flag = os.path.join(HOME, ".ace2e-swap")
+        def later():
+            while not os.path.exists(flag):
+                time.sleep(0.2)
+            os.remove(flag)
+            shown[0] = swap
+            draw_permit(swap)
+        threading.Thread(target=later, daemon=True).start()
+    raw = sys.stdin.readline()
+    down = raw.count("\x1b[B") + raw.count("\x1bOB") - raw.count("\x1b[A") - raw.count("\x1bOA")
+    choice = 1 + down
+    log("permit w%s sid=%s %d %s" % (W, sid, choice, shown[0]))
+    sys.stdout.write("\033[2J\033[H")
+    print("ace2e-stub permit %s: %s" % (shown[0], "yes" if choice == 1 else "no"), flush=True)
+    status("done")
 print("ace2e stub agent (%s)" % sid[:8], flush=True)
 if prompt:
     turn(prompt)
@@ -4297,6 +4376,16 @@ while True:
         break
     if text == "/ace2e-menu":
         menu()
+        continue
+    if text.startswith("/ace2e-ask "):
+        ask(text.split(" ", 1)[1])
+        continue
+    if text.startswith("/ace2e-permit "):
+        permit(text.split(" ", 1)[1].split(" ")[0], None)
+        continue
+    if text.startswith("/ace2e-permit-swap "):
+        a, b = (text.split(" ", 1)[1].split(" ") + [""])[:2]
+        permit(a, b)
         continue
     if text.startswith("/"):
         print("ace2e-stub: no such command", flush=True)
@@ -5574,6 +5663,179 @@ for n, c in enumerate(calls, 1):
         });
       } finally {
         await stubVMDown(id ? { id, name: NAME } : null);
+      }
+    }
+  }
+
+  // ======================================================================
+  // 35. Decisions inbox
+  //
+  // The window's home: every moment an agent waits on the user, as one
+  // message — answered from the inbox, never the chat. Against the stub
+  // agent: a finished turn arrives unread and a reply from the inbox
+  // reaches its tab; a question round (the transcript's AskUserQuestion,
+  // its picker on screen) is answered with the picker's keys; a permission
+  // box is answered by its option; a box that was replaced by another
+  // command's is NOT answered (the keys were for the one read); a message
+  // put away stays away. Fat-client mode: the same tests against the
+  // client's mirror window — the server's decisions, read and answered from
+  // the client over the tunnel (sessions are still started on the server).
+  // ======================================================================
+  if (!SKIP_SESSIONS && sectionActive("35.")) {
+    console.log("\n--- 35. Decisions inbox ---");
+
+    await test("35.0 app exposes the debug shell (BROMURE_DEBUG_CLAUDE)", debugShellTest);
+
+    if (!(await canBootSessions())) {
+      console.log("  \x1b[33mSKIP\x1b[0m  Decisions-inbox tests (no base image — run `bromure-ac init` first)");
+    } else {
+      const vm = await stubVMUp("ACE2E_Inbox");
+      const n = nonce();
+      let sid = null, win = null;
+      // The inbox: the app's own, or (fat client) the mirror window's.
+      const inboxDbg = (action, extra = {}) => (FC ? fcAsync(action, extra) : dbg(action, extra));
+      // The inbox's rows for this session, read (`load`) first.
+      const inbox = async () => {
+        const r = await inboxDbg("inbox", { show: true, load: true });
+        assert(r.ok === true, `inbox: ${JSON.stringify(r).slice(0, 300)}`);
+        return r;
+      };
+      const mine = (list) => (list || []).filter((d) => sameID(d.sessionID, sid));
+      async function waitRow(pred, what, tries = 45) {
+        let last = null;
+        for (let i = 0; i < tries; i++) {
+          last = await inbox();
+          const row = mine(last.needsYou).find(pred);
+          if (row) return row;
+          await sleep(1000);
+        }
+        throw new Error(`${what} never showed in Needs you: ` +
+                        JSON.stringify({ needsYou: mine(last && last.needsYou), done: mine(last && last.done) }).slice(0, 600));
+      }
+      async function act(id, op, extra = {}) {
+        const r = await inboxDbg("inbox-act", { id, op, ...extra });
+        assert(r.ok === true, `inbox-act ${op}: ${JSON.stringify(r)}`);
+        if (r.token == null) return { result: r.result, error: "" };
+        for (let i = 0; i < 60; i++) {
+          const x = await inboxDbg("inbox-result", { token: r.token });
+          if (x.done) return x;
+          await sleep(500);
+        }
+        throw new Error(`inbox-act ${op} never finished`);
+      }
+      try {
+        await test("35.1 the inbox is on the stage", async () => {
+          if (vm.error) throw new Error(vm.error);
+          const r = await inbox();
+          assertEq(r.shown, true, "showInbox didn't put the inbox on the stage");
+        });
+
+        await test("35.2 a finished turn arrives in Needs you, unread, with the agent's reply as its preview", async () => {
+          if (vm.error) throw new Error(vm.error);
+          const M = `ace2e inbox opening ${n}`;
+          const r = await dbg("start-session", { profile: vm.name, tool: "claude", cwd: `~/ace2e-inbox-${n}`,
+                                                 message: M, select: false });
+          assert(r.ok === true && r.id, `start-session: ${JSON.stringify(r)}`);
+          sid = r.id;
+          win = (await waitBound(sid)).windowIndex;
+          await waitTranscript(sid, (t) => t.includes(`ace2e-stub reply: ${M}`));
+          const row = await waitRow((d) => d.kind === "turnDone", "the finished turn");
+          assertEq(row.unread, true, "a new finished turn isn't unread");
+          assertIncludes(row.preview, "ace2e-stub reply", "the preview isn't the agent's reply");
+        });
+
+        await test("35.3 a reply from the inbox reaches the agent's own tab, and its answer comes back as a new message", async () => {
+          assert(sid, "no session from 35.2");
+          const row = await waitRow((d) => d.kind === "turnDone", "the finished turn");
+          const from = (await stubLog(vm.id)).length;
+          const R = `ace2e inbox reply ${n}`;
+          const x = await act(row.id, "reply", { text: R });
+          assert(x.result === true, `the reply was refused: ${x.error}`);
+          const lines = await waitStubLog(vm.id, from, (ls) => ls.some((l) => l.includes(R)));
+          const hits = lines.filter((l) => l.includes(R));
+          assert(hits.length > 0, "the reply never reached the agent");
+          assert(hits.every((l) => l.startsWith(`line w${win} `)), `the reply went to another tab: ${hits.join(" | ")}`);
+          await waitRow((d) => d.kind === "turnDone" && d.signature !== row.signature && d.preview.includes(R),
+                        "the agent's answer to the reply");
+        });
+
+        await test("35.4 a question round is a message with its options, answered with the picker's keys", async () => {
+          assert(sid && win != null, "no session from 35.2");
+          const tag = `q${n}`;
+          await gx(vm.id, typeInto(win, `/ace2e-ask ${tag}`));
+          const row = await waitRow((d) => d.kind === "question" && (d.questions || []).length > 0, "the question round");
+          assertIncludes(row.questions[0].question, tag, "the round read isn't the one asked");
+          assertEq(JSON.stringify(row.questions[0].options), JSON.stringify(["Red", "Blue"]), "the round's options");
+          const from = (await stubLog(vm.id)).length;
+          const x = await act(row.id, "answer", { picks: [[1]] });
+          assert(x.result === true, `the answer was refused: ${x.error}`);
+          const lines = await waitStubLog(vm.id, from, (ls) => ls.some((l) => l.startsWith(`answer w${win} `)));
+          assert(lines.some((l) => l.startsWith(`answer w${win} `) && l.endsWith('"2"')),
+                 `the picker didn't get option 2: ${lines.join(" | ")}`);
+          const tr = await waitTranscript(sid, (t) => t.includes("ace2e-stub picked: Blue"));
+          assertIncludes(tr, "ace2e-stub picked: Blue", "the agent never got the answer");
+        });
+
+        await test("35.5 a permission box is a message with its command, answered by its option", async () => {
+          assert(sid && win != null, "no session from 35.2");
+          const c = `ace2e-ok-${n}`;
+          await gx(vm.id, typeInto(win, `/ace2e-permit ${c}`));
+          const row = await waitRow((d) => d.kind === "approval" && d.prompt && d.prompt.detail.includes(c), "the permission box");
+          const no = row.prompt.indices[row.prompt.options.findIndex((o) => /^No/.test(o))];
+          assert(no != null, `no "No" option: ${JSON.stringify(row.prompt)}`);
+          const from = (await stubLog(vm.id)).length;
+          const x = await act(row.id, "pick", { option: no });
+          assert(x.result === true, `the pick was refused: ${x.error}`);
+          const lines = await waitStubLog(vm.id, from, (ls) => ls.some((l) => l.startsWith(`permit w${win} `)));
+          assert(lines.some((l) => l.startsWith(`permit w${win} `) && l.endsWith(` 2 ${c}`)),
+                 `the box didn't get option 2: ${lines.join(" | ")}`);
+        });
+
+        await test("35.6 a box replaced by another command's is not answered; the new one is, once read", async () => {
+          assert(sid && win != null, "no session from 35.2");
+          const a = `ace2e-first-${n}`, b = `ace2e-second-${n}`;
+          await gx(vm.id, `rm -f /home/ubuntu/.ace2e-swap`);
+          await gx(vm.id, typeInto(win, `/ace2e-permit-swap ${a} ${b}`));
+          const row = await waitRow((d) => d.kind === "approval" && d.prompt && d.prompt.detail.includes(a),
+                                    "the first box");
+          // The inbox has read a's box: now the agent shows b's instead.
+          await gx(vm.id, `touch /home/ubuntu/.ace2e-swap`);
+          let swapped = false;
+          for (let i = 0; i < 30 && !swapped; i++) {
+            swapped = (await gx(vm.id, `tmux capture-pane -p -t bromure:${win}`, { ok: false })).includes(b);
+            if (!swapped) await sleep(1000);
+          }
+          assert(swapped, "the stub never swapped in the second box");
+          const from = (await stubLog(vm.id)).length;
+          const x = await act(row.id, "pick", { option: 1 });
+          assertEq(x.result, false, "keys read for the first box answered the second");
+          assertIncludes(x.error, "screen changed", "refused, but not because the dialog changed");
+          await sleep(3000);
+          const early = (await stubLog(vm.id)).slice(from).filter((l) => l.startsWith(`permit w${win} `));
+          assertEq(early.length, 0, `the box was answered anyway: ${early.join(" | ")}`);
+          const now = await waitRow((d) => d.kind === "approval" && d.prompt && d.prompt.detail.includes(b), "the second box");
+          const no = now.prompt.indices[now.prompt.options.findIndex((o) => /^No/.test(o))];
+          const y = await act(now.id, "pick", { option: no });
+          assert(y.result === true, `the second box's pick was refused: ${y.error}`);
+          const lines = await waitStubLog(vm.id, from, (ls) => ls.some((l) => l.startsWith(`permit w${win} `)));
+          assert(lines.some((l) => l.startsWith(`permit w${win} `) && l.endsWith(` 2 ${b}`)),
+                 `the second box didn't get option 2: ${lines.join(" | ")}`);
+        });
+
+        await test("35.7 a message put away leaves Needs you and stays away", async () => {
+          assert(sid && win != null, "no session from 35.2");
+          const D = `ace2e inbox dismiss ${n}`;
+          await gx(vm.id, typeInto(win, D));
+          const row = await waitRow((d) => d.kind === "turnDone" && d.preview.includes(D), "the turn to put away");
+          await act(row.id, "dismiss");
+          await sleep(4000);
+          const r = await inbox();
+          assert(!mine(r.needsYou).some((d) => d.id === row.id), "the message came back after it was put away");
+          assert(mine(r.done).some((d) => d.id === row.id), "a message put away isn't in Done");
+        });
+      } finally {
+        if (sid) await dbg("delete-session", { id: sid }).catch(() => {});
+        await stubVMDown(vm);
       }
     }
   }

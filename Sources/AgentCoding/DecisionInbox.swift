@@ -178,7 +178,7 @@ struct DecisionConsent: Equatable {
     let choices: [String]
     let denyIndex: Int?
     let deadline: Date?
-    let askedAt: Date
+    var askedAt: Date
 }
 
 enum InboxError: LocalizedError {

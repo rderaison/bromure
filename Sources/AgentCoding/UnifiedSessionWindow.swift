@@ -4468,7 +4468,9 @@ struct SessionSidebar: View {
             VStack(alignment: .leading, spacing: 3) {
                 // The inbox's lists first, then the boards, then the
                 // conversations (folded away while the inbox is home).
-                if let inbox {
+                // Only where there are sessions to wait on (a rich client's
+                // server too old for them has none).
+                if let inbox, model.sessionsFirst {
                     InboxNavSection(inbox: inbox, list: model, chatsExpanded: $chatsExpanded,
                                     onShow: onShowInbox)
                         .padding(.bottom, 6)
@@ -4485,7 +4487,7 @@ struct SessionSidebar: View {
                     openFindings: openFindingCount,
                     onNew: onNewAutomation,
                     onShowBoard: onShowAutomationBoard)
-                if inbox == nil || chatsExpanded || !sessionFilter.isEmpty {
+                if inbox == nil || !model.sessionsFirst || chatsExpanded || !sessionFilter.isEmpty {
                     SessionSectionsView(store: sessionStore, model: model,
                                         filter: sessionFilter, onSelect: onSelectSession,
                                         actions: sessionActions,

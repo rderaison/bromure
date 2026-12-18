@@ -417,4 +417,58 @@ struct DecisionInboxTests {
         m.refresh()
         #expect(m.needsYou.map(\.preview) == ["Asked since?"])
     }
+
+    // The e2e stub's screens (Tests/ac-e2e.mjs, section 35) read the way
+    // the section expects — so a failure there is the app, not the stub.
+    @Test("the e2e stub's picker is a question's picker; its permission box a dialog with its command")
+    func e2eStubScreens() {
+        let q = TranscriptQuestion(question: "ace2e pick a color t1", header: "Color", multiSelect: false,
+                                   options: [.init(label: "Red", description: "warm"), .init(label: "Blue", description: "cool")])
+        let picker = ["ace2e-stub reply: hello", "", " ☐ Color", "", " ace2e pick a color t1", "", " ❯ 1. Red", "      warm",
+                      "   2. Blue", "      cool", "   3. Type something.", "", " Enter to select · ↑/↓ to navigate · Esc to cancel"]
+            .joined(separator: "\n")
+        #expect(TerminalScan.classify(picker, agent: "claude") == nil)
+        #expect(DecisionInboxModel.pickerShows(q, on: picker, agent: "claude"))
+        let box = ["╭──────────────────────────────────────────────────────────╮",
+                   "│ Bash command                                             │",
+                   "│                                                          │",
+                   "│   echo ace2e-ok-1",
+                   "│   ace2e permission                                       │",
+                   "│                                                          │",
+                   "│ Do you want to proceed?                                  │",
+                   "│ ❯ 1. Yes                                                 │",
+                   "│   2. No, and tell Claude what to do differently (esc)    │",
+                   "╰──────────────────────────────────────────────────────────╯"].joined(separator: "\n")
+        guard case .prompt(let p)? = TerminalScan.classify(box, agent: "claude") else {
+            Issue.record("the stub's box isn't a dialog"); return
+        }
+        #expect(p.detail.contains("ace2e-ok-1"))
+        #expect(p.options.map(\.index) == [1, 2])
+        #expect(p.keys(picking: 2) == ["Down", "Enter"])
+        #expect(!DecisionInboxModel.pickerShows(q, on: box, agent: "claude"))
+        let other = box.replacingOccurrences(of: "ace2e-ok-1", with: "ace2e-ok-2")
+        guard case .prompt(let p2)? = TerminalScan.classify(other, agent: "claude") else { return }
+        #expect(!DecisionInboxModel.sameDialog(p2, p))
+    }
+
+    @Test("a rich client reads a server's pending prompt as a consent: its safe choice is the deny")
+    func remotePromptAsConsent() {
+        let id = UUID(), ws = UUID()
+        let asked = Date().addingTimeInterval(-30), until = Date().addingTimeInterval(90)
+        let c = RemoteHostController.inboxConsent([
+            "id": id.uuidString, "profileID": ws.uuidString, "title": "Install x?", "message": "m",
+            "buttons": ["Allow once", "Don't allow"], "fallback": 1,
+            "askedAt": asked.timeIntervalSince1970, "deadline": until.timeIntervalSince1970])
+        #expect(c?.id == id && c?.profileID == ws && c?.choices == ["Allow once", "Don't allow"])
+        #expect(c?.denyIndex == 1)
+        #expect(abs((c?.deadline ?? .distantPast).timeIntervalSince(until)) < 0.01)
+        #expect(abs((c?.askedAt ?? .distantPast).timeIntervalSince(asked)) < 0.01)
+        // An older server: no fallback, no times — no deny, no countdown.
+        let old = RemoteHostController.inboxConsent([
+            "id": id.uuidString, "profileID": "", "title": "t", "message": "m", "buttons": ["OK"]])
+        #expect(old?.denyIndex == nil && old?.deadline == nil && old?.profileID == nil)
+        #expect(RemoteHostController.inboxConsent(["id": "not-a-uuid"]) == nil)
+        // A fallback past the buttons isn't one.
+        #expect(RemoteHostController.inboxConsent(["id": id.uuidString, "buttons": ["OK"], "fallback": 3])?.denyIndex == nil)
+    }
 }
