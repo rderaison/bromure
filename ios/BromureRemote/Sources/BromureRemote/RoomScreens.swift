@@ -866,8 +866,12 @@ struct MobileRoomScreen: View {
         }
     }
 
-    private var sendable: Bool {
-        !sending && targetID != nil
+    private var sendable: Bool { targetID != nil && hasMessage }
+
+    /// Something to send (words or files, or files still landing), and no
+    /// send under way — whichever session it goes to.
+    private var hasMessage: Bool {
+        !sending
             && (!attachments.isEmpty || drops.isLoading
                 || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
@@ -877,7 +881,8 @@ struct MobileRoomScreen: View {
     /// into the live prompt, or resumes with it.
     private func send(to chosen: UUID?) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = chosen, let target = controller.sessionStore.session(id), sendable else { return }
+        // Not `sendable`: that reads the session on screen now, not `chosen`.
+        guard let id = chosen, let target = controller.sessionStore.session(id), hasMessage else { return }
         let staged = attachments
         sending = true
         attachError = nil
