@@ -2052,8 +2052,13 @@ struct NewSessionView: View {
                                 .multilineTextAlignment(.leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        if recentStarts.count > 1 { recentStartsRow }
-                        recentRow
+                        // A start waiting on a drop: the machine it's for
+                        // stays on screen, not one picked meanwhile.
+                        Group {
+                            if recentStarts.count > 1 { recentStartsRow }
+                            recentRow
+                        }
+                        .disabled(drops.sendQueued)
                         if nativeTargets.contains(profileID) {
                             Label(String(format: NSLocalizedString("Runs directly on %@ — not sandboxed. The agent can reach your files, keys and signed-in accounts.", comment: "new session footnote, native machine"),
                                          selectedProfile?.name ?? ""),

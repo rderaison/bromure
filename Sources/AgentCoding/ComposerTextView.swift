@@ -38,12 +38,19 @@ struct ComposerTextView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    /// Takes typing and pasted files: not `disabled`, and not under a
+    /// SwiftUI `.disabled`.
+    static func editable(disabled: Bool, enabled: Bool) -> Bool { !disabled && enabled }
+
     func makeNSView(context: Context) -> NSScrollView {
         let coordinator = context.coordinator
         let textView = ComposerNSTextView(font: font, lineSpacing: lineSpacing)
         textView.delegate = coordinator
         textView.placeholder = placeholder
-        textView.isEditable = !disabled
+        // `.disabled` on the view (a send waiting on a drop) locks it too:
+        // the NSTextView doesn't read SwiftUI's environment by itself, so a
+        // "locked" composer still took typing and pasted files (CWE-362).
+        textView.isEditable = Self.editable(disabled: disabled, enabled: context.environment.isEnabled)
         textView.string = text
         textView.onKey = { [weak coordinator] key in coordinator?.parent.onKey?(key) ?? false }
         textView.onSubmit = { [weak coordinator] in coordinator?.parent.onSubmit() }
@@ -78,7 +85,7 @@ struct ComposerTextView: NSViewRepresentable {
         coordinator.parent = self
         guard let textView = coordinator.textView else { return }
         textView.placeholder = placeholder
-        textView.isEditable = !disabled
+        textView.isEditable = Self.editable(disabled: disabled, enabled: context.environment.isEnabled)
         // A programmatic change (the palette completing a command, a send
         // clearing the field) — never an echo of what was just typed.
         if !coordinator.pushingText, !coordinator.isShowing(text) {
