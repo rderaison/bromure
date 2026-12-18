@@ -200,9 +200,11 @@ final class NIOMTLSHTTPClient: BACMTLSClient, @unchecked Sendable {
         let c = URLComponents(url: url, resolvingAgainstBaseURL: false)
         var target = (c?.percentEncodedPath).flatMap { $0.isEmpty ? nil : $0 } ?? "/"
         if let q = c?.percentEncodedQuery { target += "?" + q }
-        // Nothing that could split the request: no CR or LF anywhere in a header.
+        // Nothing that could split the request: no CR or LF anywhere in a header
+        // — by scalar: "\r\n" is one Character, equal to neither.
         let fields = req.allHTTPHeaderFields ?? [:]
-        guard !(fields.keys.joined() + fields.values.joined() + target).contains(where: { $0 == "\r" || $0 == "\n" }) else {
+        guard !(fields.keys.joined() + fields.values.joined() + target).unicodeScalars
+                .contains(where: { $0 == "\r" || $0 == "\n" }) else {
             return nil
         }
         let body = req.httpBody ?? Data()

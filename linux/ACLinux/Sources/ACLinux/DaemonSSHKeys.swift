@@ -455,7 +455,7 @@ extension Daemon {
     // partial: instance wrapper of the static already ported
     // @port ACAppDelegate.sshPublicKeyBlob(fromOpenSSHText: String) h=ac937290c8c25624 @d3ebbda2
     nonisolated static func sshPublicKeyBlob(fromOpenSSHText text: String) -> Data? {
-        let line = text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let line = text.split(whereSeparator: \.isNewline).first?.trimmingCharacters(in: .whitespaces) ?? ""
         let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
         guard parts.count >= 2 else { return nil }
         return Data(base64Encoded: String(parts[1]))

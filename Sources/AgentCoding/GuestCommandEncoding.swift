@@ -31,7 +31,7 @@ enum GuestCommand {
     /// The guest's field split (mirror of agentd's `_fields`): whitespace
     /// tokens, padded with "" to `n`.
     static func fields(_ line: String, _ n: Int) -> [String] {
-        var f = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).map(String.init)
+        var f = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0.isNewline }).map(String.init)
         while f.count < n { f.append("") }
         return f
     }
