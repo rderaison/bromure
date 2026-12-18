@@ -136,3 +136,50 @@ func TestForegroundAgentOnlyInFront(t *testing.T) {
 		t.Errorf("another window's agent counted: %q", got)
 	}
 }
+
+// A Windows Claude Code pane (plain capture through the Sidecar's tmux):
+// the empty prompt is "❯" and a NO-BREAK SPACE between two rules; a sent
+// notice above it is "❯ " and the text.
+func TestInputBoxEmpty(t *testing.T) {
+	rule := strings.Repeat("─", 200)
+	screen := strings.Join([]string{
+		"❯ [Delegation notice] @x says (request 70c0b406): Request closed (accepted).",
+		"",
+		"✻ Hullaballooing… (18s · ↓ 735 tokens)",
+		rule,
+		"❯ ",
+		rule,
+		"  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+		"",
+	}, "\n")
+	if known, empty := InputBoxEmpty(screen); !known || !empty {
+		t.Fatalf("empty box: known=%v empty=%v", known, empty)
+	}
+	draft := strings.Replace(screen, "❯ ", "❯ hello", 1)
+	if known, empty := InputBoxEmpty(draft); !known || empty {
+		t.Fatalf("draft: known=%v empty=%v", known, empty)
+	}
+	// The echoed message alone, no box hugging it: not taken for the box.
+	if known, _ := InputBoxEmpty("❯ hello\n\nsome output\n"); known {
+		t.Fatal("an echoed message read as the box")
+	}
+	// Boxed (codex-style edges) and ASCII prompt.
+	boxed := "╭" + strings.Repeat("─", 20) + "╮\n│ >   │\n╰" + strings.Repeat("─", 20) + "╯\n"
+	if known, empty := InputBoxEmpty(boxed); !known || !empty {
+		t.Fatalf("boxed: known=%v empty=%v", known, empty)
+	}
+	// A draft on the row under an empty prompt row, inside the same rules
+	// (boxed composer; multi-line Claude): text, never empty.
+	boxedDraft := "╭" + strings.Repeat("─", 20) + "╮\n│ >   │\n│ hello │\n╰" + strings.Repeat("─", 20) + "╯\n"
+	if known, empty := InputBoxEmpty(boxedDraft); !known || empty {
+		t.Fatalf("boxed draft: known=%v empty=%v", known, empty)
+	}
+	twoRows := "╭" + strings.Repeat("─", 20) + "╮\n│ >   │\n│ hello │\n│ world │\n╰" + strings.Repeat("─", 20) + "╯\n"
+	if known, empty := InputBoxEmpty(twoRows); !known || empty {
+		t.Fatalf("two-row boxed draft: known=%v empty=%v", known, empty)
+	}
+	multi := rule + "\n❯\u00a0\n  second line of a draft\n" + rule + "\n"
+	if known, empty := InputBoxEmpty(multi); !known || empty {
+		t.Fatalf("multi-line draft: known=%v empty=%v", known, empty)
+	}
+}
