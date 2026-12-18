@@ -40,6 +40,14 @@ struct GridLayoutTests {
         store.add(profileID: a, windowIndex: 1, label: "a2")
         #expect(store.profileIDs == [a])
         #expect(!store.profileIDs.contains(b))
+        // A zoomed cell hides the rest: only its workspace is seen.
+        store.add(profileID: b, windowIndex: 0, label: "b")
+        #expect(store.profileIDs == [a, b])
+        store.zoomedCellID = GridCell.id(profileID: b, windowIndex: 0)
+        #expect(store.profileIDs == [b])
+        store.zoomedCellID = "gone"
+        #expect(store.profileIDs == [a, b], "a zoom on no cell shows them all")
+        store.zoomedCellID = nil
         // Both windows' Grid branches read it, not the running rows.
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fc = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/FatClientController.swift"), encoding: .utf8)

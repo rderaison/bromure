@@ -31,8 +31,12 @@ final class GridLayoutStore {
     private(set) var cells: [GridCell] = []
     /// The workspaces the grid shows: its cells' — not every running one (a
     /// curated layout, at most 25 cells, may leave some out, or be empty).
-    /// What Memory saver counts as on screen while the Grid is up.
-    var profileIDs: Set<UUID> { Set(cells.map(\.profileID)) }
+    /// What Memory saver counts as on screen while the Grid is up. A zoomed
+    /// cell fills the grid alone (GridStageView.layout): only its workspace.
+    var profileIDs: Set<UUID> {
+        if let z = zoomedCellID, let cell = cells.first(where: { $0.id == z }) { return [cell.profileID] }
+        return Set(cells.map(\.profileID))
+    }
     var focusedCellID: String?
     /// Cell temporarily maximized inside the grid (⌘↩ / header double-click).
     var zoomedCellID: String?
