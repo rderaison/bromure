@@ -69,9 +69,12 @@ final class TaskDispatcher {
     /// Queue a backlog task for a session or a room — or, with nil, take it
     /// off any queue. The assignee picks it up by itself: whenever it has no
     /// board task in progress, the oldest task queued for it is handed over.
-    func assign(_ taskID: UUID, to assignment: TaskAssignment?) {
+    /// false: no such task, or it isn't waiting any more (started, done) --
+    /// nothing changed.
+    @discardableResult
+    func assign(_ taskID: UUID, to assignment: TaskAssignment?) -> Bool {
         guard let delegate, let task = delegate.codingTaskStore.task(taskID),
-              task.stage == .backlog || task.stage == .planning else { return }
+              task.stage == .backlog || task.stage == .planning else { return false }
         // Queued for a session: the work happens in its workspace, so that's
         // the card's — not whichever workspace the editor defaulted to.
         let worker = assignment.flatMap { $0.kind == .session ? delegate.sessionRecord($0.id) : nil }
@@ -82,7 +85,11 @@ final class TaskDispatcher {
         }
         BACDebug.log("tasks", "“\(task.title)” queued for \(assignment?.label ?? "nobody")")
         pump()
+        return true
     }
+
+    /// The control API's answer to queuing a task that isn't waiting any more.
+    nonisolated static let assignRefusal = "the task isn't waiting to start any more"
 
     private static func sameAssignee(_ a: TaskAssignment?, _ b: TaskAssignment?) -> Bool {
         a?.same(as: b) ?? false

@@ -191,7 +191,8 @@ extension SessionStores {
                 let a = kind == .worktree ? TaskAssignment.newAgent : kind == .switchboard ? TaskAssignment.switchboard : TaskAssignment(
                     kind: kind, id: (body["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID(),
                     label: body["label"] as? String ?? "")
-                dispatcher.assign(id, to: a)
+                // Started (or done) meanwhile: said, not a silent ok.
+                guard dispatcher.assign(id, to: a) else { return ["error": TaskDispatcher.assignRefusal] }
             } else {
                 return ["error": "kind required"]
             }
