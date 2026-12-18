@@ -218,9 +218,46 @@ enum MemorySaver {
         let program = words.first.map { ($0 as NSString).lastPathComponent } ?? ""
         if named(p.comm) || named(program) { return true }
         guard let interpreter = Interpreter(program) ?? Interpreter(p.comm),
-              let script = interpreter.script(words.dropFirst()) else { return false }
-        return named((script as NSString).lastPathComponent)
+              let entry = interpreter.script(words.dropFirst()) else { return false }
+        return isAgentEntry(entry)
     }
+
+    /// An interpreter's script or module that IS an agent's entry point —
+    /// matched exactly, not as a word somewhere in its name (as a program's
+    /// own name is): `tools.gemini_export`, `gemini-pack.js` or a
+    /// `claude_helper.py` aren't Gemini or Claude, and the job, taken for an
+    /// idle agent, could be shut down mid-run.
+    ///
+    /// - A Python module: its package root is the agent's (`hermes_cli.main`).
+    /// - A script: its name is the agent's, extension aside (`…/codex.js`,
+    ///   a `/usr/bin/claude` shim), or it's inside the agent's installed
+    ///   package (`node_modules/@anthropic-ai/claude-code/cli.js`).
+    static func isAgentEntry(_ entry: Interpreter.Entry) -> Bool {
+        switch entry {
+        case .module(let m):
+            return agentPackage(String(m.split(separator: ".").first ?? ""))
+        case .path(let path):
+            let parts = path.split(separator: "/").map(String.init)
+            guard let leaf = parts.last else { return false }
+            let stem = (leaf as NSString).deletingPathExtension   // `codex.js`, not `claude.json.js`
+            if agentPackage(stem) { return true }
+            // A package directory: under node_modules, site-packages….
+            let installs: Set<String> = ["node_modules", "site-packages", "dist-packages"]
+            guard let root = parts.lastIndex(where: installs.contains) else { return false }
+            return parts[(root + 1)..<(parts.count - 1)].prefix(2).contains(where: agentPackage)
+        }
+    }
+
+    /// An agent's name, alone or as its package names it (`claude-code`,
+    /// `gemini-cli`, `hermes_cli`, `kimi-code`, `opencode-ai`, `cursor-agent`).
+    static func agentPackage(_ name: String) -> Bool {
+        let t = name.lowercased()
+        return agentPackagePattern.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
+    }
+    private static let agentPackagePattern: NSRegularExpression = {
+        let names = AgentSessionEngine.agentNames.trimmingCharacters(in: CharacterSet(charactersIn: "()"))
+        return try! NSRegularExpression(pattern: "^(\(names))([-_](cli|code|ai|agent))?$")
+    }()
 
     /// A program that runs a script (named after its agent: `codex.js`),
     /// each with its own options: which take a value, which run inline
@@ -230,6 +267,9 @@ enum MemorySaver {
     /// for an idle agent, could be shut down mid-run.
     enum Interpreter {
         case python, node, bun, deno, ruby, perl
+
+        /// What it runs: a script's path, or a Python `-m` module.
+        enum Entry: Equatable { case path(String), module(String) }
 
         init?(_ name: String) {
             switch name {
@@ -362,16 +402,16 @@ enum MemorySaver {
         /// The script it runs: its first argument that isn't an option (or
         /// an option's value, or Bun's and Deno's `run`), or a Python `-m`
         /// module. nil for inline code.
-        func script(_ args: ArraySlice<String>) -> String? {
+        func script(_ args: ArraySlice<String>) -> Entry? {
             var it = args.makeIterator()
             var first = true
             while let a = it.next() {
                 defer { first = false }
-                if a == "--" { return it.next() }
+                if a == "--" { return it.next().map(Entry.path) }
                 if bundles, a.hasPrefix("-"), !a.hasPrefix("--"), a.count > 1 {
                     switch bundle(a) {
                     case .inline: return nil
-                    case .module(let m): return m ?? it.next()
+                    case .module(let m): return (m ?? it.next()).map(Entry.module)
                     case .takes(let n): if n > 0 { _ = it.next() }
                     }
                     continue
@@ -385,7 +425,7 @@ enum MemorySaver {
                     if a == "run" { continue }
                     if self == .deno, a == "eval" { return nil }
                 }
-                return a
+                return .path(a)
             }
             return nil
         }

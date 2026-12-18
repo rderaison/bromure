@@ -207,6 +207,32 @@ struct MemorySaverTests {
         let filter = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tperl\t0\t"
             + "perl -p -es/foo/bar/g gemini.log\tperl\u{1F}-p\u{1F}-es/foo/bar/g\u{1F}gemini.log"
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(filter)) == ["perl"])
+        // Regression (CWE-697): an interpreter's module or script was
+        // matched like a program name — any agent's name as a word in it —
+        // so `tools.gemini_export` was Gemini. Now it must BE the agent's
+        // entry point: the module's package root, the script's own name,
+        // or a file inside the agent's installed package.
+        for argv in [["python3", "-mtools.gemini_export", "backup.json"],
+                     ["python3", "-m", "tools.gemini_export", "backup.json"],
+                     ["python3", "-m", "gemini_export", "backup.json"],
+                     ["python3", "-m", "tools.hermes_cli.main"],
+                     ["node", "gemini-pack.js"], ["python3", "claude_helper.py"],
+                     ["node", "/home/ubuntu/codex/backup.js"],
+                     ["node", "/home/ubuntu/app/node_modules/left-pad/claude.json.js", "x"]] {
+            #expect(!MemorySaver.isAgent(proc(argv[0], argv)), "\(argv)")
+        }
+        let export = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tpython3\t0\t"
+            + "python3 -mtools.gemini_export backup.json\tpython3\u{1F}-mtools.gemini_export\u{1F}backup.json"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(export)) == ["python3"])
+        // The agents' own entry points still are.
+        for argv in [["python3", "-m", "hermes_cli.main", "gateway"], ["python3", "-maider"],
+                     ["node", "/usr/bin/claude"], ["node", "/usr/local/bin/gemini", "-p", "x"],
+                     ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"],
+                     ["node", "/usr/lib/node_modules/@google/gemini-cli/dist/index.js"],
+                     ["node", "/home/u/.npm-global/lib/node_modules/opencode-ai/bin/opencode"],
+                     ["python3", "/usr/lib/python3/dist-packages/aider/main.py"]] {
+            #expect(MemorySaver.isAgent(proc(argv[0], argv)), "\(argv)")
+        }
         // Either job, from a terminal, keeps the VM up.
         for argv in [["python3", "-I", "backup.py", "gemini.tar"], ["python3", "run", "gemini.tar"]] {
             let job = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tpython3\t0\t"
