@@ -333,15 +333,49 @@ final class DelegationEngine {
         return await sessionEngine.ensureUp(profileID, quietly: quietly)
     }
 
-    func resume(_ id: UUID, message: String?, quietly: Bool) {
+    /// Resume session `id`; why it was refused at once (nil: under way, or
+    /// asked of the machine that holds it, which answers later).
+    @discardableResult
+    func resume(_ id: UUID, message: String?, quietly: Bool) -> String? {
         let all = sessions
         if let s = all.session(id), let h = all.host(for: s.profileID) {
             var body: [String: Any] = [:]
             if let message { body["message"] = message }
             h.hostSessionCommand(id, "resume", body)
-            return
+            return nil
         }
-        sessionEngine.resume(id, message: message, quietly: quietly)
+        return sessionEngine.resume(id, message: message, quietly: quietly)
+    }
+
+    /// Messages a wake carried whole, per session, and when it was asked,
+    /// until the wake is known to have worked -- read then -- or failed --
+    /// left unread, owed again.
+    private var wakesInFlight: [UUID: (ids: Set<UUID>, at: Date)] = [:]
+    /// Before this, a session not launching yet reads as the wake not having
+    /// begun (an attached machine's mirror lags the resume), not as failed.
+    var wakeGrace: TimeInterval = 30
+    /// Past this, a wake never seen to work or fail is let go (unread).
+    static let wakeGiveUp: TimeInterval = 15 * 60
+
+    /// Back with its agent (alive in its tab, no longer launching): the
+    /// resume's opening message carried the line, its messages are read.
+    /// Failed (not launching, an error, no agent) or gone: they stay unread.
+    private func settleWakes(now: Date = Date()) {
+        for (sid, wake) in wakesInFlight {
+            guard let s = sessions.session(sid), !s.isDeleted, !s.isArchived,
+                  now.timeIntervalSince(wake.at) < Self.wakeGiveUp else {
+                wakesInFlight[sid] = nil; continue
+            }
+            if s.isLaunching { continue }
+            if s.agentAlive == true, s.windowIndex != nil, !s.hasEnded {
+                store.markRead(Array(wake.ids))
+                wakesInFlight[sid] = nil
+            } else if now.timeIntervalSince(wake.at) >= wakeGrace,
+                      s.lastError != nil || s.hasEnded || s.agentAlive == false {
+                BACDebug.log("delegation", "wake of “\(s.title)” failed: \(s.lastError ?? "no agent") — its message stays unread")
+                wakesInFlight[sid] = nil
+            }
+        }
     }
 
     func archive(_ id: UUID) {
@@ -1807,9 +1841,27 @@ final class DelegationEngine {
             // The agent is gone: a resume brings it back with the notice —
             // an ended delegate picks its work back up on a steer, a peer
             // that was asleep wakes to the request.
-            markNoticed()
+            //
+            // Noticed, not read: the wake may be refused (a model still
+            // downloading) or the workspace not start in time, and the
+            // message would be lost -- out of the retries and of the unread
+            // inbox (Finding CWE-252, "Failed workspace wakes silently
+            // consume unread delegation requests"). What the line carries
+            // whole is read once the session is seen back with its agent
+            // (`settleWakes`); a failed wake leaves it unread, for a repeat
+            // at `renoticeAfter` and the inbox.
+            markNoticed(confirmed: false)
             BACDebug.log("delegation", "resuming “\(s.title)” with \(items.count) notice(s)")
-            resume(sessionID, message: line, quietly: true)
+            if let refused = resume(sessionID, message: line, quietly: true) {
+                BACDebug.log("delegation", "wake of “\(s.title)” refused: \(refused)")
+                return
+            }
+            let whole = items.filter { _, m in
+                DelegationNotice.carriesWhole(m) && remote.allSatisfy { $0.2.id != m.id }
+            }.map { $0.1.id }
+            if !whole.isEmpty {
+                wakesInFlight[sessionID] = ((wakesInFlight[sessionID]?.ids ?? []).union(whole), now)
+            }
             return
         }
         // Typed only into a tab the liveness probe has seen this agent in:
@@ -1907,6 +1959,7 @@ final class DelegationEngine {
     /// Every few seconds: type what a busy prompt couldn't take, look after
     /// the children, and take what remote hosts hold for our sessions.
     func tick() {
+        settleWakes()
         for sid in recipientsOwed() { deliverNotices(to: sid) }
         for link in remoteLinks() { remoteMirrorChanged(link) }
         watchChildren()
