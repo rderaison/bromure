@@ -2099,7 +2099,9 @@ private struct TaskAnswering: ViewModifier {
                                 guard !sending, draft.canSend(to: task.pendingAskID) else { return }
                                 sending = true
                                 sendFailed = false
-                                let sent = draft
+                                // The words the sheet took at Send: the
+                                // editor may have moved on while a drop loaded.
+                                let sent = draft.submitting(text)
                                 Task { @MainActor in
                                     let ok = await onAnswer(sent.askID, text, sent.files)
                                     sending = false
@@ -2161,11 +2163,25 @@ struct TaskAnswerDraft: Equatable {
         ask != nil && askID == ask && hasContent
     }
 
+    /// What a Send hands over: `text` as the sheet took it when Send was
+    /// pressed, with the ask and files as they go (a send waiting on a drop
+    /// goes later, and the draft may have been edited since).
+    func submitting(_ text: String) -> TaskAnswerDraft {
+        var d = self
+        d.text = text
+        return d
+    }
+
     /// The draft once a Send of `sent` came back: gone only when the board
-    /// took it and it wasn't edited meanwhile; a refused answer keeps its
-    /// text for the user to send again (or rewrite for the new question).
+    /// took it and it is still what went (the words as sent, give or take
+    /// surrounding space; the same ask and files) — an edit made meanwhile,
+    /// even while the send waited on a drop, stays. A refused answer keeps
+    /// its text for the user to send again (or rewrite for the new question).
     func afterSend(_ sent: TaskAnswerDraft, accepted: Bool) -> TaskAnswerDraft {
-        accepted && self == sent ? TaskAnswerDraft() : self
+        let same = askID == sent.askID && files == sent.files
+            && text.trimmingCharacters(in: .whitespacesAndNewlines)
+                == sent.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return accepted && same ? TaskAnswerDraft() : self
     }
 }
 

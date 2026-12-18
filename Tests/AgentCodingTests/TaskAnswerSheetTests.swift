@@ -254,6 +254,30 @@ struct TaskAnswerSendTests {
         #expect(draft.afterSend(sent, accepted: true) == draft)
     }
 
+    @Test("a send that waited on a drop: an edit made meanwhile isn't cleared as sent")
+    func editWhileDropLoads() {
+        // Regression (CWE-362): Send took the words, then waited for a drop;
+        // the user revised the answer meanwhile, the parent snapshotted the
+        // REVISED draft as sent while the old words went, and on acceptance
+        // the revision, never sent, was cleared.
+        let ask = UUID()
+        var draft = TaskAnswerDraft()
+        draft.edit("Only 5xx.\n", for: ask)
+        let atSend = "Only 5xx."                                  // the sheet's trimmed text
+        draft.edit("Only 5xx. And keep 30 s.", for: ask)          // revised while the drop loaded
+        let sent = draft.submitting(atSend)
+        #expect(sent.text == atSend)
+        #expect(draft.afterSend(sent, accepted: true) == draft, "the revision stays")
+        // Unrevised: what went is what's there (give or take the trailing newline).
+        var plain = TaskAnswerDraft()
+        plain.edit("Only 5xx.\n", for: ask)
+        #expect(plain.afterSend(plain.submitting(atSend), accepted: true) == TaskAnswerDraft())
+        // A file that landed after the send went (a later drop) stays too.
+        var late = plain
+        late.attach([DroppedFile(name: "late.png", data: Data([1]), isImage: true)], for: ask)
+        #expect(late.afterSend(plain.submitting(atSend), accepted: true) == late)
+    }
+
     @Test("the answer route replies with the board's verdict, after it has one")
     func routeWaitsForTheVerdict() {
         let t0 = Date()
