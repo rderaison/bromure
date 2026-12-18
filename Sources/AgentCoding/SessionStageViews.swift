@@ -1959,20 +1959,33 @@ struct NewSessionView: View {
     }
 
     private func start() {
-        // A file still loading from a drop goes with the opening message.
-        drops.whenSettled { startNow() }
-    }
-
-    private func startNow() {
+        // What Start was pressed for — machine, agent, folder, words — is
+        // set now: a file still loading from a drop goes with it, once it
+        // lands, but a machine picked meanwhile (a recent start, the menu)
+        // gets neither the session nor its files (CWE-362).
         guard canStart else { return }
-        UserDefaults.standard.set(profileID.uuidString, forKey: Self.lastProfileKey)
-        UserDefaults.standard.set(tool.rawValue, forKey: Self.lastToolKey)
-        UserDefaults.standard.set(tool.rawValue, forKey: Self.lastToolKey + "." + profileID.uuidString)
-        onStart(AgentSessionRequest(
+        let request = AgentSessionRequest(
             profileID: profileID, tool: tool, cwd: effectiveFolder,
             cloneURL: place == .repository ? repoURL.trimmingCharacters(in: .whitespaces) : nil,
-            openingMessage: message, attachments: attachments,
-            instructions: instructionStore?.preset(instructionsID)?.text))
+            openingMessage: message,
+            instructions: instructionStore?.preset(instructionsID)?.text)
+        drops.whenSettled { startNow(request) }
+    }
+
+    private func startNow(_ frozen: AgentSessionRequest) {
+        let request = Self.launching(frozen, with: attachments)
+        UserDefaults.standard.set(request.profileID.uuidString, forKey: Self.lastProfileKey)
+        UserDefaults.standard.set(request.tool.rawValue, forKey: Self.lastToolKey)
+        UserDefaults.standard.set(request.tool.rawValue, forKey: Self.lastToolKey + "." + request.profileID.uuidString)
+        onStart(request)
+    }
+
+    /// The request Start froze, with the files the composer holds once the
+    /// drops it waited for have landed — nothing else of it read again.
+    static func launching(_ frozen: AgentSessionRequest, with files: [DroppedFile]) -> AgentSessionRequest {
+        var r = frozen
+        r.attachments = files
+        return r
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
