@@ -44,4 +44,25 @@ struct ResumeRefusalTests {
         #expect(E.message(nil, with: E.StagedFiles()) == nil)
         #expect(E.message("hi", with: E.StagedFiles()) == "hi")
     }
+
+    @Test("A failed file's name, or a relaunch line, reaches no terminal as keys (CWE-150)")
+    func controlsWrittenOut() {
+        // Regression: a dropped item's name went into the message verbatim
+        // when it failed to stage, and an in-place relaunch types the
+        // message, quoted, into a shell: ESC ends the bracketed paste, ^U
+        // and a CR then edit and run a line of the attacker's.
+        typealias E = AgentSessionEngine
+        let evil = "x\u{1B}[201~\u{15}touch /tmp/pwned\r\n\u{9B}.zip"
+        let m = E.message("look", with: E.StagedFiles(failed: [evil])) ?? ""
+        #expect(!m.unicodeScalars.contains { $0.value < 0x20 || (0x7F...0x9F).contains($0.value) })
+        #expect(m.contains("x\\x1B[201~\\x15touch /tmp/pwned\\x0D\\x0A\\x9B.zip"))
+        // The relaunch line itself: a newline inside the quoted message
+        // stays (shell continuation); every other control is written out.
+        #expect(CodingTaskEngine.visibleControls("claude 'a\nb\u{1B}c\u{7F}'", keepNewlines: true)
+                == "claude 'a\nb\\x1Bc\\x7F'")
+        let target = PaneTarget.index(3, foreground: .shell)
+        #expect(CodingTaskEngine.shellLineCommand(target: target, line: "claude 'a\u{1B}b'")
+                == CodingTaskEngine.shellLineCommand(target: target, line: "claude 'a\\x1Bb'"))
+        #expect(CodingTaskEngine.visibleControls("plain — ünïcode ✓", keepNewlines: false) == "plain — ünïcode ✓")
+    }
 }

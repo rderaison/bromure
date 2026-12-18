@@ -8,10 +8,30 @@ extension CodingTaskEngine {
     /// Type a COMMAND LINE into a tab whose agent exited (a relaunch in
     /// place): only while a shell — not an agent, which would take it as a
     /// message — holds the pane, and only in the intended window.
+    /// The line carries no control characters: they're typed as keys, and
+    /// shell quoting doesn't hold them — an ESC ends the bracketed paste,
+    /// then ^U, ^W, a CR… edit or run the line before Bromure's Enter (a
+    /// message, or a dropped file's name in it, is quoted into the line).
     nonisolated static func shellLineCommand(target: PaneTarget, line: String) -> String {
         var t = target
         t.foreground = .shell
-        return PaneTypeGuard.typeCommand(target: t, text: line)
+        return PaneTypeGuard.typeCommand(target: t, text: visibleControls(line, keepNewlines: true))
+    }
+
+    /// `text` with its control characters (C0 but `\n` when kept, DEL, C1)
+    /// written out as visible text (`\x1B`), so none reaches a terminal as a
+    /// key.
+    nonisolated static func visibleControls(_ text: String, keepNewlines: Bool) -> String {
+        var out = String.UnicodeScalarView()
+        for u in text.unicodeScalars {
+            let v = u.value
+            if (v < 0x20 && !(keepNewlines && v == 0x0A)) || (0x7F...0x9F).contains(v) {
+                out.append(contentsOf: String(format: "\\x%02X", v).unicodeScalars)
+            } else {
+                out.append(u)
+            }
+        }
+        return String(out)
     }
     /// The shell that resolves `$f` — the transcript file a tab's agent is
     /// writing (its own pinned path first, else the newest store in the
