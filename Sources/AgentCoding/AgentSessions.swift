@@ -3052,23 +3052,38 @@ final class SessionTranscriptCache: @unchecked Sendable {
     /// the queue is behind, a save that only GREW the one still waiting
     /// takes its place instead of queueing another full copy — a backlog
     /// held one copy per save and ran the app to 19 GB.
+    /// Only up to an append: a save waiting from before one is sealed, and
+    /// a grown save after it queues after the append. Taking the sealed
+    /// one's place ran the grown buffer AHEAD of the append — a new Kimi
+    /// journal (A+B) refused as unknown, then the append stored only A, and
+    /// B was lost from the copy (Finding CWE-362, "Transcript saves can
+    /// jump ahead of a pending append").
     private let pending = PendingSaves()
     private final class PendingSaves: @unchecked Sendable {
         private let lock = NSLock()
         private var next = 0
-        /// Per session, in the order queued: each write's token and data.
-        private var saves: [UUID: [(token: Int, data: Data)]] = [:]
+        /// Per session, in the order queued: each write's token and data,
+        /// and whether a write queued after it (an append) bars it from
+        /// being grown.
+        private var saves: [UUID: [(token: Int, data: Data, sealed: Bool)]] = [:]
         /// Queue `data`: the token its write takes it by, nil when it
         /// replaced a waiting save (that save's write takes it).
         func put(_ id: UUID, _ data: Data) -> Int? {
             lock.lock(); defer { lock.unlock() }
-            if let last = saves[id]?.last, SessionTranscriptCache.grows(last.data, into: data) {
+            if let last = saves[id]?.last, !last.sealed, SessionTranscriptCache.grows(last.data, into: data) {
                 saves[id]![saves[id]!.count - 1].data = data
                 return nil
             }
             next &+= 1
-            saves[id, default: []].append((next, data))
+            saves[id, default: []].append((next, data, false))
             return next
+        }
+        /// An append is being queued: what waits so far runs before it, as
+        /// queued -- a later save mustn't grow into it.
+        func seal(_ id: UUID) {
+            lock.lock(); defer { lock.unlock() }
+            guard let n = saves[id]?.count, n > 0 else { return }
+            saves[id]![n - 1].sealed = true
         }
         func take(_ id: UUID, _ token: Int) -> Data? {
             lock.lock(); defer { lock.unlock() }
@@ -3106,6 +3121,7 @@ final class SessionTranscriptCache: @unchecked Sendable {
             guard let t = pending.put(id, data0) else { return }
             token = t
         } else {
+            pending.seal(id)
             token = nil
         }
         let u = url(id)
