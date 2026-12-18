@@ -109,10 +109,24 @@ enum ResumeDelivery: Equatable {
         }
     }
 
-    /// Under the hosts' 16 MiB request cap, with room for the JSON around.
-    static let maxBodyBytes = 15 * 1024 * 1024
-    /// The most of a request body a host reads (AutomationServer).
+    /// The most of a request body a host reads (the Mac's AutomationServer,
+    /// the Linux daemon's ControlSocket): a bigger one arrives cut, unparsed.
     static let hostReadBytes = 16 * 1024 * 1024
+
+    /// The base64 budget for files sent with `message`: anything past it is
+    /// over the host's cap for sure (checked before encoding). What fits
+    /// is decided by the request itself (`fitsHost`) — a fixed margin under
+    /// the cap refused starts and resumes the host would have read.
+    static func encodedBudget(message: String?) -> Int {
+        hostReadBytes - (message?.utf8.count ?? 0)
+    }
+
+    /// The request body as it will be sent (JSONSerialization, as the
+    /// control clients send it) is within the host's read.
+    static func fitsHost(_ body: [String: Any]) -> Bool {
+        guard let json = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        return json.count <= hostReadBytes
+    }
 }
 
 /// What the new-session screen hands to whoever starts sessions: the local

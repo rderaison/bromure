@@ -966,13 +966,12 @@ extension AttachedMachine: AgentHostLink {
         // The host reads at most 16 MiB of a request: a bigger one would
         // arrive cut, unparsed — not sent at all, the composer keeps it.
         // Budgeted before anything is encoded (or a folder read in).
-        let budget = ResumeDelivery.maxBodyBytes - message.utf8.count
+        let budget = ResumeDelivery.encodedBudget(message: message)
         guard budget >= 0, let wire = await DroppedFile.wire(files, maxEncoded: budget) else { return .failed }
         var body: [String: Any] = ["message": message]
         if !wire.isEmpty { body["attachments"] = wire }
         // And the request as it goes (JSON escapes the message, and base64's "/").
-        guard let json = try? JSONSerialization.data(withJSONObject: body),
-              json.count <= ResumeDelivery.hostReadBytes else { return .failed }
+        guard ResumeDelivery.fitsHost(body) else { return .failed }
         let r = await call("POST", "/agent-sessions/\(sid.uuidString)/resume", body)
         return ResumeDelivery.from(status: r?.status, json: r?.json ?? [:], files: wire.count)
     }
