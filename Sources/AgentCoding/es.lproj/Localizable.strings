@@ -4550,3 +4550,5 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "El mensaje se envió, los archivos no: la otra máquina usa una versión anterior de Bromure. Envíalos de nuevo o quítalos.";
 "Not sent: the other machine didn't take it. Send again." = "No enviado: la otra máquina no lo aceptó. Envíalo de nuevo.";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "Los archivos son demasiado grandes para enviarlos con el inicio: el servidor acepta 16 MB como máximo. Adjunta menos archivos o archivos más pequeños.";
+"Stopped without handing in" = "Se detuvo sin entregar";
+"The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review." = "El turno del agente terminó sin que entregara la tarea. Si el trabajo está terminado, pásala a revisión.";

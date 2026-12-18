@@ -2598,9 +2598,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// `reportedBranch`: the branch the hook read from its own pane as the
     /// turn ended. It wins over the roster's: a tab closed since gave its
     /// index to the next, which the roster already lists on its own branch.
+    /// `handIn`: the task agent handed its task in (`agent-status.sh
+    /// handin`), not merely ended a turn (`AgentStatus.handsIn`).
     func setTabAgentStatus(_ id: Profile.ID, index: Int, _ status: AgentStatus,
                            turnEnded: Bool = true, reportedBranch: String? = nil,
-                           routedTab: TabIdentity? = nil) {
+                           routedTab: TabIdentity? = nil, handIn: Bool = false) {
         // Always on the session too: a workspace the fat client drives has no
         // pane here, and dropping the report left every tab of it "Ready".
         let recorded = runningSessions[id]?.agentStatus[index]
@@ -2627,7 +2629,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // moves to Testing.
             if status == .done {
                 if turnEnded {
-                    finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch, routedTab: routedTab)
+                    finishAgentTurn(id, index: index, branch: reportedBranch ?? tab.worktreeBranch,
+                                    routedTab: routedTab, handIn: handIn)
                 }
                 // A request or a reply held while this agent worked goes now.
                 delegationEngine.promptFreed(profileID: id, window: index)
@@ -2646,7 +2649,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // the tab opened): still finished, on the branch the hook reported.
         let tab = runningSessions[id]?.tabs.first(where: { $0.index == index })
         if turnEnded {
-            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch, routedTab: routedTab)
+            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch,
+                            routedTab: routedTab, handIn: handIn)
         }
         if tab != nil { delegationEngine.promptFreed(profileID: id, window: index) }
     }
@@ -2701,12 +2705,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// for the tab by its window id -- never reused -- and only while it
     /// still sits at this index, in the same boot (Finding: "Rerouted Codex
     /// turn end loses branch before roster catches up"). No branch: nothing
-    /// finishes.
+    /// finishes. `handIn`: the agent handed its task in -- a task told to do
+    /// so moves to Review only then, not at any turn's end.
     private func finishAgentTurn(_ id: Profile.ID, index: Int, branch: String?,
-                                 routedTab: TabIdentity? = nil) {
+                                 routedTab: TabIdentity? = nil, handIn: Bool = false) {
         func finish(_ branch: String) {
             scheduledAutomationEngine.agentFinished(profileID: id, worktreeBranch: branch)
-            codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch)
+            codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch, handIn: handIn)
         }
         if let branch { return finish(branch) }
         guard let tab = routedTab else {
@@ -16823,7 +16828,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 self.setTabAgentStatus(pid, index: w, status,
                                        turnEnded: AgentStatus.endsTurn(signal: signal),
                                        reportedBranch: branch,
-                                       routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil)
+                                       routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil,
+                                       handIn: AgentStatus.handsIn(signal: signal))
                 // Line 3, at a turn's end: the tab's /ship watch, if any.
                 if case .some(let ref) = ClaudeShip.watch(inStatus: signal),
                    let s = self.agentSessionStore.session(profileID: pid, windowIndex: w) {

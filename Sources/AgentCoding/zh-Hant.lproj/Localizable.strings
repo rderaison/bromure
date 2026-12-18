@@ -4551,3 +4551,5 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "訊息已送出，但檔案沒有：另一台機器執行的是舊版 Bromure。請重新傳送或移除這些檔案。";
 "Not sent: the other machine didn't take it. Send again." = "未傳送：另一台機器沒有接收。請重新傳送。";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "檔案太大，無法隨啟動一起傳送：伺服器最多接收 16 MB。請減少檔案數量或附加較小的檔案。";
+"Stopped without handing in" = "未交回即停止";
+"The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review." = "代理程式的回合已結束，但沒有交回任務。如果工作已完成，請將其移至審查。";

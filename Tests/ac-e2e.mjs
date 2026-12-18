@@ -3487,14 +3487,15 @@ async function main() {
         }
 
         // Fire the per-tab done signal for a worktree branch — exactly what
-        // Claude's Stop hook does, minus Claude.
-        async function signalDone(id, branch) {
+        // Claude's Stop hook does, minus Claude. `handin`: what a task's agent
+        // runs to hand its task to review (a plain turn end doesn't).
+        async function signalDone(id, branch, signal = "done") {
           await sh(id,
             `idx=$(tmux list-windows -t bromure -F '#{window_index} #{@worktree}' | ` +
             `awk -v b='${branch}' '$2==b {print $1; exit}'); ` +
             `[ -n "$idx" ] || exit 1; ` +
             `pane=$(tmux list-panes -t bromure:$idx -F '#{pane_id}' | head -1); ` +
-            `TMUX_PANE=$pane sh /home/ubuntu/.bromure/agent-status.sh done`);
+            `TMUX_PANE=$pane sh /home/ubuntu/.bromure/agent-status.sh ${signal} </dev/null`);
         }
 
         const freshRepo =
@@ -3541,7 +3542,13 @@ async function main() {
             // Simulate the agent's work: a real commit on the task branch.
             await sh(id, `cd ${wtDir} && echo kanban > KANBAN.txt && git add -A && ` +
                          `git commit -qm 'add KANBAN.txt'`);
+            // A turn that merely ends (a provider crash ends one too) hands
+            // nothing in: the card stays In Progress, marked.
             await signalDone(id, branch);
+            const ended = await waitForTask(KTID, (x) => !!x.turnEndedAt, 15);
+            assert(ended && ended.stage === "inProgress",
+                   `a plain turn end moved the task: ${JSON.stringify(ended)}`);
+            await signalDone(id, branch, "handin");
             // The tab's agent is live, so completion holds until its own
             // transcript has been quiet ~20s (waitForSessionQuiet) — poll
             // well past that on a loaded node.

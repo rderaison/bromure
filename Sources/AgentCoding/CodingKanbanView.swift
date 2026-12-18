@@ -1040,6 +1040,7 @@ struct CodingKanbanView: View {
                     onResume: { actions.resume(task.id) },
                     onStartOver: { actions.startOver(task.id) },
                     onMarkDone: { requestMarkDone(task) },
+                    onMoveToReview: { actions.moveToTesting(task.id) },
                     menu: CardMenuItem.list([
                         .init(title: NSLocalizedString("Open Session", comment: "task card")) {
                             actions.jumpToRun(task)
@@ -2346,12 +2347,20 @@ private struct InProgressTaskCard: View {
     var onResume: () -> Void = {}
     var onStartOver: () -> Void = {}
     var onMarkDone: () -> Void = {}
+    var onMoveToReview: () -> Void = {}
     /// The card's menu (built by the column: it knows every action).
     var menu: [CardMenuItem] = []
     @State private var hovering = false
 
     /// The sidebar row's and the stage's word for an agent that died at launch.
     static var couldntStartTitle: String { NSLocalizedString("Couldn't start", comment: "session status") }
+
+    /// The agent's turn ended without handing the task in (a provider crash
+    /// ends one too) and it isn't back at work or asking something: the
+    /// card says so and offers Move to Review.
+    private var stoppedWithoutHandIn: Bool {
+        task.turnEndedAt != nil && !couldntStart && status != .working && status != .needsYou
+    }
 
     /// No live agent to open: its session is paused, or no tab turned up
     /// within the boot window.
@@ -2428,6 +2437,21 @@ private struct InProgressTaskCard: View {
                         }
                         if let err = task.lastError {
                             CardErrorLine(text: err)
+                        }
+                        if stoppedWithoutHandIn {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Label(NSLocalizedString("Stopped without handing in", comment: "task card"),
+                                      systemImage: "hand.raised.slash")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(1)
+                                    .help(NSLocalizedString(
+                                        "The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review.",
+                                        comment: "task card"))
+                                Spacer(minLength: 0)
+                                Button(NSLocalizedString("Move to Review", comment: ""), action: onMoveToReview)
+                                    .controlSize(.small)
+                            }
                         }
                         HStack(spacing: 6) {
                         if task.restartNeeded == true {

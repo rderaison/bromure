@@ -4582,3 +4582,5 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them.";
 "Not sent: the other machine didn't take it. Send again." = "Not sent: the other machine didn't take it. Send again.";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files.";
+"Stopped without handing in" = "Stopped without handing in";
+"The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review." = "The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review.";

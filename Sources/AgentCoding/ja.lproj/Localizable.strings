@@ -4548,3 +4548,5 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "メッセージは届きましたが、ファイルは届きませんでした。相手のマシンは古いBromureを使っています。もう一度送るか、削除してください。";
 "Not sent: the other machine didn't take it. Send again." = "送信されませんでした。相手のマシンが受け取りませんでした。もう一度送ってください。";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "ファイルが大きすぎて開始と一緒に送れません。サーバーが受け付けるのは最大16 MBです。ファイルの数を減らすか、小さいファイルを添付してください。";
+"Stopped without handing in" = "引き渡さずに停止";
+"The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review." = "エージェントのターンは終了しましたが、タスクは引き渡されていません。作業が完了していれば、レビューに移動してください。";

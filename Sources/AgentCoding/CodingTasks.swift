@@ -191,6 +191,16 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     /// worktree stays in the workspace, and the next start resumes there
     /// instead of cutting (and orphaning) a new one.
     var resumeBranch: String? = nil
+    /// The agent was told to hand the task in itself (`agent-status.sh
+    /// handin`, or board_ready_for_review): only that moves it to Review —
+    /// a turn ending is not the work being done (a provider crash ends one
+    /// too, and the agent may recover and go on). nil: launched by an
+    /// older build, told that its turn's end hands it in.
+    var explicitHandIn: Bool? = nil
+    /// When the agent's turn last ended in In Progress without a hand-in
+    /// (`explicitHandIn` tasks): the card offers Move to Review. Cleared
+    /// when the task is handed in or the agent is given more to do.
+    var turnEndedAt: Date? = nil
 
     /// The first GitHub pull-request link in `text`.
     static func pullRequestURL(in text: String) -> String? {
@@ -2329,13 +2339,13 @@ final class CodingTaskEngine {
     reasonable decisions on your own rather than waiting for confirmation. \
     Do ALL of the work in THIS session yourself: do NOT spawn subagents or \
     background tasks (the Task/Agent tools) — the board tracks only this \
-    session, and ending your turn while delegated work runs marks the task \
-    done prematurely. \
-    When the task is complete, COMMIT all of your work to this branch with \
-    clear commit messages: do not leave uncommitted changes, do not merge \
-    into any other branch, and do not push. Then, as your VERY LAST action, \
-    run this command to hand the task to review: \
-    `sh ~/.bromure/agent-status.sh done` \
+    session. \
+    Ending your turn does NOT hand the task in: when the task is complete, \
+    COMMIT all of your work to this branch with clear commit messages (do \
+    not leave uncommitted changes, do not merge into any other branch, and \
+    do not push). Then, as your VERY LAST action, run this command to hand \
+    the task to review: \
+    `sh ~/.bromure/agent-status.sh handin` \
     If review feedback arrives later in this session, address it, commit \
     again, and finish with that same command.
     """
@@ -2684,6 +2694,9 @@ final class CodingTaskEngine {
                 $0.stage = .inProgress
                 $0.branchSlug = slug
                 $0.startedAt = Date()
+                // Its prompt says to hand in with `agent-status.sh handin`.
+                $0.explicitHandIn = true
+                $0.turnEndedAt = nil
                 $0.startingAt = nil
                 $0.lastError = nil
                 $0.pendingRefusal = nil   // an earlier run's
@@ -2856,6 +2869,8 @@ final class CodingTaskEngine {
                 $0.branchSlug = String(branch.dropFirst(3))
                 $0.resumeBranch = nil
                 $0.startedAt = Date()
+                $0.explicitHandIn = true   // resumePrompt carries the directives
+                $0.turnEndedAt = nil
                 $0.startingAt = nil
                 $0.lastError = nil
                 $0.pendingRefusal = nil   // an earlier run's
@@ -3059,7 +3074,13 @@ final class CodingTaskEngine {
     /// task moves to Testing and the worktree metadata (actual branch,
     /// checkout dir, parent, main root) is captured off the tab — the
     /// review window and the merge run on these.
-    func agentFinished(profileID: UUID, worktreeBranch: String?) {
+    /// `handIn`: the agent handed the task in (`agent-status.sh handin`, or
+    /// Move to Review). A task told to hand itself in (`explicitHandIn`)
+    /// moves only then: any other turn end — a provider crash ends one too,
+    /// and the agent may recover and go on — leaves it In Progress, marked
+    /// (`turnEndedAt`) so the card offers Move to Review. Planning and
+    /// landing sessions still finish on a turn's end.
+    func agentFinished(profileID: UUID, worktreeBranch: String?, handIn: Bool = false) {
         guard let branch = worktreeBranch, branch.hasPrefix("wt/") else { return }
         let slugPart = String(branch.dropFirst(3))
         func matches(_ t: CodingTask) -> Bool {
@@ -3071,6 +3092,11 @@ final class CodingTaskEngine {
             ($0.stage == .inProgress || $0.stage == .planning) && matches($0)
         }) {
             guard !settling.contains(task.id) else { return }
+            if task.explicitHandIn == true && !handIn {
+                BACDebug.log("tasks", "“\(task.title)”: turn ended without a hand-in — stays In Progress")
+                store.mutate(task.id) { $0.turnEndedAt = Date() }
+                return
+            }
             settling.insert(task.id)
             // The card as this finish found it: moved by hand while it waits
             // (Move to Review, then Send Back or Back to In Progress), the
@@ -3180,6 +3206,7 @@ final class CodingTaskEngine {
             wrote = true
             $0.stage = .testing
             $0.testingAt = Date()
+            $0.turnEndedAt = nil
             $0.branch = branch
             $0.sessionParkedAt = nil
             $0.landing = nil
@@ -3352,6 +3379,7 @@ final class CodingTaskEngine {
         store.mutate(task.id) {
             $0.stage = .testing
             $0.testingAt = Date()
+            $0.turnEndedAt = nil
             $0.branch = branch
             $0.sessionParkedAt = nil
             $0.landing = nil
@@ -3435,6 +3463,8 @@ final class CodingTaskEngine {
             $0.sessionParkedAt = nil
             $0.startedAt = Date()   // restart the session-gone clock
             $0.pendingRefusal = nil   // a fresh grace: an earlier run's hold isn't this one's
+            $0.explicitHandIn = true   // feedbackPrompt carries the directives
+            $0.turnEndedAt = nil
         }
         if await deliverToConversation(taskID, branch: branch, text: feedback) {
             markCommentsSent(taskID, ids)
@@ -3947,6 +3977,9 @@ final class CodingTaskEngine {
                 $0.approvedTarget = nil
                 $0.completion = nil; $0.sessionParkedAt = nil
                 $0.restartNeeded = nil
+                // Every prompt it was just given names `agent-status.sh handin`.
+                $0.explicitHandIn = true
+                $0.turnEndedAt = nil
             }
             self.markCommentsSent(taskID, ids)
         }
@@ -3987,7 +4020,7 @@ final class CodingTaskEngine {
         "Please continue with this task from where you left off: run `git status` "
         + "and `git log` to see what's already done, finish the remaining work, "
         + "commit it, and hand the task to review with "
-        + "`sh ~/.bromure/agent-status.sh done` when complete."
+        + "`sh ~/.bromure/agent-status.sh handin` when complete."
 
     /// Prompt for re-launching an interrupted task session on its existing
     /// worktree: orient in the checkout, then continue as originally
@@ -4997,11 +5030,14 @@ final class CodingTaskEngine {
 
     func moveToTesting(_ taskID: UUID) {
         guard let task = store.task(taskID), task.stage == .inProgress else { return }
+        // The user's call: a hand-in.
         agentFinished(profileID: task.profileID,
-                      worktreeBranch: liveBranch(of: task))
+                      worktreeBranch: liveBranch(of: task), handIn: true)
         // No live tab to derive metadata from → still move, without it.
         if store.task(taskID)?.stage == .inProgress {
-            store.mutate(taskID) { $0.stage = .testing; $0.testingAt = Date(); $0.lastError = nil }
+            store.mutate(taskID) {
+                $0.stage = .testing; $0.testingAt = Date(); $0.lastError = nil; $0.turnEndedAt = nil
+            }
         }
     }
 

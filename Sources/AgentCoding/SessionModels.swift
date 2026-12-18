@@ -150,7 +150,7 @@ enum AgentStatus: String, Sendable {
     case working, done, needsInput
 
     /// Parse a guest-hook signal ("working"/"done"/"idle"/"needsInput"/
-    /// "needs-input"). Only its first line: the reporter adds the hook's
+    /// "needs-input"; a hand-in is a `done`, see `handsIn`). Only its first line: the reporter adds the hook's
     /// session id on a second one (`AgentStatusReport`).
     init?(signal: String) {
         switch Self.firstLine(signal) {
@@ -170,6 +170,16 @@ enum AgentStatus: String, Sendable {
     /// automation").
     static func endsTurn(signal: String) -> Bool {
         firstLine(signal) != "idle"
+    }
+
+    /// Whether the report is a task agent's deliberate hand-in
+    /// (`agent-status.sh handin`): a `done` carrying a `handin` line. A plain
+    /// `done` is only a turn's end -- a provider crash ends one too -- and
+    /// hands no task in (`CodingTask.explicitHandIn`). No hook sends it.
+    static func handsIn(signal: String) -> Bool {
+        guard firstLine(signal) == "done" else { return false }
+        return signal.split(whereSeparator: \.isNewline).dropFirst()
+            .contains { $0.trimmingCharacters(in: .whitespaces) == "handin" }
     }
 
     /// The branch the hook read from the reporting pane itself when the

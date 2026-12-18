@@ -237,7 +237,8 @@ final class LinuxSessionHost: AgentSessionHost {
                 let branch = Self.turnBranch(signal: raw, filedUnder: index, route: route)
                 setTabAgentStatus(id, index: w, status, turnEnded: AgentStatus.endsTurn(signal: raw),
                                   reportedBranch: branch,
-                                  routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil)
+                                  routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil,
+                                  handIn: AgentStatus.handsIn(signal: raw))
                 // Line 3, at a turn's end: the tab's /ship watch, if any.
                 if case .some(let ref) = ClaudeShip.watch(inStatus: raw),
                    let s = store.session(profileID: id, windowIndex: w) {
@@ -325,7 +326,8 @@ final class LinuxSessionHost: AgentSessionHost {
     // partial: no pane on a server: the roster's tab model (macOS's no-pane branch)
     // @port ACAppDelegate.setTabAgentStatus(_: Profile.ID, index: Int, _: AgentStatus, turnEnded: Bool, reportedBranch: String?, routedTab: TabIdentity?) h=b3e4df0d2346eca0 @a6207770d
     func setTabAgentStatus(_ id: UUID, index: Int, _ status: AgentStatus, turnEnded: Bool = true,
-                           reportedBranch: String? = nil, routedTab: TabIdentity? = nil) {
+                           reportedBranch: String? = nil, routedTab: TabIdentity? = nil,
+                           handIn: Bool = false) {
         guard let store = SessionStores.shared?.sessions else { return }
         let before = agentStatus[id]?[index]
         agentStatus[id, default: [:]][index] = status
@@ -343,7 +345,8 @@ final class LinuxSessionHost: AgentSessionHost {
         // the roster doesn't list yet (a turn that ended moments after the
         // tab opened) is still finished, on the branch the hook reported.
         if turnEnded {
-            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch, routedTab: routedTab)
+            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch,
+                            routedTab: routedTab, handIn: handIn)
         }
         // A request or a reply held while this agent worked goes now.
         if tab != nil { SessionStores.shared?.delegationEngine?.promptFreed(profileID: id, window: index) }
@@ -403,10 +406,12 @@ final class LinuxSessionHost: AgentSessionHost {
     /// `askGuest`: runs a command in the workspace (tests stand in for the guest).
     // @port ACAppDelegate.finishAgentTurn(_: Profile.ID, index: Int, branch: String?, routedTab: TabIdentity?) h=bc57d04818a35957 @a6207770d
     func finishAgentTurn(_ id: UUID, index: Int, branch: String?, routedTab: TabIdentity? = nil,
+                         handIn: Bool = false,
                          askGuest: (@MainActor (String) async -> String?)? = nil) {
         func finish(_ branch: String) {
             SessionStores.shared?.automationEngine?.agentFinished(profileID: id, worktreeBranch: branch)
-            SessionStores.shared?.codingTaskEngine?.agentFinished(profileID: id, worktreeBranch: branch)
+            SessionStores.shared?.codingTaskEngine?.agentFinished(profileID: id, worktreeBranch: branch,
+                                                                  handIn: handIn)
         }
         if let branch { return finish(branch) }
         guard let tab = routedTab else {
