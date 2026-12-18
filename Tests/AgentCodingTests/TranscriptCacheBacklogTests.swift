@@ -59,6 +59,29 @@ struct TranscriptCacheBacklogTests {
         #expect(cache.load(id) == buffer(20))
     }
 
+    @Test("a save waiting before an append isn't grown past it: a new Kimi journal's end survives")
+    func appendIsACoalescingBoundary() throws {
+        let (cache, dir) = tempCache()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let id = UUID()
+        typealias K = KimiTranscriptBindingTests
+        // The copy holds the session's earlier conversation.
+        cache.save(id, Data(K.journal(createdAt: 1_791_069_590_497, prompt: "OLD").utf8))
+        cache.flush()
+        let a = K.journal(createdAt: 1_791_069_640_228, prompt: "NEW")
+        let ab = a + #"{"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":"MORE"}],"origin":{"kind":"user"},"turnId":1,"time":1791069700000}"#
+            + "\n"
+        let resume = cache.holdQueue()
+        cache.save(id, Data(a.utf8))      // the view: the new journal, unknown to the copy
+        cache.append(id, Data(a.utf8))    // the engine pins it: its continuation
+        cache.save(id, Data(ab.utf8))     // the view's flush on close: grown
+        #expect(cache.waitingSaves(id) == 2)
+        resume()
+        cache.flush()
+        let held = String(decoding: try #require(cache.load(id)), as: UTF8.self)
+        #expect(held.contains("OLD") && held.contains("NEW") && held.contains("MORE"))
+    }
+
     // (Long records of prose: a long base64-looking run would be stripped,
     // and the cache's copy never holds one — it was stripped going in.)
     @Test("the cache's own copy is only split, not parsed again — same merge")
