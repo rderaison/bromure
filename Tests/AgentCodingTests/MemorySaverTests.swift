@@ -159,6 +159,26 @@ struct MemorySaverTests {
         #expect(!MemorySaver.isAgent(proc("node", ["node", "-r", "claude-hooks", "server.js"])))
         #expect(MemorySaver.isAgent(proc("node", ["node", "--require", "tsx", "/opt/codex/codex.js"])))
         #expect(MemorySaver.isAgent(proc("bun", ["bun", "run", "/opt/amp/amp.js"])))
+        // Regression (CWE-697): one option table for every interpreter took
+        // Python's `-I` (isolated mode, no value) as taking one, and `run`
+        // as Bun's and Deno's subcommand for all — the script became the
+        // data file, `gemini.tar`, and the job an idle agent.
+        #expect(!MemorySaver.isAgent(proc("python3", ["python3", "-I", "backup.py", "gemini.tar"])))
+        #expect(!MemorySaver.isAgent(proc("python3", ["python3", "run", "gemini.tar"])))
+        #expect(MemorySaver.isAgent(proc("python3", ["python3", "-I", "/opt/aider/aider.py"])))
+        #expect(MemorySaver.isAgent(proc("python3", ["python3", "-W", "ignore", "-m", "hermes_cli.main"])))
+        // Ruby's and Perl's -I do take a directory.
+        #expect(!MemorySaver.isAgent(proc("ruby", ["ruby", "-I", "lib", "backup.rb", "codex.tar"])))
+        #expect(MemorySaver.isAgent(proc("ruby", ["ruby", "-I", "/opt/claude", "claude.rb"])))
+        // Deno: `-c` is a config file, not inline code; `deno eval` is.
+        #expect(MemorySaver.isAgent(proc("deno", ["deno", "run", "-c", "deno.json", "/opt/amp/amp.ts"])))
+        #expect(!MemorySaver.isAgent(proc("deno", ["deno", "eval", "console.log('claude')"])))
+        // Either job, from a terminal, keeps the VM up.
+        for argv in [["python3", "-I", "backup.py", "gemini.tar"], ["python3", "run", "gemini.tar"]] {
+            let job = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tpython3\t0\t"
+                + argv.joined(separator: " ") + "\t" + argv.joined(separator: "\u{1F}")
+            #expect(MemorySaver.busyPrograms(MemorySaver.parse(job)) == ["python3"])
+        }
     }
 
     @Test("A Switchboard keeps its workspace up while starting or running, not after a failed launch")

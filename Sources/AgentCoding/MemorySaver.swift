@@ -217,35 +217,77 @@ enum MemorySaver {
         let words = p.words
         let program = words.first.map { ($0 as NSString).lastPathComponent } ?? ""
         if named(p.comm) || named(program) { return true }
-        guard isInterpreter(p.comm) || isInterpreter(program),
-              let script = scriptArgument(words.dropFirst()) else { return false }
+        guard let interpreter = Interpreter(program) ?? Interpreter(p.comm),
+              let script = interpreter.script(words.dropFirst()) else { return false }
         return named((script as NSString).lastPathComponent)
     }
 
-    /// node, bun, deno, python…, ruby, perl: a program that runs a script
-    /// (named after its agent: `codex.js`).
-    static func isInterpreter(_ name: String) -> Bool {
-        ["node", "nodejs", "bun", "deno", "ruby", "perl"].contains(name) || name.hasPrefix("python")
-    }
+    /// A program that runs a script (named after its agent: `codex.js`),
+    /// each with its own options: which take a value, which run inline
+    /// code. One table for all took Python's `-I` (isolated mode, no
+    /// value) for Ruby's (an include directory): `python3 -I backup.py
+    /// gemini.tar`'s script was `gemini.tar` — Gemini, and the backup, taken
+    /// for an idle agent, could be shut down mid-run.
+    enum Interpreter {
+        case python, node, bun, deno, ruby, perl
 
-    /// The script an interpreter runs: its first argument that isn't an
-    /// option (or an option's value, or `deno`/`bun`'s `run`), or a Python
-    /// `-m` module. nil for inline code (`-c`, `-e`).
-    static func scriptArgument(_ args: ArraySlice<String>) -> String? {
-        let valued: Set<String> = ["-r", "--require", "--import", "--loader", "-W", "-X", "-I", "--config"]
-        var it = args.makeIterator()
-        var first = true
-        while let a = it.next() {
-            defer { first = false }
-            if a == "-m" { return it.next() }
-            if a == "-c" || a == "-e" || a == "--eval" || a == "-p" || a == "--print" { return nil }
-            if a == "--" { return it.next() }
-            if valued.contains(a) { _ = it.next(); continue }
-            if a.hasPrefix("-") { continue }
-            if first, a == "run" { continue }   // deno run …, bun run …
-            return a
+        init?(_ name: String) {
+            switch name {
+            case "node", "nodejs": self = .node
+            case "bun": self = .bun
+            case "deno": self = .deno
+            case "ruby": self = .ruby
+            case "perl": self = .perl
+            default:
+                guard name.hasPrefix("python") else { return nil }
+                self = .python
+            }
         }
-        return nil
+
+        /// Options followed by a separate value.
+        var valued: Set<String> {
+            switch self {
+            case .python: return ["-W", "-X", "--check-hash-based-pycs"]
+            case .node: return ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"]
+            case .bun: return ["-r", "--preload", "--cwd", "--config", "--env-file"]
+            case .deno: return ["-c", "--config", "-L", "--log-level", "--import-map", "--lock"]
+            case .ruby: return ["-I", "-r", "-C", "-E", "--encoding"]
+            case .perl: return ["-I", "-M", "-m"]
+            }
+        }
+
+        /// Options whose code is inline: no script.
+        var inline: Set<String> {
+            switch self {
+            case .python: return ["-c"]
+            case .node, .bun: return ["-e", "--eval", "-p", "--print"]
+            case .deno: return []   // `deno eval`, a subcommand
+            case .ruby: return ["-e"]
+            case .perl: return ["-e", "-E"]
+            }
+        }
+
+        /// The script it runs: its first argument that isn't an option (or
+        /// an option's value, or Bun's and Deno's `run`), or a Python `-m`
+        /// module. nil for inline code.
+        func script(_ args: ArraySlice<String>) -> String? {
+            var it = args.makeIterator()
+            var first = true
+            while let a = it.next() {
+                defer { first = false }
+                if self == .python, a == "-m" { return it.next() }
+                if inline.contains(a) { return nil }
+                if a == "--" { return it.next() }
+                if valued.contains(a) { _ = it.next(); continue }
+                if a.hasPrefix("-") { continue }
+                if first, self == .bun || self == .deno {
+                    if a == "run" { continue }
+                    if self == .deno, a == "eval" { return nil }
+                }
+                return a
+            }
+            return nil
+        }
     }
 
     /// A program whose descendants are the VM's own or an agent's.
