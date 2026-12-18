@@ -284,25 +284,36 @@ enum MemorySaver {
             }
         }
 
-        /// Options followed by a separate value. One missing makes its value
-        /// look like the script: `bun --require ./claude-hooks.js backup.ts`
-        /// ran Claude, and the backup, taken for an idle agent, could be shut
-        /// down mid-run (Bun takes Node's `--require`/`--import` as
-        /// `--preload`). Bun takes Node's options, and its own.
+        /// Options followed by a separate value. A wrong entry either way
+        /// makes the wrong word the script: one missing makes its value it
+        /// (`bun --require ./claude-hooks.js backup.ts` ran Claude), one
+        /// listed that takes no separate value swallows the real script and
+        /// makes the next argument it (`bun -c ./backup.ts gemini.tar` ran
+        /// Gemini) — either way the job, taken for an idle agent, could be
+        /// shut down mid-run. So Bun's are the ones checked, with Bun 1.4.2,
+        /// to take the next word — its preload and the aliases it takes from
+        /// Node (`--require`, `--import`) among them; not `-c`/`--config`,
+        /// nor Node's `--inspect-port`, `--input-type`… it follows with none.
         var valued: Set<String> {
             switch self {
             case .python: return ["-W", "-X", "--check-hash-based-pycs"]
             case .node: return Self.nodeValued
             case .bun:
-                return Self.nodeValued.union([
-                    "--preload", "--cwd", "-c", "--config", "--env-file", "-d", "--define",
-                    "-l", "--loader", "--tsconfig-override", "--main-fields", "--extension-order",
-                    "--jsx-factory", "--jsx-fragment", "--jsx-import-source", "--jsx-runtime",
-                    "--port", "--shell", "-F", "--filter", "--elide-lines", "--console-depth",
-                    "--max-http-header-size",
-                ])
+                return ["-r", "--preload", "--require", "--import", "--cwd", "--env-file",
+                        "-d", "--define", "--port", "--shell", "-l", "--loader",
+                        "--tsconfig-override", "--max-http-header-size", "-F", "--filter",
+                        "--title", "--conditions", "--redirect-warnings", "--main-fields",
+                        "--extension-order", "--jsx-factory", "--jsx-fragment",
+                        "--jsx-import-source", "--jsx-runtime", "--elide-lines", "--console-depth",
+                        "--user-agent", "--disable-warning", "--watch-kill-signal",
+                        "--trace-event-categories", "--cpu-prof-name", "--cpu-prof-dir",
+                        "--cpu-prof-interval", "--heap-prof-name", "--heap-prof-dir",
+                        "--heap-prof-interval", "--install", "--unhandled-rejections",
+                        "--dns-result-order", "--cron-title", "--cron-period", "--fetch-preconnect",
+                        "--drop", "--feature"]
             case .deno:
-                return ["-c", "--config", "-L", "--log-level", "--import-map", "--lock",
+                // Not `--lock`: its file only comes as `--lock=FILE`.
+                return ["-c", "--config", "-L", "--log-level", "--import-map",
                         "--cert", "--location", "--seed", "--ext"]
             case .ruby:
                 return ["-I", "-r", "-C", "-E", "--encoding", "--external-encoding", "--internal-encoding",

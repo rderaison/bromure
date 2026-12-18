@@ -182,6 +182,26 @@ struct MemorySaverTests {
             #expect(MemorySaver.busyPrograms(MemorySaver.parse(job)) == ["bun"])
         }
         #expect(MemorySaver.isAgent(proc("bun", ["bun", "--require", "./hooks.js", "/opt/amp/amp.js"])))
+        // Regression (CWE-697): Bun's table took Node's options and more,
+        // most of which Bun doesn't follow with a value — `-c ./backup.ts`
+        // swallowed the script and the data, `gemini.tar`, became it.
+        for flag in ["-c", "--inspect-port", "--env-file-if-exists", "--diagnostic-dir", "--input-type"] {
+            #expect(!MemorySaver.isAgent(proc("bun", ["bun", flag, "./backup.ts", "gemini.tar"])))
+            let job = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tbun\t0\t"
+                + "bun \(flag) ./backup.ts gemini.tar\tbun\u{1F}\(flag)\u{1F}./backup.ts\u{1F}gemini.tar"
+            #expect(MemorySaver.busyPrograms(MemorySaver.parse(job)) == ["bun"])
+        }
+        // …and those Bun does follow with a value still take it: the value
+        // isn't the script.
+        #expect(!MemorySaver.isAgent(proc("bun", ["bun", "--env-file", "gemini.env", "backup.ts"])))
+        #expect(!MemorySaver.isAgent(proc("bun", ["bun", "--cwd", "/opt/amp", "backup.ts"])))
+        #expect(!MemorySaver.isAgent(proc("bun", ["bun", "-d", "codex=1", "-F", "claude", "backup.ts"])))
+        #expect(MemorySaver.isAgent(proc("bun", ["bun", "--env-file", ".env", "/opt/amp/amp.js"])))
+        #expect(!MemorySaver.isAgent(proc("bun", ["bun", "--user-agent", "gemini", "./backup.ts"])))
+        #expect(!MemorySaver.isAgent(proc("bun", ["bun", "--drop", "gemini", "--feature", "codex", "./backup.ts"])))
+        #expect(!MemorySaver.isAgent(proc("bun", ["bun", "--cpu-prof", "--cpu-prof-dir", "/opt/amp", "./backup.ts"])))
+        #expect(!MemorySaver.isAgent(proc("bun", ["bun", "--cron-title", "gemini", "--cron-period", "* * * * *", "./backup.ts"])))
+        #expect(!MemorySaver.isAgent(proc("deno", ["deno", "run", "--lock", "./backup.ts", "gemini.tar"])))
         // Node's other separate-value options, the same way.
         #expect(!MemorySaver.isAgent(proc("node", ["node", "--title", "codex", "backup.js"])))
         #expect(!MemorySaver.isAgent(proc("node", ["node", "--input-type", "module", "--env-file", "gemini.env", "job.js"])))
