@@ -1873,7 +1873,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     func workspaceUp(_ id: Profile.ID) -> Bool? {
-        guard profiles.contains(where: { $0.id == id }) else { return nil }
+        // An attached Mac's isn't one of this host's VMs (no running
+        // session here, up or not): it can't say, as documented -- a "down"
+        // would have every live session there resumed for each message.
+        guard profiles.contains(where: { $0.id == id }), attachedMachines[id] == nil else { return nil }
         return runningSessions[id] != nil && !workspaceStopping(id)
     }
 

@@ -1794,7 +1794,16 @@ final class DelegationEngine {
                 Task { _ = try? await link.remoteCommand(delegation: d.id, action: "noticed", body: ["ids": [m.id.uuidString]]) }
             }
         }
-        if s.windowIndex == nil || s.hasEnded || s.agentAlive == false {
+        // Its workspace off -- put to rest by Memory saver, shut down,
+        // suspended -- keeps the tab it had, its agent's liveness unknown
+        // (nil, not false): the wait below for a live tab never ended, and
+        // the workspace never woke to the message. Asleep is gone too, as
+        // the Switchboard has it: Memory saver's rest (mirrored from an
+        // attached machine too), or the host saying the workspace is down.
+        // The host saying it's UP wins over a rest flag not cleared yet.
+        let up = delegate?.workspaceUp(s.profileID)
+        let asleep = up == false || (s.restingIdle == true && up != true)
+        if s.windowIndex == nil || s.hasEnded || s.agentAlive == false || asleep {
             // The agent is gone: a resume brings it back with the notice —
             // an ended delegate picks its work back up on a steer, a peer
             // that was asleep wakes to the request.
