@@ -74,6 +74,13 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   latest.current = t;
   const commit = async (then: (t: CodingTask) => void) => {
     if (!adding.length && !removing.length) { then(titled(t)); return; }
+    // Started while the sheet was open: its files can't change, and saving
+    // this backlog draft over it (unassigned) would undo the start.
+    if (!canChangeAttachments(live ?? t)) {
+      setAdding([]); setRemoving([]);
+      setFileErr('The task has started: its files can\'t change any more. Your file changes weren\'t sent; save again to keep the rest.');
+      return;
+    }
     setFileErr(null);
     try {
       setBusy('Saving…');
