@@ -343,11 +343,29 @@ final class BeautifiedSessionModel: ObservableObject {
             // The queue follows the same key until the session is known
             // (`ChatQueueStore`; then it's keyed by the session).
             rekeyQueue()
+            if let oldValue { ComposerDrafts.detachLive(oldValue) }
             guard let draftKey else { return }
-            let d = ComposerDrafts[draftKey]
-            composerText = d.text
-            pendingAttachments = d.attachments
+            // What the session's resting composer held (or had put back by
+            // a send that didn't fully go) comes along.
+            ComposerDrafts.attachLive(draftKey)
+            reloadDraft()
+            restoredSub = NotificationCenter.default.publisher(for: ComposerDrafts.restored)
+                .sink { [weak self] note in
+                    guard let self, note.userInfo?["key"] as? String == self.draftKey else { return }
+                    self.reloadDraft()
+                }
         }
+    }
+    private var restoredSub: AnyCancellable?
+    /// Why the composer holds what it does (files an older machine didn't
+    /// take, a send that didn't go): shown over it until the next send.
+    @Published var composerNotice: String?
+    private func reloadDraft() {
+        guard let draftKey else { return }
+        let d = ComposerDrafts[draftKey]
+        composerText = d.text
+        pendingAttachments = d.attachments
+        composerNotice = d.notice
     }
     @Published var sending = false
     /// True until the first transcript fetch resolves — drives the placeholder.
@@ -2424,6 +2442,7 @@ final class BeautifiedSessionModel: ObservableObject {
         dismissCommandOutput()
         composerText = ""
         pendingAttachments = []
+        composerNotice = nil
         failure = nil
         prompt = nil
         settleRecordedFailure()
@@ -3698,6 +3717,11 @@ struct BeautifiedSessionView: View {
             }
             Divider().opacity(0.5)
             if !model.queued.isEmpty, !queueStripOnTop { queueStrip }
+            if let notice = model.composerNotice {
+                ComposerNotice(text: notice)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+            }
             if !model.pendingAttachments.isEmpty {
                 PendingAttachmentChips(files: model.pendingAttachments,
                                        onRemove: { model.removeAttachment(at: $0) })

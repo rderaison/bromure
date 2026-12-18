@@ -233,6 +233,25 @@ extension DroppedFile {
 
 }
 
+/// Why a composer holds what it does: files the other machine didn't take,
+/// a send that didn't go.
+struct ComposerNotice: View {
+    let text: String
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(.orange)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static var filesRefused: String {
+        NSLocalizedString("The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them.", comment: "composer notice")
+    }
+    static var notSent: String {
+        NSLocalizedString("Not sent: the other machine didn't take it. Send again.", comment: "composer notice")
+    }
+}
+
 /// The files staged for the next send, as thumbnails with a remove badge.
 struct PendingAttachmentChips: View {
     let files: [DroppedFile]
@@ -1370,8 +1389,12 @@ struct SessionRestView: View {
     @State private var draft = ""
     @State private var sending = false
     /// Files dropped or pasted on the composer: staged in the machine once
-    /// it's up, sent with the message.
+    /// it's up, sent with the message. Both kept in `ComposerDrafts` under
+    /// the session (`restingKey`): a send's words and files put back after
+    /// this view was replaced (the session woke, another was picked) reach
+    /// whichever composer shows it.
     @State private var attachments: [DroppedFile] = []
+    @State private var notice: String?
     @State private var drops = DropLoads()
     @State private var dropTargeted = false
 
@@ -1473,6 +1496,9 @@ struct SessionRestView: View {
                         SessionQueueStrip(sessionID: s.id, agent: s.tool.displayName, accent: accent,
                                           onEdit: { text in draft = draft.isEmpty ? text : text + "\n\n" + draft })
                         #endif
+                        if let notice {
+                            ComposerNotice(text: notice).padding(.horizontal, 6)
+                        }
                         if !attachments.isEmpty {
                             PendingAttachmentChips(files: attachments) { i in
                                 if attachments.indices.contains(i) { attachments.remove(at: i) }
@@ -1503,6 +1529,17 @@ struct SessionRestView: View {
             .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { handleDrop($0) }
             .onDisappear { drops.cancelWaiting() }
             .task(id: s.id) { await loadTranscript(s, bucket: bucket) }
+            .task(id: sessionID) {
+                ComposerDrafts.attachRest(sessionID)
+                reloadDraft()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ComposerDrafts.restored)) { note in
+                if note.userInfo?["key"] as? String == ComposerDrafts.restingKey(sessionID) { reloadDraft() }
+            }
+            .onChange(of: draft) { _, text in ComposerDrafts[ComposerDrafts.restingKey(sessionID)].text = text }
+            .onChange(of: attachments) { _, files in
+                ComposerDrafts[ComposerDrafts.restingKey(sessionID)].attachments = files
+            }
             .onChange(of: live) { _, new in if new != nil { actions.represent(s.id) } }
             .onChange(of: s.launchingSince) { _, _ in actions.represent(s.id) }
             .onChange(of: bucket) { _, _ in actions.represent(s.id) }
@@ -1516,23 +1553,34 @@ struct SessionRestView: View {
         sending = true
         draft = ""
         attachments = []
+        notice = nil
         if !files.isEmpty, let withFiles = actions.resumeWithFiles {
+            let id = s.id
             Task { @MainActor in
-                switch await withFiles(s.id, text, files) {
+                // Put back into the session's draft, not this view: by now
+                // the session may have woken (its live chat shows) or
+                // another may be on screen.
+                switch await withFiles(id, text, files) {
                 case .sent: return
                 case .filesRefused:
                     // The message went (an older app on the other side):
                     // the files are still here, to send again or drop.
-                    attachments = files + attachments
+                    ComposerDrafts.restore(id, text: "", files: files, notice: ComposerNotice.filesRefused)
                 case .failed:
-                    draft = draft.isEmpty ? text : text + "\n\n" + draft
-                    attachments = files + attachments
+                    ComposerDrafts.restore(id, text: text, files: files, notice: ComposerNotice.notSent)
                 }
                 sending = false
             }
         } else {
             actions.resumeWith(s.id, text)
         }
+    }
+
+    private func reloadDraft() {
+        let d = ComposerDrafts[ComposerDrafts.restingKey(sessionID)]
+        draft = d.text
+        attachments = d.attachments
+        notice = d.notice
     }
 
     /// The local copy first — instantly, machine on or off — then the live

@@ -4545,3 +4545,5 @@
 "Restore Workspaces" = "恢复工作区";
 "Memory saver" = "节省内存";
 "When nothing has run in this workspace for 30 seconds — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "当此工作区 30 秒内没有任何运行（所有代理都空闲、没有其他程序、没有容器、没有窗口显示它）时，其虚拟机会关机以释放内存。其会话保持就绪：你的下一条消息会再次启动它，每个代理都会从中断处继续对话。";
+"The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "消息已发送，但文件未发送：另一台机器运行的是旧版 Bromure。请重新发送或移除这些文件。";
+"Not sent: the other machine didn't take it. Send again." = "未发送：另一台机器未接收。请重新发送。";

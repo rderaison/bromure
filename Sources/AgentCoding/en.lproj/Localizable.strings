@@ -4579,3 +4579,5 @@
 "Restore Workspaces" = "Restore Workspaces";
 "Memory saver" = "Memory saver";
 "When nothing has run in this workspace for 30 seconds — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "When nothing has run in this workspace for 30 seconds — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off.";
+"The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them.";
+"Not sent: the other machine didn't take it. Send again." = "Not sent: the other machine didn't take it. Send again.";
