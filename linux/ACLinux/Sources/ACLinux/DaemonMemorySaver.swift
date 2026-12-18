@@ -182,7 +182,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: onScreen is always false (a server has no window); the agents' statuses are the session host's, by live tab
-    // @port MemorySaverMonitor.snapshot(_: Profile.ID, _: RunningSession, _: ACAppDelegate) h=a3e3dadbdfd2fcea @342f2fe3
+    // @port MemorySaverMonitor.snapshot(_: Profile.ID, _: RunningSession, _: ACAppDelegate) h=1b15784309f14310 @ace6fa2aa
     private func snapshot(_ v: Daemon.MemorySaverView) -> MemorySaver.Snapshot {
         let sessions = SessionStores.shared?.sessions.sessions ?? []
         return MemorySaver.Snapshot(
