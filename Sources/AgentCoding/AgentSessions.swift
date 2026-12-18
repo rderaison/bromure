@@ -115,19 +115,32 @@ enum ResumeDelivery: Equatable {
     /// it). Budgeted before anything is encoded (or a folder read in), then
     /// checked as it goes (JSON escapes the message, and base64's "/").
     static func body(message: String, files: [DroppedFile]) async -> (json: [String: Any], files: Int)? {
-        let budget = maxBodyBytes - message.utf8.count
+        let budget = encodedBudget(message: message)
         guard budget >= 0, let wire = await DroppedFile.wire(files, maxEncoded: budget) else { return nil }
         var body: [String: Any] = ["message": message]
         if !wire.isEmpty { body["attachments"] = wire }
-        guard let json = try? JSONSerialization.data(withJSONObject: body),
-              json.count <= hostReadBytes else { return nil }
+        guard fitsHost(body) else { return nil }
         return (body, wire.count)
     }
 
-    /// Under the hosts' 16 MiB request cap, with room for the JSON around.
-    static let maxBodyBytes = 15 * 1024 * 1024
-    /// The most of a request body a host reads (AutomationServer).
+    /// The most of a request body a host reads (the Mac's AutomationServer,
+    /// the Linux daemon's ControlSocket): a bigger one arrives cut, unparsed.
     static let hostReadBytes = 16 * 1024 * 1024
+
+    /// The base64 budget for files sent with `message`: anything past it is
+    /// over the host's cap for sure (checked before encoding). What fits
+    /// is decided by the request itself (`fitsHost`) — a fixed margin under
+    /// the cap refused starts and resumes the host would have read.
+    static func encodedBudget(message: String?) -> Int {
+        hostReadBytes - (message?.utf8.count ?? 0)
+    }
+
+    /// The request body as it will be sent (JSONSerialization, as the
+    /// control clients send it) is within the host's read.
+    static func fitsHost(_ body: [String: Any]) -> Bool {
+        guard let json = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        return json.count <= hostReadBytes
+    }
 }
 
 /// What the new-session screen hands to whoever starts sessions: the local

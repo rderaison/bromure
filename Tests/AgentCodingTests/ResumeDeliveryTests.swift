@@ -50,6 +50,28 @@ struct ResumeDeliveryTests {
         #expect(await DroppedFile.wire([a, b])?.count == 2, "no budget: as before")
     }
 
+    @Test("What the host reads (16 MiB) is the limit, not a margin under it")
+    func hostCap() async throws {
+        // Regression: starts and resumes budgeted 15 MiB, so an 11.5 MiB file
+        // (15.33 MiB of base64) was refused, though with a short message the
+        // request fits the host's 16 MiB read.
+        let mib = 1024 * 1024
+        let message = "look at this"
+        let file = DroppedFile(name: "big.bin", data: Data(count: mib * 23 / 2), isImage: false)
+        let budget = ResumeDelivery.encodedBudget(message: message)
+        let wire = try #require(await DroppedFile.wire([file], maxEncoded: budget))
+        var body: [String: Any] = ["profile": UUID().uuidString, "tool": "claude", "cwd": "~",
+                                   "message": message, "attachments": wire]
+        #expect(ResumeDelivery.fitsHost(body))
+        // Over the cap for sure: refused before encoding.
+        let huge = DroppedFile(name: "huge.bin", data: Data(count: mib * 25 / 2), isImage: false)
+        #expect(await DroppedFile.wire([huge], maxEncoded: budget) == nil)
+        // Within the early budget but over once serialized (a long message
+        // and JSON's escaping on top): the request check refuses it.
+        body["message"] = String(repeating: "/", count: mib)   // "\/" each when serialized
+        #expect(!ResumeDelivery.fitsHost(body))
+    }
+
     @Test("A packed folder's archive is checked before it's read in")
     func folderCap() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fold-\(UUID().uuidString)")

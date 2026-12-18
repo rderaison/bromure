@@ -2072,9 +2072,10 @@ final class RemoteHostController {
         // A folder is packed here and unpacked on the server.
         // Budgeted before each is encoded: over the host's request cap the
         // start would be refused anyway (cut body), so it fails here, without
-        // holding the base64 of a huge drop first.
+        // holding the base64 of a huge drop first. The cap itself, not a
+        // margin under it: the request as sent is checked below.
         var wire: [[String: Any]] = []
-        var budget = ResumeDelivery.maxBodyBytes - (message?.utf8.count ?? 0)
+        var budget = ResumeDelivery.encodedBudget(message: message)
         for a in attachments {
             do {
                 let w = try await DroppedFile.wireChecked([a], maxEncoded: budget)
@@ -2088,6 +2089,7 @@ final class RemoteHostController {
             } catch {}   // a folder that won't pack: skipped
         }
         if !wire.isEmpty { body["attachments"] = wire }
+        guard ResumeDelivery.fitsHost(body) else { lastStartError = Self.startTooLarge; return nil }
         // Starting a session here IS using this console: stamp the start with
         // the presence header (any route parses it) so the server routes the
         // new agent's browser to this client from its very first MCP
