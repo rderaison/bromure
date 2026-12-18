@@ -2208,6 +2208,7 @@ struct TaskAnswerSheet: View {
     /// Send can go: something to say (words or files), and nothing in the way.
     var canSend: Bool {
         (!trimmed.isEmpty || !attachments.isEmpty || drops.isLoading) && !stale && !sending && !overLimit
+            && !drops.sendQueued
     }
 
     var body: some View {
@@ -2245,6 +2246,7 @@ struct TaskAnswerSheet: View {
                     .overlay(RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(editorFocused ? Color.accentColor.opacity(0.6) : .clear, lineWidth: 1.5))
                     .focused($editorFocused)
+                    .disabled(drops.sendQueued)   // sent as it was at Send
                 if onAttach != nil {
                     if showsAttachHint {
                         Label(NSLocalizedString("Drop files here to send them with your answer", comment: "task answer sheet: attachment hint"),
@@ -2280,7 +2282,7 @@ struct TaskAnswerSheet: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
                 Spacer()
-                if sending { ProgressView().controlSize(.small) }
+                if sending || drops.sendQueued { ProgressView().controlSize(.small) }
                 Button(NSLocalizedString("Cancel", comment: ""), role: .cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)
                 // A drop still loading goes with the answer.
@@ -2301,8 +2303,7 @@ struct TaskAnswerSheet: View {
         // Files dropped anywhere on the sheet go with the answer.
         .onDrop(of: onAttach == nil ? [] : [.fileURL, .image], isTargeted: $dropTargeted) { providers in
             guard let onAttach else { return false }
-            drops.load(providers) { onAttach($0) }
-            return true
+            return drops.load(providers) { onAttach($0) }
         }
         .overlay {
             if dropTargeted {
