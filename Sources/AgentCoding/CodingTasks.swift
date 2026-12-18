@@ -5312,7 +5312,10 @@ final class CodingTaskEngine {
             return NSLocalizedString("No such task.", comment: "task stop refused")
         }
         guard task.stage == .inProgress else { return Self.stopRefusal(task.stage) }
-        if task.delegationID != nil {
+        // Handed to a session or room -- or being handed (its files still
+        // copying, no delegation yet): taken back off the queue too, or the
+        // dispatcher hands it out again at once.
+        if task.delegationID != nil || (task.assignment.map { $0.kind != .worktree } ?? false) {
             delegate?.dispatcherRecall(taskID)
             return nil
         }

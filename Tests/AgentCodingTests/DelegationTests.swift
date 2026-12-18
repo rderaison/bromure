@@ -1139,6 +1139,25 @@ struct DelegationTests {
         #expect(!TaskDispatcher.closesNow(card, inLandingGrace: false))
     }
 
+    @Test("a board task taken back while its hand-over ran opens nothing and tells nobody")
+    func boardRequestTakenBack() async throws {
+        let f = fixture()
+        let hot = peer(in: f, workspace: f.profileID, nick: "hotfixes", window: 9)
+        var got: [DelegationMessage] = []
+        f.engine.onBoardMessage = { _, m in got.append(m) }
+        let before = f.store.delegations.count
+        await #expect(throws: DelegationRefusal.self) {
+            _ = try await f.engine.requestFromBoard(to: hot.id, title: "Fix it", text: "Fix it.",
+                                                    stillWanted: { false })
+        }
+        #expect(f.store.delegations.count == before)
+        #expect(got.isEmpty)
+        // Still wanted: handed over as before.
+        let d = try await f.engine.requestFromBoard(to: hot.id, title: "Fix it", text: "Fix it.",
+                                                    stillWanted: { true })
+        #expect(f.store.delegation(d.id) != nil)
+    }
+
     @Test("the board hands a task to a session: asks come back to it, it answers, the delivery reaches it")
     func boardRequest() async throws {
         let f = fixture()
