@@ -55,6 +55,7 @@ final class MemorySaverMonitor {
             lastBusy[id] = nil; lastReason[id] = nil
         }
         for id in Array(lastNet.keys) where app.runningSessions[id] == nil { lastNet[id] = nil }
+        RemoteViewers.shared.keep(only: Set(app.runningSessions.keys))
         for (id, s) in app.runningSessions {
             // Up again: its sessions are live, no longer resting.
             if !s.stopping, !shuttingDown.contains(id) {

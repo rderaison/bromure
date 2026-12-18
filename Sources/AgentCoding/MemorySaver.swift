@@ -357,19 +357,41 @@ final class TerminalAttaches: @unchecked Sendable {
 /// `/state` polls (`X-Bromure-Viewing`): per workspace, when a client last
 /// said it had it on screen. A client's activity elsewhere — another
 /// workspace, a terminal it left attached to this one — says nothing here.
+/// Only running workspaces' ids are kept, and only while fresh: a client
+/// sending made-up ids on every poll can't grow it (CWE-401).
 final class RemoteViewers: @unchecked Sendable {
     static let shared = RemoteViewers()
     private let lock = NSLock()
     private var seen: [UUID: Date] = [:]
+    /// The running workspaces, as Memory saver's last tick saw them.
+    private var running: Set<UUID> = []
 
-    /// A poll's header value: workspace ids, comma-separated.
+    /// A poll's header value: workspace ids, comma-separated. Any other id
+    /// (never a workspace, deleted, not running) is ignored.
     func note(header: String, at now: Date = Date()) {
         let ids = header.split(separator: ",").compactMap {
             UUID(uuidString: $0.trimmingCharacters(in: .whitespaces))
         }
         guard !ids.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
-        for id in ids { seen[id] = now }
+        prune(now)
+        for id in ids where running.contains(id) { seen[id] = now }
+    }
+
+    /// Memory saver's tick: the workspaces running now. The others' entries go.
+    func keep(only ids: Set<UUID>, now: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
+        running = ids
+        prune(now)
+    }
+
+    /// Entries held now (tests).
+    var count: Int { lock.lock(); defer { lock.unlock() }; return seen.count }
+
+    /// Drops what no `watching` can count any more: not running, or older
+    /// than the freshness window. Under `lock`.
+    private func prune(_ now: Date) {
+        seen = seen.filter { running.contains($0.key) && now.timeIntervalSince($0.value) < MemorySaver.remoteViewerFresh }
     }
 
     /// A client said it shows workspace `id` within the last `seconds`.
