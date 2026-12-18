@@ -192,6 +192,11 @@ struct MemorySaverTests {
         #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-p", "-es/foo/bar/g", "gemini.log"])))
         #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-pe", "s/foo/bar/g", "gemini.log"])))
         #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-i.bak", "-lne", "print", "codex.txt"])))
+        // -l and -0 take digits only: the bundle's `e` is still the code.
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-lne", "gemini.log"])))
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-0777ne", "print", "claude.txt"])))
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-le", "gemini.log"])))
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-l012e", "gemini.log"])))
         #expect(!MemorySaver.isAgent(proc("ruby", ["ruby", "-pe", "gsub(/a/, 'b')", "claude.txt"])))
         #expect(!MemorySaver.isAgent(proc("python3", ["python3", "-Ic", "print(1)", "gemini.tar"])))
         #expect(!MemorySaver.isAgent(proc("node", ["node", "--eval=require('x')", "amp.js"])))

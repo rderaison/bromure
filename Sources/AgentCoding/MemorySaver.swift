@@ -316,11 +316,21 @@ enum MemorySaver {
         }
 
         /// The letters whose value, if any, is only the rest of the word
-        /// (`-i.bak`, `-l0`, `-F:`).
+        /// (`-i.bak`, `-F:`).
         private var attachedLetters: Set<Character> {
             switch self {
-            case .ruby: return ["0", "F", "i", "x", "W", "T", "K"]
-            case .perl: return ["0", "l", "i", "x", "C", "d", "D", "F"]
+            case .ruby: return ["F", "i", "x", "W", "T", "K"]
+            case .perl: return ["i", "x", "C", "d", "D", "F"]
+            default: return []
+            }
+        }
+
+        /// The letters whose value is only digits, the bundle going on after
+        /// them (`-lne`, `-0777ne`: the `e` is still read).
+        private var digitLetters: Set<Character> {
+            switch self {
+            case .ruby: return ["0"]
+            case .perl: return ["0", "l"]
             default: return []
             }
         }
@@ -336,6 +346,15 @@ enum MemorySaver {
                 if self == .python, c == "m" { return .module(letters.isEmpty ? nil : String(letters)) }
                 if valuedLetters.contains(c) { return .takes(letters.isEmpty ? 1 : 0) }
                 if attachedLetters.contains(c) { return .takes(0) }
+                if digitLetters.contains(c) {
+                    // Octal (`-l0`, `-0777`), or hex after `x` (`-0x1F`) —
+                    // not `e`, which in `-le` is the code.
+                    if c == "0", letters.first == "x" {
+                        letters = letters.dropFirst().drop(while: { $0.isHexDigit })
+                    } else {
+                        letters = letters.drop(while: { ("0"..."7").contains($0) })
+                    }
+                }
             }
             return .takes(0)
         }
