@@ -4548,3 +4548,22 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "メッセージは届きましたが、ファイルは届きませんでした。相手のマシンは古いBromureを使っています。もう一度送るか、削除してください。";
 "Not sent: the other machine didn't take it. Send again." = "送信されませんでした。相手のマシンが受け取りませんでした。もう一度送ってください。";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "ファイルが大きすぎて開始と一緒に送れません。サーバーが受け付けるのは最大16 MBです。ファイルの数を減らすか、小さいファイルを添付してください。";
+
+/* Coding tasks: attached files */
+"That task no longer exists." = "そのタスクはもう存在しません。";
+"The task has started — its attachments can't change any more." = "タスクは開始済みです。添付ファイルはもう変更できません。";
+"A task can carry at most %d files." = "1つのタスクに添付できるファイルは最大%d個です。";
+"A file can be at most %@." = "ファイルのサイズは最大%@です。";
+"That attachment no longer exists." = "その添付ファイルはもう存在しません。";
+"The file couldn't be saved." = "ファイルを保存できませんでした。";
+"The task couldn't be saved." = "タスクを保存できませんでした。";
+"Attached Files" = "添付ファイル";
+"Attach Files…" = "ファイルを添付…";
+"Files copied into the workspace when the task starts — the agent is told where they are." = "タスクの開始時にワークスペースへコピーされるファイルです。エージェントにはその場所が伝えられます。";
+"Drop files here to attach them." = "ここにファイルをドロップして添付します。";
+"No files attached." = "添付ファイルはありません。";
+"Remove Attachment" = "添付ファイルを削除";
+"Remove %@" = "%@を削除";
+"Not attached (a folder, unreadable, or over %@): %@" = "添付されませんでした（フォルダ、読み取り不可、または%@超）：%@";
+"Some files weren't attached" = "一部のファイルが添付されませんでした";
+"%d attached files" = "添付ファイル%d個";

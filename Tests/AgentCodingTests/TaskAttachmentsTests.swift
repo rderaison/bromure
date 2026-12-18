@@ -1,0 +1,354 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+/// Board task "A coding task must have the ability to have attached files":
+/// files attached to a task are kept on the host, listed on the card, and
+/// copied into the workspace when the task runs.
+@Suite("Coding task attachments")
+@MainActor
+struct TaskAttachmentsTests {
+
+    private func makeStore() -> (CodingTaskStore, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("task-attach-\(UUID().uuidString)", isDirectory: true)
+        return (CodingTaskStore(fileURL: dir.appendingPathComponent("tasks.json")), dir)
+    }
+
+    private func backlogTask(_ store: CodingTaskStore) -> CodingTask {
+        let t = CodingTask(title: "Implement the spec", details: "See the PDF.", profileID: UUID())
+        store.upsert(t)
+        return t
+    }
+
+    @Test("names: last path component, no control characters, no leading dots, never empty")
+    func sanitize() {
+        #expect(TaskAttachment.sanitizedName("report.pdf") == "report.pdf")
+        #expect(TaskAttachment.sanitizedName("../../etc/passwd") == "passwd")
+        #expect(TaskAttachment.sanitizedName("C:\\Users\\me\\notes.txt") == "notes.txt")
+        #expect(TaskAttachment.sanitizedName(".env") == "env")
+        #expect(TaskAttachment.sanitizedName("...") == "file")
+        #expect(TaskAttachment.sanitizedName("a\u{1b}[31mb\n.txt") == "a[31mb.txt")
+        #expect(TaskAttachment.sanitizedName("  ") == "file")
+        #expect(TaskAttachment.sanitizedName("dir/") == "file")
+        let long = String(repeating: "x", count: 500) + ".csv"
+        let cut = TaskAttachment.sanitizedName(long)
+        #expect(cut.count == 200 && cut.hasSuffix(".csv"))
+    }
+
+    @Test("add keeps the bytes on the host, the metadata on the task; remove deletes both")
+    func addRemove() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        let a = try store.addAttachment(to: t.id, name: "../spec.pdf", data: Data("pdf".utf8), isImage: false)
+        #expect(a.name == "spec.pdf" && a.size == 3)
+        #expect(store.task(t.id)?.attachments == [a])
+        let url = store.attachmentURL(taskID: t.id, attachmentID: a.id)
+        #expect(url.path.hasPrefix(dir.appendingPathComponent("task-attachments").path))
+        #expect(try Data(contentsOf: url) == Data("pdf".utf8))
+        #expect(store.droppedFiles(for: t.id) == [DroppedFile(name: "spec.pdf", data: Data("pdf".utf8), isImage: false)])
+        // Persisted: a reload sees it.
+        let reloaded = CodingTaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
+        #expect(reloaded.task(t.id)?.attachments == [a])
+
+        try store.removeAttachment(taskID: t.id, attachmentID: a.id)
+        #expect(store.task(t.id)?.attachments == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(throws: TaskAttachmentError.unknownAttachment) {
+            try store.removeAttachment(taskID: t.id, attachmentID: a.id)
+        }
+    }
+
+    @Test("limits: count, size; refused once the task has started; unknown task")
+    func limits() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        #expect(TaskAttachment.maxBytes == DroppedFile.maxBytes)
+        for i in 0..<TaskAttachment.maxCount {
+            try store.addAttachment(to: t.id, name: "f\(i).txt", data: Data([1]), isImage: false)
+        }
+        #expect(throws: TaskAttachmentError.tooMany) {
+            try store.addAttachment(to: t.id, name: "one-more.txt", data: Data([1]), isImage: false)
+        }
+        // A piece that would take a file past the cap is refused.
+        let first = try #require(store.task(t.id)?.attachments?.first)
+        store.mutate(t.id) { $0.attachments?[0].size = TaskAttachment.maxBytes }
+        #expect(throws: TaskAttachmentError.tooLarge) {
+            try store.appendAttachment(taskID: t.id, attachmentID: first.id, data: Data([1]))
+        }
+        store.mutate(t.id) { $0.stage = .inProgress }
+        #expect(throws: TaskAttachmentError.started) {
+            try store.addAttachment(to: t.id, name: "late.txt", data: Data([1]), isImage: false)
+        }
+        #expect(throws: TaskAttachmentError.started) {
+            try store.removeAttachment(taskID: t.id, attachmentID: first.id)
+        }
+        #expect(throws: TaskAttachmentError.unknownTask) {
+            try store.addAttachment(to: UUID(), name: "x", data: Data(), isImage: false)
+        }
+    }
+
+    @Test("pieces append to an attachment; its size follows")
+    func append() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        let a = try store.addAttachment(to: t.id, name: "log.txt", data: Data("abc".utf8), isImage: false)
+        let b = try store.appendAttachment(taskID: t.id, attachmentID: a.id, data: Data("def".utf8))
+        #expect(b.size == 6 && store.task(t.id)?.attachments?.first?.size == 6)
+        #expect(try Data(contentsOf: store.attachmentURL(taskID: t.id, attachmentID: a.id)) == Data("abcdef".utf8))
+    }
+
+    @Test("deleting the task deletes its files")
+    func deleteWithTask() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        try store.addAttachment(to: t.id, name: "a.txt", data: Data([1, 2]), isImage: false)
+        #expect(FileManager.default.fileExists(atPath: store.attachmentsFolder(t.id).path))
+        store.remove(t.id)
+        #expect(!FileManager.default.fileExists(atPath: store.attachmentsFolder(t.id).path))
+    }
+
+    @Test("an upsert never changes attachments: a stale editor copy or a client's echo")
+    func upsertKeepsAttachments() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)          // the editor's copy, from before the file
+        let a = try store.addAttachment(to: t.id, name: "a.txt", data: Data([1]), isImage: false)
+        var edited = t
+        edited.title = "Renamed"
+        store.upsert(edited)
+        #expect(store.task(t.id)?.attachments == [a] && store.task(t.id)?.title == "Renamed")
+        // A new task can't arrive with metadata for files that aren't here.
+        var forged = CodingTask(title: "New", profileID: UUID())
+        forged.attachments = [TaskAttachment(name: "ghost", size: 9, isImage: false)]
+        store.upsert(forged)
+        #expect(store.task(forged.id)?.attachments == nil)
+    }
+
+    @Test("the editor's save: the task, files removed, files added; refusals said")
+    func editorSave() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = CodingTask(title: "New", profileID: UUID())
+        #expect(store.save(t, adding: [DroppedFile(name: "a.txt", data: Data([1]), isImage: false)],
+                           removing: []) == nil)
+        let a = try #require(store.task(t.id)?.attachments?.first)
+        #expect(store.save(t, adding: [DroppedFile(name: "b.png", data: Data([2]), isImage: true)],
+                           removing: [a.id]) == nil)
+        #expect(store.task(t.id)?.attachments?.map(\.name) == ["b.png"])
+        var started = t
+        started.stage = .inProgress
+        store.upsert(started)
+        let why = store.save(started, adding: [DroppedFile(name: "c.txt", data: Data([3]), isImage: false)], removing: [])
+        #expect(why?.contains("c.txt") == true)
+    }
+
+    private static func decode(_ doc: [String: Any]) -> CodingTask? {
+        guard let data = try? JSONSerialization.data(withJSONObject: doc) else { return nil }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return try? dec.decode(CodingTask.self, from: data)
+    }
+
+    private static func doc(_ t: CodingTask) -> [String: Any] {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        let data = try! enc.encode(t)
+        return try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+    }
+
+    @Test("POST /tasks doc: files with bytes are attached, echoed metadata ignored, bad data refused")
+    func upsertDoc() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = CodingTask(title: "From a client", profileID: UUID())
+        var d = Self.doc(t)
+        d["attachments"] = [["name": "notes.md", "data": Data("# hi".utf8).base64EncodedString(), "isImage": false]]
+        guard case .success(let saved) = store.upsert(doc: d, decode: Self.decode) else {
+            Issue.record("refused"); return
+        }
+        #expect(saved.attachments?.map(\.name) == ["notes.md"])
+        // The client's next save echoes the metadata back: nothing changes.
+        var again = Self.doc(saved)
+        again["title"] = "Renamed"
+        guard case .success(let resaved) = store.upsert(doc: again, decode: Self.decode) else {
+            Issue.record("refused"); return
+        }
+        #expect(resaved.attachments == saved.attachments && resaved.title == "Renamed")
+        var bad = Self.doc(t)
+        bad["attachments"] = [["name": "x", "data": "%%%not base64"]]
+        #expect(throws: Never.self) { _ = store.upsert(doc: bad, decode: Self.decode) }
+        if case .success = store.upsert(doc: bad, decode: Self.decode) { Issue.record("bad base64 taken") }
+        #expect(store.task(t.id)?.attachments?.count == 1)
+    }
+
+    @Test("/tasks/<id>/attachments verbs: add, append, remove; started tasks refuse")
+    func commands() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        #expect(store.attachmentCommand(t.id, action: "start", body: [:]) == nil)
+        let added = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "name": "big.bin", "data": Data([1, 2]).base64EncodedString(), "isImage": false]))
+        let a = try #require(added["attachment"] as? [String: Any])
+        let aid = try #require(a["id"] as? String)
+        #expect(a["name"] as? String == "big.bin" && a["size"] as? Int == 2)
+        let more = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "append": aid, "data": Data([3]).base64EncodedString()]))
+        #expect((more["attachment"] as? [String: Any])?["size"] as? Int == 3)
+        #expect(store.attachmentCommand(t.id, action: "attachments", body: ["name": "x"])?["error"] != nil)
+        #expect(store.attachmentCommand(t.id, action: "attachments/not-a-uuid", body: [:])?["error"] != nil)
+        let removed = try #require(store.attachmentCommand(t.id, action: "attachments/\(aid)", body: [:]))
+        #expect(removed["ok"] as? Bool == true && (removed["attachments"] as? [Any])?.isEmpty == true)
+        store.mutate(t.id) { $0.stage = .testing }
+        let late = store.attachmentCommand(t.id, action: "attachments", body: [
+            "name": "late", "data": Data([1]).base64EncodedString()])
+        #expect(late?["error"] as? String == TaskAttachmentError.started.message)
+    }
+
+    @Test("the run's brief lists where the files are, after the description")
+    func prompt() {
+        let task = CodingTask(title: "Fix it", details: "Details here.", profileID: UUID())
+        let p = CodingTaskEngine.prompt(for: task, attached: ["/home/ubuntu/.bromure/drops/0_x_log.txt"],
+                                        notAttached: ["gone.bin"])
+        #expect(p.contains("Attached files (copied onto your machine for this task):\n- /home/ubuntu/.bromure/drops/0_x_log.txt"))
+        #expect(p.contains("couldn't be copied onto your machine: gone.bin"))
+        #expect(p.range(of: "Details here.")!.lowerBound < p.range(of: "Attached files")!.lowerBound)
+        #expect(p.range(of: "Attached files")!.lowerBound < p.range(of: "Operating notes")!.lowerBound)
+        #expect(!CodingTaskEngine.prompt(for: task).contains("Attached files"))
+        #expect(CodingTask.attachedFilesSection([]) == nil)
+        // The launch hands the brief to the guest's worktree run.
+        let args = CodingTaskEngine.launchArgs(guestPath: "~/r", slug: "s", task: task, brief: p)
+        #expect(args == ["~/r", "s", "Fix it", task.tool.rawValue, p, "task"])
+    }
+
+    @Test("staging copies files into the drop folder and says which didn't land")
+    func stage() async {
+        var writes: [String] = []
+        let staged = await AgentSessionEngine.stage([
+            DroppedFile(name: "a.txt", data: Data("a".utf8), isImage: false),
+            DroppedFile(name: "b.txt", data: Data("b".utf8), isImage: false),
+        ]) { op, _ in
+            if op["op"] as? String == "write", let path = op["path"] as? String {
+                if path.hasSuffix("b.txt") { throw GuestExecError.connectionFailed }
+                writes.append(path)
+            }
+            return [:]
+        }
+        #expect(staged.paths.count == 1 && staged.paths[0].hasPrefix(GuestDrop.baseDir + "/0_"))
+        #expect(staged.paths[0].hasSuffix("_a.txt") && writes == staged.paths)
+        #expect(staged.failed == ["b.txt"])
+    }
+
+    @Test("a fat client uploads a file in pieces that fit the host's request cap")
+    func chunks() {
+        #expect(RemoteHostController.attachmentChunks(0) == [0..<0])
+        #expect(RemoteHostController.attachmentChunks(10, chunk: 4) == [0..<4, 4..<8, 8..<10])
+        // A piece's base64 stays under the 16 MB request body.
+        #expect(DroppedFile.encodedLength(RemoteHostController.attachmentChunk) < 12 * 1024 * 1024)
+    }
+
+    /// One request over the control socket: status and JSON body.
+    nonisolated private static func call(_ socketPath: String, _ method: String, _ path: String,
+                                         _ body: [String: Any]? = nil) throws -> (Int, [String: Any]) {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            socketPath.utf8CString.withUnsafeBytes { raw.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0.prefix(raw.count))) }
+        }
+        let ok = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        try #require(ok == 0)
+        let json = try body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
+        let head = "\(method) \(path) HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: \(json.count)\r\nConnection: close\r\n\r\n"
+        let req = Data(head.utf8) + json
+        _ = req.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        var reply = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(fd, &buf, buf.count)
+            if n <= 0 { break }
+            reply.append(contentsOf: buf[0..<n])
+        }
+        let text = String(decoding: reply, as: UTF8.self)
+        let status = Int(text.split(separator: " ").dropFirst().first ?? "") ?? 0
+        let bodyText = text.range(of: "\r\n\r\n").map { String(text[$0.upperBound...]) } ?? ""
+        let obj = (try? JSONSerialization.jsonObject(with: Data(bodyText.utf8))) as? [String: Any] ?? [:]
+        return (status, obj)
+    }
+
+    @Test("over the API: create with a file, add one, take one off (DELETE), the list in GET /tasks")
+    func apiRoundTrip() async throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sock = NSTemporaryDirectory() + "ta-\(UUID().uuidString.prefix(6)).sock"
+        let server = ACAutomationServer(unixSocketPath: sock)
+        // As the app wires them (ACAppDelegate.wireAutomationCallbacks).
+        server.onUpsertTask = { doc in
+            MainActor.assumeIsolated {
+                if case .success = store.upsert(doc: doc, decode: Self.decode) { return true }
+                return false
+            }
+        }
+        server.onTaskCommand = { id, action, body in
+            MainActor.assumeIsolated {
+                store.attachmentCommand(id, action: action, body: body) ?? ["error": "unknown action"]
+            }
+        }
+        server.onListTasks = {
+            MainActor.assumeIsolated { ["tasks": store.tasks.map(Self.doc)] }
+        }
+        server.start()
+        defer { server.stop(); unlink(sock) }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let t = CodingTask(title: "Over the API", profileID: UUID())
+        var d = Self.doc(t)
+        d["attachments"] = [["name": "a.txt", "data": Data("a".utf8).base64EncodedString(), "isImage": false]]
+        let created = try await Task.detached { try Self.call(sock, "POST", "/tasks", d) }.value
+        #expect(created.0 == 200 && created.1["ok"] as? Bool == true)
+
+        let base = "/tasks/\(t.id.uuidString)/attachments"
+        let added = try await Task.detached {
+            try Self.call(sock, "POST", base, ["name": "shot.png", "data": Data([9, 9]).base64EncodedString(), "isImage": true])
+        }.value
+        #expect(added.0 == 200)
+        let list = try #require(added.1["attachments"] as? [[String: Any]])
+        #expect(list.map { $0["name"] as? String } == ["a.txt", "shot.png"])
+        let first = try #require(list.first?["id"] as? String)
+
+        let listed = try await Task.detached { try Self.call(sock, "GET", "/tasks") }.value
+        let tasks = try #require(listed.1["tasks"] as? [[String: Any]])
+        let meta = try #require(tasks.first?["attachments"] as? [[String: Any]])
+        #expect(meta.count == 2 && meta.allSatisfy { $0["data"] == nil && $0["size"] != nil })
+
+        let removed = try await Task.detached { try Self.call(sock, "DELETE", base + "/" + first) }.value
+        #expect(removed.0 == 200 && (removed.1["attachments"] as? [[String: Any]])?.count == 1)
+        #expect(store.task(t.id) != nil)    // the DELETE took the file off, not the task
+        #expect(store.task(t.id)?.attachments?.map(\.name) == ["shot.png"])
+
+        store.mutate(t.id) { $0.stage = .inProgress }
+        let late = try await Task.detached {
+            try Self.call(sock, "POST", base, ["name": "late", "data": Data([1]).base64EncodedString()])
+        }.value
+        #expect(late.0 == 400 && late.1["error"] as? String == TaskAttachmentError.started.message)
+    }
+
+    @Test("an older tasks.json (no attachments key) still loads")
+    func backCompat() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        var d = Self.doc(t)
+        d.removeValue(forKey: "attachments")
+        #expect(Self.decode(d)?.attachments == nil)
+        #expect(Self.decode(d)?.id == t.id)
+    }
+}

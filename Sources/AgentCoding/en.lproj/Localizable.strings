@@ -4582,3 +4582,22 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them.";
 "Not sent: the other machine didn't take it. Send again." = "Not sent: the other machine didn't take it. Send again.";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files.";
+
+/* Coding tasks: attached files */
+"That task no longer exists." = "That task no longer exists.";
+"The task has started — its attachments can't change any more." = "The task has started — its attachments can't change any more.";
+"A task can carry at most %d files." = "A task can carry at most %d files.";
+"A file can be at most %@." = "A file can be at most %@.";
+"That attachment no longer exists." = "That attachment no longer exists.";
+"The file couldn't be saved." = "The file couldn't be saved.";
+"The task couldn't be saved." = "The task couldn't be saved.";
+"Attached Files" = "Attached Files";
+"Attach Files…" = "Attach Files…";
+"Files copied into the workspace when the task starts — the agent is told where they are." = "Files copied into the workspace when the task starts — the agent is told where they are.";
+"Drop files here to attach them." = "Drop files here to attach them.";
+"No files attached." = "No files attached.";
+"Remove Attachment" = "Remove Attachment";
+"Remove %@" = "Remove %@";
+"Not attached (a folder, unreadable, or over %@): %@" = "Not attached (a folder, unreadable, or over %@): %@";
+"Some files weren't attached" = "Some files weren't attached";
+"%d attached files" = "%d attached files";

@@ -662,27 +662,53 @@ final class DelegationEngine {
     /// room's Switchboard. Same record and notice as an agent's request; the
     /// replies come back through `onBoardMessage`. Scanned like any text
     /// crossing to an agent.
-    func requestFromBoard(to peerID: UUID, title: String, text: String) async throws -> Delegation {
+    ///
+    /// `attachments`: the task's attached files, copied into the peer's
+    /// inbox for this request (~/.bromure/inbox/<id>/<name>) before it hears
+    /// of it; `withFiles` writes the brief knowing their paths there (nil:
+    /// `text`, with the list appended).
+    func requestFromBoard(to peerID: UUID, title: String, text: String,
+                          attachments: [DroppedFile] = [],
+                          withFiles: (([String]) -> String)? = nil) async throws -> Delegation {
         guard let peer = sessions.session(peerID), !peer.isDeleted else {
             throw DelegationRefusal("That session no longer exists.")
         }
         guard !sessions.isOrphan(peer) else {
             throw DelegationRefusal("That session's workspace was deleted.")
         }
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard attachments.count <= Self.transferMaxFiles else {
+            throw DelegationRefusal("At most \(Self.transferMaxFiles) files per message — send a folder, or an archive.")
+        }
+        let id = UUID()
+        // Where the files will be: known before they're copied, so the brief
+        // that names them is scanned before anything lands.
+        let inbox = "\(Self.inboxBase)/\(DelegationNotice.shortID(id))"
+        let paths = Self.attachmentNames(attachments.map(\.name)).map { inbox + "/" + $0 }
+        var text = text
+        if !attachments.isEmpty {
+            text = withFiles?(paths)
+                ?? text + "\n\n" + (CodingTask.attachedFilesSection(paths) ?? "")
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw DelegationRefusal("Nothing to ask.") }
         if let snippet = await scan(text) {
             audit(peer.profileID, auditData(title: title, kind: .brief, from: .user, to: .child,
                                             text: text, blocked: snippet))
             throw DelegationRefusal("The task was withheld: it reads like a prompt injection (“\(DelegationNotice.oneLine(snippet, max: 120))”). Reword the brief.")
         }
+        var landed: [String] = []
+        if !attachments.isEmpty {
+            landed = try await landBoardAttachments(attachments, in: inbox, profileID: peer.profileID)
+        }
         var d = Delegation(profileID: peer.profileID, parentSessionID: Self.boardSessionID,
                            childSessionID: peer.id,
                            title: DelegationNotice.oneLine(title, max: 60), brief: text, kind: .request)
+        d.id = id
         d.parentLabel = Self.boardLabel
         d.childLabel = label(peer)
         d.status = .working
-        let m = DelegationMessage(kind: .brief, from: .user, to: .child, text: text)
+        let m = DelegationMessage(kind: .brief, from: .user, to: .child, text: text,
+                                  files: landed.isEmpty ? nil : landed)
         d.messages = [m]
         store.upsert(d)
         audit(peer.profileID, auditData(title: d.title, kind: .brief, from: .user, to: .child, text: text))
@@ -1515,6 +1541,25 @@ final class DelegationEngine {
             // None of a half-landed answer stays: the agent is never told of it.
             _ = try? await guestExec(profileID: recipient.profileID, command: "rm -rf \(Self.q(dest))", timeout: 30)
             throw error
+        }
+    }
+
+    /// A board task's files into the peer's inbox for its request: the
+    /// workspace started if it's off; nothing of a copy that fails stays.
+    private func landBoardAttachments(_ files: [DroppedFile], in dest: String, profileID: UUID) async throws -> [String] {
+        guard delegate != nil || sessions.host(for: profileID) != nil else {
+            throw DelegationRefusal("Files can't travel without the machines.")
+        }
+        guard await ensureUp(profileID, quietly: true) else {
+            throw DelegationRefusal("The agent's workspace didn't start in time.")
+        }
+        do {
+            _ = try await guestExec(profileID: profileID, command: "mkdir -p \(Self.q(dest))", timeout: 15)
+            return try await landAttachments(files, in: dest, profileID: profileID)
+        } catch {
+            _ = try? await guestExec(profileID: profileID, command: "rm -rf \(Self.q(dest))", timeout: 30)
+            if let r = error as? DelegationRefusal { throw r }
+            throw DelegationRefusal("Couldn't copy the task's files to the agent's machine: \(error.localizedDescription)")
         }
     }
 

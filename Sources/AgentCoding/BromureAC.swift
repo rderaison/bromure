@@ -6806,14 +6806,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         server.onUpsertTask = { [weak self] doc in
             MainActor.assumeIsolated {
-                guard let self,
-                      let data = try? JSONSerialization.data(withJSONObject: doc)
-                else { return false }
-                let dec = JSONDecoder()
-                dec.dateDecodingStrategy = .iso8601
-                guard let task = try? dec.decode(CodingTask.self, from: data) else { return false }
-                self.codingTaskStore.upsert(task)
-                return true
+                guard let self else { return false }
+                // Files to attach ride the doc's `attachments` (with bytes).
+                let saved = self.codingTaskStore.upsert(doc: doc) { doc in
+                    guard let data = try? JSONSerialization.data(withJSONObject: doc) else { return nil }
+                    let dec = JSONDecoder()
+                    dec.dateDecodingStrategy = .iso8601
+                    return try? dec.decode(CodingTask.self, from: data)
+                }
+                if case .failure(let e) = saved { BACDebug.log("tasks", "POST /tasks refused: \(e.message)") }
+                if case .success = saved { return true }
+                return false
             }
         }
         // Fat-client relay: a user turn / structured answers / an interrupt
@@ -6870,6 +6873,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             MainActor.assumeIsolated {
                 guard let self else { return ["error": "no app"] }
                 guard self.codingTaskStore.task(id) != nil else { return ["error": "unknown task"] }
+                // attachments, attachments/<aid>: add / remove a file.
+                if let r = self.codingTaskStore.attachmentCommand(id, action: action, body: body) { return r }
                 switch action {
                 case "start":
                     self.codingTaskEngine.start(id)

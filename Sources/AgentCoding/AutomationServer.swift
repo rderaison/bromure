@@ -1277,9 +1277,12 @@ final class ACAutomationServer {
             let r = DispatchQueue.main.sync { self.onRemoteRemoveKey?(sel) ?? ["error": "unavailable"] }
             sendResponse(fd: fd, status: r["error"] == nil ? 200 : 400, body: r)
 
-        // Coding board: GET /tasks lists, POST /tasks upserts a task doc,
+        // Coding board: GET /tasks lists, POST /tasks upserts a task doc
+        // (with `attachments` to add: [{name, data, isImage}]),
         // POST /tasks/{id}/{start|send-back|merge|to-testing|comment} and
-        // DELETE /tasks/{id} drive one task. CLI/E2E/fat-client surface.
+        // DELETE /tasks/{id} drive one task; POST /tasks/{id}/attachments
+        // adds a file, DELETE /tasks/{id}/attachments/{aid} removes one.
+        // CLI/E2E/fat-client surface.
         case ("GET", "/tasks"):
             guard debugEnabled || isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
             let list = DispatchQueue.main.sync { self.onListTasks?() ?? ["tasks": []] }
@@ -1323,7 +1326,11 @@ final class ACAutomationServer {
                 .flatMap(UUID.init(uuidString:)) else {
                 sendResponse(fd: fd, status: 400, body: ["error": "Bad task id"]); return
             }
-            let action = m == "DELETE" ? "delete" : (parts.count > 1 ? parts[1] : "")
+            // DELETE /tasks/{id} deletes the task; DELETE
+            // /tasks/{id}/attachments/{aid} takes a file off it.
+            let action = m == "DELETE"
+                ? (parts.count > 1 && parts[1].hasPrefix("attachments/") ? parts[1] : "delete")
+                : (parts.count > 1 ? parts[1] : "")
             if action == "answer", let answer = onTaskAnswer {
                 sendResponse(fd: fd, status: 200, body: Self.awaitTaskAnswer(answer, id: id, body: bodyJSON))
                 return

@@ -3330,6 +3330,70 @@ final class RemoteHostController {
         send("POST", "/tasks", body: doc)
     }
 
+    /// Raw bytes per attachment request: base64 of a chunk stays well under
+    /// the host's 16 MB request body (a bigger file goes up in pieces).
+    nonisolated static let attachmentChunk = 6 * 1024 * 1024
+
+    /// The pieces a file goes up in (`attachmentChunk` each; one, empty,
+    /// for an empty file).
+    nonisolated static func attachmentChunks(_ count: Int, chunk: Int = attachmentChunk) -> [Range<Int>] {
+        guard count > 0 else { return [0..<0] }
+        return stride(from: 0, to: count, by: chunk).map { $0..<min($0 + chunk, count) }
+    }
+
+    /// Save a task with its attachment changes: the task first (the host must
+    /// know it before its files), then the files taken off, then the new
+    /// ones — each in pieces (`POST /tasks/<id>/attachments`, then
+    /// `{append}`). nil when everything went; else why not (what went
+    /// before stays).
+    func saveTask(_ task: CodingTask, adding files: [DroppedFile], removing: [UUID]) async -> String? {
+        guard let doc = ACAppDelegate.codableToDict(task) else {
+            return NSLocalizedString("The task couldn't be saved.", comment: "task attachments: fat client")
+        }
+        let host = self.host
+        let token = beginOutgoing()
+        defer { endOutgoing(token); pollOnce() }
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            let client = RemoteTransport.bulkClient(for: host)
+            func failure(_ r: (status: Int, json: [String: Any])) -> String {
+                (r.json["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? String(format: NSLocalizedString("The host refused it (HTTP %d).", comment: "fat client: landing failed"), r.status)
+            }
+            do {
+                let saved = try client.request("POST", "/tasks", body: doc)
+                guard saved.status == 200 else { return failure((saved.status, saved.json)) }
+                let base = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/attachments"
+                for aid in removing {
+                    let r = try client.request("DELETE", base + "/" + ControlClient.encodeSegment(aid.uuidString))
+                    guard r.status == 200 else { return failure((r.status, r.json)) }
+                }
+                for f in files where f.folder == nil && !f.packedFolder {
+                    guard f.data.count <= TaskAttachment.maxBytes else {
+                        return TaskAttachmentError.tooLarge.message
+                    }
+                    var attachmentID: String?
+                    for piece in Self.attachmentChunks(f.data.count) {
+                        var body: [String: Any] = ["data": f.data.subdata(in: piece).base64EncodedString()]
+                        if let attachmentID {
+                            body["append"] = attachmentID
+                        } else {
+                            body["name"] = f.name
+                            body["isImage"] = f.isImage
+                        }
+                        let r = try client.request("POST", base, body: body, recvTimeoutSeconds: 120)
+                        guard r.status == 200 else { return failure((r.status, r.json)) }
+                        attachmentID = attachmentID
+                            ?? ((r.json["attachment"] as? [String: Any])?["id"] as? String)
+                        guard attachmentID != nil else { return failure((r.status, r.json)) }
+                    }
+                }
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }.value
+    }
+
     /// Fetch a run's archived transcript from the host, over the tunnel.
     /// nil = none captured (or transport failure) — the run window shows the
     /// outcome view instead.
@@ -6208,6 +6272,10 @@ final class RemoteHostWindow: NSWindow {
                     reorder: { c.taskCommand($0, "rank", body: ["rank": $1]) },
                     delete: { c.deleteTask($0) },
                     save: { c.upsertTask($0) },
+                    saveWithAttachments: { task, add, remove, done in
+                        // The task, then its files, in pieces, over the tunnel.
+                        Task { @MainActor in done(await c.saveTask(task, adding: add, removing: remove)) }
+                    },
                     validate: { task in
                         c.upsertTask(task)
                         c.taskCommand(task.id, "validate")

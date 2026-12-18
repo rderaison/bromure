@@ -37,6 +37,12 @@ Everything on this page works identically from a remote [rich client](14-remote-
 
 A new task starts on the workspace and folder you used last.
 
+### Attached files
+
+**Attach Files…** in the editor (or dropping files on its **Attached Files** box) adds files to the task — a spec, a screenshot, a log. Each shows its name and size, with **✕** to take it off; a Backlog card with files shows a paperclip and their count. Up to 20 files of up to 512 MB each; folders are not attached (zip them first). The files are kept on the Mac running the board, not in the task's text.
+
+When the task runs, its files go with it: a new agent finds them copied into its machine (`~/.bromure/drops/`), and a session, room or the Switchboard finds them in its inbox (`~/.bromure/inbox/<id>/`). Either way the brief lists their paths. Every run copies them again, so a retry or a restart has them too; they are deleted with the task. Once a task has started, its attachments can no longer change.
+
 A task in the Backlog offers two buttons:
 
 - **Start** sends the task to In Progress: a new agent does the whole thing autonomously in a fresh worktree and hands you the diff in Review. (It is unavailable while the task is being planned.)
@@ -142,7 +148,9 @@ The whole board is mirrored on the app's control socket for [rich clients](14-re
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /tasks` | List every task. |
-| `POST /tasks` | Create or update (upsert) a task document. |
+| `POST /tasks` | Create or update (upsert) a task document. `attachments: [{name, data, isImage}]` (`data` in base64) attaches files; attachment metadata sent back without `data` is ignored. |
+| `POST /tasks/<id>/attachments` | Attach a file to a task not yet started: `{name, data, isImage}`, or `{append: <attachment id>, data}` to upload a large file in pieces (a request body is at most 16 MB). Returns the `attachment` and the task's `attachments`. |
+| `DELETE /tasks/<id>/attachments/<attachment id>` | Take a file off a task not yet started. |
 | `POST /tasks/<id>/start` | Start it (worktree + agent). The checks run first: the task stays in its column with `startingAt` set, then moves to `inProgress` — or keeps its column with `lastError` set when it can't start. |
 | `POST /tasks/<id>/plan` | Launch the planning session. |
 | `POST /tasks/<id>/comment` | Add a review comment (`text`, optional `file` and `line`). |

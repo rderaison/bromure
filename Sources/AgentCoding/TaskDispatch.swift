@@ -211,12 +211,18 @@ final class TaskDispatcher {
             // Pull request at delivery is an explicit opt-in (the board's
             // toggle); by default the work comes back for review and lands
             // the way the task's finish preference says once approved.
-            let text = Self.brief(for: task, slug: slug, viaRoom: assignment.kind == .room,
-                                  viaSwitchboard: assignment.kind == .switchboard,
-                                  pullRequest: TaskAssignment.finishWithPullRequest)
+            let brief = { (files: [String]) in
+                Self.brief(for: task, slug: slug, viaRoom: assignment.kind == .room,
+                           viaSwitchboard: assignment.kind == .switchboard,
+                           pullRequest: TaskAssignment.finishWithPullRequest, attachedPaths: files)
+            }
+            // The task's attached files land in the assignee's inbox with the
+            // request (every hand-over copies them again: a retry finds them).
+            let files = store.droppedFiles(for: taskID)
             do {
                 let d = try await delegate.delegationEngine.requestFromBoard(
-                    to: target, title: task.title, text: text)
+                    to: target, title: task.title, text: brief([]),
+                    attachments: files, withFiles: brief)
                 store.mutate(taskID) { $0.delegationID = d.id }
                 BACDebug.log("tasks", "“\(task.title)” handed to \(assignment.label)")
             } catch {
@@ -226,9 +232,12 @@ final class TaskDispatcher {
     }
 
     /// The request text: the task, and how to do it so the board can review.
+    /// `attachedPaths`: where the task's attached files are on the
+    /// assignee's machine (its inbox), listed after the description.
     nonisolated static func brief(for task: CodingTask, slug: String, viaRoom: Bool,
                                   viaSwitchboard: Bool = false,
-                                  pullRequest: Bool = false) -> String {
+                                  pullRequest: Bool = false,
+                                  attachedPaths: [String] = []) -> String {
         let branch = "wt/\(slug)"
         var s = ""
         if viaSwitchboard {
@@ -256,6 +265,13 @@ final class TaskDispatcher {
         s += "Coding task from the Bromure board: \(task.title)\n\n"
         let details = task.details.trimmingCharacters(in: .whitespacesAndNewlines)
         if !details.isEmpty { s += details + "\n\n" }
+        if let files = CodingTask.attachedFilesSection(attachedPaths) {
+            s += files + "\n"
+            if viaRoom || viaSwitchboard {
+                s += "(Pass these files on with the task: give their paths to `request`'s files.)\n"
+            }
+            s += "\n"
+        }
         s += """
         ## How to work on it
         - Do the work in a NEW git worktree so your current checkout stays as it is. In the repository this task \

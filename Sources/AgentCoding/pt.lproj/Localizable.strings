@@ -4548,3 +4548,22 @@
 "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "A mensagem foi enviada, os arquivos não: a outra máquina usa uma versão mais antiga do Bromure. Envie-os novamente ou remova-os.";
 "Not sent: the other machine didn't take it. Send again." = "Não enviado: a outra máquina não o aceitou. Envie novamente.";
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "Os arquivos são grandes demais para enviar com o início: o servidor aceita no máximo 16 MB. Anexe menos arquivos ou arquivos menores.";
+
+/* Coding tasks: attached files */
+"That task no longer exists." = "Essa tarefa já não existe.";
+"The task has started — its attachments can't change any more." = "A tarefa já começou — os seus anexos já não podem mudar.";
+"A task can carry at most %d files." = "Uma tarefa pode ter no máximo %d arquivos.";
+"A file can be at most %@." = "Um arquivo pode ter no máximo %@.";
+"That attachment no longer exists." = "Esse anexo já não existe.";
+"The file couldn't be saved." = "Não foi possível salvar o arquivo.";
+"The task couldn't be saved." = "Não foi possível salvar a tarefa.";
+"Attached Files" = "Arquivos anexados";
+"Attach Files…" = "Anexar arquivos…";
+"Files copied into the workspace when the task starts — the agent is told where they are." = "Arquivos copiados para o espaço de trabalho quando a tarefa começa — o agente é informado de onde estão.";
+"Drop files here to attach them." = "Solte arquivos aqui para anexá-los.";
+"No files attached." = "Nenhum arquivo anexado.";
+"Remove Attachment" = "Remover anexo";
+"Remove %@" = "Remover %@";
+"Not attached (a folder, unreadable, or over %@): %@" = "Não anexados (uma pasta, ilegíveis ou com mais de %@): %@";
+"Some files weren't attached" = "Alguns arquivos não foram anexados";
+"%d attached files" = "%d arquivos anexados";

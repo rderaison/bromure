@@ -3801,6 +3801,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                     save: { [weak self] task in
                         self?.acDelegate?.codingTaskStore.upsert(task)
                     },
+                    saveWithAttachments: { [weak self] task, add, remove, done in
+                        done(self?.acDelegate?.codingTaskStore.save(task, adding: add, removing: remove))
+                    },
                     validate: { [weak self] task in
                         // Persist the draft first so the result has a home.
                         self?.acDelegate?.codingTaskStore.upsert(task)

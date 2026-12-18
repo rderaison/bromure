@@ -31,7 +31,9 @@ extension Daemon {
         case (let m, let p) where p.hasPrefix("/tasks/"):
             let parts = p.dropFirst("/tasks/".count).split(separator: "/", maxSplits: 1).map(String.init)
             guard let id = parts.first.map(Self.segment).flatMap(UUID.init(uuidString:)) else { return .error(400, "Bad task id") }
-            let action = m == "DELETE" ? "delete" : (parts.count > 1 ? parts[1] : "")
+            let action = m == "DELETE"
+                ? (parts.count > 1 && parts[1].hasPrefix("attachments/") ? parts[1] : "delete")
+                : (parts.count > 1 ? parts[1] : "")
             if action == "answer" { return await taskAnswer(id, doc) }
             if action == "plan-cmd" {
                 // Answered once the command was written to the driver.
@@ -159,9 +161,11 @@ extension SessionStores {
 
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onUpsertTask h=92a11244437cb76e @9936e30c
     func upsertTask(_ doc: [String: Any]) -> Bool {
-        guard let task = Self.decode(CodingTask.self, doc) else { return false }
-        codingTasks.upsert(task)
-        return true
+        // Files to attach ride the doc's `attachments` (with bytes).
+        let saved = codingTasks.upsert(doc: doc) { Self.decode(CodingTask.self, $0) }
+        if case .failure(let e) = saved { BACDebug.log("tasks", "POST /tasks refused: \(e.message)") }
+        if case .success = saved { return true }
+        return false
     }
 
     /// One coding-board verb on one task (`POST /tasks/<id>/<action>`,
@@ -172,6 +176,8 @@ extension SessionStores {
     func taskCommand(_ id: UUID, _ action: String, _ body: [String: Any]) -> [String: Any] {
         guard let engine = codingTaskEngine else { return ["error": "no task engine"] }
         guard codingTasks.task(id) != nil else { return ["error": "unknown task"] }
+        // attachments, attachments/<aid>: add / remove a file.
+        if let r = codingTasks.attachmentCommand(id, action: action, body: body) { return r }
         switch action {
         case "start":
             engine.start(id)
