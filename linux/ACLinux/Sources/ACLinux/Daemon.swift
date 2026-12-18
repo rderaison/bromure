@@ -1772,7 +1772,7 @@ public actor Daemon {
     /// the bytes are pumped both ways unchanged (the frames are between the
     /// CLI and agentd's pty) until either side closes, but for the consent
     /// prompts a terminal gate shows the user in between (ConsentPump).
-    // @port ACAutomationServer.handleInteractiveExec(clientFD: Int32, profileID: String, bodyJSON: [String:Any]) h=79eb009cb0548805 @79fc5482
+    // @port ACAutomationServer.handleInteractiveExec(clientFD: Int32, profileID: String, bodyJSON: [String:Any]) h=5bf95c5f9b15848f @ace6fa2aa
     func interactiveExec(_ rec: VMRecord, _ body: JSONValue) async -> ControlResponse {
         guard let l = live[rec.id], rec.state == .running else {
             let s = rec.state == .stopped ? "off" : rec.state.rawValue
@@ -1808,7 +1808,10 @@ public actor Daemon {
             "[consent] interactive attach pid=\(attachKey.prefix(8)) guiConsent=\(guiConsent) → \(guiConsent ? "no terminal gate (fat client)" : "terminal consent gate")\n".utf8))
         let shell = l.shell
         return .streaming { client in
-            // Memory saver: typing in the terminal (onInput below).
+            // Memory saver: typing in the terminal (onInput below); an SSH/CLI
+            // attach keeps the workspace up while it lasts.
+            if !guiConsent { TerminalAttaches.shared.attached(attachKey) }
+            defer { if !guiConsent { TerminalAttaches.shared.detached(attachKey) } }
             let gate = guiConsent ? nil : ACAutomationServer.PumpConsentGate()
             if let gate { ACAutomationServer.registerGate(gate, for: attachKey) }
             defer { if let gate { ACAutomationServer.unregisterGate(gate, for: attachKey) } }

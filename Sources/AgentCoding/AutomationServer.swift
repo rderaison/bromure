@@ -2467,9 +2467,13 @@ final class ACAutomationServer {
         // terminal, where consent prompts go to a tmux popup instead of an
         // NSAlert nobody would see.
         let guiConsent = bodyJSON["guiConsent"] as? Bool ?? false
-        // Memory saver: a terminal attached to the workspace, and its typing.
+        // Memory saver: typing in any terminal; an SSH/CLI one keeps the
+        // workspace up for as long as it is attached (a GUI one counts by
+        // being on screen).
         let viewerKey = (DispatchQueue.main.sync { self.onResolveProfileID?(profileID) }) ?? profileID
         let onInput = { TerminalAttaches.shared.typed(viewerKey) }
+        if !guiConsent { TerminalAttaches.shared.attached(viewerKey) }
+        defer { if !guiConsent { TerminalAttaches.shared.detached(viewerKey) } }
         let gateNote = guiConsent ? "no tmux gate (NSAlert/fat-client)" : "tmux consent gate"
         FileHandle.standardError.write(Data(
             "[consent] interactive attach pid=\(profileID.prefix(8)) guiConsent=\(guiConsent) → \(gateNote)\n".utf8))

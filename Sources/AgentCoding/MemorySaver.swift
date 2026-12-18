@@ -6,7 +6,8 @@ import Foundation
 // in it for `idleAfter`, and booted again by the next message (its agents
 // resume their conversations) or window. Busy, any one of:
 //   • a window shows it — here, or a fat client's (Mac or iPad), as the client
-//     reports it; someone typed in one of its terminals;
+//     reports it; someone typed in one of its terminals; a terminal is
+//     attached over SSH or the CLI (`vm attach`, the SSH menu);
 //   • an agent session is starting, working, or waiting on the user;
 //   • a container runs;
 //   • the guest's CPU is at `busyCPUPercent` or more;
@@ -384,6 +385,9 @@ enum MemorySaver {
         /// A fat client (Mac or iPad) has it on screen, as it reported on a
         /// recent poll.
         var remoteViewer = false
+        /// Someone is connected to one of its terminals over SSH or the CLI
+        /// (`vm attach`, `vm exec -it`, the SSH menu).
+        var terminalAttached = false
         var sessionLaunching = false
         /// A Switchboard lives here: phone messages and findings are typed
         /// straight into it, with no wake on the way.
@@ -396,6 +400,7 @@ enum MemorySaver {
     static func busyReason(_ s: Snapshot) -> String? {
         if s.onScreen { return "a window shows it" }
         if s.remoteViewer { return "a remote console has it open" }
+        if s.terminalAttached { return "a terminal is attached (SSH or vm attach)" }
         if s.sessionLaunching { return "a session is starting" }
         if s.switchboardHere { return "the Switchboard runs here" }
         if s.agentStatuses.contains(.working) { return "an agent is working" }
@@ -405,14 +410,27 @@ enum MemorySaver {
     }
 }
 
-/// When someone last typed in a terminal attached to each workspace through
-/// the server's interactive pump — the app's own terminal surfaces, a fat
-/// client's (Mac or iPad), the SSH menu's and `vm attach`. Keyed by the
-/// workspace's id (uuidString). Fed from the pump threads.
+/// Terminals attached to each workspace through the server's interactive
+/// pump, and when someone last typed in one. Typing counts in any of them —
+/// the app's own terminal surfaces, a fat client's (Mac or iPad), the SSH
+/// menu's, `vm attach`. Only the SSH/CLI ones are counted as attached
+/// (`attached`/`detached`): someone is connected there, whatever they do; a
+/// GUI terminal (guiConsent) says whether it's watched by being on screen
+/// (`onScreen`, `RemoteViewers`). Keyed by the workspace's id (uuidString).
+/// Fed from the pump threads.
 final class TerminalAttaches: @unchecked Sendable {
     static let shared = TerminalAttaches()
     private let lock = NSLock()
+    private var live: [String: Int] = [:]
     private var lastTyped: [String: Date] = [:]
+
+    func attached(_ id: String) { lock.lock(); live[id, default: 0] += 1; lock.unlock() }
+    func detached(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        let n = (live[id] ?? 1) - 1
+        live[id] = n > 0 ? n : nil
+    }
+    func count(_ id: String) -> Int { lock.lock(); defer { lock.unlock() }; return live[id] ?? 0 }
 
     func typed(_ id: String) { lock.lock(); lastTyped[id] = Date(); lock.unlock() }
     func lastInput(_ id: String) -> Date? { lock.lock(); defer { lock.unlock() }; return lastTyped[id] }

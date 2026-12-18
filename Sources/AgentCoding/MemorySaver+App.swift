@@ -123,6 +123,7 @@ final class MemorySaverMonitor {
         return MemorySaver.Snapshot(
             onScreen: app.workspaceOnScreen(id),
             remoteViewer: RemoteViewers.shared.watching(id, within: MemorySaver.remoteViewerFresh),
+            terminalAttached: TerminalAttaches.shared.count(id.uuidString) > 0,
             sessionLaunching: app.agentSessionEngine.store.sessions.contains { $0.profileID == id && $0.isLaunching },
             switchboardHere: MemorySaver.runsSwitchboard(id, in: app.agentSessionEngine.store.sessions),
             agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),

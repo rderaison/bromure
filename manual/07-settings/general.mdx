@@ -46,7 +46,7 @@ A running machine holds its memory even when nothing happens in it. With **Memor
 - no container runs, and the [Switchboard](../06e-switchboard.mdx) doesn't live in it;
 - its CPU is low, and so is its network traffic (what goes through the proxy included);
 - no window shows it (its sessions, a room holding one, or the Grid); a minimized window or a hidden app doesn't count;
-- no remote console ([Remote access](../14-remote-access.mdx)) shows it on screen, and nobody typed in one of its terminals.
+- no remote console ([Remote access](../14-remote-access.mdx)) shows it on screen, nobody typed in one of its terminals, and no terminal is attached to it over SSH or `vm attach`.
 
 Its sessions then read **Ready**, not **Paused**: your next message (from the composer, the Switchboard, a delegation, a coding task's feedback or the API) starts the machine again, and each agent picks its conversation up where it left off. A start takes a few seconds.
 
