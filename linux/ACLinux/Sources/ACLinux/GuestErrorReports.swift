@@ -12,14 +12,14 @@ extension LinuxSessionHost {
 
     /// `worktree-error.txt`: the run it belongs to (`run-slug: <slug>` on
     /// the first line, from an automation run), and the message.
-    // @port ACAppDelegate.static splitWorktreeError(_: String) h=8400edee2a279755 @5f46a841
+    // @port ACAppDelegate.static splitWorktreeError(_: String) h=7ebdab6b28d6a450 @93499dd1c
     nonisolated static func splitWorktreeError(_ raw: String) -> (slug: String?, message: String) {
         let prefix = "run-slug: "
         guard raw.hasPrefix(prefix) else { return (nil, raw) }
         let rest = raw.dropFirst(prefix.count)
-        let line = rest.prefix { $0 != "\n" }
+        let line = rest.prefix { !$0.isNewline }
         let slug = line.trimmingCharacters(in: .whitespaces)
-        let message = rest.dropFirst(line.count).drop { $0 == "\n" }
+        let message = rest.dropFirst(line.count).drop { $0.isNewline }
         return (slug.isEmpty ? nil : slug, String(message))
     }
 

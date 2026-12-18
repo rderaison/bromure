@@ -332,7 +332,7 @@ final class ControlConnection: ChannelInboundHandler, @unchecked Sendable {
     }
 
     // @port-skip linux-only: NIO request framing
-    // @port ACAutomationServer.handleRequest(fd: Int32) h=8da07b18fbf5e089 @79fc5482
+    // @port ACAutomationServer.handleRequest(fd: Int32) h=a07bde442d3d9d73 @93499dd1c
     private func process(_ context: ChannelHandlerContext) {
         guard authorized == true, !started else { return }
         // The SSH front door's mark on a test-login connection: the line
