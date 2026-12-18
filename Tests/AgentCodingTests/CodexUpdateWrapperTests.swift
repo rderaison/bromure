@@ -10,6 +10,56 @@ import Testing
 @Suite("codex update in a workspace")
 struct CodexUpdateWrapperTests {
 
+    /// `name`'s bashrc wrapper, run with stub tools; its output and status.
+    private func run(_ name: String, _ args: String, cutoff: String = "_bromure_npm_cutoff() { printf 2026-12-17T08:00:00Z; }",
+                     npmStatus: Int32 = 0, toolStatus: Int32 = 0) throws -> (out: String, status: Int32) {
+        let lines = ProfileStore.bashrcContent.components(separatedBy: "\n")
+        let start = try #require(lines.firstIndex { $0.trimmingCharacters(in: .whitespaces) == "\(name)() {" })
+        let indent = lines[start].prefix(while: { $0 == " " })
+        let end = try #require(lines[start...].firstIndex { $0 == indent + "}" })
+        let fn = lines[start...end].joined(separator: "\n")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wrap-\(UUID().uuidString)")
+        let bin = dir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (tool, status) in [(name, toolStatus), ("npm", npmStatus)] {
+            let stub = bin.appendingPathComponent(tool)
+            try "#!/bin/sh\necho \"\(tool):$*\"\nexit \(status)\n".write(to: stub, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.environment = ["HOME": dir.path, "PATH": bin.path + ":/usr/bin:/bin"]
+        // The wrapper's own status, before anything else runs.
+        p.arguments = ["-c", cutoff + "\n" + fn + "\n\(name) " + args + "\nexit $?"]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        try p.run(); p.waitUntilExit()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (out, p.terminationStatus)
+    }
+
+    // Regression (CWE-393): the wrappers ended in `hash -r || true`, so
+    // `codex update && …` went on with the old version still installed —
+    // the cutoff refused, or npm failed, and the update still said 0.
+    @Test("An update's status is the install's: no cutoff or a failed install is a failure", arguments: ["codex", "kimi"])
+    func npmUpdateStatus(_ name: String) throws {
+        let ok = try run(name, "update")
+        #expect(ok.status == 0 && ok.out.hasPrefix("npm:install -g --before=2026-12-17T08:00:00Z "))
+        let noCut = try run(name, "upgrade", cutoff: "_bromure_npm_cutoff() { return 1; }")
+        #expect(noCut.status == 1 && noCut.out.isEmpty)
+        let npmFails = try run(name, "update", npmStatus: 42)
+        #expect(npmFails.status == 42)
+        // Everything else passes through, status and all.
+        #expect(try run(name, "--version", toolStatus: 3) == ("\(name):--version", 3))
+    }
+
+    @Test("`claude update`'s status is the native install's")
+    func claudeUpdateStatus() throws {
+        #expect(try run("claude", "update") == ("claude:install stable", 0))
+        #expect(try run("claude", "update", toolStatus: 7).status == 7)
+    }
+
     @Test("`codex update` installs into the user's npm prefix with the release cutoff; every other call passes through")
     func codexUpdateWrapper() throws {
         let rc = ProfileStore.bashrcContent
