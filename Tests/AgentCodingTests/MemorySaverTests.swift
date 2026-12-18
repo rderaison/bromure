@@ -128,6 +128,35 @@ struct MemorySaverTests {
                                            args: "bash -c claude --continue")))
     }
 
+    @Test("An agent is a program's own name, or its interpreter's script — never another program's argument")
+    func agentByProgram() {
+        // Regression: `isAgent` searched the first argument of any program,
+        // and since argv keeps multiword arguments whole, `gzip 'backup
+        // gemini.tar'` matched Gemini: the job, taken for an idle agent, was
+        // left out of what keeps the VM up — shut down mid-compression.
+        func proc(_ comm: String, _ argv: [String]) -> MemorySaver.Proc {
+            .init(pid: 9, ppid: 1, comm: comm, listening: false, args: argv.joined(separator: " "), argv: argv)
+        }
+        #expect(!MemorySaver.isAgent(proc("gzip", ["gzip", "backup gemini.tar"])))
+        #expect(!MemorySaver.isAgent(proc("gzip", ["gzip", "gemini.tar"])))
+        #expect(!MemorySaver.isAgent(proc("vim", ["vim", "notes about cursor.md"])))
+        #expect(!MemorySaver.isAgent(proc("cp", ["cp", "amp.json", "/tmp/claude.json"])))
+        // A terminal's job with such a name keeps the VM up.
+        let job = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n"
+            + "21\t20\tgzip\t0\tgzip backup gemini.tar\tgzip\u{1F}backup gemini.tar"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(job)) == ["gzip"])
+        // Agents: by name, or the script their interpreter runs.
+        #expect(MemorySaver.isAgent(proc("claude", ["claude", "--continue"])))
+        #expect(MemorySaver.isAgent(proc("node", ["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"])))
+        #expect(MemorySaver.isAgent(proc("node", ["node", "--no-warnings", "/opt/gemini/gemini.js", "chat"])))
+        #expect(MemorySaver.isAgent(proc("python3", ["/usr/bin/python3", "-m", "hermes_cli.main", "gateway"])))
+        #expect(MemorySaver.isAgent(proc("MainThread", ["/home/u/.local/bin/aider", "--yes"])))
+        // An interpreter's inline code or a data argument isn't its script.
+        #expect(!MemorySaver.isAgent(proc("node", ["node", "-e", "require('claude')"])))
+        #expect(!MemorySaver.isAgent(proc("python3", ["python3", "-c", "print('gemini')"])))
+        #expect(!MemorySaver.isAgent(proc("node", ["node", "server.js", "codex.json"])))
+    }
+
     @Test("A Switchboard keeps its workspace up while starting or running, not after a failed launch")
     func switchboardRecord() {
         // Regression: a launch that failed left a record with no tab, not
