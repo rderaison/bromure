@@ -257,6 +257,15 @@ struct MemorySaverTests {
         let export = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tpython3\t0\t"
             + "python3 -mtools.gemini_export backup.json\tpython3\u{1F}-mtools.gemini_export\u{1F}backup.json"
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(export)) == ["python3"])
+        // Regression (CWE-697): names match as written -- `AMP.py` is
+        // another file than Amp's, and its job keeps the workspace up.
+        for argv in [["python3", "/work/AMP.py"], ["node", "/srv/Claude.js"], ["python3", "-m", "Hermes_CLI.main"],
+                     ["node", "/usr/lib/node_modules/@x/Gemini-CLI/index.js"]] {
+            #expect(!MemorySaver.isAgent(proc(argv[0], argv)), "\(argv)")
+        }
+        let amp = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tpython3\t0\t"
+            + "python3 /work/AMP.py\tpython3\u{1F}/work/AMP.py"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(amp)) == ["python3"])
         // The agents' own entry points still are.
         for argv in [["python3", "-m", "hermes_cli.main", "gateway"], ["python3", "-maider"],
                      ["node", "/usr/bin/claude"], ["node", "/usr/local/bin/gemini", "-p", "x"],

@@ -250,9 +250,11 @@ enum MemorySaver {
 
     /// An agent's name, alone or as its package names it (`claude-code`,
     /// `gemini-cli`, `hermes_cli`, `kimi-code`, `opencode-ai`, `cursor-agent`).
+    /// As written, as a program's name is: every agent's own is lowercase,
+    /// and on a guest `AMP.py` is another file than `amp.py` -- lowercased,
+    /// it was Amp, and the job could be shut down mid-run (Finding CWE-697).
     static func agentPackage(_ name: String) -> Bool {
-        let t = name.lowercased()
-        return agentPackagePattern.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
+        agentPackagePattern.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
     }
     private static let agentPackagePattern: NSRegularExpression = {
         let names = AgentSessionEngine.agentNames.trimmingCharacters(in: CharacterSet(charactersIn: "()"))
