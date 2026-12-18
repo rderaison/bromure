@@ -202,7 +202,9 @@ struct TaskAttachmentsTests {
         #expect((more["attachment"] as? [String: Any])?["size"] as? Int == 3)
         #expect(store.attachmentCommand(t.id, action: "attachments", body: ["name": "x"])?["error"] != nil)
         #expect(store.attachmentCommand(t.id, action: "attachments/not-a-uuid", body: [:])?["error"] != nil)
-        let removed = try #require(store.attachmentCommand(t.id, action: "attachments/\(aid)", body: [:]))
+        // The bare item names the file, it doesn't take it off (a GET's path).
+        #expect(store.attachmentCommand(t.id, action: "attachments/\(aid)", body: [:])?["error"] != nil)
+        let removed = try #require(store.attachmentCommand(t.id, action: "attachments/\(aid)/remove", body: [:]))
         #expect(removed["ok"] as? Bool == true && (removed["attachments"] as? [Any])?.isEmpty == true)
         store.mutate(t.id) { $0.stage = .testing }
         let late = store.attachmentCommand(t.id, action: "attachments", body: [
@@ -282,6 +284,57 @@ struct TaskAttachmentsTests {
         let bodyText = text.range(of: "\r\n\r\n").map { String(text[$0.upperBound...]) } ?? ""
         let obj = (try? JSONSerialization.jsonObject(with: Data(bodyText.utf8))) as? [String: Any] ?? [:]
         return (status, obj)
+    }
+
+    /// Finding CWE-650, "GET requests delete task attachments": the method
+    /// and the path name the command together.
+    @Test("a task route's command needs its method: GET/PUT run nothing, DELETE only the task or a file")
+    func routeActions() {
+        let id = UUID().uuidString, aid = UUID().uuidString
+        #expect(CodingTaskStore.routeAction(method: "POST", rest: "\(id)/start") == "start")
+        #expect(CodingTaskStore.routeAction(method: "POST", rest: "\(id)/attachments") == "attachments")
+        #expect(CodingTaskStore.routeAction(method: "POST", rest: "\(id)/attachments/\(aid)/remove") == "attachments/\(aid)/remove")
+        #expect(CodingTaskStore.routeAction(method: "DELETE", rest: id) == "delete")
+        #expect(CodingTaskStore.routeAction(method: "DELETE", rest: "\(id)/attachments/\(aid)") == "attachments/\(aid)/remove")
+        for (m, r) in [("GET", "\(id)/attachments/\(aid)"), ("GET", "\(id)/attachments/\(aid)/remove"),
+                       ("GET", "\(id)/start"), ("GET", id), ("HEAD", "\(id)/start"), ("PUT", "\(id)/attachments"),
+                       ("DELETE", "\(id)/start"), ("DELETE", "\(id)/attachments"),
+                       ("DELETE", "\(id)/attachments/\(aid)/remove"), ("DELETE", "\(id)/attachments/")] {
+            #expect(CodingTaskStore.routeAction(method: m, rest: r) == nil, "\(m) \(r)")
+        }
+    }
+
+    @Test("over the API: a GET of an attachment leaves it, a POST without /remove leaves it")
+    func getDoesNotDelete() async throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sock = NSTemporaryDirectory() + "tg-\(UUID().uuidString.prefix(6)).sock"
+        let server = ACAutomationServer(unixSocketPath: sock)
+        server.onTaskCommand = { id, action, body in
+            MainActor.assumeIsolated {
+                store.attachmentCommand(id, action: action, body: body) ?? ["error": "unknown action"]
+            }
+        }
+        server.start()
+        defer { server.stop(); unlink(sock) }
+        try await Task.sleep(for: .milliseconds(200))
+        let t = backlogTask(store)
+        let a = try store.addAttachment(to: t.id, name: "spec.md", data: Data("s".utf8), isImage: false)
+        let item = "/tasks/\(t.id.uuidString)/attachments/\(a.id.uuidString)"
+        let got = try await Task.detached { try Self.call(sock, "GET", item) }.value
+        #expect(got.0 == 405)
+        let posted = try await Task.detached { try Self.call(sock, "POST", item) }.value
+        #expect(posted.0 == 400)
+        #expect(store.task(t.id)?.attachments?.count == 1)
+        #expect(FileManager.default.fileExists(atPath: store.attachmentURL(taskID: t.id, attachmentID: a.id).path))
+        // The two ways that do take it off.
+        let deleted = try await Task.detached { try Self.call(sock, "DELETE", item) }.value
+        #expect(deleted.0 == 200 && store.task(t.id)?.attachments == nil)
+        let b = try store.addAttachment(to: t.id, name: "b", data: Data("b".utf8), isImage: false)
+        let removed = try await Task.detached {
+            try Self.call(sock, "POST", "/tasks/\(t.id.uuidString)/attachments/\(b.id.uuidString)/remove")
+        }.value
+        #expect(removed.0 == 200 && store.task(t.id)?.attachments == nil)
     }
 
     @Test("over the API: create with a file, add one, take one off (POST …/remove), the list in GET /tasks")
