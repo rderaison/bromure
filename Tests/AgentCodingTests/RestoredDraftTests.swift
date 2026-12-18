@@ -50,6 +50,23 @@ struct RestoredDraftTests {
         ComposerDrafts[ComposerDrafts.restingKey(id2)] = .init()
     }
 
+    @Test("A resume turned away at once puts back exactly one copy (CWE-362)")
+    func immediateRefusal() {
+        // Regression: the resting composer's send cleared only its view;
+        // the shared draft kept the outgoing words and files until the
+        // view's next update, and a resume refused before it put them back
+        // in front of that copy — a retry sent both.
+        let id = UUID()
+        let rest = ComposerDrafts.restingKey(id)
+        ComposerDrafts[rest] = .init(text: "do it", attachments: [file])
+        // send: the draft is taken, the resume is refused at once.
+        ComposerDrafts.takeRest(id)
+        ComposerDrafts.restore(id, text: "do it", files: [file], notice: ComposerNotice.notSent)
+        #expect(ComposerDrafts[rest].text == "do it")
+        #expect(ComposerDrafts[rest].attachments == [file])
+        ComposerDrafts[rest] = .init()
+    }
+
     @Test("Put back in front of what was typed since; another session's draft untouched")
     func merges() {
         let a = UUID(), b = UUID()

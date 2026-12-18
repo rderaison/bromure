@@ -1555,6 +1555,7 @@ struct SessionRestView: View {
         draft = ""
         attachments = []
         notice = nil
+        ComposerDrafts.takeRest(sessionID)
         // Through the route that answers (with files or not): a resume turned
         // away puts the words back and frees the composer — it used to stay
         // busy, with no launch to end it.
