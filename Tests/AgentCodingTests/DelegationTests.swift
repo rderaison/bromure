@@ -1237,6 +1237,31 @@ struct DelegationTests {
         func hostStartSession(tool: Profile.Tool, cwd: String, message: String) async -> UUID? { nil }
     }
 
+    @Test("a board task taken back while its files were copied: the copies leave the inbox, nothing is opened")
+    func boardRequestTakenBackCleansUp() async throws {
+        let f = fixture()
+        let machine = RecordingMachine()
+        let mid = try #require(machine.agentHostID)
+        f.engine.agentHostLinks = { [machine] }
+        var agent = AgentSession(profileID: mid, tool: .claude, title: "Agent", cwd: "/home/ubuntu/w", windowIndex: 2)
+        agent.agentAlive = true
+        machine.hostSessions.upsert(agent)
+        let notes = DroppedFile(name: "notes.txt", data: Data("hi\n".utf8), isImage: false)
+        var wanted = true
+        machine.onFirstWrite = { wanted = false }   // the stop, during the copy
+        let before = f.store.delegations.count
+        await #expect(throws: DelegationRefusal.self) {
+            _ = try await f.engine.requestFromBoard(to: agent.id, title: "Fix it", text: "Fix it.",
+                                                    attachments: [notes], stillWanted: { wanted })
+        }
+        let written = try #require(machine.writes.first)
+        let folder = (written as NSString).deletingLastPathComponent
+        #expect(folder.hasPrefix(DelegationEngine.inboxBase + "/"))
+        #expect(machine.commands.contains { $0.hasPrefix("rm -rf -- ") && $0.contains(folder) },
+                "the hand-over's folder is removed: \(machine.commands)")
+        #expect(f.store.delegations.count == before)
+    }
+
     /// Finding (CWE-772): an answer's attachments were copied into the asker's
     /// inbox before `post` checked the delegation was still open; recalled
     /// during a slow copy, the answer was refused and the copies stayed --

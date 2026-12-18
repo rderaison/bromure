@@ -704,6 +704,8 @@ final class DelegationEngine {
         // The board took the task back while the scan and the copy ran (a
         // stop): nothing is opened or sent for it.
         if let stillWanted, !stillWanted() {
+            // Its files don't stay in the assignee's inbox either.
+            if !landed.isEmpty { await discardCopies([(peer.profileID, [inbox])]) }
             throw DelegationRefusal("The task was taken back before it was handed over.")
         }
         var d = Delegation(profileID: peer.profileID, parentSessionID: Self.boardSessionID,
