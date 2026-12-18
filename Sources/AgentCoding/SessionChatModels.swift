@@ -427,6 +427,13 @@ enum ComposerDrafts {
     static func attachRest(_ id: UUID) {
         if let key = live.removeValue(forKey: id) { move(from: key, to: restingKey(id)) }
     }
+    /// The resting composer sends its draft: emptied now, not when its view
+    /// next updates (its `.onChange` copies) — a resume turned away at once
+    /// put the words and files back in front of their own stale copy, and
+    /// a retry sent both.
+    static func takeRest(_ id: UUID) {
+        self[restingKey(id)] = Draft()
+    }
     /// A send's words and files put back, in front of whatever was typed
     /// since — into whichever composer shows the session now.
     static func restore(_ id: UUID, text: String, files: [DroppedFile], notice: String?) {
