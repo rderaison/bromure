@@ -2973,17 +2973,18 @@ final class CodingTaskEngine {
             // The task's attached files go into the machine first; the brief
             // says where they are.
             let staged = await self.stageAttachments(taskID, profileID: profileID, delegate: delegate)
-            guard let now = self.store.task(taskID), now.isStarting,
-                  now.stage == priorStage else {
+            // (Again: the copy takes a while for big files.)
+            guard let current = self.store.task(taskID), current.isStarting,
+                  current.stage == priorStage else {
                 self.store.mutate(taskID) { $0.startingAt = nil }
                 return
             }
             // Kimi takes no opening message at launch (only its one-shot mode
             // does): it starts interactive and the brief is typed in once its
             // input is up.
-            let brief = Self.prompt(for: now, attached: staged.paths, notAttached: staged.failed)
-            let typedBrief = AgentPaneProbe.typesOpeningMessage(now.tool) ? brief : nil
-            let args = Self.launchArgs(guestPath: guestPath, slug: slug, task: now,
+            let brief = Self.prompt(for: current, attached: staged.paths, notAttached: staged.failed)
+            let typedBrief = AgentPaneProbe.typesOpeningMessage(current.tool) ? brief : nil
+            let args = Self.launchArgs(guestPath: guestPath, slug: slug, task: current,
                                        brief: typedBrief == nil ? brief : "")
             // Checks passed: In Progress, on the branch the launch makes.
             self.store.mutate(taskID) {
