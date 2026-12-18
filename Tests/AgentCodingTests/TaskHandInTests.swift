@@ -123,7 +123,10 @@ struct TaskHandInTests {
         #expect(AgentStatus.reportedWorktree(signal: handIn) == "wt/fix-x")
         #expect(AgentStatus.handsIn(signal: "done\ns-1\nhandin"))
         #expect(!AgentStatus.handsIn(signal: "done\ns-1\nworktree wt/fix-x"))
-        #expect(!AgentStatus.handsIn(signal: "handin"))            // not a status line of its own
+        // An older staged reporter writes the word itself: still a hand-in.
+        #expect(AgentStatus.handsIn(signal: "handin\n"))
+        #expect(AgentStatus(signal: "handin\n") == .done)
+        #expect(AgentStatus.endsTurn(signal: "handin\n"))
         #expect(!AgentStatus.handsIn(signal: "needsInput\n\nhandin"))
         #expect(!AgentStatus.handsIn(signal: "idle\n\nhandin"))
         #expect(!AgentStatus.handsIn(signal: "done\nhandinx"))
