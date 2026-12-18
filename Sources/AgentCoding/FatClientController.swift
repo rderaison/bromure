@@ -3392,6 +3392,16 @@ final class RemoteHostController {
                         return TaskAttachmentError.tooLarge.message
                     }
                     var attachmentID: String?
+                    // A file cut off midway is dropped on the host, never
+                    // left half there: its size goes with the first piece,
+                    // so it's only attached once it's all in (an older host
+                    // ignores it), and a failure gives the rest up.
+                    func giveUp(_ why: String) -> String {
+                        if let attachmentID {
+                            _ = try? client.request("POST", base + "/" + ControlClient.encodeSegment(attachmentID) + "/remove")
+                        }
+                        return why
+                    }
                     for piece in Self.attachmentChunks(f.data.count) {
                         var body: [String: Any] = ["data": f.data.subdata(in: piece).base64EncodedString()]
                         if let attachmentID {
@@ -3399,12 +3409,18 @@ final class RemoteHostController {
                         } else {
                             body["name"] = f.name
                             body["isImage"] = f.isImage
+                            body["size"] = f.data.count
                         }
-                        let r = try client.request("POST", base, body: body, recvTimeoutSeconds: 120)
-                        guard r.status == 200 else { return failure((r.status, r.json)) }
+                        let r: ControlClient.Response
+                        do {
+                            r = try client.request("POST", base, body: body, recvTimeoutSeconds: 120)
+                        } catch {
+                            return giveUp(error.localizedDescription)
+                        }
+                        guard r.status == 200 else { return giveUp(failure((r.status, r.json))) }
                         attachmentID = attachmentID
                             ?? ((r.json["attachment"] as? [String: Any])?["id"] as? String)
-                        guard attachmentID != nil else { return failure((r.status, r.json)) }
+                        guard attachmentID != nil else { return giveUp(failure((r.status, r.json))) }
                     }
                 }
                 if assignLater {

@@ -897,6 +897,8 @@ struct TaskAttachmentError: Error, Equatable, LocalizedError {
         "That attachment no longer exists.", comment: "task attachments: refusal"))
     static let writeFailed = TaskAttachmentError(message: NSLocalizedString(
         "The file couldn't be saved.", comment: "task attachments: refusal"))
+    static let sizeMismatch = TaskAttachmentError(message: NSLocalizedString(
+        "The file didn't arrive as announced: more bytes than its size.", comment: "task attachments: refusal"))
 }
 
 // MARK: - Store
@@ -969,7 +971,8 @@ final class CodingTaskStore {
         // The card is gone; its archived transcript goes with it. (The
         // fat-client mirror never calls remove — deletes ride the tunnel.)
         TaskTranscriptArchive.remove(id)
-        // And its attached files.
+        // And its attached files, uploads under way included.
+        for (uid, u) in pendingUploads where u.taskID == id { pendingUploads[uid] = nil }
         try? FileManager.default.removeItem(at: attachmentsFolder(id))
     }
 
@@ -1036,8 +1039,134 @@ final class CodingTaskStore {
         return updated
     }
 
+    // MARK: Uploads in pieces
+
+    /// A file being uploaded in pieces whose whole size was announced: its
+    /// bytes kept aside (`.upload-<id>` in the task's folder) and NOT on the
+    /// task until the last piece is in -- an interrupted upload never
+    /// leaves a truncated file the next start would hand the agent as
+    /// whole, and a retry doesn't leave a second one (Finding CWE-459,
+    /// "Interrupted chunk uploads leave truncated files ready for
+    /// dispatch"). Abandoned ones expire.
+    struct PendingUpload {
+        let taskID: UUID
+        let name: String
+        let isImage: Bool
+        let expected: Int
+        var received: Int
+        var touchedAt: Date
+    }
+    @ObservationIgnored private(set) var pendingUploads: [UUID: PendingUpload] = [:]
+    /// How long an upload may sit without a piece before it's dropped.
+    nonisolated static let uploadExpiry: TimeInterval = 30 * 60
+
+    func uploadURL(taskID: UUID, uploadID: UUID) -> URL {
+        attachmentsFolder(taskID).appendingPathComponent(".upload-" + uploadID.uuidString)
+    }
+
+    /// Start an upload of `expected` bytes with its first piece; published
+    /// at once when that's all of it.
+    func beginUpload(to taskID: UUID, name: String, isImage: Bool, expected: Int, first: Data,
+                     now: Date = Date()) throws -> (id: UUID, attachment: TaskAttachment?) {
+        expireUploads(now: now)
+        guard let t = task(taskID) else { throw TaskAttachmentError.unknownTask }
+        guard t.attachmentsEditable else { throw TaskAttachmentError.started }
+        guard expected >= 0, expected <= TaskAttachment.maxBytes else { throw TaskAttachmentError.tooLarge }
+        guard first.count <= expected else { throw TaskAttachmentError.sizeMismatch }
+        let open = pendingUploads.values.filter { $0.taskID == taskID }.count
+        guard (t.attachments ?? []).count + open < TaskAttachment.maxCount else { throw TaskAttachmentError.tooMany }
+        if first.count == expected {
+            let a = try addAttachment(to: taskID, name: name, data: first, isImage: isImage)
+            return (a.id, a)
+        }
+        let id = UUID()
+        do {
+            try prepareAttachmentsFolder(taskID)
+            try first.write(to: uploadURL(taskID: taskID, uploadID: id), options: .atomic)
+        } catch {
+            throw TaskAttachmentError.writeFailed
+        }
+        pendingUploads[id] = PendingUpload(taskID: taskID, name: TaskAttachment.sanitizedName(name),
+                                           isImage: isImage, expected: expected,
+                                           received: first.count, touchedAt: now)
+        return (id, nil)
+    }
+
+    /// The next piece of an upload; the attachment once the last is in.
+    func continueUpload(taskID: UUID, uploadID: UUID, data: Data,
+                        now: Date = Date()) throws -> (received: Int, attachment: TaskAttachment?) {
+        expireUploads(now: now)
+        guard var u = pendingUploads[uploadID], u.taskID == taskID else {
+            throw TaskAttachmentError.unknownAttachment
+        }
+        let url = uploadURL(taskID: taskID, uploadID: uploadID)
+        guard let t = task(taskID), t.attachmentsEditable else {
+            cancelUpload(uploadID)
+            throw task(taskID) == nil ? TaskAttachmentError.unknownTask : TaskAttachmentError.started
+        }
+        guard u.received + data.count <= u.expected else {
+            cancelUpload(uploadID)
+            throw TaskAttachmentError.sizeMismatch
+        }
+        do {
+            let h = try FileHandle(forWritingTo: url)
+            defer { try? h.close() }
+            try h.seekToEnd()
+            try h.write(contentsOf: data)
+        } catch {
+            cancelUpload(uploadID)
+            throw TaskAttachmentError.writeFailed
+        }
+        u.received += data.count
+        u.touchedAt = now
+        guard u.received == u.expected else {
+            pendingUploads[uploadID] = u
+            return (u.received, nil)
+        }
+        // Whole: published under the upload's id, the bytes moved in place.
+        pendingUploads[uploadID] = nil
+        guard (t.attachments ?? []).count < TaskAttachment.maxCount else {
+            try? FileManager.default.removeItem(at: url)
+            throw TaskAttachmentError.tooMany
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
+        guard size == u.expected else {
+            try? FileManager.default.removeItem(at: url)
+            throw TaskAttachmentError.sizeMismatch
+        }
+        let a = TaskAttachment(id: uploadID, name: u.name, size: u.expected, isImage: u.isImage)
+        do {
+            let dest = attachmentURL(taskID: taskID, attachmentID: uploadID)
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: url, to: dest)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw TaskAttachmentError.writeFailed
+        }
+        mutate(taskID) { $0.attachments = ($0.attachments ?? []) + [a] }
+        return (u.received, a)
+    }
+
+    /// Drop an upload under way (a client giving up, a remove): its bytes
+    /// deleted. false when there's no such upload.
+    @discardableResult
+    func cancelUpload(_ uploadID: UUID) -> Bool {
+        guard let u = pendingUploads.removeValue(forKey: uploadID) else { return false }
+        try? FileManager.default.removeItem(at: uploadURL(taskID: u.taskID, uploadID: uploadID))
+        return true
+    }
+
+    /// Uploads with no piece for `uploadExpiry` are dropped.
+    func expireUploads(now: Date = Date()) {
+        for (id, u) in pendingUploads where now.timeIntervalSince(u.touchedAt) > Self.uploadExpiry {
+            cancelUpload(id)
+        }
+    }
+
     /// Take an attachment off a task that hasn't started (its file deleted).
     func removeAttachment(taskID: UUID, attachmentID: UUID) throws {
+        // An upload still under way: dropped (a client giving up on it).
+        if pendingUploads[attachmentID]?.taskID == taskID { cancelUpload(attachmentID); return }
         guard let t = task(taskID) else { throw TaskAttachmentError.unknownTask }
         guard t.attachmentsEditable else { throw TaskAttachmentError.started }
         guard t.attachments?.contains(where: { $0.id == attachmentID }) == true else {
@@ -1143,10 +1272,30 @@ final class CodingTaskStore {
                 let a: TaskAttachment
                 if let more = body["append"] as? String {
                     guard let aid = UUID(uuidString: more) else { return ["error": "Bad attachment id"] }
-                    a = try appendAttachment(taskID: id, attachmentID: aid, data: data)
+                    if pendingUploads[aid] != nil {
+                        let r = try continueUpload(taskID: id, uploadID: aid, data: data)
+                        guard let done = r.attachment else {
+                            return Self.pendingDict(aid, received: r.received, attachments: list())
+                        }
+                        a = done
+                    } else {
+                        // An attachment published from its first piece (a
+                        // client that doesn't announce the size).
+                        a = try appendAttachment(taskID: id, attachmentID: aid, data: data)
+                    }
                 } else {
                     guard let name = body["name"] as? String else { return ["error": "name required"] }
-                    a = try addAttachment(to: id, name: name, data: data, isImage: body["isImage"] as? Bool ?? false)
+                    let isImage = body["isImage"] as? Bool ?? false
+                    if let size = (body["size"] as? NSNumber)?.intValue {
+                        // The whole size announced: kept aside until it's all in.
+                        let r = try beginUpload(to: id, name: name, isImage: isImage, expected: size, first: data)
+                        guard let done = r.attachment else {
+                            return Self.pendingDict(r.id, received: data.count, attachments: list())
+                        }
+                        a = done
+                    } else {
+                        a = try addAttachment(to: id, name: name, data: data, isImage: isImage)
+                    }
                 }
                 return ["ok": true, "attachment": Self.attachmentDict(a), "attachments": list()]
             }
@@ -1162,6 +1311,14 @@ final class CodingTaskStore {
         } catch {
             return ["error": error.localizedDescription]
         }
+    }
+
+    /// An upload's answer while pieces are still to come: its id under
+    /// `attachment` (what the next piece names in `append`), not yet in
+    /// `attachments`.
+    static func pendingDict(_ id: UUID, received: Int, attachments: [[String: Any]]) -> [String: Any] {
+        ["ok": true, "pending": true, "received": received,
+         "attachment": ["id": id.uuidString, "size": received], "attachments": attachments]
     }
 
     static func attachmentDict(_ a: TaskAttachment) -> [String: Any] {

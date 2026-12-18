@@ -4569,3 +4569,4 @@
 "Not attached (a folder, unreadable, or over %@): %@" = "Não anexados (uma pasta, ilegíveis ou com mais de %@): %@";
 "Some files weren't attached" = "Alguns arquivos não foram anexados";
 "%d attached files" = "%d arquivos anexados";
+"The file didn't arrive as announced: more bytes than its size." = "O arquivo não chegou como anunciado: mais bytes do que o seu tamanho.";

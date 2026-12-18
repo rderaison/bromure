@@ -4569,3 +4569,4 @@
 "Not attached (a folder, unreadable, or over %@): %@" = "Non joints (dossier, illisible ou plus de %@) : %@";
 "Some files weren't attached" = "Certains fichiers n’ont pas été joints";
 "%d attached files" = "%d fichiers joints";
+"The file didn't arrive as announced: more bytes than its size." = "Le fichier n’est pas arrivé comme annoncé : plus d’octets que sa taille.";

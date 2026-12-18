@@ -4569,3 +4569,4 @@
 "Not attached (a folder, unreadable, or over %@): %@" = "未添加（文件夹、无法读取或超过 %@）：%@";
 "Some files weren't attached" = "部分文件未能添加";
 "%d attached files" = "%d 个附件";
+"The file didn't arrive as announced: more bytes than its size." = "文件与声明的不符：字节数超过了其大小。";
