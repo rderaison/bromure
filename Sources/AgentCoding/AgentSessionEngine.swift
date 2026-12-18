@@ -162,12 +162,16 @@ final class AgentSessionEngine {
     /// The message the agent gets: the words, the staged files' paths, and
     /// — when some didn't land — which, so neither the agent nor the user
     /// (it's in the chat) takes the text for the whole delivery. nil: nothing
-    /// to say.
+    /// to say. A failed file's name is the dropped item's own (not
+    /// `GuestDrop.safeName`d like a path): its control characters are
+    /// written out, so none reaches the agent's tab — or a shell's, on an
+    /// in-place relaunch — as a key.
     static func message(_ text: String?, with staged: StagedFiles) -> String? {
         var parts = [text ?? ""] + staged.paths
         if !staged.failed.isEmpty {
+            let names = staged.failed.map { CodingTaskEngine.visibleControls($0, keepNewlines: false) }
             parts.append("[Not delivered — couldn't be copied into the machine: "
-                         + staged.failed.joined(separator: ", ") + "]")
+                         + names.joined(separator: ", ") + "]")
         }
         return parts.filter { !$0.isEmpty }.joined(separator: " ").nonEmpty
     }
