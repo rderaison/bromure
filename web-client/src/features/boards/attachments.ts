@@ -31,6 +31,10 @@ export function attachmentsOf(t?: Partial<CodingTask> | null): TaskAttachment[] 
     .map((a: any) => ({ id: a.id, name: a.name, size: Number(a.size) || 0, isImage: !!a.isImage }));
 }
 
+/** /state says the host takes attachments (`taskAttachments: true`), or a task already carries some. */
+export const hostSaysAttachments = (st: any) =>
+  st?.taskAttachments === true || ((st?.tasks?.tasks ?? []) as any[]).some(t => attachmentsOf(t).length > 0);
+
 /** Files can change only before the task starts: backlog or planning, and not "Starting…". */
 export const canChangeAttachments = (t: Pick<CodingTask, 'stage'> & { startingAt?: string }) =>
   (t.stage === 'backlog' || t.stage === 'planning') && !t.startingAt;

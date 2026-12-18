@@ -10,7 +10,7 @@ import { SF } from '../../ui/icons';
 import { Button, Checkbox, Popover, Segmented, Sheet, Spinner, cx, useMenu, type MenuItem } from '../../ui/kit';
 import { isMod } from '../../platform';
 import { type CodingTask, type Assignment, assignmentIcon, toolName, NEW_AGENT, SWITCHBOARD, type Choices, tasksOf } from './model';
-import { attachmentsOf, canChangeAttachments, checkAdd, errorText, formatSize, isUnsupported, probeAttachments,
+import { attachmentsOf, canChangeAttachments, checkAdd, errorText, formatSize, isUnsupported, probeAttachments, hostSaysAttachments,
          saveTaskWithFiles } from './attachments';
 import { Markdown } from './Markdown';
 import { TaskDate } from './TaskBoard';
@@ -285,12 +285,13 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   );
 }
 
-/** Whether the host takes attachments: yes once a task carries some, else
- *  asked once per host with a task it has (see probeAttachments). */
+/** Whether the host takes attachments: yes when /state says so
+ *  (`taskAttachments`) or a task carries some; otherwise (a host from between
+ *  the two) asked once per host with a task it has (see probeAttachments). */
 const support = new WeakMap<RemoteHost, Promise<boolean | undefined>>();
 function useAttachmentSupport(host: RemoteHost, st: RemoteState, taskID?: string): boolean | undefined {
   const all = tasksOf(st);
-  const seen = all.some(x => attachmentsOf(x).length > 0);
+  const seen = hostSaysAttachments(st);
   const probeID = taskID ?? all[0]?.id;
   const [known, setKnown] = useState<boolean | undefined>(seen || undefined);
   useEffect(() => {

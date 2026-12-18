@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  attachmentsOf, canChangeAttachments, checkAdd, probeAttachments, removeAttachment, uploadAttachment, saveTaskWithFiles,
+  attachmentsOf, canChangeAttachments, checkAdd, probeAttachments, removeAttachment, uploadAttachment, saveTaskWithFiles, hostSaysAttachments,
   PIECE_BYTES, MAX_FILE_BYTES, MAX_FILES, base64, formatSize,
 } from '../src/features/boards/attachments';
 
@@ -114,6 +114,12 @@ describe('probeAttachments', () => {
 });
 
 describe('the rules', () => {
+  it("/state's taskAttachments flag, or a task with files, says the host takes them", () => {
+    expect(hostSaysAttachments({ taskAttachments: true })).toBe(true);
+    expect(hostSaysAttachments({ tasks: { tasks: [{ attachments: [{ id: 'a', name: 'x', size: 1 }] }] } })).toBe(true);
+    expect(hostSaysAttachments({ tasks: { tasks: [{}] } })).toBe(false);
+    expect(hostSaysAttachments(undefined)).toBe(false);
+  });
   it('files change only in backlog or planning, and not while starting', () => {
     expect(canChangeAttachments({ stage: 'backlog' })).toBe(true);
     expect(canChangeAttachments({ stage: 'planning' })).toBe(true);
