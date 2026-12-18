@@ -1403,8 +1403,7 @@ struct SessionRestView: View {
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         guard takesFiles else { return false }
-        drops.load(providers) { attachments.append(contentsOf: $0) }
-        return true
+        return drops.load(providers) { attachments.append(contentsOf: $0) }
     }
 
     var body: some View {
@@ -1507,7 +1506,9 @@ struct SessionRestView: View {
                         }
                         ChatComposer(
                             placeholder: String(format: NSLocalizedString("Message %@…", comment: "session rest composer"), s.tool.displayName),
-                            text: $draft, busy: (sending || s.isLaunching) && !SessionHome.isQuiet(s), accent: accent,
+                            text: $draft, disabled: drops.sendQueued,
+                            busy: ((sending || s.isLaunching) && !SessionHome.isQuiet(s)) || drops.sendQueued,
+                            accent: accent,
                             canSendEmpty: !attachments.isEmpty || drops.isLoading,
                             onPasteFiles: takesFiles ? { attachments.append(contentsOf: $0) } : nil,
                             onSend: { drops.whenSettled { send(s) } })
@@ -1990,7 +1991,6 @@ struct NewSessionView: View {
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         drops.load(providers) { attachments.append(contentsOf: $0) }
-        return true
     }
 
     /// The one question, then the composer — a new chat, not a form. The
@@ -2027,6 +2027,8 @@ struct NewSessionView: View {
                         if !mentionRows.isEmpty { mentionPalette }
                         #endif
                         composer
+                            // A start waiting on a drop: what it starts with is set.
+                            .disabled(drops.sendQueued)
                             .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { handleDrop($0) }
                             .overlay {
                                 if dropTargeted {
@@ -3372,10 +3374,17 @@ struct TaskBriefCard: View {
 /// them (the chip landing in a composer already sent from). Senders run
 /// through `whenSettled`, which waits for those files — at once when none
 /// are on their way.
+///
+/// While a send waits (`sendQueued`) its composer is locked: the draft is
+/// not editable and no new file is taken. The send reads the composer when
+/// the loads land — so without the lock it took words typed, and files
+/// dropped, after Send was pressed (CWE-362).
 @MainActor
 @Observable
 final class DropLoads {
     private(set) var pending = 0
+    /// A send is waiting on loads: the composer takes no edit and no file.
+    private(set) var sendQueued = false
     @ObservationIgnored private var waiting: [@MainActor () -> Void] = []
 
     var isLoading: Bool { pending > 0 }
@@ -3387,29 +3396,35 @@ final class DropLoads {
         guard pending == 0 else { return }
         let run = waiting
         waiting = []
+        sendQueued = false
         for body in run { body() }
     }
 
     /// The composer went away (Cancel, another screen): a send queued on a
     /// drop doesn't go after all — the files still land, unsent.
-    func cancelWaiting() { waiting = [] }
+    func cancelWaiting() { waiting = []; sendQueued = false }
 
     /// `body` once every load begun so far has landed; now when none is on
     /// its way. A send queued twice (Return pressed again) runs once.
     func whenSettled(_ body: @escaping @MainActor () -> Void) {
         guard isLoading else { body(); return }
         if waiting.isEmpty { waiting.append(body) }
+        sendQueued = true
     }
 
     /// A drop's files, loaded and handed to `deliver` before any send
-    /// waiting on them runs.
-    func load(_ providers: [NSItemProvider], into deliver: @escaping @MainActor ([DroppedFile]) -> Void) {
-        track({ await DroppedFile.load(providers) }, into: deliver)
+    /// waiting on them runs. Refused (false) while a send waits.
+    @discardableResult
+    func load(_ providers: [NSItemProvider], into deliver: @escaping @MainActor ([DroppedFile]) -> Void) -> Bool {
+        track({ await DroppedFile.load(providers) }, into: deliver) != nil
     }
 
+    /// nil (nothing begun) while a send waits: what lands after Send isn't
+    /// the sent message's.
     @discardableResult
     func track(_ work: @escaping () async -> [DroppedFile],
-               into deliver: @escaping @MainActor ([DroppedFile]) -> Void) -> Task<Void, Never> {
+               into deliver: @escaping @MainActor ([DroppedFile]) -> Void) -> Task<Void, Never>? {
+        guard !sendQueued else { return nil }
         begin()
         return Task { @MainActor in
             let files = await work()

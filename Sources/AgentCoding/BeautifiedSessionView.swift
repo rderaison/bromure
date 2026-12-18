@@ -2415,7 +2415,8 @@ final class BeautifiedSessionModel: ObservableObject {
     /// (just the paths — the agent reads them, like the TUI). Host file paths
     /// pasted/dropped into the TextField are translated the same way.
     func send() {
-        // A drop still loading goes with this message: send once it lands.
+        // A drop still loading goes with this message: send once it lands
+        // (the composer locked meanwhile — `DropLoads.sendQueued`).
         if drops.isLoading { drops.whenSettled { [weak self] in self?.send() }; return }
         let raw = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let atts = pendingAttachments
@@ -3734,8 +3735,10 @@ struct BeautifiedSessionView: View {
                     : String(format: NSLocalizedString("Message %@… (or drop files)", comment: "beautified composer"),
                              model.agentDisplayName)),
                 text: Binding(get: { model.composer.text }, set: { model.composerTyped($0) }),
+                // A send waiting on a drop takes the draft as it was at Send.
+                disabled: model.drops.sendQueued,
                 autofocus: true,
-                busy: model.sending,
+                busy: model.sending || model.drops.sendQueued,
                 accent: model.accent,
                 canSendEmpty: !model.pendingAttachments.isEmpty || model.drops.isLoading,
                 working: model.working,
@@ -4458,8 +4461,7 @@ struct BeautifiedSessionView: View {
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         let model = model
-        model.drops.load(providers) { model.drop($0) }
-        return true
+        return model.drops.load(providers) { model.drop($0) }
     }
 
     private static let tailID = "beautified-tail"

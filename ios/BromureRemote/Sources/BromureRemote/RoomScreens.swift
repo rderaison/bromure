@@ -722,6 +722,8 @@ struct MobileRoomScreen: View {
                         .textFieldStyle(.plain)
                         .lineLimit(1...6)
                         .focused($composing)
+                        // A send waiting on a drop goes as it was at Send.
+                        .disabled(drops.sendQueued)
                         .padding(.bottom, 4)
                     if composing {
                         // Put the keyboard away (Return makes a new line).
@@ -782,6 +784,7 @@ struct MobileRoomScreen: View {
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
             photoItems = []
+            guard !drops.sendQueued else { return }   // not the queued message's
             drops.begin()
             Task { await addPhotos(items); drops.end() }
         }
@@ -804,7 +807,7 @@ struct MobileRoomScreen: View {
                 .frame(width: 30, height: 30)
                 .contentShape(Rectangle())
         }
-        .disabled(uploadProgress != nil)
+        .disabled(uploadProgress != nil || drops.sendQueued)
         .accessibilityLabel("Attach")
     }
 
@@ -968,7 +971,7 @@ struct MobileRoomScreen: View {
     }
 
     private func addFiles(_ result: Result<[URL], Error>) {
-        guard case let .success(urls) = result else { return }
+        guard case let .success(urls) = result, !drops.sendQueued else { return }
         for url in urls {
             // Read while the security scope is open; the upload runs later.
             let scoped = url.startAccessingSecurityScopedResource()
@@ -990,6 +993,8 @@ struct MobileRoomScreen: View {
     /// Dropped images and files. A dragged session row (plain text) is not
     /// an attachment.
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        // A send waiting on earlier drops goes without this one.
+        guard !drops.sendQueued else { return false }
         var took = false
         for p in providers {
             if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
