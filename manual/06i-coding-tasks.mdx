@@ -150,7 +150,7 @@ The whole board is mirrored on the app's control socket for [rich clients](14-re
 | `GET /tasks` | List every task. |
 | `POST /tasks` | Create or update (upsert) a task document. `attachments: [{name, data, isImage}]` (`data` in base64) attaches files; attachment metadata sent back without `data` is ignored. |
 | `POST /tasks/<id>/attachments` | Attach a file to a task not yet started: `{name, data, isImage}`, or `{append: <attachment id>, data}` to upload a large file in pieces (a request body is at most 16 MB). Returns the `attachment` and the task's `attachments`. |
-| `DELETE /tasks/<id>/attachments/<attachment id>` | Take a file off a task not yet started. |
+| `POST /tasks/<id>/attachments/<attachment id>/remove` | Take a file off a task not yet started (use this form: an older host reads a `DELETE` there as deleting the whole task). |
 | `POST /tasks/<id>/start` | Start it (worktree + agent). The checks run first: the task stays in its column with `startingAt` set, then moves to `inProgress` — or keeps its column with `lastError` set when it can't start. |
 | `POST /tasks/<id>/plan` | Launch the planning session. |
 | `POST /tasks/<id>/comment` | Add a review comment (`text`, optional `file` and `line`). |

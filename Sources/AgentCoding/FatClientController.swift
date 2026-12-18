@@ -3364,7 +3364,11 @@ final class RemoteHostController {
                 guard saved.status == 200 else { return failure((saved.status, saved.json)) }
                 let base = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/attachments"
                 for aid in removing {
-                    let r = try client.request("DELETE", base + "/" + ControlClient.encodeSegment(aid.uuidString))
+                    // POST …/remove, never DELETE: a host from before
+                    // attachments reads any DELETE under /tasks/{id} as
+                    // "delete the task" -- removing one file took the whole
+                    // task. That host answers this form "unknown action".
+                    let r = try client.request("POST", base + "/" + ControlClient.encodeSegment(aid.uuidString) + "/remove")
                     guard r.status == 200 else { return failure((r.status, r.json)) }
                 }
                 for f in files where f.folder == nil && !f.packedFolder {

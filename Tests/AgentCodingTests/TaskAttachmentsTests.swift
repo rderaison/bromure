@@ -329,9 +329,11 @@ struct TaskAttachmentsTests {
         let meta = try #require(tasks.first?["attachments"] as? [[String: Any]])
         #expect(meta.count == 2 && meta.allSatisfy { $0["data"] == nil && $0["size"] != nil })
 
-        let removed = try await Task.detached { try Self.call(sock, "DELETE", base + "/" + first) }.value
+        // The form clients send (an older host answers it "unknown action";
+        // a DELETE there would delete the whole task).
+        let removed = try await Task.detached { try Self.call(sock, "POST", base + "/" + first + "/remove") }.value
         #expect(removed.0 == 200 && (removed.1["attachments"] as? [[String: Any]])?.count == 1)
-        #expect(store.task(t.id) != nil)    // the DELETE took the file off, not the task
+        #expect(store.task(t.id) != nil)    // the remove took the file off, not the task
         #expect(store.task(t.id)?.attachments?.map(\.name) == ["shot.png"])
 
         store.mutate(t.id) { $0.stage = .inProgress }
