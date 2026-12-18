@@ -2050,6 +2050,11 @@ final class RemoteHostController {
         return String(format: NSLocalizedString("The server answered HTTP %d.", comment: "session start failure"), status)
     }
 
+    /// The start's files are over what the server reads in one request.
+    nonisolated static var startTooLarge: String {
+        NSLocalizedString("The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files.", comment: "session start failure")
+    }
+
     /// POST /sessions/start — the new session's id once the server has it;
     /// nil with `lastStartError` saying why.
     func startSession(profileID: Profile.ID, tool: Profile.Tool, cwd: String,
@@ -2077,11 +2082,12 @@ final class RemoteHostController {
                 budget -= w.reduce(0) { $0 + (($1["data"] as? String)?.utf8.count ?? 0) }
                 wire += w
             } catch DroppedFile.WireError.tooLarge {
+                lastStartError = Self.startTooLarge
                 return nil
             } catch {}   // a folder that won't pack: skipped
         }
         if !wire.isEmpty { body["attachments"] = wire }
-        guard ResumeDelivery.fitsHost(body) else { return nil }
+        guard ResumeDelivery.fitsHost(body) else { lastStartError = Self.startTooLarge; return nil }
         // Starting a session here IS using this console: stamp the start with
         // the presence header (any route parses it) so the server routes the
         // new agent's browser to this client from its very first MCP
