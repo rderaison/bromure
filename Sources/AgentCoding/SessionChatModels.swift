@@ -380,7 +380,12 @@ enum AgentQueueSupport {
 /// the draft used to go with the old one.
 @MainActor
 enum ComposerDrafts {
-    struct Draft { var text = ""; var attachments: [DroppedFile] = [] }
+    struct Draft {
+        var text = ""
+        var attachments: [DroppedFile] = []
+        /// Why it's back in the composer (a send that didn't fully go).
+        var notice: String? = nil
+    }
     private static var drafts: [String: Draft] = [:]
     static subscript(key: String) -> Draft {
         get { drafts[key] ?? Draft() }
@@ -388,6 +393,61 @@ enum ComposerDrafts {
             if newValue.text.isEmpty && newValue.attachments.isEmpty { drafts[key] = nil }
             else { drafts[key] = newValue }
         }
+    }
+
+    // A session's draft follows it between its resting composer and its live
+    // chat: a send's words and files put back after the composer that sent
+    // them was replaced (the session woke, another one was picked) used to
+    // land in a view that was gone.
+
+    /// The resting composer's key for a session.
+    static func restingKey(_ id: UUID) -> String { "rest:\(id.uuidString)" }
+    /// The session a live chat's key ends with (`…:<session>`), if any.
+    static func session(of key: String) -> UUID? {
+        key.split(separator: ":").last.flatMap { UUID(uuidString: String($0)) }
+    }
+    /// The live chat showing each session, by its key.
+    private static var live: [UUID: String] = [:]
+    /// Posted with the key whose draft was put back (`userInfo["key"]`).
+    static let restored = Notification.Name("ComposerDrafts.restored")
+
+    /// A live chat takes `key` on: the session's resting draft moves into it.
+    static func attachLive(_ key: String) {
+        guard let id = session(of: key) else { return }
+        live[id] = key
+        move(from: restingKey(id), to: key)
+    }
+    /// The live chat lets `key` go.
+    static func detachLive(_ key: String) {
+        guard let id = session(of: key), live[id] == key else { return }
+        live[id] = nil
+    }
+    /// The resting composer shows the session: what its live chat held
+    /// comes back to rest with it.
+    static func attachRest(_ id: UUID) {
+        if let key = live.removeValue(forKey: id) { move(from: key, to: restingKey(id)) }
+    }
+    /// A send's words and files put back, in front of whatever was typed
+    /// since — into whichever composer shows the session now.
+    static func restore(_ id: UUID, text: String, files: [DroppedFile], notice: String?) {
+        let key = live[id] ?? restingKey(id)
+        var d = self[key]
+        if !text.isEmpty { d.text = d.text.isEmpty ? text : text + "\n\n" + d.text }
+        d.attachments = files + d.attachments
+        d.notice = notice
+        self[key] = d
+        NotificationCenter.default.post(name: restored, object: nil, userInfo: ["key": key])
+    }
+
+    private static func move(from: String, to: String) {
+        let d = self[from]
+        guard !(d.text.isEmpty && d.attachments.isEmpty) else { return }
+        var t = self[to]
+        t.text = t.text.isEmpty ? d.text : d.text.isEmpty ? t.text : d.text + "\n\n" + t.text
+        t.attachments = d.attachments + t.attachments
+        t.notice = d.notice ?? t.notice
+        self[to] = t
+        self[from] = Draft()
     }
 }
 

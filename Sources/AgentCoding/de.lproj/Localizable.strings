@@ -4545,3 +4545,5 @@
 "Restore Workspaces" = "Arbeitsbereiche wiederherstellen";
 "Memory saver" = "Speicher sparen";
 "When nothing has run in this workspace for 30 seconds — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off." = "Wenn in diesem Workspace 30 Sekunden lang nichts gelaufen ist – alle Agenten untätig, kein anderes Programm, kein Container, kein Fenster zeigt ihn –, wird seine VM heruntergefahren und gibt ihren Speicher frei. Seine Sitzungen bleiben bereit: Ihre nächste Nachricht startet ihn wieder, und jeder Agent setzt sein Gespräch dort fort, wo er aufgehört hat.";
+"The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them." = "Die Nachricht ist angekommen, die Dateien nicht: Auf dem anderen Rechner läuft eine ältere Bromure-Version. Sende sie erneut oder entferne sie.";
+"Not sent: the other machine didn't take it. Send again." = "Nicht gesendet: Der andere Rechner hat es nicht angenommen. Sende es erneut.";
