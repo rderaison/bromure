@@ -228,14 +228,20 @@ enum MemorySaver {
     }
 
     /// The script an interpreter runs: its first argument that isn't an
-    /// option, or a Python `-m` module. nil for inline code (`-c`, `-e`).
+    /// option (or an option's value, or `deno`/`bun`'s `run`), or a Python
+    /// `-m` module. nil for inline code (`-c`, `-e`).
     static func scriptArgument(_ args: ArraySlice<String>) -> String? {
+        let valued: Set<String> = ["-r", "--require", "--import", "--loader", "-W", "-X", "-I", "--config"]
         var it = args.makeIterator()
+        var first = true
         while let a = it.next() {
+            defer { first = false }
             if a == "-m" { return it.next() }
             if a == "-c" || a == "-e" || a == "--eval" || a == "-p" || a == "--print" { return nil }
             if a == "--" { return it.next() }
+            if valued.contains(a) { _ = it.next(); continue }
             if a.hasPrefix("-") { continue }
+            if first, a == "run" { continue }   // deno run …, bun run …
             return a
         }
         return nil

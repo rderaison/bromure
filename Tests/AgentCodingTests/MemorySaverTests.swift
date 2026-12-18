@@ -155,6 +155,10 @@ struct MemorySaverTests {
         #expect(!MemorySaver.isAgent(proc("node", ["node", "-e", "require('claude')"])))
         #expect(!MemorySaver.isAgent(proc("python3", ["python3", "-c", "print('gemini')"])))
         #expect(!MemorySaver.isAgent(proc("node", ["node", "server.js", "codex.json"])))
+        // An option's value isn't the script; `deno run` / `bun run` aren't either.
+        #expect(!MemorySaver.isAgent(proc("node", ["node", "-r", "claude-hooks", "server.js"])))
+        #expect(MemorySaver.isAgent(proc("node", ["node", "--require", "tsx", "/opt/codex/codex.js"])))
+        #expect(MemorySaver.isAgent(proc("bun", ["bun", "run", "/opt/amp/amp.js"])))
     }
 
     @Test("A Switchboard keeps its workspace up while starting or running, not after a failed launch")
