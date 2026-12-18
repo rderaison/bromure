@@ -1069,14 +1069,23 @@ final class CodingTaskStore {
         return refusals.isEmpty ? nil : refusals.joined(separator: "\n")
     }
 
-    /// A task's attached files, as a launch carries them (memory-mapped);
-    /// one whose file is gone is left out.
-    func droppedFiles(for taskID: UUID) -> [DroppedFile] {
-        (task(taskID)?.attachments ?? []).compactMap { a in
-            guard let data = try? Data(contentsOf: attachmentURL(taskID: taskID, attachmentID: a.id),
-                                       options: .mappedIfSafe) else { return nil }
-            return DroppedFile(name: a.name, data: data, isImage: a.isImage)
+    /// A task's attached files, as a launch carries them (memory-mapped),
+    /// and the names of those whose stored copy can't be read -- by
+    /// attachment, never by name (two files may share one). Every caller
+    /// says what's missing; none drops it silently (Finding CWE-391,
+    /// "Delegated tasks silently omit unreadable attachments").
+    func attachedFiles(for taskID: UUID) -> (files: [DroppedFile], unreadable: [String]) {
+        var files: [DroppedFile] = []
+        var unreadable: [String] = []
+        for a in task(taskID)?.attachments ?? [] {
+            if let data = try? Data(contentsOf: attachmentURL(taskID: taskID, attachmentID: a.id),
+                                    options: .mappedIfSafe) {
+                files.append(DroppedFile(name: a.name, data: data, isImage: a.isImage))
+            } else {
+                unreadable.append(a.name)
+            }
         }
+        return (files, unreadable)
     }
 
     private func prepareAttachmentsFolder(_ taskID: UUID) throws {
@@ -3036,17 +3045,14 @@ final class CodingTaskEngine {
     /// task until it's deleted.
     func stageAttachments(_ taskID: UUID, profileID: UUID,
                           delegate: any CodingTaskHost) async -> AgentSessionEngine.StagedFiles {
-        let files = store.droppedFiles(for: taskID)
-        let missing = (store.task(taskID)?.attachments ?? []).count - files.count
-        guard !files.isEmpty || missing > 0 else { return AgentSessionEngine.StagedFiles() }
+        let (files, unreadable) = store.attachedFiles(for: taskID)
+        guard !files.isEmpty || !unreadable.isEmpty else { return AgentSessionEngine.StagedFiles() }
         var staged = await AgentSessionEngine.stage(files) { op, timeout in
             try await delegate.guestFileOp(profileID: profileID, op: op, timeout: timeout)
         }
-        if missing > 0 {
-            let have = Set(files.map(\.name))
-            staged.failed += (store.task(taskID)?.attachments ?? []).map(\.name).filter { !have.contains($0) }
-        }
-        BACDebug.log("tasks", "staged \(staged.paths.count)/\(files.count + max(0, missing)) attached file(s) for \(taskID)")
+        // Their stored copy is gone: the brief says they weren't delivered.
+        staged.failed += unreadable
+        BACDebug.log("tasks", "staged \(staged.paths.count)/\(files.count + unreadable.count) attached file(s) for \(taskID)")
         return staged
     }
 

@@ -218,7 +218,15 @@ final class TaskDispatcher {
             }
             // The task's attached files land in the assignee's inbox with the
             // request (every hand-over copies them again: a retry finds them).
-            let files = store.droppedFiles(for: taskID)
+            // A stored copy that can't be read: not handed over without it
+            // (the assignee would never know it was attached) -- the card
+            // says which, back in the queue until the user re-attaches or
+            // removes them.
+            let (files, unreadable) = store.attachedFiles(for: taskID)
+            guard unreadable.isEmpty else {
+                revert(Self.unreadableAttachments(unreadable))
+                return
+            }
             do {
                 let d = try await delegate.delegationEngine.requestFromBoard(
                     to: target, title: task.title, text: brief([]),
@@ -229,6 +237,13 @@ final class TaskDispatcher {
                 revert((error as? DelegationRefusal)?.why ?? error.localizedDescription)
             }
         }
+    }
+
+    /// Why a hand-over didn't go: these attached files can't be read.
+    nonisolated static func unreadableAttachments(_ names: [String]) -> String {
+        String(format: NSLocalizedString(
+            "Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry.",
+            comment: "task assign: attachments missing"), names.joined(separator: ", "))
     }
 
     /// The request text: the task, and how to do it so the board can review.

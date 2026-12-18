@@ -4569,3 +4569,4 @@
 "Not attached (a folder, unreadable, or over %@): %@" = "Nicht angehängt (ein Ordner, nicht lesbar oder größer als %@): %@";
 "Some files weren't attached" = "Einige Dateien wurden nicht angehängt";
 "%d attached files" = "%d angehängte Dateien";
+"Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry." = "Nicht übergeben: Diese angehängten Dateien sind nicht mehr lesbar – %@. Hänge sie erneut an oder entferne sie und versuche es dann noch einmal.";

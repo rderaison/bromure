@@ -4572,3 +4572,4 @@
 "Not attached (a folder, unreadable, or over %@): %@" = "未加入（檔案夾、無法讀取或超過 %@）：%@";
 "Some files weren't attached" = "部分檔案未能加入";
 "%d attached files" = "%d 個附件";
+"Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry." = "未移交：以下附件已無法讀取 — %@。請重新附加或移除它們，然後重試。";

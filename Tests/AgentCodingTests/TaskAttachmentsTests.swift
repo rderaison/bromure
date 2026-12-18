@@ -36,6 +36,26 @@ struct TaskAttachmentsTests {
         #expect(cut.count == 200 && cut.hasSuffix(".csv"))
     }
 
+    /// Finding CWE-391, "Delegated tasks silently omit unreadable
+    /// attachments": a file whose stored copy is gone is named, by
+    /// attachment -- one sharing its name with a readable one included.
+    @Test("an attachment whose stored copy is gone is reported by name, not dropped")
+    func unreadableReported() throws {
+        let (store, _) = makeStore()
+        let t = backlogTask(store)
+        let a = try store.addAttachment(to: t.id, name: "spec.md", data: Data("v1".utf8), isImage: false)
+        _ = try store.addAttachment(to: t.id, name: "spec.md", data: Data("v2".utf8), isImage: false)
+        _ = try store.addAttachment(to: t.id, name: "notes.txt", data: Data("n".utf8), isImage: false)
+        var got = store.attachedFiles(for: t.id)
+        #expect(got.files.count == 3 && got.unreadable.isEmpty)
+        try FileManager.default.removeItem(at: store.attachmentURL(taskID: t.id, attachmentID: a.id))
+        got = store.attachedFiles(for: t.id)
+        #expect(got.files.map(\.name).sorted() == ["notes.txt", "spec.md"])
+        #expect(got.unreadable == ["spec.md"])
+        let why = TaskDispatcher.unreadableAttachments(got.unreadable)
+        #expect(why.contains("spec.md"))
+    }
+
     @Test("add keeps the bytes on the host, the metadata on the task; remove deletes both")
     func addRemove() throws {
         let (store, dir) = makeStore()
@@ -47,7 +67,7 @@ struct TaskAttachmentsTests {
         let url = store.attachmentURL(taskID: t.id, attachmentID: a.id)
         #expect(url.path.hasPrefix(dir.appendingPathComponent("task-attachments").path))
         #expect(try Data(contentsOf: url) == Data("pdf".utf8))
-        #expect(store.droppedFiles(for: t.id) == [DroppedFile(name: "spec.pdf", data: Data("pdf".utf8), isImage: false)])
+        #expect(store.attachedFiles(for: t.id).files == [DroppedFile(name: "spec.pdf", data: Data("pdf".utf8), isImage: false)])
         // Persisted: a reload sees it.
         let reloaded = CodingTaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
         #expect(reloaded.task(t.id)?.attachments == [a])
