@@ -21,6 +21,8 @@ final class LinuxSessionHost: AgentSessionHost {
     nonisolated static let reboots = NIOLockedValueBox<(now: Set<UUID>, ended: [UUID: Date])>(([], [:]))
     /// The workspaces whose guest has stopped answering (Daemon.observeGuestLiveness).
     nonisolated static let unresponsive = NIOLockedValueBox<Set<UUID>>([])
+    /// The workspaces whose stop is under way (Daemon.publishStopping).
+    nonisolated static let stoppingNow = NIOLockedValueBox<Set<UUID>>([])
 
     private(set) weak var daemon: Daemon?
     /// The registration sign-in in flight (LinuxRegistration; macOS:
@@ -139,7 +141,7 @@ final class LinuxSessionHost: AgentSessionHost {
         let sorted = machines.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let rows = profiles.map { p in
             SessionListModel.ProfileRow(id: p.id, name: p.name, accentHex: p.color.hexInUI,
-                                        state: running.contains(p.id) ? .running : .off,
+                                        state: running.contains(p.id) && !LinuxMemorySaver.isShuttingDown(p.id) ? .running : .off,
                                         compromised: Daemon.isCompromised(p, store: ProfileStore()),
                                         squelch: p.squelch.enabled,
                                         squelchSummary: SquelchLedger.shared.summary(p.id),
@@ -179,8 +181,8 @@ final class LinuxSessionHost: AgentSessionHost {
             switch p[0] {
             case "mem_used_kb": used = Int(p[1]) ?? 0
             case "mem_total_kb": total = Int(p[1]) ?? 0
-            case "mem_psi_some": some = Double(p[1]) ?? 0
-            case "mem_psi_full": full = Double(p[1]) ?? 0
+            case "mem_psi_some": some = GuestOutboxReports.vitalsNumber(String(p[1]), in: GuestOutboxReports.percentRange)
+            case "mem_psi_full": full = GuestOutboxReports.vitalsNumber(String(p[1]), in: GuestOutboxReports.percentRange)
             default: break
             }
         }
@@ -497,6 +499,14 @@ final class LinuxSessionHost: AgentSessionHost {
         }
     }
 
+    /// The agents' statuses in the workspace's live tabs (macOS: its
+    /// RunningSession's agentStatus, filtered to its tabs), for Memory saver.
+    // @port-skip linux-only: the session host's half of MemorySaverMonitor.snapshot
+    func liveAgentStatuses(_ id: UUID) -> [AgentStatus] {
+        let live = Set(tabs[id]?.tabs.map(\.index) ?? [])
+        return (agentStatus[id] ?? [:]).filter { live.contains($0.key) }.map(\.value)
+    }
+
     /// The hook statuses, for /state's tabs (macOS's automationVMList).
     // @port-skip linux-only: daemon /state plumbing
     func tabStatuses() -> [UUID: [Int: String]] { agentStatus.mapValues { $0.mapValues(\.rawValue) } }
@@ -623,6 +633,13 @@ final class LinuxSessionHost: AgentSessionHost {
     func startProfile(_ id: Profile.ID) { boot(id) }
     // @port ACAppDelegate.startProfileQuietly(_: Profile.ID) h=003256bcbc951b64 @d3ebbda2
     func startProfileQuietly(_ id: Profile.ID) { boot(id, unattended: true) }
+
+    /// Being stopped (a stop under way, or Memory saver's idle shutdown): its
+    /// guest may still answer, but not for long.
+    // @port ACAppDelegate.workspaceStopping(_: Profile.ID) h=59653277b7a8d8a8 @0c733b453
+    func workspaceStopping(_ id: Profile.ID) -> Bool {
+        Self.stoppingNow.withLockedValue { $0.contains(id) } || LinuxMemorySaver.isShuttingDown(id)
+    }
     // @port-skip linux-only: Daemon.startWorkspace
     func startProfileRemotely(_ id: Profile.ID) { boot(id) }
     /// Boots the workspace; a boot that fails is the workspace's refusal

@@ -1633,6 +1633,28 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// The pane currently showing `id`'s VM, in whichever window hosts it.
     func pane(for id: Profile.ID) -> SessionPane? { panes[id] }
 
+    /// Memory saver: an open window shows workspace `id` — its own
+    /// popped-out window, or the main window's stage (the workspace, one of
+    /// its sessions, a room holding one, or the grid). Open: not minimized,
+    /// the app not hidden; behind other windows still counts (one click
+    /// brings it back).
+    func workspaceOnScreen(_ id: Profile.ID) -> Bool {
+        func visible(_ w: NSWindow?) -> Bool {
+            guard let w, w.isVisible, !w.isMiniaturized, !NSApp.isHidden else { return false }
+            return true
+        }
+        if visible(profileWindows[id]) { return true }
+        guard let w = unifiedWindow, visible(w) else { return false }
+        let m = w.listModel
+        if m.automationBoardSelected || m.taskBoardSelected { return false }
+        // The Grid: the workspaces in its cells, not every one.
+        if m.gridSelected { return w.gridStore.profileIDs.contains(id) }
+        if let room = m.selectedRoomID {
+            return agentSessionEngine.store.sessions.contains { $0.roomID == room && $0.profileID == id }
+        }
+        return m.stageProfileID == id
+    }
+
     /// Register a pane as the live UI surface for its profile. Called by every
     /// host (the unified window and popped-out windows) when it starts drawing
     /// a pane.
@@ -1846,6 +1868,15 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// joins the sidebar without taking the stage from what the user is
     /// reading — the reported bug was a delegation into another workspace
     /// swapping the delegator's chat for the new session's.
+    func workspaceStopping(_ id: Profile.ID) -> Bool {
+        runningSessions[id]?.stopping == true || MemorySaverMonitor.shared.isShuttingDown(id)
+    }
+
+    func workspaceUp(_ id: Profile.ID) -> Bool? {
+        guard profiles.contains(where: { $0.id == id }) else { return nil }
+        return runningSessions[id] != nil && !workspaceStopping(id)
+    }
+
     func startProfileQuietly(_ id: Profile.ID) {
         guard let profile = profiles.first(where: { $0.id == id }) else { return }
         launch(profile, freshBootFallback: false, unattended: true, quiet: true)
@@ -2284,6 +2315,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private func runState(for profile: Profile, cached: Bool = false) -> SessionListModel.RunState {
         if DemoMode.isRunning(profile.id) { return .running }   // manual screenshots
         if bootsInFlight.contains(profile.id) { return .booting }
+        // Memory saver is shutting it down: off already, as far as its
+        // sessions go — a message now resumes (and the wake waits the stop
+        // out) instead of being typed into a machine about to power off.
+        if MemorySaverMonitor.shared.isShuttingDown(profile.id) { return .off }
         if let session = runningSessions[profile.id] {
             switch session.sandbox.state {
             case .running:            return .running
@@ -4471,6 +4506,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // adding a perceptible pause on the first session and racing
         // the VM boot path).
         _ = mitmEngine
+        // Memory saver: idle workspaces shut down (MemorySaver.swift).
+        MemorySaverMonitor.shared.start(self)
         if let engine = mitmEngine {
             FileHandle.standardError.write(Data(
                 "[mitm] engine ready; CA loaded from \(engine.ca.certificate.subject)\n".utf8))
@@ -5460,7 +5497,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     guard let s = params["id"] as? String, let id = UUID(uuidString: s),
                           self.agentSessionStore.session(id) != nil
                     else { return ["error": "unknown session"] }
-                    self.agentSessionEngine.resume(id, message: params["message"] as? String)
+                    if let why = self.agentSessionEngine.resume(id, message: params["message"] as? String) {
+                        return ["error": why]
+                    }
                     return ["ok": true]
                 case "worktree-session":
                     // {id, name, tool?, message?} → the new session's id.
@@ -6391,8 +6430,22 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     return ["ok": true]
                 case (let sid?, "resume"):
                     guard self.agentSessionStore.session(sid) != nil else { return ["error": "unknown session"] }
-                    self.agentSessionEngine.resume(sid, message: body["message"] as? String, remotely: true)
-                    return ["ok": true]
+                    // Files dropped on a sleeping session elsewhere (an
+                    // attached Mac's host window): staged here once the
+                    // machine is up, like a local drop. The count says they
+                    // were taken (an older app ignored them).
+                    let wire = (body["attachments"] as? [[String: Any]]) ?? []
+                    let attachments = wire.compactMap(DroppedFile.init(wire:))
+                    guard attachments.count == wire.count else { return ["error": "unreadable attachment"] }
+                    // Turned away on the spot (its checkout being removed, its
+                    // folder gone): nothing was taken — the sender keeps the
+                    // message and the files. A file that later fails to land
+                    // is named in the message the agent gets.
+                    if let why = self.agentSessionEngine.resume(sid, message: body["message"] as? String,
+                                                                attachments: attachments, remotely: true) {
+                        return ["error": why]
+                    }
+                    return ["ok": true, "attachments": attachments.count]
                 case (let sid?, "close"):
                     guard self.agentSessionStore.session(sid) != nil else { return ["error": "unknown session"] }
                     self.agentSessionEngine.close(sid)
@@ -7464,6 +7517,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 "diskTotalKB": pane(for: s.profileID)?.model.vmDiskTotalKB ?? s.vmDiskTotalKB,
                 "hasStats": (pane(for: s.profileID)?.model.vmMemTotalKB ?? s.vmMemTotalKB) > 0,
                 "guestUnresponsive": s.guestUnresponsive,
+                // Memory saver: idle for how long, and what last kept it up.
+                "idleSeconds": MemorySaverMonitor.shared.idleSeconds(s.profileID) ?? NSNull(),
+                "idleBusyReason": MemorySaverMonitor.shared.busyReason(s.profileID) ?? NSNull(),
+                "onScreen": workspaceOnScreen(s.profileID),
                 "networkMode": s.profile.networkMode.rawValue,
                 "macAddress": MACBindings.shared.macAddress(for: s.profileID),
                 "diskPath": diskURL.path,
@@ -16625,6 +16682,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             Task { @MainActor in
                 guard let self else { return }
                 self.runningSessions[pid]?.vmStatsAt = Date()
+                MemorySaverMonitor.shared.noteCPU(pid, cpu)
                 // Mirror into the session so /vms reports vitals even detached
                 // (a fat client reads these; there may be no local pane).
                 if let s = self.runningSessions[pid] {
@@ -16856,6 +16914,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         try? store.delete(p)
         profiles = store.loadAll()
         refreshSidebar()
+    }
+
+    /// `p` is a `vm run --rm` workspace (marked on disk, or in memory when
+    /// the marker couldn't be written): its stop deletes it. Memory saver
+    /// leaves it alone.
+    func isEphemeralWorkspace(_ p: Profile) -> Bool {
+        ephemeralProfiles.contains(p.id) || store.isEphemeral(p)
     }
 
     /// `p` is a `vm run --rm` workspace this process may delete: its
@@ -17939,7 +18004,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     nonisolated static func sshPublicKeyBlob(fromOpenSSHText text: String) -> Data? {
-        let line = text.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+        let line = text.split(whereSeparator: \.isNewline)
             .first?
             .trimmingCharacters(in: .whitespaces) ?? ""
         let parts = line.split(separator: " ", maxSplits: 2,

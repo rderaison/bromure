@@ -950,8 +950,13 @@ final class SwitchboardEngine {
                                               name: "message.md", base64: b64)
             line = "A message from the user (relayed by the Switchboard) is in \(file) — read it and act on it."
         }
+        // No window to read the session's state from (the app never opened
+        // its main window — a login launch, a server): its workspace's, from
+        // the host — a machine off
+        // (Memory saver's, most often) resumes rather than being typed into.
         let live = s.windowIndex != nil && !s.hasEnded && s.agentAlive != false
-            && (bucket(s).map { $0 != .asleep && $0 != .ended } ?? true)
+            && (bucket(s).map { $0 != .asleep && $0 != .ended }
+                ?? delegate.workspaceUp(s.profileID) ?? true)
         if live, let w = s.windowIndex {
             // Guarded (an Enter into an open menu or dialog would answer it),
             // through the session's own machine — its VM or an attached Mac.

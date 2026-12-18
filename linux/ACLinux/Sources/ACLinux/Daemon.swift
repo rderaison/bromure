@@ -255,7 +255,11 @@ public actor Daemon {
     /// The kernel sentry's module cache (DaemonSentry.swift); nil without a catalog.
     nonisolated let sentryModules: SentryModuleStore?
     /// VMs whose stop is being recorded (vmStopped).
-    private(set) var stopping: [String: Task<Void, Never>] = [:]
+    // @port-skip linux-only: the daemon's stop bookkeeping, published to LinuxSessionHost.workspaceStopping
+    private(set) var stopping: [String: Task<Void, Never>] = [:] {
+        // The session engine's wake waits a stop out (workspaceStopping).
+        didSet { publishStopping() }
+    }
     /// Cluster machines whose disks the host is repairing (never started meanwhile).
     nonisolated let repairMarks = RepairMarks()
     /// VMs between start's checks and their `live` entry: launch awaits in
@@ -746,7 +750,16 @@ public actor Daemon {
         case ("GET", "/state"):
             // Only the fat client stamps its polls: it is connected, and can
             // show consent prompts (RemoteConsent.route).
-            if req.headers["x-bromure-console-idle-ms"] != nil { PendingPromptBroker.recordFatClientContact() }
+            if let idle = req.headers["x-bromure-console-idle-ms"] {
+                // Its user's idle time: Memory saver keeps a terminal they
+                // have open up while they use the client (ConsolePresence).
+                ConsolePresence.shared.noteRemote(idleMs: Int(idle.prefix(while: \.isNumber)) ?? Int.max / 2)
+                PendingPromptBroker.recordFatClientContact()
+            }
+            // Memory saver: the workspaces the fat client has on screen.
+            if let viewing = req.headers["x-bromure-viewing"] {
+                RemoteViewers.shared.note(header: viewing)
+            }
             return await state()
         case ("POST", let p) where p.hasPrefix("/guest-links/") && p.hasSuffix("/done"):
             // A client handled a guest link (GuestLinkRelay).
@@ -984,7 +997,7 @@ public actor Daemon {
     /// non-empty: tmux is up), its vitals, its listening ports and its
     /// docker state (GuestOutboxReports, as macOS's outbox poll reads them).
     // partial: VMRecord.json + outbox keys; attached always false; 8-char shortId
-    // @port ACAppDelegate.automationVMList() h=3ee9a916e8df7fdc @d3ebbda2
+    // @port ACAppDelegate.automationVMList() h=e89514cc366eba96 @0c733b453
     func vmEntry(_ rec: VMRecord) -> JSONValue {
         guard case .object(var o) = rec.json else { return rec.json }
         // macOS's id: the workspace's UUID as Foundation spells it
@@ -1000,6 +1013,12 @@ public actor Daemon {
         o["tabs"] = .array(GuestOutbox.parseRoster(GuestOutbox.read(outbox + "tabs.txt") ?? "").map(GuestOutbox.tabJSON))
         for (k, v) in GuestOutbox.vitalsJSON(GuestOutbox.read(outbox + "vmstat.txt") ?? "") { o[k] = v }
         o["guestUnresponsive"] = .bool(guestSilent.contains(rec.id))
+        // Memory saver: idle for how long, and what last kept it up; a server
+        // has no window to show it.
+        let pid = UUID(uuidString: rec.id)
+        o["idleSeconds"] = pid.flatMap(LinuxMemorySaver.idleSeconds).map { .number(Double($0)) } ?? .null
+        o["idleBusyReason"] = pid.flatMap(LinuxMemorySaver.busyReason).map(JSONValue.string) ?? .null
+        o["onScreen"] = .bool(pid.map(LinuxMemorySaver.workspaceOnScreen) ?? false)
         o["kubeClusterID"] = .string(rec.kube ?? "")
         if let p = existingProfile(for: rec) {
             o["tool"] = .string(p.tool.rawValue)
@@ -1023,7 +1042,7 @@ public actor Daemon {
     /// macOS's entry carries them (RunningSession's mirrors: a container's
     /// stats and arch merged by short id).
     // partial: the outbox read when /state is built and by the daemon's 500 ms loop; no ip.txt (the DHCP lease is the IP) nor home migration (ext4 homes)
-    // @port UbuntuSandboxVM.OutboxScanner.scan() h=09bed435a028cccb @d7bd69f5
+    // @port UbuntuSandboxVM.OutboxScanner.scan() h=b34f2dbf6dd6d9a9 @5fcf2b0dd
     // @port UbuntuSandboxVM.static parseListeningPorts(_: String) h=61192d9f084c50da @132bb730
     // partial: merged per /state build from outbox files
     // @port RunningSession.mirrorDockerList(_: [DockerContainer]) h=6271e800e20e457d @d3ebbda2
@@ -1764,7 +1783,7 @@ public actor Daemon {
     /// the bytes are pumped both ways unchanged (the frames are between the
     /// CLI and agentd's pty) until either side closes, but for the consent
     /// prompts a terminal gate shows the user in between (ConsentPump).
-    // @port ACAutomationServer.handleInteractiveExec(clientFD: Int32, profileID: String, bodyJSON: [String:Any]) h=2d264f1f134ea9eb @7dd92fdf
+    // @port ACAutomationServer.handleInteractiveExec(clientFD: Int32, profileID: String, bodyJSON: [String:Any]) h=5bf95c5f9b15848f @ace6fa2aa
     func interactiveExec(_ rec: VMRecord, _ body: JSONValue) async -> ControlResponse {
         guard let l = live[rec.id], rec.state == .running else {
             let s = rec.state == .stopped ? "off" : rec.state.rawValue
@@ -1800,6 +1819,10 @@ public actor Daemon {
             "[consent] interactive attach pid=\(attachKey.prefix(8)) guiConsent=\(guiConsent) → \(guiConsent ? "no terminal gate (fat client)" : "terminal consent gate")\n".utf8))
         let shell = l.shell
         return .streaming { client in
+            // Memory saver: typing in the terminal (onInput below); an SSH/CLI
+            // attach keeps the workspace up while it lasts.
+            if !guiConsent { TerminalAttaches.shared.attached(attachKey) }
+            defer { if !guiConsent { TerminalAttaches.shared.detached(attachKey) } }
             let gate = guiConsent ? nil : ACAutomationServer.PumpConsentGate()
             if let gate { ACAutomationServer.registerGate(gate, for: attachKey) }
             defer { if let gate { ACAutomationServer.unregisterGate(gate, for: attachKey) } }
@@ -1810,7 +1833,7 @@ public actor Daemon {
                 try await outbound.write(head)
                 await ConsentPump.run(client: client.inbound, toClient: { try await client.write($0) },
                                       guest: inbound, toGuest: { try await outbound.write($0) },
-                                      gate: gate, afterConsent: {
+                                      gate: gate, onInput: { TerminalAttaches.shared.typed(attachKey) }, afterConsent: {
                     // Repaint the guest's tmux over where the prompt was: a
                     // tmux command, not pane input (no keystrokes into the agent).
                     _ = try? await shell.exec("tmux refresh-client 2>/dev/null || true", timeout: 5, wait: .seconds(5))

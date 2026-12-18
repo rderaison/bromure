@@ -233,6 +233,25 @@ extension DroppedFile {
 
 }
 
+/// Why a composer holds what it does: files the other machine didn't take,
+/// a send that didn't go.
+struct ComposerNotice: View {
+    let text: String
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(.orange)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static var filesRefused: String {
+        NSLocalizedString("The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them.", comment: "composer notice")
+    }
+    static var notSent: String {
+        NSLocalizedString("Not sent: the other machine didn't take it. Send again.", comment: "composer notice")
+    }
+}
+
 /// The files staged for the next send, as thumbnails with a remove badge.
 struct PendingAttachmentChips: View {
     let files: [DroppedFile]
@@ -322,6 +341,10 @@ struct SessionStageActions {
     var checkNickname: (UUID, String) -> AgentSessionStore.NicknameVerdict = { _, _ in .ok }
     /// Resume and say this — wakes the machine and the agent if need be.
     var resumeWith: (UUID, String) -> Void = { _, _ in }
+    /// The same with files dropped or pasted on the composer (nil: this
+    /// surface can't send files to a sleeping session — none are taken).
+    /// Says what got there: what didn't stays on the composer.
+    var resumeWithFiles: (@MainActor (UUID, String, [DroppedFile]) async -> ResumeDelivery)? = nil
     var forget: (UUID) -> Void = { _ in }
     /// Put the conversation away: ends the agent, moves the row to the
     /// Archived fold. Still readable; resuming brings it back.
@@ -748,7 +771,9 @@ struct SessionHeaderView: View {
 
     var body: some View {
         if let s = session {
-            let bucket = SessionHome.bucket(for: s, in: model)
+            // Shown: a session Memory saver put to rest reads Ready, with
+            // no Resume (its next message brings it back unseen).
+            let bucket = SessionHome.shownBucket(for: s, in: model)
             let live = SessionHome.liveTabPosition(for: s, in: model)
             let gone = SessionHome.isGone(s, in: model)
             VStack(spacing: 0) {
@@ -1231,19 +1256,29 @@ struct SessionLaunchView: View {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        let quiet = SessionHome.isQuiet(s)
                         if !history.isEmpty {
                             RestingTranscriptRows(items: history, sessionID: sessionID, limit: $limit)
                         } else if let msg = s.openingMessage, !msg.isEmpty {
                             TranscriptItemView(item: TranscriptItem(id: 0, kind: .userText(msg), timestamp: nil))
                         }
-                        HStack(spacing: 10) {
-                            AgentAvatar(tool: s.tool, size: 22)
-                            ProgressView().controlSize(.small)
-                            Text(phase(for: s))
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.secondary)
+                        if quiet {
+                            // Memory saver's wake: just the message, as the
+                            // live chat will show it — the machine's boot
+                            // stays out of sight.
+                            if let echo = SessionHome.quietEcho[s.id] {
+                                TranscriptItemView(item: TranscriptItem(id: Int.max, kind: .userText(echo), timestamp: nil))
+                            }
+                        } else {
+                            HStack(spacing: 10) {
+                                AgentAvatar(tool: s.tool, size: 22)
+                                ProgressView().controlSize(.small)
+                                Text(phase(for: s))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.top, 4)
                         }
-                        .padding(.top, 4)
                     }
                     .frame(maxWidth: 900, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -1258,7 +1293,9 @@ struct SessionLaunchView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
                 Divider().opacity(0.5)
                 ChatComposer(
-                    placeholder: String(format: NSLocalizedString("%@ is starting — you can talk to it in a moment…", comment: "session launch"), s.tool.displayName),
+                    placeholder: SessionHome.isQuiet(s)
+                        ? String(format: NSLocalizedString("Message %@…", comment: "session rest composer"), s.tool.displayName)
+                        : String(format: NSLocalizedString("%@ is starting — you can talk to it in a moment…", comment: "session launch"), s.tool.displayName),
                     text: $draft, disabled: true, accent: accent, onSend: {})
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -1351,8 +1388,23 @@ struct SessionRestView: View {
     }
     @State private var draft = ""
     @State private var sending = false
+    /// Files dropped or pasted on the composer: staged in the machine once
+    /// it's up, sent with the message. Both kept in `ComposerDrafts` under
+    /// the session (`restingKey`): a send's words and files put back after
+    /// this view was replaced (the session woke, another was picked) reach
+    /// whichever composer shows it.
+    @State private var attachments: [DroppedFile] = []
+    @State private var notice: String?
+    @State private var drops = DropLoads()
+    @State private var dropTargeted = false
 
     private var session: AgentSession? { store.session(sessionID) }
+    private var takesFiles: Bool { actions.resumeWithFiles != nil }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard takesFiles else { return false }
+        return drops.load(providers) { attachments.append(contentsOf: $0) }
+    }
 
     var body: some View {
         if let s = session {
@@ -1408,6 +1460,9 @@ struct SessionRestView: View {
                 } else {
                     // The way back in is the same as ever: say something.
                     VStack(alignment: .leading, spacing: 8) {
+                        // Memory saver's rest: nothing to say — it reads as
+                        // any session waiting for its next message.
+                        if !SessionHome.isQuiet(s) {
                         HStack(spacing: 6) {
                             if s.isLaunching || bucket == .needsYou || bucket == .working || bucket == .idle {
                                 // Picked up again, on its way — or live with
@@ -1432,6 +1487,7 @@ struct SessionRestView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 6)
+                        }
                         #if os(macOS)
                         // What's held for it (sent while it was busy, or
                         // couldn't be typed) stays in sight, to edit or
@@ -1439,17 +1495,52 @@ struct SessionRestView: View {
                         SessionQueueStrip(sessionID: s.id, agent: s.tool.displayName, accent: accent,
                                           onEdit: { text in draft = draft.isEmpty ? text : text + "\n\n" + draft })
                         #endif
+                        if let notice {
+                            ComposerNotice(text: notice).padding(.horizontal, 6)
+                        }
+                        if !attachments.isEmpty {
+                            PendingAttachmentChips(files: attachments) { i in
+                                if attachments.indices.contains(i) { attachments.remove(at: i) }
+                            }
+                            .padding(.horizontal, 6)
+                        }
                         ChatComposer(
                             placeholder: String(format: NSLocalizedString("Message %@…", comment: "session rest composer"), s.tool.displayName),
-                            text: $draft, busy: sending || s.isLaunching, accent: accent,
-                            onSend: { send(s) })
+                            text: $draft, disabled: drops.sendQueued,
+                            busy: ((sending || s.isLaunching) && !SessionHome.isQuiet(s)) || drops.sendQueued,
+                            accent: accent,
+                            canSendEmpty: takesFiles && (!attachments.isEmpty || drops.isLoading),
+                            onPasteFiles: takesFiles ? { attachments.append(contentsOf: $0) } : nil,
+                            onSend: { drops.whenSettled { send(s) } })
+                        // A drop on the text pastes the file's host path:
+                        // a chip instead, as in a new session.
+                        .onChange(of: draft) { _, text in
+                            guard takesFiles else { return }
+                            let (rest, files) = DroppedFile.absorbHostPaths(in: text)
+                            guard !files.isEmpty else { return }
+                            attachments.append(contentsOf: files)
+                            draft = rest
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                 }
             }
             .background(Color.platformTextBackground)
+            .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { handleDrop($0) }
+            .onDisappear { drops.cancelWaiting() }
             .task(id: s.id) { await loadTranscript(s, bucket: bucket) }
+            .task(id: sessionID) {
+                ComposerDrafts.attachRest(sessionID)
+                reloadDraft()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ComposerDrafts.restored)) { note in
+                if note.userInfo?["key"] as? String == ComposerDrafts.restingKey(sessionID) { reloadDraft() }
+            }
+            .onChange(of: draft) { _, text in ComposerDrafts[ComposerDrafts.restingKey(sessionID)].text = text }
+            .onChange(of: attachments) { _, files in
+                ComposerDrafts[ComposerDrafts.restingKey(sessionID)].attachments = files
+            }
             .onChange(of: live) { _, new in if new != nil { actions.represent(s.id) } }
             .onChange(of: s.launchingSince) { _, _ in actions.represent(s.id) }
             .onChange(of: bucket) { _, _ in actions.represent(s.id) }
@@ -1458,10 +1549,48 @@ struct SessionRestView: View {
 
     private func send(_ s: AgentSession) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
+        // A surface with no file route sends the words only; the files —
+        // brought from the live chat when the session paused — stay on the
+        // composer, not cleared with nothing to carry them.
+        let files = takesFiles ? attachments : []
+        guard !text.isEmpty || !files.isEmpty, !sending else { return }
         sending = true
         draft = ""
-        actions.resumeWith(s.id, text)
+        if takesFiles { attachments = [] }
+        notice = nil
+        ComposerDrafts.takeRest(sessionID)
+        // Files this surface can't send stay — in the shared draft too.
+        if !takesFiles { ComposerDrafts[ComposerDrafts.restingKey(sessionID)].attachments = attachments }
+        // Through the route that answers (with files or not): a resume turned
+        // away puts the words back and frees the composer — it used to stay
+        // busy, with no launch to end it.
+        if let withFiles = actions.resumeWithFiles {
+            let id = s.id
+            Task { @MainActor in
+                // Put back into the session's draft, not this view: by now
+                // the session may have woken (its live chat shows) or
+                // another may be on screen.
+                switch await withFiles(id, text, files) {
+                case .sent: return
+                case .filesRefused:
+                    // The message went (an older app on the other side):
+                    // the files are still here, to send again or drop.
+                    ComposerDrafts.restore(id, text: "", files: files, notice: ComposerNotice.filesRefused)
+                case .failed:
+                    ComposerDrafts.restore(id, text: text, files: files, notice: ComposerNotice.notSent)
+                }
+                sending = false
+            }
+        } else {
+            actions.resumeWith(s.id, text)
+        }
+    }
+
+    private func reloadDraft() {
+        let d = ComposerDrafts[ComposerDrafts.restingKey(sessionID)]
+        draft = d.text
+        attachments = d.attachments
+        notice = d.notice
     }
 
     /// The local copy first — instantly, machine on or off — then the live
@@ -1692,6 +1821,7 @@ struct NewSessionView: View {
     /// Files dropped on the composer: staged in the machine when the
     /// session starts and handed to the agent with the opening message.
     @State private var attachments: [DroppedFile] = []
+    @State private var drops = DropLoads()
     @State private var dropTargeted = false
     /// The folder picker sheet ("Choose…" in the Where popover).
     @State private var folderPicker = false
@@ -1836,23 +1966,37 @@ struct NewSessionView: View {
     }
 
     private func start() {
+        // What Start was pressed for — machine, agent, folder, words — is
+        // set now: a file still loading from a drop goes with it, once it
+        // lands, but a machine picked meanwhile (a recent start, the menu)
+        // gets neither the session nor its files (CWE-362).
         guard canStart else { return }
-        UserDefaults.standard.set(profileID.uuidString, forKey: Self.lastProfileKey)
-        UserDefaults.standard.set(tool.rawValue, forKey: Self.lastToolKey)
-        UserDefaults.standard.set(tool.rawValue, forKey: Self.lastToolKey + "." + profileID.uuidString)
-        onStart(AgentSessionRequest(
+        let request = AgentSessionRequest(
             profileID: profileID, tool: tool, cwd: effectiveFolder,
             cloneURL: place == .repository ? repoURL.trimmingCharacters(in: .whitespaces) : nil,
-            openingMessage: message, attachments: attachments,
-            instructions: instructionStore?.preset(instructionsID)?.text))
+            openingMessage: message,
+            instructions: instructionStore?.preset(instructionsID)?.text)
+        drops.whenSettled { startNow(request) }
+    }
+
+    private func startNow(_ frozen: AgentSessionRequest) {
+        let request = Self.launching(frozen, with: attachments)
+        UserDefaults.standard.set(request.profileID.uuidString, forKey: Self.lastProfileKey)
+        UserDefaults.standard.set(request.tool.rawValue, forKey: Self.lastToolKey)
+        UserDefaults.standard.set(request.tool.rawValue, forKey: Self.lastToolKey + "." + request.profileID.uuidString)
+        onStart(request)
+    }
+
+    /// The request Start froze, with the files the composer holds once the
+    /// drops it waited for have landed — nothing else of it read again.
+    static func launching(_ frozen: AgentSessionRequest, with files: [DroppedFile]) -> AgentSessionRequest {
+        var r = frozen
+        r.attachments = files
+        return r
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        Task { @MainActor in
-            let files = await DroppedFile.load(providers)
-            if !files.isEmpty { attachments.append(contentsOf: files) }
-        }
-        return true
+        drops.load(providers) { attachments.append(contentsOf: $0) }
     }
 
     /// The one question, then the composer — a new chat, not a form. The
@@ -1860,6 +2004,8 @@ struct NewSessionView: View {
     /// once it has understood the task.
     var body: some View {
         content
+            // Cancelled while a drop loaded: the queued start doesn't go.
+            .onDisappear { drops.cancelWaiting() }
             // Another machine: its own agent (the one last used there, else
             // the one it's set up for).
             .onChange(of: profileID) { _, pid in
@@ -1887,6 +2033,8 @@ struct NewSessionView: View {
                         if !mentionRows.isEmpty { mentionPalette }
                         #endif
                         composer
+                            // A start waiting on a drop: what it starts with is set.
+                            .disabled(drops.sendQueued)
                             .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { handleDrop($0) }
                             .overlay {
                                 if dropTargeted {
@@ -1910,8 +2058,13 @@ struct NewSessionView: View {
                                 .multilineTextAlignment(.leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        if recentStarts.count > 1 { recentStartsRow }
-                        recentRow
+                        // A start waiting on a drop: the machine it's for
+                        // stays on screen, not one picked meanwhile.
+                        Group {
+                            if recentStarts.count > 1 { recentStartsRow }
+                            recentRow
+                        }
+                        .disabled(drops.sendQueued)
                         if nativeTargets.contains(profileID) {
                             Label(String(format: NSLocalizedString("Runs directly on %@ — not sandboxed. The agent can reach your files, keys and signed-in accounts.", comment: "new session footnote, native machine"),
                                          selectedProfile?.name ?? ""),
@@ -3224,5 +3377,70 @@ struct TaskBriefCard: View {
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(accent.opacity(0.06)))
+    }
+}
+
+/// Drops (and picks) still loading into a composer. A drop returns at once
+/// and its files arrive a moment later; a send in between used to go without
+/// them (the chip landing in a composer already sent from). Senders run
+/// through `whenSettled`, which waits for those files — at once when none
+/// are on their way.
+///
+/// While a send waits (`sendQueued`) its composer is locked: the draft is
+/// not editable and no new file is taken. The send reads the composer when
+/// the loads land — so without the lock it took words typed, and files
+/// dropped, after Send was pressed (CWE-362).
+@MainActor
+@Observable
+final class DropLoads {
+    private(set) var pending = 0
+    /// A send is waiting on loads: the composer takes no edit and no file.
+    private(set) var sendQueued = false
+    @ObservationIgnored private var waiting: [@MainActor () -> Void] = []
+
+    var isLoading: Bool { pending > 0 }
+
+    func begin() { pending += 1 }
+    func end() {
+        guard pending > 0 else { return }
+        pending -= 1
+        guard pending == 0 else { return }
+        let run = waiting
+        waiting = []
+        sendQueued = false
+        for body in run { body() }
+    }
+
+    /// The composer went away (Cancel, another screen): a send queued on a
+    /// drop doesn't go after all — the files still land, unsent.
+    func cancelWaiting() { waiting = []; sendQueued = false }
+
+    /// `body` once every load begun so far has landed; now when none is on
+    /// its way. A send queued twice (Return pressed again) runs once.
+    func whenSettled(_ body: @escaping @MainActor () -> Void) {
+        guard isLoading else { body(); return }
+        if waiting.isEmpty { waiting.append(body) }
+        sendQueued = true
+    }
+
+    /// A drop's files, loaded and handed to `deliver` before any send
+    /// waiting on them runs. Refused (false) while a send waits.
+    @discardableResult
+    func load(_ providers: [NSItemProvider], into deliver: @escaping @MainActor ([DroppedFile]) -> Void) -> Bool {
+        track({ await DroppedFile.load(providers) }, into: deliver) != nil
+    }
+
+    /// nil (nothing begun) while a send waits: what lands after Send isn't
+    /// the sent message's.
+    @discardableResult
+    func track(_ work: @escaping () async -> [DroppedFile],
+               into deliver: @escaping @MainActor ([DroppedFile]) -> Void) -> Task<Void, Never>? {
+        guard !sendQueued else { return nil }
+        begin()
+        return Task { @MainActor in
+            let files = await work()
+            if !files.isEmpty { deliver(files) }
+            end()
+        }
     }
 }

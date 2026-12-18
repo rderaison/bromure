@@ -1961,6 +1961,36 @@ struct DelegationTests {
         #expect(DelegationStore.owesNotice(closing, in: f.store.delegation(e.id)!, interrupts: true, now: later))
     }
 
+    /// Finding: a Windows Sidecar got hundreds of copies of closed requests'
+    /// notices. They were typed, but the check after the Enter never said
+    /// "typed", so they were never stamped and went again on every tick.
+    @Test("a notice typed but not confirmed counts as a notice, not as read; one with no answer stays owed")
+    func unconfirmedNoticeCounts() async {
+        #expect(DelegationNotice.typingVerdict("x \(PaneTypeGuard.typedMarker)\n") == .typed)
+        #expect(DelegationNotice.typingVerdict("\(PaneTypeGuard.unconfirmedMarker)\n") == .unconfirmed)
+        #expect(DelegationNotice.typingVerdict("\(PaneTypeGuard.droppedMarker)") == .unconfirmed)
+        #expect(DelegationNotice.typingVerdict("bash: something odd\n") == .unconfirmed)
+        #expect(DelegationNotice.typingVerdict("") == .failed)
+        #expect(DelegationNotice.typingVerdict(" \n") == .failed)
+        #expect(DelegationNotice.typingVerdict("\(PaneTypeGuard.heldMarker)") == .held)
+        #expect(DelegationNotice.typingVerdict("\(PaneTypeGuard.refusedMarker) identity") == .refused(.identity))
+
+        // Counted: a closed request's notice, once stamped, is never owed again.
+        let f = fixture()
+        let (d, child) = await delegated(f)
+        _ = try? await f.engine.post(d.id, from: .parent, kind: .steer, text: "land it")
+        f.store.mutate(d.id) { $0.status = .done }
+        let owed = f.store.unnoticed(for: child).filter { $0.1.kind == .steer }
+        #expect(owed.count == 1)
+        let t1 = Date()
+        f.store.markNoticed(owed.map { $0.1.id }, now: t1)
+        for dt in [4.0, 60, DelegationStore.renoticeAfter + 1, 3600] {
+            #expect(!f.store.unnoticed(for: child, now: t1.addingTimeInterval(dt)).contains { $0.1.kind == .steer })
+        }
+        // Not read: read_inbox still has it.
+        #expect(f.store.unread(for: child).contains { $0.1.kind == .steer })
+    }
+
     @Test("a wait woken with nothing to take keeps waiting for the rest of its budget")
     func waitSurvivesSpuriousWake() async {
         let f = fixture()

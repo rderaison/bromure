@@ -655,7 +655,7 @@ public struct GuardrailsConfig: Sendable {
         // Strip leading line (`-- …`) and block (`/* … */`) comments + space.
         var s = Substring(sql)
         while true {
-            let t = s.drop(while: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
+            let t = s.drop(while: { $0 == " " || $0 == "\t" || $0.isNewline })
             if t.hasPrefix("--") {
                 if let nl = t.firstIndex(of: "\n") { s = t[t.index(after: nl)...] }
                 else { return nil }

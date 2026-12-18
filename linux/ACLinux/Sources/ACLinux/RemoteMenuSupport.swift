@@ -9,9 +9,9 @@ import Foundation
 /// macOS: the SwiftUI host-list field; here only its parser.
 // @port-skip linux-only: the namespace (macOS's is a SwiftUI View)
 enum HostListField {
-    // @port HostListField.static parse(_: String) h=0fbdba170f3362d9 @f127f8ab
+    // @port HostListField.static parse(_: String) h=d836a3ece292d0e0 @d28f8f1de
     static func parse(_ text: String) -> [String] {
-        text.split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\n" || $0 == "\t" })
+        text.split(whereSeparator: { $0 == "," || $0 == " " || $0.isNewline || $0 == "\t" })
             .map { String($0) }
             .filter { !$0.isEmpty }
     }

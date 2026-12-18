@@ -39,6 +39,7 @@
     "Sources/AgentCoding/CodingTaskHost.swift",
     "Sources/AgentCoding/CodingTaskLanding.swift",
     "Sources/AgentCoding/CodingTasks.swift",
+    "Sources/AgentCoding/ConsolePresence.swift",
     "Sources/AgentCoding/Conversation.swift",
     "Sources/AgentCoding/DefaultSSHKey.swift",
     "Sources/AgentCoding/DelegationEngine.swift",
@@ -111,6 +112,7 @@
     "Sources/AgentCoding/MCPServer.swift",
     "Sources/AgentCoding/MachineLinks.swift",
     "Sources/AgentCoding/MemoryAdmission.swift",
+    "Sources/AgentCoding/MemorySaver.swift",
     "Sources/AgentCoding/MessagingConnectorEngine.swift",
     "Sources/AgentCoding/Mitm/AWSCredentialServer.swift",
     "Sources/AgentCoding/Mitm/AWSHosts.swift",
@@ -1286,10 +1288,6 @@
     },
     {
       "path": "Sources/AgentCoding/RepoWatchNotifier.swift",
-      "reason": "screen-only (a headless server has no screen)"
-    },
-    {
-      "path": "Sources/AgentCoding/ConsolePresence.swift",
       "reason": "screen-only (a headless server has no screen)"
     },
     {

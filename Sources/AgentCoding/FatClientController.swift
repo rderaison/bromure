@@ -1154,15 +1154,16 @@ final class RemoteHostController {
         lastPollStart = Date()
         polling = true
         let host = self.host
+        let viewing = viewingHeader
         pollQueue.async { [weak self] in
             let client = RemoteTransport.client(for: host)
             // Console-presence: report how recently THIS client's user was
             // active, so the server can route agent browser streams to the
-            // console used last (see ConsolePresence).
-            let resp = try? client.request(
-                "GET", "/state",
-                extraHeaders: [("X-Bromure-Console-Idle-Ms",
-                                String(ConsolePresence.shared.idleMillis()))])
+            // console used last (see ConsolePresence); and which of its
+            // workspaces are on screen here (its Memory saver keeps those up).
+            var headers = [("X-Bromure-Console-Idle-Ms", String(ConsolePresence.shared.idleMillis()))]
+            if let viewing { headers.append(("X-Bromure-Viewing", viewing)) }
+            let resp = try? client.request("GET", "/state", extraHeaders: headers)
             // No answer at all: what SSH said about the dial (auth rejected,
             // host key changed, or plain unreachable).
             let verdict = resp == nil ? SSHDialer.shared.lastDialVerdict(hostID: host.id) : nil
@@ -1909,6 +1910,24 @@ final class RemoteHostController {
     /// active; on iOS the screen marks its own).
     var watching: () -> [UUID] = { [] }
 
+    /// Memory saver on the server: the workspaces this client has on screen,
+    /// sent with every `/state` poll (`X-Bromure-Viewing`) so the server
+    /// keeps exactly those up. The Mac window reports its own
+    /// (`workspacesOnScreen`); views elsewhere register what they show
+    /// (`ShowsWorkspaces`).
+    @ObservationIgnored var viewingWorkspaces: () -> [Profile.ID] = { [] }
+    @ObservationIgnored private var shownWorkspaces: [Profile.ID: Int] = [:]
+    func beginShowing(_ id: Profile.ID) { shownWorkspaces[id, default: 0] += 1 }
+    func endShowing(_ id: Profile.ID) {
+        let n = (shownWorkspaces[id] ?? 1) - 1
+        shownWorkspaces[id] = n > 0 ? n : nil
+    }
+    /// The header's value; nil when nothing of this server's is on screen.
+    var viewingHeader: String? {
+        let ids = Set(viewingWorkspaces()).union(shownWorkspaces.keys)
+        return ids.isEmpty ? nil : ids.map(\.uuidString).sorted().joined(separator: ",")
+    }
+
     /// The user saw a session's replies: the mark goes at once, here and —
     /// through the server — on every other client.
     func markRead(_ id: UUID) {
@@ -2031,6 +2050,11 @@ final class RemoteHostController {
         return String(format: NSLocalizedString("The server answered HTTP %d.", comment: "session start failure"), status)
     }
 
+    /// The start's files are over what the server reads in one request.
+    nonisolated static var startTooLarge: String {
+        NSLocalizedString("The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files.", comment: "session start failure")
+    }
+
     /// POST /sessions/start — the new session's id once the server has it;
     /// nil with `lastStartError` saying why.
     func startSession(profileID: Profile.ID, tool: Profile.Tool, cwd: String,
@@ -2046,18 +2070,26 @@ final class RemoteHostController {
         // Dropped files travel with the request; the server stages them in
         // the machine once it's up, exactly like a local drop.
         // A folder is packed here and unpacked on the server.
+        // Budgeted before each is encoded: over the host's request cap the
+        // start would be refused anyway (cut body), so it fails here, without
+        // holding the base64 of a huge drop first. The cap itself, not a
+        // margin under it: the request as sent is checked below.
         var wire: [[String: Any]] = []
+        var budget = ResumeDelivery.encodedBudget(message: message)
         for a in attachments {
-            #if os(macOS)
-            if let folder = a.folder {
-                guard let data = try? await FolderUpload.packed(folder) else { continue }
-                wire.append(DroppedFile(name: a.name, data: data, isImage: false, packedFolder: true).wireDictionary)
-                continue
-            }
-            #endif
-            wire.append(a.wireDictionary)
+            do {
+                let w = try await DroppedFile.wireChecked([a], maxEncoded: budget)
+                budget -= w.reduce(0) { $0 + (($1["data"] as? String)?.utf8.count ?? 0) }
+                wire += w
+            } catch DroppedFile.WireError.tooLarge {
+                // Refused here, before the server: the alert says why (it
+                // showed nothing, or the last attempt's server error).
+                lastStartError = Self.startTooLarge
+                return nil
+            } catch {}   // a folder that won't pack: skipped
         }
         if !wire.isEmpty { body["attachments"] = wire }
+        guard ResumeDelivery.fitsHost(body) else { lastStartError = Self.startTooLarge; return nil }
         // Starting a session here IS using this console: stamp the start with
         // the presence header (any route parses it) so the server routes the
         // new agent's browser to this client from its very first MCP
@@ -2084,6 +2116,24 @@ final class RemoteHostController {
     /// POST /sessions/{id}/{resume|close|rename|forget|archive|unarchive|delete}.
     func sessionCommand(_ id: UUID, _ action: String, body: [String: Any]? = nil) {
         send("POST", "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/\(action)", body: body)
+    }
+
+    /// POST /agent-sessions/{id}/resume with the composer's files, followed
+    /// to the host's answer: a sleeping session's composer here takes files
+    /// (pasted, dropped, or brought from its live chat when it paused), and
+    /// the text-only `sessionCommand` resume dropped them without a word.
+    func resumeSession(_ id: UUID, message: String, files: [DroppedFile]) async -> ResumeDelivery {
+        guard let body = await ResumeDelivery.body(message: message, files: files) else { return .failed }
+        let host = self.host
+        let path = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/resume"
+        let token = beginOutgoing()
+        defer { endOutgoing(token); pollOnce() }
+        let reply = try? await Task.detached(priority: .userInitiated) { () -> SendReply in
+            let r = try RemoteTransport.client(for: host).request(
+                "POST", path, body: body.json, recvTimeoutSeconds: Self.sessionStartTimeout)
+            return SendReply(status: r.status, json: r.json)
+        }.value
+        return ResumeDelivery.from(status: reply?.status, json: reply?.json ?? [:], files: body.files)
     }
 
     /// Where a message sent to a session ended up.
@@ -3184,7 +3234,9 @@ final class RemoteHostController {
             var item = f
             #if os(macOS)
             if let folder = f.folder {
-                guard let data = try? await FolderUpload.packed(folder) else { return nil }
+                // Its archive's size checked before it's read in.
+                guard let data = try? await FolderUpload.packed(folder, maxBytes: answerAttachmentLimit - total)
+                else { return nil }
                 item = DroppedFile(name: f.name, data: data, isImage: false, packedFolder: true)
             }
             #endif
@@ -4228,6 +4280,7 @@ final class RemoteHostWindow: NSWindow {
         observeSending()
         showGrid()
         controller.watching = { [weak self] in self?.sessionsOnScreen ?? [] }
+        controller.viewingWorkspaces = { [weak self] in self?.workspacesOnScreen ?? [] }
         controller.onSnapshotApplied = { [weak self] in
             self?.preloadNextChat()
             guard let self else { return }
@@ -6504,6 +6557,11 @@ final class RemoteHostWindow: NSWindow {
             resumeWith: { [weak self] id, text in
                 self?.controller.sessionCommand(id, "resume", body: ["message": text])
             },
+            // Files on the composer (pasted, dropped, or brought from the
+            // live chat when the session paused) go with the resume.
+            resumeWithFiles: { [weak self] id, text, files in
+                await self?.controller.resumeSession(id, message: text, files: files) ?? .failed
+            },
             forget: { [weak self] id in
                 guard let self else { return }
                 self.controller.sessionCommand(id, "forget")
@@ -6740,6 +6798,33 @@ final class RemoteHostWindow: NSWindow {
         return model.selectedSessionID.map { [$0] } ?? []
     }
 
+    /// Memory saver on the server: the workspaces this window shows — its
+    /// stage (a session, a room's, a machine, the grid) and its popped-out
+    /// terminals — open: not minimized, the app not hidden (behind other
+    /// windows still counts, as the server counts its own).
+    var workspacesOnScreen: [Profile.ID] {
+        guard !NSApp.isHidden else { return [] }
+        var ids = Set(popOutWindows.filter { $0.value.isVisible && !$0.value.isMiniaturized }.map(\.key))
+        guard isVisible, !isMiniaturized else { return Array(ids) }
+        let model = controller.listModel
+        let sessions = controller.sessionStore
+        if model.gridSelected {
+            // The workspaces in its cells — a running one left out of the
+            // layout isn't seen, and may sleep.
+            ids.formUnion(controller.gridStore.profileIDs)
+        } else if let rc = roomController {
+            ids.formUnion(rc.onScreenIDs.compactMap { sessions.session($0)?.profileID })
+        } else if let sid = selectedSessionID, let s = sessions.session(sid) {
+            ids.insert(s.profileID)
+        } else if let w = shownWorkspace ?? model.selectedID {
+            // A machine: its terminal, or its dashboard (Info, VM, Docker…),
+            // which leaves no terminal mounted — `selectedID`, as the local
+            // window's `stageProfileID`. The boards clear it.
+            ids.insert(w)
+        }
+        return Array(ids)
+    }
+
     /// Back to this window (or to the app): what's on its stage is seen.
     override func becomeKey() {
         super.becomeKey()
@@ -6943,7 +7028,7 @@ final class RemoteHostWindow: NSWindow {
         }
         let sessions = c.sessionStore.sessions.filter { !$0.isDeleted && !$0.isSwitchboard }
         for s in SessionHome.orderedAll(sessions, in: model) + SessionHome.archived(sessions) {
-            let bucket = SessionHome.bucket(for: s, in: model)
+            let bucket = SessionHome.shownBucket(for: s, in: model)
             let ws = model.profileRows.first { $0.id == s.profileID }?.name ?? ""
             items.append(PaletteItem(section: .sessions,
                                      title: SessionHome.distinctTitle(s, among: sessions, in: model),
@@ -9943,5 +10028,35 @@ enum TabDrops {
     /// What of `pending` to keep hiding, given the indices the server lists.
     static func stillPending(_ pending: [Int: Date], listed: Set<Int>, now: Date = Date()) -> [Int: Date] {
         pending.filter { index, at in listed.contains(index) && now.timeIntervalSince(at) < patience }
+    }
+}
+
+/// Memory saver on the server: a view showing these workspaces says so to
+/// its controller while it is on screen and the app in front — sent on the
+/// controller's next `/state` poll (`RemoteHostController.viewingHeader`).
+struct ShowsWorkspaces: ViewModifier {
+    let controller: RemoteHostController
+    let ids: Set<Profile.ID>
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var held: Set<Profile.ID> = []
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { hold(scenePhase == .active ? ids : []) }
+            .onChange(of: ids) { _, new in hold(scenePhase == .active ? new : []) }
+            .onChange(of: scenePhase) { _, phase in hold(phase == .active ? ids : []) }
+            .onDisappear { hold([]) }
+    }
+
+    private func hold(_ new: Set<Profile.ID>) {
+        for id in new.subtracting(held) { controller.beginShowing(id) }
+        for id in held.subtracting(new) { controller.endShowing(id) }
+        held = new
+    }
+}
+
+extension View {
+    func showsWorkspaces(_ ids: Set<Profile.ID>, on controller: RemoteHostController) -> some View {
+        modifier(ShowsWorkspaces(controller: controller, ids: ids))
     }
 }

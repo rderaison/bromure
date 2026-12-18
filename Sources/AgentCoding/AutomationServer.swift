@@ -629,11 +629,8 @@ final class ACAutomationServer {
                 offsetBy: RemoteTestLogin.bridgeMarker.count)..<eol.lowerBound])
             headerBlock = String(headerBlock[eol.upperBound...])
         }
-        var contentLength = 0
-        if let clRange = headerBlock.lowercased().range(of: "content-length:") {
-            contentLength = Int(headerBlock.lowercased()[clRange.upperBound...]
-                .drop(while: { $0 == " " }).prefix(while: { $0.isNumber })) ?? 0
-        }
+        let fields = Self.headerFields(headerBlock)
+        var contentLength = Int(fields["content-length"] ?? "") ?? 0
         // Memory guard against a bogus Content-Length; 16 MB clears a 6 MB raw
         // upload chunk (8 MB base64 + JSON) from POST /vms/{id}/file.
         contentLength = min(max(0, contentLength), 16 * 1024 * 1024)
@@ -655,7 +652,7 @@ final class ACAutomationServer {
         let path = String(parts[1])
         // The client advertises zlib support via this request header; an older
         // client omits it, so we only ever compress when it's present.
-        let acceptGzip = headerBlock.range(of: "x-bromure-gzip: 1", options: .caseInsensitive) != nil
+        let acceptGzip = fields["x-bromure-gzip"] == "1"
 
         // Console-presence: a fat client stamps every /state poll with its
         // user's idle time; the browser-MCP bridge routes agent browser
@@ -663,13 +660,18 @@ final class ACAutomationServer {
         // socket (the one `/state` answers on): from the loopback TCP listener
         // any process could claim a fat client, and consent prompts would go
         // to it instead of the local panel.
-        if isTrustedLocal, let r = headerBlock.lowercased().range(of: "x-bromure-console-idle-ms:") {
-            let ms = Int(headerBlock.lowercased()[r.upperBound...]
-                .drop(while: { $0 == " " }).prefix(while: { $0.isNumber })) ?? Int.max / 2
+        if isTrustedLocal, let idle = fields["x-bromure-console-idle-ms"] {
+            let ms = Int(idle.prefix(while: { $0.isNumber })) ?? Int.max / 2
             ConsolePresence.shared.noteRemote(idleMs: ms)
             // Only the fat client stamps its polls: it is connected, and can
             // show consent prompts (see `RemoteConsent.route`).
             if path == "/state" { PendingPromptBroker.recordFatClientContact() }
+        }
+        // Memory saver: the workspaces a fat client has on screen (same
+        // owner-only socket rule — a process on the loopback listener can't
+        // keep VMs up by claiming to watch them).
+        if isTrustedLocal, let viewing = fields["x-bromure-viewing"] {
+            RemoteViewers.shared.note(header: viewing)
         }
 
         var bodyJSON: [String: Any] = [:]
@@ -697,9 +699,25 @@ final class ACAutomationServer {
         // A client that merges sections gets only those that changed; an
         // older one (no header) the whole state each time, as before. Only a
         // flag here: the route's owner-only guard decides who gets a feed.
-        let stateDelta = headerBlock.range(of: "x-bromure-state-delta: 1", options: .caseInsensitive) != nil
+        let stateDelta = fields["x-bromure-state-delta"] == "1"
         route(fd: fd, method: method, path: path, bodyJSON: bodyJSON, acceptGzip: acceptGzip, stateDelta: stateDelta,
               testLoginUser: testLoginUser)
+    }
+
+    /// A request head's fields, by lowercased name (the first of a repeated
+    /// one), values trimmed. Lines end in CRLF: split on the string — as a
+    /// Character "\r\n" is one, equal to neither "\r" nor "\n" — so a value
+    /// never runs on into the next field (`Connection: close` stuck to the
+    /// last viewed workspace's id). Names match whole, not as a substring.
+    static func headerFields(_ head: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for line in head.components(separatedBy: "\r\n").dropFirst() {   // past the request line
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            guard !name.isEmpty, out[name] == nil else { continue }
+            out[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return out
     }
 
     // MARK: - Routing
@@ -2449,11 +2467,18 @@ final class ACAutomationServer {
         // terminal, where consent prompts go to a tmux popup instead of an
         // NSAlert nobody would see.
         let guiConsent = bodyJSON["guiConsent"] as? Bool ?? false
+        // Memory saver: typing in any terminal; an SSH/CLI one keeps the
+        // workspace up for as long as it is attached (a GUI one counts by
+        // being on screen).
+        let viewerKey = (DispatchQueue.main.sync { self.onResolveProfileID?(profileID) }) ?? profileID
+        let onInput = { TerminalAttaches.shared.typed(viewerKey) }
+        if !guiConsent { TerminalAttaches.shared.attached(viewerKey) }
+        defer { if !guiConsent { TerminalAttaches.shared.detached(viewerKey) } }
         let gateNote = guiConsent ? "no tmux gate (NSAlert/fat-client)" : "tmux consent gate"
         FileHandle.standardError.write(Data(
             "[consent] interactive attach pid=\(profileID.prefix(8)) guiConsent=\(guiConsent) → \(gateNote)\n".utf8))
         if guiConsent {
-            Self.pump(clientFD, vsockFD)   // plain transparent pump, no consent gate
+            Self.pump(clientFD, vsockFD, onInput: onInput)   // plain transparent pump, no consent gate
         } else {
             // Key by the canonical UUID (the CLI may pass a name/short id) so the
             // consent broker, which queries by UUID, actually matches.
@@ -2465,7 +2490,7 @@ final class ACAutomationServer {
             let gate = PumpConsentGate()
             Self.registerGate(gate, for: attachKey)
             defer { Self.unregisterGate(gate, for: attachKey) }
-            Self.pump(clientFD, vsockFD, gate: gate, afterConsent: { [weak self] in
+            Self.pump(clientFD, vsockFD, gate: gate, onInput: onInput, afterConsent: { [weak self] in
                 // Repaint the guest's tmux over where the prompt was — a tmux
                 // command, not pane input, so we never inject keystrokes into
                 // the agent.
@@ -2479,6 +2504,7 @@ final class ACAutomationServer {
 
     /// Bidirectional raw byte pump between two fds until either closes.
     private static func pump(_ a: Int32, _ b: Int32, gate: PumpConsentGate? = nil,
+                             onInput: (() -> Void)? = nil,
                              afterConsent: (() -> Void)? = nil) {
         var buf = [UInt8](repeating: 0, count: 65536)
         let bad = Int16(POLLHUP | POLLERR | POLLNVAL)
@@ -2499,6 +2525,7 @@ final class ACAutomationServer {
             if fds[0].revents & Int16(POLLIN) != 0 {
                 let r = Darwin.read(a, &buf, buf.count)
                 if r <= 0 { break }
+                onInput?()
                 if !writeAll(b, buf, r) { break }
             }
             if fds[1].revents & Int16(POLLIN) != 0 {

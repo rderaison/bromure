@@ -37,6 +37,44 @@ struct DroppedFile: Equatable {
         return d
     }
 
+    /// Files for the remote session API, a folder packed for the trip; nil
+    /// when one couldn't be (a folder that won't pack) or, with
+    /// `maxEncoded`, when they'd come to more base64 than that.
+    static func wire(_ files: [DroppedFile], maxEncoded: Int? = nil) async -> [[String: Any]]? {
+        try? await wireChecked(files, maxEncoded: maxEncoded)
+    }
+
+    enum WireError: Error { case tooLarge }
+
+    /// `wire`, saying why not: `WireError.tooLarge` past `maxEncoded`, else
+    /// the folder's packing error. The budget is checked BEFORE each file is
+    /// encoded (by its raw length's base64 size) and a folder's archive
+    /// before it's read — a request bound to be refused never holds a
+    /// 512 MiB file's 683 MiB of base64 in memory (CWE-789).
+    static func wireChecked(_ files: [DroppedFile], maxEncoded: Int? = nil) async throws -> [[String: Any]] {
+        var out: [[String: Any]] = []
+        var total = 0
+        for f in files {
+            var item = f
+            #if os(macOS)
+            if let folder = f.folder {
+                let rawCap = maxEncoded.map { max(0, $0 - total) / 4 * 3 }
+                let data: Data
+                do { data = try await FolderUpload.packed(folder, maxBytes: rawCap) }
+                catch FolderUpload.TooLarge.archive { throw WireError.tooLarge }
+                item = DroppedFile(name: f.name, data: data, isImage: false, packedFolder: true)
+            }
+            #endif
+            total += encodedLength(item.data.count)
+            if let maxEncoded, total > maxEncoded { throw WireError.tooLarge }
+            out.append(item.wireDictionary)
+        }
+        return out
+    }
+
+    /// base64's length for `n` bytes.
+    static func encodedLength(_ n: Int) -> Int { (n + 2) / 3 * 4 }
+
     init(name: String, data: Data, isImage: Bool, folder: URL? = nil, packedFolder: Bool = false) {
         self.name = name; self.data = data; self.isImage = isImage
         self.folder = folder; self.packedFolder = packedFolder
@@ -48,6 +86,60 @@ struct DroppedFile: Equatable {
               data.count <= Self.maxBytes else { return nil }
         self.init(name: name, data: data, isImage: wire["isImage"] as? Bool ?? false,
                   packedFolder: wire["folder"] as? Bool ?? false)
+    }
+}
+
+/// What a resume with files got to: all of it, the message without the
+/// files, or nothing.
+enum ResumeDelivery: Equatable {
+    case sent, filesRefused, failed
+
+    /// A host's reply to `/agent-sessions/<id>/resume` carrying `files`:
+    /// it counts the files it took (an older one says only ok).
+    static func from(status: Int?, json: [String: Any], files: Int) -> ResumeDelivery {
+        guard status == 200, json["ok"] as? Bool == true else { return .failed }
+        if files == 0 { return .sent }
+        switch json["attachments"] as? Int {
+        case files?: return .sent
+        // An older app: it took the message, not the files.
+        case nil: return .filesRefused
+        // A host that counts but got fewer read the body wrong (cut short):
+        // the message didn't get there either.
+        default: return .failed
+        }
+    }
+
+    /// A resume's request body — the message, and the files on the wire —
+    /// with how many files it carries; nil when it can't fit what the host
+    /// reads (a cut body would arrive unparsed: not sent, the composer keeps
+    /// it). Budgeted before anything is encoded (or a folder read in), then
+    /// checked as it goes (JSON escapes the message, and base64's "/").
+    static func body(message: String, files: [DroppedFile]) async -> (json: [String: Any], files: Int)? {
+        let budget = encodedBudget(message: message)
+        guard budget >= 0, let wire = await DroppedFile.wire(files, maxEncoded: budget) else { return nil }
+        var body: [String: Any] = ["message": message]
+        if !wire.isEmpty { body["attachments"] = wire }
+        guard fitsHost(body) else { return nil }
+        return (body, wire.count)
+    }
+
+    /// The most of a request body a host reads (the Mac's AutomationServer,
+    /// the Linux daemon's ControlSocket): a bigger one arrives cut, unparsed.
+    static let hostReadBytes = 16 * 1024 * 1024
+
+    /// The base64 budget for files sent with `message`: anything past it is
+    /// over the host's cap for sure (checked before encoding). What fits
+    /// is decided by the request itself (`fitsHost`) — a fixed margin under
+    /// the cap refused starts and resumes the host would have read.
+    static func encodedBudget(message: String?) -> Int {
+        hostReadBytes - (message?.utf8.count ?? 0)
+    }
+
+    /// The request body as it will be sent (JSONSerialization, as the
+    /// control clients send it) is within the host's read.
+    static func fitsHost(_ body: [String: Any]) -> Bool {
+        guard let json = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        return json.count <= hostReadBytes
     }
 }
 
@@ -323,6 +415,10 @@ struct AgentSession: Identifiable, Codable, Equatable, Sendable {
     var providerError: String?
     /// When the session was last resumed — restarts the starting grace.
     var resumedAt: Date?
+    /// Memory saver shut its workspace down while the session sat idle: it
+    /// reads Ready, not Paused — the next message boots the workspace and
+    /// picks the conversation up. Cleared once the workspace runs again.
+    var restingIdle: Bool?
     /// The opening message has been echoed into the live chat once.
     var openingShown: Bool?
     /// The user named this session by hand — the agent's own title never
@@ -2177,6 +2273,34 @@ enum SessionHome {
         model.profileRows.first { $0.id == s.profileID }?.state ?? .off
     }
 
+    /// Memory saver put the session to rest, and it isn't back yet (its
+    /// machine off, or booting for the next message): the machine's coming
+    /// and going is kept out of sight — no Paused, no Resume, no "Waking up".
+    static func isQuiet(_ s: AgentSession) -> Bool {
+        s.restingIdle == true && !s.hasEnded && !s.isArchived
+    }
+
+    /// Memory saver shut the session's workspace down while it sat idle,
+    /// and it is still off: ready for a message (which boots it).
+    @MainActor
+    static func isResting(_ s: AgentSession, in model: SessionListModel) -> Bool {
+        isQuiet(s) && workspaceState(of: s, in: model) == .off
+    }
+
+    /// What was just sent to a quiet session, shown at the end of its
+    /// conversation until the live chat takes over (in memory only).
+    @MainActor static var quietEcho: [UUID: String] = [:]
+
+    /// The state the session SHOWS — its group, its dot, its status line.
+    /// `bucket(for:)` except a resting one (`isResting`), which shows Ready:
+    /// the next message picks it up as from any idle session. What to do
+    /// with a message (type it, or resume) still goes by `bucket(for:)`.
+    @MainActor
+    static func shownBucket(for s: AgentSession, in model: SessionListModel) -> SessionBucket {
+        let b = bucket(for: s, in: model)
+        return b == .asleep && isResting(s, in: model) ? .idle : b
+    }
+
     @MainActor
     static func bucket(for s: AgentSession, in model: SessionListModel) -> SessionBucket {
         // Manual / App Store screenshots: a fixture session's state, here
@@ -2295,6 +2419,11 @@ enum SessionHome {
     /// One line under the title.
     @MainActor
     static func statusLine(for s: AgentSession, in model: SessionListModel, now: Date = Date()) -> String {
+        // Memory saver's wake: the message is being worked on, as far as
+        // anyone needs to know.
+        if s.isLaunching, isQuiet(s) {
+            return NSLocalizedString("Working…", comment: "session status")
+        }
         if s.isLaunching {
             switch workspaceState(of: s, in: model) {
             case .off, .suspended: return NSLocalizedString("Waking up…", comment: "session status")
@@ -2305,7 +2434,7 @@ enum SessionHome {
         if let why = goneReason(s, in: model) { return why }
         if let e = s.lastError, !e.isEmpty { return NSLocalizedString("Couldn't start", comment: "session status") }
         // Short, so it fits beside the machine's name in a narrow sidebar.
-        switch bucket(for: s, in: model) {
+        switch shownBucket(for: s, in: model) {
         case .needsYou:
             if s.needsSignIn == true { return NSLocalizedString("Sign in needed", comment: "session status") }
             if s.providerError == nil, s.awaitingAnswer == true {
@@ -2845,7 +2974,10 @@ final class SessionTranscriptCache: @unchecked Sendable {
     private let dir: URL
     /// One queue for every instance: the engine's copy and a view's reader
     /// see each other's writes in order.
-    private static let queue = DispatchQueue(label: "io.bromure.ac.transcript-cache", qos: .utility)
+    /// Each write drains its own autorelease pool: JSONSerialization's
+    /// temporaries otherwise piled up while the queue never went idle.
+    private static let queue = DispatchQueue(label: "io.bromure.ac.transcript-cache", qos: .utility,
+                                             autoreleaseFrequency: .workItem)
     /// The app's copy (the engine's, and what launch screens read back).
     static let shared = SessionTranscriptCache()
 
@@ -2887,6 +3019,7 @@ final class SessionTranscriptCache: @unchecked Sendable {
 
     func remove(_ id: UUID) {
         let u = url(id)
+        pending.drop(id)
         Self.queue.async { [weak self] in
             try? FileManager.default.removeItem(at: u)
             self?.rawMemo[id] = nil
@@ -2896,18 +3029,113 @@ final class SessionTranscriptCache: @unchecked Sendable {
     /// Wait for the writes queued so far (tests).
     func flush() { Self.queue.sync {} }
 
+    /// Tests: hold the queue until the returned closure is called, so saves
+    /// pile up behind it as they do behind a slow write.
+    func holdQueue() -> () -> Void {
+        let gate = DispatchSemaphore(value: 0), held = DispatchSemaphore(value: 0)
+        Self.queue.async { held.signal(); gate.wait() }
+        held.wait()
+        return { gate.signal() }
+    }
+
+    /// Tests: how many writes of `id`'s saves are waiting.
+    func waitingSaves(_ id: UUID) -> Int { pending.count(id) }
+
     /// What the last save of `id` was handed, raw: the view hands the same
     /// growing buffer every few seconds, so only what it gained since needs
     /// cutting into records (and its images stripped). Queue-confined.
     private struct RawMemo { var count: Int; var head: Data; var tail: Data }
     private var rawMemo: [UUID: RawMemo] = [:]
 
-    private func write(_ id: UUID, _ data: Data, mode: MergeMode) {
-        guard !data.isEmpty else { return }
+    /// `.related` saves not yet written, oldest first, per session. A view
+    /// hands its whole history (up to tens of MB) every few seconds; when
+    /// the queue is behind, a save that only GREW the one still waiting
+    /// takes its place instead of queueing another full copy — a backlog
+    /// held one copy per save and ran the app to 19 GB.
+    /// Only up to an append: a save waiting from before one is sealed, and
+    /// a grown save after it queues after the append. Taking the sealed
+    /// one's place ran the grown buffer AHEAD of the append — a new Kimi
+    /// journal (A+B) refused as unknown, then the append stored only A, and
+    /// B was lost from the copy (Finding CWE-362, "Transcript saves can
+    /// jump ahead of a pending append").
+    private let pending = PendingSaves()
+    private final class PendingSaves: @unchecked Sendable {
+        private let lock = NSLock()
+        private var next = 0
+        /// Per session, in the order queued: each write's token and data,
+        /// and whether a write queued after it (an append) bars it from
+        /// being grown.
+        private var saves: [UUID: [(token: Int, data: Data, sealed: Bool)]] = [:]
+        /// Queue `data`: the token its write takes it by, nil when it
+        /// replaced a waiting save (that save's write takes it).
+        func put(_ id: UUID, _ data: Data) -> Int? {
+            lock.lock(); defer { lock.unlock() }
+            if let last = saves[id]?.last, !last.sealed, SessionTranscriptCache.grows(last.data, into: data) {
+                saves[id]![saves[id]!.count - 1].data = data
+                return nil
+            }
+            next &+= 1
+            saves[id, default: []].append((next, data, false))
+            return next
+        }
+        /// An append is being queued: what waits so far runs before it, as
+        /// queued -- a later save mustn't grow into it.
+        func seal(_ id: UUID) {
+            lock.lock(); defer { lock.unlock() }
+            guard let n = saves[id]?.count, n > 0 else { return }
+            saves[id]![n - 1].sealed = true
+        }
+        func take(_ id: UUID, _ token: Int) -> Data? {
+            lock.lock(); defer { lock.unlock() }
+            guard var l = saves[id], let i = l.firstIndex(where: { $0.token == token }) else { return nil }
+            let d = l.remove(at: i).data
+            saves[id] = l.isEmpty ? nil : l
+            return d
+        }
+        func count(_ id: UUID) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            return saves[id]?.count ?? 0
+        }
+        /// The session's copy is being removed: what waits for it goes too
+        /// (it would be deleted right after being written); a save after
+        /// this queues behind the removal.
+        func drop(_ id: UUID) {
+            lock.lock(); defer { lock.unlock() }
+            saves[id] = nil
+        }
+    }
+
+    /// `new` is `old` with more after it — the same buffer, grown (its
+    /// first and last 64 bytes where `old` had them, as `RawMemo` checks).
+    static func grows(_ old: Data, into new: Data) -> Bool {
+        guard new.count >= old.count, !old.isEmpty else { return false }
+        let n = min(64, old.count)
+        return new.prefix(n) == old.prefix(n)
+            && new[new.startIndex + old.count - n ..< new.startIndex + old.count] == old.suffix(n)
+    }
+
+    private func write(_ id: UUID, _ data0: Data, mode: MergeMode) {
+        guard !data0.isEmpty else { return }
+        let token: Int?
+        if mode == .related {
+            guard let t = pending.put(id, data0) else { return }
+            token = t
+        } else {
+            pending.seal(id)
+            token = nil
+        }
         let u = url(id)
         let dir = self.dir
         Self.queue.async { [weak self] in
             guard let self else { return }
+            // A save waiting here may have been replaced by a grown one.
+            let data: Data
+            if let token {
+                guard let d = self.pending.take(id, token) else { return }
+                data = d
+            } else {
+                data = data0
+            }
             // The same buffer as last time, grown: only the growth is new.
             var incoming = data
             let tracked = mode == .related
@@ -2921,7 +3149,8 @@ final class SessionTranscriptCache: @unchecked Sendable {
                 if m.tail.last == 0x0A { incoming = Data(rest); mode = .continuation }
             }
             let old = try? Data(contentsOf: u)
-            guard let merged = Self.merge(history: old ?? Data(), incoming: incoming, mode: mode) else {
+            guard let merged = Self.merge(history: old ?? Data(), incoming: incoming, mode: mode,
+                                          historyIsCopy: true) else {
                 // Refused (or nothing in it): its growth must not pass as a
                 // continuation next time either.
                 if tracked { self.rawMemo[id] = nil }
@@ -2957,10 +3186,14 @@ final class SessionTranscriptCache: @unchecked Sendable {
     /// `history` with `incoming`'s new records merged in, both cut to whole,
     /// image-stripped records. Never loses a record of `history`. nil when
     /// `incoming` holds no record or was refused (see `MergeMode`).
-    static func merge(history: Data, incoming: Data, mode: MergeMode) -> Data? {
+    ///
+    /// `historyIsCopy`: `history` is this cache's own file — already whole,
+    /// stripped records — so it is only split into lines. Re-parsing every
+    /// large record of it on each save is what left the queue minutes behind.
+    static func merge(history: Data, incoming: Data, mode: MergeMode, historyIsCopy: Bool = false) -> Data? {
         let new = records(incoming)
         guard !new.isEmpty else { return nil }
-        let old = records(history)
+        let old = historyIsCopy ? lines(history) : records(history)
         if old.isEmpty { return join(parentOrdered(new)) }
         // Another Kimi journal — a start record the copy doesn't hold — is
         // a different conversation, whatever it shares with the copy (its
@@ -3129,16 +3362,7 @@ final class SessionTranscriptCache: @unchecked Sendable {
     /// object (a read that began mid-record) is dropped, so is an unfinished
     /// last one; image payloads are stripped.
     static func records(_ data: Data) -> [Data] {
-        var lines: [Data] = []
-        var start = data.startIndex
-        while start < data.endIndex {
-            let nl = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
-            let line = data[start..<nl]
-            if line.contains(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D }) {
-                lines.append(Data(line))
-            }
-            start = nl < data.endIndex ? data.index(after: nl) : data.endIndex
-        }
+        let lines = lines(data)
         let endsWhole = data.last == 0x0A
         var out: [Data] = []
         out.reserveCapacity(lines.count)
@@ -3154,6 +3378,21 @@ final class SessionTranscriptCache: @unchecked Sendable {
             }
         }
         return out
+    }
+
+    /// `data`'s non-blank lines, as they are.
+    static func lines(_ data: Data) -> [Data] {
+        var lines: [Data] = []
+        var start = data.startIndex
+        while start < data.endIndex {
+            let nl = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
+            let line = data[start..<nl]
+            if line.contains(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D }) {
+                lines.append(Data(line))
+            }
+            start = nl < data.endIndex ? data.index(after: nl) : data.endIndex
+        }
+        return lines
     }
 
     /// The record with its image payloads replaced, the record itself when

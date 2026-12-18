@@ -1,6 +1,6 @@
 ---
 title: "General"
-description: "A machine's identity and window behavior: name, color, what closing the window does, how much Kimi Code asks, start at login, notes, and which machines its agents may reach."
+description: "A machine's identity and window behavior: name, color, what closing the window does, Memory saver, how much Kimi Code asks, start at login, notes, and which machines its agents may reach."
 order: 7.1
 ---
 
@@ -9,7 +9,7 @@ order: 7.1
 The **General** pane holds a machine's identity and what happens when you close its window. (A machine is what the settings editor calls a workspace.) It is the first pane the editor shows. Nothing here changes the VM's contents or credentials.
 
 <p align="center">
-  <img src="../images/editor-general.en.jpg" width="600" alt="The General pane for the machine Web app: Name Web app, Color Blue, When closing the window Ask, Start this VM at login off, and an empty Notes (optional) field" />
+  <img src="../images/editor-general.en.jpg" width="600" alt="The General pane for the machine Web app: Name Web app, Color Blue, When closing the window Ask, Memory saver on, Start this VM at login off, and an empty Notes (optional) field" />
 </p>
 
 ## Settings
@@ -19,6 +19,7 @@ The **General** pane holds a machine's identity and what happens when you close 
 | **Name** | The machine's name, shown in the sidebar's **Virtual Machines** section, the machine menu, session headers, and the editor's title. The only field required to save. New machines are pre-named `Default workspace` (numbered `Default workspace 2`, `3`, … if the name is taken). Hidden in Preferences, where the template is always named **Defaults**. |
 | **Color** | The machine's accent color: **Blue** (default), **Red**, **Green**, **Orange**, **Purple**, **Pink**, **Teal**, or **Gray**. It tints the machine's tile in the sidebar, the dot in the machine menu, and the machine's session avatars. |
 | **When closing the window** | What happens to the running VM when you close its window: **Run in the background**, **Suspend**, **Shut down**, or **Ask**. Default: **Ask**. |
+| **Memory saver** | Shuts the VM down when nothing has run in it for 30 seconds, and starts it again with your next message. Default: on. See [Memory saver](#memory-saver). |
 | **When a task is approved** | What the main button of a [coding task](../06i-coding-tasks.mdx)'s review does: **Merge into the branch** it came from, or **Open a pull request**. In Preferences this is the app-wide default (**Merge into the branch**); in a machine it reads **App default (…)** unless you override it there. Each task can still choose otherwise in its editor. |
 | **Kimi approvals** | How much Kimi Code asks before acting on this machine: **Never ask** (default) or **Ask when needed**. See [Kimi approvals](#kimi-approvals). |
 | **Start this VM at login** | Boots this machine when you log in to your Mac. Default: off. Hidden in Preferences. |
@@ -35,6 +36,21 @@ Name and color apply to a running machine as soon as you save.
 - **Ask** (default) — the app asks each time, offering the three choices above.
 
 See [Machines](../06f-machines.mdx) for how running, suspended and stopped machines appear in the sidebar.
+
+## Memory saver
+
+A running machine holds its memory even when nothing happens in it. With **Memory saver** on (the default), the app checks each running machine every 10 seconds, and shuts it down once it has been idle for 30 seconds. Idle means all of these:
+
+- every agent session in it is idle: none is starting, working, or waiting for your answer;
+- no other program runs in it beyond the VM's own services, shells at a prompt, and what the agents started for themselves (their MCP servers). A command an agent ran that is still going, such as a background build, keeps it up, as does a server listening on a port, such as a dev server an agent left running, and so does Hermes's gateway, which answers messages from outside the machine;
+- no container runs, and the [Switchboard](../06e-switchboard.mdx) doesn't live in it;
+- its CPU is low, and so is its network traffic (what goes through the proxy included);
+- no window shows it (its sessions, a room holding one, or the Grid); a minimized window or a hidden app doesn't count;
+- no remote console ([Remote access](../14-remote-access.mdx)) shows it on screen, nobody typed in one of its terminals, and no terminal is attached to it over SSH or `vm attach`.
+
+Its sessions then read **Ready**, not **Paused**: your next message (from the composer, the Switchboard, a delegation, a coding task's feedback or the API) starts the machine again, and each agent picks its conversation up where it left off. A start takes a few seconds.
+
+Memory saver only shuts an idle machine down. Quitting the app, **Stop** and closing the window still do what they did ([When closing the window](#when-closing-the-window)). Turn it off for a machine that must stay up, for example one running a long job no agent watches.
 
 ## Kimi approvals
 

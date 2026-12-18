@@ -19,6 +19,13 @@ protocol AgentSessionHost: CheckoutRemovalHost, MachineTypeHost {
     func profile(for id: Profile.ID) -> Profile?
     func startProfile(_ id: Profile.ID)
     func startProfileQuietly(_ id: Profile.ID)
+    /// The workspace is being stopped (Memory saver's idle shutdown, Stop):
+    /// its guest may still answer, but not for long.
+    func workspaceStopping(_ id: Profile.ID) -> Bool
+    /// Whether this host's own workspace `id` is up (running, not being
+    /// stopped); nil when it can't say (not one of its VMs, an attached
+    /// Mac, a host that doesn't track it).
+    func workspaceUp(_ id: Profile.ID) -> Bool?
     func startProfileRemotely(_ id: Profile.ID)
     func unattendedLaunchRefusal(_ id: Profile.ID) -> String?
     /// The workspace's live tab roster; nil while it isn't attached here.
@@ -64,4 +71,7 @@ extension AgentSessionHost {
     func guestMemoryReport(for id: Profile.ID) -> GuestMemoryReport? { nil }
     /// A host without in-place reboots never has one under way.
     func rebootInProgress(for id: Profile.ID) -> Bool { false }
+    /// A host that doesn't stop workspaces on its own never has one stopping.
+    func workspaceStopping(_ id: Profile.ID) -> Bool { false }
+    func workspaceUp(_ id: Profile.ID) -> Bool? { nil }
 }

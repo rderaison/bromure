@@ -57,11 +57,19 @@ enum FolderUpload {
 
     /// `src` packed, as bytes — a folder dropped on a remote new-session
     /// screen travels to the server this way (`unpack` there).
-    static func packed(_ src: URL) async throws -> Data {
+    /// `maxBytes`: the archive's size is checked before it's read —
+    /// `TooLarge.archive` past it, never loaded.
+    static func packed(_ src: URL, maxBytes: Int? = nil) async throws -> Data {
         let archive = try await tarball(of: src)
         defer { try? FileManager.default.removeItem(at: archive) }
+        if let maxBytes {
+            let size = (try? FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? Int) ?? nil
+            guard let size, size <= maxBytes else { throw TooLarge.archive }
+        }
         return try Data(contentsOf: archive)
     }
+
+    enum TooLarge: Error { case archive }
 
     /// A folder `packed` elsewhere, unpacked into `guestDir`.
     static func unpack(_ archive: Data, into guestDir: String, op: FileOp) async throws {

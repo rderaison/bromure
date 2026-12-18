@@ -1410,6 +1410,13 @@ struct GuestOutboxTests {
         let v = GuestOutbox.vitalsJSON("cpu 12.5\nmem_used_kb 1000\nmem_total_kb 2000\nload 0.3\ndisk_used_kb 5\ndisk_total_kb 9\njunk\n")
         #expect(v["cpu"] == .number(12.5) && v["memTotalKB"] == .number(2000) && v["diskUsedKB"] == .number(5) && v["hasStats"] == .bool(true))
         #expect(GuestOutbox.vitalsJSON("")["hasStats"] == .bool(false))
+        // A guest's out-of-range or non-finite numbers are no reading (CWE-681:
+        // `cpu 1e30` once trapped Memory saver's Int conversion).
+        let bad = GuestOutbox.vitalsJSON("cpu 1e30\nload nan\nmem_total_kb 2000\n")
+        #expect(bad["cpu"] == .number(0) && bad["load"] == .number(0))
+        #expect(GuestOutbox.vitalsJSON("cpu inf\n")["cpu"] == .number(0))
+        #expect(GuestOutbox.vitalsJSON("cpu -5\n")["cpu"] == .number(0))
+        #expect(GuestOutbox.vitalsJSON("cpu 100\n")["cpu"] == .number(100))
     }
 }
 

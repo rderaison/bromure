@@ -176,6 +176,119 @@ func CompletionSafe(text string) string {
 	return text
 }
 
+// TypeRouteConfirmed is TypeRoute, and whether the Enter is confirmed by
+// the agent's input box itself (seen empty after it), not just by the
+// screen moving. Confirmed, the client takes the answer as is; otherwise
+// it reads the box over exec itself (PaneTypeGuard.confirmTaken), and on
+// Windows that read came a beat too early or after an Enter the screen
+// check missed: notices that went in were reported unconfirmed, and typed
+// again.
+func (e *Engine) TypeRouteConfirmed(t PaneTarget, text string) (string, bool) {
+	out := e.TypeRoute(t, text)
+	if out != markOK || t.wantsShell() {
+		return out, false
+	}
+	idx, refusal := e.guardTarget(t)
+	if refusal != "" {
+		return out, false
+	}
+	// Up to ~3 s for a slow redraw to clear the box; empty on two reads in
+	// a row, so a frame caught mid-redraw doesn't count.
+	seen := 0
+	for i := 0; i < 10; i++ {
+		if screen, err := e.capture(idx); err == nil {
+			if known, empty := InputBoxEmpty(screen); known && empty {
+				if seen++; seen >= 2 {
+					return out, true
+				}
+			} else {
+				seen = 0
+			}
+		} else {
+			seen = 0
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return out, false
+}
+
+// promptGlyphs are the glyphs agents draw at the start of their input row
+// (AgentInputBox.promptGlyphs).
+const promptGlyphs = "❯›>▌"
+
+// isRule: a horizontal rule or box edge row (AgentScreen.isRule).
+func isRule(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" {
+		return false
+	}
+	for _, r := range t {
+		if !strings.ContainsRune("─━═╭╮╰╯┌┐└┘╌┄", r) {
+			return false
+		}
+	}
+	return true
+}
+
+// InputBoxEmpty reads the agent's input box from a plain capture: a prompt
+// glyph row hugged by a rule, near the bottom (AgentInputBox.content, without
+// its colours). known is false when no such row is found. A plain capture
+// can't tell a grey placeholder from a draft, so a placeholder reads as
+// text: never "empty" by mistake, only not confirmed here.
+func InputBoxEmpty(screen string) (known, empty bool) {
+	rows := strings.Split(strings.ReplaceAll(screen, "\r", ""), "\n")
+	for len(rows) > 0 && strings.TrimSpace(strings.ReplaceAll(rows[len(rows)-1], "\u00a0", " ")) == "" {
+		rows = rows[:len(rows)-1]
+	}
+	rule := func(i int) bool { return i >= 0 && i < len(rows) && isRule(rows[i]) }
+	low := len(rows) - 20
+	if low < 0 {
+		low = 0
+	}
+	for i := len(rows) - 1; i >= low; i-- {
+		r := []rune(rows[i])
+		k := 0
+		for k < len(r) && (r[k] == ' ' || strings.ContainsRune("│┃|", r[k])) {
+			k++
+		}
+		if k >= len(r) || !strings.ContainsRune(promptGlyphs, r[k]) {
+			continue
+		}
+		if k+1 < len(r) && r[k+1] != ' ' && r[k+1] != '\u00a0' {
+			continue
+		}
+		if !(rule(i-1) || rule(i+1) || rule(i-2) || rule(i+2)) {
+			continue
+		}
+		rest := strings.Map(func(c rune) rune {
+			if c == '\u00a0' || strings.ContainsRune("│┃|", c) {
+				return ' '
+			}
+			return c
+		}, string(r[k+1:]))
+		if strings.TrimSpace(rest) != "" {
+			return true, false
+		}
+		// A multi-line or boxed composer: the draft on the row(s) under an
+		// empty prompt row (AgentInputBox.content's continuation row, but
+		// stricter: anything but a rule there, a status line included,
+		// reads as text — never "empty" by mistake, only not confirmed).
+		if i+1 < len(rows) && !rule(i+1) {
+			next := strings.TrimSpace(strings.Map(func(c rune) rune {
+				if c == '\u00a0' || strings.ContainsRune("│┃|", c) {
+					return ' '
+				}
+				return c
+			}, rows[i+1]))
+			if next != "" {
+				return true, false
+			}
+		}
+		return true, true
+	}
+	return false, false
+}
+
 // TypeRoute is `POST /vms/:id/type {target, text}`: the guarded type the
 // client would otherwise run step by step over exec, done here. Its output
 // carries the same markers PaneTypeGuard prints.

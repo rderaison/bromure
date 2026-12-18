@@ -1783,6 +1783,19 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self?.acDelegate?.agentSessionEngine.resume(id, message: text)
                 self?.sessionStageDidChange()
             },
+            resumeWithFiles: { [weak self] id, text, files in
+                // Another machine's session: the files ride the route, and
+                // its answer says whether they got there.
+                if let m = self?.acDelegate?.machine(forSession: id) {
+                    return await m.hostResume(id, message: text, files: files)
+                }
+                // Turned away on the spot: the composer gets it all back.
+                if self?.acDelegate?.agentSessionEngine.resume(id, message: text, attachments: files) != nil {
+                    return .failed
+                }
+                self?.sessionStageDidChange()
+                return .sent
+            },
             forget: { [weak self] id in
                 guard let self else { return }
                 if self.routeToMachine(id, "forget") {
@@ -2410,6 +2423,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                    Date().timeIntervalSince(s.createdAt) < 600 {
                     pane.beautifiedSeeds[w] = msg
                     delegate.agentSessionStore.mutate(s.id) { $0.openingShown = true }
+                } else if let echo = SessionHome.quietEcho.removeValue(forKey: s.id) {
+                    // Memory saver's wake: the message just sent is in the
+                    // chat from its first frame, the agent on it.
+                    pane.beautifiedSeeds[w] = echo
                 }
             }
             // selectTab clears the other overlays and mounts the pane — as
@@ -2872,7 +2889,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         let sessions = delegate.allSessionRecords.filter { !$0.isDeleted && !$0.isSwitchboard }
         let ordered = SessionHome.orderedAll(sessions, in: listModel) + SessionHome.archived(sessions)
         for s in ordered {
-            let bucket = SessionHome.bucket(for: s, in: listModel)
+            let bucket = SessionHome.shownBucket(for: s, in: listModel)
             let ws = listModel.profileRows.first { $0.id == s.profileID }?.name ?? ""
             items.append(PaletteItem(section: .sessions,
                                      title: SessionHome.distinctTitle(s, among: sessions, in: listModel),
@@ -4562,7 +4579,7 @@ private struct CompactRail: View {
                     ForEach(SessionHome.orderedAll(sessionStore.sessions, in: model)) { s in
                         RailSessionButton(
                             session: s,
-                            bucket: SessionHome.bucket(for: s, in: model),
+                            bucket: SessionHome.shownBucket(for: s, in: model),
                             statusLine: SessionHome.statusLine(for: s, in: model),
                             accentHex: model.profileRows.first { $0.id == s.profileID }?.accentHex ?? "#888888",
                             isActive: model.selectedSessionID == s.id

@@ -60,12 +60,13 @@ enum ConsentPump {
     /// Pumps until either side ends. `gate` nil: a plain pump (a GUI-fronted
     /// attach, whose consent goes to the fat client). `afterConsent`: after
     /// each prompt (the guest's tmux repainted over it).
-    // @port ACAutomationServer.static pump(_: Int32, _: Int32, gate: PumpConsentGate?, afterConsent: (()->Void)?) h=65a9646c1f16fe74 @61818379
+    // @port ACAutomationServer.static pump(_: Int32, _: Int32, gate: PumpConsentGate?, onInput: (()->Void)?, afterConsent: (()->Void)?) h=4feeb43e608324bd @84f4ec349
     static func run<C: AsyncSequence & Sendable, G: AsyncSequence & Sendable>(
         client: C, toClient: @escaping @Sendable (ByteBuffer) async throws -> Void,
         guest: G, toGuest: @escaping @Sendable (ByteBuffer) async throws -> Void,
         gate: ACAutomationServer.PumpConsentGate?,
         poll: Duration = .milliseconds(200),
+        onInput: @escaping @Sendable () -> Void = {},
         afterConsent: @escaping @Sendable () async -> Void = {}
     ) async where C.Element == ByteBuffer, G.Element == ByteBuffer {
         let showing = Showing()
@@ -74,6 +75,7 @@ enum ConsentPump {
                 do {
                     for try await b in client {
                         if gate != nil, showing.take(b) { continue }
+                        onInput()
                         try await toGuest(b)
                     }
                 } catch {}

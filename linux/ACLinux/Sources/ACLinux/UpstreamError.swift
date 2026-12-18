@@ -155,7 +155,8 @@ extension MitmProxy {
                                       described: (isTrust: Bool, reason: String, body: String)? = nil) -> Data {
         let d = described ?? describeUpstreamError(error, host: host)
         FileHandle.standardError.write(Data("[mitm] upstream unreachable \(host): \(d.reason) (\(error))\n".utf8))
-        let header = d.reason.filter { $0 != "\r" && $0 != "\n" }
+        // By scalar: "\r\n" is one Character, which matched neither.
+        let header = String(String.UnicodeScalarView(d.reason.unicodeScalars.filter { $0 != "\r" && $0 != "\n" }))
         return Data(("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\n"
             + "Content-Length: \(d.body.utf8.count)\r\nX-Bromure-Upstream-Error: \(header)\r\n"
             + "Connection: close\r\n\r\n" + d.body).utf8)

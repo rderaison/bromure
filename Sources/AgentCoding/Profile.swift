@@ -2336,6 +2336,12 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// via the LaunchAgent installed while any profile has this on). Default off.
     public var bootAtStartup: Bool
 
+    /// Memory saver: once nothing has run in the workspace for a few minutes
+    /// (every agent idle, no other program, no container, no window showing
+    /// it), its VM is shut down; the next message or window boots it again.
+    /// Default on.
+    public var memorySaver: Bool
+
     /// What happens when a coding task done in this workspace is approved
     /// on the board: merged into its branch, or opened as a pull request.
     /// nil = the app-wide default (Preferences, i.e. the template's own
@@ -2550,6 +2556,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         keyRepeatRateHz: Int? = nil,
         closeAction: CloseAction = .ask,
         bootAtStartup: Bool = false,
+        memorySaver: Bool = true,
         mcpServers: [MCPServer] = [],
         // New profiles get the ext4 home image; only the decoder (old
         // JSON) and the registration scratch profile use .virtiofs.
@@ -2636,6 +2643,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         self.fontLigatures = fontLigatures
         self.closeAction = closeAction
         self.bootAtStartup = bootAtStartup
+        self.memorySaver = memorySaver
         self.mcpServers = mcpServers
         self.homeModel = homeModel
     }
@@ -2718,6 +2726,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case sshKeyRequiresApproval
         case closeAction
         case bootAtStartup
+        case memorySaver
         case taskFinish
         case kimiApprovals
         case mcpServers
@@ -2868,6 +2877,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         sshKeyRequiresApproval = try c.decodeIfPresent(Bool.self, forKey: .sshKeyRequiresApproval) ?? false
         closeAction = try c.decodeIfPresent(CloseAction.self, forKey: .closeAction) ?? .ask
         bootAtStartup = try c.decodeIfPresent(Bool.self, forKey: .bootAtStartup) ?? false
+        memorySaver = try c.decodeIfPresent(Bool.self, forKey: .memorySaver) ?? true
         taskFinish = try c.decodeIfPresent(TaskFinish.self, forKey: .taskFinish)
         // An unknown value (a newer build's) falls back to the default.
         kimiApprovals = (try? c.decodeIfPresent(KimiApprovals.self, forKey: .kimiApprovals)) ?? .neverAsk
@@ -3089,6 +3099,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         if sshKeyRequiresApproval { try c.encode(true, forKey: .sshKeyRequiresApproval) }
         try c.encode(closeAction, forKey: .closeAction)
         if bootAtStartup { try c.encode(bootAtStartup, forKey: .bootAtStartup) }
+        if !memorySaver { try c.encode(memorySaver, forKey: .memorySaver) }
         try c.encodeIfPresent(taskFinish, forKey: .taskFinish)
         if kimiApprovals != .neverAsk { try c.encode(kimiApprovals, forKey: .kimiApprovals) }
         // Encode homeModel unconditionally: its ABSENCE is what marks a
@@ -7382,7 +7393,7 @@ public final class ProfileStore {
     # agents are baked as ROOT installs the workspace user can't update in place,
     # but each one's own updater already writes to a user-owned, PATH-first dir
     # (~/.npm-global, ~/.grok/bin — the latter added to PATH above) and works.
-    # Two need a small nudge; the rest (codex, omp) already do the right thing:
+    # Three need a small nudge; omp already does the right thing:
     #
     #  • claude: `claude update` updates the npm-global build in place and nags
     #    about a "native vs npm-global" mismatch. Redirect it to a clean NATIVE
@@ -7391,8 +7402,13 @@ public final class ProfileStore {
     claude() {
         case "$1" in
             update|upgrade)
-                command claude install stable
-                hash -r 2>/dev/null || true ;;
+                # Its status is the update's: `claude update && …` stops
+                # when the install failed.
+                command claude install stable || return
+                # `|| true`: with hashing off (`set +h`) `hash -r` fails, and
+                # under `set -e` a script stopped right after an update that
+                # worked.
+                hash -r 2>/dev/null || true; return 0 ;;
             *) command claude "$@" ;;
         esac
     }
@@ -7403,9 +7419,30 @@ public final class ProfileStore {
     kimi() {
         case "$1" in
             update|upgrade)
-                cut=$(_bromure_npm_cutoff) && npm install -g --before="$cut" @moonshot-ai/kimi-code
-                hash -r 2>/dev/null || true ;;
+                # No cutoff, or npm failing: nothing installed, and the status
+                # says so (a trailing `hash -r` used to make it 0).
+                local cut
+                cut=$(_bromure_npm_cutoff) || return
+                npm install -g --before="$cut" @moonshot-ai/kimi-code || return
+                hash -r 2>/dev/null || true; return 0 ;;
             *) command kimi "$@" ;;
+        esac
+    }
+    #  • codex: `codex update` updates the install it was launched from — the
+    #    image's root-owned /usr/lib/node_modules/@openai/codex — so as the
+    #    workspace user it fails, and only root could update it. Install into
+    #    the user-owned ~/.npm-global (first on PATH) instead, as kimi's: the
+    #    newest release at least 12 h old. Other codex calls pass through.
+    codex() {
+        case "$1" in
+            update|upgrade)
+                # No cutoff, or npm failing: nothing installed, and the status
+                # says so (a trailing `hash -r` used to make it 0).
+                local cut
+                cut=$(_bromure_npm_cutoff) || return
+                npm install -g --before="$cut" @openai/codex || return
+                hash -r 2>/dev/null || true; return 0 ;;
+            *) command codex "$@" ;;
         esac
     }
     #  • grok: keep the approval mode Grok's OWN config names. Grok ≥ 1.0.46

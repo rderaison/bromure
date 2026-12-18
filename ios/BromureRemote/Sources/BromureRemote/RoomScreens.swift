@@ -308,6 +308,8 @@ struct MobileRoomScreen: View {
     /// Staged for the next message: uploaded on send, into the machine of
     /// whoever it goes to.
     @State private var attachments: [ComposerAttachment] = []
+    /// Drops and photos still loading: a send waits for them.
+    @State private var drops = DropLoads()
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var pickingPhotos = false
     @State private var pickingFiles = false
@@ -365,6 +367,11 @@ struct MobileRoomScreen: View {
     }
 
     var body: some View {
+        // Memory saver on the server: what this screen shows stays up.
+        screen.showsWorkspaces(Set((members + [switchboard].compactMap { $0 }).map(\.profileID)), on: controller)
+    }
+
+    @ViewBuilder private var screen: some View {
         Group {
             if let room {
                 stage(room)
@@ -382,6 +389,8 @@ struct MobileRoomScreen: View {
                               renaming: $renaming, deleting: $deleting))
         .onChange(of: controller.roomStore.room(roomID) == nil) { _, gone in if gone { onGone() } }
         .onAppear { settleFocus(); markShownRead() }
+        // Left while a drop loaded: the queued send doesn't go.
+        .onDisappear { drops.cancelWaiting() }
         .onChange(of: onScreen.map { "\($0.id):\($0.replies ?? 0)" }) { _, _ in markShownRead() }
         .onChange(of: scenePhase) { _, _ in markShownRead() }
         #if DEBUG
@@ -713,6 +722,8 @@ struct MobileRoomScreen: View {
                         .textFieldStyle(.plain)
                         .lineLimit(1...6)
                         .focused($composing)
+                        // A send waiting on a drop goes as it was at Send.
+                        .disabled(drops.sendQueued)
                         .padding(.bottom, 4)
                     if composing {
                         // Put the keyboard away (Return makes a new line).
@@ -724,7 +735,15 @@ struct MobileRoomScreen: View {
                         }
                         .accessibilityLabel("Hide Keyboard")
                     }
-                    Button(action: send) {
+                    Button {
+                        // The session Send was pressed for, and the words
+                        // as they were: a swipe or a pick in the recipient
+                        // menu while a drop loads doesn't redirect the
+                        // message, or its files, to that machine (CWE-362).
+                        let target = targetID
+                        let words = draft
+                        drops.whenSettled { send(to: target, words: words) }
+                    } label: {
                         ZStack {
                             if let uploadProgress {
                                 // Uploading: the button fills as the bytes go.
@@ -765,7 +784,9 @@ struct MobileRoomScreen: View {
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
             photoItems = []
-            Task { await addPhotos(items) }
+            guard !drops.sendQueued else { return }   // not the queued message's
+            drops.begin()
+            Task { await addPhotos(items); drops.end() }
         }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item],
                       allowsMultipleSelection: true, onCompletion: addFiles)
@@ -786,7 +807,7 @@ struct MobileRoomScreen: View {
                 .frame(width: 30, height: 30)
                 .contentShape(Rectangle())
         }
-        .disabled(uploadProgress != nil)
+        .disabled(uploadProgress != nil || drops.sendQueued)
         .accessibilityLabel("Attach")
     }
 
@@ -850,17 +871,25 @@ struct MobileRoomScreen: View {
         }
     }
 
-    private var sendable: Bool {
-        !sending && targetID != nil
-            && (!attachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    private var sendable: Bool { targetID != nil && hasMessage }
+
+    /// Something to send (words or files, or files still landing), and no
+    /// send under way — whichever session it goes to.
+    private var hasMessage: Bool {
+        !sending
+            && (!attachments.isEmpty || drops.isLoading
+                || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     /// Upload what's staged into the target's machine (the paths join the
     /// message, like a drop on the desktop), then send. The server types it
     /// into the live prompt, or resumes with it.
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = targetID, let target = controller.sessionStore.session(id), sendable else { return }
+    private func send(to chosen: UUID?, words: String) {
+        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Not `sendable`: that reads the session and draft on screen now,
+        // not those Send was pressed for.
+        guard let id = chosen, let target = controller.sessionStore.session(id), !sending,
+              !text.isEmpty || !attachments.isEmpty else { return }
         let staged = attachments
         sending = true
         attachError = nil
@@ -942,7 +971,7 @@ struct MobileRoomScreen: View {
     }
 
     private func addFiles(_ result: Result<[URL], Error>) {
-        guard case let .success(urls) = result else { return }
+        guard case let .success(urls) = result, !drops.sendQueued else { return }
         for url in urls {
             // Read while the security scope is open; the upload runs later.
             let scoped = url.startAccessingSecurityScopedResource()
@@ -964,22 +993,32 @@ struct MobileRoomScreen: View {
     /// Dropped images and files. A dragged session row (plain text) is not
     /// an attachment.
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        // A send waiting on earlier drops goes without this one.
+        guard !drops.sendQueued else { return false }
         var took = false
         for p in providers {
             if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                 took = true
+                drops.begin()
                 _ = p.loadDataRepresentation(for: .image) { data, _ in
-                    guard let data else { return }
                     let name = p.suggestedName.map { $0.contains(".") ? $0 : $0 + ".png" } ?? "image.png"
-                    Task { @MainActor in stage(ComposerAttachment(name: name, data: data, thumbnail: UIImage(data: data))) }
+                    Task { @MainActor in
+                        if let data { stage(ComposerAttachment(name: name, data: data, thumbnail: UIImage(data: data))) }
+                        drops.end()
+                    }
                 }
             } else if p.hasItemConformingToTypeIdentifier(UTType.data.identifier),
                       !p.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
                 took = true
+                drops.begin()
                 _ = p.loadFileRepresentation(for: .data, openInPlace: false) { url, _, _ in
-                    guard let url, let data = try? Data(contentsOf: url) else { return }
-                    let name = url.lastPathComponent
-                    Task { @MainActor in stage(ComposerAttachment(name: name, data: data, thumbnail: nil)) }
+                    // Read here: the file is gone once this returns.
+                    let data = url.flatMap { try? Data(contentsOf: $0) }
+                    let name = url?.lastPathComponent ?? "file"
+                    Task { @MainActor in
+                        if let data { stage(ComposerAttachment(name: name, data: data, thumbnail: nil)) }
+                        drops.end()
+                    }
                 }
             }
         }

@@ -552,7 +552,7 @@ struct SessionSectionsView: View {
                 // Paused is one group: the sessions whose machine sleeps show,
                 // the ones whose agent stopped fold away behind its caret.
                 ForEach(SessionBucket.allCases.filter { $0 != .ended }) { bucket in
-                    let group = loose.filter { SessionHome.bucket(for: $0, in: model) == bucket }
+                    let group = loose.filter { SessionHome.shownBucket(for: $0, in: model) == bucket }
                     let stopped = bucket == .asleep
                         ? loose.filter { SessionHome.bucket(for: $0, in: model) == .ended } : []
                     if !group.isEmpty || !stopped.isEmpty {

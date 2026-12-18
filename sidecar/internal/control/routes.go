@@ -282,7 +282,8 @@ func (a *API) Route(req *Request) Response {
 		if !okText || !okTarget {
 			return JSON(400, map[string]any{"typeRoute": true, "error": "target and text required"})
 		}
-		return JSON(200, map[string]any{"typeRoute": true, "output": e.TypeRoute(target, text)})
+		out, confirmed := e.TypeRouteConfirmed(target, text)
+		return JSON(200, map[string]any{"typeRoute": true, "output": out, "confirmed": confirmed})
 
 	case req.Method == "POST" && strings.HasPrefix(p, "/vms/") && strings.HasSuffix(p, "/transcript-chunk"):
 		return Response{Status: 200, Raw: nonNil(e.TranscriptChunk(b)), ContentType: "application/octet-stream"}

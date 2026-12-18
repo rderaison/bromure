@@ -135,6 +135,10 @@ extension Daemon {
                     SessionStores.shared?.switchboardEngine?.tick()
                 }
             }
+            // Memory saver: idle workspaces shut down (DaemonMemorySaver.swift).
+            let saver = LinuxMemorySaver(daemon: me)
+            LinuxMemorySaver.shared = saver
+            saver.start()
             // The guests' hook reports, read as they come (macOS polls 40 ms).
             Task { @MainActor in
                 while true {
@@ -197,7 +201,7 @@ extension Daemon {
     }
 
     /// `POST /agent-sessions/start` and `POST /agent-sessions/<id>/<action>`.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=98d63e5f8e65e8e0 @70394ddf0
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=f65d26ffa7374079 @2a14ab366
     // partial: the "read" action, incl. attached-machine branch
     // @port ACAppDelegate.markSessionRead(_: UUID, upTo: Int?) h=faf9f887be5a3588 @d3ebbda2
     func agentSessionCommand(_ id: UUID?, _ action: String, _ body: JSONValue) async -> ControlResponse {
@@ -298,8 +302,17 @@ extension Daemon {
                 return host.remoteSignIn(sid)
             case (let sid?, "resume"):
                 guard store.session(sid) != nil else { return ["error": "unknown session"] }
-                engine.resume(sid, message: doc["message"] as? String, remotely: true)
-                return ["ok": true]
+                // Files dropped on the sleeping session elsewhere; the count
+                // says they were taken (as the Mac app's).
+                let wire = (doc["attachments"] as? [[String: Any]]) ?? []
+                let attachments = wire.compactMap(DroppedFile.init(wire:))
+                guard attachments.count == wire.count else { return ["error": "unreadable attachment"] }
+                // Turned away on the spot: nothing taken (as the Mac app's).
+                if let why = engine.resume(sid, message: doc["message"] as? String,
+                                           attachments: attachments, remotely: true) {
+                    return ["error": why]
+                }
+                return ["ok": true, "attachments": attachments.count]
             case (let sid?, "close"):
                 guard store.session(sid) != nil else { return ["error": "unknown session"] }
                 engine.close(sid)

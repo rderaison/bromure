@@ -86,8 +86,10 @@ struct MergeCleanupResumeTests {
         }
         await until { engine.checkoutCleanups[s.id]?.removing == true }
         #expect(engine.checkoutCleanups[s.id]?.removing == true)
-        engine.resume(s.id)
-        #expect(store.session(s.id)?.lastError != nil)
+        // Refused on the spot, and it says so: a route must not acknowledge
+        // the message and files it was given.
+        let why = engine.resume(s.id)
+        #expect(why != nil && why == store.session(s.id)?.lastError)
         #expect(store.session(s.id)?.isLaunching == false)
         await until { store.session(s.id)?.folderMissing == true }
         #expect(calls.removes == 1)

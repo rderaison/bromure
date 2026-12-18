@@ -273,7 +273,8 @@ private final class LineBuffer: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         pending += String(decoding: data, as: UTF8.self)
         var lines: [String] = []
-        while let nl = pending.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
+        // isNewline: "\r\n" is one Character, equal to neither "\n" nor "\r".
+        while let nl = pending.firstIndex(where: \.isNewline) {
             lines.append(String(pending[..<nl]))
             pending = String(pending[pending.index(after: nl)...])
         }

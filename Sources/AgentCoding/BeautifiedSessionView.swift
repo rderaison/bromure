@@ -343,11 +343,29 @@ final class BeautifiedSessionModel: ObservableObject {
             // The queue follows the same key until the session is known
             // (`ChatQueueStore`; then it's keyed by the session).
             rekeyQueue()
+            if let oldValue { ComposerDrafts.detachLive(oldValue) }
             guard let draftKey else { return }
-            let d = ComposerDrafts[draftKey]
-            composerText = d.text
-            pendingAttachments = d.attachments
+            // What the session's resting composer held (or had put back by
+            // a send that didn't fully go) comes along.
+            ComposerDrafts.attachLive(draftKey)
+            reloadDraft()
+            restoredSub = NotificationCenter.default.publisher(for: ComposerDrafts.restored)
+                .sink { [weak self] note in
+                    guard let self, note.userInfo?["key"] as? String == self.draftKey else { return }
+                    self.reloadDraft()
+                }
         }
+    }
+    private var restoredSub: AnyCancellable?
+    /// Why the composer holds what it does (files an older machine didn't
+    /// take, a send that didn't go): shown over it until the next send.
+    @Published var composerNotice: String?
+    private func reloadDraft() {
+        guard let draftKey else { return }
+        let d = ComposerDrafts[draftKey]
+        composerText = d.text
+        pendingAttachments = d.attachments
+        composerNotice = d.notice
     }
     @Published var sending = false
     /// True until the first transcript fetch resolves — drives the placeholder.
@@ -2362,6 +2380,8 @@ final class BeautifiedSessionModel: ObservableObject {
     /// Files dropped on the window, pending as composer attachments (thumbnail
     /// chips) until the user hits Send — TUI parity: the drop attaches, Send
     /// transmits your text plus the staged paths as ONE message.
+    /// Drops still loading: a send waits for their files.
+    let drops = DropLoads()
     @Published var pendingAttachments: [DroppedFile] = [] {
         didSet { if let draftKey { ComposerDrafts[draftKey].attachments = pendingAttachments } }
     }
@@ -2395,6 +2415,9 @@ final class BeautifiedSessionModel: ObservableObject {
     /// (just the paths — the agent reads them, like the TUI). Host file paths
     /// pasted/dropped into the TextField are translated the same way.
     func send() {
+        // A drop still loading goes with this message: send once it lands
+        // (the composer locked meanwhile — `DropLoads.sendQueued`).
+        if drops.isLoading { drops.whenSettled { [weak self] in self?.send() }; return }
         let raw = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let atts = pendingAttachments
         guard !raw.isEmpty || !atts.isEmpty, !sending else { return }
@@ -2420,6 +2443,7 @@ final class BeautifiedSessionModel: ObservableObject {
         dismissCommandOutput()
         composerText = ""
         pendingAttachments = []
+        composerNotice = nil
         failure = nil
         prompt = nil
         settleRecordedFailure()
@@ -3694,6 +3718,11 @@ struct BeautifiedSessionView: View {
             }
             Divider().opacity(0.5)
             if !model.queued.isEmpty, !queueStripOnTop { queueStrip }
+            if let notice = model.composerNotice {
+                ComposerNotice(text: notice)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+            }
             if !model.pendingAttachments.isEmpty {
                 PendingAttachmentChips(files: model.pendingAttachments,
                                        onRemove: { model.removeAttachment(at: $0) })
@@ -3706,10 +3735,12 @@ struct BeautifiedSessionView: View {
                     : String(format: NSLocalizedString("Message %@… (or drop files)", comment: "beautified composer"),
                              model.agentDisplayName)),
                 text: Binding(get: { model.composer.text }, set: { model.composerTyped($0) }),
+                // A send waiting on a drop takes the draft as it was at Send.
+                disabled: model.drops.sendQueued,
                 autofocus: true,
-                busy: model.sending,
+                busy: model.sending || model.drops.sendQueued,
                 accent: model.accent,
-                canSendEmpty: !model.pendingAttachments.isEmpty,
+                canSendEmpty: !model.pendingAttachments.isEmpty || model.drops.isLoading,
                 working: model.working,
                 onStop: { model.interrupt() },
                 onKey: { handlePaletteKey($0) },
@@ -4429,11 +4460,8 @@ struct BeautifiedSessionView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        Task { @MainActor in
-            let files = await DroppedFile.load(providers)
-            if !files.isEmpty { model.drop(files) }
-        }
-        return true
+        let model = model
+        return model.drops.load(providers) { model.drop($0) }
     }
 
     private static let tailID = "beautified-tail"

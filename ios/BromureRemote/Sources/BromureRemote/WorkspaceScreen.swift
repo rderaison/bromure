@@ -88,6 +88,11 @@ struct WorkspaceScreen: View {
     }
 
     var body: some View {
+        // Memory saver on the server: what this screen shows stays up.
+        screen.showsWorkspaces([profileID], on: controller)
+    }
+
+    @ViewBuilder private var screen: some View {
         VStack(spacing: 0) {
             if !terminalFullBleed && !isSessionStage {
                 panePicker
@@ -1148,12 +1153,13 @@ private struct TranscriptReaderView: View {
     }
 
     private var sendable: Bool {
-        !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // An upload's path joins the draft when it lands: wait for it.
+        !sending && !uploading && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
+        guard !text.isEmpty, !sending, !uploading else { return }
         sending = true
         Task {
             // Guarded: nothing is typed unless the agent holds the tab (a
