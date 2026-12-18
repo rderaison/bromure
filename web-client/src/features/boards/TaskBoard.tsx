@@ -19,6 +19,7 @@ import {
   relShort, relNamed, dateTimeLong, workspaceOf, accentOf, backlogRank, NEW_AGENT, SWITCHBOARD, taskSession,
 } from './model';
 import { BoardBackdrop, KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
+import { attachmentsOf } from './attachments';
 import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, assigneeChoices } from './TaskSheets';
 import { openTaskReview, openTaskTranscript } from './TaskReview';
 import './boards.css';
@@ -417,6 +418,13 @@ function DateSlot({ t }: { t: CodingTask }) {
   return <span ref={ref} className="bd-date-slot" style={{ visibility: fits ? 'visible' : 'hidden' }}><TaskDate t={t} /></span>;
 }
 
+/** The paperclip and file count of a task with attachments. */
+function Clip({ t }: { t: CodingTask }) {
+  const files = attachmentsOf(t);
+  if (!files.length) return null;
+  return <span className="bd-clip" title={files.map(f => f.name).join('\n')}><SF name="paperclip" size={10} />{files.length}</span>;
+}
+
 function ErrorLine({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -465,6 +473,7 @@ function BacklogCard({ t, st, all, ws, accent, parentTitle, onEdit, onOpenSessio
           )}
           {planningLive ? <StatusPill text="Planning" tint="var(--blue)" spinning title="A visible planning session is running — click the task to open it; phases appear in the Plan column as it files them." />
             : t.validation ? <span title="Plan reviewed by the agent"><SF name="person.fill.checkmark" size={10} color="var(--purple)" /></span> : null}
+          <Clip t={t} />
         </div>
         <div className="bd-card-title">{untitled ? 'Untitled task' : t.title}</div>
         {excerpt && <div className="bd-excerpt l3">{excerpt}</div>}
@@ -511,6 +520,7 @@ function PlanCard({ t, n, accent, parentTitle, deps, depsMet, selected, onToggle
           <div className="bd-hrow" style={{ gap: 6 }}>
             {parentTitle && <span className="bd-meta-line xs"><SF name="arrow.turn.down.right" size={9.5} /><span className="truncate">{parentTitle}</span></span>}
             <span className="spacer" />
+            <Clip t={t} />
             {isStarting(t) ? <StatusPill text="Starting…" tint="var(--blue)" spinning />
               : t.queuedAt ? <span className="bd-queued" title="Starts automatically when its dependencies are Done.">queued</span> : null}
             {deps.length > 0 && (
@@ -548,7 +558,7 @@ function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMa
     <Card tint={status === 'needsYou' || t.lastError ? 'var(--red)' : 'var(--blue)'} onClick={onOpen} menu={menu} title="Open the task's live session"
           onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <div className="bd-stack" style={{ gap: 8 }}>
-        <div className="bd-hrow"><WorkspaceChip name={ws} accent={accent} /><DateSlot t={t} /><span className="spacer" />{pill}</div>
+        <div className="bd-hrow"><WorkspaceChip name={ws} accent={accent} /><DateSlot t={t} /><span className="spacer" /><Clip t={t} />{pill}</div>
         <div className="bd-card-title">{t.title}</div>
         {t.startedAt && <div className="bd-meta-line"><SF name="clock" size={10.5} /><span className="truncate">started {relNamed(t.startedAt)}</span></div>}
         {t.lastError && <ErrorLine text={t.lastError} />}

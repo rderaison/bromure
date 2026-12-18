@@ -9,7 +9,9 @@ import type { RemoteState } from '../../core/remote/types';
 import { SF } from '../../ui/icons';
 import { Button, Checkbox, Popover, Segmented, Sheet, Spinner, cx, useMenu, type MenuItem } from '../../ui/kit';
 import { isMod } from '../../platform';
-import { type CodingTask, type Assignment, assignmentIcon, toolName, NEW_AGENT, SWITCHBOARD, type Choices } from './model';
+import { type CodingTask, type Assignment, assignmentIcon, toolName, NEW_AGENT, SWITCHBOARD, type Choices, tasksOf } from './model';
+import { attachmentsOf, canChangeAttachments, checkAdd, errorText, formatSize, isUnsupported, probeAttachments,
+         removeAttachment, uploadAttachment } from './attachments';
 import { Markdown } from './Markdown';
 import { TaskDate } from './TaskBoard';
 import { PrimaryButton } from './kanban';
@@ -35,8 +37,59 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   const [folderAnchor, setFolderAnchor] = useState<DOMRect | null>(null);
   const openMenu = useMenu();
   const titleRef = useRef<HTMLTextAreaElement>(null);
-  void host;
   useEffect(() => { if (isNew) titleRef.current?.focus(); }, [isNew]);
+  // Attachments: the host's list (live from /state), files picked here and
+  // not sent yet, and the host's files marked for removal. All of it is sent
+  // on Save, before the task is assigned or planned.
+  const live = tasksOf(st).find(x => x.id === initial.id);
+  const hostFiles = attachmentsOf(live ?? initial);
+  const [adding, setAdding] = useState<File[]>([]);
+  const [removing, setRemoving] = useState<string[]>([]);
+  const [fileErr, setFileErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const supported = useAttachmentSupport(host, st, isNew ? undefined : initial.id);
+  const editable = canChangeAttachments(live ?? t);
+  const kept = hostFiles.filter(a => !removing.includes(a.id));
+  const showFiles = supported !== false || hostFiles.length > 0;
+  const addFiles = (files: File[]) => {
+    const why = checkAdd(kept.length + adding.length, files);
+    if (why) { setFileErr(why); return; }
+    setFileErr(null);
+    setAdding(x => [...x, ...files]);
+  };
+  const onDrop = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault(); setDropping(false);
+    if (!editable || supported === false || busy) return;
+    const items = Array.from(e.dataTransfer.items ?? []);
+    if (items.some(i => (i as any).webkitGetAsEntry?.()?.isDirectory)) { setFileErr('Folders can\'t be attached: zip them first.'); return; }
+    addFiles(Array.from(e.dataTransfer.files));
+  };
+  /** Save the task, then send its file changes, then hand over (assign/plan). */
+  const commit = async (then: (t: CodingTask) => void) => {
+    const saved = titled(t);
+    if (!adding.length && !removing.length) { then(saved); return; }
+    setFileErr(null);
+    try {
+      setBusy('Saving…');
+      await host.request('POST', '/tasks', saved);
+      for (const id of removing) {
+        await removeAttachment(host.request.bind(host), saved.id, id);
+        setRemoving(x => x.filter(y => y !== id));
+      }
+      for (const f of adding) {
+        await uploadAttachment(host.request.bind(host), saved.id, f,
+          sent => setBusy(`Sending ${f.name}… ${formatSize(sent)} of ${formatSize(f.size)}`));
+        setAdding(x => x.filter(y => y !== f));
+      }
+      then(saved);
+    } catch (e) {
+      setFileErr(isUnsupported(e) ? 'This host can\'t take attachments: update Bromure on it first.' : errorText(e) || 'The files couldn\'t be sent.');
+      host.refreshSoon();
+    } finally { setBusy(null); }
+  };
   const ws = st.workspaces ?? [];
   const profile = ws.find(w => w.id === t.profileID);
   const tools = (profile?.readyTools?.map(x => x.tool) ?? [profile?.tool ?? 'claude']).filter((x, i, a) => a.indexOf(x) === i);
@@ -45,10 +98,10 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   const set = (p: Partial<CodingTask>) => setT(x => ({ ...x, ...p }));
 
   useEffect(() => {
-    const on = (e: KeyboardEvent) => { if (isMod(e) && e.key === 'Enter' && canSave) { e.preventDefault(); onSave(titled(t)); } };
+    const on = (e: KeyboardEvent) => { if (isMod(e) && e.key === 'Enter' && canSave && !busy) { e.preventDefault(); commit(onSave); } };
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
-  }, [t, canSave, onSave]);
+  }, [t, canSave, onSave, busy, adding, removing]); // eslint-disable-line
 
   const chip = (icon: string, text: string, onClick: (e: React.MouseEvent) => void, opts?: { tint?: string; active?: boolean; disabled?: boolean; title?: string }) => (
     <button className={cx('bx-te-chip', opts?.active && 'active')} disabled={opts?.disabled} title={opts?.title}
@@ -75,8 +128,11 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   const finishLabel = (f?: string) => f === 'pullRequest' ? 'Open a pull request' : 'Merge into the branch';
 
   return (
-    <Sheet width={720} onClose={onCancel}>
-      <div className="bx-te">
+    <Sheet width={720} onClose={busy ? () => {} : onCancel}>
+      <div className={cx('bx-te', dropping && 'drop')}
+           onDragOver={e => { if (showFiles && editable && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
+           onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false); }}
+           onDrop={onDrop}>
         <div className="bx-te-top">
           <span className="bx-te-kind"><SF name={isNew ? 'plus.circle.fill' : 'pencil.circle.fill'} size={12} />{isNew ? 'New Task' : 'Edit Task'}</span>
           <span className="spacer" />
@@ -125,6 +181,44 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
             : <textarea className="bx-te-details" value={t.details} onChange={e => set({ details: e.target.value })}
                         placeholder="Describe the task — what's wrong, where, what done looks like. Markdown welcome." />}
         </div>
+        {showFiles && (
+          <div className="bx-te-files">
+            <div className="bx-te-files-head">
+              <SF name="paperclip" size={11} /><span>Attachments</span>
+              <span className="bx-te-files-hint">
+                {!editable ? 'The task has started: its files can\'t change any more.'
+                  : supported === false ? 'This host can\'t take attachments.'
+                  : 'Copied onto the agent\'s machine when the task runs. Up to 20 files, 512 MB each; zip folders.'}
+              </span>
+              <span className="spacer" />
+              {editable && supported !== false && (
+                <Button size="small" icon="plus" disabled={!!busy} onClick={() => fileInput.current?.click()}>Add Files…</Button>
+              )}
+              <input ref={fileInput} type="file" multiple hidden
+                     onChange={e => { const fs = Array.from(e.target.files ?? []); e.target.value = ''; if (fs.length) addFiles(fs); }} />
+            </div>
+            {kept.length + adding.length > 0 ? (
+              <div className="bx-te-file-list">
+                {kept.map(a => (
+                  <span key={a.id} className="bx-te-file" title={`${a.name} · ${formatSize(a.size)}`}>
+                    <SF name={a.isImage ? 'photo' : 'doc'} size={10.5} /><span className="truncate">{a.name}</span>
+                    <span className="bx-te-file-size">{formatSize(a.size)}</span>
+                    {editable && !busy && <button className="bd-link-btn" title="Remove" onClick={() => setRemoving(x => [...x, a.id])}><SF name="xmark" size={9} /></button>}
+                  </span>
+                ))}
+                {adding.map((f, i) => (
+                  <span key={'new' + i} className="bx-te-file new" title={`${f.name} · ${formatSize(f.size)}: sent when you save`}>
+                    <SF name={f.type.startsWith('image/') ? 'photo' : 'doc'} size={10.5} /><span className="truncate">{f.name}</span>
+                    <span className="bx-te-file-size">{formatSize(f.size)}</span>
+                    {!busy && <button className="bd-link-btn" title="Remove" onClick={() => setAdding(x => x.filter(y => y !== f))}><SF name="xmark" size={9} /></button>}
+                  </span>
+                ))}
+              </div>
+            ) : editable && supported !== false && <div className="bx-te-files-empty">Drop files here, or Add Files…</div>}
+            {busy && <div className="bx-te-files-busy"><Spinner /><span className="truncate">{busy}</span></div>}
+            {fileErr && <div className="bx-te-error"><SF name="exclamationmark.triangle.fill" size={11} /><span>{fileErr}</span></div>}
+          </div>
+        )}
         {!isNew && (t.mergeReport || t.deliverySummary || t.assigneeNote) && (
           <div className="bx-te-says">
             <div className="bx-te-says-head"><SF name="text.bubble" size={11.5} />{(t.assignment?.label ?? 'The agent')} says</div>
@@ -160,11 +254,11 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
           </span>
           <span className="spacer" />
           {t.stage === 'backlog' && !t.assignment && (
-            <Button size="large" icon="list.number" disabled={!canSave} onClick={() => onPlan(titled(t))}
+            <Button size="large" icon="list.number" disabled={!canSave || !!busy} onClick={() => commit(onPlan)}
                     title="Saves, then opens a visible planning session: the agent explores the repo (ask it things — it can see you) and files ordered phases with dependencies into the Plan column.">Plan First</Button>
           )}
-          <Button size="large" onClick={onCancel}>Cancel</Button>
-          <PrimaryButton disabled={!canSave} onClick={() => onSave(titled(t))} title="⌘↩"><span style={{ padding: '0 6px' }}>{isNew ? 'Add Task' : 'Save'}</span></PrimaryButton>
+          <Button size="large" disabled={!!busy} onClick={onCancel}>Cancel</Button>
+          <PrimaryButton disabled={!canSave || !!busy} onClick={() => commit(onSave)} title="⌘↩"><span style={{ padding: '0 6px' }}>{isNew ? 'Add Task' : 'Save'}</span></PrimaryButton>
         </div>
       </div>
       {folderAnchor && (
@@ -182,6 +276,25 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
       )}
     </Sheet>
   );
+}
+
+/** Whether the host takes attachments: yes once a task carries some, else
+ *  asked once per host with a task it has (see probeAttachments). */
+const support = new WeakMap<RemoteHost, Promise<boolean | undefined>>();
+function useAttachmentSupport(host: RemoteHost, st: RemoteState, taskID?: string): boolean | undefined {
+  const all = tasksOf(st);
+  const seen = all.some(x => attachmentsOf(x).length > 0);
+  const probeID = taskID ?? all[0]?.id;
+  const [known, setKnown] = useState<boolean | undefined>(seen || undefined);
+  useEffect(() => {
+    if (seen || !probeID) return;
+    let p = support.get(host);
+    if (!p) { p = probeAttachments(host.request.bind(host), probeID); support.set(host, p); }
+    let live = true;
+    p.then(v => { if (live) setKnown(v); if (v === undefined) support.delete(host); });
+    return () => { live = false; };
+  }, [host, seen, probeID]);
+  return seen ? true : known;
 }
 
 export function AssignTaskSheet({ task, choices, finishWithPR, setFinishWithPR, onPick, onCancel }: {
