@@ -780,7 +780,7 @@ public final class NetworkLineage: @unchecked Sendable {
 
     /// Words with quotes and backslashes removed (empty ones dropped).
     static func words(_ s: String) -> [String] {
-        s.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }).map { w in
+        s.split(whereSeparator: { $0 == " " || $0 == "\t" || $0.isNewline }).map { w in
             String(w.unicodeScalars.filter { !"'\"\\".unicodeScalars.contains($0) }.map(Character.init))
         }.filter { !$0.isEmpty }
     }

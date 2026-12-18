@@ -79,6 +79,20 @@ struct ControlClient {
 
     // MARK: Request
 
+    /// A request's head as this client sends it (one HTTP/1.1 request per
+    /// connection), through the blank line.
+    static func requestHead(_ method: String, _ path: String, bodyBytes: Int,
+                            extraHeaders: [(String, String)] = []) -> String {
+        var head = "\(method) \(path) HTTP/1.1\r\n"
+        head += "Host: localhost\r\n"
+        head += "Content-Type: application/json\r\n"
+        head += "Content-Length: \(bodyBytes)\r\n"
+        head += "X-Bromure-Gzip: 1\r\n"   // we accept a zlib-compressed response body
+        for (k, v) in extraHeaders { head += "\(k): \(v)\r\n" }
+        head += "Connection: close\r\n\r\n"
+        return head
+    }
+
     /// `recvTimeoutSeconds` bounds the response read; the 12s default suits
     /// quick control calls. A call that legitimately runs long server-side
     /// (`/exec` with a slow command) must pass its own budget — with the
@@ -120,14 +134,9 @@ struct ControlClient {
         var firstByteAt: Date?
 
         let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
-        var head = "\(method) \(path) HTTP/1.1\r\n"
-        head += "Host: localhost\r\n"
-        head += "Content-Type: application/json\r\n"
-        head += "Content-Length: \(bodyData.count)\r\n"
-        head += "X-Bromure-Gzip: 1\r\n"   // we accept a zlib-compressed response body
-        for (k, v) in extraHeaders { head += "\(k): \(v)\r\n" }
-        head += "Connection: close\r\n\r\n"
-        var out = Data(head.utf8); out.append(bodyData)
+        var out = Data(Self.requestHead(method, path, bodyBytes: bodyData.count,
+                                        extraHeaders: extraHeaders).utf8)
+        out.append(bodyData)
         Self.writeAll(fd, out)
 
         var resp = Data()

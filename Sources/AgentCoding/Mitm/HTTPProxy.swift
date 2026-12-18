@@ -3897,7 +3897,7 @@ private func relayUpstream(rawRequest: Data, host: String, port: Int,
         var resp = "HTTP/1.1 502 Bad Gateway\r\n"
         resp += "Content-Type: text/plain; charset=utf-8\r\n"
         resp += "Content-Length: \(d.body.utf8.count)\r\n"
-        resp += "X-Bromure-Upstream-Error: \(d.reason)\r\n"
+        resp += "X-Bromure-Upstream-Error: \(PinnedUpstreamDialer.headerSafe(d.reason))\r\n"
         resp += "Connection: close\r\n\r\n"
         resp += d.body
         let respData = Data(resp.utf8)

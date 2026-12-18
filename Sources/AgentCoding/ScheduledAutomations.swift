@@ -3298,9 +3298,9 @@ extension ACAppDelegate {
         let prefix = "run-slug: "
         guard raw.hasPrefix(prefix) else { return (nil, raw) }
         let rest = raw.dropFirst(prefix.count)
-        let line = rest.prefix { $0 != "\n" }
+        let line = rest.prefix { !$0.isNewline }
         let slug = line.trimmingCharacters(in: .whitespaces)
-        let message = rest.dropFirst(line.count).drop { $0 == "\n" }
+        let message = rest.dropFirst(line.count).drop { $0.isNewline }
         return (slug.isEmpty ? nil : slug, String(message))
     }
 }

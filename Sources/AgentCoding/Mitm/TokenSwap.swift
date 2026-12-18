@@ -343,7 +343,7 @@ public final class TokenSwapper: @unchecked Sendable {
 
             if !entry.paths.isEmpty {
                 #if canImport(SandboxEngine)
-                let target = headerStr.prefix { $0 != "\r" }.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+                let target = headerStr.prefix { !$0.isNewline }.split(separator: " ").dropFirst().first.map(String.init) ?? ""
                 guard let path = OpenShellPolicy.canonicalPath(ofTarget: target),
                       entry.paths.contains(where: { OpenShellPolicy.pathSelector($0, matches: path) }) else { continue }
                 #endif
