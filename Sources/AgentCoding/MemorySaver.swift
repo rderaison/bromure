@@ -204,6 +204,15 @@ enum MemorySaver {
         p.args.contains(probeMarker) || isHelper(p) || isAgent(p)
     }
 
+    /// Launchers an agent may run its commands through, which stay as their
+    /// parent: a sandbox (`bwrap` — Claude Code's and Codex's on Linux),
+    /// `timeout`, `sudo`… Seen through: what they run is the agent's command.
+    /// (`comm`, at most 15 characters.)
+    static let commandWrappers: Set<String> = [
+        "bwrap", "firejail", "nsjail", "unshare", "setsid", "timeout", "sudo", "su",
+        "runuser", "nice", "ionice", "env", "nohup", "stdbuf", "flock", "script",
+    ]
+
     /// The programs that keep the VM busy, by name, without repeats.
     static func busyPrograms(_ procs: [Proc]) -> [String] {
         let byPID = Dictionary(procs.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
@@ -211,7 +220,8 @@ enum MemorySaver {
         // and which run as long as it does) are its; a job its tool started
         // through a shell (`bash -c 'make'`, a background build, or a shell
         // it keeps for its commands) is work still going after the agent's
-        // turn ended — not covered. A script it runs itself is its own.
+        // turn ended — not covered, also behind a sandbox or other launcher
+        // (`bwrap … bash -c 'make'`). A script it runs itself is its own.
         func covered(_ p: Proc) -> Bool {
             var cur: Proc? = p
             var below: Proc?
@@ -221,7 +231,9 @@ enum MemorySaver {
                     if let b = below, isAgent(c), shells.contains(b.comm), shellRun(b) != .script { return false }
                     return true
                 }
-                below = c
+                // The agent's child that counts is the first below any
+                // launchers it went through.
+                if below == nil || !commandWrappers.contains(c.comm) { below = c }
                 cur = byPID[c.ppid]; n += 1
             }
             return false
