@@ -6762,7 +6762,9 @@ final class RemoteHostWindow: NSWindow {
         let model = controller.listModel
         let sessions = controller.sessionStore
         if model.gridSelected {
-            ids.formUnion(model.profileRows.filter { $0.state == .running || $0.state == .booting }.map(\.id))
+            // The workspaces in its cells — a running one left out of the
+            // layout isn't seen, and may sleep.
+            ids.formUnion(controller.gridStore.profileIDs)
         } else if let rc = roomController {
             ids.formUnion(rc.onScreenIDs.compactMap { sessions.session($0)?.profileID })
         } else if let sid = selectedSessionID, let s = sessions.session(sid) {

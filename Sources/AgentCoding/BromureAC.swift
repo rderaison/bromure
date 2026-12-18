@@ -1647,7 +1647,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard let w = unifiedWindow, visible(w) else { return false }
         let m = w.listModel
         if m.automationBoardSelected || m.taskBoardSelected { return false }
-        if m.gridSelected { return true }
+        // The Grid: the workspaces in its cells, not every one.
+        if m.gridSelected { return w.gridStore.profileIDs.contains(id) }
         if let room = m.selectedRoomID {
             return agentSessionEngine.store.sessions.contains { $0.roomID == room && $0.profileID == id }
         }

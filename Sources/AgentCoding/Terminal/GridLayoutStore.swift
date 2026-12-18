@@ -29,6 +29,10 @@ final class GridLayoutStore {
     static let maxCells = 25   // 5×5
 
     private(set) var cells: [GridCell] = []
+    /// The workspaces the grid shows: its cells' — not every running one (a
+    /// curated layout, at most 25 cells, may leave some out, or be empty).
+    /// What Memory saver counts as on screen while the Grid is up.
+    var profileIDs: Set<UUID> { Set(cells.map(\.profileID)) }
     var focusedCellID: String?
     /// Cell temporarily maximized inside the grid (⌘↩ / header double-click).
     var zoomedCellID: String?
