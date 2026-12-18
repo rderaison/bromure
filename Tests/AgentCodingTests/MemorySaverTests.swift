@@ -173,6 +173,19 @@ struct MemorySaverTests {
         // Deno: `-c` is a config file, not inline code; `deno eval` is.
         #expect(MemorySaver.isAgent(proc("deno", ["deno", "run", "-c", "deno.json", "/opt/amp/amp.ts"])))
         #expect(!MemorySaver.isAgent(proc("deno", ["deno", "eval", "console.log('claude')"])))
+        // Regression (CWE-697): Bun takes Node's --require/--import (as
+        // --preload); its table lacked them, so the preload was the script.
+        for flag in ["--require", "--import", "-r", "--preload"] {
+            #expect(!MemorySaver.isAgent(proc("bun", ["bun", flag, "./claude-hooks.js", "backup.ts"])))
+            let job = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tbun\t0\t"
+                + "bun \(flag) ./claude-hooks.js backup.ts\tbun\u{1F}\(flag)\u{1F}./claude-hooks.js\u{1F}backup.ts"
+            #expect(MemorySaver.busyPrograms(MemorySaver.parse(job)) == ["bun"])
+        }
+        #expect(MemorySaver.isAgent(proc("bun", ["bun", "--require", "./hooks.js", "/opt/amp/amp.js"])))
+        // Node's other separate-value options, the same way.
+        #expect(!MemorySaver.isAgent(proc("node", ["node", "--title", "codex", "backup.js"])))
+        #expect(!MemorySaver.isAgent(proc("node", ["node", "--input-type", "module", "--env-file", "gemini.env", "job.js"])))
+        #expect(MemorySaver.isAgent(proc("node", ["node", "--title", "x", "/opt/codex/codex.js"])))
         // Either job, from a terminal, keeps the VM up.
         for argv in [["python3", "-I", "backup.py", "gemini.tar"], ["python3", "run", "gemini.tar"]] {
             let job = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tpython3\t0\t"

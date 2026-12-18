@@ -244,17 +244,46 @@ enum MemorySaver {
             }
         }
 
-        /// Options followed by a separate value.
+        /// Options followed by a separate value. One missing makes its value
+        /// look like the script: `bun --require ./claude-hooks.js backup.ts`
+        /// ran Claude, and the backup, taken for an idle agent, could be shut
+        /// down mid-run (Bun takes Node's `--require`/`--import` as
+        /// `--preload`). Bun takes Node's options, and its own.
         var valued: Set<String> {
             switch self {
             case .python: return ["-W", "-X", "--check-hash-based-pycs"]
-            case .node: return ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"]
-            case .bun: return ["-r", "--preload", "--cwd", "--config", "--env-file"]
-            case .deno: return ["-c", "--config", "-L", "--log-level", "--import-map", "--lock"]
-            case .ruby: return ["-I", "-r", "-C", "-E", "--encoding"]
+            case .node: return Self.nodeValued
+            case .bun:
+                return Self.nodeValued.union([
+                    "--preload", "--cwd", "-c", "--config", "--env-file", "-d", "--define",
+                    "-l", "--loader", "--tsconfig-override", "--main-fields", "--extension-order",
+                    "--jsx-factory", "--jsx-fragment", "--jsx-import-source", "--jsx-runtime",
+                    "--port", "--shell", "-F", "--filter", "--elide-lines", "--console-depth",
+                    "--max-http-header-size",
+                ])
+            case .deno:
+                return ["-c", "--config", "-L", "--log-level", "--import-map", "--lock",
+                        "--cert", "--location", "--seed", "--ext"]
+            case .ruby:
+                return ["-I", "-r", "-C", "-E", "--encoding", "--external-encoding", "--internal-encoding",
+                        "--enable", "--disable"]
             case .perl: return ["-I", "-M", "-m"]
             }
         }
+
+        /// Node's options that take a separate value (`--name value`).
+        private static let nodeValued: Set<String> = [
+            "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+            "--input-type", "--inspect-port", "--debug-port", "--title", "--env-file", "--env-file-if-exists",
+            "--watch-path", "--redirect-warnings", "--icu-data-dir", "--openssl-config", "--diagnostic-dir",
+            "--report-dir", "--report-directory", "--report-filename", "--report-signal",
+            "--heapsnapshot-signal", "--secure-heap", "--secure-heap-min", "--disable-warning",
+            "--experimental-default-type", "--unhandled-rejections", "--dns-result-order",
+            "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern",
+            "--tls-cipher-list", "--tls-keylog", "--localstorage-file", "--trace-event-categories",
+            "--trace-event-file-pattern", "--cpu-prof-dir", "--cpu-prof-name", "--heap-prof-dir",
+            "--heap-prof-name",
+        ]
 
         /// Options whose code is inline: no script.
         var inline: Set<String> {
