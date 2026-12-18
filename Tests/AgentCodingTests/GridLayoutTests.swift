@@ -26,6 +26,37 @@ struct GridLayoutTests {
         #expect(GridLayoutStore.dimensions(for: 99) == (5, 5))
     }
 
+    // Regression: with the Grid up, Memory saver counted every running
+    // workspace as on screen (the remote Mac's X-Bromure-Viewing, the local
+    // window's workspaceOnScreen) — one left out of a curated layout, or
+    // any at all with an empty grid, never slept.
+    @Test("The grid shows its cells' workspaces only: a running one left out isn't on screen")
+    @MainActor
+    func onScreenIsTheCells() throws {
+        let store = freshStore()
+        let a = UUID(), b = UUID()   // b runs, but the layout holds only a
+        #expect(store.profileIDs.isEmpty, "an empty grid shows nothing")
+        store.add(profileID: a, windowIndex: 0, label: "a")
+        store.add(profileID: a, windowIndex: 1, label: "a2")
+        #expect(store.profileIDs == [a])
+        #expect(!store.profileIDs.contains(b))
+        // A zoomed cell hides the rest: only its workspace is seen.
+        store.add(profileID: b, windowIndex: 0, label: "b")
+        #expect(store.profileIDs == [a, b])
+        store.zoomedCellID = GridCell.id(profileID: b, windowIndex: 0)
+        #expect(store.profileIDs == [b])
+        store.zoomedCellID = "gone"
+        #expect(store.profileIDs == [a, b], "a zoom on no cell shows them all")
+        store.zoomedCellID = nil
+        // Both windows' Grid branches read it, not the running rows.
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let fc = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/FatClientController.swift"), encoding: .utf8)
+        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        #expect(fc.contains("ids.formUnion(controller.gridStore.profileIDs)"))
+        #expect(!fc.contains("ids.formUnion(model.profileRows.filter { $0.state == .running"))
+        #expect(ac.contains("if m.gridSelected { return w.gridStore.profileIDs.contains(id) }"))
+    }
+
     @Test("Add dedupes and enforces the 25-cell cap")
     @MainActor
     func addRules() {
