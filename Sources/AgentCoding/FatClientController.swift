@@ -2065,8 +2065,20 @@ final class RemoteHostController {
         // Dropped files travel with the request; the server stages them in
         // the machine once it's up, exactly like a local drop.
         // A folder is packed here and unpacked on the server.
+        // Budgeted before each is encoded: over the host's request cap the
+        // start would be refused anyway (cut body), so it fails here, without
+        // holding the base64 of a huge drop first.
         var wire: [[String: Any]] = []
-        for a in attachments { wire += await DroppedFile.wire([a]) ?? [] }   // a folder that won't pack: skipped
+        var budget = ResumeDelivery.maxBodyBytes - (message?.utf8.count ?? 0)
+        for a in attachments {
+            do {
+                let w = try await DroppedFile.wireChecked([a], maxEncoded: budget)
+                budget -= w.reduce(0) { $0 + (($1["data"] as? String)?.utf8.count ?? 0) }
+                wire += w
+            } catch DroppedFile.WireError.tooLarge {
+                return nil
+            } catch {}   // a folder that won't pack: skipped
+        }
         if !wire.isEmpty { body["attachments"] = wire }
         // Starting a session here IS using this console: stamp the start with
         // the presence header (any route parses it) so the server routes the
@@ -3194,7 +3206,9 @@ final class RemoteHostController {
             var item = f
             #if os(macOS)
             if let folder = f.folder {
-                guard let data = try? await FolderUpload.packed(folder) else { return nil }
+                // Its archive's size checked before it's read in.
+                guard let data = try? await FolderUpload.packed(folder, maxBytes: answerAttachmentLimit - total)
+                else { return nil }
                 item = DroppedFile(name: f.name, data: data, isImage: false, packedFolder: true)
             }
             #endif

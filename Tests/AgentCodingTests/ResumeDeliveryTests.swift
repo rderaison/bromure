@@ -28,4 +28,41 @@ struct ResumeDeliveryTests {
         let wire = try #require(await DroppedFile.wire(files))
         #expect(wire.compactMap(DroppedFile.init(wire:)) == files)
     }
+
+    @Test("The size budget is checked before encoding: base64 of the raw lengths, all files together")
+    func budget() async throws {
+        // Regression (CWE-789): every file was base64-encoded (and a folder's
+        // whole archive read in) before the 15 MiB check — a 512 MiB drop
+        // held ~683 MiB of base64 for a request bound to fail.
+        #expect(DroppedFile.encodedLength(0) == 0 && DroppedFile.encodedLength(1) == 4)
+        #expect(DroppedFile.encodedLength(3) == 4 && DroppedFile.encodedLength(4) == 8)
+        let a = DroppedFile(name: "a.bin", data: Data(count: 300), isImage: false)   // 400 encoded
+        let b = DroppedFile(name: "b.bin", data: Data(count: 300), isImage: false)
+        #expect(await DroppedFile.wire([a, b], maxEncoded: 800)?.count == 2)
+        #expect(await DroppedFile.wire([a, b], maxEncoded: 799) == nil, "together over")
+        await #expect(throws: DroppedFile.WireError.self) {
+            try await DroppedFile.wireChecked([a], maxEncoded: 399)
+        }
+        #expect(await DroppedFile.wire([a, b])?.count == 2, "no budget: as before")
+    }
+
+    @Test("A packed folder's archive is checked before it's read in")
+    func folderCap() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fold-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Random bytes: gzip can't shrink them below the cap.
+        var rng = SystemRandomNumberGenerator()
+        try Data((0..<20_000).map { _ in UInt8.random(in: 0...255, using: &rng) })
+            .write(to: dir.appendingPathComponent("blob"))
+        await #expect(throws: FolderUpload.TooLarge.self) { try await FolderUpload.packed(dir, maxBytes: 1_000) }
+        let whole = try await FolderUpload.packed(dir, maxBytes: 1_000_000)
+        #expect(whole.count > 20_000)
+        // Through wire: over the budget, refused as too large.
+        let folder = DroppedFile(name: "fold", data: Data(), isImage: false, folder: dir)
+        await #expect(throws: DroppedFile.WireError.self) {
+            try await DroppedFile.wireChecked([folder], maxEncoded: 4_000)
+        }
+        #expect(await DroppedFile.wire([folder], maxEncoded: 100_000)?.first?["folder"] as? Bool == true)
+    }
 }
