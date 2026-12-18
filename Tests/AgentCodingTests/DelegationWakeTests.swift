@@ -91,6 +91,53 @@ struct DelegationWakeTests {
         #expect(s.sessions.session(s.peer.id)?.isLaunching == true)
     }
 
+    // Finding (CWE-252): the wake marked the request READ before it was
+    // known to work -- a wake refused (a model downloading) or a workspace
+    // that didn't start lost the message: out of the retries, out of the
+    // unread inbox.
+
+    private func unread(_ s: Setup, _ d: Delegation) -> Int {
+        s.store.delegation(d.id)?.unread(for: .child).count ?? 0
+    }
+
+    @Test("a failed wake leaves the request unread and owed again; the next wake that works reads it")
+    func failedWakeKeepsRequest() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        #expect(s.sessions.session(s.peer.id)?.isLaunching == true)
+        #expect(unread(s, d) == 1)   // not read while the wake is under way
+        // The workspace didn't start.
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil; $0.lastError = "The workspace did not start in time" }
+        s.engine.tick()
+        #expect(unread(s, d) == 1)
+        // Owed again at the repeat.
+        #expect(!s.store.unnoticed(for: s.peer.id, now: Date().addingTimeInterval(DelegationStore.renoticeAfter + 1),
+                                   interrupts: DelegationNotice.interrupts).isEmpty)
+        // The repeat comes due: a second wake, and this one works.
+        s.store.mutate(d.id) { dd in
+            for i in dd.messages.indices { dd.messages[i].noticedAt = Date().addingTimeInterval(-DelegationStore.renoticeAfter - 1) }
+        }
+        s.engine.tick()
+        #expect(s.sessions.session(s.peer.id)?.isLaunching == true)
+        #expect(unread(s, d) == 1)
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil; $0.lastError = nil; $0.agentAlive = true }
+        s.engine.tick()
+        #expect(unread(s, d) == 0)
+    }
+
+    @Test("a wake that brings the agent back reads what it carried")
+    func workingWakeReads() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        #expect(unread(s, d) == 1)
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil; $0.agentAlive = true }
+        s.engine.tick()
+        #expect(unread(s, d) == 0)
+    }
+
     @Test("a peer whose workspace the host says is down is woken too")
     func downPeerWakes() async throws {
         let s = setup(rest: false, peerUp: false)
