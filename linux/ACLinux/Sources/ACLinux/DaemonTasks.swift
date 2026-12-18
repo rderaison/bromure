@@ -12,7 +12,7 @@ extension Daemon {
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", "/tasks"): h=2b0018397b4d82e0 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/tasks"): h=8bf6fcc99c5cc833 @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", let p) where p.hasPrefix("/tasks/") && p.hasSuffix("/transcript"): h=3f4c3f73c062b4c0 @f127f8ab
-    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/tasks/"): h=6c1a3c0ce6c2f877 @c092d8ef
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/tasks/"): h=5750f06d20f20472 @0e759d39a
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/automation-runs/"): h=35e13a4ebf88588d @a6207770d
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onRunAnywayRun h=b038cf6d0898b730 @a6207770d
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p == "/watches" || p.hasPrefix("/watches/")                 || p.hasPrefix("/findings/"): h=569897f14eb6e2f1 @f127f8ab
@@ -31,7 +31,9 @@ extension Daemon {
         case (let m, let p) where p.hasPrefix("/tasks/"):
             let parts = p.dropFirst("/tasks/".count).split(separator: "/", maxSplits: 1).map(String.init)
             guard let id = parts.first.map(Self.segment).flatMap(UUID.init(uuidString:)) else { return .error(400, "Bad task id") }
-            let action = m == "DELETE" ? "delete" : (parts.count > 1 ? parts[1] : "")
+            let action = m == "DELETE"
+                ? (parts.count > 1 && parts[1].hasPrefix("attachments/") ? parts[1] : "delete")
+                : (parts.count > 1 ? parts[1] : "")
             if action == "answer" { return await taskAnswer(id, doc) }
             if action == "plan-cmd" {
                 // Answered once the command was written to the driver.
@@ -157,21 +159,25 @@ extension SessionStores {
         ["tasks": encodedDicts(codingTasks.tasks, "tasks")]
     }
 
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onUpsertTask h=92a11244437cb76e @9936e30c
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onUpsertTask h=dfbe5de8105cdb3e @0e759d39a
     func upsertTask(_ doc: [String: Any]) -> Bool {
-        guard let task = Self.decode(CodingTask.self, doc) else { return false }
-        codingTasks.upsert(task)
-        return true
+        // Files to attach ride the doc's `attachments` (with bytes).
+        let saved = codingTasks.upsert(doc: doc) { Self.decode(CodingTask.self, $0) }
+        if case .failure(let e) = saved { BACDebug.log("tasks", "POST /tasks refused: \(e.message)") }
+        if case .success = saved { return true }
+        return false
     }
 
     /// One coding-board verb on one task (`POST /tasks/<id>/<action>`,
     /// `DELETE /tasks/<id>`): macOS's, less what needs its task dispatcher
     /// (assign, answer, recall, locate); the plan stream's relay is
     /// DaemonPlanStreams.swift's.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=6fd346ff49fcdf90 @c092d8ef
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=5382ca24620444f2 @0e759d39a
     func taskCommand(_ id: UUID, _ action: String, _ body: [String: Any]) -> [String: Any] {
         guard let engine = codingTaskEngine else { return ["error": "no task engine"] }
         guard codingTasks.task(id) != nil else { return ["error": "unknown task"] }
+        // attachments, attachments/<aid>: add / remove a file.
+        if let r = codingTasks.attachmentCommand(id, action: action, body: body) { return r }
         switch action {
         case "start":
             engine.start(id)

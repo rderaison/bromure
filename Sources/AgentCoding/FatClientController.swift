@@ -58,6 +58,10 @@ final class RemoteHostController {
     @ObservationIgnored var securityHistoryRetryAt: Date?
     /// The host sends a timeline head in `/state`: it syncs by deltas.
     @ObservationIgnored var securityDeltaHost = false
+    /// The host takes files attached to a task (`taskAttachments` in
+    /// `/state`). An older one answers the upload "unknown action" after
+    /// the task is saved, so the editor doesn't offer it there.
+    private(set) var hostTakesAttachments = false
     /// The window asked for the host's history (kept while the host synced
     /// by deltas, which needs none), and a history fetch is owed: the host
     /// went back to mirroring after deltas.
@@ -1303,6 +1307,8 @@ final class RemoteHostController {
         applyGrid(grid)
         applyAutomations(autos)
         applyTasks((snapshot["tasks"] as? [String: Any]) ?? [:])
+        let attachments = snapshot["taskAttachments"] as? Bool == true
+        if attachments != hostTakesAttachments { hostTakesAttachments = attachments }
         // Only when present: a partial snapshot must not wipe the clusters.
         if let kube = snapshot["kubeClusters"] as? [String: Any] { applyKubeClusters(kube) }
         applySessions(snapshot["agentSessions"] as? [[String: Any]])
@@ -3328,6 +3334,88 @@ final class RemoteHostController {
     func upsertTask(_ task: CodingTask) {
         guard let doc = ACAppDelegate.codableToDict(task) else { return }
         send("POST", "/tasks", body: doc)
+    }
+
+    /// Raw bytes per attachment request: base64 of a chunk stays well under
+    /// the host's 16 MB request body (a bigger file goes up in pieces).
+    nonisolated static let attachmentChunk = 6 * 1024 * 1024
+
+    /// The pieces a file goes up in (`attachmentChunk` each; one, empty,
+    /// for an empty file).
+    nonisolated static func attachmentChunks(_ count: Int, chunk: Int = attachmentChunk) -> [Range<Int>] {
+        guard count > 0 else { return [0..<0] }
+        return stride(from: 0, to: count, by: chunk).map { $0..<min($0 + chunk, count) }
+    }
+
+    /// Save a task with its attachment changes: the task first (the host must
+    /// know it before its files), then the files taken off, then the new
+    /// ones — each in pieces (`POST /tasks/<id>/attachments`, then
+    /// `{append}`). nil when everything went; else why not (what went
+    /// before stays).
+    func saveTask(_ task: CodingTask, adding files: [DroppedFile], removing: [UUID]) async -> String? {
+        guard let doc = ACAppDelegate.codableToDict(task) else {
+            return NSLocalizedString("The task couldn't be saved.", comment: "task attachments: fat client")
+        }
+        let host = self.host
+        let token = beginOutgoing()
+        defer { endOutgoing(token); pollOnce() }
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            let client = RemoteTransport.bulkClient(for: host)
+            func failure(_ r: (status: Int, json: [String: Any])) -> String {
+                (r.json["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? String(format: NSLocalizedString("The host refused it (HTTP %d).", comment: "fat client: landing failed"), r.status)
+            }
+            // An assigned backlog task is handed out by the host's dispatcher
+            // (every few seconds): saved assigned before its files were up,
+            // it could start without them -- and a started task takes no
+            // more. Assigned only once they're all there.
+            // Removals too: started before they're done, the run keeps the
+            // files the user took off (a started task refuses the remove).
+            let uploads = files.contains { $0.folder == nil && !$0.packedFolder }
+            let assignLater = (uploads || !removing.isEmpty) && doc["assignment"] != nil
+            var first = doc
+            if assignLater { first.removeValue(forKey: "assignment") }
+            do {
+                let saved = try client.request("POST", "/tasks", body: first)
+                guard saved.status == 200 else { return failure((saved.status, saved.json)) }
+                let base = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/attachments"
+                for aid in removing {
+                    // POST …/remove, never DELETE: a host from before
+                    // attachments reads any DELETE under /tasks/{id} as
+                    // "delete the task" -- removing one file took the whole
+                    // task. That host answers this form "unknown action".
+                    let r = try client.request("POST", base + "/" + ControlClient.encodeSegment(aid.uuidString) + "/remove")
+                    guard r.status == 200 else { return failure((r.status, r.json)) }
+                }
+                for f in files where f.folder == nil && !f.packedFolder {
+                    guard f.data.count <= TaskAttachment.maxBytes else {
+                        return TaskAttachmentError.tooLarge.message
+                    }
+                    var attachmentID: String?
+                    for piece in Self.attachmentChunks(f.data.count) {
+                        var body: [String: Any] = ["data": f.data.subdata(in: piece).base64EncodedString()]
+                        if let attachmentID {
+                            body["append"] = attachmentID
+                        } else {
+                            body["name"] = f.name
+                            body["isImage"] = f.isImage
+                        }
+                        let r = try client.request("POST", base, body: body, recvTimeoutSeconds: 120)
+                        guard r.status == 200 else { return failure((r.status, r.json)) }
+                        attachmentID = attachmentID
+                            ?? ((r.json["attachment"] as? [String: Any])?["id"] as? String)
+                        guard attachmentID != nil else { return failure((r.status, r.json)) }
+                    }
+                }
+                if assignLater {
+                    let assigned = try client.request("POST", "/tasks", body: doc)
+                    guard assigned.status == 200 else { return failure((assigned.status, assigned.json)) }
+                }
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }.value
     }
 
     /// Fetch a run's archived transcript from the host, over the tunnel.
@@ -6208,6 +6296,11 @@ final class RemoteHostWindow: NSWindow {
                     reorder: { c.taskCommand($0, "rank", body: ["rank": $1]) },
                     delete: { c.deleteTask($0) },
                     save: { c.upsertTask($0) },
+                    takesAttachments: { c.hostTakesAttachments },
+                    saveWithAttachments: { task, add, remove, done in
+                        // The task, then its files, in pieces, over the tunnel.
+                        Task { @MainActor in done(await c.saveTask(task, adding: add, removing: remove)) }
+                    },
                     validate: { task in
                         c.upsertTask(task)
                         c.taskCommand(task.id, "validate")

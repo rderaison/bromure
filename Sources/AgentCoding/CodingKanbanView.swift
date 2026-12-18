@@ -1,4 +1,8 @@
 import SwiftUI
+import UniformTypeIdentifiers
+#if canImport(AppKit)
+import AppKit
+#endif
 
 // MARK: - Lightweight markdown rendering
 
@@ -400,6 +404,14 @@ struct CodingKanbanView: View {
         var mergeNeedsConfirm = false
         var delete: (UUID) -> Void = { _ in }
         var save: (CodingTask) -> Void = { _ in }
+        /// Whether the board's host takes attachments now (a remote host
+        /// from before them doesn't): read as the editor opens.
+        var takesAttachments: () -> Bool = { true }
+        /// Save a task with attachment changes (files to attach, attachments
+        /// to take off), then call back with why something didn't go (nil:
+        /// all went). nil: attaching files isn't offered.
+        var saveWithAttachments: ((CodingTask, [DroppedFile], [UUID],
+                                   _ done: @escaping @MainActor (String?) -> Void) -> Void)? = nil
         /// Persist the draft, then run the plan-validation agent; the
         /// result lands on the stored task (editor watches the store).
         var validate: (CodingTask) -> Void = { _ in }
@@ -451,6 +463,8 @@ struct CodingKanbanView: View {
     @State private var editing: CodingTask?
     /// The "who picks this up" sheet's subject.
     @State private var assigning: CodingTask?
+    /// Why a save's attachment changes didn't all go.
+    @State private var attachmentError: String?
     /// Where new backlog items go (TaskAssignment.autoAssign, mirrored here
     /// so the header redraws).
     @State private var autoAssign: TaskAssignment? = TaskAssignment.autoAssign
@@ -574,7 +588,32 @@ struct CodingKanbanView: View {
                 onDelete: { id in actions.delete(id); editing = nil },
                 onCancel: { editing = nil },
                 assignees: actions.assign == nil ? TaskAssigneeChoices() : actions.assignees(),
-                canAssign: actions.assign != nil)
+                canAssign: actions.assign != nil,
+                onSaveAttachments: (actions.takesAttachments() ? actions.saveWithAttachments : nil).map { saveFiles in
+                    { saved, add, remove, then in
+                        TaskDraftDefaults.remember(saved)
+                        editing = nil
+                        saveFiles(saved, add, remove) { why in
+                            if let why { attachmentError = why }
+                            // Queued only once its files are there: the
+                            // hand-over copies them. A send that failed
+                            // leaves it unassigned -- queued, it could start
+                            // with only the pieces that made it.
+                            if why == nil, saved.stage == .backlog, let a = saved.assignment, let assign = actions.assign {
+                                assign(saved.id, a)
+                            }
+                            // Plan First's follow-up, likewise: not on a
+                            // failed send.
+                            if why == nil { then() }
+                        }
+                    }
+                })
+        }
+        .alert(NSLocalizedString("Some files weren't attached", comment: "task attachments: alert title"),
+               isPresented: Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
+            Button(NSLocalizedString("OK", comment: ""), role: .cancel) {}
+        } message: {
+            Text(attachmentError ?? "")
         }
         .sheet(item: $assigning) { task in
             AssignTaskSheet(
@@ -1640,6 +1679,14 @@ private struct BacklogTaskCard: View {
                         .layoutPriority(1)
                     CardDateSlot(task: task)
                     Spacer(minLength: 4)
+                    if let files = task.attachments, !files.isEmpty {
+                        Label("\(files.count)", systemImage: "paperclip")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .help(files.map(\.name).joined(separator: "\n"))
+                            .accessibilityLabel(String(format: NSLocalizedString("%d attached files", comment: "task card: attachment count"), files.count))
+                    }
                     if let onAssign, !planningLive {
                         Button(action: onAssign) {
                             if let a = task.assignment {
@@ -3110,8 +3157,22 @@ struct TaskEditorSheet: View {
     /// Drawn on Liquid Glass (inside the Quick Task panel) instead of as a
     /// plain sheet.
     var glass = false
+    /// Save with attachment changes — the task, files to attach, attachments
+    /// to take off, and what to do once they're saved — instead of `onSave`,
+    /// when there are any. nil: attaching isn't offered here (the files
+    /// already attached are listed).
+    var onSaveAttachments: ((CodingTask, [DroppedFile], [UUID], _ then: @escaping @MainActor () -> Void) -> Void)? = nil
 
     @State private var preview = false
+    /// Files picked or dropped, attached on save.
+    @State private var pendingFiles: [DroppedFile] = []
+    /// Attached files the user took off, removed on save.
+    @State private var removedAttachments: Set<UUID> = []
+    @State private var attachRefusal: String?
+    @State private var dropTargeted = false
+    #if !os(macOS)
+    @State private var importing = false
+    #endif
     @State private var editingFolder = false
     @State private var assigneeQuery = ""
     @FocusState private var titleFocused: Bool
@@ -3222,6 +3283,10 @@ struct TaskEditorSheet: View {
 
             descriptionCard
                 .layoutPriority(1)
+
+            if showsAttachments {
+                attachmentsCard
+            }
 
             if !isNew, let said = task.mergeReport ?? task.deliverySummary ?? task.assigneeNote,
                !said.isEmpty {
@@ -3531,6 +3596,193 @@ struct TaskEditorSheet: View {
             .strokeBorder(Color.primary.opacity(0.08)))
     }
 
+    // MARK: Attachments
+
+    /// Attaching is offered, and the task hasn't started.
+    private var canAttach: Bool { onSaveAttachments != nil && task.attachmentsEditable }
+
+    private var keptAttachments: [TaskAttachment] {
+        (task.attachments ?? []).filter { !removedAttachments.contains($0.id) }
+    }
+
+    private var showsAttachments: Bool {
+        canAttach || !(task.attachments ?? []).isEmpty
+    }
+
+    private var hasAttachmentChanges: Bool {
+        !pendingFiles.isEmpty || !removedAttachments.isEmpty
+    }
+
+    /// Save, with the attachment changes when there are any.
+    private func commit(_ t: CodingTask) {
+        if hasAttachmentChanges, let save = onSaveAttachments {
+            save(t, pendingFiles, Array(removedAttachments)) {}
+        } else {
+            onSave(t)
+        }
+    }
+
+    private var attachmentsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(NSLocalizedString("Attached Files", comment: "task editor: attachments section"),
+                      systemImage: "paperclip")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if canAttach {
+                    Button {
+                        pickFiles()
+                    } label: {
+                        Label(NSLocalizedString("Attach Files…", comment: "task editor: attachments button"),
+                              systemImage: "plus")
+                    }
+                    .controlSize(.small)
+                    .help(NSLocalizedString("Files copied into the workspace when the task starts — the agent is told where they are.",
+                                            comment: "task editor: attachments button tooltip"))
+                }
+            }
+            if keptAttachments.isEmpty && pendingFiles.isEmpty {
+                Text(canAttach
+                     ? NSLocalizedString("Drop files here to attach them.", comment: "task editor: attachments, none yet")
+                     : NSLocalizedString("No files attached.", comment: "task editor: attachments, none"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+            ForEach(keptAttachments) { a in
+                attachmentRow(name: a.name, size: a.size, isImage: a.isImage) {
+                    removedAttachments.insert(a.id)
+                }
+            }
+            ForEach(Array(pendingFiles.enumerated()), id: \.offset) { i, f in
+                attachmentRow(name: f.name, size: f.data.count, isImage: f.isImage) {
+                    pendingFiles.remove(at: i)
+                }
+            }
+            if let attachRefusal {
+                Text(attachRefusal)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.primary.opacity(dropTargeted ? 0.08 : 0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(dropTargeted ? Color.accentColor : Color.primary.opacity(0.08)))
+        .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { providers in
+            guard canAttach else { return false }
+            Task { @MainActor in add(await DroppedFile.load(providers)) }
+            return true
+        }
+        #if !os(macOS)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item],
+                      allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            add(Self.attachmentFiles(urls.map { u -> (URL, Data?) in
+                let scoped = u.startAccessingSecurityScopedResource()
+                defer { if scoped { u.stopAccessingSecurityScopedResource() } }
+                return (u, Self.mappedCopy(of: u))
+            }))
+        }
+        #endif
+    }
+
+    /// A picked file's bytes without holding them in RAM (up to 512 MB on
+    /// a phone): copied while its security scope is open, the copy mapped,
+    /// then unlinked -- the mapping keeps it readable until it's dropped,
+    /// and nothing is left behind. Read whole only if mapping fails.
+    nonisolated static func mappedCopy(of url: URL) -> Data? {
+        let copy = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attach-\(UUID().uuidString)")
+        guard (try? FileManager.default.copyItem(at: url, to: copy)) != nil else {
+            return try? Data(contentsOf: url)
+        }
+        defer { try? FileManager.default.removeItem(at: copy) }
+        return (try? Data(contentsOf: copy, options: .alwaysMapped)) ?? (try? Data(contentsOf: copy))
+    }
+
+    private func attachmentRow(name: String, size: Int, isImage: Bool,
+                               onRemove: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: isImage ? "photo" : "doc")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
+            Text(name)
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            Spacer(minLength: 4)
+            if canAttach {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(NSLocalizedString("Remove Attachment", comment: "task editor: attachments"))
+                .accessibilityLabel(String(format: NSLocalizedString("Remove %@", comment: "task editor: remove an attached file"), name))
+            }
+        }
+    }
+
+    private func pickFiles() {
+        #if os(macOS)
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = NSLocalizedString("Attach", comment: "task editor: open panel button")
+        guard panel.runModal() == .OK else { return }
+        add(Self.attachmentFiles(panel.urls.map { ($0, try? Data(contentsOf: $0, options: .mappedIfSafe)) }))
+        #else
+        importing = true
+        #endif
+    }
+
+    /// Picked files as attachments: folders, unreadable files and files past
+    /// `TaskAttachment.maxBytes` are left out (named in `refused`).
+    static func attachmentFiles(_ picked: [(URL, Data?)]) -> (files: [DroppedFile], refused: [String]) {
+        var files: [DroppedFile] = []
+        var refused: [String] = []
+        for (url, data) in picked {
+            guard let data, data.count <= TaskAttachment.maxBytes else {
+                refused.append(url.lastPathComponent)
+                continue
+            }
+            let isImage = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
+            files.append(DroppedFile(name: url.lastPathComponent, data: data, isImage: isImage))
+        }
+        return (files, refused)
+    }
+
+    private func add(_ picked: (files: [DroppedFile], refused: [String])) {
+        var refusals: [String] = []
+        if !picked.refused.isEmpty {
+            refusals.append(String(format: NSLocalizedString("Not attached (a folder, unreadable, or over %@): %@",
+                                                             comment: "task editor: attachments refused; size, then names"),
+                                   ByteCountFormatter.string(fromByteCount: Int64(TaskAttachment.maxBytes), countStyle: .file),
+                                   picked.refused.joined(separator: ", ")))
+        }
+        // A dropped folder carries no bytes: not an attachment.
+        let files = picked.files.filter { $0.folder == nil && !$0.packedFolder }
+        let room = max(0, TaskAttachment.maxCount - keptAttachments.count - pendingFiles.count)
+        if files.count > room { refusals.append(TaskAttachmentError.tooMany.message) }
+        pendingFiles += files.prefix(room)
+        attachRefusal = refusals.isEmpty ? nil : refusals.joined(separator: "\n")
+    }
+
+    private func add(_ dropped: [DroppedFile]) {
+        let folders = dropped.filter { $0.folder != nil || $0.packedFolder }.map(\.name)
+        add((dropped.filter { $0.folder == nil && !$0.packedFolder }, folders))
+    }
+
     // MARK: Dependencies
 
     private var dependencyChips: some View {
@@ -3586,7 +3838,15 @@ struct TaskEditorSheet: View {
             Spacer(minLength: 8)
             if task.stage == .backlog && task.assignment == nil {
                 Button {
-                    onPlan(Self.titled(task))
+                    // Files attached in this editor are saved with the draft
+                    // first; the planner runs once they are.
+                    let draft = Self.titled(task)
+                    if hasAttachmentChanges, let save = onSaveAttachments {
+                        let plan = onPlan
+                        save(draft, pendingFiles, Array(removedAttachments)) { plan(draft) }
+                    } else {
+                        onPlan(draft)
+                    }
                 } label: {
                     Label(NSLocalizedString("Plan First", comment: "task editor"), systemImage: "list.number")
                 }
@@ -3598,7 +3858,7 @@ struct TaskEditorSheet: View {
             Button(NSLocalizedString("Cancel", comment: ""), action: onCancel)
                 .keyboardShortcut(.cancelAction)
             Button {
-                onSave(Self.titled(task))
+                commit(Self.titled(task))
             } label: {
                 Text(isNew ? NSLocalizedString("Add Task", comment: "task editor")
                            : NSLocalizedString("Save", comment: ""))

@@ -4553,3 +4553,22 @@
 "The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files." = "檔案太大，無法隨啟動一起傳送：伺服器最多接收 16 MB。請減少檔案數量或附加較小的檔案。";
 "Stopped without handing in" = "未交回即停止";
 "The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review." = "代理程式的回合已結束，但沒有交回任務。如果工作已完成，請將其移至審查。";
+
+/* Coding tasks: attached files */
+"That task no longer exists." = "該任務已不存在。";
+"The task has started — its attachments can't change any more." = "任務已開始——其附件無法再變更。";
+"A task can carry at most %d files." = "一個任務最多可附帶 %d 個檔案。";
+"A file can be at most %@." = "單一檔案最大為 %@。";
+"That attachment no longer exists." = "該附件已不存在。";
+"The file couldn't be saved." = "無法儲存檔案。";
+"The task couldn't be saved." = "無法儲存任務。";
+"Attached Files" = "附件";
+"Attach Files…" = "加入附件…";
+"Files copied into the workspace when the task starts — the agent is told where they are." = "任務開始時會複製到工作區的檔案——代理程式會被告知它們的位置。";
+"Drop files here to attach them." = "將檔案拖到此處以加入附件。";
+"No files attached." = "沒有附件。";
+"Remove Attachment" = "移除附件";
+"Remove %@" = "移除 %@";
+"Not attached (a folder, unreadable, or over %@): %@" = "未加入（檔案夾、無法讀取或超過 %@）：%@";
+"Some files weren't attached" = "部分檔案未能加入";
+"%d attached files" = "%d 個附件";
