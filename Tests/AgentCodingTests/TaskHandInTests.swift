@@ -169,8 +169,10 @@ struct TaskHandInTests {
     #if !canImport(ACLinux)
     /// agent-status.sh as staged, run with `arg` in a fake tab (window 3 on
     /// `wt/fix-x`); stdin stays open unless `event` is written and closed.
-    /// Returns the tab's status file, or nil when the script didn't finish.
-    private func runStatus(_ arg: String, event: String?) throws -> String? {
+    /// Returns the report it wrote (the tab's status file, or a hand-in's
+    /// own), or nil when the script didn't finish. `outbox`: run against
+    /// that one, files left as found (a later report's).
+    private func runStatus(_ arg: String, event: String?, outbox shared: URL? = nil) throws -> String? {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("handin-hook-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -179,8 +181,9 @@ struct TaskHandInTests {
         try ProfileStore(rootDir: root).writeHomeSeedFiles(for: Profile(name: "ws", tool: .omp, authMode: .token),
                                                            into: seed, terminalDefaults: .fallback)
         let body = try String(contentsOf: seed.appendingPathComponent("files/.bromure/agent-status.sh"), encoding: .utf8)
-        let outbox = root.appendingPathComponent("outbox")
+        let outbox = shared ?? root.appendingPathComponent("outbox")
         try fm.createDirectory(at: outbox, withIntermediateDirectories: true)
+        let before = Set((try? fm.contentsOfDirectory(atPath: outbox.path)) ?? [])
         let installed = try PolicyNoteDeliveryTests.installHook(
             body.replacingOccurrences(of: "d=/mnt/bromure-outbox", with: "d=\(outbox.path)"),
             root: root, meta: root.appendingPathComponent("meta"))
@@ -206,7 +209,50 @@ struct TaskHandInTests {
         while proc.isRunning && Date() < deadline { usleep(50_000) }
         defer { try? input.fileHandleForWriting.close() }
         guard !proc.isRunning else { proc.terminate(); return nil }
+        if arg == "handin" {
+            let made = try fm.contentsOfDirectory(atPath: outbox.path).filter { !before.contains($0) }
+            guard made.count == 1, let name = made.first, AgentStatus.reportWindow(fileName: name) == 3,
+                  name.hasPrefix("agent-status-3-handin-") else { return nil }
+            return try String(contentsOf: outbox.appendingPathComponent(name), encoding: .utf8)
+        }
         return try String(contentsOf: outbox.appendingPathComponent("agent-status-3.txt"), encoding: .utf8)
+    }
+
+    /// Finding CWE-362, "A following status hook can overwrite the only task
+    /// hand-in before collection".
+    @Test("a hand-in is a file of its own: the next reports, the host slow, never replace it",
+          .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
+    func handInSurvivesNextReports() throws {
+        let fm = FileManager.default
+        let outbox = fm.temporaryDirectory.appendingPathComponent("handin-race-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: outbox) }
+        // An unread done in the tab's file doesn't hold the hand-in up...
+        try fm.createDirectory(at: outbox, withIntermediateDirectories: true)
+        try "done\ns-0".write(to: outbox.appendingPathComponent("agent-status-3.txt"), atomically: true, encoding: .utf8)
+        let started = Date()
+        let handIn = try #require(try runStatus("handin", event: nil, outbox: outbox))
+        #expect(Date().timeIntervalSince(started) < 1.2)
+        #expect(AgentStatus.handsIn(signal: handIn))
+        // ...and nothing after it -- the host collecting nothing meanwhile,
+        // past the reporter's 1.5 s wait: a `working`, then the turn's end.
+        _ = try #require(try runStatus("working", event: "PreToolUse", outbox: outbox))
+        _ = try #require(try runStatus("done", event: "Stop", outbox: outbox))
+        let names = try fm.contentsOfDirectory(atPath: outbox.path).filter { !$0.hasPrefix(".") }
+        let own = try #require(names.first { $0.hasPrefix("agent-status-3-handin-") })
+        #expect(AgentStatus.handsIn(signal: try String(contentsOf: outbox.appendingPathComponent(own), encoding: .utf8)))
+        #expect(names.filter { AgentStatus.reportWindow(fileName: $0) == 3 }.count == 2)
+    }
+
+    @Test("a hand-in's own file: the window it names, nothing looser")
+    func reportFileNames() {
+        #expect(AgentStatus.reportWindow(fileName: "agent-status-3.txt") == 3)
+        #expect(AgentStatus.reportWindow(fileName: "agent-status-3-handin-1797634218044-412.txt") == 3)
+        #expect(AgentStatus.reportWindow(fileName: "agent-status-12-handin-17976N-9.txt") == 12)
+        for bad in ["agent-status-.txt", "agent-status-3-handin-.txt", "agent-status-x-handin-1.txt",
+                    "agent-status-3-handin-1/2.txt", "agent-status-3-other-1.txt", "agent-status-3.jsonl",
+                    "agent-status--1.txt", "agent-tool-3.txt"] {
+            #expect(AgentStatus.reportWindow(fileName: bad) == nil, "\(bad)")
+        }
     }
 
     @Test("agent-status.sh handin: a done that says so, without waiting on stdin",

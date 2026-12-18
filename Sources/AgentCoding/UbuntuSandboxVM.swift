@@ -1605,12 +1605,13 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                     // hook reporting working/done/needsInput for that tab's
                     // status dot. Per-window filename so two tabs signalling
                     // at once don't clobber each other.
+                    // A hand-in comes in a file of its own
+                    // (agent-status-<win>-handin-<nonce>.txt): same report.
                     if name.hasPrefix("agent-status-"), name.hasSuffix(".txt") {
-                        let idxStr = name.dropFirst("agent-status-".count).dropLast(".txt".count)
                         let raw = VM.boundedText(entry)?
                             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         guard consume(entry) else { return found() }
-                        if let idx = Int(idxStr), !raw.isEmpty { oneShot { $0.onAgentStatus?(idx, raw) } }
+                        if let idx = AgentStatus.reportWindow(fileName: name), !raw.isEmpty { oneShot { $0.onAgentStatus?(idx, raw) } }
                         continue
                     }
                     // shortcut-<key>.txt is handled by the fast path at the
