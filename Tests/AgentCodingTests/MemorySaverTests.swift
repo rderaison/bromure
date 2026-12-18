@@ -186,6 +186,22 @@ struct MemorySaverTests {
         #expect(!MemorySaver.isAgent(proc("node", ["node", "--title", "codex", "backup.js"])))
         #expect(!MemorySaver.isAgent(proc("node", ["node", "--input-type", "module", "--env-file", "gemini.env", "job.js"])))
         #expect(MemorySaver.isAgent(proc("node", ["node", "--title", "x", "/opt/codex/codex.js"])))
+        // Regression (CWE-697): bundled short options, code attached —
+        // `-e's/foo/bar/'` is one word — were skipped, and the input file
+        // became the script (Gemini).
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-p", "-es/foo/bar/g", "gemini.log"])))
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-pe", "s/foo/bar/g", "gemini.log"])))
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-i.bak", "-lne", "print", "codex.txt"])))
+        #expect(!MemorySaver.isAgent(proc("ruby", ["ruby", "-pe", "gsub(/a/, 'b')", "claude.txt"])))
+        #expect(!MemorySaver.isAgent(proc("python3", ["python3", "-Ic", "print(1)", "gemini.tar"])))
+        #expect(!MemorySaver.isAgent(proc("node", ["node", "--eval=require('x')", "amp.js"])))
+        #expect(MemorySaver.isAgent(proc("python3", ["python3", "-mhermes_cli.main", "gateway"])))
+        #expect(MemorySaver.isAgent(proc("python3", ["python3", "-Wignore", "-u", "/opt/aider/aider.py"])))
+        #expect(MemorySaver.isAgent(proc("perl", ["perl", "-Ilib", "-w", "/opt/codex/codex.pl"])))
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-I", "codex", "backup.pl"])))
+        let filter = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tperl\t0\t"
+            + "perl -p -es/foo/bar/g gemini.log\tperl\u{1F}-p\u{1F}-es/foo/bar/g\u{1F}gemini.log"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(filter)) == ["perl"])
         // Either job, from a terminal, keeps the VM up.
         for argv in [["python3", "-I", "backup.py", "gemini.tar"], ["python3", "run", "gemini.tar"]] {
             let job = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tpython3\t0\t"

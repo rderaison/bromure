@@ -296,6 +296,50 @@ enum MemorySaver {
             }
         }
 
+        /// Python, Ruby and Perl read short options letter by letter, a
+        /// value attached or in the next word: `-pe's/a/b/'`, `-Ic 'code'`,
+        /// `-Wignore`, `-mhermes_cli.main`. Matching whole words only, `perl
+        /// -p -e's/foo/bar/' gemini.log` skipped its inline code and took the
+        /// input file for the script — Gemini, and the filter, taken for an
+        /// idle agent, could be shut down mid-read.
+        private var bundles: Bool { self == .python || self == .ruby || self == .perl }
+
+        /// The letters whose value is the rest of the word, or the next one
+        /// when that's empty.
+        private var valuedLetters: Set<Character> {
+            switch self {
+            case .python: return ["W", "X"]
+            case .ruby: return ["I", "r", "C", "E"]
+            case .perl: return ["I", "M", "m"]
+            default: return []
+            }
+        }
+
+        /// The letters whose value, if any, is only the rest of the word
+        /// (`-i.bak`, `-l0`, `-F:`).
+        private var attachedLetters: Set<Character> {
+            switch self {
+            case .ruby: return ["0", "F", "i", "x", "W", "T", "K"]
+            case .perl: return ["0", "l", "i", "x", "C", "d", "D", "F"]
+            default: return []
+            }
+        }
+
+        /// One bundled short-option word: its inline code (nil), a Python
+        /// module, or how many following words it takes (0 or 1).
+        private enum Bundle { case inline, module(String?), takes(Int) }
+        private func bundle(_ word: String) -> Bundle {
+            var letters = Substring(word.dropFirst())
+            while let c = letters.first {
+                letters = letters.dropFirst()
+                if inline.contains("-" + String(c)) { return .inline }   // the code: attached, or next
+                if self == .python, c == "m" { return .module(letters.isEmpty ? nil : String(letters)) }
+                if valuedLetters.contains(c) { return .takes(letters.isEmpty ? 1 : 0) }
+                if attachedLetters.contains(c) { return .takes(0) }
+            }
+            return .takes(0)
+        }
+
         /// The script it runs: its first argument that isn't an option (or
         /// an option's value, or Bun's and Deno's `run`), or a Python `-m`
         /// module. nil for inline code.
@@ -304,9 +348,18 @@ enum MemorySaver {
             var first = true
             while let a = it.next() {
                 defer { first = false }
-                if self == .python, a == "-m" { return it.next() }
-                if inline.contains(a) { return nil }
                 if a == "--" { return it.next() }
+                if bundles, a.hasPrefix("-"), !a.hasPrefix("--"), a.count > 1 {
+                    switch bundle(a) {
+                    case .inline: return nil
+                    case .module(let m): return m ?? it.next()
+                    case .takes(let n): if n > 0 { _ = it.next() }
+                    }
+                    continue
+                }
+                if inline.contains(a) { return nil }
+                // `--eval=code`, `--print=code`: inline too.
+                if let eq = a.firstIndex(of: "="), inline.contains(String(a[..<eq])) { return nil }
                 if valued.contains(a) { _ = it.next(); continue }
                 if a.hasPrefix("-") { continue }
                 if first, self == .bun || self == .deno {
