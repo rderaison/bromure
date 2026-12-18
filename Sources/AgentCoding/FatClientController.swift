@@ -4476,16 +4476,16 @@ final class RemoteHostWindow: NSWindow {
                 }
             }
         }
-        // The workspace the user is looking at — a mounted terminal, else the
-        // dashboard, else the sidebar selection.
-        guard let id = shownWorkspace ?? shownDashboard?.id ?? controller.listModel.selectedID
-        else { return false }
+        // The workspace the user is looking at — a selected session's own,
+        // else a mounted terminal, else the dashboard, else the sidebar
+        // selection (see `stageScope`).
+        guard let id = workspaceInView else { return false }
         switch chars {
         case "t":
             if fire { newTab(in: id) }
             return true
         case "w":
-            if fire, let idx = shownWindowIndex { controller.closeTab(id, index: idx) }
+            if fire, shownWorkspace == id, let idx = shownWindowIndex { controller.closeTab(id, index: idx) }
             return true
         default:
             guard let n = Int(chars), (1...9).contains(n),
@@ -5286,8 +5286,30 @@ final class RemoteHostWindow: NSWindow {
     /// Workspaces → New Workspace…: created on this host, as the sidebar's "+".
     func newWorkspaceFromMenu(withWizard: Bool) { createWorkspace(withWizard: withWizard) }
 
-    /// The workspace in view: what ⇧⌘I scopes the Trace Inspector to.
-    var workspaceInView: Profile.ID? { shownWorkspace ?? shownDashboard?.id ?? controller.listModel.selectedID }
+    /// The workspace in view: what ⇧⌘I scopes the Trace Inspector to, and
+    /// what New Tab and the tab actions act on (see `stageScope`).
+    var workspaceInView: Profile.ID? { stageScope.workspace }
+
+    private var stageScope: (workspace: Profile.ID?, tabsOnStage: Bool) {
+        Self.stageScope(sessionSelected: selectedSessionID != nil,
+                        sessionProfile: controller.listModel.selectedSessionProfileID,
+                        shown: shownWorkspace, dashboard: shownDashboard?.id,
+                        selected: controller.listModel.selectedID)
+    }
+
+    /// The workspace the stage is about, and whether its tabs are on stage.
+    /// A session selected means its own machine: a resting or launching
+    /// one shows an overlay -- no terminal, no dashboard -- and the list's
+    /// `selectedID` still names the machine of the session shown before
+    /// (only a live session updates it), so New Tab opened a shell there
+    /// and the worktree actions offered that machine's tab while another
+    /// session was on screen. Its tabs are on stage only once it is live.
+    static func stageScope(sessionSelected: Bool, sessionProfile: Profile.ID?, shown: Profile.ID?,
+                           dashboard: Profile.ID?, selected: Profile.ID?)
+        -> (workspace: Profile.ID?, tabsOnStage: Bool) {
+        guard sessionSelected else { return (shown ?? dashboard ?? selected, true) }
+        return (sessionProfile, sessionProfile != nil && shown == sessionProfile)
+    }
 
     /// Window → Trace Inspector…: this host's traces, scoped to the
     /// workspace in view (else all), as ⇧⌘I does here.
@@ -5321,7 +5343,8 @@ final class RemoteHostWindow: NSWindow {
     /// The tab a Workspaces-menu tab action means: the window shown, else
     /// the active tab of the workspace in view.
     var tabInView: (id: Profile.ID, tab: TabsModel.Tab)? {
-        guard let id = workspaceInView, let m = controller.tabsModel(for: id) else { return nil }
+        let scope = stageScope
+        guard let id = scope.workspace, scope.tabsOnStage, let m = controller.tabsModel(for: id) else { return nil }
         let shown = shownWorkspace == id ? shownWindowIndex.flatMap { i in m.tabs.first { $0.index == i } } : nil
         return (shown ?? m.activeTab).map { (id, $0) }
     }
