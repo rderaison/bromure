@@ -1559,6 +1559,8 @@ struct SessionRestView: View {
         if takesFiles { attachments = [] }
         notice = nil
         ComposerDrafts.takeRest(sessionID)
+        // Files this surface can't send stay — in the shared draft too.
+        if !takesFiles { ComposerDrafts[ComposerDrafts.restingKey(sessionID)].attachments = attachments }
         // Through the route that answers (with files or not): a resume turned
         // away puts the words back and frees the composer — it used to stay
         // busy, with no launch to end it.
