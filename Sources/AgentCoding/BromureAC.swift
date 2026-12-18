@@ -9664,6 +9664,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     @objc func openTraceInspectorAction(_ sender: Any?) {
+        // A fat client's window in front: that host's traces, not this Mac's.
+        if let rw = keyRemoteWindow { rw.openTraceInspectorFromMenu(); return }
         openTraceInspector(for: nil)
     }
 
@@ -9928,11 +9930,17 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// the credential wizard first, so the workspace starts pre-filled from the
     /// config files already on this Mac instead of an empty editor.
     @objc func newWorkspaceAction(_ sender: Any?) {
+        // A fat client's window in front: the workspace is created on the
+        // host it mirrors, not on this Mac.
+        if let rw = keyRemoteWindow {
+            rw.newWorkspaceFromMenu(withWizard: NSEvent.modifierFlags.contains(.option)); return
+        }
         beginNewWorkspace(withWizard: NSEvent.modifierFlags.contains(.option))
     }
 
     /// The alternate ("New Workspace from My Configs…") menu item.
     @objc func newWorkspaceFromConfigsAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.newWorkspaceFromMenu(withWizard: true); return }
         beginNewWorkspace(withWizard: true)
     }
 
@@ -9967,6 +9975,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     @objc func showAutomationBoardAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.showAutomationBoard(); return }
         let w = ensureUnifiedWindow()
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
@@ -9978,6 +9987,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     @objc func showTaskBoardAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.showTaskBoard(); return }
         let w = ensureUnifiedWindow()
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
@@ -10407,6 +10417,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Deletes the machine on stage (the session's machine while a session
     /// is shown) — not a stale machine pick behind a session. After a word.
     @objc func deleteWorkspaceAction(_ sender: Any?) {
+        // A fat client's window in front: ITS workspace on stage -- never
+        // the one this Mac's window happens to show behind it.
+        if let rw = keyRemoteWindow { rw.deleteWorkspaceOnStageFromMenu(); return }
         if let id = unifiedWindow?.machineOnStage, let p = profiles.first(where: { $0.id == id }) {
             deleteProfile(p)
         }
@@ -10440,6 +10453,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         case #selector(newTabAction(_:)):
             return unifiedWindow?.selectedID != nil
         case #selector(deleteWorkspaceAction(_:)):
+            if let rw = keyRemoteWindow { return rw.workspaceOnStage != nil }
             return unifiedWindow?.machineOnStage.map { id in profiles.contains { $0.id == id } } ?? false
         case #selector(addTerminalToGridAction(_:)):
             guard let ctx = currentWorkspaceContext(),

@@ -4540,7 +4540,7 @@ final class RemoteHostWindow: NSWindow {
         // ⇧⌘I opens the Trace Inspector, scoped to the workspace in view (else all)
         // — the local window's shortcut, applied to the remote's traces.
         if mods == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "i" {
-            openTraceInspector(for: shownWorkspace ?? shownDashboard?.id ?? controller.listModel.selectedID)
+            openTraceInspectorFromMenu()
             return true
         }
         if mods == [.command, .control] {
@@ -5286,6 +5286,31 @@ final class RemoteHostWindow: NSWindow {
     /// THIS Mac (where the user and their dotfiles are), while the workspace is
     /// created on the remote. That is the useful direction, and it is why the
     /// wizard is worth having here at all.
+    // MARK: Menu bar, with this window in front
+    //
+    // The app's menu bar acts on the machine whose window has the focus
+    // (ACAppDelegate.keyRemoteWindow): with this one in front, its host.
+
+    /// Workspaces → New Workspace…: created on this host, as the sidebar's "+".
+    func newWorkspaceFromMenu(withWizard: Bool) { createWorkspace(withWizard: withWizard) }
+
+    /// The workspace in view: what ⇧⌘I scopes the Trace Inspector to.
+    var workspaceInView: Profile.ID? { shownWorkspace ?? shownDashboard?.id ?? controller.listModel.selectedID }
+
+    /// Window → Trace Inspector…: this host's traces, scoped to the
+    /// workspace in view (else all), as ⇧⌘I does here.
+    func openTraceInspectorFromMenu() { openTraceInspector(for: workspaceInView) }
+
+    /// The workspace on stage, the one Workspaces → Delete Workspace means —
+    /// shown, not merely selected in the list.
+    var workspaceOnStage: Profile.ID? { shownWorkspace ?? shownDashboard?.id }
+
+    /// Workspaces → Delete Workspace: the one on stage here, with this
+    /// window's confirmation.
+    func deleteWorkspaceOnStageFromMenu() {
+        if let id = workspaceOnStage { confirmDeleteWorkspace(id) }
+    }
+
     private func createWorkspace(withWizard: Bool = false) {
         if withWizard { presentRemoteCredentialWizard(); return }
         presentNewWorkspaceEditor(draft: freshWorkspaceDraft())
