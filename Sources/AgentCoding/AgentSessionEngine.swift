@@ -268,12 +268,12 @@ final class AgentSessionEngine {
         // (a resume used to clear that first, and a failed boot left it
         // un-archived — back in every peer's list).
         if refuseGoneWorkspace(s) { return store.session(id)?.lastError ?? "workspace deleted" }
-        guard let delegate else { return "no workspace host" }
         if s.folderMissing == true {
             let why = NSLocalizedString("The folder no longer exists on the machine.", comment: "session resume")
             store.mutate(id) { $0.lastError = why }
             return why
         }
+        guard let delegate else { return "no workspace host" }
         let typed = message?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         var message = typed
         // Memory saver's wake, from wherever the message came (the composer,

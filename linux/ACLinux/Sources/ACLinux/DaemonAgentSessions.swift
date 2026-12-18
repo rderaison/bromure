@@ -201,7 +201,7 @@ extension Daemon {
     }
 
     /// `POST /agent-sessions/start` and `POST /agent-sessions/<id>/<action>`.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=7a5dc163892cbf3f @ed9a8d45
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=f65d26ffa7374079 @2a14ab366
     // partial: the "read" action, incl. attached-machine branch
     // @port ACAppDelegate.markSessionRead(_: UUID, upTo: Int?) h=faf9f887be5a3588 @d3ebbda2
     func agentSessionCommand(_ id: UUID?, _ action: String, _ body: JSONValue) async -> ControlResponse {

@@ -8,8 +8,9 @@ import Testing
 
 /// Regression: the resume routes answered `attachments: <decoded count>`
 /// whatever the engine did — a resume turned away on the spot (its folder
-/// gone, its checkout being removed) or files that failed to land still
-/// read as delivered, and the sender dropped its only copy.
+/// gone, its checkout being removed) read as delivered, and the sender
+/// dropped its only copy. Files that fail to land later (staging runs once
+/// the machine is up, after the answer) are named in the agent's message.
 @MainActor
 @Suite("A resume says when it was turned away, and which files didn't land")
 struct ResumeRefusalTests {
@@ -24,7 +25,8 @@ struct ResumeRefusalTests {
         s.endedAt = Date(); s.folderMissing = true
         store.upsert(s)
         let file = DroppedFile(name: "a.png", data: Data([1]), isImage: true)
-        #expect(engine.resume(s.id, message: "hi", attachments: [file]) != nil)
+        let why = engine.resume(s.id, message: "hi", attachments: [file])
+        #expect(why == NSLocalizedString("The folder no longer exists on the machine.", comment: "session resume"))
         #expect(store.session(s.id)?.isLaunching == false)
     }
 
