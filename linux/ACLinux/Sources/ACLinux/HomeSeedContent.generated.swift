@@ -637,8 +637,10 @@ enum HomeSeedContent {
     claude() {
         case "$1" in
             update|upgrade)
-                command claude install stable
-                hash -r 2>/dev/null || true ;;
+                # Its status is the update's: `claude update && …` stops
+                # when the install failed.
+                command claude install stable || return
+                hash -r 2>/dev/null; return 0 ;;
             *) command claude "$@" ;;
         esac
     }
@@ -649,8 +651,12 @@ enum HomeSeedContent {
     kimi() {
         case "$1" in
             update|upgrade)
-                cut=$(_bromure_npm_cutoff) && npm install -g --before="$cut" @moonshot-ai/kimi-code
-                hash -r 2>/dev/null || true ;;
+                # No cutoff, or npm failing: nothing installed, and the status
+                # says so (a trailing `hash -r` used to make it 0).
+                local cut
+                cut=$(_bromure_npm_cutoff) || return
+                npm install -g --before="$cut" @moonshot-ai/kimi-code || return
+                hash -r 2>/dev/null; return 0 ;;
             *) command kimi "$@" ;;
         esac
     }
@@ -662,9 +668,12 @@ enum HomeSeedContent {
     codex() {
         case "$1" in
             update|upgrade)
+                # No cutoff, or npm failing: nothing installed, and the status
+                # says so (a trailing `hash -r` used to make it 0).
                 local cut
-                cut=$(_bromure_npm_cutoff) && npm install -g --before="$cut" @openai/codex
-                hash -r 2>/dev/null || true ;;
+                cut=$(_bromure_npm_cutoff) || return
+                npm install -g --before="$cut" @openai/codex || return
+                hash -r 2>/dev/null; return 0 ;;
             *) command codex "$@" ;;
         esac
     }
