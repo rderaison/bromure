@@ -2724,6 +2724,9 @@ final class ACAutomationServer {
                 "securityTimelineHead": self.onSecurityTimelineHead?() ?? NSNull(),
                 "localModels": self.onLocalModels?() ?? [:],
                 "kubeClusters": self.onListKubeClusters?() ?? ["clusters": [], "status": [:]],
+                // Takes files attached to a task (POST /tasks/{id}/attachments):
+                // a client offers attaching only when this says so.
+                "taskAttachments": true,
             ]
             // Only present while a client-initiated registration is in flight.
             if let reg = self.onPendingRegistration?() { d["pendingRegistration"] = reg }

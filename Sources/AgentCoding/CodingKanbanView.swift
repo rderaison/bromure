@@ -404,6 +404,9 @@ struct CodingKanbanView: View {
         var mergeNeedsConfirm = false
         var delete: (UUID) -> Void = { _ in }
         var save: (CodingTask) -> Void = { _ in }
+        /// Whether the board's host takes attachments now (a remote host
+        /// from before them doesn't): read as the editor opens.
+        var takesAttachments: () -> Bool = { true }
         /// Save a task with attachment changes (files to attach, attachments
         /// to take off), then call back with why something didn't go (nil:
         /// all went). nil: attaching files isn't offered.
@@ -586,7 +589,7 @@ struct CodingKanbanView: View {
                 onCancel: { editing = nil },
                 assignees: actions.assign == nil ? TaskAssigneeChoices() : actions.assignees(),
                 canAssign: actions.assign != nil,
-                onSaveAttachments: actions.saveWithAttachments.map { saveFiles in
+                onSaveAttachments: (actions.takesAttachments() ? actions.saveWithAttachments : nil).map { saveFiles in
                     { saved, add, remove, then in
                         TaskDraftDefaults.remember(saved)
                         editing = nil
@@ -3657,11 +3660,24 @@ struct TaskEditorSheet: View {
             add(Self.attachmentFiles(urls.map { u -> (URL, Data?) in
                 let scoped = u.startAccessingSecurityScopedResource()
                 defer { if scoped { u.stopAccessingSecurityScopedResource() } }
-                // Read now, while the scope is open (not memory-mapped).
-                return (u, try? Data(contentsOf: u))
+                return (u, Self.mappedCopy(of: u))
             }))
         }
         #endif
+    }
+
+    /// A picked file's bytes without holding them in RAM (up to 512 MB on
+    /// a phone): copied while its security scope is open, the copy mapped,
+    /// then unlinked -- the mapping keeps it readable until it's dropped,
+    /// and nothing is left behind. Read whole only if mapping fails.
+    nonisolated static func mappedCopy(of url: URL) -> Data? {
+        let copy = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attach-\(UUID().uuidString)")
+        guard (try? FileManager.default.copyItem(at: url, to: copy)) != nil else {
+            return try? Data(contentsOf: url)
+        }
+        defer { try? FileManager.default.removeItem(at: copy) }
+        return (try? Data(contentsOf: copy, options: .alwaysMapped)) ?? (try? Data(contentsOf: copy))
     }
 
     private func attachmentRow(name: String, size: Int, isImage: Bool,

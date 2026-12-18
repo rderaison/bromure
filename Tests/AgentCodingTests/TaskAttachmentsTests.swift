@@ -354,3 +354,43 @@ struct TaskAttachmentsTests {
         #expect(Self.decode(d)?.id == t.id)
     }
 }
+
+/// What a remote board offers: attaching only on a host that takes it, and a
+/// picked file's bytes mapped from a copy, not read into memory.
+@Suite("Coding task attachments: remote clients")
+@MainActor
+struct TaskAttachmentsRemoteTests {
+    static func snapshot(_ extra: [String: Any] = [:]) -> [String: Any] {
+        ["workspaces": [] as [[String: Any]], "vms": [] as [[String: Any]], "workspacesListed": true]
+            .merging(extra) { $1 }
+    }
+
+    @Test("a host offers attachments only when its /state says so, and stops when an older one answers")
+    func hostFlag() {
+        let c = RemoteHostController(host: RemoteHost(name: "h", address: "127.0.0.1", port: 1, user: "nobody"))
+        #expect(c.hostTakesAttachments == false)
+        c.applyPushedSnapshot(Self.snapshot())
+        #expect(c.hostTakesAttachments == false)
+        c.applyPushedSnapshot(Self.snapshot(["taskAttachments": true]))
+        #expect(c.hostTakesAttachments == true)
+        // An older build on the same address.
+        c.applyPushedSnapshot(Self.snapshot())
+        #expect(c.hostTakesAttachments == false)
+    }
+
+    @Test("a picked file is mapped from a copy that's gone at once; its bytes stay readable")
+    func mappedCopy() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("attach-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let src = dir.appendingPathComponent("a.bin")
+        let bytes = Data((0..<300_000).map { UInt8($0 % 251) })
+        try bytes.write(to: src)
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        let d = try #require(TaskEditorSheet.mappedCopy(of: src))
+        let after = Set((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        #expect(after.subtracting(before).filter { $0.hasPrefix("attach-") && !$0.hasPrefix("attach-test-") }.isEmpty)
+        #expect(d == bytes)
+        #expect(TaskEditorSheet.mappedCopy(of: dir.appendingPathComponent("missing")) == nil)
+    }
+}

@@ -1158,6 +1158,9 @@ public actor Daemon {
             "secretsKeySource": SecretsVault.masterKeySource.map { .string($0.rawValue) } ?? .null,
             "pendingPrompts": JSONValue(foundation: prompts) ?? .array([]),
             "localModels": Self.localModels(),
+            // Takes files attached to a task (DaemonTasks): clients offer
+            // attaching only when this says so (macOS: the same key).
+            "taskAttachments": true,
             // A server has no window, so no grid (macOS without a window).
             "gridLayout": ["cells": .array([])],
             // Ordering for clients: the generation grows within one daemon

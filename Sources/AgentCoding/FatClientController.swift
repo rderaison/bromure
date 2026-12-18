@@ -58,6 +58,10 @@ final class RemoteHostController {
     @ObservationIgnored var securityHistoryRetryAt: Date?
     /// The host sends a timeline head in `/state`: it syncs by deltas.
     @ObservationIgnored var securityDeltaHost = false
+    /// The host takes files attached to a task (`taskAttachments` in
+    /// `/state`). An older one answers the upload "unknown action" after
+    /// the task is saved, so the editor doesn't offer it there.
+    private(set) var hostTakesAttachments = false
     /// The window asked for the host's history (kept while the host synced
     /// by deltas, which needs none), and a history fetch is owed: the host
     /// went back to mirroring after deltas.
@@ -1303,6 +1307,8 @@ final class RemoteHostController {
         applyGrid(grid)
         applyAutomations(autos)
         applyTasks((snapshot["tasks"] as? [String: Any]) ?? [:])
+        let attachments = snapshot["taskAttachments"] as? Bool == true
+        if attachments != hostTakesAttachments { hostTakesAttachments = attachments }
         // Only when present: a partial snapshot must not wipe the clusters.
         if let kube = snapshot["kubeClusters"] as? [String: Any] { applyKubeClusters(kube) }
         applySessions(snapshot["agentSessions"] as? [[String: Any]])
@@ -6290,6 +6296,7 @@ final class RemoteHostWindow: NSWindow {
                     reorder: { c.taskCommand($0, "rank", body: ["rank": $1]) },
                     delete: { c.deleteTask($0) },
                     save: { c.upsertTask($0) },
+                    takesAttachments: { c.hostTakesAttachments },
                     saveWithAttachments: { task, add, remove, done in
                         // The task, then its files, in pieces, over the tunnel.
                         Task { @MainActor in done(await c.saveTask(task, adding: add, removing: remove)) }
