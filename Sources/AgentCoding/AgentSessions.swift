@@ -38,21 +38,42 @@ struct DroppedFile: Equatable {
     }
 
     /// Files for the remote session API, a folder packed for the trip; nil
-    /// when one couldn't be (a folder that won't pack).
-    static func wire(_ files: [DroppedFile]) async -> [[String: Any]]? {
+    /// when one couldn't be (a folder that won't pack) or, with
+    /// `maxEncoded`, when they'd come to more base64 than that.
+    static func wire(_ files: [DroppedFile], maxEncoded: Int? = nil) async -> [[String: Any]]? {
+        try? await wireChecked(files, maxEncoded: maxEncoded)
+    }
+
+    enum WireError: Error { case tooLarge }
+
+    /// `wire`, saying why not: `WireError.tooLarge` past `maxEncoded`, else
+    /// the folder's packing error. The budget is checked BEFORE each file is
+    /// encoded (by its raw length's base64 size) and a folder's archive
+    /// before it's read — a request bound to be refused never holds a
+    /// 512 MiB file's 683 MiB of base64 in memory (CWE-789).
+    static func wireChecked(_ files: [DroppedFile], maxEncoded: Int? = nil) async throws -> [[String: Any]] {
         var out: [[String: Any]] = []
+        var total = 0
         for f in files {
+            var item = f
             #if os(macOS)
             if let folder = f.folder {
-                guard let data = try? await FolderUpload.packed(folder) else { return nil }
-                out.append(DroppedFile(name: f.name, data: data, isImage: false, packedFolder: true).wireDictionary)
-                continue
+                let rawCap = maxEncoded.map { max(0, $0 - total) / 4 * 3 }
+                let data: Data
+                do { data = try await FolderUpload.packed(folder, maxBytes: rawCap) }
+                catch FolderUpload.TooLarge.archive { throw WireError.tooLarge }
+                item = DroppedFile(name: f.name, data: data, isImage: false, packedFolder: true)
             }
             #endif
-            out.append(f.wireDictionary)
+            total += encodedLength(item.data.count)
+            if let maxEncoded, total > maxEncoded { throw WireError.tooLarge }
+            out.append(item.wireDictionary)
         }
         return out
     }
+
+    /// base64's length for `n` bytes.
+    static func encodedLength(_ n: Int) -> Int { (n + 2) / 3 * 4 }
 
     init(name: String, data: Data, isImage: Bool, folder: URL? = nil, packedFolder: Bool = false) {
         self.name = name; self.data = data; self.isImage = isImage
@@ -90,6 +111,8 @@ enum ResumeDelivery: Equatable {
 
     /// Under the hosts' 16 MiB request cap, with room for the JSON around.
     static let maxBodyBytes = 15 * 1024 * 1024
+    /// The most of a request body a host reads (AutomationServer).
+    static let hostReadBytes = 16 * 1024 * 1024
 }
 
 /// What the new-session screen hands to whoever starts sessions: the local
