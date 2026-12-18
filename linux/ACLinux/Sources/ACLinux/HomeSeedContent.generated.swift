@@ -640,7 +640,10 @@ enum HomeSeedContent {
                 # Its status is the update's: `claude update && …` stops
                 # when the install failed.
                 command claude install stable || return
-                hash -r 2>/dev/null; return 0 ;;
+                # `|| true`: with hashing off (`set +h`) `hash -r` fails, and
+                # under `set -e` a script stopped right after an update that
+                # worked.
+                hash -r 2>/dev/null || true; return 0 ;;
             *) command claude "$@" ;;
         esac
     }
@@ -656,7 +659,7 @@ enum HomeSeedContent {
                 local cut
                 cut=$(_bromure_npm_cutoff) || return
                 npm install -g --before="$cut" @moonshot-ai/kimi-code || return
-                hash -r 2>/dev/null; return 0 ;;
+                hash -r 2>/dev/null || true; return 0 ;;
             *) command kimi "$@" ;;
         esac
     }
@@ -673,7 +676,7 @@ enum HomeSeedContent {
                 local cut
                 cut=$(_bromure_npm_cutoff) || return
                 npm install -g --before="$cut" @openai/codex || return
-                hash -r 2>/dev/null; return 0 ;;
+                hash -r 2>/dev/null || true; return 0 ;;
             *) command codex "$@" ;;
         esac
     }

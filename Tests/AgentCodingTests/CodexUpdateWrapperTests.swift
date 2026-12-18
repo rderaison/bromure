@@ -12,7 +12,8 @@ struct CodexUpdateWrapperTests {
 
     /// `name`'s bashrc wrapper, run with stub tools; its output and status.
     private func run(_ name: String, _ args: String, cutoff: String = "_bromure_npm_cutoff() { printf 2026-12-17T08:00:00Z; }",
-                     npmStatus: Int32 = 0, toolStatus: Int32 = 0) throws -> (out: String, status: Int32) {
+                     npmStatus: Int32 = 0, toolStatus: Int32 = 0,
+                     options: String = "", after: String = "exit $?") throws -> (out: String, status: Int32) {
         let lines = ProfileStore.bashrcContent.components(separatedBy: "\n")
         let start = try #require(lines.firstIndex { $0.trimmingCharacters(in: .whitespaces) == "\(name)() {" })
         let indent = lines[start].prefix(while: { $0 == " " })
@@ -31,7 +32,7 @@ struct CodexUpdateWrapperTests {
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.environment = ["HOME": dir.path, "PATH": bin.path + ":/usr/bin:/bin"]
         // The wrapper's own status, before anything else runs.
-        p.arguments = ["-c", cutoff + "\n" + fn + "\n\(name) " + args + "\nexit $?"]
+        p.arguments = ["-c", options + "\n" + cutoff + "\n" + fn + "\n\(name) " + args + "\n" + after]
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
         try p.run(); p.waitUntilExit()
         let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
@@ -52,6 +53,20 @@ struct CodexUpdateWrapperTests {
         #expect(npmFails.status == 42)
         // Everything else passes through, status and all.
         #expect(try run(name, "--version", toolStatus: 3) == ("\(name):--version", 3))
+    }
+
+    // Regression (CWE-393): a successful update ended in a bare `hash -r`,
+    // which fails with hashing off — under `set -e` the script stopped right
+    // after an update that worked.
+    @Test("A successful update doesn't stop a `set -e; set +h` script", arguments: ["codex", "kimi", "claude"])
+    func errexitNoHash(_ name: String) throws {
+        let r = try run(name, "update", options: "set -e; set +h", after: "echo next; exit 0")
+        #expect(r.status == 0)
+        #expect(r.out.hasSuffix("next"))
+        // A failed one still stops it.
+        let failed = try run(name, "update", npmStatus: 5, toolStatus: 5,
+                             options: "set -e; set +h", after: "echo next; exit 0")
+        #expect(failed.status == 5 && !failed.out.contains("next"))
     }
 
     @Test("`claude update`'s status is the native install's")
