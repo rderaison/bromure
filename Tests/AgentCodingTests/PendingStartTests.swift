@@ -10,7 +10,7 @@ import Testing
 @MainActor
 struct PendingStartTests {
     @Test("the machine, agent, folder and words are Start's; only the landed files are added")
-    func frozenAtStart() async {
+    func frozenAtStart() async throws {
         let pressedFor = UUID(), pickedLater = UUID()
         var selection = (profile: pressedFor, folder: "/work/api")
         var attachments: [DroppedFile] = []
@@ -29,7 +29,7 @@ struct PendingStartTests {
         // A recent start picked while the file loads.
         selection = (pickedLater, "/other")
         open.yield()
-        await load?.value
+        await try #require(load).value
 
         let r = launched.first
         #expect(launched.count == 1)

@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct DropLoadsTests {
     @Test("A send made while a drop loads waits for its file")
-    func sendWaitsForDrop() async {
+    func sendWaitsForDrop() async throws {
         // Regression: the drop handler returned at once and its file landed a
         // moment later; a quick send in between went without it.
         let drops = DropLoads()
@@ -24,13 +24,13 @@ struct DropLoadsTests {
         #expect(sent.isEmpty)
 
         open.yield()
-        await load?.value
+        await try #require(load).value
         #expect(sent.count == 1)
         #expect(sent.first?.map(\.name) == ["shot.png"])
     }
 
     @Test("With nothing loading a send goes at once; a failed load releases it; a cancel drops it")
-    func immediateAndFailed() async {
+    func immediateAndFailed() async throws {
         let drops = DropLoads()
         var ran = 0
         drops.whenSettled { ran += 1 }
@@ -38,7 +38,7 @@ struct DropLoadsTests {
 
         let failed = drops.track({ [] }, into: { _ in Issue.record("nothing to deliver") })
         drops.whenSettled { ran += 1 }
-        await failed?.value
+        await try #require(failed).value
         #expect(ran == 2)
 
         // Cancelled (the sheet closed) while a drop loaded: no send.
@@ -47,7 +47,7 @@ struct DropLoadsTests {
         drops.whenSettled { ran += 1 }
         drops.cancelWaiting()
         open.yield()
-        await cancelled?.value
+        await try #require(cancelled).value
         #expect(ran == 2)
 
         drops.end()                                           // unbalanced: ignored
@@ -55,7 +55,7 @@ struct DropLoadsTests {
     }
 
     @Test("A queued send locks the composer: nothing dropped after Send goes with it")
-    func lockedWhileQueued() async {
+    func lockedWhileQueued() async throws {
         // Regression (CWE-362): the queued send read the composer when the
         // drop landed, taking files dropped (and words typed) after Send.
         let drops = DropLoads()
@@ -76,7 +76,7 @@ struct DropLoadsTests {
         #expect(late == nil && drops.pending == 1)
 
         open.yield()
-        await first?.value
+        await try #require(first).value
         #expect(sent.first?.map(\.name) == ["a.png"])
         #expect(!drops.sendQueued)                            // unlocked once it went
 
@@ -87,7 +87,7 @@ struct DropLoadsTests {
         drops.cancelWaiting()
         #expect(!drops.sendQueued)
         open2.yield()
-        await third?.value
+        await try #require(third).value
         #expect(sent.count == 1)
     }
 }
