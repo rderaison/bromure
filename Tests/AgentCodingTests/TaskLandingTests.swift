@@ -1089,8 +1089,9 @@ struct TaskLandingTests {
         s.mutate(t.id) { $0.parentBranch = "--diff-filter=A" }
         #expect(s.task(t.id)?.landingTarget == nil)
         let cmd = CodingTaskEngine.landingVerifyCommand(root: "/r", branch: "wt/x", target: "main", sourceDir: nil)
-        #expect(cmd.contains("merge-base --is-ancestor --end-of-options 'wt/x' 'main'"))
-        #expect(cmd.contains("--quiet --end-of-options 'main' 'wt/x' --"))
+        #expect(cmd.contains("_b='refs/heads/wt/x'"))
+        #expect(cmd.contains("merge-base --is-ancestor --end-of-options \"$_b\" 'main'"))
+        #expect(cmd.contains("--quiet --end-of-options 'main' \"$_b\" --"))
         // In a real repository: a modify-only branch ahead of main is PENDING.
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("verify-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -1102,8 +1103,8 @@ struct TaskLandingTests {
                        + CodingTaskEngine.landingVerifyCommand(root: dir, branch: "wt/x", target: "main", sourceDir: nil)]
         let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
         try p.run(); p.waitUntilExit()
-        #expect(String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines) == "PENDING")
+        #expect(LandingVerification.parse(String(decoding: out.fileHandleForReading.readDataToEndOfFile(),
+                                                 as: UTF8.self)) == .pending)
     }
 
     // MARK: Housekeeping
@@ -1280,7 +1281,7 @@ struct LandingRemoteNameTests {
         // The verify.
         let verify = try sh(CodingTaskEngine.landingVerifyCommand(root: r.root, branch: "wt/t", target: "main",
                                                                   sourceDir: wt))
-        #expect(verify.trimmingCharacters(in: .whitespacesAndNewlines) == "LANDED")
+        #expect(LandingVerification.parse(verify) == .landed)
         #expect(!FileManager.default.fileExists(atPath: r.marker))
         // The review: its diff, status and summary.
         _ = try sh("echo c >> \(wt)/b")
@@ -1388,16 +1389,15 @@ struct LandingRemoteNameTests {
         // The verify (its fetch).
         let verify = try sh(CodingTaskEngine.landingVerifyCommand(root: r.root, branch: "wt/t", target: "main",
                                                                   sourceDir: nil, remote: "origin"))
-        #expect(verify.trimmingCharacters(in: .whitespacesAndNewlines) == "LANDED")
+        #expect(LandingVerification.parse(verify) == .landed)
         #expect(!FileManager.default.fileExists(atPath: r.marker))
         // A credential helper in the repository's own config: not run — the
         // fast path leaves the push to the agent, the verify can't check it.
         _ = try sh("git -C \(r.root) config credential.helper '!\(pwn)'")
         #expect(try sh(CodingTaskEngine.pushTargetCommand(root: r.root, target: "main", remote: "origin"))
                     .trimmingCharacters(in: .whitespacesAndNewlines) == "push-failed")
-        #expect(try sh(CodingTaskEngine.landingVerifyCommand(root: r.root, branch: "wt/t", target: "main",
-                                                             sourceDir: nil, remote: "origin"))
-                    .trimmingCharacters(in: .whitespacesAndNewlines) == "NOREMOTE")
+        #expect(LandingVerification.parse(try sh(CodingTaskEngine.landingVerifyCommand(
+            root: r.root, branch: "wt/t", target: "main", sourceDir: nil, remote: "origin"))) == .remoteUnreachable)
         #expect(!FileManager.default.fileExists(atPath: r.marker))
     }
 

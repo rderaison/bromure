@@ -220,6 +220,25 @@ extension CodingTaskEngine {
         return names.contains("origin") ? "origin" : names.first
     }
 
+    /// Prints `TIP <commit>`: the branch's last commit, for `branchTip`.
+    nonisolated static func tipLine(root: String, branch: String) -> String {
+        "echo \"TIP $(\(pinnedGit(root)) rev-parse -q --verify \(q("refs/heads/" + branch + "^{commit}")) 2>/dev/null)\"; "
+    }
+
+    /// A full commit id (SHA-1 or SHA-256), lower-case hex.
+    nonisolated static func isCommitID(_ s: String) -> Bool {
+        (s.count == 40 || s.count == 64) && s.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+    }
+
+    /// The `TIP` line of a check's or verify's output, when it names one.
+    nonisolated static func parseTip(_ out: String?) -> String? {
+        for line in (out ?? "").split(whereSeparator: \.isNewline) where line.hasPrefix("TIP ") {
+            let id = line.dropFirst(4).trimmingCharacters(in: .whitespaces)
+            if isCommitID(id) { return id }
+        }
+        return nil
+    }
+
     /// The fast-path probe — and, when the branch is strictly ahead of the
     /// target with a clean checkout, the fast-forward itself. Prints one
     /// word (see `parseLandingCheck`). Squash and pull-request landings
@@ -233,6 +252,7 @@ extension CodingTaskEngine {
         var cmd = "r=\(q(root)); " + RepoGitPrograms.off("\"$r\"")
             + "\(pinnedGit("\"$r\"")) rev-parse -q --verify \(q("refs/heads/" + target)) >/dev/null 2>&1 || { echo no-target; exit 0; }; "
             + "\(pinnedGit("\"$r\"")) rev-parse -q --verify \(q("refs/heads/" + branch)) >/dev/null 2>&1 || { echo no-branch; exit 0; }; "
+            + Self.tipLine(root: "\"$r\"", branch: branch)
         if let src = sourceDir, !src.isEmpty {
             // A status that failed isn't uncommitted work: handing it to the
             // agent (whose own git runs the repository's programs) for a
@@ -283,10 +303,18 @@ extension CodingTaskEngine {
     /// `remote`: a pushing landing — the work must be in `<remote>/<target>`
     /// too (fetched first).
     nonisolated static func landingVerifyCommand(root: String, branch: String, target: String,
-                                                 sourceDir: String?, remote: String? = nil) -> String {
+                                                 sourceDir: String?, remote: String? = nil,
+                                                 tip: String? = nil) -> String {
         // A name git would read as an option is never looked up — nor LANDED.
         guard isSafeBranchName(branch), isSafeBranchName(target) else { return "echo PENDING" }
         var cmd = RepoGitPrograms.off(q(root))
+        // The branch, while it exists (its tip printed, for the record);
+        // gone -- deleted once merged -- the commit last seen at its tip.
+        let fallback = tip.flatMap { isCommitID($0) ? $0 : nil }
+        cmd += "if \(pinnedGit(q(root))) rev-parse -q --verify \(q("refs/heads/" + branch + "^{commit}")) >/dev/null 2>&1; then "
+            + "_b=\(q("refs/heads/" + branch)); \(tipLine(root: q(root), branch: branch))"
+            + (fallback.map { "else _b=\(q($0)); " } ?? "else _b=\(q("refs/heads/" + branch)); ")
+            + "fi; "
         if let src = sourceDir, !src.isEmpty {
             cmd += "if [ -d \(q(src)) ]; then s=$(\(TaskLitter.status(q(src)))); "
                 // A status that fails (a filter git can't run safely): the
@@ -304,8 +332,8 @@ extension CodingTaskEngine {
             // Revisions after --end-of-options: never an option, whatever
             // the name (a diff that exits 0 because it parsed the target as
             // `--diff-filter=A` read as LANDED).
-            "{ \(pinnedGit(q(root))) merge-base --is-ancestor --end-of-options \(q(branch)) \(q(t)) 2>/dev/null "
-                + "|| \(pinnedGit(q(root))) diff \(RepoGitPrograms.diffFlags) --quiet --end-of-options \(q(t)) \(q(branch)) -- 2>/dev/null; }"
+            "{ \(pinnedGit(q(root))) merge-base --is-ancestor --end-of-options \"$_b\" \(q(t)) 2>/dev/null "
+                + "|| \(pinnedGit(q(root))) diff \(RepoGitPrograms.diffFlags) --quiet --end-of-options \(q(t)) \"$_b\" -- 2>/dev/null; }"
         }
         let local = inRef(target)
         guard let remote, !remote.isEmpty else {
@@ -434,7 +462,7 @@ extension CodingTaskEngine {
         steps.append(report)
         let numbered = steps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
         return "The user approved this task — land it in \(landedIn). Do it yourself, in this session:\n"
-            + numbered + "\n" + identity
+            + numbered + "\n" + identity + "\n" + Self.keepBranchNote(target)
     }
 
     // MARK: Landing
@@ -651,7 +679,15 @@ extension CodingTaskEngine {
         return "The user approved \(branches.count) tasks — merge them all into '\(target)', in one go. "
             + "Do it yourself, in this session:\n" + numbered + "\n"
             + "If git has no identity configured, commit with "
-            + "`git -c user.name=Bromure -c user.email=bromure@localhost commit …` rather than stopping to ask."
+            + "`git -c user.name=Bromure -c user.email=bromure@localhost commit …` rather than stopping to ask.\n"
+            + Self.keepBranchNote(target)
+    }
+
+    /// Bromure verifies a landing by the branch being in the target: an
+    /// agent that deleted it first left a card that never went Done.
+    nonisolated static func keepBranchNote(_ target: String) -> String {
+        "Don't delete the task branches or their worktrees once merged: Bromure checks each branch is in '\(target)', "
+            + "then removes them itself."
     }
 
     /// Where a batch's other cards stand once its agent reports or stops:
@@ -830,6 +866,7 @@ extension CodingTaskEngine {
                 command: Self.landingCheckCommand(root: root, branch: branch, target: target,
                                                   sourceDir: task.worktreeDir, mode: mode),
                 timeout: 60)
+            if let tip = Self.parseTip(out) { store.mutate(taskID) { $0.landing?.branchTip = tip } }
             switch Self.parseLandingCheck(out) {
             case .merged, .mergedNow:
                 if let remote = store.task(taskID)?.landing.flatMap({ $0.pushes ? $0.remote : nil }) {
@@ -1041,8 +1078,12 @@ extension CodingTaskEngine {
             profileID: task.profileID,
             command: Self.landingVerifyCommand(root: root, branch: branch, target: target,
                                                sourceDir: task.worktreeDir,
-                                               remote: task.landing.flatMap { $0.pushes ? $0.remote : nil }),
+                                               remote: task.landing.flatMap { $0.pushes ? $0.remote : nil },
+                                               tip: observed?.branchTip ?? task.landing?.branchTip),
             timeout: 30)
+        if let tip = Self.parseTip(out), store.task(task.id)?.landing?.branchTip != tip {
+            store.mutate(task.id) { if $0.landing != nil { $0.landing?.branchTip = tip } }
+        }
         // In the target, its checkout unreadable: never verified — it may
         // hold work the target doesn't. The branch and checkout are kept
         // (the cleanup's force-remove would take that work with it), and
