@@ -186,7 +186,7 @@ final class RulesFileScanner: @unchecked Sendable {
         // Codex: "# AGENTS.md instructions for /path\n\n<INSTRUCTIONS>…".
         let codexHeader = "# AGENTS.md instructions for "
         if trimmed.hasPrefix(codexHeader) {
-            let firstLine = trimmed.prefix { $0 != "\n" }
+            let firstLine = trimmed.prefix { !$0.isNewline }
             let dir = firstLine.dropFirst(codexHeader.count).trimmingCharacters(in: .whitespaces)
             let source = dir.isEmpty ? "AGENTS.md" : (dir.hasSuffix("/") ? dir : dir + "/") + "AGENTS.md"
             let body = between(trimmed, "<INSTRUCTIONS>", "</INSTRUCTIONS>")

@@ -118,7 +118,7 @@ final class WorkspaceSSHAgent: Sendable {
     /// their sockets. Run once at the proxy's start, before any agent of
     /// ours (macOS: the engine's reapOrphans).
     // partial: reaps by socket owner PID liveness via /proc, not pgrep
-    // @port PrivateSSHAgent.static reapOrphans() h=74de724600ba98cb @db93af68
+    // @port PrivateSSHAgent.static reapOrphans() h=1153b20eab6da437 @d28f8f1de
     static func reapOrphansOfGoneDaemons() {
         func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
         var processes: [(pid: pid_t, argv: [String])] = []
@@ -451,11 +451,11 @@ extension Daemon {
         return keys
     }
 
-    // @port ACAppDelegate.static sshPublicKeyBlob(fromOpenSSHText: String) h=3596519a56678c9b @2134fc7a
+    // @port ACAppDelegate.static sshPublicKeyBlob(fromOpenSSHText: String) h=c3864d152aaebdad @d28f8f1de
     // partial: instance wrapper of the static already ported
     // @port ACAppDelegate.sshPublicKeyBlob(fromOpenSSHText: String) h=ac937290c8c25624 @d3ebbda2
     nonisolated static func sshPublicKeyBlob(fromOpenSSHText text: String) -> Data? {
-        let line = text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let line = text.split(whereSeparator: \.isNewline).first?.trimmingCharacters(in: .whitespaces) ?? ""
         let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
         guard parts.count >= 2 else { return nil }
         return Data(base64Encoded: String(parts[1]))

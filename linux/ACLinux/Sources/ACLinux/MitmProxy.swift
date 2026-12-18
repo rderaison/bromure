@@ -1321,7 +1321,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             return .answer(answer)
         }
         let head = SubscriptionAuthRewrite.rawHeaderSection(of: req) ?? ""
-        let line = head.prefix { $0 != "\r" && $0 != "\n" }.split(separator: " ")
+        let line = head.prefix { !$0.isNewline }.split(separator: " ")
         let method = line.first.map(String.init) ?? ""
         let path = line.count > 1 ? String(line[1]) : "/"
         // A brokered MCP server's OAuth discovery: not found (macOS: 4a).

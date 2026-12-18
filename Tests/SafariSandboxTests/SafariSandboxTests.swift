@@ -1200,6 +1200,9 @@ struct VPNEndpointAddressTests {
         Endpoint = [fd00::1]:51820
         """
         #expect(VMPool.vpnEndpointAddresses(for: c) == [VPNEndpoint(ip: Self.ip("192.168.1.10"), port: 51820)])
+        // A config saved with CRLF line ends ("\r\n" is one Character).
+        c.wireGuardConfig = "[Peer]\r\nEndpoint = 192.168.1.10:51820\r\nAllowedIPs = 0.0.0.0/0\r\n"
+        #expect(VMPool.vpnEndpointAddresses(for: c) == [VPNEndpoint(ip: Self.ip("192.168.1.10"), port: 51820)])
     }
 
     @Test("OpenVPN remote with explicit, config-wide and default port")

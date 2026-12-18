@@ -93,7 +93,7 @@ public final class PrivateSSHAgent: @unchecked Sendable {
               let out = String(data: data, encoding: .utf8) else { return }
 
         var killed = 0
-        for line in out.split(whereSeparator: { $0 == "\n" }) {
+        for line in out.split(whereSeparator: \.isNewline) {
             // Lines look like: "<pid> /usr/bin/ssh-agent -D -a <path>"
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard let space = trimmed.firstIndex(of: " "),

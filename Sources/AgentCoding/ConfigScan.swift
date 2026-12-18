@@ -404,7 +404,7 @@ enum ConfigScan {
             }
             host = ""; login = ""; password = ""
         }
-        var tokens = body.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
+        var tokens = body.split(whereSeparator: { $0 == " " || $0 == "\t" || $0.isNewline })
             .map(String.init).makeIterator()
         while let t = tokens.next() {
             switch t {

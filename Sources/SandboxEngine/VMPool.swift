@@ -1109,7 +1109,7 @@ public final class VMPool {
         case .wireGuard:
             guard let conf = config.wireGuardConfig else { return [] }
             var out: [VPNEndpoint] = []
-            for line in conf.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            for line in conf.split(whereSeparator: \.isNewline) {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 guard trimmed.lowercased().hasPrefix("endpoint"),
                       let eq = trimmed.firstIndex(of: "=") else { continue }
@@ -1126,7 +1126,7 @@ public final class VMPool {
             return [VPNEndpoint(ip: ip, port: 500), VPNEndpoint(ip: ip, port: 4500)]
         case .openVPN:
             guard let conf = config.openVPNConfig else { return [] }
-            let lines = conf.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+            let lines = conf.split(whereSeparator: \.isNewline)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
             // A bare `remote host` uses the config-wide `port N` (default 1194).
             var defaultPort: UInt16 = 1194
@@ -1150,7 +1150,7 @@ public final class VMPool {
 
     nonisolated private static func parseOpenVPNRemotePorts(_ conf: String) -> [UInt16] {
         var ports: [UInt16] = []
-        for line in conf.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        for line in conf.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.lowercased().hasPrefix("remote ") else { continue }
             // "remote host port [proto]" — the port is the 3rd whitespace token.
@@ -1163,7 +1163,7 @@ public final class VMPool {
 
     nonisolated private static func parseWireGuardEndpointPorts(_ conf: String) -> [UInt16] {
         var ports: [UInt16] = []
-        for line in conf.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        for line in conf.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.lowercased().hasPrefix("endpoint") else { continue }
             guard let eq = trimmed.firstIndex(of: "=") else { continue }

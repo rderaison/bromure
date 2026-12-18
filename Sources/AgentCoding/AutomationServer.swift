@@ -629,11 +629,8 @@ final class ACAutomationServer {
                 offsetBy: RemoteTestLogin.bridgeMarker.count)..<eol.lowerBound])
             headerBlock = String(headerBlock[eol.upperBound...])
         }
-        var contentLength = 0
-        if let clRange = headerBlock.lowercased().range(of: "content-length:") {
-            contentLength = Int(headerBlock.lowercased()[clRange.upperBound...]
-                .drop(while: { $0 == " " }).prefix(while: { $0.isNumber })) ?? 0
-        }
+        let fields = Self.headerFields(headerBlock)
+        var contentLength = Int(fields["content-length"] ?? "") ?? 0
         // Memory guard against a bogus Content-Length; 16 MB clears a 6 MB raw
         // upload chunk (8 MB base64 + JSON) from POST /vms/{id}/file.
         contentLength = min(max(0, contentLength), 16 * 1024 * 1024)
@@ -655,7 +652,7 @@ final class ACAutomationServer {
         let path = String(parts[1])
         // The client advertises zlib support via this request header; an older
         // client omits it, so we only ever compress when it's present.
-        let acceptGzip = headerBlock.range(of: "x-bromure-gzip: 1", options: .caseInsensitive) != nil
+        let acceptGzip = fields["x-bromure-gzip"] == "1"
 
         // Console-presence: a fat client stamps every /state poll with its
         // user's idle time; the browser-MCP bridge routes agent browser
@@ -663,9 +660,8 @@ final class ACAutomationServer {
         // socket (the one `/state` answers on): from the loopback TCP listener
         // any process could claim a fat client, and consent prompts would go
         // to it instead of the local panel.
-        if isTrustedLocal, let r = headerBlock.lowercased().range(of: "x-bromure-console-idle-ms:") {
-            let ms = Int(headerBlock.lowercased()[r.upperBound...]
-                .drop(while: { $0 == " " }).prefix(while: { $0.isNumber })) ?? Int.max / 2
+        if isTrustedLocal, let idle = fields["x-bromure-console-idle-ms"] {
+            let ms = Int(idle.prefix(while: { $0.isNumber })) ?? Int.max / 2
             ConsolePresence.shared.noteRemote(idleMs: ms)
             // Only the fat client stamps its polls: it is connected, and can
             // show consent prompts (see `RemoteConsent.route`).
@@ -674,9 +670,8 @@ final class ACAutomationServer {
         // Memory saver: the workspaces a fat client has on screen (same
         // owner-only socket rule — a process on the loopback listener can't
         // keep VMs up by claiming to watch them).
-        if isTrustedLocal, let r = headerBlock.lowercased().range(of: "x-bromure-viewing:") {
-            let value = headerBlock.lowercased()[r.upperBound...].prefix(while: { $0 != "\r" && $0 != "\n" })
-            RemoteViewers.shared.note(header: String(value))
+        if isTrustedLocal, let viewing = fields["x-bromure-viewing"] {
+            RemoteViewers.shared.note(header: viewing)
         }
 
         var bodyJSON: [String: Any] = [:]
@@ -704,9 +699,25 @@ final class ACAutomationServer {
         // A client that merges sections gets only those that changed; an
         // older one (no header) the whole state each time, as before. Only a
         // flag here: the route's owner-only guard decides who gets a feed.
-        let stateDelta = headerBlock.range(of: "x-bromure-state-delta: 1", options: .caseInsensitive) != nil
+        let stateDelta = fields["x-bromure-state-delta"] == "1"
         route(fd: fd, method: method, path: path, bodyJSON: bodyJSON, acceptGzip: acceptGzip, stateDelta: stateDelta,
               testLoginUser: testLoginUser)
+    }
+
+    /// A request head's fields, by lowercased name (the first of a repeated
+    /// one), values trimmed. Lines end in CRLF: split on the string — as a
+    /// Character "\r\n" is one, equal to neither "\r" nor "\n" — so a value
+    /// never runs on into the next field (`Connection: close` stuck to the
+    /// last viewed workspace's id). Names match whole, not as a substring.
+    static func headerFields(_ head: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for line in head.components(separatedBy: "\r\n").dropFirst() {   // past the request line
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            guard !name.isEmpty, out[name] == nil else { continue }
+            out[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return out
     }
 
     // MARK: - Routing

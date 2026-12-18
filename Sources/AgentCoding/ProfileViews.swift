@@ -7415,7 +7415,7 @@ private struct DatabaseEndpointRow: View {
             get: { endpoint.envVars.joined(separator: ", ") },
             set: { raw in
                 endpoint.envVars = raw
-                    .split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\n" || $0 == "\t" })
+                    .split(whereSeparator: { $0 == "," || $0 == " " || $0.isNewline || $0 == "\t" })
                     .map(String.init)
             }
         )
@@ -7865,7 +7865,7 @@ struct HostListField: View {
     @State private var text: String = ""
 
     static func parse(_ text: String) -> [String] {
-        text.split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\n" || $0 == "\t" })
+        text.split(whereSeparator: { $0 == "," || $0 == " " || $0.isNewline || $0 == "\t" })
             .map { String($0) }
             .filter { !$0.isEmpty }
     }

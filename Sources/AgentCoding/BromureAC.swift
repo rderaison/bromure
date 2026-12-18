@@ -18004,7 +18004,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     nonisolated static func sshPublicKeyBlob(fromOpenSSHText text: String) -> Data? {
-        let line = text.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+        let line = text.split(whereSeparator: \.isNewline)
             .first?
             .trimmingCharacters(in: .whitespaces) ?? ""
         let parts = line.split(separator: " ", maxSplits: 2,
