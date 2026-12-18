@@ -184,6 +184,51 @@ struct MemorySaverTests {
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(supervisor)) == [])
     }
 
+    @Test("A shell option's value with spaces is one word: a shell at its prompt stays idle")
+    func multiwordOptions() throws {
+        // Regression: the probe flattened argv with spaces, so `fish -C 'set
+        // -gx EDITOR vim'` read as `-C set`, flag `-gx`, script `EDITOR` — a
+        // shell at its prompt counted as running a script, forever busy.
+        func line(_ pid: Int, _ ppid: Int, _ comm: String, _ argv: [String]) -> String {
+            "\(pid)\t\(ppid)\t\(comm)\t0\t\(argv.joined(separator: " "))\t\(argv.joined(separator: "\u{1F}"))"
+        }
+        let idle = [
+            "1\t0\tsystemd\t0\t/sbin/init",
+            "10\t1\ttmux: server\t0\ttmux new-session -d -s bromure",
+            line(11, 10, "fish", ["fish", "-C", "set -gx EDITOR vim"]),
+            line(12, 10, "bash", ["bash", "--rcfile", "/tmp/my rc"]),
+        ].joined(separator: "\n")
+        let procs = MemorySaver.parse(idle)
+        #expect(procs.first { $0.pid == 11 }?.words == ["fish", "-C", "set -gx EDITOR vim"])
+        #expect(MemorySaver.busyPrograms(procs) == [])
+        // A real script after the multiword option is still a script.
+        let script = MemorySaver.parse(line(20, 1, "bash", ["bash", "--rcfile", "/tmp/my rc", "job.sh"]))
+        #expect(script.first.map(MemorySaver.shellRun) == .script)
+        let inline = MemorySaver.parse(line(21, 1, "fish", ["fish", "-C", "set x 1", "-c", "echo $x"]))
+        #expect(inline.first.map(MemorySaver.shellRun) == .inline)
+        // Without the argv field (an older line), the spaces still split.
+        #expect(MemorySaver.parse("5\t1\tbash\t0\tbash -c true").first?.words == ["bash", "-c", "true"])
+        // The probe that prints the field still compiles.
+        let py = URL(fileURLWithPath: "/usr/bin/python3")
+        if FileManager.default.isExecutableFile(atPath: py.path) {
+            let cmd = MemorySaver.probeCommand
+            let start = try #require(cmd.range(of: "-c '"))
+            let body = String(cmd[start.upperBound...].dropLast(1).drop { $0 != "#" })
+            let src = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            #expect(src.contains("argv = [") && src.contains("x1f"))   // the probe's code, not nothing
+            let p = Process()
+            p.executableURL = py
+            p.arguments = ["-I", "-c", "import sys; compile(sys.stdin.read(), 'probe', 'exec')"]
+            let pipe = Pipe()
+            p.standardInput = pipe
+            try p.run()
+            pipe.fileHandleForWriting.write(Data(String(src.dropLast(src.hasSuffix("'") ? 1 : 0)).utf8))
+            try pipe.fileHandleForWriting.close()
+            p.waitUntilExit()
+            #expect(p.terminationStatus == 0)
+        }
+    }
+
     @Test("A shell running builtins keeps it up; one at a prompt, or whose child decides, doesn't")
     func shellBuiltins() {
         // Regression: every bash/sh/… was the VM's own by its name, so

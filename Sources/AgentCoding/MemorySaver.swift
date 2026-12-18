@@ -61,7 +61,10 @@ enum MemorySaver {
     /// Marks the probe, so it never counts itself.
     static let probeMarker = "bromure-idle-probe"
     /// First `#net⇥<bytes>` (received + sent, all interfaces, since boot),
-    /// then one line per process: `pid⇥ppid⇥comm⇥listening(0/1)⇥args`. Listening
+    /// then one line per process: `pid⇥ppid⇥comm⇥listening(0/1)⇥args⇥argv`
+    /// — `args` the command line with spaces between its words, `argv` the
+    /// same words joined by U+001F, so a word holding spaces stays one
+    /// (`fish -C 'set -gx EDITOR vim'`, `bash --rcfile '/tmp/my rc'`). Listening
     /// = holds a TCP socket in LISTEN (another user's sockets, root's
     /// daemons, aren't readable: those are the VM's own).
     static let probeCommand = """
@@ -91,7 +94,9 @@ enum MemorySaver {
                 stat = open("/proc/%s/stat" % d, "rb").read()
                 ppid = stat.rsplit(b")", 1)[1].split()[1].decode()
                 comm = open("/proc/%s/comm" % d).read().strip()
-                args = open("/proc/%s/cmdline" % d, "rb").read().replace(b"\\0", b" ").strip().decode("utf-8", "replace")
+                raw = open("/proc/%s/cmdline" % d, "rb").read()
+                args = raw.replace(b"\\0", b" ").strip().decode("utf-8", "replace")
+                argv = [w.decode("utf-8", "replace") for w in raw.rstrip(b"\\0").split(b"\\0")] if raw else []
             except (OSError, IndexError):
                 continue
             listening = 0
@@ -104,7 +109,8 @@ enum MemorySaver {
                             break
                 except OSError:
                     pass
-            print("\\t".join((d, ppid, comm.replace("\\t", " "), str(listening), args.replace("\\t", " ").replace("\\n", " "))))
+            clean = lambda w: w.replace("\\t", " ").replace("\\n", " ").replace("\\x1f", " ")
+            print("\\t".join((d, ppid, clean(comm), str(listening), clean(args), "\\x1f".join(clean(w) for w in argv))))
         '
         """
 
@@ -136,7 +142,7 @@ enum MemorySaver {
         let valued: Set<String> = p.comm == "fish"
             ? ["-C", "--init-command", "-p", "--profile", "-f", "--features", "-d", "--debug"]
             : ["--rcfile", "--init-file", "-o", "+o", "-O", "+O"]
-        var args = p.args.split(separator: " ").map(String.init).dropFirst()
+        var args = p.words.dropFirst()
         while let a = args.first {
             args = args.dropFirst()
             if a == "--" { return args.isEmpty ? nil : .script }     // a script follows
@@ -171,14 +177,22 @@ enum MemorySaver {
         let comm: String
         let listening: Bool
         let args: String
+        /// The command line's words as the process got them (nil: only
+        /// `args` known — then split at its spaces).
+        var argv: [String]? = nil
+
+        /// Its words: a quoted option value with spaces is one.
+        var words: [String] { argv ?? args.split(separator: " ").map(String.init) }
     }
 
     static func parse(_ out: String) -> [Proc] {
         out.split(whereSeparator: \.isNewline).compactMap { raw in
-            let f = raw.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
-            guard f.count == 5, let pid = Int(f[0]), let ppid = Int(f[1]) else { return nil }
+            let f = raw.split(separator: "\t", maxSplits: 5, omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 5, let pid = Int(f[0]), let ppid = Int(f[1]) else { return nil }
+            let argv = f.count > 5 && !f[5].isEmpty
+                ? f[5].split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init) : nil
             return Proc(pid: pid, ppid: ppid, comm: f[2], listening: f[3] == "1",
-                        args: f[4].isEmpty ? f[2] : f[4])
+                        args: f[4].isEmpty ? f[2] : f[4], argv: argv)
         }
     }
 
@@ -193,7 +207,7 @@ enum MemorySaver {
     /// runs (`node …/codex.js`). Not a shell whose command names one.
     static func isAgent(_ p: Proc) -> Bool {
         if isBaseline(p) { return false }
-        let tokens = [p.comm] + p.args.split(separator: " ").prefix(2).map { ($0 as NSString).lastPathComponent }
+        let tokens = [p.comm] + p.words.prefix(2).map { ($0 as NSString).lastPathComponent }
         return tokens.contains { t in
             agentPattern.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
         }
