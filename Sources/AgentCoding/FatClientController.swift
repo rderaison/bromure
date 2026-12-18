@@ -2116,6 +2116,24 @@ final class RemoteHostController {
         send("POST", "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/\(action)", body: body)
     }
 
+    /// POST /agent-sessions/{id}/resume with the composer's files, followed
+    /// to the host's answer: a sleeping session's composer here takes files
+    /// (pasted, dropped, or brought from its live chat when it paused), and
+    /// the text-only `sessionCommand` resume dropped them without a word.
+    func resumeSession(_ id: UUID, message: String, files: [DroppedFile]) async -> ResumeDelivery {
+        guard let body = await ResumeDelivery.body(message: message, files: files) else { return .failed }
+        let host = self.host
+        let path = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/resume"
+        let token = beginOutgoing()
+        defer { endOutgoing(token); pollOnce() }
+        let reply = try? await Task.detached(priority: .userInitiated) { () -> SendReply in
+            let r = try RemoteTransport.client(for: host).request(
+                "POST", path, body: body.json, recvTimeoutSeconds: Self.sessionStartTimeout)
+            return SendReply(status: r.status, json: r.json)
+        }.value
+        return ResumeDelivery.from(status: reply?.status, json: reply?.json ?? [:], files: body.files)
+    }
+
     /// Where a message sent to a session ended up.
     enum SessionSendResult: Equatable {
         /// In: typed, queued for a busy prompt, resumed (an older host's
@@ -6536,6 +6554,11 @@ final class RemoteHostWindow: NSWindow {
             },
             resumeWith: { [weak self] id, text in
                 self?.controller.sessionCommand(id, "resume", body: ["message": text])
+            },
+            // Files on the composer (pasted, dropped, or brought from the
+            // live chat when the session paused) go with the resume.
+            resumeWithFiles: { [weak self] id, text, files in
+                await self?.controller.resumeSession(id, message: text, files: files) ?? .failed
             },
             forget: { [weak self] id in
                 guard let self else { return }

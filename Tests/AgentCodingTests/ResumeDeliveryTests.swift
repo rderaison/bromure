@@ -71,4 +71,25 @@ struct ResumeDeliveryTests {
         #expect(await DroppedFile.wire([folder], maxEncoded: 100_000)?.first?["folder"] as? Bool == true)
         #endif
     }
+
+    @Test("A resume's request carries the composer's files, counted; one too large isn't built")
+    func requestBody() async {
+        // Regression: the fat client's sleeping-session composer took files
+        // (pasted, or brought from the live chat when the session paused)
+        // but resumed through a text-only command — the files were cleared
+        // and never sent. It now builds this body, like an attached machine.
+        let files = [DroppedFile(name: "shot.png", data: Data([1, 2, 3]), isImage: true),
+                     DroppedFile(name: "notes.txt", data: Data("hi".utf8), isImage: false)]
+        let b = await ResumeDelivery.body(message: "look", files: files)
+        #expect(b?.json["message"] as? String == "look")
+        #expect(b?.files == 2)
+        let wire = (b?.json["attachments"] as? [[String: Any]]) ?? []
+        #expect(wire.compactMap(DroppedFile.init(wire:)) == files)
+        // No files: the message alone, no attachments key.
+        let plain = await ResumeDelivery.body(message: "hi", files: [])
+        #expect(plain?.files == 0 && plain?.json["attachments"] == nil)
+        // Over the host's read: nothing to send (the composer keeps it all).
+        let big = DroppedFile(name: "big.bin", data: Data(count: ResumeDelivery.hostReadBytes), isImage: false)
+        #expect(await ResumeDelivery.body(message: "x", files: [big]) == nil)
+    }
 }
