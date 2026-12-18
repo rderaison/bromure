@@ -593,11 +593,15 @@ struct CodingKanbanView: View {
                         saveFiles(saved, add, remove) { why in
                             if let why { attachmentError = why }
                             // Queued only once its files are there: the
-                            // hand-over copies them.
-                            if saved.stage == .backlog, let a = saved.assignment, let assign = actions.assign {
+                            // hand-over copies them. A send that failed
+                            // leaves it unassigned -- queued, it could start
+                            // with only the pieces that made it.
+                            if why == nil, saved.stage == .backlog, let a = saved.assignment, let assign = actions.assign {
                                 assign(saved.id, a)
                             }
-                            then()
+                            // Plan First's follow-up, likewise: not on a
+                            // failed send.
+                            if why == nil { then() }
                         }
                     }
                 })

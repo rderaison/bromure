@@ -3359,8 +3359,18 @@ final class RemoteHostController {
                 (r.json["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                     ?? String(format: NSLocalizedString("The host refused it (HTTP %d).", comment: "fat client: landing failed"), r.status)
             }
+            // An assigned backlog task is handed out by the host's dispatcher
+            // (every few seconds): saved assigned before its files were up,
+            // it could start without them -- and a started task takes no
+            // more. Assigned only once they're all there.
+            // Removals too: started before they're done, the run keeps the
+            // files the user took off (a started task refuses the remove).
+            let uploads = files.contains { $0.folder == nil && !$0.packedFolder }
+            let assignLater = (uploads || !removing.isEmpty) && doc["assignment"] != nil
+            var first = doc
+            if assignLater { first.removeValue(forKey: "assignment") }
             do {
-                let saved = try client.request("POST", "/tasks", body: doc)
+                let saved = try client.request("POST", "/tasks", body: first)
                 guard saved.status == 200 else { return failure((saved.status, saved.json)) }
                 let base = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/attachments"
                 for aid in removing {
@@ -3390,6 +3400,10 @@ final class RemoteHostController {
                             ?? ((r.json["attachment"] as? [String: Any])?["id"] as? String)
                         guard attachmentID != nil else { return failure((r.status, r.json)) }
                     }
+                }
+                if assignLater {
+                    let assigned = try client.request("POST", "/tasks", body: doc)
+                    guard assigned.status == 200 else { return failure((assigned.status, assigned.json)) }
                 }
                 return nil
             } catch {

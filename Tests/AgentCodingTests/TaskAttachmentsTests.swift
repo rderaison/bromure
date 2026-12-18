@@ -284,7 +284,7 @@ struct TaskAttachmentsTests {
         return (status, obj)
     }
 
-    @Test("over the API: create with a file, add one, take one off (DELETE), the list in GET /tasks")
+    @Test("over the API: create with a file, add one, take one off (POST …/remove), the list in GET /tasks")
     func apiRoundTrip() async throws {
         let (store, dir) = makeStore()
         defer { try? FileManager.default.removeItem(at: dir) }
