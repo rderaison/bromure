@@ -4507,11 +4507,23 @@ final class RemoteHostWindow: NSWindow {
     /// soon as it surfaces in a /state poll (the create is async and the new
     /// window index isn't known until the roster refreshes). `notIn` is the set
     /// of window indices that existed before, so we pick the one that appeared.
+    ///
+    /// Only onto the stage it was asked from: the user who went elsewhere
+    /// meanwhile (another machine's resting session, a dashboard, a room)
+    /// kept that -- mounting the late tab over it left the other session
+    /// selected beside this machine's terminal, and ⌘T, the Trace
+    /// Inspector and the tab actions then meant the session's machine
+    /// (Finding CWE-362, "Delayed remote tab opening can route the next New
+    /// Tab to a different machine"). Shown, the new terminal takes the
+    /// stage from any session there: it isn't that session's tab.
     private func showNewestTab(_ id: Profile.ID, notIn existing: Set<Int>) {
+        let askedFrom = stageSnapshot
         Task { @MainActor in
             for _ in 0..<50 {   // ~5s; the roster polls ~every 0.75s
+                guard Self.stillOnStage(askedFrom, now: stageSnapshot) else { return }
                 if let fresh = controller.tabsModel(for: id)?.tabs
                     .map(\.index).filter({ !existing.contains($0) }).max() {
+                    clearSessionStage()
                     showWorkspace(id, window: fresh)
                     return
                 }
@@ -4519,6 +4531,24 @@ final class RemoteHostWindow: NSWindow {
             }
         }
     }
+
+    /// What the user has on stage, as far as a late presentation cares.
+    struct StageSnapshot: Equatable {
+        var session: UUID?
+        var room: UUID?
+        var newSession: Bool
+        var shown: Profile.ID?
+        var dashboard: Profile.ID?
+    }
+
+    private var stageSnapshot: StageSnapshot {
+        StageSnapshot(session: selectedSessionID, room: controller.listModel.selectedRoomID,
+                      newSession: controller.listModel.newSessionSelected,
+                      shown: shownWorkspace, dashboard: shownDashboard?.id)
+    }
+
+    /// A late presentation still belongs: nothing was navigated to since.
+    static func stillOnStage(_ asked: StageSnapshot, now: StageSnapshot) -> Bool { asked == now }
 
     override func sendEvent(_ event: NSEvent) {
         // Intercept the plain-⌘ chords before the keystroke reaches the guest
