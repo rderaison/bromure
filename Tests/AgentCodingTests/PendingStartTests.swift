@@ -29,7 +29,7 @@ struct PendingStartTests {
         // A recent start picked while the file loads.
         selection = (pickedLater, "/other")
         open.yield()
-        await load.value
+        await load?.value
 
         let r = launched.first
         #expect(launched.count == 1)

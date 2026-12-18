@@ -62,11 +62,13 @@ struct ResumeDeliveryTests {
         await #expect(throws: FolderUpload.TooLarge.self) { try await FolderUpload.packed(dir, maxBytes: 1_000) }
         let whole = try await FolderUpload.packed(dir, maxBytes: 1_000_000)
         #expect(whole.count > 20_000)
+        #if os(macOS)   // wire packs a dropped folder on the Mac only
         // Through wire: over the budget, refused as too large.
         let folder = DroppedFile(name: "fold", data: Data(), isImage: false, folder: dir)
         await #expect(throws: DroppedFile.WireError.self) {
             try await DroppedFile.wireChecked([folder], maxEncoded: 4_000)
         }
         #expect(await DroppedFile.wire([folder], maxEncoded: 100_000)?.first?["folder"] as? Bool == true)
+        #endif
     }
 }

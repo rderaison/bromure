@@ -22,6 +22,7 @@ struct ViewingHeaderTests {
         let f = ACAutomationServer.headerFields(Self.head([a]))
         #expect(f["x-bromure-viewing"] == a.uuidString)
         let v = RemoteViewers()
+        v.keep(only: [a])   // running, as Memory saver's tick says
         v.note(header: f["x-bromure-viewing"] ?? "")
         #expect(v.watching(a, within: 15))
     }
@@ -30,6 +31,7 @@ struct ViewingHeaderTests {
     func several() {
         let ids = [UUID(), UUID(), UUID()]
         let v = RemoteViewers()
+        v.keep(only: Set(ids))   // running, as Memory saver's tick says
         v.note(header: ACAutomationServer.headerFields(Self.head(ids))["x-bromure-viewing"] ?? "")
         #expect(ids.allSatisfy { v.watching($0, within: 15) })
     }

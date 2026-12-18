@@ -105,7 +105,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: the workspaces and their state from the daemon (Daemon.memorySaverViews); no window ever shows one
-    // @port MemorySaverMonitor.tick() h=701b4da04bd683cd @c7d00d9c9
+    // @port MemorySaverMonitor.tick() h=e7fd04dd35dc4527 @f97297b1d
     func tick() async {
         guard let daemon else { return }
         let views = await daemon.memorySaverViews()
