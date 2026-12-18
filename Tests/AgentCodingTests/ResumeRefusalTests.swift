@@ -64,5 +64,9 @@ struct ResumeRefusalTests {
         #expect(CodingTaskEngine.shellLineCommand(target: target, line: "claude 'a\u{1B}b'")
                 == CodingTaskEngine.shellLineCommand(target: target, line: "claude 'a\\x1Bb'"))
         #expect(CodingTaskEngine.visibleControls("plain — ünïcode ✓", keepNewlines: false) == "plain — ünïcode ✓")
+        // Regression: a CRLF prompt's CR was written out too (`a\x0D` +
+        // LF) — its line breaks are LF, as the typed text's always were.
+        #expect(CodingTaskEngine.shellLineCommand(target: target, line: "claude 'a\r\nb\rc'")
+                == CodingTaskEngine.shellLineCommand(target: target, line: "claude 'a\nb\nc'"))
     }
 }

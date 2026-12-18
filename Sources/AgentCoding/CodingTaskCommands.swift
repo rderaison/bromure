@@ -15,7 +15,10 @@ extension CodingTaskEngine {
     nonisolated static func shellLineCommand(target: PaneTarget, line: String) -> String {
         var t = target
         t.foreground = .shell
-        return PaneTypeGuard.typeCommand(target: t, text: visibleControls(line, keepNewlines: true))
+        // Line breaks first, as every typed text gets them (CRLF, a lone CR
+        // → LF): written out, a CRLF prompt's CR put `\x0D` into the message.
+        let text = visibleControls(PaneTypeGuard.normalizedText(line), keepNewlines: true)
+        return PaneTypeGuard.typeCommand(target: t, text: text)
     }
 
     /// `text` with its control characters (C0 but `\n` when kept, DEL, C1)
