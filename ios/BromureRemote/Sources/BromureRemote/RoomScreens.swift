@@ -733,7 +733,13 @@ struct MobileRoomScreen: View {
                         }
                         .accessibilityLabel("Hide Keyboard")
                     }
-                    Button { drops.whenSettled { send() } } label: {
+                    Button {
+                        // The session Send was pressed for: a swipe to
+                        // another while a drop loads doesn't redirect the
+                        // message, or its files, to that machine.
+                        let target = targetID
+                        drops.whenSettled { send(to: target) }
+                    } label: {
                         ZStack {
                             if let uploadProgress {
                                 // Uploading: the button fills as the bytes go.
@@ -869,9 +875,9 @@ struct MobileRoomScreen: View {
     /// Upload what's staged into the target's machine (the paths join the
     /// message, like a drop on the desktop), then send. The server types it
     /// into the live prompt, or resumes with it.
-    private func send() {
+    private func send(to chosen: UUID?) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = targetID, let target = controller.sessionStore.session(id), sendable else { return }
+        guard let id = chosen, let target = controller.sessionStore.session(id), sendable else { return }
         let staged = attachments
         sending = true
         attachError = nil
