@@ -616,6 +616,33 @@ enum DelegationNotice {
 
     /// A typed line must be ONE line: a newline would submit the prompt
     /// mid-sentence. Whitespace collapses, the text is capped.
+    /// How a notice's typing went, from the guarded type's output.
+    enum TypingVerdict: Equatable {
+        /// Not its agent's tab (any more): nothing typed, still owed.
+        case refused(PaneRefusal)
+        /// A menu or dialog is open in the tab: nothing typed, still owed.
+        case held
+        /// No answer (tmux refused it, the machine didn't reply): nothing
+        /// known typed, still owed — the next tick tries again.
+        case failed
+        /// An answer, but not "typed": an Enter that didn't take, or an
+        /// input box the check misread (a Sidecar's pane). The line may
+        /// well be in the agent's history, so it counts as a notice (a
+        /// repeat only at `renoticeAfter`, at most `maxNotices`, never
+        /// once the delegation is over) without counting as read. Retried
+        /// every tick instead, a Windows Sidecar got hundreds of copies of
+        /// a closed request's notice.
+        case unconfirmed
+        case typed
+    }
+
+    static func typingVerdict(_ out: String) -> TypingVerdict {
+        if let r = PaneTypeGuard.refusal(in: out) { return .refused(r) }
+        if out.contains(CodingTaskEngine.typeHeldMarker) { return .held }
+        if PaneTypeGuard.typed(in: out) { return .typed }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .failed : .unconfirmed
+    }
+
     /// The notice line holds the message whole (nothing cut by `oneLine`):
     /// the recipient needn't read_inbox for it, and it counts as read.
     static func carriesWhole(_ m: DelegationMessage) -> Bool {

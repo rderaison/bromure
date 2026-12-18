@@ -68,7 +68,8 @@ struct MachineTypeRouteTests {
         #expect(try Self.src("Sources/AgentCoding/CodingTasks.swift").contains("delegate.typeIntoPane(profileID: profileID, target: .task(branch: branch)"))
         // The Sidecar's route answers as the client expects.
         let routes = try Self.src("sidecar/internal/control/routes.go")
-        #expect(routes.contains("\"typeRoute\": true, \"output\": e.TypeRoute(target, text)"))
+        #expect(routes.contains("out, confirmed := e.TypeRouteConfirmed(target, text)"))
+        #expect(routes.contains("\"typeRoute\": true, \"output\": out, \"confirmed\": confirmed"))
     }
 }
 

@@ -1776,13 +1776,19 @@ final class DelegationEngine {
             m.to == .parent ? DelegationNotice.toParent(m, in: d) : DelegationNotice.toChild(m, in: d)
         }
         let line = lines.count == 1 ? lines[0] : lines.joined(separator: DelegationNotice.joiner)
-        func markNoticed() {
+        // `confirmed` false: the line may have gone in, but its Enter wasn't
+        // seen to take. Still counted, so a repeat waits `renoticeAfter`,
+        // stops at `maxNotices`, and never comes once the delegation is
+        // over; but not read, since the agent may not have it.
+        func markNoticed(confirmed: Bool = true) {
             store.markNoticed(items.map { $0.1.id })
             // A request the line carried whole is read: no read_inbox needed,
             // no repeat notice later.
-            store.markRead(items.filter { d, m in
-                DelegationNotice.carriesWhole(m) && remote.allSatisfy { $0.2.id != m.id }
-            }.map { $0.1.id })
+            if confirmed {
+                store.markRead(items.filter { d, m in
+                    DelegationNotice.carriesWhole(m) && remote.allSatisfy { $0.2.id != m.id }
+                }.map { $0.1.id })
+            }
             for (link, d, m) in remote {
                 link.remoteDelegations.markNoticed([m.id])
                 Task { _ = try? await link.remoteCommand(delegation: d.id, action: "noticed", body: ["ids": [m.id.uuidString]]) }
@@ -1830,19 +1836,22 @@ final class DelegationEngine {
                     command: CodingTaskEngine.guardedTypeCommand(target: target, text: line), timeout: 20)) ?? ""
             }
             typingNotice.remove(sessionID)
-            if let r = PaneTypeGuard.refusal(in: out) {
-                // Not its agent's tab (any more): nothing typed, still owed.
+            switch DelegationNotice.typingVerdict(out) {
+            case .refused(let r):
                 BACDebug.log("delegation", "notice for “\(s.title)” NOT typed: \(r.rawValue)")
                 return
-            }
-            if out.contains(CodingTaskEngine.typeHeldMarker) {
+            case .held:
                 BACDebug.log("delegation", "held notice for “\(s.title)”: a menu or dialog is open in its tab")
                 return
-            }
-            guard PaneTypeGuard.typed(in: out) else {
-                // Didn't go through (tmux refused it, no answer): still owed.
+            case .failed:
                 BACDebug.log("delegation", "notice for “\(s.title)” NOT typed: the typing command failed")
                 return
+            case .unconfirmed:
+                BACDebug.log("delegation", "notice for “\(s.title)” unconfirmed: \(out.suffix(80))")
+                markNoticed(confirmed: false)
+                return
+            case .typed:
+                break
             }
             markNoticed()
             BACDebug.log("delegation", "typed notice into “\(s.title)” took=\(BACDebug.ms(t0))")
