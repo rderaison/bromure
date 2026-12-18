@@ -30,7 +30,10 @@ const titled = (t: CodingTask): CodingTask => t.title.trim() ? t : { ...t, title
 
 export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choices, onSave, onPlan, onDelete, onCancel }: {
   host: RemoteHost; st: RemoteState; task: CodingTask; isNew: boolean; siblings: CodingTask[]; choices: Choices;
-  onSave: (t: CodingTask) => void; onPlan: (t: CodingTask) => void; onDelete: (id: string) => void; onCancel: () => void;
+  /** `saved`: the task and its files are already on the host; hand it over
+   *  (assign / plan) without posting the document again. */
+  onSave: (t: CodingTask, saved?: boolean) => void; onPlan: (t: CodingTask, saved?: boolean) => void;
+  onDelete: (id: string) => void; onCancel: () => void;
 }) {
   const [t, setT] = useState<CodingTask>(initial);
   const [preview, setPreview] = useState(false);
@@ -70,9 +73,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     addFiles(Array.from(e.dataTransfer.files));
   };
   /** Save the task, then send its file changes, then hand over (assign/plan). */
-  const latest = useRef(t);
-  latest.current = t;
-  const commit = async (then: (t: CodingTask) => void) => {
+  const commit = async (then: (t: CodingTask, saved?: boolean) => void) => {
     if (!adding.length && !removing.length) { then(titled(t)); return; }
     // Started while the sheet was open: its files can't change, and saving
     // this backlog draft over it (unassigned) would undo the start.
@@ -84,13 +85,17 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     setFileErr(null);
     try {
       setBusy('Saving…');
-      await saveTaskWithFiles(host.request.bind(host), titled(t), live?.assignment, removing, adding, {
+      const saved = titled(t);
+      await saveTaskWithFiles(host.request.bind(host), saved, live?.assignment, removing, adding, {
         removed: id => setRemoving(x => x.filter(y => y !== id)),
         added: f => setAdding(x => x.filter(y => y !== f)),
         progress: (f, sent) => setBusy(`Sending ${f.name}… ${formatSize(sent)} of ${formatSize(f.size)}`),
       });
-      // Edits made while the files travelled go with the hand-over.
-      then(titled(latest.current));
+      // The document went up before the files (the fields are locked while
+      // they travel): only the hand-over is left. Posting the whole task
+      // again would undo what another client did meanwhile, or bring back
+      // a task it deleted (CWE-362).
+      then(saved, true);
     } catch (e) {
       if (isUnsupported(e)) { setNoFiles(true); setAdding([]); setRemoving([]); }
       setFileErr(isUnsupported(e) ? 'This host can\'t take attachments: update Bromure on it first.' : errorText(e) || 'The files couldn\'t be sent.');
@@ -136,7 +141,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
 
   return (
     <Sheet width={720} onClose={busy ? () => {} : onCancel}>
-      <div className={cx('bx-te', dropping && 'drop')}
+      <div className={cx('bx-te', dropping && 'drop', busy && 'busy')}
            onDragOver={e => { if (showFiles && editable && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
            onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false); }}
            onDrop={onDrop}>
@@ -146,7 +151,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
           {!isNew && <TaskDate t={t} full />}
           {t.stage !== 'backlog' && <span className="bx-te-stage">{t.stage[0].toUpperCase() + t.stage.slice(1)}</span>}
         </div>
-        <textarea ref={titleRef} className="bx-te-title" rows={1} value={t.title}
+        <textarea ref={titleRef} className="bx-te-title" rows={1} value={t.title} readOnly={!!busy}
                   placeholder={!t.title && titled(t).title ? titled(t).title : 'What needs doing?'}
                   onChange={e => set({ title: e.target.value.replace(/\n/g, ' ') })} />
         <div className="bx-te-chips">
@@ -185,7 +190,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
             <Segmented value={preview ? 'p' : 'w'} onChange={v => setPreview(v === 'p')} options={[{ value: 'w', label: 'Write' }, { value: 'p', label: 'Preview' }]} />
           </div>
           {preview ? <div className="bx-te-preview"><Markdown text={t.details} /></div>
-            : <textarea className="bx-te-details" value={t.details} onChange={e => set({ details: e.target.value })}
+            : <textarea className="bx-te-details" value={t.details} readOnly={!!busy} onChange={e => set({ details: e.target.value })}
                         placeholder="Describe the task — what's wrong, where, what done looks like. Markdown welcome." />}
         </div>
         {showFiles && (

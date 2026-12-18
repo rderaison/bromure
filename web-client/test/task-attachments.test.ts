@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  attachmentsOf, canChangeAttachments, checkAdd, probeAttachments, removeAttachment, uploadAttachment, saveTaskWithFiles, hostSaysAttachments,
+  attachmentsOf, canChangeAttachments, checkAdd, probeAttachments, removeAttachment, uploadAttachment, saveTaskWithFiles, hostSaysAttachments, handOverSteps,
   PIECE_BYTES, MAX_FILE_BYTES, MAX_FILES, base64, formatSize,
 } from '../src/features/boards/attachments';
 
@@ -96,6 +96,22 @@ describe('saveTaskWithFiles', () => {
       [`/tasks/${TASK}/attachments`, expect.objectContaining({ name: 'a' })],
       [`/tasks/${TASK}/assign`, { kind: 'session', id: 'S', label: '@s' }],
     ]);
+  });
+});
+
+describe('handOverSteps', () => {
+  // Regression (CWE-362): after the files went up the board posted the whole
+  // task again, which reverted edits another client made meanwhile, undid a
+  // start, or brought back a task deleted during the transfer.
+  const assigned = { stage: 'backlog' as const, assignment: { kind: 'session' as const, id: 'S', label: '@s' } };
+  it('after an upload: only the hand-over, never the document again', () => {
+    expect(handOverSteps(assigned, 'save', true)).toEqual(['assign']);
+    expect(handOverSteps({ stage: 'backlog' }, 'save', true)).toEqual([]);
+    expect(handOverSteps({ stage: 'backlog' }, 'plan', true)).toEqual(['plan']);
+  });
+  it('a save without files posts the document as before', () => {
+    expect(handOverSteps(assigned, 'save')).toEqual(['post', 'assign']);
+    expect(handOverSteps({ stage: 'backlog' }, 'plan')).toEqual(['post', 'plan']);
   });
 });
 

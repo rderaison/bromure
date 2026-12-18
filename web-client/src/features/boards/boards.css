@@ -195,6 +195,7 @@
 }
 .bx-te-chip.active { color: var(--chip); background: color-mix(in srgb, var(--chip) 14%, transparent); border-color: color-mix(in srgb, var(--chip) 30%, transparent); }
 .bx-te-error { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--red); }
+.bx-te.busy .bx-te-title, .bx-te.busy .bx-te-chips, .bx-te.busy .bx-te-options, .bx-te.busy .bx-te-desc, .bx-te.busy .bx-te-deps { pointer-events: none; opacity: 0.6; }
 .bx-te.drop { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 10px; }
 .bx-te-files { display: flex; flex-direction: column; gap: 6px; }
 .bx-te-files-head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--label-secondary); min-width: 0; }

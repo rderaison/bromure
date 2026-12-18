@@ -139,6 +139,19 @@ export async function saveTaskWithFiles(request: Request, task: CodingTask, host
   }
 }
 
+/**
+ * What the board sends when the editor hands a task over. `saved`: the
+ * document and its files already went up (saveTaskWithFiles), so it is NOT
+ * posted again: that would revert another client's edits made during the
+ * transfer, undo a start, or bring back a task deleted meanwhile (CWE-362).
+ */
+export function handOverSteps(t: Pick<CodingTask, 'stage' | 'assignment'>, how: 'save' | 'plan', saved?: boolean): ('post' | 'assign' | 'plan')[] {
+  const steps: ('post' | 'assign' | 'plan')[] = saved ? [] : ['post'];
+  if (how === 'plan') steps.push('plan');
+  else if (t.stage === 'backlog' && t.assignment) steps.push('assign');
+  return steps;
+}
+
 /** POST …/{aid}/remove, never DELETE (see the top of this file). */
 export function removeAttachment(request: Request, taskID: string, attachmentID: string) {
   return request('POST', `/tasks/${seg(taskID)}/attachments/${seg(attachmentID)}/remove`, {});

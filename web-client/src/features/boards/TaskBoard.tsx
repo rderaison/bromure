@@ -19,7 +19,7 @@ import {
   relShort, relNamed, dateTimeLong, workspaceOf, accentOf, backlogRank, NEW_AGENT, SWITCHBOARD, taskSession,
 } from './model';
 import { BoardBackdrop, KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
-import { attachmentsOf } from './attachments';
+import { attachmentsOf, handOverSteps } from './attachments';
 import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, assigneeChoices } from './TaskSheets';
 import { openTaskReview, openTaskTranscript } from './TaskReview';
 import './boards.css';
@@ -117,6 +117,13 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
     assign: (id: string, a: Assignment | null) => post(host, id, 'assign', a ? { kind: a.kind, id: a.id, label: a.label } : { kind: 'none' }),
     rank: (id: string, rank: number) => post(host, id, 'rank', { rank }),
     merge: (id: string) => openTaskReview(wm, host, id, 'merge'),
+  };
+  const handOver = (t: CodingTask, how: 'save' | 'plan', saved?: boolean) => {
+    for (const step of handOverSteps(t, how, saved)) {
+      if (step === 'post') A.save(t);
+      else if (step === 'assign' && t.assignment) A.assign(t.id, t.assignment);
+      else if (step === 'plan') A.plan(t.id);
+    }
   };
   const requestMarkDone = (t: CodingTask) => {
     if (t.stage === 'testing' && isNoCode(t)) { A.markDone(t.id); return; }
@@ -356,12 +363,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
       {editing && (
         <TaskEditorSheet host={host} st={st} task={editing.task} isNew={editing.isNew} choices={choices}
                          siblings={editing.task.parentTaskID ? tasks.filter(x => x.parentTaskID === editing.task.parentTaskID && x.id !== editing.task.id).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)) : []}
-                         onSave={t => {
-                           remember(t); A.save(t);
-                           if (t.stage === 'backlog' && t.assignment) A.assign(t.id, t.assignment);
-                           setEditing(null);
-                         }}
-                         onPlan={t => { A.save(t); A.plan(t.id); setEditing(null); }}
+                         onSave={(t, saved) => { remember(t); handOver(t, 'save', saved); setEditing(null); }}
+                         onPlan={(t, saved) => { handOver(t, 'plan', saved); setEditing(null); }}
                          onDelete={id => { A.delete(id); setEditing(null); }}
                          onCancel={() => setEditing(null)} />
       )}
