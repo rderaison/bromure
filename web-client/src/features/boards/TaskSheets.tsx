@@ -11,7 +11,7 @@ import { Button, Checkbox, Popover, Segmented, Sheet, Spinner, cx, useMenu, type
 import { isMod } from '../../platform';
 import { type CodingTask, type Assignment, assignmentIcon, toolName, NEW_AGENT, SWITCHBOARD, type Choices, tasksOf } from './model';
 import { attachmentsOf, canChangeAttachments, checkAdd, errorText, formatSize, isUnsupported, probeAttachments,
-         removeAttachment, uploadAttachment } from './attachments';
+         saveTaskWithFiles } from './attachments';
 import { Markdown } from './Markdown';
 import { TaskDate } from './TaskBoard';
 import { PrimaryButton } from './kanban';
@@ -49,7 +49,9 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   const [busy, setBusy] = useState<string | null>(null);
   const [dropping, setDropping] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const supported = useAttachmentSupport(host, st, isNew ? undefined : initial.id);
+  const [noFiles, setNoFiles] = useState(false);
+  const probed = useAttachmentSupport(host, st, isNew ? undefined : initial.id);
+  const supported = noFiles ? false : probed;
   const editable = canChangeAttachments(live ?? t);
   const kept = hostFiles.filter(a => !removing.includes(a.id));
   const showFiles = supported !== false || hostFiles.length > 0;
@@ -68,24 +70,22 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     addFiles(Array.from(e.dataTransfer.files));
   };
   /** Save the task, then send its file changes, then hand over (assign/plan). */
+  const latest = useRef(t);
+  latest.current = t;
   const commit = async (then: (t: CodingTask) => void) => {
-    const saved = titled(t);
-    if (!adding.length && !removing.length) { then(saved); return; }
+    if (!adding.length && !removing.length) { then(titled(t)); return; }
     setFileErr(null);
     try {
       setBusy('Saving…');
-      await host.request('POST', '/tasks', saved);
-      for (const id of removing) {
-        await removeAttachment(host.request.bind(host), saved.id, id);
-        setRemoving(x => x.filter(y => y !== id));
-      }
-      for (const f of adding) {
-        await uploadAttachment(host.request.bind(host), saved.id, f,
-          sent => setBusy(`Sending ${f.name}… ${formatSize(sent)} of ${formatSize(f.size)}`));
-        setAdding(x => x.filter(y => y !== f));
-      }
-      then(saved);
+      await saveTaskWithFiles(host.request.bind(host), titled(t), live?.assignment, removing, adding, {
+        removed: id => setRemoving(x => x.filter(y => y !== id)),
+        added: f => setAdding(x => x.filter(y => y !== f)),
+        progress: (f, sent) => setBusy(`Sending ${f.name}… ${formatSize(sent)} of ${formatSize(f.size)}`),
+      });
+      // Edits made while the files travelled go with the hand-over.
+      then(titled(latest.current));
     } catch (e) {
+      if (isUnsupported(e)) { setNoFiles(true); setAdding([]); setRemoving([]); }
       setFileErr(isUnsupported(e) ? 'This host can\'t take attachments: update Bromure on it first.' : errorText(e) || 'The files couldn\'t be sent.');
       host.refreshSoon();
     } finally { setBusy(null); }
@@ -247,7 +247,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
           </div>
         )}
         <div className="bx-te-footer">
-          {!isNew && <Button size="large" destructive icon="trash" title="Remove Task" onClick={() => onDelete(t.id)} />}
+          {!isNew && <Button size="large" destructive icon="trash" title="Remove Task" disabled={!!busy} onClick={() => onDelete(t.id)} />}
           <span className="bx-te-hint">
             {t.assignment ? (t.assignment.kind === 'worktree' ? 'A new agent picks it up from the queue and takes it to Review.' : `${t.assignment.label} picks it up on its own and takes it to Review.`)
               : 'Start it from the board, or Plan First to split it into phases.'}

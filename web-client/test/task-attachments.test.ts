@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  attachmentsOf, canChangeAttachments, checkAdd, probeAttachments, removeAttachment, uploadAttachment,
+  attachmentsOf, canChangeAttachments, checkAdd, probeAttachments, removeAttachment, uploadAttachment, saveTaskWithFiles,
   PIECE_BYTES, MAX_FILE_BYTES, MAX_FILES, base64, formatSize,
 } from '../src/features/boards/attachments';
 
@@ -69,6 +69,33 @@ describe('removeAttachment', () => {
     const h = fakeHost(() => ({ ok: true, attachments: [] }));
     await removeAttachment(h.request, TASK, 'B2');
     expect(h.calls).toEqual([{ method: 'POST', path: `/tasks/${TASK}/attachments/B2/remove`, body: {} }]);
+  });
+});
+
+describe('saveTaskWithFiles', () => {
+  // Regression (CWE-362): the host's dispatcher starts an assigned backlog
+  // task on its own, so a task saved WITH its assignment could start while
+  // its files were still on the way, and lose them.
+  const task: any = { id: TASK, title: 't', details: '', stage: 'backlog', profileID: 'p', repoPath: '~', tool: 'claude', comments: [], createdAt: '',
+                      assignment: { kind: 'worktree', id: 'N', label: 'New agent' } };
+  it('saves the task without its assignment and sends every file before returning', async () => {
+    const h = fakeHost(c => c.path.endsWith('/attachments') ? { ok: true, attachment: { id: 'F', name: 'a' } } : { ok: true });
+    await saveTaskWithFiles(h.request, task, undefined, ['OLD'], [file('a', 3)]);
+    expect(h.calls[0].path).toBe('/tasks');
+    expect(h.calls[0].body.assignment).toBeUndefined();
+    expect(h.calls[0].body.title).toBe('t');
+    expect(h.calls.map(c => c.path)).toEqual(['/tasks', `/tasks/${TASK}/attachments/OLD/remove`, `/tasks/${TASK}/attachments`]);
+  });
+  it("lifts the host's assignment while files travel, and gives it back if they fail", async () => {
+    const was = { kind: 'session', id: 'S', label: '@s' } as const;
+    const h = fakeHost(c => c.path.endsWith('/attachments') ? new Error('A task can carry at most 20 files.') : { ok: true });
+    await expect(saveTaskWithFiles(h.request, task, was, [], [file('a', 3)])).rejects.toThrow('at most 20');
+    expect(h.calls.map(c => [c.path, c.body])).toEqual([
+      ['/tasks', expect.not.objectContaining({ assignment: expect.anything() })],
+      [`/tasks/${TASK}/assign`, { kind: 'none' }],
+      [`/tasks/${TASK}/attachments`, expect.objectContaining({ name: 'a' })],
+      [`/tasks/${TASK}/assign`, { kind: 'session', id: 'S', label: '@s' }],
+    ]);
   });
 });
 

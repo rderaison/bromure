@@ -10,7 +10,7 @@
 // reads any DELETE under /tasks/{id} as "delete the task". The POST …/remove
 // form only gets "unknown action" there.
 
-import type { CodingTask } from './model';
+import type { CodingTask, Assignment } from './model';
 
 export interface TaskAttachment { id: string; name: string; size: number; isImage: boolean }
 
@@ -101,6 +101,38 @@ export async function uploadAttachment(request: Request, taskID: string, file: U
     throw e;
   }
   return { id: att.id, name: String(att.name ?? file.name), size: Number(att.size ?? file.size) || file.size, isImage: !!att.isImage };
+}
+
+/**
+ * Save a task and its file changes, before anyone may start it. The host's
+ * dispatcher starts an assigned backlog task on its own (every few seconds),
+ * not only when it's assigned, so the task goes up without its assignment and
+ * an assignment it already had is lifted while the files travel; the caller
+ * hands the task over (assign or plan) once this resolves. On a failure the
+ * host's previous assignment is put back.
+ */
+export async function saveTaskWithFiles(request: Request, task: CodingTask, hostAssignment: Assignment | undefined,
+                                        removing: string[], adding: UploadFile[], hooks: {
+  removed?: (id: string) => void; added?: (f: UploadFile) => void; progress?: (f: UploadFile, sent: number) => void;
+} = {}) {
+  const { assignment: _held, ...unassigned } = task;
+  void _held;
+  await request('POST', '/tasks', unassigned);
+  const id = seg(task.id);
+  if (hostAssignment) await request('POST', `/tasks/${id}/assign`, { kind: 'none' });
+  try {
+    for (const aid of removing) { await removeAttachment(request, task.id, aid); hooks.removed?.(aid); }
+    for (const f of adding) {
+      await uploadAttachment(request, task.id, f, n => hooks.progress?.(f, n));
+      hooks.added?.(f);
+    }
+  } catch (e) {
+    if (hostAssignment) {
+      const a = hostAssignment;
+      await request('POST', `/tasks/${id}/assign`, { kind: a.kind, id: a.id, label: a.label }).catch(() => {});
+    }
+    throw e;
+  }
 }
 
 /** POST …/{aid}/remove, never DELETE (see the top of this file). */
