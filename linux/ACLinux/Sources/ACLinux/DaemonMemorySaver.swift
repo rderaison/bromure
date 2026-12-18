@@ -87,7 +87,7 @@ final class LinuxMemorySaver {
     /// Whether a window shows workspace `id`: a server has none, so never
     /// (macOS: its own window or the main window's stage).
     // partial: no window on a server
-    // @port ACAppDelegate.workspaceOnScreen(_: Profile.ID) h=46efd4d2672c187c @0c733b453
+    // @port ACAppDelegate.workspaceOnScreen(_: Profile.ID) h=f8ec64ceb4f9321d @d31a9a9c4
     nonisolated static func workspaceOnScreen(_ id: UUID) -> Bool { false }
 
     /// Each running workspace's vitals report, read once per report.
