@@ -241,12 +241,27 @@ enum MemorySaver {
             guard let leaf = parts.last else { return false }
             let stem = (leaf as NSString).deletingPathExtension   // `codex.js`, not `claude.json.js`
             if agentPackage(stem) { return true }
-            // A package directory: under node_modules, site-packages….
+            // Inside an installed package (node_modules, site-packages…):
+            // the package's own directory, never one further in --
+            // `node_modules/reporting/cursor/export.js` is the `reporting`
+            // package's, not Cursor (Finding CWE-697). Before the leaf
+            // only: a script named `node_modules` ran the range backwards.
             let installs: Set<String> = ["node_modules", "site-packages", "dist-packages"]
-            guard let root = parts.lastIndex(where: installs.contains) else { return false }
-            return parts[(root + 1)..<(parts.count - 1)].prefix(2).contains(where: agentPackage)
+            let dirs = parts.dropLast()
+            guard let root = dirs.lastIndex(where: installs.contains), root + 1 < dirs.endIndex else { return false }
+            let package = dirs[root + 1]
+            guard package.hasPrefix("@") else { return agentPackage(package) }
+            // A scoped npm package: the agent's own, scope and name.
+            guard root + 2 < dirs.endIndex else { return false }
+            return agentScopedPackages.contains(package + "/" + dirs[root + 2])
         }
     }
+
+    /// The agents' scoped npm packages (as the installer names them).
+    static let agentScopedPackages: Set<String> = [
+        "@anthropic-ai/claude-code", "@openai/codex", "@google/gemini-cli",
+        "@moonshot-ai/kimi-code", "@oh-my-pi/pi-coding-agent", "@sourcegraph/amp", "@ampcode/cli",
+    ]
 
     /// An agent's name, alone or as its package names it (`claude-code`,
     /// `gemini-cli`, `hermes_cli`, `kimi-code`, `opencode-ai`, `cursor-agent`).

@@ -257,6 +257,22 @@ struct MemorySaverTests {
         let export = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tpython3\t0\t"
             + "python3 -mtools.gemini_export backup.json\tpython3\u{1F}-mtools.gemini_export\u{1F}backup.json"
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(export)) == ["python3"])
+        // Regression (CWE-697): only the package's own directory counts --
+        // a `cursor` folder inside another package isn't Cursor, nor an
+        // agent-named package under another scope.
+        for argv in [["node", "/app/node_modules/reporting/cursor/export.js"],
+                     ["node", "/app/node_modules/@acme/reports/claude-code/run.js"],
+                     ["node", "/app/node_modules/@acme/codex/index.js"],
+                     ["python3", "/usr/lib/python3/site-packages/reporting/aider/export.py"],
+                     ["node", "/app/node_modules/@anthropic-ai"], ["node", "/app/node_modules/node_modules"]] {
+            #expect(!MemorySaver.isAgent(proc(argv[0], argv)), "\(argv)")
+        }
+        let nodeExport = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tnode\t0\t"
+            + "node /app/node_modules/reporting/cursor/export.js\tnode\u{1F}/app/node_modules/reporting/cursor/export.js"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(nodeExport)) == ["node"])
+        #expect(MemorySaver.isAgent(proc("node", ["node", "/usr/lib/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"])))
+        #expect(MemorySaver.isAgent(proc("node", ["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"])))
+        #expect(MemorySaver.isAgent(proc("node", ["node", "/usr/lib/node_modules/@ampcode/cli/dist/main.js"])))
         // The agents' own entry points still are.
         for argv in [["python3", "-m", "hermes_cli.main", "gateway"], ["python3", "-maider"],
                      ["node", "/usr/bin/claude"], ["node", "/usr/local/bin/gemini", "-p", "x"],
