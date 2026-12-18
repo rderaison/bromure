@@ -1808,7 +1808,10 @@ public actor Daemon {
             "[consent] interactive attach pid=\(attachKey.prefix(8)) guiConsent=\(guiConsent) → \(guiConsent ? "no terminal gate (fat client)" : "terminal consent gate")\n".utf8))
         let shell = l.shell
         return .streaming { client in
-            // Memory saver: typing in the terminal (onInput below).
+            // Memory saver: typing in the terminal (onInput below); an SSH/CLI
+            // attach keeps the workspace up while it lasts.
+            if !guiConsent { TerminalAttaches.shared.attached(attachKey) }
+            defer { if !guiConsent { TerminalAttaches.shared.detached(attachKey) } }
             let gate = guiConsent ? nil : ACAutomationServer.PumpConsentGate()
             if let gate { ACAutomationServer.registerGate(gate, for: attachKey) }
             defer { if let gate { ACAutomationServer.unregisterGate(gate, for: attachKey) } }

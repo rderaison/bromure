@@ -188,6 +188,7 @@ final class LinuxMemorySaver {
         return MemorySaver.Snapshot(
             onScreen: Self.workspaceOnScreen(v.id),
             remoteViewer: RemoteViewers.shared.watching(v.id, within: MemorySaver.remoteViewerFresh),
+            terminalAttached: TerminalAttaches.shared.count(v.id.uuidString) > 0,
             sessionLaunching: sessions.contains { $0.profileID == v.id && $0.isLaunching },
             switchboardHere: MemorySaver.runsSwitchboard(v.id, in: sessions),
             agentStatuses: LinuxSessionHost.shared?.liveAgentStatuses(v.id) ?? [],

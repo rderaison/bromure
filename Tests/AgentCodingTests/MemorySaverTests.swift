@@ -220,6 +220,7 @@ struct MemorySaverTests {
         #expect(MemorySaver.busyReason(.init(agentStatuses: [.done, .done])) == nil)
         #expect(MemorySaver.busyReason(.init(onScreen: true)) != nil)
         #expect(MemorySaver.busyReason(.init(remoteViewer: true)) != nil)
+        #expect(MemorySaver.busyReason(.init(terminalAttached: true)) != nil)
         #expect(MemorySaver.busyReason(.init(sessionLaunching: true)) != nil)
         #expect(MemorySaver.busyReason(.init(switchboardHere: true)) != nil)
         #expect(MemorySaver.busyReason(.init(agentStatuses: [.done, .working])) != nil)
@@ -249,6 +250,22 @@ struct MemorySaverTests {
         #expect(t.lastInput("A") == nil)
         t.typed("A")
         #expect(t.lastInput("A") != nil && t.lastInput("B") == nil)
+    }
+
+    @Test("An SSH or vm attach terminal counts while attached, per workspace")
+    func sshAttach() {
+        // Regression: after the fat-client viewing fix, a terminal attached
+        // over SSH or `vm attach` with no typing let its workspace shut down
+        // under the user.
+        let t = TerminalAttaches()
+        t.attached("A"); t.attached("A")
+        #expect(t.count("A") == 2 && t.count("B") == 0)
+        t.detached("A")
+        #expect(t.count("A") == 1)
+        t.detached("A"); t.detached("A")   // an extra detach doesn't go negative
+        #expect(t.count("A") == 0)
+        t.attached("A")
+        #expect(t.count("A") == 1)
     }
 
     @Test("Guest numbers never trap: vitals are bounded, log lines clamp (CWE-681)")
