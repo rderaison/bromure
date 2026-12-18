@@ -204,8 +204,44 @@ enum MemorySaver {
         p.args.contains(probeMarker) || isHelper(p) || isAgent(p)
     }
 
+    /// The command lines the profile's stdio MCP servers are started with,
+    /// as the probe shows a process's (`launchKey`): an agent starts each
+    /// itself and keeps it for its whole run. One configured through a
+    /// shell (`sh -c 'node server.js'`) reads like a tool call's shell
+    /// otherwise — its idle server kept the workspace up for good.
+    static func mcpLaunchers(_ servers: [MCPServer]) -> Set<String> {
+        var out = Set<String>()
+        for s in servers where s.enabled {
+            var command = s.command, args = s.arguments
+            // Raw JSON (used as-is in the agent's config when it parses).
+            if !s.rawJSON.isEmpty, let data = s.rawJSON.data(using: .utf8),
+               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                guard let c = raw["command"] as? String else { continue }
+                command = c; args = raw["args"] as? [String] ?? []
+            } else if s.transport != .stdio {
+                continue
+            }
+            guard !command.isEmpty else { continue }
+            out.insert(launchKey([command] + args))
+        }
+        return out
+    }
+
+    /// A command line compared by: its words space-joined (tabs and newlines
+    /// as spaces, as the probe prints them), the program by its name alone
+    /// (`sh` and `/bin/sh` alike).
+    static func launchKey(_ words: [String]) -> String {
+        guard let first = words.first else { return "" }
+        let all = [(first as NSString).lastPathComponent] + words.dropFirst()
+        return all.joined(separator: " ")
+            .replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+    }
+
     /// The programs that keep the VM busy, by name, without repeats.
-    static func busyPrograms(_ procs: [Proc]) -> [String] {
+    /// `mcpLaunchers`: the profile's (`mcpLaunchers(_:)`) — an agent's child
+    /// running one of those is its own, shell or not.
+    static func busyPrograms(_ procs: [Proc], mcpLaunchers: Set<String> = []) -> [String] {
         let byPID = Dictionary(procs.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         // An agent's own programs (its MCP servers, which it starts itself
         // and which run as long as it does) are its; a job its tool started
@@ -218,7 +254,10 @@ enum MemorySaver {
             var n = 0
             while let c = cur, c.pid > 1, n < 64 {
                 if covers(c) {
-                    if let b = below, isAgent(c), shells.contains(b.comm), shellRun(b) != .script { return false }
+                    if let b = below, isAgent(c), shells.contains(b.comm), shellRun(b) != .script,
+                       !mcpLaunchers.contains(launchKey(b.args.split(separator: " ").map(String.init))) {
+                        return false
+                    }
                     return true
                 }
                 below = c

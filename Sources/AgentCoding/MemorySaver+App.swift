@@ -88,7 +88,8 @@ final class MemorySaverMonitor {
                 let busy: [String]
                 do {
                     let out = try await app.guestExec(profileID: id, command: MemorySaver.probeCommand, timeout: 15)
-                    busy = MemorySaver.busyPrograms(MemorySaver.parse(out))
+                    busy = MemorySaver.busyPrograms(MemorySaver.parse(out),
+                                                    mcpLaunchers: MemorySaver.mcpLaunchers(s.profile.mcpServers))
                     // Traffic since the last probe: a download, an upload, a
                     // stream — whoever's behind it (an agent's own child too).
                     if let bytes = MemorySaver.netBytes(out) {

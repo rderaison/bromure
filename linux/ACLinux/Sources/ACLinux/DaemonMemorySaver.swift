@@ -153,7 +153,7 @@ final class LinuxMemorySaver {
                 let busy: [String]
                 do {
                     let out = try await daemon.guestExec(profileID: id, command: MemorySaver.probeCommand, timeout: 15)
-                    busy = MemorySaver.busyPrograms(MemorySaver.parse(out))
+                    busy = MemorySaver.busyPrograms(MemorySaver.parse(out), mcpLaunchers: v.mcpLaunchers)
                     // Traffic since the last probe: a download, an upload, a
                     // stream — whoever's behind it (an agent's own child too).
                     if let bytes = MemorySaver.netBytes(out) {
@@ -256,6 +256,8 @@ extension Daemon {
         /// machine, not being stopped or rebooted, not paused.
         let watched: Bool
         let runningContainers: Int
+        /// Its stdio MCP servers' command lines (`MemorySaver.mcpLaunchers`).
+        var mcpLaunchers: Set<String> = []
     }
 
     /// The running VMs that are workspaces, with what Memory saver needs.
@@ -269,7 +271,8 @@ extension Daemon {
             let watched = memorySaverWatches(key, rec, p)
             let docker = GuestOutboxReports.dockerContainers(GuestOutbox.read(vmDir(key) + "/outbox/docker.txt") ?? "")
             return MemorySaverView(id: id, name: p.name, stopping: stoppingNow, watched: watched,
-                                   runningContainers: docker.filter { $0.state == "running" }.count)
+                                   runningContainers: docker.filter { $0.state == "running" }.count,
+                                   mcpLaunchers: MemorySaver.mcpLaunchers(p.mcpServers))
         }
     }
 

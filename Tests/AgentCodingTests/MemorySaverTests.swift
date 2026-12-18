@@ -184,6 +184,48 @@ struct MemorySaverTests {
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(supervisor)) == [])
     }
 
+    @Test("A stdio MCP server configured through a shell is the agent's own; a tool's shell job still isn't")
+    func shellWrappedMCP() {
+        // Regression: a server configured as `sh -c 'node server.js'` (or a
+        // wrapper script that waits for its server) is the agent's direct
+        // child shell, like a tool call's — its idle server kept the
+        // workspace up for the agent's whole run.
+        let servers = [
+            MCPServer(name: "inline", transport: .stdio, command: "/bin/sh",
+                      arguments: ["-c", "node /home/ubuntu/server.js"]),
+            MCPServer(name: "wrapper", transport: .stdio, command: "/bin/bash",
+                      arguments: ["/home/ubuntu/start-server.sh"]),
+            MCPServer(name: "raw", rawJSON: #"{"command":"bash","args":["-lc","python3 -m srv --stdio"]}"#),
+            MCPServer(name: "off", transport: .stdio, command: "sh", arguments: ["-c", "make"], enabled: false),
+            MCPServer(name: "web", transport: .http, url: "https://example.com/mcp"),
+        ]
+        let launchers = MemorySaver.mcpLaunchers(servers)
+        #expect(launchers == ["sh -c node /home/ubuntu/server.js", "bash /home/ubuntu/start-server.sh",
+                              "bash -lc python3 -m srv --stdio"])
+        let lines = [
+            "1\t0\tsystemd\t0\t/sbin/init",
+            "12\t1\tclaude\t0\tclaude",
+            "13\t12\tsh\t0\tsh -c node /home/ubuntu/server.js",
+            "14\t13\tnode\t0\tnode /home/ubuntu/server.js",
+            "15\t12\tbash\t0\t/bin/bash /home/ubuntu/start-server.sh",
+            "16\t15\tnode\t0\tnode /home/ubuntu/server.js",
+            "17\t12\tbash\t0\tbash -lc python3 -m srv --stdio",
+            "18\t17\tpython3\t0\tpython3 -m srv --stdio",
+            // Next to them, the background build its tool started.
+            "20\t12\tbash\t0\t/bin/bash -c -l make all",
+            "21\t20\tmake\t0\tmake all",
+        ].joined(separator: "\n")
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(lines), mcpLaunchers: launchers) == ["make"])
+        // Unknown to the profile, the inline ones are jobs as before.
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(lines)) == ["node", "python3", "make"])
+        // The same command line run as a tool call (disabled server) is a job.
+        let job = "1\t0\tsystemd\t0\t/sbin/init\n12\t1\tclaude\t0\tclaude\n13\t12\tsh\t0\tsh -c make\n14\t13\tmake\t0\tmake"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(job), mcpLaunchers: launchers) == ["make"])
+        // A launcher's server that listens on a port still keeps it up.
+        let listening = lines.replacingOccurrences(of: "14\t13\tnode\t0\t", with: "14\t13\tnode\t1\t")
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(listening), mcpLaunchers: launchers) == ["node", "make"])
+    }
+
     @Test("A shell running builtins keeps it up; one at a prompt, or whose child decides, doesn't")
     func shellBuiltins() {
         // Regression: every bash/sh/… was the VM's own by its name, so
