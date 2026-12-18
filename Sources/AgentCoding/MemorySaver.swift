@@ -347,10 +347,14 @@ enum MemorySaver {
                 if valuedLetters.contains(c) { return .takes(letters.isEmpty ? 1 : 0) }
                 if attachedLetters.contains(c) { return .takes(0) }
                 if digitLetters.contains(c) {
-                    // Octal (`-l0`, `-0777`), or hex after `x` (`-0x1F`) —
-                    // not `e`, which in `-le` is the code.
-                    if c == "0", letters.first == "x" {
-                        letters = letters.dropFirst().drop(while: { $0.isHexDigit })
+                    // Octal (`-l0`, `-0777`), or Perl's hex after `x`
+                    // (`-0x1F`) — only when all the rest is hex: `-0x/tmp/M`
+                    // is `-0` then `-x/tmp/M` (a directory), whose `M` read
+                    // as an option took the script, `backup.pl`, for its
+                    // value. Not `e` either, which in `-le` is the code.
+                    if self == .perl, c == "0", letters.first == "x",
+                       letters.dropFirst().allSatisfy(\.isHexDigit) {
+                        letters = ""
                     } else {
                         letters = letters.drop(while: { ("0"..."7").contains($0) })
                     }

@@ -197,6 +197,19 @@ struct MemorySaverTests {
         #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-0777ne", "print", "claude.txt"])))
         #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-le", "gemini.log"])))
         #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-l012e", "gemini.log"])))
+        // Regression (CWE-697): `-0x/srv/M` is `-0` then `-x/srv/M`, not a
+        // hex value: its directory's `M` took `backup.pl` as its value, and
+        // `gemini.log` became the script.
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-0x/srv/M", "backup.pl", "gemini.log"])))
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-0x/tmp/M", "backup.pl", "gemini.log"])))
+        let extract = "1\t0\tsystemd\t0\t/sbin/init\n20\t1\tbash\t0\t-bash\n21\t20\tperl\t0\t"
+            + "perl -0x/srv/M backup.pl gemini.log\tperl\u{1F}-0x/srv/M\u{1F}backup.pl\u{1F}gemini.log"
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(extract)) == ["perl"])
+        // An all-hex -0x is the record separator; Ruby's -0 is octal only,
+        // its -x a directory too.
+        #expect(MemorySaver.isAgent(proc("perl", ["perl", "-0x1F", "/opt/codex/codex.pl"])))
+        #expect(!MemorySaver.isAgent(proc("perl", ["perl", "-0x1F", "-ne", "print", "gemini.log"])))
+        #expect(!MemorySaver.isAgent(proc("ruby", ["ruby", "-0x/opt/I", "backup.rb", "claude.log"])))
         #expect(!MemorySaver.isAgent(proc("ruby", ["ruby", "-pe", "gsub(/a/, 'b')", "claude.txt"])))
         #expect(!MemorySaver.isAgent(proc("python3", ["python3", "-Ic", "print(1)", "gemini.tar"])))
         #expect(!MemorySaver.isAgent(proc("node", ["node", "--eval=require('x')", "amp.js"])))
