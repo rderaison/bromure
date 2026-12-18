@@ -2,7 +2,7 @@
 // the agent's machine when the task runs, and lists their paths in the brief.
 //
 //   GET /tasks, /state      task.attachments = [{id, name, size, isImage}] (absent: none)
-//   POST /tasks/{id}/attachments           {name, data (base64), isImage} → {attachment, attachments}
+//   POST /tasks/{id}/attachments           {name, data (base64), isImage, size} → {attachment, attachments, pending?}
 //                                          {append: attachmentID, data}   (the next piece)
 //   POST /tasks/{id}/attachments/{aid}/remove                             → {attachments}
 //
@@ -89,7 +89,9 @@ export async function uploadAttachment(request: Request, taskID: string, file: U
   const path = `/tasks/${seg(taskID)}/attachments`;
   const piece = async (off: number) => base64(new Uint8Array(await file.slice(off, Math.min(file.size, off + PIECE_BYTES)).arrayBuffer()));
   const opts = { timeoutMs: 180_000 };
-  const first = await request('POST', path, { name: file.name, data: await piece(0), isImage: !!file.type?.startsWith('image/') }, opts);
+  // `size`: the host keeps the file aside until exactly that many bytes are
+  // in, so an interrupted upload never leaves a truncated file for the agent.
+  const first = await request('POST', path, { name: file.name, data: await piece(0), isImage: !!file.type?.startsWith('image/'), size: file.size }, opts);
   const att = first?.attachment;
   if (!att || typeof att.id !== 'string') throw new Error(first?.error ?? "The file couldn't be saved.");
   let sent = Math.min(file.size, PIECE_BYTES);

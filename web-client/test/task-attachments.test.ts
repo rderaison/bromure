@@ -34,7 +34,9 @@ describe('uploadAttachment', () => {
     const a = await uploadAttachment(h.request, TASK, file('big.zip', PIECE_BYTES * 2 + 5), n => sizes.push(n));
     expect(a.id).toBe('X1');
     expect(h.calls.map(c => c.path)).toEqual(Array(3).fill(`/tasks/${TASK}/attachments`));
-    expect(h.calls[0].body).toMatchObject({ name: 'big.zip', isImage: false });
+    // The total size goes with the first piece: the host publishes the file
+    // only once that many bytes are in (CWE-459, no truncated file on a cut).
+    expect(h.calls[0].body).toMatchObject({ name: 'big.zip', isImage: false, size: PIECE_BYTES * 2 + 5 });
     expect(h.calls[0].body.append).toBeUndefined();
     expect(h.calls.slice(1).map(c => c.body.append)).toEqual(['X1', 'X1']);
     const raw = h.calls.map(c => atob(c.body.data).length);
