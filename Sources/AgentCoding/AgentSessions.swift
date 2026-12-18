@@ -2974,7 +2974,10 @@ final class SessionTranscriptCache: @unchecked Sendable {
     private let dir: URL
     /// One queue for every instance: the engine's copy and a view's reader
     /// see each other's writes in order.
-    private static let queue = DispatchQueue(label: "io.bromure.ac.transcript-cache", qos: .utility)
+    /// Each write drains its own autorelease pool: JSONSerialization's
+    /// temporaries otherwise piled up while the queue never went idle.
+    private static let queue = DispatchQueue(label: "io.bromure.ac.transcript-cache", qos: .utility,
+                                             autoreleaseFrequency: .workItem)
     /// The app's copy (the engine's, and what launch screens read back).
     static let shared = SessionTranscriptCache()
 
@@ -3016,6 +3019,7 @@ final class SessionTranscriptCache: @unchecked Sendable {
 
     func remove(_ id: UUID) {
         let u = url(id)
+        pending.drop(id)
         Self.queue.async { [weak self] in
             try? FileManager.default.removeItem(at: u)
             self?.rawMemo[id] = nil
@@ -3025,18 +3029,97 @@ final class SessionTranscriptCache: @unchecked Sendable {
     /// Wait for the writes queued so far (tests).
     func flush() { Self.queue.sync {} }
 
+    /// Tests: hold the queue until the returned closure is called, so saves
+    /// pile up behind it as they do behind a slow write.
+    func holdQueue() -> () -> Void {
+        let gate = DispatchSemaphore(value: 0), held = DispatchSemaphore(value: 0)
+        Self.queue.async { held.signal(); gate.wait() }
+        held.wait()
+        return { gate.signal() }
+    }
+
+    /// Tests: how many writes of `id`'s saves are waiting.
+    func waitingSaves(_ id: UUID) -> Int { pending.count(id) }
+
     /// What the last save of `id` was handed, raw: the view hands the same
     /// growing buffer every few seconds, so only what it gained since needs
     /// cutting into records (and its images stripped). Queue-confined.
     private struct RawMemo { var count: Int; var head: Data; var tail: Data }
     private var rawMemo: [UUID: RawMemo] = [:]
 
-    private func write(_ id: UUID, _ data: Data, mode: MergeMode) {
-        guard !data.isEmpty else { return }
+    /// `.related` saves not yet written, oldest first, per session. A view
+    /// hands its whole history (up to tens of MB) every few seconds; when
+    /// the queue is behind, a save that only GREW the one still waiting
+    /// takes its place instead of queueing another full copy — a backlog
+    /// held one copy per save and ran the app to 19 GB.
+    private let pending = PendingSaves()
+    private final class PendingSaves: @unchecked Sendable {
+        private let lock = NSLock()
+        private var next = 0
+        /// Per session, in the order queued: each write's token and data.
+        private var saves: [UUID: [(token: Int, data: Data)]] = [:]
+        /// Queue `data`: the token its write takes it by, nil when it
+        /// replaced a waiting save (that save's write takes it).
+        func put(_ id: UUID, _ data: Data) -> Int? {
+            lock.lock(); defer { lock.unlock() }
+            if let last = saves[id]?.last, SessionTranscriptCache.grows(last.data, into: data) {
+                saves[id]![saves[id]!.count - 1].data = data
+                return nil
+            }
+            next &+= 1
+            saves[id, default: []].append((next, data))
+            return next
+        }
+        func take(_ id: UUID, _ token: Int) -> Data? {
+            lock.lock(); defer { lock.unlock() }
+            guard var l = saves[id], let i = l.firstIndex(where: { $0.token == token }) else { return nil }
+            let d = l.remove(at: i).data
+            saves[id] = l.isEmpty ? nil : l
+            return d
+        }
+        func count(_ id: UUID) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            return saves[id]?.count ?? 0
+        }
+        /// The session's copy is being removed: what waits for it goes too
+        /// (it would be deleted right after being written); a save after
+        /// this queues behind the removal.
+        func drop(_ id: UUID) {
+            lock.lock(); defer { lock.unlock() }
+            saves[id] = nil
+        }
+    }
+
+    /// `new` is `old` with more after it — the same buffer, grown (its
+    /// first and last 64 bytes where `old` had them, as `RawMemo` checks).
+    static func grows(_ old: Data, into new: Data) -> Bool {
+        guard new.count >= old.count, !old.isEmpty else { return false }
+        let n = min(64, old.count)
+        return new.prefix(n) == old.prefix(n)
+            && new[new.startIndex + old.count - n ..< new.startIndex + old.count] == old.suffix(n)
+    }
+
+    private func write(_ id: UUID, _ data0: Data, mode: MergeMode) {
+        guard !data0.isEmpty else { return }
+        let token: Int?
+        if mode == .related {
+            guard let t = pending.put(id, data0) else { return }
+            token = t
+        } else {
+            token = nil
+        }
         let u = url(id)
         let dir = self.dir
         Self.queue.async { [weak self] in
             guard let self else { return }
+            // A save waiting here may have been replaced by a grown one.
+            let data: Data
+            if let token {
+                guard let d = self.pending.take(id, token) else { return }
+                data = d
+            } else {
+                data = data0
+            }
             // The same buffer as last time, grown: only the growth is new.
             var incoming = data
             let tracked = mode == .related
@@ -3050,7 +3133,8 @@ final class SessionTranscriptCache: @unchecked Sendable {
                 if m.tail.last == 0x0A { incoming = Data(rest); mode = .continuation }
             }
             let old = try? Data(contentsOf: u)
-            guard let merged = Self.merge(history: old ?? Data(), incoming: incoming, mode: mode) else {
+            guard let merged = Self.merge(history: old ?? Data(), incoming: incoming, mode: mode,
+                                          historyIsCopy: true) else {
                 // Refused (or nothing in it): its growth must not pass as a
                 // continuation next time either.
                 if tracked { self.rawMemo[id] = nil }
@@ -3086,10 +3170,14 @@ final class SessionTranscriptCache: @unchecked Sendable {
     /// `history` with `incoming`'s new records merged in, both cut to whole,
     /// image-stripped records. Never loses a record of `history`. nil when
     /// `incoming` holds no record or was refused (see `MergeMode`).
-    static func merge(history: Data, incoming: Data, mode: MergeMode) -> Data? {
+    ///
+    /// `historyIsCopy`: `history` is this cache's own file — already whole,
+    /// stripped records — so it is only split into lines. Re-parsing every
+    /// large record of it on each save is what left the queue minutes behind.
+    static func merge(history: Data, incoming: Data, mode: MergeMode, historyIsCopy: Bool = false) -> Data? {
         let new = records(incoming)
         guard !new.isEmpty else { return nil }
-        let old = records(history)
+        let old = historyIsCopy ? lines(history) : records(history)
         if old.isEmpty { return join(parentOrdered(new)) }
         // Another Kimi journal — a start record the copy doesn't hold — is
         // a different conversation, whatever it shares with the copy (its
@@ -3258,16 +3346,7 @@ final class SessionTranscriptCache: @unchecked Sendable {
     /// object (a read that began mid-record) is dropped, so is an unfinished
     /// last one; image payloads are stripped.
     static func records(_ data: Data) -> [Data] {
-        var lines: [Data] = []
-        var start = data.startIndex
-        while start < data.endIndex {
-            let nl = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
-            let line = data[start..<nl]
-            if line.contains(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D }) {
-                lines.append(Data(line))
-            }
-            start = nl < data.endIndex ? data.index(after: nl) : data.endIndex
-        }
+        let lines = lines(data)
         let endsWhole = data.last == 0x0A
         var out: [Data] = []
         out.reserveCapacity(lines.count)
@@ -3283,6 +3362,21 @@ final class SessionTranscriptCache: @unchecked Sendable {
             }
         }
         return out
+    }
+
+    /// `data`'s non-blank lines, as they are.
+    static func lines(_ data: Data) -> [Data] {
+        var lines: [Data] = []
+        var start = data.startIndex
+        while start < data.endIndex {
+            let nl = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
+            let line = data[start..<nl]
+            if line.contains(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D }) {
+                lines.append(Data(line))
+            }
+            start = nl < data.endIndex ? data.index(after: nl) : data.endIndex
+        }
+        return lines
     }
 
     /// The record with its image payloads replaced, the record itself when
