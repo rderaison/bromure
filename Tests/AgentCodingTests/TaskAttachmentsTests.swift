@@ -91,6 +91,19 @@ struct TaskAttachmentsTests {
         }
         #expect(store.pendingUploads.isEmpty)
         #expect(store.task(t.id)?.attachments == nil)
+        // A host restart forgot one under way: the next upload sweeps it.
+        store.mutate(t.id) { $0.stage = .backlog }
+        let e = try store.beginUpload(to: t.id, name: "e", isImage: false, expected: 4, first: Data("ab".utf8))
+        let stray = store.uploadURL(taskID: t.id, uploadID: UUID())
+        try Data("x".utf8).write(to: stray)
+        _ = try store.beginUpload(to: t.id, name: "f", isImage: false, expected: 4, first: Data("ab".utf8))
+        #expect(!FileManager.default.fileExists(atPath: stray.path))
+        #expect(FileManager.default.fileExists(atPath: store.uploadURL(taskID: t.id, uploadID: e.id).path))
+        // A whole file in one piece sweeps too.
+        let stray2 = store.uploadURL(taskID: t.id, uploadID: UUID())
+        try Data("x".utf8).write(to: stray2)
+        _ = try store.beginUpload(to: t.id, name: "g", isImage: false, expected: 1, first: Data("g".utf8))
+        #expect(!FileManager.default.fileExists(atPath: stray2.path))
     }
 
     @Test("over the control verbs: a first piece with its size answers pending, the last one attaches")

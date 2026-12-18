@@ -1075,6 +1075,7 @@ final class CodingTaskStore {
         guard first.count <= expected else { throw TaskAttachmentError.sizeMismatch }
         let open = pendingUploads.values.filter { $0.taskID == taskID }.count
         guard (t.attachments ?? []).count + open < TaskAttachment.maxCount else { throw TaskAttachmentError.tooMany }
+        sweepStrayUploads(taskID)
         if first.count == expected {
             let a = try addAttachment(to: taskID, name: name, data: first, isImage: isImage)
             return (a.id, a)
@@ -1154,6 +1155,17 @@ final class CodingTaskStore {
         guard let u = pendingUploads.removeValue(forKey: uploadID) else { return false }
         try? FileManager.default.removeItem(at: uploadURL(taskID: u.taskID, uploadID: uploadID))
         return true
+    }
+
+    /// `.upload-*` files in the task's folder no upload owns (a host
+    /// restart forgets the uploads under way): deleted.
+    func sweepStrayUploads(_ taskID: UUID) {
+        let folder = attachmentsFolder(taskID)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for n in names where n.hasPrefix(".upload-") {
+            if let id = UUID(uuidString: String(n.dropFirst(".upload-".count))), pendingUploads[id] != nil { continue }
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(n))
+        }
     }
 
     /// Uploads with no piece for `uploadExpiry` are dropped.
