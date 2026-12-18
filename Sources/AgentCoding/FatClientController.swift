@@ -4482,15 +4482,7 @@ final class RemoteHostWindow: NSWindow {
         else { return false }
         switch chars {
         case "t":
-            if fire {
-                // Remember which windows existed, create the shell on the
-                // server, then bring the new one to the front once the roster
-                // reflects it — so ⌘T's terminal becomes the active window like
-                // local mode instead of being created in the background.
-                let existing = Set(controller.tabsModel(for: id)?.tabs.map(\.index) ?? [])
-                controller.newTab(id)
-                showNewestTab(id, notIn: existing)
-            }
+            if fire { newTab(in: id) }
             return true
         case "w":
             if fire, let idx = shownWindowIndex { controller.closeTab(id, index: idx) }
@@ -5309,6 +5301,35 @@ final class RemoteHostWindow: NSWindow {
     /// window's confirmation.
     func deleteWorkspaceOnStageFromMenu() {
         if let id = workspaceOnStage { confirmDeleteWorkspace(id) }
+    }
+
+    /// Workspaces → New Tab: a terminal in the workspace in view, as ⌘T.
+    func newTabFromMenu() {
+        if let id = workspaceInView { newTab(in: id) }
+    }
+
+    /// Remember which windows existed, create the shell on the server, then
+    /// bring the new one to the front once the roster reflects it — so the
+    /// new terminal becomes the active window like local mode instead of
+    /// being created in the background.
+    private func newTab(in id: Profile.ID) {
+        let existing = Set(controller.tabsModel(for: id)?.tabs.map(\.index) ?? [])
+        controller.newTab(id)
+        showNewestTab(id, notIn: existing)
+    }
+
+    /// The tab a Workspaces-menu tab action means: the window shown, else
+    /// the active tab of the workspace in view.
+    var tabInView: (id: Profile.ID, tab: TabsModel.Tab)? {
+        guard let id = workspaceInView, let m = controller.tabsModel(for: id) else { return nil }
+        let shown = shownWorkspace == id ? shownWindowIndex.flatMap { i in m.tabs.first { $0.index == i } } : nil
+        return (shown ?? m.activeTab).map { (id, $0) }
+    }
+
+    /// Workspaces → New Worktree / Merge / Discard / Terminal, on the tab in
+    /// view here, with this window's own confirmations.
+    func tabActionFromMenu(_ action: TabAction) {
+        if let t = tabInView { tabAction(t.id, index: t.tab.index, action: action) }
     }
 
     private func createWorkspace(withWizard: Bool = false) {

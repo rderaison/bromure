@@ -9966,11 +9966,16 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    // The tab actions below: with a fat client's window in front, ITS tab
+    // in view -- never the local window's selection behind it (a Merge or
+    // Discard there would act on this Mac's worktree).
     @objc func newTabAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.newTabFromMenu(); return }
         if let ctx = currentWorkspaceContext() { spawnNewTab(in: ctx.pane) }
     }
 
     @objc func addTerminalToGridAction(_ sender: Any?) {
+        if keyRemoteWindow != nil { return }   // no grid there
         if let ctx = currentWorkspaceContext() { addActiveTerminalToGrid(in: ctx.pane) }
     }
 
@@ -9997,7 +10002,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// The fat-client window that has the focus, if one does: a "create"
     /// from the menu bar then means the machine it mirrors — the cluster or
     /// registry is provisioned there, on that Mac.
-    private var keyRemoteWindow: RemoteHostWindow? { NSApp.keyWindow as? RemoteHostWindow }
+    /// A sheet or child window of one counts as that window (a confirmation
+    /// open on it mustn't send the menu back to this Mac).
+    private var keyRemoteWindow: RemoteHostWindow? {
+        guard let w = NSApp.keyWindow ?? NSApp.mainWindow else { return nil }
+        return (w as? RemoteHostWindow) ?? (w.sheetParent as? RemoteHostWindow) ?? (w.parent as? RemoteHostWindow)
+    }
 
     @objc func newKubeClusterAction(_ sender: Any?) {
         if let rw = keyRemoteWindow { rw.showNewKubeCluster(); return }
@@ -10411,6 +10421,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// ⌥⌘U — the selected session's terminal tab; from that terminal, the
     /// session again.
     @objc func toggleLinuxAction(_ sender: Any?) {
+        // A fat client's window in front: ITS session on stage flips.
+        if let rw = keyRemoteWindow { rw.toggleLinux(); return }
         unifiedWindow?.toggleLinux(nil)
     }
 
@@ -10426,21 +10438,25 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     @objc func newWorktreeAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.tabActionFromMenu(.newWorktree); return }
         if let ctx = currentWorkspaceContext() {
             unifiedWindow?.handleTabAction(profileID: ctx.id, index: ctx.index, action: .newWorktree)
         }
     }
     @objc func mergeWorktreeAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.tabActionFromMenu(.merge); return }
         if let ctx = currentWorkspaceContext() {
             unifiedWindow?.handleTabAction(profileID: ctx.id, index: ctx.index, action: .merge)
         }
     }
     @objc func discardWorktreeAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.tabActionFromMenu(.removeWorktree); return }
         if let ctx = currentWorkspaceContext() {
             unifiedWindow?.handleTabAction(profileID: ctx.id, index: ctx.index, action: .removeWorktree)
         }
     }
     @objc func attachTerminalAction(_ sender: Any?) {
+        if let rw = keyRemoteWindow { rw.tabActionFromMenu(.attachTerminal); return }
         if let ctx = currentWorkspaceContext() {
             unifiedWindow?.handleTabAction(profileID: ctx.id, index: ctx.index, action: .attachTerminal)
         }
@@ -10449,11 +10465,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Grey out Workspaces items that don't apply to the current selection/tab.
     /// Only affects items targeting this delegate; everything else stays enabled.
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if let rw = keyRemoteWindow, let ok = validateForRemote(item, rw) { return ok }
         switch item.action {
         case #selector(newTabAction(_:)):
             return unifiedWindow?.selectedID != nil
         case #selector(deleteWorkspaceAction(_:)):
-            if let rw = keyRemoteWindow { return rw.workspaceOnStage != nil }
             return unifiedWindow?.machineOnStage.map { id in profiles.contains { $0.id == id } } ?? false
         case #selector(addTerminalToGridAction(_:)):
             guard let ctx = currentWorkspaceContext(),
@@ -10471,6 +10487,27 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             return ctx.pane.model.tabs[ctx.index].isWorktree
         default:
             return true
+        }
+    }
+
+    /// `validateMenuItem` with a fat client's window in front: its stage
+    /// and its tab in view decide, by the same rules. nil: not one of these.
+    private func validateForRemote(_ item: NSMenuItem, _ rw: RemoteHostWindow) -> Bool? {
+        switch item.action {
+        case #selector(newTabAction(_:)):
+            return rw.workspaceInView != nil
+        case #selector(deleteWorkspaceAction(_:)):
+            return rw.workspaceOnStage != nil
+        case #selector(addTerminalToGridAction(_:)):
+            return false
+        case #selector(newWorktreeAction(_:)):
+            guard let t = rw.tabInView?.tab else { return false }
+            return t.isGitRepo || t.isWorktree
+        case #selector(mergeWorktreeAction(_:)), #selector(discardWorktreeAction(_:)),
+             #selector(attachTerminalAction(_:)):
+            return rw.tabInView?.tab.isWorktree ?? false
+        default:
+            return nil
         }
     }
 
