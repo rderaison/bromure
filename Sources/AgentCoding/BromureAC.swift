@@ -5497,7 +5497,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     guard let s = params["id"] as? String, let id = UUID(uuidString: s),
                           self.agentSessionStore.session(id) != nil
                     else { return ["error": "unknown session"] }
-                    self.agentSessionEngine.resume(id, message: params["message"] as? String)
+                    if let why = self.agentSessionEngine.resume(id, message: params["message"] as? String) {
+                        return ["error": why]
+                    }
                     return ["ok": true]
                 case "worktree-session":
                     // {id, name, tool?, message?} → the new session's id.
@@ -6435,8 +6437,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     let wire = (body["attachments"] as? [[String: Any]]) ?? []
                     let attachments = wire.compactMap(DroppedFile.init(wire:))
                     guard attachments.count == wire.count else { return ["error": "unreadable attachment"] }
-                    self.agentSessionEngine.resume(sid, message: body["message"] as? String,
-                                                   attachments: attachments, remotely: true)
+                    // Turned away on the spot (its checkout being removed, its
+                    // folder gone): nothing was taken — the sender keeps the
+                    // message and the files. A file that later fails to land
+                    // is named in the message the agent gets.
+                    if let why = self.agentSessionEngine.resume(sid, message: body["message"] as? String,
+                                                                attachments: attachments, remotely: true) {
+                        return ["error": why]
+                    }
                     return ["ok": true, "attachments": attachments.count]
                 case (let sid?, "close"):
                     guard self.agentSessionStore.session(sid) != nil else { return ["error": "unknown session"] }

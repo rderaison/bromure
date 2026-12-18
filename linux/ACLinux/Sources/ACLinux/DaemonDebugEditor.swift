@@ -85,7 +85,9 @@ extension Daemon {
             return ["ok": true, "id": id.uuidString]
         case "resume-session":
             guard let id = sid, store.session(id) != nil else { return ["error": "unknown session"] }
-            engine.resume(id, message: params["message"] as? String, remotely: true)
+            if let why = engine.resume(id, message: params["message"] as? String, remotely: true) {
+                return ["error": why]
+            }
             return ["ok": true]
         case "worktree-session":
             guard let id = sid, let parent = store.session(id), let name = params["name"] as? String

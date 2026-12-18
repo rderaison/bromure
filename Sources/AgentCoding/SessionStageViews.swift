@@ -1516,7 +1516,10 @@ struct SessionRestView: View {
         sending = true
         draft = ""
         attachments = []
-        if !files.isEmpty, let withFiles = actions.resumeWithFiles {
+        // Through the route that answers (with files or not): a resume turned
+        // away puts the words back and frees the composer — it used to stay
+        // busy, with no launch to end it.
+        if let withFiles = actions.resumeWithFiles {
             Task { @MainActor in
                 switch await withFiles(s.id, text, files) {
                 case .sent: return

@@ -1789,7 +1789,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 if let m = self?.acDelegate?.machine(forSession: id) {
                     return await m.hostResume(id, message: text, files: files)
                 }
-                self?.acDelegate?.agentSessionEngine.resume(id, message: text, attachments: files)
+                // Turned away on the spot: the composer gets it all back.
+                if self?.acDelegate?.agentSessionEngine.resume(id, message: text, attachments: files) != nil {
+                    return .failed
+                }
                 self?.sessionStageDidChange()
                 return .sent
             },

@@ -201,7 +201,7 @@ extension Daemon {
     }
 
     /// `POST /agent-sessions/start` and `POST /agent-sessions/<id>/<action>`.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=7a5dc163892cbf3f @ed9a8d45
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionCommand h=f65d26ffa7374079 @2a14ab366
     // partial: the "read" action, incl. attached-machine branch
     // @port ACAppDelegate.markSessionRead(_: UUID, upTo: Int?) h=faf9f887be5a3588 @d3ebbda2
     func agentSessionCommand(_ id: UUID?, _ action: String, _ body: JSONValue) async -> ControlResponse {
@@ -307,7 +307,11 @@ extension Daemon {
                 let wire = (doc["attachments"] as? [[String: Any]]) ?? []
                 let attachments = wire.compactMap(DroppedFile.init(wire:))
                 guard attachments.count == wire.count else { return ["error": "unreadable attachment"] }
-                engine.resume(sid, message: doc["message"] as? String, attachments: attachments, remotely: true)
+                // Turned away on the spot: nothing taken (as the Mac app's).
+                if let why = engine.resume(sid, message: doc["message"] as? String,
+                                           attachments: attachments, remotely: true) {
+                    return ["error": why]
+                }
                 return ["ok": true, "attachments": attachments.count]
             case (let sid?, "close"):
                 guard store.session(sid) != nil else { return ["error": "unknown session"] }
