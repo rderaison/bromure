@@ -803,7 +803,18 @@ final class SwitchboardEngine {
 
     // MARK: Acting on sessions
 
-    enum ActError: Error { case refused(String) }
+    enum ActError: LocalizedError {
+        case refused(String)
+        var errorDescription: String? { if case .refused(let s) = self { return s }; return nil }
+    }
+
+    /// Who acts on a session: the Switchboard (its events then say what
+    /// came of it), or the user from the decisions inbox (it doesn't wake
+    /// the Switchboard, and the agent reads a reply as the user's own).
+    enum Relay: Equatable {
+        case switchboard, inbox
+        var folder: String { self == .switchboard ? "switchboard" : "reply" }
+    }
 
     /// What became of a `send`.
     enum SendOutcome: Equatable {
@@ -938,17 +949,20 @@ final class SwitchboardEngine {
     /// sibling: "Failed session handoffs are recorded as sent").
     @discardableResult
     func send(_ s: AgentSession, _ text: String,
-              settle: TimeInterval = SwitchboardEngine.sendSettle) async throws -> SendOutcome {
+              settle: TimeInterval = SwitchboardEngine.sendSettle,
+              via: Relay = .switchboard) async throws -> SendOutcome {
         guard let delegate else { throw ActError.refused("No host.") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ActError.refused("Nothing to send.") }
-        markTouched(s.id)
+        if via == .switchboard { markTouched(s.id) }
         var line = trimmed
         if trimmed.contains("\n") || trimmed.count > 400 {
             let b64 = Data(trimmed.utf8).base64EncodedString()
-            let file = try await writeToInbox(s, folder: "switchboard-\(Int(Date().timeIntervalSince1970))",
+            let file = try await writeToInbox(s, folder: "\(via.folder)-\(Int(Date().timeIntervalSince1970))",
                                               name: "message.md", base64: b64)
-            line = "A message from the user (relayed by the Switchboard) is in \(file) — read it and act on it."
+            line = via == .switchboard
+                ? "A message from the user (relayed by the Switchboard) is in \(file) — read it and act on it."
+                : "The user's reply is in \(file) — read it and act on it."
         }
         // No window to read the session's state from (the app never opened
         // its main window — a login launch, a server): its workspace's, from
@@ -1040,7 +1054,7 @@ final class SwitchboardEngine {
     /// Named keys the Switchboard may press (SwitchboardKeys).
     static let allowedKeys = SwitchboardKeys.allowed
 
-    func press(_ s: AgentSession, _ keys: [String]) async throws {
+    func press(_ s: AgentSession, _ keys: [String], via: Relay = .switchboard) async throws {
         guard let w = s.windowIndex, !s.hasEnded else {
             throw ActError.refused("That session has no live tab to type into.")
         }
@@ -1048,7 +1062,7 @@ final class SwitchboardEngine {
         guard bad.isEmpty, !keys.isEmpty, keys.count <= 12 else {
             throw ActError.refused("Keys must be 1–12 of: " + Self.allowedKeys.sorted().joined(separator: " "))
         }
-        markTouched(s.id)
+        if via == .switchboard { markTouched(s.id) }
         // Into the session's own window (resolved once to its id and checked
         // to still be its agent's), never whatever took its index.
         let target = AgentSessionEngine.paneTarget(s) ?? .index(w)
@@ -1058,6 +1072,27 @@ final class SwitchboardEngine {
         let out = try await exec(s, cmd, timeout: 15)
         if PaneTypeGuard.refusal(in: out) != nil {
             throw ActError.refused("That session's tab no longer shows its agent — nothing was pressed.")
+        }
+    }
+
+    /// Answer the AskUserQuestion picker on `s`'s screen (the decisions
+    /// inbox) — only while it's there: keys sent after it closed land in
+    /// the agent's input and interrupt it, which reads as declining.
+    func answerQuestions(_ s: AgentSession, keys: [String]) async throws {
+        guard let w = s.windowIndex, !s.hasEnded else {
+            throw ActError.refused(NSLocalizedString("That session has no live tab to answer in.", comment: "inbox error"))
+        }
+        guard !keys.isEmpty, keys.count <= 64, keys.allSatisfy(Self.allowedKeys.contains) else {
+            throw ActError.refused("Not an answer.")
+        }
+        let shown = try? await exec(s, CodingTaskEngine.pickerVisibleCommand(tabIndex: w) + " && echo BROMURE_PICKER", timeout: 8)
+        guard shown?.contains("BROMURE_PICKER") == true else {
+            throw ActError.refused(NSLocalizedString("The question isn't on the agent's screen anymore.", comment: "inbox error"))
+        }
+        let out = try await exec(s, PaneTypeGuard.answerKeysCommand(target: AgentSessionEngine.paneTarget(s) ?? .index(w),
+                                                                   keys: keys), timeout: 60)
+        if PaneTypeGuard.refusal(in: out) != nil {
+            throw ActError.refused(NSLocalizedString("That session's tab no longer shows its agent — nothing was answered.", comment: "inbox error"))
         }
     }
 

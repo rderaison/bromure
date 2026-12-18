@@ -234,6 +234,8 @@ struct BromureAC: ParsableCommand {
             switch which {
             case let w where w.hasPrefix("hub-"):
                 (view, size) = AutomationHubPreview.view(w)
+            case let w where w.hasPrefix("inbox"):
+                (view, size) = DecisionInboxPreview.view(w)
             case "slash":
                 // The "/" palette with Bromure's /term on top of the agent's.
                 size = NSSize(width: 620, height: 330)

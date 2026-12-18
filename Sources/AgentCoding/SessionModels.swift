@@ -452,6 +452,8 @@ final class SessionListModel {
     var automationBoardSelected = false
     /// True when the coding-task kanban board is the active stage surface.
     var taskBoardSelected = false
+    /// The decisions inbox is the stage surface (the main window's home).
+    var inboxSelected = false
     /// The sidebar's Tasks "+" was clicked: the board opens a blank task's
     /// editor and clears this.
     var newTaskRequested = false
