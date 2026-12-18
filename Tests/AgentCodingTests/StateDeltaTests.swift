@@ -94,7 +94,8 @@ struct StateDeltaTests {
         let fc = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/FatClientController.swift"), encoding: .utf8)
         #expect(fc.contains(#"openStream("GET", "/state/subscribe", body: [:], headers: ["X-Bromure-State-Delta": "1"])"#))
         let srv = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/AutomationServer.swift"), encoding: .utf8)
-        #expect(srv.contains(#"let stateDelta = headerBlock.range(of: "x-bromure-state-delta: 1", options: .caseInsensitive) != nil"#))
+        #expect(srv.contains(#"let stateDelta = fields["x-bromure-state-delta"] == "1""#))
+        #expect(ACAutomationServer.headerFields("GET /state/subscribe HTTP/1.1\r\nX-Bromure-State-Delta: 1\r\n\r\n")["x-bromure-state-delta"] == "1")
         // Negotiated inside the owner-only route, never dispatched before it.
         #expect(srv.contains("""
                     guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
