@@ -287,6 +287,7 @@ struct MemorySaverTests {
         let a = UUID(), b = UUID()
         let v = RemoteViewers()
         let t0 = Date()
+        v.keep(only: [a, b], now: t0)   // both running
         v.note(header: " \(a.uuidString.lowercased()) ", at: t0)   // as the server reads it
         #expect(v.watching(a, within: 15, now: t0.addingTimeInterval(5)))
         #expect(!v.watching(b, within: 15, now: t0.addingTimeInterval(5)))
@@ -295,6 +296,31 @@ struct MemorySaverTests {
         // Several at once; junk ignored.
         v.note(header: "\(a.uuidString),not-a-uuid,\(b.uuidString)", at: t0)
         #expect(v.watching(a, within: 15, now: t0) && v.watching(b, within: 15, now: t0))
+    }
+
+    @Test("Polls naming made-up or gone workspaces leave nothing behind (CWE-401)")
+    func remoteViewersBounded() {
+        // Regression: every id a client sent was kept for good — fresh ones
+        // on each poll grew the daemon without bound.
+        let a = UUID(), gone = UUID()
+        let v = RemoteViewers()
+        let t0 = Date()
+        v.keep(only: [a, gone], now: t0)
+        for i in 0..<10_000 {
+            v.note(header: "\(UUID().uuidString),\(UUID().uuidString)", at: t0.addingTimeInterval(Double(i) / 1000))
+        }
+        #expect(v.count == 0)
+        v.note(header: "\(a.uuidString),\(gone.uuidString)", at: t0)
+        #expect(v.count == 2)
+        // Deleted or stopped: its entry goes at the next tick.
+        v.keep(only: [a], now: t0.addingTimeInterval(1))
+        #expect(v.count == 1 && !v.watching(gone, within: 15, now: t0.addingTimeInterval(1)))
+        // Stale: gone once anything touches it, even with no tick.
+        v.note(header: UUID().uuidString, at: t0.addingTimeInterval(30))
+        #expect(v.count == 0)
+        // Running again but never named on a poll since: still not watched.
+        v.keep(only: [a, gone], now: t0.addingTimeInterval(31))
+        #expect(!v.watching(gone, within: 15, now: t0.addingTimeInterval(31)))
     }
 
     @Test("Memory saver is on unless a workspace turns it off; only off is written")
