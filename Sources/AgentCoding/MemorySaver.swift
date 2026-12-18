@@ -275,11 +275,15 @@ enum MemorySaver {
         func covered(_ p: Proc) -> Bool {
             var cur: Proc? = p
             var below: Proc?
+            // The agent's direct child, wrapper or not: what an MCP server's
+            // config names (`timeout 1d sh -c 'node server.js'` starts with
+            // `timeout`, not with the shell behind it).
+            var direct: Proc?
             var n = 0
             while let c = cur, c.pid > 1, n < 64 {
                 if covers(c) {
                     if let b = below, isAgent(c), shells.contains(b.comm), shellRun(b) != .script,
-                       !mcpLaunchers.contains(launchKey(b.words)) {
+                       ![b, direct].contains(where: { $0.map { mcpLaunchers.contains(launchKey($0.words)) } ?? false }) {
                         return false
                     }
                     return true
@@ -287,6 +291,7 @@ enum MemorySaver {
                 // The agent's child that counts is the first below any
                 // launchers it went through.
                 if below == nil || !commandWrappers.contains(c.comm) { below = c }
+                direct = c
                 cur = byPID[c.ppid]; n += 1
             }
             return false

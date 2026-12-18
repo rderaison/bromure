@@ -289,6 +289,34 @@ struct MemorySaverTests {
         }
     }
 
+    @Test("An MCP server configured behind a wrapper and a shell is the agent's; an unconfigured wrapped build isn't")
+    func wrappedShellMCP() {
+        // Regression: for `claude → timeout → sh → node` the walk looked
+        // through `timeout` and compared only `sh -c …` against the config,
+        // which starts with `timeout 1d` — the idle server kept the VM up.
+        let launchers = MemorySaver.mcpLaunchers([
+            MCPServer(name: "srv", transport: .stdio, command: "timeout",
+                      arguments: ["1d", "sh", "-c", "node server.js; wait"]),
+        ])
+        func line(_ pid: Int, _ ppid: Int, _ comm: String, _ argv: [String]) -> String {
+            "\(pid)\t\(ppid)\t\(comm)\t0\t\(argv.joined(separator: " "))\t\(argv.joined(separator: "\u{1F}"))"
+        }
+        let lines = [
+            "1\t0\tsystemd\t0\t/sbin/init",
+            line(12, 1, "claude", ["claude"]),
+            line(13, 12, "timeout", ["timeout", "1d", "sh", "-c", "node server.js; wait"]),
+            line(14, 13, "sh", ["sh", "-c", "node server.js; wait"]),
+            line(15, 14, "node", ["node", "server.js"]),
+            // Next to it, a build its tool ran through the same wrapper.
+            line(20, 12, "timeout", ["timeout", "600", "bash", "-c", "make all"]),
+            line(21, 20, "bash", ["bash", "-c", "make all"]),
+            line(22, 21, "make", ["make", "all"]),
+        ].joined(separator: "\n")
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(lines), mcpLaunchers: launchers) == ["make"])
+        // Not configured: both are jobs.
+        #expect(MemorySaver.busyPrograms(MemorySaver.parse(lines)) == ["node", "make"])
+    }
+
     @Test("A shell running builtins keeps it up; one at a prompt, or whose child decides, doesn't")
     func shellBuiltins() {
         // Regression: every bash/sh/… was the VM's own by its name, so
