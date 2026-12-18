@@ -109,6 +109,21 @@ enum ResumeDelivery: Equatable {
         }
     }
 
+    /// A resume's request body — the message, and the files on the wire —
+    /// with how many files it carries; nil when it can't fit what the host
+    /// reads (a cut body would arrive unparsed: not sent, the composer keeps
+    /// it). Budgeted before anything is encoded (or a folder read in), then
+    /// checked as it goes (JSON escapes the message, and base64's "/").
+    static func body(message: String, files: [DroppedFile]) async -> (json: [String: Any], files: Int)? {
+        let budget = maxBodyBytes - message.utf8.count
+        guard budget >= 0, let wire = await DroppedFile.wire(files, maxEncoded: budget) else { return nil }
+        var body: [String: Any] = ["message": message]
+        if !wire.isEmpty { body["attachments"] = wire }
+        guard let json = try? JSONSerialization.data(withJSONObject: body),
+              json.count <= hostReadBytes else { return nil }
+        return (body, wire.count)
+    }
+
     /// Under the hosts' 16 MiB request cap, with room for the JSON around.
     static let maxBodyBytes = 15 * 1024 * 1024
     /// The most of a request body a host reads (AutomationServer).

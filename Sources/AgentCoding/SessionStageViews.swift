@@ -1509,7 +1509,7 @@ struct SessionRestView: View {
                             text: $draft, disabled: drops.sendQueued,
                             busy: ((sending || s.isLaunching) && !SessionHome.isQuiet(s)) || drops.sendQueued,
                             accent: accent,
-                            canSendEmpty: !attachments.isEmpty || drops.isLoading,
+                            canSendEmpty: takesFiles && (!attachments.isEmpty || drops.isLoading),
                             onPasteFiles: takesFiles ? { attachments.append(contentsOf: $0) } : nil,
                             onSend: { drops.whenSettled { send(s) } })
                         // A drop on the text pastes the file's host path:
@@ -1549,11 +1549,14 @@ struct SessionRestView: View {
 
     private func send(_ s: AgentSession) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let files = attachments
+        // A surface with no file route sends the words only; the files —
+        // brought from the live chat when the session paused — stay on the
+        // composer, not cleared with nothing to carry them.
+        let files = takesFiles ? attachments : []
         guard !text.isEmpty || !files.isEmpty, !sending else { return }
         sending = true
         draft = ""
-        attachments = []
+        if takesFiles { attachments = [] }
         notice = nil
         // Through the route that answers (with files or not): a resume turned
         // away puts the words back and frees the composer — it used to stay
