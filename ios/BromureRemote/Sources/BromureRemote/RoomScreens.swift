@@ -733,7 +733,15 @@ struct MobileRoomScreen: View {
                         }
                         .accessibilityLabel("Hide Keyboard")
                     }
-                    Button { drops.whenSettled { send() } } label: {
+                    Button {
+                        // The session Send was pressed for, and the words
+                        // as they were: a swipe or a pick in the recipient
+                        // menu while a drop loads doesn't redirect the
+                        // message, or its files, to that machine (CWE-362).
+                        let target = targetID
+                        let words = draft
+                        drops.whenSettled { send(to: target, words: words) }
+                    } label: {
                         ZStack {
                             if let uploadProgress {
                                 // Uploading: the button fills as the bytes go.
@@ -860,8 +868,12 @@ struct MobileRoomScreen: View {
         }
     }
 
-    private var sendable: Bool {
-        !sending && targetID != nil
+    private var sendable: Bool { targetID != nil && hasMessage }
+
+    /// Something to send (words or files, or files still landing), and no
+    /// send under way — whichever session it goes to.
+    private var hasMessage: Bool {
+        !sending
             && (!attachments.isEmpty || drops.isLoading
                 || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
@@ -869,9 +881,12 @@ struct MobileRoomScreen: View {
     /// Upload what's staged into the target's machine (the paths join the
     /// message, like a drop on the desktop), then send. The server types it
     /// into the live prompt, or resumes with it.
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = targetID, let target = controller.sessionStore.session(id), sendable else { return }
+    private func send(to chosen: UUID?, words: String) {
+        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Not `sendable`: that reads the session and draft on screen now,
+        // not those Send was pressed for.
+        guard let id = chosen, let target = controller.sessionStore.session(id), !sending,
+              !text.isEmpty || !attachments.isEmpty else { return }
         let staged = attachments
         sending = true
         attachError = nil
