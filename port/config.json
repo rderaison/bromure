@@ -4201,6 +4201,10 @@
     {
       "id": "ACAppDelegate.setUpLocalAgentsAction(_: Any?)",
       "reason": "ui: client-only mode's menu (This Mac set-up)"
+    },
+    {
+      "id": "ConsolePresence.installLocalMonitor()",
+      "reason": "AppKit-only: local input monitor (no local console on a server)"
     }
   ],
   "skipInheriting": [

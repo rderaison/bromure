@@ -331,6 +331,22 @@ final class ControlConnection: ChannelInboundHandler, @unchecked Sendable {
         context.fireChannelInactive()
     }
 
+    /// A request head's fields, by lowercased name (the first of a repeated
+    /// one), values trimmed. Lines end in CRLF: split on the string — as a
+    /// Character "\r\n" is one, equal to neither "\r" nor "\n" — so a value
+    /// never runs on into the next field. Names match whole, trimmed.
+    // @port ACAutomationServer.static headerFields(_: String) h=de9f2f6f9d7327b9 @4174e66cd
+    static func headerFields(_ head: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for line in head.components(separatedBy: "\r\n").dropFirst() {   // past the request line
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            guard !name.isEmpty, out[name] == nil else { continue }
+            out[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return out
+    }
+
     // @port-skip linux-only: NIO request framing
     // @port ACAutomationServer.handleRequest(fd: Int32) h=a07bde442d3d9d73 @93499dd1c
     private func process(_ context: ChannelHandlerContext) {
@@ -354,15 +370,8 @@ final class ControlConnection: ChannelInboundHandler, @unchecked Sendable {
         }
         let headLen = end.upperBound - buf.readerIndex
         let head = buf.getString(at: buf.readerIndex, length: headLen) ?? ""
-        var length = 0
-        var headers: [String: String] = [:]
-        for line in head.split(separator: "\r\n").dropFirst() {
-            let parts = line.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            let name = parts[0].lowercased(), value = parts[1].trimmingCharacters(in: .whitespaces)
-            headers[name] = value
-            if name == "content-length" { length = Int(value) ?? 0 }
-        }
+        let headers = Self.headerFields(head)
+        let length = max(0, Int(headers["content-length"] ?? "") ?? 0)
         guard length <= Self.maxBody else { reply(context, .error(400, "Bad request")); return }
         guard buf.readableBytes >= headLen + length else {
             if inputClosed { context.close(promise: nil) }
@@ -536,6 +545,21 @@ public struct ControlClient: Sendable {
         return fd
     }
 
+    /// A request's head as this client sends it (one HTTP/1.1 request per
+    /// connection), through the blank line.
+    // partial: no X-Bromure-Gzip (this client doesn't inflate a reply)
+    // @port ControlClient.static requestHead(_: String, _: String, bodyBytes: Int, extraHeaders: [(String,String)]) h=907f75057726579d @93499dd1c
+    static func requestHead(_ method: String, _ path: String, bodyBytes: Int,
+                            extraHeaders: [(String, String)] = []) -> String {
+        var head = "\(method) \(path) HTTP/1.1\r\n"
+        head += "Host: localhost\r\n"
+        head += "Content-Type: application/json\r\n"
+        head += "Content-Length: \(bodyBytes)\r\n"
+        for (k, v) in extraHeaders { head += "\(k): \(v)\r\n" }
+        head += "Connection: close\r\n\r\n"
+        return head
+    }
+
     // @port ControlClient.static writeAll(_: Int32, _: Data) h=0ccf962b390d2d20 @53294cad
     static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
         data.withUnsafeBytes { b in
@@ -557,8 +581,7 @@ public struct ControlClient: Sendable {
     public func openStream(_ method: String, _ path: String, body: JSONValue) throws -> Int32 {
         let fd = try Self.connect(to: socketPath)
         let payload = try JSONEncoder().encode(body)
-        var head = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
-        head += "Content-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+        let head = Self.requestHead(method, path, bodyBytes: payload.count)
         guard Self.writeAll(fd, Data(head.utf8) + payload) else { close(fd); throw ClientError.protocolError("write failed") }
         var tv = timeval(tv_sec: 12, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -593,8 +616,7 @@ public struct ControlClient: Sendable {
         let fd = try Self.connect(to: socketPath)
         defer { close(fd) }
         let payload = try body.map { try JSONEncoder().encode($0) } ?? Data()
-        var head = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
-        head += "Content-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+        let head = Self.requestHead(method, path, bodyBytes: payload.count)
         guard Self.writeAll(fd, Data(head.utf8) + payload) else { throw ClientError.protocolError("write failed") }
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 65536)

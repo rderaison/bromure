@@ -154,6 +154,14 @@ extension Daemon {
         return .error(404, "No workspace with id \(ref) — it was deleted.", ["notFound": .bool(true)])
     }
 
+    /// `p` is a `vm run --rm` workspace (marked on disk): its stop deletes
+    /// it. Memory saver leaves it alone.
+    // partial: the mark alone, no in-memory one (a marker that could not be written leaves a workspace its stop keeps too)
+    // @port ACAppDelegate.isEphemeralWorkspace(_: Profile) h=947f6fbfe5a3b659 @7e10c5200
+    func isEphemeralWorkspace(_ p: Profile) -> Bool {
+        profileStore.isEphemeral(p)
+    }
+
     /// `p` is a `vm run --rm` workspace this daemon may delete: its on-disk
     /// mark is ours, or its owner is gone, never a live other process's.
     // partial: the mark alone (macOS also keeps an in-memory one for a marker it couldn't write)

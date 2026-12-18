@@ -282,7 +282,7 @@ extension Daemon {
     // @port-skip linux-only: the daemon's state behind MemorySaverMonitor.tick's guard
     func memorySaverWatches(_ key: String, _ rec: VMRecord, _ p: Profile) -> Bool {
         Self.memorySaverWatches(
-            setting: MemorySaver.watches(p, ephemeral: profileStore.isEphemeral(p)), cluster: rec.kube != nil, running: live[key] != nil && rec.state == .running,
+            setting: MemorySaver.watches(p, ephemeral: isEphemeralWorkspace(p)), cluster: rec.kube != nil, running: live[key] != nil && rec.state == .running,
             stopping: stopping[key] != nil || suspending.contains(key) || pendingStops[key] != nil,
             rebooting: rebooting.contains(key) || guestRebootIntents.contains(key),
             unresponsive: guestSilent.contains(key), paused: pauseHolds[key] != nil)

@@ -640,6 +640,14 @@ final class LinuxSessionHost: AgentSessionHost {
     func workspaceStopping(_ id: Profile.ID) -> Bool {
         Self.stoppingNow.withLockedValue { $0.contains(id) } || LinuxMemorySaver.isShuttingDown(id)
     }
+    /// Whether workspace `id` is up (running, not being stopped); nil when
+    /// it isn't one of this server's. The Switchboard reads the list model
+    /// first, which the daemon always has: this is its fallback.
+    // @port ACAppDelegate.workspaceUp(_: Profile.ID) h=12b13cae92e26e13 @7e10c5200
+    func workspaceUp(_ id: Profile.ID) -> Bool? {
+        guard profile(for: id) != nil else { return nil }
+        return Self.running.withLockedValue { $0.contains(id) } && !workspaceStopping(id)
+    }
     // @port-skip linux-only: Daemon.startWorkspace
     func startProfileRemotely(_ id: Profile.ID) { boot(id) }
     /// Boots the workspace; a boot that fails is the workspace's refusal
