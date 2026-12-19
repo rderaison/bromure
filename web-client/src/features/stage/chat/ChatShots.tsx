@@ -72,8 +72,9 @@ function b64utf8(s: string) {
   return btoa(o);
 }
 
-function fakeHost(sessions: AgentSession[], transcript: string): RemoteHost {
-  const state = { agentSessions: sessions, vms: [], workspaces: [] };
+function fakeHost(sessions: AgentSession[], transcript: string, frozen = false): RemoteHost {
+  const pid = sessions[0]?.profileID;
+  const state = { agentSessions: sessions, vms: frozen ? [{ id: pid, guestUnresponsive: true }] : [], workspaces: [] };
   return {
     target: { id: 'shot', name: 'Shot' }, state,
     onState: () => () => {},
@@ -92,7 +93,7 @@ export function ChatShot({ which }: { which: string }) {
   const others = ['Add Apple Pay', 'Fix login redirect', 'Nightly docs'].map((title, n) =>
     ({ id: 'shot-other-' + n, profileID: pid, tool: 'claude', title, windowIndex: n + 2, createdAt: new Date(now + (n - 9000) * 1000).toISOString() }) as AgentSession);
   const lines = which === 'switchboard' ? switchboardFixture(now) : indicatorsFixture(now);
-  const host = fakeHost(which === 'switchboard' ? [board, ...others] : [board], lines.map(l => JSON.stringify(l)).join('\n') + '\n');
+  const host = fakeHost(which === 'switchboard' ? [board, ...others] : [board], lines.map(l => JSON.stringify(l)).join('\n') + '\n', q.get('frozen') === '1');
   if (which === 'chat-indicators') new ChatSeenStore().note(board.id, now - 1_400_000);
   // Scroll back as a user does, so the floating label shows as it would.
   useEffect(() => {

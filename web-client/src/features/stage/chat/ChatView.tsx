@@ -18,8 +18,8 @@ import {
   TranscriptItemView, ActivityGroupView, TurnChangesView, QuestionBatchCard, ThinkingRow, StreamingCaret, LongMessageBar, TodoListView,
 } from './ItemViews';
 import { matchCommands, peerCandidates, mentionQuery, matchMentions, completeMention, type SlashCommand } from './slash';
-import { sessionCommand, openSurface } from '../../sidebar/actions';
-import { isArchived } from '../../sidebar/model';
+import { sessionCommand, openSurface, workspaceActions } from '../../sidebar/actions';
+import { isArchived, isQuiet } from '../../sidebar/model';
 import { isMod } from '../../../platform';
 import { ScratchTerminalDrawer } from '../../terminal/ScratchTerminalDrawer';
 import { pastedFiles } from './pasteFiles';
@@ -28,7 +28,7 @@ import {
   timeMarkers, firstNewRow, scrubDate, scrubLabel, ChatSeenStore, ChatArrivalTracker, sameSummary, SCRUB_HIDE_MS,
   type TimeMarker, type UnseenSummary,
 } from './indicators';
-import { TimeMarkerRow, NewDivider, WhileAwayPanel, ScrubLabel, JumpToLatest, usePresence, NEW_DIVIDER_ID } from './IndicatorViews';
+import { TimeMarkerRow, NewDivider, WhileAwayPanel, ScrubLabel, JumpToLatest, UnresponsiveBanner, usePresence, NEW_DIVIDER_ID } from './IndicatorViews';
 import './chat.css';
 
 // ── Model hook ──────────────────────────────────────────────────────────
@@ -101,6 +101,9 @@ function useTailFollow(dep: unknown) {
 }
 
 const seenStore = new ChatSeenStore();
+/** What was just sent to a quiet session, shown at the end of its
+ *  conversation until the live chat takes over (SessionHome.quietEcho). */
+const quietEcho = new Map<string, string>();
 
 /** The floating day · time label while scrolling back (ScrubLabelState). */
 function useScrubLabel(scroller: React.RefObject<HTMLDivElement | null>, sticky: React.MutableRefObject<boolean>, enabled: boolean) {
@@ -385,7 +388,7 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     : [];
   useEffect(() => setHi(0), [palQuery, menQuery]);
   useEffect(() => {
-    const on = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.session === session.id && mode === 'live') setFiles(x => [...x, ...d.files]); };
+    const on = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.session === session.id) setFiles(x => [...x, ...d.files]); };
     window.addEventListener('bromure:chat-drop', on);
     return () => window.removeEventListener('bromure:chat-drop', on);
   }, [session.id, mode]);
@@ -403,10 +406,13 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
   };
   const send = async (raw = text) => {
     onSent?.();
+    if (mode === 'rest' && files.length) { await resumeWithFiles(raw.trim(), files); return; }
     if (mode === 'rest') {
       const t = raw.trim();
       if (!t) return;
       setText('');
+      // Memory saver's wake: the message shows as sent, the boot stays out of sight.
+      if (isQuiet(session)) { quietEcho.set(session.id, t); window.dispatchEvent(new CustomEvent('bromure:quiet-echo')); }
       onRestSend?.(t);
       return;
     }
@@ -414,6 +420,27 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     if (!f.length && canTerm && ['/term', '/terminal'].includes(raw.trim().toLowerCase())) { setText(''); setTermShown(true); return; }
     setText(''); setFiles([]);
     await model.send(raw, f);
+  };
+  // A paused session's composer takes files too: they go with the resume.
+  const [notice, setNotice] = useState<string | null>(null);
+  const [resuming, setResuming] = useState(false);
+  const resumeWithFiles = async (words: string, f: File[]) => {
+    setNotice(null);
+    setResuming(true);
+    setText(''); setFiles([]);
+    const attachments = await Promise.all(f.map(async x => ({ name: x.name, data: fileB64(new Uint8Array(await x.arrayBuffer())), isImage: x.type.startsWith('image/') })));
+    let r: any = null;
+    try { r = await host.request<any>('POST', `/agent-sessions/${encodeURIComponent(session.id)}/resume`, { message: words, attachments }, { timeoutMs: 150_000, allowError: true }); }
+    catch { r = null; }
+    setResuming(false);
+    host.refreshSoon();
+    if (r?.ok !== true || (typeof r.attachments === 'number' && r.attachments !== f.length)) {
+      setText(t => t ? words + '\n\n' + t : words); setFiles(x => [...f, ...x]);
+      setNotice('Not sent: the other machine didn\'t take it. Send again.');
+    } else if (r.attachments == null) {
+      setFiles(x => [...f, ...x]);
+      setNotice("The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them.");
+    }
   };
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!rows.length) return false;
@@ -455,18 +482,21 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
         {!live && restStatus && (
           <div className="chat-rest-line"><Spinner size={10} /><span>{restStatus}</span></div>
         )}
-        {!live && !restStatus && (
+        {!live && !restStatus && !isQuiet(session) && (
           <div className="chat-rest-line">
             <SF name={isArchived(session) ? 'archivebox' : 'pause.circle'} size={11} color="var(--label-secondary)" />
             <span>{isArchived(session) ? 'Archived. Your next message brings it back and carries on from here.'
               : 'Paused. Your next message picks it up from here.'}</span>
           </div>
         )}
+        {notice && (
+          <div className="chat-composer-notice"><SF name="exclamationmark.triangle.fill" size={11} color="var(--orange)" /><span>{notice}</span></div>
+        )}
         {files.length > 0 && <AttachmentChips files={files} onRemove={i => setFiles(fs => fs.filter((_, k) => k !== i))} />}
         <ChatComposer placeholder={placeholder} text={text} setText={setText} onSend={() => send()} accent={accent}
-                      autofocus={live} busy={snap.sending} working={live && snap.working} onStop={() => model.interrupt()}
+                      autofocus={live} busy={snap.sending || resuming} disabled={resuming} working={live && snap.working} onStop={() => model.interrupt()}
                       canSendEmpty={files.length > 0} onKey={onKey}
-                      onFiles={live ? fs => setFiles(x => [...x, ...fs]) : undefined} />
+                      onFiles={fs => setFiles(x => [...x, ...fs])} />
       </div>
     </>
   );
@@ -492,6 +522,13 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
   const lastIsActivity = snap.items.length > 0 && isActivity(snap.items[snap.items.length - 1]);
   const todo = [...snap.items].reverse().find(i => i.kind.t === 'todo');
   const empty = snap.items.length === 0;
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const on = () => bump(n => n + 1);
+    window.addEventListener('bromure:quiet-echo', on);
+    return () => window.removeEventListener('bromure:quiet-echo', on);
+  }, []);
+  const echo = mode === 'rest' && isQuiet(session) ? quietEcho.get(session.id) : undefined;
   const sb = useSwitchboard(session, snap.items);
   const [threadFilter, setThreadFilter] = useState<string | null>(null);
   const dark = useSyncExternalStore(appearance.subscribe, appearance.effective) === 'dark';
@@ -534,6 +571,9 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
     tail.release();
     requestAnimationFrame(() => scroller.current?.querySelector(`[data-anchor="${NEW_DIVIDER_ID}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
   };
+  // The guest's liveness beat stopped: what's shown may be old.
+  const frozen = useRemote(host, s => s.vms?.find(v => v.id === session.profileID)?.guestUnresponsive === true) ?? false;
+  const wsName = useRemote(host, s => s.workspaces?.find(w => w.id === session.profileID)?.name) ?? 'workspace';
   const composer = (
     <ComposerArea model={model} session={session} accent={accent} mode={composerMode} placeholder={placeholder} restStatus={restStatus}
                   onRestSend={t => sessionCommand(host, session.id, 'resume', { message: t })} onSent={() => setWhileAway(null)} />
@@ -541,7 +581,7 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
   if (parts === 'composer') return <div className="chat chat-composer-only">{composer}</div>;
   return (
     <div className={cx('chat', dropping && 'dropping')}
-         onDragOver={e => { if (composerMode === 'live' && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
+         onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
          onDragLeave={e => { if (e.currentTarget === e.target) setDropping(false); }}
          onDrop={e => { e.preventDefault(); setDropping(false); const f = [...e.dataTransfer.files]; if (f.length) window.dispatchEvent(new CustomEvent('bromure:chat-drop', { detail: { session: session.id, files: f } })); }}>
       {sb.c && sb.c.threads.length > 0 && (
@@ -576,6 +616,7 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
             <>
               <Rows items={shownItems} working={snap.working} model={model} conv={conv} onPick={setThreadFilter}
                     indicators={indicators} newSince={newSince} />
+              {echo && <TranscriptItemView item={{ id: 'quiet-echo', kind: { t: 'userText', text: echo } }} />}
               {snap.working && !lastIsActivity && (lastIsReply ? <StreamingCaret /> : <ThinkingRow since={snap.workingSince} />)}
             </>
           )}
@@ -591,6 +632,9 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
           <ScrubLabel label={scrub} />
         </div>
       )}
+      {frozen && mode !== 'rest' && (
+        <div className="chat-frozen-wrap"><UnresponsiveBanner onForceReboot={() => workspaceActions(host).reboot(session.profileID, wsName, true)} /></div>
+      )}
       {jumpShown.mounted && (
         <div className={cx('chat-jump-wrap', jumpShown.on && 'on')}><JumpToLatest onClick={() => tail.toTail()} /></div>
       )}
@@ -601,6 +645,12 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
       {parts === 'all' && composer}
     </div>
   );
+}
+
+function fileB64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 
 const mb = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' KB';

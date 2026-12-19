@@ -85,6 +85,21 @@ export function ScrubLabel({ label }: { label: string | null }) {
   return <div className={cx('chat-scrub chat-brand-label s11', label && 'on')} aria-hidden>{label ?? last.current}</div>;
 }
 
+/** GuestUnresponsiveBanner: over a chat whose guest has gone silent. */
+export function UnresponsiveBanner({ onForceReboot }: { onForceReboot: () => void }) {
+  return (
+    <div className="chat-frozen">
+      <SF name="exclamationmark.triangle.fill" size={13} color="var(--orange)" />
+      <div className="chat-frozen-words">
+        <span className="chat-frozen-title">This workspace isn't responding</span>
+        <span className="chat-frozen-sub">It may be out of memory. What's shown here may be out of date.</span>
+      </div>
+      <span style={{ flex: 1, minWidth: 8 }} />
+      <button className="btn small" onClick={onForceReboot}>Force Reboot</button>
+    </div>
+  );
+}
+
 /** Back to the end of the chat, when scrolled up. */
 export function JumpToLatest({ onClick }: { onClick: () => void }) {
   return (

@@ -108,6 +108,10 @@ export interface NewSessionViewProps {
   onStarted: (sessionID: string) => void;
 }
 
+/** The most of a request body a server reads (ResumeDelivery.hostReadBytes). */
+const START_READ_BYTES = 16 * 1024 * 1024;
+const START_TOO_LARGE = 'The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files.';
+
 export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProps) {
   const { host } = useHostCtx();
   const st = useRemote(host, s => s);
@@ -195,6 +199,11 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
     if (place === 'repository' && repoURL.trim()) body.cloneURL = repoURL.trim();
     if (message) body.message = message;
     if (attachments.length) body.attachments = attachments.map(a => ({ name: a.name, data: a.data, isImage: a.isImage }));
+    // Over what the server reads in one request: it would arrive cut, unparsed.
+    if (attachments.length && new TextEncoder().encode(JSON.stringify(body)).length > START_READ_BYTES) {
+      setFailure(START_TOO_LARGE);
+      return;
+    }
     setStarting(true);
     try {
       const r = await host.request<any>('POST', '/agent-sessions/start', body,
