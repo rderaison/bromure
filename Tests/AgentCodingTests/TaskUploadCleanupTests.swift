@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding CWE-459, "Abandoned task uploads can remain on disk indefinitely
 /// after host restart": a restart mid-transfer forgot the upload but left

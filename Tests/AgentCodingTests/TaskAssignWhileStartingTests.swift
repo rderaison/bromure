@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding CWE-362, "Final attachment assignment can redirect a card while
 /// its original worktree is starting": a client's last step after its
@@ -155,7 +159,7 @@ struct TaskAssignWhileStartingTests {
 
     @Test("the dispatcher's hand-over and RepoWatch's re-queue go through the same check")
     func wiring() throws {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         func src(_ f: String) throws -> String { try String(contentsOf: top.appendingPathComponent(f), encoding: .utf8) }
         let dispatch = try src("Sources/AgentCoding/TaskDispatch.swift")
         #expect(dispatch.components(separatedBy: "task.isWaitingToStart else").count == 3)   // assign + dispatch

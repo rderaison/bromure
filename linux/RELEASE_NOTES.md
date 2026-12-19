@@ -53,6 +53,16 @@ running at the upgrade keep the old rule.
 
 A task given to a session or a room can be cancelled from its card: the
 assignee is told to stop, and the card returns to the Backlog.
+A Cancel confirmed for one assignee is refused if the task was handed to
+someone else meanwhile (clients that don't say which run they mean still
+cancel whatever is running).
+
+While a task's start is being checked, it can't be assigned to a session or
+a room, and a save keeps its workspace, assignee and repository. A task
+queued for a session but started directly leaves that session's queue.
+
+Files whose upload was cut off are deleted at the daemon's start, and after
+30 minutes without a piece; they no longer pile up in `task-attachments`.
 
 `/tasks/<id>/...` commands now need POST; another method is answered 405.
 

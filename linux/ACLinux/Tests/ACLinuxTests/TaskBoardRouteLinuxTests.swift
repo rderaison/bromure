@@ -107,5 +107,54 @@ extension DaemonGlobalSuites {
             #expect(!FileManager.default.fileExists(atPath: own), "a report is read once")
             await rig.done()
         }
+
+        /// `recall` takes the run the client's confirmation named: handed to
+        /// someone else since, the task stays theirs (CWE-367).
+        @Test func aStaleCancelLeavesTheNextAssigneesRun() async throws {
+            let rig = try await Rig()
+            let host = LinuxSessionHost(daemon: rig.daemon, stateDir: rig.dir)
+            rig.stores.taskDispatcher = TaskDispatcher(delegate: host)
+            let store = rig.stores.codingTasks
+            var t = CodingTask(title: "Fix x", profileID: UUID())
+            t.stage = .inProgress
+            t.branchSlug = "fix-x-2"
+            t.assignment = TaskAssignment(kind: .session, id: UUID(), label: "@next")
+            store.upsert(t)
+            let path = "/tasks/\(t.id.uuidString)/recall"
+
+            let stale = try await rig.call("POST", path, ["run": "fix-x-1"])
+            #expect(stale.body["ok"] == .bool(false))
+            #expect(stale.body["error"]?.stringValue == TaskDispatcher.recallRunChanged)
+            #expect(store.task(t.id)?.stage == .inProgress && store.task(t.id)?.assignment == t.assignment)
+
+            _ = try await rig.call("POST", path, ["run": "fix-x-2"])
+            #expect(store.task(t.id)?.stage == .backlog && store.task(t.id)?.assignment == nil)
+            withExtendedLifetime(host) {}
+            await rig.done()
+        }
+
+        /// A start being checked has captured the card's workspace: an
+        /// `/assign` then is refused, and said (CWE-362).
+        @Test func aStartBeingCheckedRefusesAnAssign() async throws {
+            let rig = try await Rig()
+            let host = LinuxSessionHost(daemon: rig.daemon, stateDir: rig.dir)
+            rig.stores.taskDispatcher = TaskDispatcher(delegate: host)
+            let store = rig.stores.codingTasks
+            let t = CodingTask(title: "Fix x", profileID: UUID())
+            store.upsert(t)
+            store.mutate(t.id) { $0.startingAt = Date() }
+            let path = "/tasks/\(t.id.uuidString)/assign"
+            let body: [String: Any] = ["kind": "session", "id": UUID().uuidString, "label": "@hot"]
+
+            let refused = try await rig.call("POST", path, body)
+            #expect(refused.body["error"]?.stringValue == TaskDispatcher.assignRefusal)
+            #expect(store.task(t.id)?.assignment == nil && store.task(t.id)?.isStarting == true)
+
+            store.mutate(t.id) { $0.startingAt = nil }
+            _ = try await rig.call("POST", path, body)
+            #expect(store.task(t.id)?.assignment?.label == "@hot")
+            withExtendedLifetime(host) {}
+            await rig.done()
+        }
     }
 }

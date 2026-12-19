@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding: "Stop leaves a manually started worktree running when the card
 /// still has a session assignment". A card queued for a busy session,
