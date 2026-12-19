@@ -978,8 +978,8 @@ extension AttachedMachine: AgentHostLink {
                 let edge = now.map { isReply(from: before, to: $0) } ?? false
                 let stamped = s.activeAt.map { $0 > (t.activeAt ?? .distantPast) } ?? false
                 // The stamp also moves when an agent starts: only a turn of
-                // an agent already there counts.
-                if edge || (stamped && before != nil && now != .working) { t.replies += 1 }
+                // an agent already there, in a tab still listed, counts.
+                if edge || (stamped && before != nil && now != nil && now != .working) { t.replies += 1 }
                 t.status = now?.rawValue
                 if let a = s.activeAt { t.activeAt = a }
                 tallies[s.id] = t

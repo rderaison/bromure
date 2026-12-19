@@ -52,6 +52,8 @@ struct MachineReplyTallyTests {
         #expect(s.replies == 1)
         s = poll(session(id, activeAt: t0.addingTimeInterval(9)), .working, &t)
         #expect(s.replies == 1, "a stamp while it works is the next turn starting")
+        s = poll(session(id, activeAt: t0.addingTimeInterval(20)), nil, &t)
+        #expect(s.replies == 1, "its tab gone from the listing: no turn to count")
     }
 
     @Test("a machine that counts its own replies is left to it")
