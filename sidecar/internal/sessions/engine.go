@@ -318,8 +318,8 @@ func IsReply(before, now string) bool {
 
 // CountsReply is whether a refresh counts a reply for a session — at most
 // one. seen is false the first time the session is looked at (since
-// launch, or a new session): a baseline, never a reply. (No activity stamp
-// here, unlike the Mac's: a whole turn between two polls goes uncounted.)
+// launch, or a new session): a baseline, never a reply. A whole turn
+// between two refreshes is counted by its hooks instead (Engine.noteHook).
 func CountsReply(previous string, seen bool, now string) bool {
 	return seen && IsReply(previous, now)
 }
