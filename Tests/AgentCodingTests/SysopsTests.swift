@@ -5,6 +5,9 @@ import Testing
 private final class SysopsFixture: URLProtocol, @unchecked Sendable {
     static let lock = NSLock()
     nonisolated(unsafe) static var posts: [String] = []
+    // The recorded console run is optional. Replay only MCP methods in memory,
+    // never recorded HTTP URLs, tokens or browser credentials.
+    nonisolated(unsafe) static var replay: [[String: Any]] = []
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -41,6 +44,24 @@ private final class SysopsFixture: URLProtocol, @unchecked Sendable {
                   let method = msg["method"] as? String else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
                 return
+            }
+            if url.host == "replay.invalid" {
+                let entry = Self.lock.withLock { Self.replay.isEmpty ? nil : Self.replay.removeFirst() }
+                guard let entry, let original = entry["request"] as? [String: Any],
+                      let input = original["body"] as? [String: Any],
+                      input["method"] as? String == method,
+                      let response = entry["response"] as? [String: Any],
+                      let code = response["status"] as? Int else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                    return
+                }
+                if method == "tools/call" {
+                    #expect((msg["params"] as? NSDictionary) == (input["params"] as? NSDictionary))
+                }
+                obj = response["body"] as? [String: Any] ?? [:]
+                obj["id"] = msg["id"]
+                status = code
+                break
             }
             var result: [String: Any] = [:]
             switch method {
@@ -97,6 +118,45 @@ struct SysopsTests {
         #expect(throws: SysopsLink.Failure.self) { try SysopsLink.scoped([:], groups: []) }
         #expect(throws: SysopsLink.Failure.self) { try SysopsLink.scoped(["group": NSNull()], groups: groups) }
         #expect(throws: SysopsLink.Failure.self) { try SysopsLink.scoped(["group": "unselected"], groups: groups) }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SYSOPS_LAB_TRACE"] != nil))
+    func replayLabTrace() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["SYSOPS_LAB_TRACE"])
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let exchanges = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        let trace = exchanges.filter { item in
+            let request = item["request"] as? [String: Any]
+            let response = item["response"] as? [String: Any]
+            return request?["path"] as? String == "/mcp" && [200, 202].contains(response?["status"] as? Int ?? 0)
+        }
+        SysopsFixture.lock.withLock { SysopsFixture.replay = trace }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SysopsFixture.self]
+        let link = SysopsLink(endpoint: try SysopsLink.endpoint(for: "https://replay.invalid"),
+                              state: MCPOAuthState(clientID: "fixture", authorizationEndpoint: "",
+                                                   tokenEndpoint: "", accessToken: "fixture-access"),
+                              session: URLSession(configuration: config))
+        try await link.loadTools()
+        #expect(link.groups.map(\.name).sorted() == ["db", "paris", "web"])
+        var seen = Set<String>()
+        // loadTools has consumed initialize, initialized, list and access.
+        for exchange in trace.dropFirst(4) {
+            let request = try #require(exchange["request"] as? [String: Any])
+            let body = try #require(request["body"] as? [String: Any])
+            let params = try #require(body["params"] as? [String: Any])
+            let name = try #require(params["name"] as? String)
+            let args = try #require(params["arguments"] as? [String: Any])
+            let actual = try await link.call(name, args)
+            let response = try #require(exchange["response"] as? [String: Any])
+            let rpc = try #require(response["body"] as? [String: Any])
+            let result = try #require(rpc["result"] as? [String: Any])
+            #expect(actual["content"] as? NSArray == result["content"] as? NSArray)
+            #expect(actual["isError"] as? Bool == result["isError"] as? Bool)
+            seen.insert(name)
+        }
+        #expect(seen.count == 6)
+        #expect(SysopsFixture.lock.withLock { SysopsFixture.replay.isEmpty })
     }
 
     @Test func browserAndVM() async throws {
