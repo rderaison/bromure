@@ -557,7 +557,8 @@ final class SwitchboardEngine {
                       delivered: @escaping @MainActor () -> Void = {},
                       failed: @escaping @MainActor (String) -> Void = { _ in }) -> UUID? {
         guard let sid = ensureSwitchboard(preferred: preferredWorkspace, room: room) else { return nil }
-        let folder = "finding-\(findingID.uuidString.prefix(8).lowercased())"
+        // The whole id: two findings sharing a prefix shared finding.md.
+        let folder = "finding-\(findingID.uuidString.lowercased())"
         let safeRepo = String(repo.filter { $0.isLetter || $0.isNumber || "._-/".contains($0) }.prefix(100))
         let sev = RepoFinding.Severity(rawValue: severity)?.rawValue ?? "medium"
         func line(_ file: String) -> String {

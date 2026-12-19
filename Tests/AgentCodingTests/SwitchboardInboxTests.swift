@@ -68,5 +68,7 @@ struct SwitchboardInboxTests {
         let src = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/Switchboard.swift"), encoding: .utf8)
         #expect(src.contains("writeToInbox(s, folder: Self.messageFolder(via),"))
         #expect(!src.contains("\\(via.folder)-\\(Int(Date().timeIntervalSince1970))"))
+        // A finding's brief: by its whole id, not a prefix two could share.
+        #expect(src.contains("let folder = \"finding-\\(findingID.uuidString.lowercased())\""))
     }
 }
