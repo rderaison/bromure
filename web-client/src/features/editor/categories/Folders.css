@@ -18,6 +18,11 @@
 :root[data-theme="dark"] .ed-shot.inactive .edm-check input:checked + .edm-check-box svg { stroke: rgba(255,255,255,.85); }
 .edm-check input:focus-visible + .edm-check-box { outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent); }
 .edm-check.disabled { opacity: 0.45; }
+/* A disabled, checked box loses its accent (NSButton's disabled look). */
+.edm-check.disabled input:checked + .edm-check-box { background: #E6E6E6; }
+.edm-check.disabled input:checked + .edm-check-box svg { stroke: rgba(0,0,0,.85); }
+:root[data-theme="dark"] .edm-check.disabled input:checked + .edm-check-box { background: rgba(255,255,255,.12); }
+:root[data-theme="dark"] .edm-check.disabled input:checked + .edm-check-box svg { stroke: rgba(255,255,255,.85); }
 .edm-check-label { display: inline-flex; align-items: center; }
 .edm-symlabel { display: inline-flex; align-items: center; gap: 8px; }
 .edm-symlabel > span { font-size: 11.5px; font-weight: 600; letter-spacing: 0.1px; }
