@@ -116,6 +116,8 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
   const { host } = useHostCtx();
   const st = useRemote(host, s => s);
   const profiles = st?.workspaces ?? [];
+  // Native machines (Bromure Sidecar Macs): their agents run unsandboxed.
+  const nativeIDs = new Set(profiles.filter(w => (w as any).hostKind === 'agent-host').map(w => w.id));
   const tip = useTooltip();
 
   const initialPID = useMemo(() => {
@@ -360,7 +362,9 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
               })}
             </div>
           )}
-          <div className="ns-footnote">{footnote}</div>
+          {nativeIDs.has(profileID)
+            ? <div className="ns-footnote native"><SF name="shield.slash.fill" size={11.5} />Runs directly on {profiles.find(p => p.id === profileID)?.name ?? ''} — not sandboxed. The agent can reach your files, keys and signed-in accounts.</div>
+            : <div className="ns-footnote">{footnote}</div>}
         </>)}
         <div className="ns-bottom-spacer" />
       </div>
@@ -380,6 +384,7 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
                   <span className="ns-pop-text">
                     <span className={cx('ns-pop-title', sel && 'sel')}>{a.displayName}</span>
                     <span className="ns-pop-sub">{isConfigured ? 'Ready' : blocked ? 'No model set up (settings › Models)'
+                      : nativeIDs.has(profileID) ? 'Installs when you start'
                       : a.switchesProvider ? 'Pick a model provider when it starts' : 'Sign in when it starts'}</span>
                   </span>
                   {sel && <SF name="checkmark" size={12} weight={600} color="var(--accent)" />}
@@ -397,12 +402,16 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
               const sel = p.id === profileID;
               return (
                 <button key={p.id} className={cx('ns-pop-row', sel && 'on')} onClick={() => { pickProfile(p.id); setPopover(null); }}>
-                  <span className="ns-machine-icon" style={{ background: p.accentHex ?? '#888', opacity: running ? 0.9 : 0.35 }}>
-                    <SF name="desktopcomputer" size={13} weight={500} />
-                  </span>
+                  {nativeIDs.has(p.id)
+                    ? <span className="ns-machine-icon native"><SF name="shield.slash.fill" size={12} weight={500} /></span>
+                    : <span className="ns-machine-icon" style={{ background: p.accentHex ?? '#888', opacity: running ? 0.9 : 0.35 }}>
+                        <SF name="desktopcomputer" size={13} weight={500} />
+                      </span>}
                   <span className="ns-pop-text">
                     <span className={cx('ns-pop-title', sel && 'sel')}>{p.name}</span>
-                    <span className="ns-pop-sub">{machineTools(p).map(t => agentKind(t).displayName).join(' · ')}</span>
+                    {nativeIDs.has(p.id)
+                      ? <span className="ns-pop-sub" style={{ color: 'var(--orange)' }}>Not sandboxed</span>
+                      : <span className="ns-pop-sub">{machineTools(p).map(t => agentKind(t).displayName).join(' · ')}</span>}
                   </span>
                   {sel ? <SF name="checkmark" size={12} weight={600} color="var(--accent)" /> : running ? <span className="ns-run-dot big" /> : null}
                 </button>

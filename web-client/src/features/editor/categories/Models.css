@@ -152,3 +152,9 @@
 .sq-bars { height: 36px; display: flex; align-items: flex-end; gap: 3px; }
 .sq-bar { flex: 1; border-radius: 2px; }
 .sq-credit a { color: inherit; text-decoration: none; }
+/* Remote sign-in progress (RemoteSignInProgressView). */
+.mdl-signin { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+.mdl-signin-head { display: flex; align-items: center; gap: 12px; }
+.mdl-signin-title { font-size: var(--fs-headline); font-weight: 700; line-height: 16px; color: var(--label); }
+.mdl-signin-body { font-size: var(--fs-callout); line-height: 15px; color: var(--label-secondary); }
+.mdl-signin-buttons { display: flex; justify-content: flex-end; }

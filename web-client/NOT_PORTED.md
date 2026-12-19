@@ -416,3 +416,43 @@ New workspace via `POST /profiles` (drafted from the host's template).
   "Local browser pane VM").
 - **Localization**: the client is English only, so translated strings (e.g.
   the formal German of the remote sign-in sheet) don't apply.
+
+## Remote window & the Mac acting on itself (changes since agentic-coding-v5.4.0)
+
+- **Menu bar stage resolution** follows RemoteHostWindow (workspace in view,
+  tab in view by its own index, Delete = the workspace on stage, late New
+  tab). Two differences: **Add Terminal to Grid** stays enabled (the web
+  window has a grid stage; the Mac's remote window has none and disables
+  it), and only ⌘T joined the same resolution — ⌘1–9 / ⌘W keep the
+  sidebar's and the terminal stage's own handling. "New Workspace from My
+  Configs…" (the credential-scan wizard) is not offered (see Machines).
+- **Remote sign-in machine's terminal window** (closing it cancels the run):
+  the web shows no such window. The sign-in sheet's Cancel sends the same
+  `POST /subscriptions/cancel {registration}`, and no failure sheet follows a
+  run cancelled that way. The progress sheet re-appears when the page is
+  ready if it was hidden, because the web needs the callback address pasted
+  back (the Mac closes it then).
+- **Network tunnel diagnoses**: the Mac's causes (launchd state, Login Items,
+  socket owner, helper signature) are about its macOS privileged helper. The
+  Linux helper reports its own one-line reasons, which fill the same sheet.
+- **First-run wizard** (VMs / This Mac / "Only as a client" cards, the This
+  Mac "Agents" step), **client-only mode** (no menu-bar item, quit with the
+  last window, "Set Up Agents on This Mac…"), and the **last-window quit**:
+  they set up or end the app on the Mac itself; the web client is always
+  only a client, and Electron already quits with its window.
+- **This Mac** (Coding Agents window, Settings › This Mac, the no-sandbox /
+  not-ready / "Stop Using This Mac…" alerts, the This Mac sidebar row and
+  placeholder): they run agents on the computer the app runs on, which a
+  remote window doesn't. A server's native machines get the shared cues
+  (new-session tile and footnote, session header badge); their sidebar rows
+  belong to the sidebar's port.
+- **Crash restore offer and the quit's "Restore these workspaces…" panel**:
+  about the Mac's own workspaces at its own launch / quit. A server restores
+  its own; its questions (if any) reach the web through `/state.pendingPrompts`.
+- **Consent-panel placement** (centred on the asking window, side by side
+  with a 12 pt gap, an OK ordered behind a question): the web shows the
+  server's prompts as stacked corner cards, which never overlap and take no
+  keyboard, so an OK can't take a Return meant for a question.
+- **"Save for Investigation"** on the compromise alert is on the Mac's own
+  panel only (a local folder picker); the web gets the server's three
+  buttons.

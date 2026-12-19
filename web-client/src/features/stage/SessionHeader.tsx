@@ -64,7 +64,7 @@ function MetaLine({ s, m, ws, detail, onMachine, onMachineMenu, tip }: {
             <span className="sh-square" style={{ background: ws.accentHex ?? '#888' }} />
             <span>{ws.name}</span>
           </span>
-          {native && <span className="sh-item" style={{ color: 'var(--orange)' }}><SF name="exclamationmark.triangle.fill" size={10} />Not sandboxed</span>}
+          {native && <span className="sh-item" style={{ color: 'var(--orange)', gap: 4 }} {...tip(`Runs natively on ${ws.name} — not in a sandboxed VM. Its agents can reach everything on that Mac.`)}><SF name="shield.slash.fill" size={10} weight={600} />Not sandboxed</span>}
         </>
       )}
       {detail >= 5 && (
