@@ -4640,3 +4640,6 @@
 "Assign it to someone else, or start it" = "Assign it to someone else, or start it";
 "The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "The task isn't assigned to a session or a room: use Stop & Return to Backlog.";
 "The task was handed to someone else since you confirmed: look at its card again before cancelling it." = "The task was handed to someone else since you confirmed: look at its card again before cancelling it.";
+
+/* question batch, inbox: a question answered in words */
+"Type something else…" = "Type something else…";

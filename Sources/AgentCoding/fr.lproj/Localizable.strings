@@ -4606,3 +4606,6 @@
 "Assign it to someone else, or start it" = "Assignez-la à quelqu’un d’autre, ou démarrez-la";
 "The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "La tâche n’est assignée ni à une session ni à une salle : utilisez « Arrêter et remettre dans le backlog ».";
 "The task was handed to someone else since you confirmed: look at its card again before cancelling it." = "La tâche a été confiée à quelqu’un d’autre depuis votre confirmation : regardez de nouveau sa carte avant de l’annuler.";
+
+/* question batch, inbox: a question answered in words */
+"Type something else…" = "Saisir autre chose…";

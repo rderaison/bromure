@@ -4609,3 +4609,6 @@
 "Assign it to someone else, or start it" = "指派給其他人，或直接開始";
 "The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "該任務未指派給工作階段或房間：請使用「停止並退回待辦」。";
 "The task was handed to someone else since you confirmed: look at its card again before cancelling it." = "在你確認之後，該任務已交給其他人：取消之前請再看一下它的卡片。";
+
+/* question batch, inbox: a question answered in words */
+"Type something else…" = "輸入其他內容…";

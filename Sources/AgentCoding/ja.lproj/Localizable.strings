@@ -4606,3 +4606,6 @@
 "Assign it to someone else, or start it" = "別の担当者に割り当てるか、開始してください";
 "The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "このタスクはセッションにもルームにも割り当てられていません。「停止してバックログに戻す」を使ってください。";
 "The task was handed to someone else since you confirmed: look at its card again before cancelling it." = "確認したあとで、このタスクは別の担当者に渡されました。キャンセルする前に、もう一度カードを確認してください。";
+
+/* question batch, inbox: a question answered in words */
+"Type something else…" = "別の回答を入力…";
