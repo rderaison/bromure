@@ -15,6 +15,18 @@ import (
 // conversation id (what the macOS hook set as tmux options).
 func (e *Engine) Hook(r hooks.Report) {
 	if r.State != "" {
+		// A turn that ended or a question, counted now (IsReply from the
+		// status the window had): before the option changes, so a refresh
+		// never sees the move without the count.
+		if r.State == "done" || r.State == "needsInput" {
+			var before string
+			_ = e.withPanes(func(c panes.Client) error {
+				w, err := c.Get(r.Window)
+				before = w.Options[OptStatus]
+				return err
+			})
+			e.noteHook(r.Window, before, r.State)
+		}
 		e.setOption(r.Window, OptStatus, r.State)
 	}
 	if r.Transcript != "" {
@@ -198,4 +210,20 @@ func (e *Engine) ScreenRoute(body map[string]any) (map[string]any, error) {
 		"cursor":    map[string]any{"x": sc.CursorX, "y": sc.CursorY, "visible": sc.CursorVisible},
 		"altScreen": sc.AltScreen,
 	}, nil
+}
+
+// noteHook records window idx's hook moving its status from before to
+// now: one more reply when that is a turn ending or a question, taken by
+// the next refresh (reconcileLocked).
+func (e *Engine) noteHook(idx int, before, now string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.hookStatus == nil {
+		e.hookStatus = map[int]string{}
+		e.hookReplies = map[int]int{}
+	}
+	if IsReply(before, now) {
+		e.hookReplies[idx]++
+	}
+	e.hookStatus[idx] = now
 }
