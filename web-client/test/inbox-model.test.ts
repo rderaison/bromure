@@ -1,0 +1,472 @@
+import { describe, it, expect } from 'vitest';
+import {
+  DecisionInboxModel, answerKeys, memoryStore, sender, type DecisionConsent, type DecisionInboxHost, type SessionBucket,
+} from '../src/features/inbox/model';
+import { classify, keysPicking } from '../src/features/inbox/screen';
+import { consentsOf, followSessionSend } from '../src/features/inbox/host';
+import type { AgentSession } from '../src/core/remote/types';
+import type { CodingTask } from '../src/features/boards/model';
+import type { TranscriptItem, TranscriptQuestion } from '../src/features/stage/transcript/types';
+
+// A port of Tests/AgentCodingTests/DecisionInboxTests.swift: the same cases,
+// the same expectations.
+
+let seq = 0;
+const uuid = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
+const iso = (ms: number) => new Date(ms).toISOString();
+const user = (text: string, id = ++seq): TranscriptItem => ({ id: String(id), kind: { t: 'userText', text } });
+const agent = (text: string, id = ++seq): TranscriptItem => ({ id: String(id), kind: { t: 'assistantText', text } });
+const q = (question: string, labels: string[], o: Partial<TranscriptQuestion> = {}, timestamp?: number): TranscriptItem => ({
+  id: String(++seq), timestamp,
+  kind: { t: 'question', q: { question, header: o.header ?? '', multiSelect: o.multiSelect ?? false, options: labels.map(label => ({ label, description: '' })) } },
+});
+
+class FakeHost implements DecisionInboxHost {
+  ss: AgentSession[] = [];
+  buckets = new Map<string, SessionBucket>();
+  transcripts = new Map<string, TranscriptItem[]>();
+  screens = new Map<string, string>();
+  ts: CodingTask[] = [];
+  cs: DecisionConsent[] = [];
+  sent: [string, string][] = [];
+  pressed: [string, string[]][] = [];
+  answered: [string, string[]][] = [];
+  read: string[] = [];
+  taskAnswers: [string, string][] = [];
+  consentAnswers: [string, number][] = [];
+  sendFails = false;
+
+  sessions() { return this.ss; }
+  bucket(s: AgentSession) { return this.buckets.get(s.id) ?? 'idle'; }
+  workspaceName() { return 'ws'; }
+  tasks() { return this.ts; }
+  consents() { return this.cs; }
+  lastReply() { return undefined; }
+  async transcript(s: AgentSession) { return this.transcripts.get(s.id) ?? []; }
+  async screen(s: AgentSession) { return this.screens.get(s.id) ?? null; }
+  async send(s: AgentSession, text: string) { if (this.sendFails) throw new Error('nope'); this.sent.push([s.id, text]); }
+  async pressKeys(s: AgentSession, keys: string[]) { this.pressed.push([s.id, keys]); }
+  async answerQuestions(s: AgentSession, keys: string[]) { this.answered.push([s.id, keys]); }
+  markRead(id: string) { this.read.push(id); }
+  async answerTask(taskID: string, _ask: string | undefined, text: string) { this.taskAnswers.push([taskID, text]); return true; }
+  answerConsent(id: string, choice: number) { this.consentAnswers.push([id, choice]); return true; }
+  openChat() {}
+  openTask() {}
+
+  add(title: string, bucket: SessionBucket, o: { unread?: boolean; ago?: number } = {}, change: (s: AgentSession) => void = () => {}): AgentSession {
+    const s: AgentSession = {
+      id: uuid(), profileID: uuid(), tool: 'claude', title, activeAt: iso(Date.now() - (o.ago ?? 60) * 1000),
+      replies: o.unread ? 2 : 1, readReplies: 1,
+    };
+    change(s);
+    this.ss.push(s);
+    this.buckets.set(s.id, bucket);
+    return s;
+  }
+}
+
+const model = (h: FakeHost) => new DecisionInboxModel(h, memoryStore());
+const task = (o: Partial<CodingTask>): CodingTask => ({ id: uuid(), title: '', profileID: uuid(), stage: 'inProgress', createdAt: iso(Date.now()), branchSlug: 'x', ...o } as CodingTask);
+const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
+const proceed = (cmd: string) => [
+  '╭──────────────────────────────────────────────╮',
+  '│ Bash command                                 │',
+  '│                                              │',
+  `│   ${cmd}`,
+  '│                                              │',
+  '│ Do you want to proceed?                      │',
+  '│ ❯ 1. Yes                                     │',
+  '│   2. No, and tell Claude what to do differently (esc)',
+  '╰──────────────────────────────────────────────╯',
+].join('\n');
+
+describe('Decisions inbox', () => {
+  it('each state lands in its list; the most pressing first', () => {
+    const h = new FakeHost();
+    h.add('working', 'working');
+    h.add('finished, unread', 'idle', { unread: true, ago: 10 });
+    h.add('finished, read', 'idle', { ago: 30 });
+    h.add('signin', 'needsYou', {}, s => { s.needsSignIn = true; });
+    h.add('quota', 'needsYou', { ago: 5 }, s => { s.providerError = 'quota'; });
+    h.add('ended', 'ended');
+    h.add('archived', 'needsYou', {}, s => { s.archivedAt = iso(Date.now()); });
+    h.cs = [{ id: uuid(), title: 'Install x?', message: 'm', choices: ['Allow', 'Deny'], denyIndex: 1, askedAt: Date.now() - 500_000 }];
+    const m = model(h);
+    m.refresh();
+    expect(m.needsYou.map(d => d.subject)).toEqual(['Install x?', 'quota', 'signin', 'finished, unread']);
+    expect(m.needsYou.map(d => d.kind)).toEqual(['consent', 'failure', 'signIn', 'turnDone']);
+    expect(m.inProgress.map(d => d.subject)).toEqual(['working']);
+    expect(m.done.map(d => d.subject)).toEqual(['finished, read']);
+  });
+
+  it("a task's question is the task's message, not its session's", async () => {
+    const h = new FakeHost();
+    const s = h.add('task session', 'needsYou');
+    h.ts = [task({ title: 'Dark mode', sessionID: s.id, pendingQuestion: 'Follow the OS?', pendingAskID: uuid() })];
+    const m = model(h);
+    m.refresh();
+    expect(m.needsYou.length).toBe(1);
+    const d = m.needsYou[0];
+    expect([d.kind, d.subject, d.preview]).toEqual(['taskAsk', 'Dark mode', 'Follow the OS?']);
+    expect(await m.reply(d.id, 'Yes')).toBe(true);
+    expect(h.taskAnswers[0]?.[1]).toBe('Yes');
+    expect(h.sent).toEqual([]);
+  });
+
+  it('put away stays away until something new comes in', () => {
+    const h = new FakeHost();
+    const s = h.add('turn', 'idle', { unread: true });
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    m.dismiss(id);
+    expect(m.needsYou).toEqual([]);
+    expect(h.read).toEqual([s.id]);
+    expect(m.done[0]?.id).toBe(id);
+    m.refresh();
+    expect(m.needsYou).toEqual([]);
+    h.ss[0].replies = 3;
+    m.refresh();
+    expect(m.needsYou.map(d => d.id)).toEqual([id]);
+  });
+
+  it("a question round is read from the transcript and answered with the picker's keys", async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [user('do it'), agent('One thing first.'), q('Which?', ['A', 'B'], { header: 'Pick' }, Date.now())]);
+    h.screens.set(s.id, '☐ Pick\n\nWhich?\n\n❯ 1. A\n  2. B\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel');
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    expect(m.needsYou[0].kind).toBe('question');
+    expect(m.needsYou[0].preview).toBe('Which?');
+    expect(m.details[id]?.message).toBe('One thing first.');
+    expect(m.details[id]?.earlier.length).toBe(1);
+    expect(await m.answer(id, [[1]])).toBe(true);
+    expect(h.answered[0]?.[1]).toEqual(['2', 'Enter']);
+    expect(m.needsYou).toEqual([]);
+  });
+
+  it('an approval is picked only while the same dialog is on screen', async () => {
+    const h = new FakeHost();
+    const s = h.add('a', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    const dialog = 'Do you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently (esc)';
+    h.screens.set(s.id, dialog);
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    expect(m.details[id]?.prompt).toBeTruthy();
+    expect(m.needsYou[0].kind).toBe('approval');
+    h.screens.set(s.id, '$ ');
+    expect(await m.pick(id, 1)).toBe(false);
+    expect(h.pressed).toEqual([]);
+    expect(m.errors[id]).toBeTruthy();
+    h.screens.set(s.id, dialog);
+    await m.load(id, true);
+    expect(await m.pick(id, 2)).toBe(true);
+    expect(h.pressed[0]?.[1]).toEqual(['Down', 'Enter']);
+  });
+
+  it('a reply that fails stays in For you, with why', async () => {
+    const h = new FakeHost();
+    h.add('turn', 'idle', { unread: true });
+    h.sendFails = true;
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    expect(await m.reply(id, 'go on')).toBe(false);
+    expect(m.errors[id]).toBe('nope');
+    expect(m.needsYou.map(d => d.id)).toEqual([id]);
+    h.sendFails = false;
+    expect(await m.reply(id, 'go on')).toBe(true);
+    expect(m.needsYou).toEqual([]);
+  });
+
+  it('a consent is answered by its id', () => {
+    const h = new FakeHost();
+    const cid = uuid();
+    h.cs = [{ id: cid, title: 't', message: 'm', choices: ['Allow', 'Deny'], denyIndex: 1, deadline: Date.now() + 60_000, askedAt: Date.now() }];
+    const m = model(h);
+    m.refresh();
+    expect(m.choose('c:' + cid, 1)).toBe(true);
+    expect(h.consentAnswers[0]?.[1]).toBe(1);
+  });
+
+  it("detail: the round, the agent's words, the turns before — host notices aren't the user's", () => {
+    const items: TranscriptItem[] = [
+      user('first'), agent('ok'), user('[Delegation notice] something'), user('second'),
+      agent('working on it'), agent('Need a call.'), { id: 'x', kind: { t: 'thinking', text: 'hm' } },
+    ];
+    const d = DecisionInboxModel.detail(items, 'x');
+    expect(d.message).toBe('Need a call.');
+    expect(d.questions).toEqual([]);
+    expect(d.earlier.flatMap(i => i.kind.t === 'userText' ? [i.kind.text] : [])).toEqual(['first', 'second']);
+  });
+
+  it('question keys: single-select digit+Enter; multi-select toggles then Right (and Enter last)', () => {
+    const single = { question: 'a', header: '', multiSelect: false, options: [{ label: 'x', description: '' }, { label: 'y', description: '' }] };
+    const multi = { ...single, question: 'b', multiSelect: true };
+    expect(answerKeys([single, multi], [[1], [1, 0]])).toEqual(['2', 'Enter', '1', '2', 'Right', 'Enter']);
+    expect(answerKeys([multi, single], [[], [0]])).toEqual(['Right', '1', 'Enter']);
+  });
+
+  it("one line: markdown's marks and newlines go", () => {
+    expect(DecisionInboxModel.oneLine('I did it.\n\n- **Headline:** new\n# Next')).toBe('I did it. Headline: new Next');
+  });
+
+  it('another permission box with the same Yes/No is another dialog: nothing pressed', async () => {
+    const h = new FakeHost();
+    const s = h.add('a', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.screens.set(s.id, proceed('ls -la'));
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    const shown = m.details[id]?.prompt;
+    expect(shown).toBeTruthy();
+    expect(shown!.detail).not.toBe('');
+    h.screens.set(s.id, proceed('rm -rf /srv/data'));
+    expect(await m.pick(id, 1)).toBe(false);
+    // The refusal re-reads the screen: read the first box again, then decline
+    // with the other one up.
+    await new Promise(r => setTimeout(r, 0));
+    h.screens.set(s.id, proceed('ls -la'));
+    await m.load(id, true);
+    h.screens.set(s.id, proceed('rm -rf /srv/data'));
+    expect(await m.decline(id)).toBe(false);
+    expect(h.pressed).toEqual([]);
+  });
+
+  it('a trust box without its folder never matches the next one', () => {
+    const p = (detail: string) => ({ kind: 'trust' as const, detail, canAnswerTrust: false, trustKeys: [], loginMethods: [], awaitingCode: false, title: '', options: [], partial: false });
+    expect(DecisionInboxModel.sameDialog(p(''), p(''))).toBe(false);
+    expect(DecisionInboxModel.sameDialog(p('/home/ubuntu/api'), p('/home/ubuntu/api'))).toBe(true);
+    expect(DecisionInboxModel.sameDialog(p('/home/ubuntu/evil'), p('/home/ubuntu/api'))).toBe(false);
+  });
+
+  it("a question round's keys go only to that round, with its picker on screen", async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [user('go'), q('Which?', ['A', 'B'])]);
+    h.screens.set(s.id, 'Which?\n❯ 1. A\n  2. B\nEnter to select');
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    h.screens.set(s.id, proceed('psql prod') + '\nEnter to select');
+    expect(await m.answer(id, [[0]])).toBe(false);
+    h.screens.set(s.id, 'Which?\n❯ 1. A\n  2. B\nEnter to select');
+    const t = h.transcripts.get(s.id)!;
+    t.push(q('Deploy where?', ['A', 'B']));
+    t.splice(1, 1);
+    expect(await m.answer(id, [[0]])).toBe(false);
+    expect(h.answered).toEqual([]);
+  });
+
+  it('dismissing a question hides that question, not the next one in the same turn', async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [user('go'), q('Which?', ['A', 'B'])]);
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    m.dismiss(id);
+    expect(m.needsYou).toEqual([]);
+    await m.load(id, true);
+    expect(m.needsYou).toEqual([]);
+    h.transcripts.get(s.id)![1] = q('And this?', ['C']);
+    await m.load(id, true);
+    expect(m.needsYou.map(d => d.preview)).toEqual(['And this?']);
+  });
+
+  it("a Yes/No question's keys never go into a permission box", async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [user('go'), q('Ship it?', ['Yes', 'No'])]);
+    const picker = 'Ship it?\n\n❯ 1. Yes\n  2. No\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel';
+    h.screens.set(s.id, picker);
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    h.screens.set(s.id, proceed('git push --force origin main'));
+    expect(await m.answer(id, [[0]])).toBe(false);
+    expect(h.answered).toEqual([]);
+    h.screens.set(s.id, picker);
+    expect(await m.answer(id, [[0]])).toBe(true);
+    expect(h.answered[0]?.[1]).toEqual(['1', 'Enter']);
+  });
+
+  it("put away before it was read: the first reading keeps it away, the next question doesn't", async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [user('go'), q('Which?', ['A', 'B'])]);
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    m.dismiss(id);
+    expect(m.needsYou).toEqual([]);
+    await flush();
+    expect(m.details[id]).toBeTruthy();
+    m.refresh();
+    expect(m.needsYou).toEqual([]);
+    h.transcripts.get(s.id)![1] = q('And this?', ['C']);
+    await m.load(id, true);
+    expect(m.needsYou.map(d => d.preview)).toEqual(['And this?']);
+  });
+
+  it("put away before it was read: a question asked after that isn't hidden", async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    m.dismiss(id);
+    h.transcripts.set(s.id, [user('go'), q('Later?', ['Y'], {}, Date.now() + 5000)]);
+    await m.load(id, true);
+    expect(m.needsYou.map(d => d.preview)).toEqual(['Later?']);
+  });
+
+  it("a Yes/No question doesn't match a permission box's rows, even under the picker's footer", () => {
+    const qq = { question: 'Ship?', header: '', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] };
+    const box = 'Do you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently (esc)\nEnter to select';
+    expect(DecisionInboxModel.pickerShows(qq, box)).toBe(false);
+    expect(DecisionInboxModel.pickerShows(qq, 'Ship?\n❯ 1. Yes\n  2. No\nEnter to select')).toBe(true);
+  });
+
+  it('a put-away mark left unread (a relaunch) is read again, and the next ask shows', async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    const store = memoryStore();
+    const id = 's:' + s.id;
+    store.set('decisionInbox.dismissed', { [id]: `~1::0@${(Date.now() - 60_000) / 1000}` });
+    h.transcripts.set(s.id, [user('go'), q('Asked since?', ['Y'], {}, Date.now())]);
+    const m = new DecisionInboxModel(h, store);
+    m.refresh();
+    expect(m.needsYou).toEqual([]);
+    await flush();
+    m.refresh();
+    expect(m.needsYou.map(d => d.preview)).toEqual(['Asked since?']);
+  });
+
+  it("the e2e stub's picker is a question's picker; its permission box a dialog with its command", () => {
+    const qq = { question: 'ace2e pick a color t1', header: 'Color', multiSelect: false, options: [{ label: 'Red', description: 'warm' }, { label: 'Blue', description: 'cool' }] };
+    const picker = ['ace2e-stub reply: hello', '', ' ☐ Color', '', ' ace2e pick a color t1', '', ' ❯ 1. Red', '      warm',
+      '   2. Blue', '      cool', '   3. Type something.', '', ' Enter to select · ↑/↓ to navigate · Esc to cancel'].join('\n');
+    expect(classify(picker, 'claude')).toBeNull();
+    expect(DecisionInboxModel.pickerShows(qq, picker, 'claude')).toBe(true);
+    const box = ['╭──────────────────────────────────────────────────────────╮',
+      '│ Bash command                                             │',
+      '│                                                          │',
+      '│   echo ace2e-ok-1',
+      '│   ace2e permission                                       │',
+      '│                                                          │',
+      '│ Do you want to proceed?                                  │',
+      '│ ❯ 1. Yes                                                 │',
+      '│   2. No, and tell Claude what to do differently (esc)    │',
+      '╰──────────────────────────────────────────────────────────╯'].join('\n');
+    const st = classify(box, 'claude');
+    expect(st?.t).toBe('prompt');
+    if (st?.t !== 'prompt') return;
+    expect(st.p.detail).toContain('ace2e-ok-1');
+    expect(st.p.options.map(o => o.index)).toEqual([1, 2]);
+    expect(keysPicking(st.p, 2)).toEqual(['Down', 'Enter']);
+    expect(DecisionInboxModel.pickerShows(qq, box, 'claude')).toBe(false);
+    const st2 = classify(box.replace('ace2e-ok-1', 'ace2e-ok-2'), 'claude');
+    if (st2?.t === 'prompt') expect(DecisionInboxModel.sameDialog(st2.p, st.p)).toBe(false);
+  });
+
+  it("a rich client reads a server's pending prompt as a consent: its safe choice is the deny", () => {
+    const id = uuid(), ws = uuid();
+    const asked = Date.now() - 30_000, until = Date.now() + 90_000;
+    const [c] = consentsOf({ pendingPrompts: [{ id, profileID: ws, title: 'Install x?', message: 'm', buttons: ['Allow once', "Don't allow"], fallback: 1, askedAt: asked / 1000, deadline: until / 1000 }] } as any, () => false);
+    expect([c.id, c.profileID, c.choices]).toEqual([id, ws, ['Allow once', "Don't allow"]]);
+    expect(c.denyIndex).toBe(1);
+    expect(Math.abs(c.deadline! - until)).toBeLessThan(10);
+    expect(Math.abs(c.askedAt - asked)).toBeLessThan(10);
+    const [old] = consentsOf({ pendingPrompts: [{ id, profileID: '', title: 't', message: 'm', buttons: ['OK'] }] } as any, () => false);
+    expect([old.denyIndex, old.deadline, old.profileID]).toEqual([undefined, undefined, undefined]);
+    const [past] = consentsOf({ pendingPrompts: [{ id, buttons: ['OK'], fallback: 3 }] } as any, () => false);
+    expect(past.denyIndex).toBeUndefined();
+    expect(consentsOf({ pendingPrompts: [{ id, buttons: ['OK'] }] } as any, x => x === id)).toEqual([]);
+  });
+
+  it("a finished turn for someone else — a board task's, a delegate's, an answer to another agent — is Done", async () => {
+    const h = new FakeHost();
+    const mine = h.add('mine', 'idle', { unread: true });
+    h.transcripts.set(mine.id, [user('fix it'), agent('Fixed.')]);
+    const review = h.add('bromure · Commits', 'idle', { unread: true });
+    h.ts = [task({ sessionID: review.id, branchSlug: 'commits' })];
+    h.add('delegate', 'idle', { unread: true }, s => { s.delegationID = uuid(); });
+    const peer = h.add('Code reviewer', 'asleep', { unread: true });
+    h.transcripts.set(peer.id, [user('You review diffs.'), agent('Ready.'),
+      user('[Delegation notice] @macdev2 asks you (request 909fac60): review this'), agent('LGTM.')]);
+    const m = model(h);
+    m.refresh();
+    expect(new Set(m.needsYou.map(d => d.subject))).toEqual(new Set(['mine', 'Code reviewer']));
+    expect(new Set(m.done.map(d => d.subject))).toEqual(new Set(['bromure · Commits', 'delegate']));
+    for (const d of [...m.needsYou]) await m.load(d.id, true);
+    expect(m.needsYou.map(d => d.subject)).toEqual(['mine']);
+    expect(new Set(m.done.map(d => d.subject))).toEqual(new Set(['bromure · Commits', 'delegate', 'Code reviewer']));
+  });
+
+  it('a finished turn waits in the inbox for a day, then Done keeps it a week, its dot on', () => {
+    const h = new FakeHost();
+    h.add('an hour ago', 'idle', { unread: true, ago: 3600 });
+    h.add('two days ago', 'asleep', { unread: true, ago: 2 * 86400 });
+    h.add('read, yesterday', 'idle', { ago: 30 * 3600 });
+    h.add('ten days ago', 'asleep', { unread: true, ago: 10 * 86400 });
+    h.add('quota', 'needsYou', { ago: 3 * 86400 }, s => { s.providerError = 'quota'; });
+    const m = model(h);
+    m.refresh();
+    expect(m.needsYou.map(d => d.subject)).toEqual(['quota', 'an hour ago']);
+    expect([m.askCount, m.freshCount]).toEqual([1, 1]);
+    expect(m.done.map(d => d.subject)).toEqual(['read, yesterday', 'two days ago']);
+    expect(m.done.map(d => d.unread)).toEqual([false, true]);
+    m.refresh(Date.now() + 86400_000);
+    expect(m.needsYou.map(d => d.subject)).toEqual(['quota']);
+    expect(m.done[0]?.subject).toBe('an hour ago');
+  });
+
+  it("a notice typed after the user's own finished turn, not answered yet, leaves it theirs; a Done card's session too", async () => {
+    const h = new FakeHost();
+    const mine = h.add('mine', 'idle', { unread: true });
+    h.transcripts.set(mine.id, [user('fix it'), agent('Fixed.'), user('[Delegation notice] @peer says: thanks')]);
+    const card = h.add('card done', 'idle', { unread: true });
+    h.ts = [task({ stage: 'done', sessionID: card.id })];
+    const m = model(h);
+    m.refresh();
+    for (const d of [...m.needsYou]) await m.load(d.id, true);
+    expect(new Set(m.needsYou.map(d => d.subject))).toEqual(new Set(['mine', 'card done']));
+  });
+
+  it('a message names its session by its @nickname when it has one', () => {
+    const h = new FakeHost();
+    h.add('Code reviewer', 'idle', { unread: true }, s => { s.nickname = 'stickler'; });
+    h.add('plain', 'idle', { unread: true });
+    const m = model(h);
+    m.refresh();
+    const by = new Map(m.needsYou.map(d => [d.subject, d]));
+    const name = (t: string) => (t === 'claude' ? 'Claude Code' : t);
+    expect(sender(by.get('Code reviewer')!, name)).toBe('@stickler');
+    expect(by.get('plain')!.nickname).toBeUndefined();
+    expect(sender(by.get('plain')!, name)).toBe('Claude Code');
+  });
+});
+
+describe('session send follow-up', () => {
+  it('pending, then delivered; an unknown op says the host lost track', async () => {
+    let t = 0;
+    const replies = [{ status: 202, json: { delivery: 'pending', op: 'o1' } }, { status: 200, json: { delivery: 'pending' } }, { status: 200, json: { delivery: 'typed' } }];
+    const r = await followSessionSend('hi', async () => replies.shift()!, async s => { t += s; }, () => t);
+    expect(r).toEqual({ t: 'delivered', how: 'typed' });
+    const lost = await followSessionSend('hi', async a => a === 'send' ? { status: 202, json: { delivery: 'pending', op: 'o' } } : { status: 200, json: { error: 'unknown send' } }, async s => { t += s; }, () => t);
+    expect(lost.t).toBe('unknown');
+    const never = await followSessionSend('hi', async () => null);
+    expect(never.t).toBe('unknown');
+  });
+});
