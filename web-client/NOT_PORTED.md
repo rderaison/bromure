@@ -378,8 +378,8 @@ New workspace via `POST /profiles` (drafted from the host's template).
   and opens its page here; providers needing a localhost OAuth callback can't
   finish from the web (device-code flows work). Agent model menus and the Fusion
   judge list curated ids only (live `/v1/models` needs server-held keys; use
-  "Custom id…"). "Test Connection" for a custom server runs from the client
-  (a host-only or CORS-less server fails here). On-device catalog = bundled
+  "Custom id…"). "Test Connection" for a custom server runs on the host
+  (`POST /models/probe-server`), as in the macOS fat client. On-device catalog = bundled
   baseline + server-reported models. Model menus are flattened (no submenus).
 - **Squelch**: savings come from the host's ledger (`GET /squelch`) — the
   macOS fat client shows the client's (empty) ledger.
@@ -393,3 +393,14 @@ New workspace via `POST /profiles` (drafted from the host's template).
   host's override prompt adds one while the editor is open.
 - **Prompt Injection / PII**: no model-download confirmation/progress; the
   host downloads the detector model when needed.
+- **Base image** (Workspaces › Base Image… window, the launch-time "New
+  recommended packages" alert with Skip Permanently, and the "A new base image
+  is ready" workspace chooser) manages the base image of the Mac the app runs
+  on, at its own launch; the server does that for itself and has no remote
+  route for it (the macOS fat client doesn't offer it either).
+- **Browser off**: the pane switch and captions are ported; the browser-pane
+  placeholder ("The web browser is turned off for this workspace.") has no web
+  counterpart, since the web client has no per-workspace browser pane (see
+  "Local browser pane VM").
+- **Localization**: the client is English only, so translated strings (e.g.
+  the formal German of the remote sign-in sheet) don't apply.
