@@ -31,6 +31,26 @@ In Claude Code's configuration the first four appear as `browser`, `automations`
 
 > **Tip:** Don't give one of your own servers the same name as a built-in one (`browser`, `automations`, `infrastructure`, `delegation`): yours replaces the built-in entry in the agent's configuration.
 
+## Connect to Sysops (macOS research build)
+
+Choose **Workspaces → Connect to Sysops…**. Select a **dedicated local VM** with Claude Code configured, enter the HTTPS console URL and sign in through your browser. The Mac must trust the console certificate. Use the lab's own CA for a private deployment. The console needs the Sysops direct operations feature and an administrator must enable the groups and operations you need.
+
+If more than one group is available, choose one for inventory and new jobs. With a single group AC selects it automatically. Sysops controls access to job history and cancellation.
+
+The Mac connects through the built-in `infrastructure` server. Leave that server name free. The login belongs to the selected VM. **Every process with access to its infrastructure socket can use the grant**, including other agent sessions in that VM. The OAuth tokens stay in the Mac app's memory. A VM restart or Memory Saver shutdown does not disconnect the Mac app.
+
+Try a read-only question first:
+
+> Which groups and operations can I use? In my lab group, count Debian and Ubuntu hosts with a local account named renaud. Use a check job. Make no changes.
+
+Claude can use `fleet_access` to see scope and `fleet_hosts` for filtered inventory. A single `fleet_run` submits a job using a group, a selector and optional conditions. Each host evaluates its own conditions before doing any work. Inventory matches alone don't establish that the account exists. Ask for the job ID and final counts. `fleet_job` returns a summary, `fleet_job_hosts` pages through details, and `fleet_jobs` looks up recent submissions. After a timeout check recent jobs before retrying. Use `fleet_job_cancel` to stop pending work. Completed operations are not rolled back.
+
+An example change request, **only for a disposable lab where upgrades are intended**:
+
+> In my lab group, apply pending non-kernel package updates to Debian and Ubuntu hosts with a local account named renaud. Don't reboot. Return the job ID and summarize failures.
+
+There is no per-job signing dialog in AC. Sysops enforces the current group and operation grants. To disconnect, reopen **Connect to Sysops…**, choose the VM and click **Disconnect**. This ends local access and requests token revocation. Disconnecting or quitting AC does not cancel jobs. Quit clears local tokens. You can also revoke the connection in Sysops.
+
 ## Adding a server
 
 Click **Add server** to add a row. New servers use **HTTP** and are enabled. Each row has:

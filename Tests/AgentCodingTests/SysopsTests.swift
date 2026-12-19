@@ -1,0 +1,137 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+private final class SysopsFixture: URLProtocol, @unchecked Sendable {
+    static let lock = NSLock()
+    nonisolated(unsafe) static var posts: [String] = []
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        var body = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let n = stream.read(&buf, maxLength: buf.count)
+                if n <= 0 { break }
+                body.append(contentsOf: buf.prefix(n))
+            }
+        }
+        let base = "https://lab.invalid"
+        var obj: [String: Any] = [:]
+        var status = 200
+        switch url.path {
+        case "/.well-known/oauth-authorization-server":
+            obj = ["authorization_endpoint": base + "/oauth/authorize",
+                   "registration_endpoint": base + "/oauth/register",
+                   "token_endpoint": base + "/oauth/token"]
+        case "/oauth/register":
+            obj = ["client_id": "lab-client"]
+        case "/oauth/token":
+            obj = ["access_token": "fixture-access", "refresh_token": "rotated", "expires_in": 3600]
+            Self.lock.withLock { Self.posts.append("token") }
+        case "/mcp":
+            guard request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-access",
+                  let msg = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let method = msg["method"] as? String else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            var result: [String: Any] = [:]
+            switch method {
+            case "initialize": result = ["protocolVersion": "2025-06-18"]
+            case "notifications/initialized": status = 202
+            case "tools/list":
+                let names = ["fleet_hosts", "fleet_run", "fleet_job", "fleet_job_hosts",
+                             "fleet_job_cancel", "fleet_jobs", "fleet_access", "fleet_unexpected"]
+                result = ["tools": names.map { ["name": $0] }]
+            case "tools/call":
+                let params = msg["params"] as! [String: Any]
+                let args = params["arguments"] as! [String: Any]
+                let name = params["name"] as! String
+                Self.lock.withLock { Self.posts.append(name) }
+                var text = "ok"
+                if name == "fleet_access" {
+                    text = #"{"enabled":true,"groups":[{"name":"lab","hosts":100000,"operations":["check"]}]}"#
+                }
+                if name == "fleet_run" {
+                    #expect(args["group"] as? String == "lab")
+                    #expect(args["selector"] as? String == "os:linux")
+                    #expect(args["where"] as? [[String: String]] == [["local_user": "renaud"]])
+                    text = #"{"job_id":"j1","matched":100000}"#
+                }
+                if args["cursor"] as? String == "large" { text = String(repeating: "a", count: 530000) }
+                result = ["content": [["type": "text", "text": text]], "structuredContent": ["duplicate": true]]
+            default: status = 400
+            }
+            obj = ["jsonrpc": "2.0", "id": msg["id"] ?? NSNull(), "result": result]
+        default: status = 404
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if status != 202 { client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: obj)) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+struct SysopsTests {
+    @Test func addresses() throws {
+        for url in ["http://lab.invalid", "https://user@lab.invalid", "https://lab.invalid/proxy",
+                    "https://lab.invalid?key=test", "https://lab.invalid#test", "https://lab.invalid:0"] {
+            #expect(throws: SysopsLink.Failure.self) { try SysopsLink.endpoint(for: url) }
+        }
+        #expect(try SysopsLink.endpoint(for: " https://lab.invalid:8443/ ").absoluteString == "https://lab.invalid:8443/mcp")
+    }
+
+    @Test func browserAndVM() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SysopsFixture.self]
+        let session = URLSession(configuration: config)
+        let endpoint = try SysopsLink.endpoint(for: "https://lab.invalid")
+        let broker = MCPOAuthBroker(session: session, fleetResource: endpoint) { url in
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+            func value(_ key: String) -> String { items.first { $0.name == key }?.value ?? "" }
+            #expect(value("scope") == "fleet")
+            #expect(value("resource") == endpoint.absoluteString)
+            #expect(value("code_challenge_method") == "S256")
+            let callback = URL(string: value("redirect_uri") + "?code=fixture&state=" + value("state"))!
+            URLSession.shared.dataTask(with: callback).resume()
+            return true
+        }
+        let grant = try await broker.authorizeServer(url: endpoint.absoluteString)
+        let state = MCPOAuthState(clientID: grant.clientID, authorizationEndpoint: grant.authorizationEndpoint,
+                                 tokenEndpoint: grant.tokenEndpoint, accessToken: grant.accessToken,
+                                 refreshToken: grant.refreshToken, expiresAt: .distantPast)
+        let link = SysopsLink(endpoint: endpoint, state: state, session: session)
+        try await link.loadTools()
+        #expect(link.tools.count == 7)
+        let id = UUID()
+        SysopsLink.connections[id] = link
+        defer { SysopsLink.connections[id] = nil }
+        let vm = KubeMCPServer(profileID: id, store: { nil }, engine: { nil })
+        let other = KubeMCPServer(profileID: UUID(), store: { nil }, engine: { nil })
+        let list = #"{"id":1,"method":"tools/list"}"#
+        let catalog = await vm.handle(line: list, branch: nil) ?? ""
+        #expect(catalog.contains("fleet_run"))
+        #expect(!catalog.contains("fleet_unexpected"))
+        #expect(!(await other.handle(line: list, branch: nil) ?? "").contains("fleet_run"))
+        let run = #"{"id":2,"method":"tools/call","params":{"name":"fleet_run","arguments":{"selector":"os:linux","operation":"check","where":[{"local_user":"renaud"}]}}}"#
+        #expect(await other.handle(line: run, branch: nil)?.contains("disconnected") == true)
+        let result = await vm.handle(line: run, branch: nil) ?? ""
+        #expect(result.contains("100000"))
+        #expect(!result.contains("duplicate"))
+        #expect(!result.contains("fixture-access"))
+        #expect(SysopsFixture.lock.withLock { SysopsFixture.posts } == ["token", "token", "fleet_access", "fleet_run"])
+        await #expect(throws: SysopsLink.Failure.self) { try await link.call("fleet_hosts", ["cursor": "large"]) }
+        await #expect(throws: SysopsLink.Failure.self) { try await link.call("fleet_run", ["group": "other"]) }
+        link.disconnect()
+        await #expect(throws: SysopsLink.Failure.self) { try await link.call("fleet_access", [:]) }
+    }
+}

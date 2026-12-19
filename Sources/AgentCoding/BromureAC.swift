@@ -1069,6 +1069,12 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
                                     keyEquivalent: "n")
     newSessionItem.target = delegate
     wsMenu.addItem(newSessionItem)
+    if !ClientOnlyMode.isOn {
+        let sysops = NSMenuItem(title: L("Connect to Sysops…"),
+                                action: #selector(ACAppDelegate.connectSysops(_:)), keyEquivalent: "")
+        sysops.target = delegate
+        wsMenu.addItem(sysops)
+    }
     // Rooms: sessions grouped, side by side, with their own Switchboard.
     let newRoomItem = NSMenuItem(title: L("New Room…"),
                                  action: #selector(ACAppDelegate.newRoomAction(_:)),
@@ -1538,6 +1544,7 @@ final class RunningSession {
 @MainActor
 final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     let imageManager: UbuntuImageManager
+    var sysopsWindow: NSWindow?
     let store = ProfileStore()
     var profiles: [Profile] = [] {
         didSet {
@@ -9131,6 +9138,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func windowWillClose(_ notification: Notification) {
         guard let win = notification.object as? NSWindow else { return }
+        if win === sysopsWindow {
+            sysopsWindow = nil
+            return
+        }
         // Fat-client mirror window: drop the retained window + stop its poller.
         if let rw = win as? RemoteHostWindow {
             remoteHostWindows[rw.controller.host.id] = nil
