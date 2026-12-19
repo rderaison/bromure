@@ -948,10 +948,24 @@ final class CodingTaskStore {
     /// `addAttachment` / `removeAttachment` (whose bytes are on disk) — an
     /// editor's copy saved later, or a client's doc, never drops or forges
     /// them.
+    /// A card whose start is being checked keeps the workspace the start
+    /// captured, its assignee and its start mark: a save then (an editor's
+    /// snapshot, a client's document) moved it to another session's
+    /// workspace while its worktree went on starting in the first (Finding
+    /// CWE-362, "Final attachment assignment can redirect a card while its
+    /// original worktree is starting" -- the same as through `/assign`).
+    nonisolated static func keepStart(of old: CodingTask, in new: inout CodingTask) {
+        guard old.isStarting else { return }
+        new.profileID = old.profileID
+        new.assignment = old.assignment
+        new.startingAt = old.startingAt
+    }
+
     func upsert(_ task: CodingTask) {
         if let i = tasks.firstIndex(where: { $0.id == task.id }) {
             var t = task
             t.attachments = tasks[i].attachments
+            Self.keepStart(of: tasks[i], in: &t)
             Self.settleComments(before: tasks[i], after: &t)
             if !Self.sameContent(tasks[i], t) { t.updatedAt = Date() }
             tasks[i] = t

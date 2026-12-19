@@ -104,6 +104,32 @@ struct TaskAssignWhileStartingTests {
         #expect(dispatcher.assign(t.id, to: TaskAssignment(kind: .session, id: worker.id, label: "@hot")))
     }
 
+    @Test("a save while a start is being checked keeps its workspace, assignee and start; edits go through")
+    func saveWhileStarting() throws {
+        let (host, _, worker, t) = setup()
+        let store = host.codingTaskStore
+        store.mutate(t.id) { $0.startingAt = Date() }
+        let started = try #require(store.task(t.id))
+        // The editor's snapshot, retargeted at the session.
+        var draft = t
+        draft.title = "Fix the login redirect (edited)"
+        draft.assignment = TaskAssignment(kind: .session, id: worker.id, label: "@hot")
+        draft.profileID = worker.profileID
+        draft.startingAt = nil
+        store.upsert(draft)
+        let after = try #require(store.task(t.id))
+        #expect(after.title == "Fix the login redirect (edited)")
+        #expect(after.profileID == t.profileID)
+        #expect(after.assignment == nil)
+        #expect(after.startingAt == started.startingAt)
+
+        // Nothing starting: the save takes them all.
+        store.mutate(t.id) { $0.startingAt = nil }
+        store.upsert(draft)
+        #expect(store.task(t.id)?.profileID == worker.profileID)
+        #expect(store.task(t.id)?.assignment == draft.assignment)
+    }
+
     @Test("waiting to start: Backlog or Planning, no start being checked")
     func waitingToStart() {
         var t = CodingTask(title: "x", profileID: UUID())
