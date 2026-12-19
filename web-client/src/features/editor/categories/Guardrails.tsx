@@ -17,6 +17,8 @@ import {
   MODES, configuredRefs, credentialHosts, credentialTitle, getApproval, manualUsable, modeSlot, refSymbol, setApproval, uuid,
   type CredRef,
 } from './CredentialsModel';
+import { AlertSheet } from '../EditorWindow';
+import { applyShipReclaim, applyShipSwitch, newReclaimToken } from './shipSwitch';
 import './Credentials.css';
 
 function Setting({ caption, info, children }: { caption: string; info: string; children: React.ReactNode }) {
@@ -61,6 +63,17 @@ export function GuardrailsPane() {
   const tellDefault = String(val(doc, 'networkPolicy')).trim() !== '';
   const certs = (g.trustedCertificates ?? []) as Doc[];
 
+  // Allow /ship and /steward. Turning it back on in a workspace an earlier
+  // build switched off in Claude Code's own settings asks whether to undo
+  // that too (claudeShipLegacyOff decodes to claudeShipDisabled when absent).
+  const shipOff = val<boolean>(doc, 'claudeShipDisabled');
+  const shipLegacyOff = (doc.claudeShipLegacyOff as boolean | undefined) ?? shipOff;
+  const [askShipReclaim, setAskShipReclaim] = React.useState(false);
+  const setShip = (on: boolean) => {
+    if (on && shipOff && shipLegacyOff) setAskShipReclaim(true);
+    update(d => applyShipSwitch(d, on));
+  };
+
   // Strict mode binds every credential to its hosts: can't save until each has one.
   React.useEffect(() => {
     setInvalid('guardrails.strict', strict && unbound.length ? 'Give every custom credential a host filter (strict mode).' : null);
@@ -99,6 +112,10 @@ export function GuardrailsPane() {
                  info="When the firewall or the sandbox blocks something an agent tried, the agent is told what was blocked and why, and to ask you rather than retry or find another way round. Without it, an agent sees only a failed connection or “permission denied” and may keep trying. Claude Code reads it right after the command that hit the block; other agents get it when their turn ends. Until you choose, it's on while the workspace uses an OpenShell policy.">
           <Toggle checked={(doc.tellAgentOnDeny as boolean | undefined) ?? tellDefault} onChange={v => set('tellAgentOnDeny', v)}>Tell the agent when policy blocks it</Toggle>
         </Setting>
+        <Setting caption="Claude Code commits, pushes, opens a pull request and keeps fixing it until you merge."
+                 info="Claude Code's /ship commits your work, pushes it, opens a pull request on GitHub and reviews it, then watches it: it fixes failing checks, conflicts and review comments and pushes again until you merge. /steward starts the watch on a pull request already open. It pushes with this workspace's GitHub token, under your name. While a watch runs, the session says “Watching PR #…” and your Mac stays awake; right-click the session to stop it. Turn this off and both commands are gone from Claude Code here. Takes effect the next time this workspace starts.">
+          <Toggle checked={!shipOff} onChange={setShip}>Allow /ship and /steward</Toggle>
+        </Setting>
         <Setting caption="Flags a session that behaves suspiciously; Quarantine also cuts its network and pauses it."
                  info="Watches the session as a whole from outside the VM — bursts of blocked requests, credentials that don't belong, tampering, new destinations once the session has settled, and outbound volume far above its own baseline (counted at the network switch, independently of the proxy). Past a threshold within a minute it records a detection finding; in Quarantine it also cuts the VM's network and pauses it in milliseconds, then asks you. Applies live.">
           <span className="ed-body">Agent watchdog</span>
@@ -135,7 +152,7 @@ export function GuardrailsPane() {
             return (
               <div key={c.id} className="edg-certrow">
                 <Field value={c.host ?? ''} onChange={v => setC('host', v)} placeholder="internal.example.com" style={{ width: 180, flex: 'none' }} />
-                <Field mono value={c.sha256 ?? ''} onChange={v => setC('sha256', v)} placeholder="SHA-256 fingerprint" />
+                <Field mono className="edg-fp" value={c.sha256 ?? ''} onChange={v => setC('sha256', v)} placeholder="SHA-256 fingerprint" />
                 {(!normHost(c.host ?? '') || !normFingerprint(c.sha256 ?? '')) &&
                   <span title="Needs a hostname and a 64-character SHA-256 fingerprint; ignored until then."><SF name="exclamationmark.triangle.fill" size={13} color="var(--orange)" /></span>}
                 <button className="edc-iconbtn" title="Remove" onClick={() => update(d => {
@@ -149,6 +166,18 @@ export function GuardrailsPane() {
           <div><Button icon="plus" className="edg-addcert" onClick={() => setG('trustedCertificates', [...certs, { id: uuid(), host: '', sha256: '' }])}>Add certificate</Button></div>
         </div>
       </div>
+      {askShipReclaim && (
+        <AlertSheet onDone={() => setAskShipReclaim(false)} spec={{
+          title: 'Turn /ship and /steward back on in Claude Code too?',
+          message: 'An earlier version of Bromure turned them off in this workspace\'s Claude Code settings, the same way you can turn a skill off yourself, so Bromure can\'t tell which it was. Turn them back on only if you didn\'t turn them off yourself.',
+          buttons: [
+            // The safe answer first (the default).
+            { label: 'Leave Claude Code\'s Settings', action: () => update(d => { d.claudeShipLegacyOff = false; }) },
+            { label: 'Turn Them Back On', prominent: false, action: () => update(d => applyShipReclaim(d, newReclaimToken())) },
+            { label: 'Cancel', cancel: true },
+          ],
+        }} />
+      )}
     </div>
   );
 }
