@@ -24,6 +24,13 @@ const ALLOWED_KEYS = new Set([
 
 const GONE = 'The connection to that Mac is gone.';
 
+/** A session's tab index, only when it's a plain non-negative integer: it
+ *  goes into guest shell commands (the Mac decodes it as an Int). */
+export function tabIndex(s: AgentSession): number | null {
+  const w = s.windowIndex as unknown;
+  return typeof w === 'number' && Number.isInteger(w) && w >= 0 ? w : null;
+}
+
 /** Parsed once per change (size + last 4 KB), for the last 12 sessions. */
 class ParsedTranscriptMemo {
   private cache = new Map<string, { key: string; items: TranscriptItem[] }>();
@@ -93,19 +100,21 @@ export class RemoteInboxHost implements DecisionInboxHost {
   }
 
   private target(s: AgentSession): PaneTarget | null {
-    if (s.windowIndex == null) return null;
+    const w = tabIndex(s);
+    if (w == null) return null;
     const machine = buildListModel(this.st).machineIDs.has(s.profileID);
     const display = (s.launchDisplay as string | undefined) ?? undefined;
     const alt = machine && s.windowID && display && s.title && s.title !== display ? s.title : undefined;
-    return paneTargetChat({ window: s.windowIndex, windowID: s.windowID, display, alsoDisplay: alt });
+    return paneTargetChat({ window: w, windowID: s.windowID, display, alsoDisplay: alt });
   }
 
   /** The last lines on its screen (null: no live tab, or unreadable). */
   async screen(s: AgentSession, lines = 40): Promise<string | null> {
-    if (s.windowIndex == null || hasEnded(s)) return null;
+    const w = tabIndex(s);
+    if (w == null || hasEnded(s)) return null;
     try {
       const out = await this.exec(s)(
-        `tmux capture-pane -p -J -t bromure:${s.windowIndex} 2>/dev/null `
+        `tmux capture-pane -p -J -t bromure:${w} 2>/dev/null `
         + "| awk 'NF{n=NR} {l[NR]=$0} END{for(i=1;i<=n;i++)print l[i]}' | tail -n " + lines, 10);
       return out.replace(/^\n+|\n+$/g, '');
     } catch { return null; }
@@ -127,7 +136,7 @@ export class RemoteInboxHost implements DecisionInboxHost {
 
   async pressKeys(s: AgentSession, keys: string[]): Promise<void> {
     const t = this.target(s);
-    if (s.windowIndex == null || hasEnded(s) || !t) throw new InboxError('That session has no live tab to type into.');
+    if (tabIndex(s) == null || hasEnded(s) || !t) throw new InboxError('That session has no live tab to type into.');
     if (!keys.length || keys.length > 12 || !keys.every(k => ALLOWED_KEYS.has(k))) {
       throw new InboxError('Keys must be 1–12 of: ' + [...ALLOWED_KEYS].sort().join(' '));
     }
@@ -140,7 +149,7 @@ export class RemoteInboxHost implements DecisionInboxHost {
   }
 
   async answerQuestions(s: AgentSession, keys: string[]): Promise<void> {
-    const w = s.windowIndex;
+    const w = tabIndex(s);
     if (w == null || hasEnded(s)) throw new InboxError('That session has no live tab to answer in.');
     if (!keys.length || keys.length > 64 || !keys.every(k => ALLOWED_KEYS.has(k))) throw new InboxError('Not an answer.');
     let shown = '';

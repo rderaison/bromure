@@ -3,7 +3,7 @@ import {
   DecisionInboxModel, answerKeys, memoryStore, sender, type DecisionConsent, type DecisionInboxHost, type SessionBucket,
 } from '../src/features/inbox/model';
 import { classify, keysPicking } from '../src/features/inbox/screen';
-import { consentsOf, followSessionSend } from '../src/features/inbox/host';
+import { RemoteInboxHost, consentsOf, followSessionSend, tabIndex } from '../src/features/inbox/host';
 import type { AgentSession } from '../src/core/remote/types';
 import type { CodingTask } from '../src/features/boards/model';
 import type { TranscriptItem, TranscriptQuestion } from '../src/features/stage/transcript/types';
@@ -468,5 +468,33 @@ describe('session send follow-up', () => {
     expect(lost.t).toBe('unknown');
     const never = await followSessionSend('hi', async () => null);
     expect(never.t).toBe('unknown');
+  });
+});
+
+describe('remote inbox host: what reaches the guest shell', () => {
+  const fake = (windowIndex: unknown) => {
+    const cmds: string[] = [];
+    const host: any = { state: { agentSessions: [], workspaces: [] }, guestExec: async (_: string, c: string) => { cmds.push(c); return 'BROMURE_PICKER'; } };
+    const s = { id: 's', profileID: 'p', tool: 'claude', title: 't', windowIndex } as any;
+    return { h: new RemoteInboxHost(host, { openChat() {}, openTask() {} }), s, cmds };
+  };
+  it('a tab index that is not a plain integer never reaches a command', async () => {
+    for (const bad of ['1; rm -rf ~', '0', 1.5, -1, null]) {
+      expect(tabIndex({ windowIndex: bad } as any)).toBeNull();
+      const { h, s, cmds } = fake(bad);
+      expect(await h.screen(s)).toBeNull();
+      await expect(h.pressKeys(s, ['Enter'])).rejects.toThrow();
+      await expect(h.answerQuestions(s, ['1', 'Enter'])).rejects.toThrow();
+      expect(cmds).toEqual([]);
+    }
+    expect(tabIndex({ windowIndex: 3 } as any)).toBe(3);
+  });
+  it('only allowed keys are pressed, behind the guard', async () => {
+    const { h, s, cmds } = fake(2);
+    await expect(h.pressKeys(s, ['Enter', 'x; reboot'])).rejects.toThrow();
+    await expect(h.pressKeys(s, Array(13).fill('Down'))).rejects.toThrow();
+    expect(cmds).toEqual([]);
+    await h.pressKeys(s, ['Down', 'Enter']);
+    expect(cmds[0]).toMatch(/if _bg; then tmux send-keys -t "\$_bt" Down && sleep 0\.15 && tmux send-keys -t "\$_bt" Enter; fi$/);
   });
 });
