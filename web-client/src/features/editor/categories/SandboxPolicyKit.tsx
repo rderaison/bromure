@@ -126,8 +126,8 @@ export function GBox({ icon, title, children, style }: { icon: string; title: Re
         const er = e.getBoundingClientRect();
         if (er.width) right = Math.max(right, er.right);
       });
-      // The right padding carries WRAP_SLACK: CoreText sets a line ~1pt wider than
-      // Chromium, so text that just fits here wraps on the Mac.
+      // WRAP_SLACK (0 for now) would trim the hug for the ~1pt CoreText sets a
+      // line wider than Chromium; measured, no box needed it.
       const w = Math.ceil(right - r.left + parseFloat(cs.paddingRight) - WRAP_SLACK);
       if (w < r.width) box.style.width = `${w}px`;
     };

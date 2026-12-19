@@ -105,7 +105,7 @@ export function Stepper({ value, onChange, min, max, step = 1, disabled }: {
   );
 }
 
-/** Slider(value:in:) — the macOS 26 track + round knob. */
+/** Slider(value:in:) — the macOS 26 track and its 20×16 capsule knob. */
 export function Slider({ value, onChange, min, max, step = 0.01, style }: {
   value: number; onChange: (v: number) => void; min: number; max: number; step?: number; style?: React.CSSProperties;
 }) {
