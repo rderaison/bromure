@@ -840,18 +840,18 @@ final class TaskDispatcher {
     /// Only a task handed out -- In Progress, or being handed over -- has
     /// an assignee to take it from: anything else is refused with the
     /// reason (nil = taken back).
+    ///
+    /// `run` is the run the user confirmed taking back (its `branchSlug`,
+    /// new at every hand-over), read when the confirmation opened: taken
+    /// back and handed to someone else meanwhile, the task is refused, never
+    /// the new assignee's run cancelled (Finding CWE-367). nil (an older
+    /// client) takes back whatever run is on the card.
     @discardableResult
-    func recall(_ taskID: UUID) -> String? {
+    func recall(_ taskID: UUID, run: String? = nil) -> String? {
         guard let delegate, let task = delegate.codingTaskStore.task(taskID) else {
             return NSLocalizedString("No such task.", comment: "task stop refused")
         }
-        guard task.stage == .inProgress else { return CodingTaskEngine.stopRefusal(task.stage) }
-        // A task run in its own worktree has no assignee to take it from:
-        // Stop & Return to Backlog puts its session away.
-        guard task.delegationID != nil || (task.assignment.map { $0.kind != .worktree } ?? false) else {
-            return NSLocalizedString("The task isn't assigned to a session or a room: use Stop & Return to Backlog.",
-                                     comment: "task take-back refused")
-        }
+        if let why = Self.recallRefusal(task, run: run) { return why }
         if let did = task.delegationID {
             Task {
                 try? await delegate.delegationEngine.cancel(
@@ -863,6 +863,26 @@ final class TaskDispatcher {
         BACDebug.log("tasks", "“\(task.title)”: taken back from \(task.assignment?.label ?? "its assignee")")
         return nil
     }
+
+    /// Why `task` can't be taken back from the run `run` (nil: any run),
+    /// or nil when it can.
+    nonisolated static func recallRefusal(_ task: CodingTask, run: String?) -> String? {
+        guard task.stage == .inProgress else { return CodingTaskEngine.stopRefusal(task.stage) }
+        // A task run in its own worktree has no assignee to take it from:
+        // Stop & Return to Backlog puts its session away.
+        guard task.delegationID != nil || (task.assignment.map { $0.kind != .worktree } ?? false) else {
+            return NSLocalizedString("The task isn't assigned to a session or a room: use Stop & Return to Backlog.",
+                                     comment: "task take-back refused")
+        }
+        // Another run since the user confirmed (taken back and handed out
+        // again, here or from another client): it's for them to look again.
+        if let run, task.branchSlug != run { return recallRunChanged }
+        return nil
+    }
+
+    nonisolated static let recallRunChanged = NSLocalizedString(
+        "The task was handed to someone else since you confirmed: look at its card again before cancelling it.",
+        comment: "task take-back refused: another run since the confirmation")
 
     /// The card a take-back leaves: in the Backlog, unassigned, nothing of
     /// the assignee's run left on it, marked Interrupted (from whom).

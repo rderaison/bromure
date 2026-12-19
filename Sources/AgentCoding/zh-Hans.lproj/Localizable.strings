@@ -4605,3 +4605,4 @@
 "Interrupted — taken back from %@" = "已中断 — 已从 %@ 收回";
 "Assign it to someone else, or start it" = "分配给其他人，或直接开始";
 "The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "该任务未分配给会话或房间：请使用“停止并退回待办”。";
+"The task was handed to someone else since you confirmed: look at its card again before cancelling it." = "在你确认之后，该任务已交给其他人：取消之前请再看一下它的卡片。";

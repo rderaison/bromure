@@ -68,6 +68,33 @@ struct TaskCancelAssignedTests {
         #expect(s.task(t.id)?.interruptedAt == nil && s.task(t.id)?.interruptedFrom == nil)
     }
 
+    @Test("a take-back confirmed for one run never cancels the next assignee's (CWE-367)")
+    func staleRun() throws {
+        let (s, url) = store()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let a = handedOut(s)
+        let runA = try #require(a.branchSlug)
+        #expect(TaskDispatcher.recallRefusal(a, run: runA) == nil)
+        #expect(TaskDispatcher.recallRefusal(a, run: nil) == nil)   // an older client
+        // Taken back from another client and handed to B while A's dialog was up.
+        s.mutate(a.id) { TaskDispatcher.takeBack(&$0) }
+        s.mutate(a.id) {
+            $0.stage = .inProgress
+            $0.branchSlug = "fix-the-login-redirect-261219-0102"
+            $0.assignment = TaskAssignment(kind: .session, id: UUID(), label: "@right-one")
+            $0.delegationID = nil   // still being handed over
+        }
+        let b = try #require(s.task(a.id))
+        #expect(TaskDispatcher.recallRefusal(b, run: runA) == TaskDispatcher.recallRunChanged)
+        #expect(TaskDispatcher.recallRefusal(b, run: b.branchSlug) == nil)
+        // Back in the Backlog meanwhile: refused as before, whatever the run.
+        s.mutate(a.id) { TaskDispatcher.takeBack(&$0) }
+        #expect(TaskDispatcher.recallRefusal(try #require(s.task(a.id)), run: runA) != nil)
+        // A worktree run is still refused.
+        s.mutate(a.id) { $0.stage = .inProgress; $0.assignment = .newAgent; $0.branchSlug = runA }
+        #expect(TaskDispatcher.recallRefusal(try #require(s.task(a.id)), run: runA) != nil)
+    }
+
     @Test("the assignee is told to stop and to disregard its work")
     func reason() {
         let r = TaskDispatcher.takenBackReason
@@ -81,13 +108,18 @@ struct TaskCancelAssignedTests {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         func src(_ f: String) throws -> String { try String(contentsOf: top.appendingPathComponent(f), encoding: .utf8) }
         let kanban = try src("Sources/AgentCoding/CodingKanbanView.swift")
-        #expect(kanban.contains("Button(role: .destructive) { confirmingCancel = true }"))
-        #expect(kanban.contains("role: .destructive, action: onRecall)"))
+        #expect(kanban.contains("Button(role: .destructive) { askCancel() }"))
+        #expect(kanban.contains("role: .destructive, action: confirmCancel)"))
         #expect(try src("Sources/AgentCoding/BromureAC.swift")
-            .contains("if let why = self.taskDispatcher.recall(id) { return [\"ok\": false, \"error\": why] }"))
+            .contains("if let why = self.taskDispatcher.recall(id, run: body[\"run\"] as? String) { return [\"ok\": false, \"error\": why] }"))
         #expect(try src("linux/ACLinux/Sources/ACLinux/DaemonTasks.swift")
-            .contains("if let why = taskDispatcher?.recall(id) { return [\"ok\": false, \"error\": why] }"))
+            .contains("if let why = taskDispatcher?.recall(id, run: body[\"run\"] as? String) { return [\"ok\": false, \"error\": why] }"))
         #expect(try src("web-client/src/features/boards/TaskBoard.tsx").contains("onRecall={() => confirmCancel(t)}"))
+        // Every client sends the run its confirmation named.
+        #expect(try src("Sources/AgentCoding/FatClientController.swift")
+            .contains("recall: { c.taskCommand($0, \"recall\", body: $1.map { [\"run\": $0] }) },"))
+        #expect(try src("ios/BromureRemote/Sources/BromureRemote/HostMirrorScreen.swift")
+            .contains("recall: { controller.taskCommand($0, \"recall\", body: $1.map { [\"run\": $0] }) },"))
         // Taken back while the request went out: the new delegation is
         // cancelled, never tied to the Interrupted card.
         let dispatch = try src("Sources/AgentCoding/TaskDispatch.swift")

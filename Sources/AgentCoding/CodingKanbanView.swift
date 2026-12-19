@@ -439,8 +439,10 @@ struct CodingKanbanView: View {
         /// Most bytes of files an answer can carry from here (nil: no limit
         /// of the board's own). A fat client's request has a size cap.
         var answerAttachmentLimit: Int? = nil
-        /// Take a handed-off task back to the backlog.
-        var recall: (UUID) -> Void = { _ in }
+        /// Take a handed-off task back to the backlog: from the run (its
+        /// branchSlug) the user confirmed taking it from -- the host refuses
+        /// when the task went to another run since.
+        var recall: (UUID, String?) -> Void = { _, _ in }
         /// Show the session (or room) working on a handed-off task.
         var openAssignee: (CodingTask) -> Void = { _ in }
         /// Retry a landing that needs the user, with the same choices.
@@ -1067,7 +1069,7 @@ struct CodingKanbanView: View {
                         onOpen: { actions.openAssignee(task) },
                         onAnswer: { await actions.answer(task.id, $0, $1, $2) },
                         attachmentLimit: actions.answerAttachmentLimit,
-                        onRecall: { actions.recall(task.id) })
+                        onRecall: { actions.recall(task.id, $0) })
                 } else {
                 InProgressTaskCard(
                     task: task,
@@ -2036,9 +2038,25 @@ private struct AssignedTaskCard: View {
     var onOpen: () -> Void
     var onAnswer: (UUID?, String, [DroppedFile]) async -> Bool
     var attachmentLimit: Int? = nil
-    var onRecall: () -> Void
+    /// Take it back from the run (branchSlug) the confirmation was for.
+    var onRecall: (String?) -> Void
     @State private var answering = false
     @State private var confirmingCancel = false
+    /// The run the open confirmation names: handed to someone else while
+    /// it's up, Cancel Task asks again rather than take it from them
+    /// (Finding CWE-367).
+    @State private var cancelRun: String?
+
+    private func askCancel() {
+        cancelRun = task.branchSlug
+        confirmingCancel = true
+    }
+
+    private func confirmCancel() {
+        guard task.stage == .inProgress, task.branchSlug != cancelRun else { return onRecall(cancelRun) }
+        // Another run on the card now: confirm again, naming its assignee.
+        DispatchQueue.main.async { askCancel() }
+    }
 
     var body: some View {
         Button(action: onOpen) {
@@ -2102,7 +2120,7 @@ private struct AssignedTaskCard: View {
                 // give to someone else.
                 HStack {
                     Spacer(minLength: 0)
-                    Button(role: .destructive) { confirmingCancel = true } label: {
+                    Button(role: .destructive) { askCancel() } label: {
                         Label(NSLocalizedString("Cancel…", comment: "assigned task card: take the task back"),
                               systemImage: "xmark.circle")
                     }
@@ -2122,7 +2140,7 @@ private struct AssignedTaskCard: View {
             isPresented: $confirmingCancel
         ) {
             Button(NSLocalizedString("Cancel Task", comment: "assigned task card: cancel confirmation"),
-                   role: .destructive, action: onRecall)
+                   role: .destructive, action: confirmCancel)
             Button(NSLocalizedString("Keep Working", comment: "assigned task card: cancel confirmation"),
                    role: .cancel) {}
         } message: {
@@ -2148,7 +2166,7 @@ private struct AssignedTaskCard: View {
                             action: { answering = true })] : [])
                 + [.divider,
                    .init(title: NSLocalizedString("Cancel…", comment: "assigned task card: take the task back"),
-                         role: .destructive, action: { confirmingCancel = true })])))
+                         role: .destructive, action: { askCancel() })])))
         .modifier(TaskAnswering(task: task, isPresented: $answering,
                                 attachmentLimit: attachmentLimit, onAnswer: onAnswer))
     }

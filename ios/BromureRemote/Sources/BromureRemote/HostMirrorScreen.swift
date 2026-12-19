@@ -734,6 +734,8 @@ struct CodingBoardScreen: View {
                 destroy: { controller.taskCommand($0, "destroy") },
                 resume: { controller.taskCommand($0, "resume") },
                 openTranscript: { openedTask = TranscriptTarget(id: $0) },
+                // Cancel… on an assigned card: from the run it confirmed.
+                recall: { controller.taskCommand($0, "recall", body: $1.map { ["run": $0] }) },
                 retryLanding: { controller.taskCommand($0, "retry-landing") }),
             sessionStore: controller.sessionStore)
         // Title, icon and "New Task" come from the board itself, straight into

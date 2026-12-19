@@ -44,6 +44,18 @@ export const reliableDone = (t?: string) => ['claude', 'kimi', 'codex', 'grok'].
 const ms = (d?: string) => (d ? Date.parse(d) : NaN);
 export const tasksOf = (s?: RemoteState | null): CodingTask[] => (s?.tasks?.tasks ?? []) as CodingTask[];
 
+/** A Cancel… confirmation opened on `asked`, confirmed with the task now
+ *  `now` (Finding CWE-367): taken back and handed to someone else while it
+ *  was up, it asks again, naming the new assignee, rather than take the task
+ *  from them. The host checks the same run (`branchSlug`, new at every
+ *  hand-over) when the request arrives. */
+export function cancelStillMeant(asked: CodingTask, now: CodingTask | undefined): 'send' | 'ask-again' {
+  return now && now.stage === 'inProgress' && now.branchSlug !== asked.branchSlug ? 'ask-again' : 'send';
+}
+
+/** The recall body for a Cancel… confirmed on `asked`: the run it named. */
+export const recallBody = (asked: CodingTask) => (asked.branchSlug ? { run: asked.branchSlug } : {});
+
 export function createdTime(t: CodingTask) {
   const whole = ms(t.createdAt) / 1000;
   return t.createdAtExact != null && Math.abs(t.createdAtExact - whole) < 1 ? t.createdAtExact : whole;

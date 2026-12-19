@@ -6926,7 +6926,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     Task { @MainActor in _ = await self.taskDispatcher.answer(id, askID: ask, text: text, attachments: files) }
                 case "recall":
                     // Only a task handed out: anything else says why.
-                    if let why = self.taskDispatcher.recall(id) { return ["ok": false, "error": why] }
+                    if let why = self.taskDispatcher.recall(id, run: body["run"] as? String) { return ["ok": false, "error": why] }
                 case "plan", "plan-start":   // plan-start: legacy alias
                     self.codingTaskEngine.plan(id)
                 case "send-back":

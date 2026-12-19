@@ -17,6 +17,7 @@ import {
   queuePosition, assignmentIcon, taskBucket, couldntStart, needsAttention, bucketTitle, bucketTint, isNoCode, isLocating,
   LOCATING_TEXT, landingLine, landingTarget, workerName, unsentComments, effectiveCompletion, doneText, unmetDependencies,
   relShort, relNamed, dateTimeLong, workspaceOf, accentOf, backlogRank, NEW_AGENT, SWITCHBOARD, taskSession,
+  cancelStillMeant, recallBody,
 } from './model';
 import { BoardBackdrop, KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
 import { attachmentsOf, handOverSteps } from './attachments';
@@ -110,7 +111,11 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
     startOver: (id: string) => post(host, id, 'start-over'),
     destroy: (id: string) => post(host, id, 'destroy'),
     resume: (id: string) => post(host, id, 'resume'),
-    recall: (id: string) => post(host, id, 'recall'),
+    // The host's refusal (not in progress any more, or another run since the
+    // confirmation) is said, not dropped.
+    recall: (asked: CodingTask) => host.request<any>('POST', `/tasks/${seg(asked.id)}/recall`, recallBody(asked))
+      .then(r => { if (r?.ok === false) cancelRefused(r.error); }, e => cancelRefused(e?.message ?? String(e)))
+      .finally(() => host.refreshSoon()),
     retryLanding: (id: string) => post(host, id, 'retry-landing'),
     delete: (id: string) => host.send('DELETE', `/tasks/${seg(id)}`),
     save: (t: CodingTask) => host.send('POST', '/tasks', t),
@@ -140,7 +145,15 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
   const confirmCancel = (t: CodingTask) => confirm({
     title: `Take “${t.title}” back from ${t.assignment?.label ?? ''}?`,
     message: `${t.assignment?.label ?? ''} is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else.`,
-    buttons: [{ label: 'Cancel Task', role: 'destructive', action: () => A.recall(t.id) }, { label: 'Keep Working', role: 'cancel' }],
+    buttons: [{ label: 'Cancel Task', role: 'destructive', action: () => {
+      // Handed to someone else while the dialog was up: ask again, about them.
+      const now = tasksOf(host.state).find(x => x.id === t.id);
+      if (now && cancelStillMeant(t, now) === 'ask-again') { confirmCancel(now); return; }
+      A.recall(t);
+    } }, { label: 'Keep Working', role: 'cancel' }],
+  });
+  const cancelRefused = (why: string) => confirm({
+    title: 'The task wasn’t cancelled', message: why || undefined, buttons: [{ label: 'OK', role: 'cancel' }],
   });
   const confirmDiscard = (t: CodingTask) => confirm({
     title: 'Discard this branch?',

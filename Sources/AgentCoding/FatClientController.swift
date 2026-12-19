@@ -6556,7 +6556,7 @@ final class RemoteHostWindow: NSWindow {
                         return RemoteHostController.answerAccepted(r)
                     },
                     answerAttachmentLimit: RemoteHostController.answerAttachmentLimit,
-                    recall: { c.taskCommand($0, "recall") },
+                    recall: { c.taskCommand($0, "recall", body: $1.map { ["run": $0] }) },
                     openAssignee: { [weak self] task in self?.openAssignee(task) },
                     retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") }),
                 sessionStore: c.sessionStore)

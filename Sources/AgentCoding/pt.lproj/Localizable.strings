@@ -4605,3 +4605,4 @@
 "Interrupted — taken back from %@" = "Interrompida — retirada de %@";
 "Assign it to someone else, or start it" = "Atribua a outra pessoa ou inicie-a";
 "The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "A tarefa não está atribuída a uma sessão nem a uma sala: use “Parar e voltar ao backlog”.";
+"The task was handed to someone else since you confirmed: look at its card again before cancelling it." = "A tarefa foi entregue a outra pessoa depois que você confirmou: veja o cartão dela de novo antes de cancelá-la.";
