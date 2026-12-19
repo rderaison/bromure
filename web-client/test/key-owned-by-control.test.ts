@@ -58,5 +58,7 @@ describe('Enter on a focused control belongs to that control (CWE-451)', () => {
     expect(src('features/machines/parts.tsx')).toMatch(/keyOwnedByControl\(e, box\.current\)\) return;/);
     expect(src('features/machines/RewindSheet.tsx')).toMatch(/keyOwnedByControl\(e, box\.current\)\) return;/);
     expect(src('features/boards/kanban.tsx')).toMatch(/key === 'Enter' && !keyOwnedByControl\(e, box\.current\)/);
+    expect(src('features/connect/ConnectScreen.tsx')).toMatch(/closest\('\.cx-step-inline'\) && !keyOwnedByControl\(e, e\.currentTarget\)/);
+    expect(src('features/security/lineage/NetworkLineage.tsx')).toMatch(/!keyOwnedByControl\(e, box\.current\)\) \{ e\.preventDefault\(\); onClose\(\)/);
   });
 });
