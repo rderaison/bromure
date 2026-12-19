@@ -303,6 +303,27 @@ describe('Decisions inbox', () => {
     expect(h.answered[0]?.[1]).toEqual(['Enter']);
   });
 
+  // Finding CWE-362, "Old option selections carry over to replacement
+  // questions": picks made on one round answered another of as many questions.
+  it('picks made on a round that was since replaced are refused; nothing is typed', async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [user('go'), q('Which?', ['A', 'B'])]);
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    const round = m.details[id]!.questions;
+    h.transcripts.get(s.id)![1] = q('Delete which?', ['Prod', 'Staging']);
+    h.screens.set(s.id, 'Delete which?\n\n❯ 1. Prod\n  2. Staging\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel');
+    await m.load(id, true);
+    expect(await m.answer(id, [[1]], round)).toBe(false);
+    expect(h.answered).toEqual([]);
+    expect(m.errors[id]).toBeDefined();
+    expect(await m.answer(id, [[1]], m.details[id]!.questions)).toBe(true);
+    expect(h.answered.length).toBe(1);
+  });
+
   it("put away before it was read: the first reading keeps it away, the next question doesn't", async () => {
     const h = new FakeHost();
     const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });

@@ -3992,7 +3992,9 @@ struct BeautifiedSessionView: View {
                             }, allowsOther: TranscriptQuestion.takesWords(agent: model.agentKind))
                             // Fresh local picks per round, keyed by the texts
                             // (consecutive rounds can reuse item indices).
-                            .id("q:" + questions.map(\.question).joined(separator: "\u{1f}"))
+                            // (and options: the same question asked again with
+                            // others is another round).
+                            .id("q:" + TranscriptQuestion.roundKey(questions))
                         }
                         if let out = model.commandOutput, !out.isRedundant(with: model.prompt) {
                             CommandCard(output: out,

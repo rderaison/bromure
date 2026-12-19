@@ -504,7 +504,9 @@ private struct PlanSessionView: View {
                                 // land at the same item indices (both live
                                 // only in the pq dump mid-turn), so an
                                 // index-based id kept round 1's selections.
-                                .id(questions.map(\.question).joined(separator: "\u{1f}"))
+                                // (and options: the same question asked
+                                // again with others is another round).
+                                .id(TranscriptQuestion.roundKey(questions))
                         }
                         Color.clear.frame(height: 1).id("tail")
                     }

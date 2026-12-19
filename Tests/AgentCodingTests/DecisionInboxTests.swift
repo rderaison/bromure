@@ -446,6 +446,56 @@ struct DecisionInboxTests {
         #expect(m.needsYou.map(\.preview) == ["And this?"])
     }
 
+    /// Finding CWE-362, "Old option selections carry over to replacement
+    /// questions": picks made on one round, sent after a reading brought
+    /// another round with as many questions, answered the new one by number.
+    @Test("the finding: picks made on a round that was since replaced are refused; nothing is typed")
+    func picksForReplacedRound() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil), question()]
+        let picker = "Which?\n\n❯ 1. A\n  2. B\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+        h.screens[s.id] = picker
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        let round = try! #require(m.details[id]?.questions)
+        // A reading brings another single question; the picker shows it.
+        let other = TranscriptQuestion(question: "Delete which?", header: "", multiSelect: false,
+            options: [.init(label: "Prod", description: ""), .init(label: "Staging", description: "")])
+        h.transcripts[s.id]![1] = TranscriptItem(id: 9, kind: .question(other), timestamp: nil)
+        h.screens[s.id] = "Delete which?\n\n❯ 1. Prod\n  2. Staging\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+        await m.load(id, force: true)
+        #expect(await m.answer(id, picks: [[1]], round: round) == false)
+        #expect(h.answered.isEmpty)
+        #expect(m.errors[id] != nil)
+        // Picked on the round on show: it goes.
+        #expect(await m.answer(id, picks: [[1]], round: m.details[id]!.questions))
+        #expect(h.answered.count == 1)
+    }
+
+    @Test("the reader starts over on another round, not on another count, and its answers name their round")
+    func readerPicksFollowTheRound() throws {
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let v = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/DecisionInboxView.swift"), encoding: .utf8)
+        #expect(!v.contains(".onChange(of: detail?.questions.count)"))
+        #expect(v.contains("if let qs, !DecisionInboxModel.sameRound(qs, pickedRound) { startOver(qs) }"))
+        #expect(v.components(separatedBy: "model.answer(decision.id, picks: picks, texts: answerTexts, round: pickedRound)").count == 3)
+        #expect(!v.contains("model.answer(decision.id, picks: picks, texts: answerTexts)"))
+        // The chat's question cards start over on another round, options too.
+        for f in ["Sources/AgentCoding/BeautifiedSessionView.swift", "Sources/AgentCoding/PlanSessionWindow.swift",
+                  "ios/BromureRemote/Sources/BromureRemote/WorkspaceScreen.swift"] {
+            let src = try String(contentsOf: top.appendingPathComponent(f), encoding: .utf8)
+            #expect(src.contains("TranscriptQuestion.roundKey("), "\(f)")
+            #expect(!src.contains("uestions.map(\\.question).joined"), "\(f)")
+        }
+        let q = { (labels: [String]) in TranscriptQuestion(question: "Which?", header: "", multiSelect: false,
+                                                            options: labels.map { .init(label: $0, description: "") }) }
+        #expect(TranscriptQuestion.roundKey([q(["A", "B"])]) == TranscriptQuestion.roundKey([q(["A", "B"])]))
+        #expect(TranscriptQuestion.roundKey([q(["A", "B"])]) != TranscriptQuestion.roundKey([q(["Prod", "Staging"])]))
+    }
+
     @Test("a Yes/No question's keys never go into a permission box")
     func yesNoRoundVersusPermissionBox() async {
         let h = FakeHost()

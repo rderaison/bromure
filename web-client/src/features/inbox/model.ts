@@ -603,11 +603,19 @@ export class DecisionInboxModel {
     });
   }
 
-  async answer(id: string, picks: number[][]): Promise<boolean> {
+  /** `round`: the questions the picks were made on. A reading since that
+   *  brought another round (as many questions) refuses them: an option's
+   *  number means another answer there. */
+  async answer(id: string, picks: number[][], round?: TranscriptQuestion[]): Promise<boolean> {
     const host = this.host, d = this.decision(id);
     const s = d?.sessionID ? host?.sessions().find(x => x.id === d.sessionID) : undefined;
     const qs = this.details[id]?.questions;
     if (!host || !d || !s || !qs?.length) return false;
+    if (round && !DecisionInboxModel.sameRound(round, qs)) {
+      this.errors = { ...this.errors, [id]: 'The agent asked something else since — here is what it asks now.' };
+      this.changed();
+      return false;
+    }
     const keys = answerKeys(qs, picks);
     if (!keys.length) return false;
     return this.act(d, async () => {
@@ -777,6 +785,13 @@ function same(a: Decision[], b: Decision[]): boolean {
  *  2.1 commits a digit at once and moves on, so "digit, Enter" answered the
  *  next question too); a multi-select toggles digits, then Right; a round of
  *  several, or a multi-select, ends on its Submit tab: Enter. */
+/** Which round this is, for picks made on it: its questions, their
+ *  options, single or multi. The same question asked again with other
+ *  options is another round, and starts its picks over. */
+export function roundKey(qs: TranscriptQuestion[]): string {
+  return qs.map(q => [q.multiSelect ? 'm' : 's', q.question, ...q.options.map(o => o.label)].join('\u001e')).join('\u001f');
+}
+
 export function answerKeys(questions: TranscriptQuestion[], picks: number[][]): string[] {
   const keys: string[] = [];
   questions.forEach((q, i) => {

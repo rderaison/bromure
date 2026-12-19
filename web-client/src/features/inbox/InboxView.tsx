@@ -401,7 +401,10 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
   const detail = snap.details[d.id];
   const busy = snap.sending.has(d.id);
   const [showEarlier, setShowEarlier] = useState(false);
-  const [picks, setPicks] = useState<number[][]>(() => (detail?.questions ?? []).map(() => []));
+  // Picks belong to the round they were made on: another round (even as
+  // many questions) starts over, and the answer names it.
+  const [picked0, setPicked] = useState<{ round: TranscriptQuestion[]; picks: number[][] }>(
+    () => ({ round: detail?.questions ?? [], picks: (detail?.questions ?? []).map(() => []) }));
   const [draft, setDraft] = useState('');
   const [composerFocused, setComposerFocused] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -409,7 +412,10 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
   const qs = detail?.questions ?? [];
   const prompt = detail?.prompt;
 
-  useEffect(() => { if (picks.length !== qs.length) setPicks(qs.map(() => [])); }, [qs.length]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const sameRound = DecisionInboxModel.sameRound(qs, picked0.round);
+  const picks = sameRound ? picked0.picks : qs.map(() => [] as number[]);
+  const pickedRound = sameRound ? picked0.round : qs;
+  useEffect(() => { if (!sameRound) setPicked({ round: qs, picks: qs.map(() => []) }); });
 
   const needsComposer = d.kind === 'turnDone' || d.kind === 'taskAsk' || d.kind === 'failure'
     || (d.kind === 'question' && !!detail && qs.length === 0 && !prompt);
@@ -422,10 +428,11 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
   const picked = (q: number, o: number) => !!picks[q]?.includes(o);
   const toggle = (q: number, o: number, multi: boolean) => {
     if (busy) return;
-    setPicks(p => {
+    setPicked(cur => {
+      const p = DecisionInboxModel.sameRound(qs, cur.round) ? cur.picks : qs.map(() => [] as number[]);
       const n = p.length > q ? [...p] : [...p, ...Array.from({ length: q + 1 - p.length }, () => [] as number[])];
       n[q] = multi ? (n[q].includes(o) ? n[q].filter(x => x !== o) : [...n[q], o]) : [o];
-      return n;
+      return { round: qs, picks: n };
     });
   };
   const answered = qs.length > 0 && picks.length === qs.length && qs.every((q, i) => q.multiSelect || picks[i].length > 0);
@@ -437,7 +444,7 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
   };
   /** What ↵ does. */
   const primary = (): (() => void) | undefined => {
-    if (qs.length) return answered ? () => { void model.answer(d.id, picks); } : undefined;
+    if (qs.length) return answered ? () => { void model.answer(d.id, picks, pickedRound); } : undefined;
     if (prompt) {
       if (prompt.kind === 'trust' && prompt.canAnswerTrust) return () => { void model.pick(d.id, 0); };
       const h = prompt.kind === 'picker' ? cardHighlight(prompt) : undefined;
@@ -537,7 +544,7 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
             </div>
           ) : (
             <div className="ib-bar">
-              <ActionButtons model={model} decision={d} snap={snap} busy={busy} answered={answered} picks={picks} />
+              <ActionButtons model={model} decision={d} snap={snap} busy={busy} answered={answered} picks={picks} round={pickedRound} />
             </div>
           )}
         </div>
@@ -707,8 +714,8 @@ function OptionRow({ number, label, detail, selected, multi, suggested, caution,
   );
 }
 
-function ActionButtons({ model, decision: d, snap, busy, answered, picks }: {
-  model: DecisionInboxModel; decision: Decision; snap: InboxSnapshot; busy: boolean; answered: boolean; picks: number[][];
+function ActionButtons({ model, decision: d, snap, busy, answered, picks, round }: {
+  model: DecisionInboxModel; decision: Decision; snap: InboxSnapshot; busy: boolean; answered: boolean; picks: number[][]; round: TranscriptQuestion[];
 }) {
   const detail = snap.details[d.id];
   const chat = d.sessionID
@@ -716,7 +723,7 @@ function ActionButtons({ model, decision: d, snap, busy, answered, picks }: {
   if (detail && detail.questions.length > 0) {
     const qs = detail.questions;
     return <>
-      {answered ? <PillButton title="Send answer" k="↵" busy={busy} onClick={() => { void model.answer(d.id, picks); }} />
+      {answered ? <PillButton title="Send answer" k="↵" busy={busy} onClick={() => { void model.answer(d.id, picks, round); }} />
         : <span className="ib-pickhint">Pick an answer{qs.length === 1 && <Keycap k={`1–${qs[0].options.length}`} />}</span>}
       {chat}
     </>;

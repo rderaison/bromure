@@ -740,10 +740,17 @@ final class DecisionInboxModel {
 
     /// Answer a question round: `picks[i]` the options chosen for question i.
     /// `texts[i]`: question i answered in words instead (`takesWords`).
-    func answer(_ id: String, picks: [[Int]], texts: [String?] = []) async -> Bool {
+    /// `round`: the questions the picks were made on. A reading since that
+    /// brought another round (as many questions) refuses them: an option's
+    /// number means another answer there.
+    func answer(_ id: String, picks: [[Int]], texts: [String?] = [], round: [TranscriptQuestion]? = nil) async -> Bool {
         guard let host, let d = decision(id), let sid = d.sessionID,
               let s = host.inboxSessions.first(where: { $0.id == sid }),
               let qs = details[id]?.questions, !qs.isEmpty else { return false }
+        if let round, !Self.sameRound(round, qs) {
+            errors[id] = NSLocalizedString("The agent asked something else since — here is what it asks now.", comment: "inbox error")
+            return false
+        }
         let words = TranscriptQuestion.takesWords(agent: s.tool.rawValue) ? texts : []
         // Too long to type: said, nothing sent, the words kept to shorten.
         if let why = words.lazy.compactMap({ $0.flatMap(SwitchboardKeys.overLimit) }).first {
