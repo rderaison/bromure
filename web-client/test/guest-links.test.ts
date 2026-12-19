@@ -48,12 +48,17 @@ describe('guestURLOpenAlert text', () => {
     expect(guestLinkMessage(long)).toContain('https://e.com/' + 'a'.repeat(399) + '…\n\n');
   });
   it('always shows the host in full; only the path, query and fragment are cut (CWE-451)', () => {
-    const host = 'https://' + 'a'.repeat(60) + '.' + 'b'.repeat(60) + '.' + 'c'.repeat(60) + '.' + 'd'.repeat(60) + '.' + 'e'.repeat(60) + '.' + 'f'.repeat(60) + '.' + 'g'.repeat(60) + '.evil.example:8443';
-    expect(host.length).toBeGreaterThan(400);
+    const host = 'https://' + 'a'.repeat(60) + '.' + 'b'.repeat(60) + '.' + 'c'.repeat(60) + '.' + 'd'.repeat(50) + '.evil.example:8443';
     const shown = shownInAsk(host + '/' + 'p'.repeat(600) + '?q=1#f');
     expect(shown.startsWith(host + '/')).toBe(true);
     expect(shown).toBe(host + '/' + 'p'.repeat(399) + '…');
     expect(shownInAsk(host)).toBe(host);
+    // The host the browser opens, not a raw spelling of one.
+    expect(shownInAsk('https://evil.example\\@trusted.example/x')).toBe('https://evil.example/@trusted.example/x');
+    expect(shownInAsk('https://@evil.example/')).toBe('https://evil.example/');
+    // A name longer than DNS allows isn't asked about at all.
+    expect(relayedDisposition('https://' + 'a.'.repeat(130) + 'evil.example/')).toBe('refuse');
+    expect(relayedDisposition(host + '/')).toBe('ask');
     expect(shownInAsk('https://e.com?' + 'q'.repeat(500))).toBe('https://e.com?' + 'q'.repeat(399) + '…');
     expect(shownInAsk('https://e.com/short')).toBe('https://e.com/short');
     expect(guestLinkMessage(host + '/x')).toContain('\n\n' + host + '/x\n\n');

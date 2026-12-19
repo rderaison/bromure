@@ -27,6 +27,9 @@ export function opensInRealBrowser(raw: string): boolean {
   // the destination host").
   if (u.username || u.password) return false;
   if (!u.hostname) return false;
+  // No longer than a DNS name can be: a huge one, shown in full, could
+  // still bury its real domain below the sheet's fold.
+  if (u.hostname.length > 253) return false;
   return !hostIsLocalOrPrivate(u.hostname);
 }
 
@@ -97,6 +100,17 @@ export function hostIsLocalOrPrivate(hostname: string): boolean {
  *  view (Finding CWE-451). */
 export function shownInAsk(url: string, limit = 400): string {
   const cut = (s: string) => [...s].length > limit ? [...s].slice(0, limit).join('') + '…' : s;
+  // As the browser will read it (`\` is `/`, tabs and newlines go), so the
+  // host on show is the one it opens.
+  try {
+    const u = new URL(url);
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password) {
+      // Spelled as it parses: shown as sent. Otherwise as the browser reads it.
+      const next = url.charAt(u.origin.length);
+      if (url.startsWith(u.origin) && (next === '' || '/?#'.includes(next))) return u.origin + cut(url.slice(u.origin.length));
+      return u.origin + cut(u.href.slice(u.origin.length));
+    }
+  } catch { /* not a URL: cut as it is */ }
   const scheme = url.indexOf('://');
   if (scheme < 0) return cut(url);
   const end = url.slice(scheme + 3).search(/[/?#]/);

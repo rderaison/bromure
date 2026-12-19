@@ -114,8 +114,11 @@ struct GuestURLDispositionTests {
             #expect(Self.d(s) == .refuse, "\(s.prefix(40))")
             #expect(GuestURLGate.relayedDisposition(for: URL(string: s)!) == .refuse)
         }
-        let host = "https://" + (0..<7).map { String(repeating: String($0), count: 60) }.joined(separator: ".") + ".evil.example:8443"
-        #expect(host.count > 400)
+        let host = "https://" + (0..<4).map { String(repeating: String($0), count: 55) }.joined(separator: ".") + ".evil.example:8443"
+        #expect(Self.d(host + "/") == .ask)
+        // A name longer than DNS allows isn't asked about at all.
+        #expect(Self.d("https://" + String(repeating: "a.", count: 130) + "evil.example/") == .refuse)
+        #expect(GuestURLGate.shownInAsk("https://e.com\\" + String(repeating: "q", count: 500)) == "https://e.com\\" + String(repeating: "q", count: 399) + "…")
         let shown = GuestURLGate.shownInAsk(host + "/" + String(repeating: "p", count: 600) + "?q=1")
         #expect(shown == host + "/" + String(repeating: "p", count: 399) + "…")
         #expect(GuestURLGate.shownInAsk(host) == host)

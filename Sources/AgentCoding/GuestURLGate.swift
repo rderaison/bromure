@@ -189,6 +189,9 @@ enum GuestURLGate {
         // out of the ask (Finding CWE-451, "Guest link confirmation can hide
         // the destination host").
         guard url.user == nil, url.password == nil else { return false }
+        // No longer than a DNS name can be: a huge one, shown in full, could
+        // still bury its real domain below the alert's fold.
+        guard (url.host?.count ?? 0) <= 253 else { return false }
         guard let host = url.host, !host.isEmpty else { return false }
         return !hostIsLocalOrPrivate(host)
     }
@@ -200,7 +203,7 @@ enum GuestURLGate {
         var head = s, rest = ""
         if let scheme = s.range(of: "://") {
             let tail = s[scheme.upperBound...]
-            if let cut = tail.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+            if let cut = tail.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" || $0 == "\\" }) {
                 head = String(s[..<cut]); rest = String(s[cut...])
             }
         } else if s.count > limit {
