@@ -173,6 +173,10 @@ export class DecisionInboxModel {
   private seen: Record<string, string>;
   private resolved: { decision: Decision; at: number }[] = [];
   private heldUnread: Record<string, Decision> = {};
+  /** Put away, read, still waiting on the user: read again like what's on
+   *  show (prefetch) -- the next ask in the same turn changes no reply
+   *  count, only a new reading tells it from the one put away. */
+  private putAway: Record<string, Decision> = {};
   private timer: ReturnType<typeof setInterval> | null = null;
   private prefetching = false;
   private listeners = new Set<() => void>();
@@ -313,6 +317,7 @@ export class DecisionInboxModel {
       this.persist();
     }
     this.heldUnread = {};
+    this.putAway = {};
     needs = needs.filter(d => {
       const mark = this.dismissed[d.id];
       if (!mark) return true;
@@ -321,7 +326,9 @@ export class DecisionInboxModel {
         if (this.details[d.id]?.signature !== d.readKey && !this.loading.has(d.id)) this.later(d.id);
         return false;
       }
-      return mark !== d.signature;
+      if (mark !== d.signature) return true;
+      if (d.sessionID && d.kind !== 'turnDone' && d.kind !== 'taskAsk') this.putAway[d.id] = d;
+      return false;
     });
     needs.sort(DecisionInboxModel.rankedCmp);
     working.sort((a, b) => b.at - a.at);
@@ -471,7 +478,7 @@ export class DecisionInboxModel {
 
   async load(id: string, force = false): Promise<void> {
     const host = this.host;
-    const d = this.decision(id);
+    const d = this.decision(id) ?? this.putAway[id];
     if (!host || !d || !d.sessionID) return;
     const s = host.sessions().find(x => x.id === d.sessionID);
     if (!s) return;
@@ -545,7 +552,9 @@ export class DecisionInboxModel {
   private prefetch() {
     if (this.prefetching) return;
     const now = this.clock();
-    const todo = this.needsYou.slice(0, 8).filter(d => {
+    // Put away is read again too: the next ask in its turn is new.
+    const away = Object.values(this.putAway).sort((a, b) => b.at - a.at);
+    const todo = [...this.needsYou.slice(0, 8), ...away].filter(d => {
       if (!d.sessionID || d.kind === 'taskAsk' || this.loading.has(d.id)) return false;
       const read = this.details[d.id];
       if (!read || read.signature !== d.readKey) return true;

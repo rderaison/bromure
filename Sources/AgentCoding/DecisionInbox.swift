@@ -304,6 +304,13 @@ final class DecisionInboxModel {
     /// Put away before they were read, so in no list — but still to read
     /// (what they ask decides whether they stay away).
     private var heldUnread: [String: Decision] = [:]
+    /// Put away, read, and still waiting on the user: read again every
+    /// little while like what's on show (`prefetch`). A second question or
+    /// a dialog in the same turn changes no reply count: only a new reading
+    /// tells it from the one put away, and nothing else read these.
+    private var putAway: [String: Decision] = [:]
+    /// How old a reading of what waits gets before it's read again.
+    @ObservationIgnored var rereadInterval: TimeInterval = DecisionInboxModel.rereadAfter
 
     func start() {
         refresh()
@@ -396,6 +403,7 @@ final class DecisionInboxModel {
             defaults.set(dismissed, forKey: Self.dismissedKey)
         }
         heldUnread = [:]
+        putAway = [:]
         needs.removeAll { d in
             guard let mark = dismissed[d.id] else { return false }
             if mark.hasPrefix(Self.unreadMark + d.readKey + "@") {
@@ -408,7 +416,9 @@ final class DecisionInboxModel {
                 }
                 return true
             }
-            return mark == d.signature
+            guard mark == d.signature else { return false }
+            if d.sessionID != nil, d.kind != .turnDone, d.kind != .taskAsk { putAway[d.id] = d }
+            return true
         }
         needs.sort(by: Self.ranked)
         working.sort { $0.at > $1.at }
@@ -582,7 +592,7 @@ final class DecisionInboxModel {
     /// Read a decision's detail (the transcript, the screen) — on open, and
     /// ahead of time for the top of the list so its preview is the question.
     func load(_ id: String, force: Bool = false) async {
-        guard let host, let d = decision(id), let sid = d.sessionID,
+        guard let host, let d = decision(id) ?? putAway[id], let sid = d.sessionID,
               let s = host.inboxSessions.first(where: { $0.id == sid }) else { return }
         if !force, details[id]?.signature == d.readKey { return }
         guard loading.insert(id).inserted else { return }
@@ -666,11 +676,13 @@ final class DecisionInboxModel {
         guard !prefetching else { return }
         // A question or a dialog can change without a reply (another round
         // in the same turn): what waits is read again every little while.
+        // Put away is read again too: the next ask in its turn is new.
         let now = Date()
-        let todo = needsYou.prefix(8).filter { d in
+        let away = putAway.values.sorted { $0.at > $1.at }
+        let todo = (Array(needsYou.prefix(8)) + away).filter { d in
             guard d.sessionID != nil, d.kind != .taskAsk, !loading.contains(d.id) else { return false }
             guard let read = details[d.id], read.signature == d.readKey else { return true }
-            return d.kind != .turnDone && now.timeIntervalSince(read.readAt) > Self.rereadAfter
+            return d.kind != .turnDone && now.timeIntervalSince(read.readAt) > rereadInterval
         }
         guard let first = todo.first else { return }
         prefetching = true

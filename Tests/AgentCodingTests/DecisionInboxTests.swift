@@ -496,6 +496,55 @@ struct DecisionInboxTests {
         #expect(TranscriptQuestion.roundKey([q(["A", "B"])]) != TranscriptQuestion.roundKey([q(["Prod", "Staging"])]))
     }
 
+    /// Finding: "Dismissed sessions stop checking for new questions within
+    /// the same turn". Only what's on show was read again; a question put
+    /// away (or answered) whose session asked again in the same turn -- no
+    /// reply, no error -- stayed hidden until something else read it.
+    @Test("the finding: put away, the next question in the same turn shows by the timer's refresh alone")
+    func dismissedRereadByTimer() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil), question()]
+        let m = model(h)
+        m.rereadInterval = 0
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        // The first refresh's own reading, done before the agent asks again.
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        m.rereadInterval = .infinity
+        m.dismiss(id)
+        #expect(m.needsYou.isEmpty)
+        m.rereadInterval = 0
+        // The agent asks something else; nothing but the timer runs.
+        h.transcripts[s.id]![1] = TranscriptItem(id: 9, kind: .question(TranscriptQuestion(
+            question: "And this?", header: "", multiSelect: false,
+            options: [.init(label: "C", description: "")])), timestamp: nil)
+        for _ in 0..<50 where m.needsYou.isEmpty {
+            m.refresh()
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(m.needsYou.map(\.preview) == ["And this?"])
+    }
+
+    @Test("put away and nothing new: rereads keep it away")
+    func dismissedStaysAway() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil), question()]
+        let m = model(h)
+        m.rereadInterval = 0
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        m.dismiss(id)
+        for _ in 0..<10 {
+            m.refresh()
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(m.needsYou.isEmpty)
+    }
+
     @Test("a Yes/No question's keys never go into a permission box")
     func yesNoRoundVersusPermissionBox() async {
         let h = FakeHost()

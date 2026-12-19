@@ -285,6 +285,32 @@ describe('Decisions inbox', () => {
     expect(m.needsYou.map(d => d.preview)).toEqual(['And this?']);
   });
 
+  // Finding: "Dismissed sessions stop checking for new questions within the
+  // same turn": only what's on show was read again.
+  it('put away, the next question in the same turn shows by the timer refresh alone', async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [user('go'), q('Which?', ['A', 'B'])]);
+    let skew = 0;
+    const m = new DecisionInboxModel(h, memoryStore(), () => Date.now() + skew);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    await flush();
+    m.dismiss(id);
+    await flush();
+    expect(m.needsYou).toEqual([]);
+    // Nothing new: rereads keep it away.
+    skew = 60_000;
+    for (let i = 0; i < 3; i++) { m.refresh(); await flush(); }
+    expect(m.needsYou).toEqual([]);
+    // The agent asks something else; only the timer's refresh runs.
+    h.transcripts.get(s.id)![1] = q('And this?', ['C']);
+    skew = 120_000;
+    for (let i = 0; i < 5 && m.needsYou.length === 0; i++) { m.refresh(); await flush(); }
+    expect(m.needsYou.map(d => d.preview)).toEqual(['And this?']);
+  });
+
   it("a Yes/No question's keys never go into a permission box", async () => {
     const h = new FakeHost();
     const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
