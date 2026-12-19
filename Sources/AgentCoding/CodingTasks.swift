@@ -587,6 +587,11 @@ struct TaskLanding: Codable, Equatable, Sendable {
     /// each of those, that card. Its report and its turn's end settle all.
     var batch: [UUID]?
     var batchLead: UUID?
+    /// The branch's last commit as Bromure last saw it (landing check, each
+    /// verify). An agent that deletes the branch once it's merged -- before
+    /// Bromure looked -- left nothing to find in the target: the card never
+    /// went Done. Verified by this commit when the branch is gone.
+    var branchTip: String?
 }
 
 /// How a Done card got there — what its card says.
