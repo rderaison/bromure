@@ -1209,7 +1209,9 @@ final class CodingTaskStore {
             while let next = self?.nextUploadExpiry() {
                 let wait = next.timeIntervalSinceNow
                 if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
-                guard !Task.isCancelled, let store = self else { return }
+                // Cancelled: its slot freed below, so a later upload starts
+                // a watch of its own.
+                guard !Task.isCancelled, let store = self else { break }
                 store.expireUploads()
             }
             self?.expiryWatch = nil
