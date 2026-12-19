@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Virtualization
 
@@ -23,6 +24,7 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
     private var connection: VZVirtioSocketConnection?
     private var readSource: DispatchSourceRead?
     private var connectionGeneration: UInt64 = 0
+    private var wakeObserver: NSObjectProtocol?
 
     public var isAgentConnected: Bool { connection != nil }
 
@@ -39,6 +41,16 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
         listener.delegate = delegate
         self.listenerDelegate = delegate
         socketDevice.setSocketListener(listener, forPort: Self.port)
+
+        // Virtualization.framework stops the guest's wall clock while the
+        // Mac sleeps, and the guest runs no NTP: after a lid-close it is
+        // behind by the length of the sleep (TLS "not yet valid", TOTP,
+        // signed-URL expiry…). Push the host's time on wake (issue #64).
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncClock() }
+        }
     }
 
     public func stop() {
@@ -47,6 +59,17 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
         readSource = nil
         socketDevice?.removeSocketListener(forPort: Self.port)
         connection = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+    }
+
+    /// Send the host's Unix time; the guest steps its clock forward to it
+    /// (never back). Older images log the unknown command and ignore it.
+    public func syncClock() {
+        if nrDebug { print("[NetworkRefresh] syncClock") }
+        sendCommand(["type": "clock", "time": Date().timeIntervalSince1970])
     }
 
     /// Ask the guest to refresh its network configuration. Fire-and-forget —
@@ -90,6 +113,10 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
 
             source.resume()
             self.readSource = source
+            // The guest (re)connected — after a sleep the vsock may have
+            // dropped, losing the wake push. Forward-only on the guest side,
+            // so this is harmless right after boot.
+            self.syncClock()
         }
 
         if Thread.isMainThread {
