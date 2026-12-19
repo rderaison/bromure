@@ -222,10 +222,19 @@
 .chat-attachment-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-attachment button { border: none; background: transparent; padding: 0; color: var(--label-secondary); display: inline-grid; }
 
-.chat-held { display: flex; flex-direction: column; gap: 6px; }
-.chat-held-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; border-radius: 9px; background: var(--fill-tertiary); }
-.chat-held-text { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-held-why { font-size: 11px; color: var(--label-secondary); }
+/* Queued messages (QueuedMessagesStrip): full width under the divider */
+.chat-queue { display: flex; flex-direction: column; gap: 4px; padding: 8px 14px; flex-shrink: 0;
+  background: color-mix(in srgb, var(--queue-accent, var(--accent)) 6%, transparent); }
+.chat-queue-row { display: flex; align-items: baseline; gap: 8px; }
+.chat-queue-icon { align-self: flex-start; margin-top: 2px; }
+.chat-queue-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.chat-queue-text { font-size: 12px; line-height: 15px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.chat-queue-status { font-size: 10.5px; line-height: 13px; color: var(--label-secondary); }
+.chat-queue-status.red { color: var(--red); }
+.chat-queue-status.orange { color: var(--orange); }
+.chat-queue-edit { border: none; background: transparent; padding: 0; margin-left: 4px; font-size: 11px; color: var(--link, var(--accent)); }
+.chat-queue-edit:hover { text-decoration: underline; }
+.chat-queue-x { border: none; background: transparent; padding: 0; color: var(--label-secondary); display: inline-grid; place-items: center; align-self: center; }
 
 /* Palette */
 .chat-palette-wrap { padding: 0 12px 6px; }

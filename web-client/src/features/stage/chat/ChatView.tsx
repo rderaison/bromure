@@ -23,6 +23,7 @@ import { isArchived } from '../../sidebar/model';
 import { isMod } from '../../../platform';
 import { ScratchTerminalDrawer } from '../../terminal/ScratchTerminalDrawer';
 import { pastedFiles } from './pasteFiles';
+import { shownQueued, offersEdit, offersDelete, queuedIcon, queuedStatus, type QueuedRow } from './queue';
 import {
   timeMarkers, firstNewRow, scrubDate, scrubLabel, ChatSeenStore, ChatArrivalTracker, sameSummary, SCRUB_HIDE_MS,
   type TimeMarker, type UnseenSummary,
@@ -324,6 +325,33 @@ function AttachmentChips({ files, onRemove }: { files: File[]; onRemove: (i: num
   );
 }
 
+/** QueuedMessagesStrip: messages waiting for the agent, above the composer. */
+function QueuedStrip({ rows, agent, accent, alwaysEditable, onEdit, onDelete }: {
+  rows: QueuedRow[]; agent: string; accent: string; alwaysEditable: boolean; onEdit: (q: QueuedRow) => void; onDelete: (q: QueuedRow) => void;
+}) {
+  if (!rows.length) return null;
+  return (
+    <div className="chat-queue" style={{ ['--queue-accent' as any]: accent }}>
+      {rows.map(q => {
+        const st = queuedStatus(q, agent);
+        return (
+          <div key={q.id} className="chat-queue-row">
+            <SF name={queuedIcon(q)} size={11} weight={600} color={q.failure ? 'var(--red)' : accent} className="chat-queue-icon" />
+            <div className="chat-queue-words">
+              <span className="chat-queue-text">{q.text}</span>
+              <span className={cx('chat-queue-status', st.tone)}>{st.text}</span>
+            </div>
+            {offersEdit(q, alwaysEditable) && <button className="chat-queue-edit" onClick={() => onEdit(q)}>Edit</button>}
+            {offersDelete(q, alwaysEditable) && (
+              <button className="chat-queue-x" title="Don't send it" onClick={() => onDelete(q)}><SF name="xmark" size={12} weight={600} /></button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** The composer with its palettes, attachments and held-messages strip. */
 const TERM_COMMAND: SlashCommand = { name: 'term', description: "Open a terminal here, in this session's folder", source: 'bromure', tag: 'Bromure' };
 
@@ -396,6 +424,14 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     return false;
   };
   const live = mode === 'live';
+  // A delivered row leaves the strip after 30 s, checked every 5 s.
+  const [now, setNow] = useState(Date.now());
+  const hasDelivered = snap.held.some(q => q.deliveredAt != null);
+  useEffect(() => {
+    if (!hasDelivered) return;
+    const t = setInterval(() => { setNow(Date.now()); model.reconcileQueued(); }, 5000);
+    return () => clearInterval(t);
+  }, [hasDelivered, model]);
   const placeholder = ph ?? (live ? `Message ${snap.agentName}… (or drop files)` : `Message ${snap.agentName}…`);
   return (
     <>
@@ -412,6 +448,9 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
                                onHide={() => setTermShown(false)} onClose={() => setTermShown(false)} />
       )}
       <div className="chat-divider" />
+      <QueuedStrip rows={shownQueued(snap.held, now)} agent={snap.agentName} accent={accent} alwaysEditable={!live}
+                   onEdit={h => { setText(text ? h.text + '\n\n' + text : h.text); model.dropHeld(h.id); }}
+                   onDelete={h => model.dropHeld(h.id)} />
       <div className="chat-bottom">
         {!live && restStatus && (
           <div className="chat-rest-line"><Spinner size={10} /><span>{restStatus}</span></div>
@@ -421,21 +460,6 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
             <SF name={isArchived(session) ? 'archivebox' : 'pause.circle'} size={11} color="var(--label-secondary)" />
             <span>{isArchived(session) ? 'Archived. Your next message brings it back and carries on from here.'
               : 'Paused. Your next message picks it up from here.'}</span>
-          </div>
-        )}
-        {snap.held.length > 0 && (
-          <div className="chat-held">
-            {snap.held.map(h => (
-              <div key={h.id} className="chat-held-row">
-                <SF name={h.failure ? 'exclamationmark.triangle.fill' : 'clock'} size={11} color={h.failure ? 'var(--orange)' : 'var(--label-secondary)'} />
-                <div className="chat-vstack" style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <span className="chat-held-text">{h.text}</span>
-                  <span className="chat-held-why">{h.failure ?? (h.awaitingAnswer ? 'Waiting — the agent is asking you something. Answer it, then this goes in.' : 'Queued')}</span>
-                </div>
-                <button className="chat-linkbtn" onClick={() => { setText(text ? h.text + '\n\n' + text : h.text); model.dropHeld(h.id); }}>Edit</button>
-                <button className="chat-iconbtn" title="Delete" onClick={() => model.dropHeld(h.id)}><SF name="xmark" size={10} /></button>
-              </div>
-            ))}
           </div>
         )}
         {files.length > 0 && <AttachmentChips files={files} onRemove={i => setFiles(fs => fs.filter((_, k) => k !== i))} />}

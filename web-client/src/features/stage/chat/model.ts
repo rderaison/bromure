@@ -25,10 +25,11 @@ import {
 import { builtInCommands, discoveryCommand, parseDiscovery, type SlashCommand } from './slash';
 import { toolDisplayName } from '../sessionState';
 import { writeGuestFile } from '../../../core/remote/chunkedWrite';
+import { queuesNatively, resolvedQueued, deliveredExpired, type QueuedRow } from './queue';
+import { interruptKey, screenShowsBusy, SECOND_STOP_MS } from './interrupt';
 
-export interface HeldMessage {
-  id: string; text: string; failure?: string; awaitingAnswer?: boolean; sending?: boolean;
-}
+/** A message above the composer: in the agent's own queue, or held here. */
+export type HeldMessage = QueuedRow;
 
 export interface ChatSnapshot {
   items: TranscriptItem[];
@@ -319,6 +320,7 @@ export class ChatModel {
       this.applyParsed(parsed);
     }
     this.reconcilePending();
+    this.reconcileQueued();
     this.rebuild();
     this.setWorking(working);
   }
@@ -368,9 +370,21 @@ export class ChatModel {
   }
 
   private hold(text: string, failure?: string, awaitingAnswer?: boolean) {
-    this.set({ held: [...this.snap.held, { id: crypto.randomUUID(), text, failure, awaitingAnswer }] });
+    this.set({ held: [...this.snap.held, { id: crypto.randomUUID(), text, held: true, failure, awaitingAnswer }] });
   }
   dropHeld(id: string) { this.set({ held: this.snap.held.filter(h => h.id !== id) }); }
+  private updateHeld(id: string, f: (q: QueuedRow) => QueuedRow) { this.set({ held: this.snap.held.map(q => q.id === id ? f(q) : q) }); }
+  private userTurns(): string[] {
+    return this.parsed.flatMap(i => i.kind.t === 'userText' ? [(i.kind as any).text as string] : []);
+  }
+  /** Messages in the agent's queue whose turn has shown up, or delivered
+   *  long enough ago (DELIVERED_SHOWN_MS), leave the strip. */
+  reconcileQueued(now = Date.now()) {
+    if (!this.snap.held.some(q => !q.held)) return;
+    const gone = resolvedQueued(this.snap.held, this.userTurns());
+    const keep = this.snap.held.filter(q => !gone.has(q.id) && !deliveredExpired(q, now));
+    if (keep.length !== this.snap.held.length) this.set({ held: keep });
+  }
 
   async stage(files: File[]): Promise<string[]> {
     if (!files.length) return [];
@@ -406,7 +420,11 @@ export class ChatModel {
     if ((!text0 && !files.length) || this.snap.sending) return false;
     if (this.mode !== 'live') return false;
     const isCommand = text0.startsWith('/') && !files.length && !text0.includes('\n');
+    // Busy: into the agent's own queue (Claude, omp, Codex), shown on the
+    // strip above the composer until its turn shows up.
+    if (this.snap.working && !isCommand && queuesNatively(this.session?.tool)) return this.sendQueued(text0, files);
     this.interrupted = false;
+    this.turn++;
     this.set({ sending: true });
     if (!isCommand) this.setWorking(true);
     const id = 'echo:' + ++this.seq;
@@ -437,24 +455,53 @@ export class ChatModel {
     return false;
   }
 
-  /** Stop: Esc (or Ctrl-C where the agent's busy line says so) into the pane. */
+  /** A message sent while the agent works, typed into its own queue. */
+  private async sendQueued(text0: string, files: File[]): Promise<boolean> {
+    const id = crypto.randomUUID();
+    const baseline = this.userTurns().length;
+    this.turn++;
+    this.set({ sending: true, held: [...this.snap.held, { id, text: text0, baseline, sending: true }] });
+    const paths = await this.stage(files);
+    const text = paths.length ? (text0 ? text0 + ' ' + paths.join(' ') : paths.join(' ')) : text0;
+    this.updateHeld(id, q => ({ ...q, text }));
+    const outcome = await this.typeText(text);
+    this.set({ sending: false });
+    if (outcome === 'typed') {
+      this.updateHeld(id, q => ({ ...q, sending: false, handedOver: true, deliveredAt: Date.now() }));
+      this.poll().catch(() => {});
+      return true;
+    }
+    const failure = outcome === 'held' ? undefined : typeof outcome === 'object' ? refusalText(outcome.refused)
+      : outcome === 'unconfirmed' ? NOT_DELIVERED : outcome === 'dropped' ? NOT_TAKEN : NOT_TYPED;
+    this.updateHeld(id, q => ({ ...q, sending: false, held: true, failure, awaitingAnswer: outcome === 'held' || undefined }));
+    return false;
+  }
+
+  /** Sends since the chat opened: a Stop's second press is for its own turn only. */
+  private turn = 0;
+
+  private async paneTail(): Promise<string> {
+    const t = this.target();
+    if (!t) return '';
+    try { return await this.exec(resolvePaneTarget(t) + '[ -n "$_bt" ] && tmux capture-pane -p -t "$_bt" 2>/dev/null | tail -n 30', 4); }
+    catch { return ''; }
+  }
+
+  /** Stop: the agent's own interrupt key (its busy line says which: Esc or
+   *  Ctrl-C), and once more after 1.5 s if the pane still shows it busy and
+   *  no new turn was sent meanwhile. */
   async interrupt() {
     this.interrupted = true;
     this.set({ working: false, workingSince: undefined });
     const t = this.target();
     if (!t) return;
-    let key = this.session?.tool === 'grok' ? 'C-c' : 'Escape';
-    try {
-      const screen = await this.exec(resolvePaneTarget(t) + '[ -n "$_bt" ] && tmux capture-pane -p -t "$_bt" 2>/dev/null | tail -n 30', 4);
-      for (const raw of screen.split('\n').slice(-14).reverse()) {
-        const l = raw.trim().toLowerCase();
-        if (l.includes('ctrl+c to interrupt') || l.includes('ctrl-c to interrupt')) { key = 'C-c'; break; }
-        if (l.includes('esc to interrupt')) { key = 'Escape'; break; }
-        if (l.endsWith('[stop]')) { key = 'C-c'; break; }
-      }
-    } catch {}
-    const cmd = keysCommand(t, [key]);
-    if (cmd) this.exec(cmd, 15).catch(() => {});
+    const turn = this.turn;
+    const key = interruptKey(await this.paneTail(), this.session?.tool);
+    const press = () => { const cmd = keysCommand(t, [key]); return cmd ? this.exec(cmd, 15).catch(() => '') : Promise.resolve(''); };
+    await press();
+    await new Promise(r => setTimeout(r, SECOND_STOP_MS));
+    const same = () => this.turn === turn && !this.snap.sending;
+    if (same() && screenShowsBusy(await this.paneTail()) && same()) await press();
   }
 
   /** The round the agent waits on (unresolved questions at the end). */
