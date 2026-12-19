@@ -63,12 +63,13 @@ struct TaskUploadCleanupTests {
         let d = dir()
         defer { try? FileManager.default.removeItem(at: d) }
         let store = CodingTaskStore(fileURL: d.appendingPathComponent("tasks.json"))
-        store.uploadIdleLimit = 0.4
+        store.uploadIdleLimit = 2   // well past the pieces' gaps, even under load
         let t = CodingTask(title: "Waiting", profileID: UUID())
         store.upsert(t)
-        let u = try store.beginUpload(to: t.id, name: "a.bin", isImage: false, expected: 6, first: Data("ab".utf8))
-        for piece in ["cd", "ef"] {
-            try? await Task.sleep(nanoseconds: 250_000_000)
+        // Three gaps of 0.8 s: the whole upload outlasts the limit, no gap does.
+        let u = try store.beginUpload(to: t.id, name: "a.bin", isImage: false, expected: 8, first: Data("ab".utf8))
+        for piece in ["cd", "ef", "gh"] {
+            try? await Task.sleep(nanoseconds: 800_000_000)
             _ = try store.continueUpload(taskID: t.id, uploadID: u.id, data: Data(piece.utf8))
         }
         #expect(store.task(t.id)?.attachments?.map(\.id) == [u.id])
