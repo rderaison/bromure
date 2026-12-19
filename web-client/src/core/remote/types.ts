@@ -73,6 +73,10 @@ export interface AgentSession {
   cwd?: string;
   nickname?: string;
   createdAt?: string; activeAt?: string; lastSeenAt?: string; agentSeenAt?: string;
+  /** Memory saver put it to rest (its machine shut down while idle). */
+  restingIdle?: boolean;
+  /** Claude Code's /ship (or /steward) watch in its tab: '#41' or a branch, and when last reported. */
+  shipWatch?: string; shipWatchSeen?: string;
   endedAt?: string; archivedAt?: string; pausedAt?: string;
   windowIndex?: number; windowID?: string;
   userTitled?: boolean;

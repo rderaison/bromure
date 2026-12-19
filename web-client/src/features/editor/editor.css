@@ -12,6 +12,8 @@
   --ed-window-bg: #FFFFFF;
   --ed-sep: #E6E6E6;
   --ed-card: #F7F7F7;
+  --ed-gform-bg: transparent;
+  --ed-gsep: #EBEBEB;
   --ed-light-off: #DCDCDC;
 }
 :root[data-theme="dark"] {
@@ -22,7 +24,9 @@
   --ed-search-fill: rgba(255, 255, 255, 0.07);
   --ed-window-bg: #1E1E1E;
   --ed-sep: #3A3A3A;
-  --ed-card: rgba(255, 255, 255, 0.05);
+  --ed-card: #343434;
+  --ed-gform-bg: #2E2E2E;
+  --ed-gsep: #3E3E3E;
   --ed-light-off: #4A4A4A;
 }
 
@@ -100,7 +104,8 @@
 .ed-subheadline { font-size: 11px; line-height: 14px; }
 .ed-caption { font-size: 10px; line-height: 13px; color: var(--label-secondary); }
 .ed-caption.tertiary { color: var(--label-tertiary); }
-.ed-code { font-family: var(--font-mono); font-size: 0.92em; }
+/* Inline `code`: SwiftUI's monospaced at the text's own size, SF Mono's advance. */
+.ed-code { font-family: var(--font-mono); font-size: 1em; letter-spacing: var(--ed-mono-track, 0); }
 .ed-divider { height: 1px; background: var(--ed-sep); align-self: stretch; flex-shrink: 0; }
 .ed-beta {
   display: inline-flex; align-items: center; height: 15px; padding: 0 6px; border-radius: 999px;
@@ -111,22 +116,29 @@
 .ed-field { height: 22px; font-size: 13px; width: 100%; }
 .ed-textarea { height: auto; resize: vertical; line-height: 16px; padding: 4px 6px; }
 .ed-infotip { border: none; background: transparent; padding: 0; color: var(--label-secondary); display: inline-grid; place-items: center; }
+.ed-infotip:has(> svg:only-child) { width: 16px; height: 14px; flex-shrink: 0; place-items: start; }
+.ed-infotip > svg { margin: 1px 0 0 1px; display: block; }
 .ed-infotip-pop { padding: 14px; font-size: 12px; line-height: 15px; user-select: text; }
 .ed-gradicon { display: inline-grid; place-items: center; border-radius: 5px; flex-shrink: 0; }
 
-.ed-toggle { display: inline-flex; align-items: flex-start; gap: 6px; font-size: 13px; line-height: 16px; }
+.ed-toggle { display: inline-flex; align-items: flex-start; gap: 5px; font-size: 13px; line-height: 16px; }
 .ed-toggle input {
   appearance: none; -webkit-appearance: none; margin: 0; width: 16px; height: 16px; border-radius: 4.5px; flex-shrink: 0;
-  background: rgba(0,0,0,.06); box-shadow: none;
+  background: #E6E6E6; box-shadow: none;
   display: grid; place-items: center;
 }
-:root[data-theme="dark"] .ed-toggle input { background: rgba(255,255,255,.1); box-shadow: inset 0 0 0 0.5px rgba(255,255,255,.2); }
+:root[data-theme="dark"] .ed-toggle input { background: rgba(255,255,255,.098); box-shadow: none; }
 .ed-toggle input:checked { background: var(--accent); box-shadow: none; }
 .ed-toggle input:checked::after {
   content: ''; width: 9px; height: 4.5px; border: 1.75px solid #fff; border-top: none; border-right: none;
   transform: translateY(-1px) rotate(-45deg);
 }
-.ed-toggle.disabled { opacity: 0.45; }
+/* An inactive window's checked box goes grey with a dark mark (as MacCheck). */
+.win:not(.key) .ed-toggle input:checked, .ed-shot.inactive .ed-toggle input:checked { background: #DBDBDB; }
+.win:not(.key) .ed-toggle input:checked::after, .ed-shot.inactive .ed-toggle input:checked::after { border-color: rgba(0,0,0,.85); }
+:root[data-theme="dark"] .win:not(.key) .ed-toggle input:checked, :root[data-theme="dark"] .ed-shot.inactive .ed-toggle input:checked { background: #3E3E3E; }
+:root[data-theme="dark"] .win:not(.key) .ed-toggle input:checked::after, :root[data-theme="dark"] .ed-shot.inactive .ed-toggle input:checked::after { border-color: rgba(255,255,255,.85); }
+.ed-toggle.disabled { opacity: 0.5; }
 .ed-toggle-label { display: flex; flex-direction: column; gap: 2px; }
 .ed-toggle-sub { font-size: 10px; line-height: 13px; color: var(--label-secondary); }
 
@@ -143,21 +155,34 @@
 .ed-groupbox { background: var(--fill-quaternary); border-radius: 8px; padding: 10px; box-shadow: inset 0 0 0 1px var(--fill-tertiary); }
 
 /* ── grouped Form (General, …) ────────────────────────────────────────── */
-.ed-gform { display: flex; flex-direction: column; gap: 10px; padding: 20px 20px 20px; }
+.ed-gform { display: flex; flex-direction: column; gap: 10px; padding: 20px 20px 20px; background: var(--ed-gform-bg); }
 .ed-gsection { background: var(--ed-card); border-radius: 10px; padding: 0 10px; }
-.ed-grow { display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 6px 0; border-bottom: 1px solid var(--ed-sep); }
+.ed-grow { display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 6px 0; border-bottom: 1px solid var(--ed-gsep); }
 .ed-grow:last-child { border-bottom: none; }
+/* Row heights as the grouped Form lays them out (separators at 149, 188, 226,
+ * 263… in the 880pt window): a text field's row 37, a pop-up's 38.5, a
+ * switch's 37 — each with its separator. */
+.ed-grow:not(.tall):has(> .ed-grow-control > .ed-plainfield) { min-height: 37px; }
+.ed-grow:has(> .ed-grow-control > .popup) { min-height: 38.5px; }
+.ed-grow:has(> .ed-grow-control > .switch) { min-height: 37px; }
 .ed-grow.tall { align-items: flex-start; min-height: 52px; padding: 10px 0; }
 .ed-grow-label { flex-shrink: 0; font-size: 13px; line-height: 16px; }
+.ed-grow-labelrow { display: inline-flex; align-items: center; gap: 6px; }
 .ed-grow-control { flex: 1; min-width: 0; display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
-.ed-grow .popup { margin-right: 3.5px; gap: 11px; }
+.ed-grow .popup { margin-right: 0.5px; gap: 11px; }
 .ed-grow .popup .popup-chev { width: 20px; height: 20px; }
-.ed-grow .popup .popup-chev svg { width: 13px; height: 13px; stroke-width: 2.6; }
+/* chevron.up.chevron.down as AppKit draws it in the 20pt circle (measured). */
+.ed-grow .popup .popup-chev { position: relative; }
+.ed-grow .popup .popup-chev > svg { position: absolute; visibility: hidden; }
+.ed-grow .popup .popup-chev::before {
+  content: ''; width: 20px; height: 20px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M6.6 8.7 9.5 5.9l2.9 2.8M6.6 11.9l2.9 2.8 2.9-2.8' fill='none' stroke='%23000' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 20px 20px no-repeat;
+}
 .ed-plainfield {
   border: none; outline: none; background: transparent; color: var(--label); font: inherit; font-size: 13px;
   text-align: right; width: 100%; padding: 0; line-height: 16px;
 }
-.ed-plainfield::placeholder { color: var(--label); }
+.ed-plainfield::placeholder { color: var(--label-secondary); }
 .ed-notes { resize: none; display: block; }
 .ed-greach { display: flex; flex-direction: column; gap: 8px; padding: 10px 0 10px; }
 .ed-greach .ed-caption { font-size: 10px; }
@@ -174,3 +199,17 @@
 /* macOS overlay scrollbars: the detail column never loses width to a gutter. */
 .ed-detail { scrollbar-width: none; }
 .ed-detail::-webkit-scrollbar { width: 0; height: 0; }
+
+/* The switch as AppKit draws it in the editor (36×16): a full-height 22pt
+ * knob with a hairline edge and a soft drop shadow; an inactive window's
+ * "on" track turns grey. */
+.ed-root .switch .thumb {
+  top: 0; left: 0; width: 22px; height: 16px;
+  box-shadow: 0 0 0 0.5px rgba(0,0,0,.16), 0 1.5px 2.5px rgba(0,0,0,.12);
+}
+.ed-root .switch input:checked ~ .thumb { left: 14px; }
+:root[data-theme="dark"] .ed-root .switch .thumb { background: #E4E4E4; box-shadow: 0 0 0 0.5px rgba(0,0,0,.3), 0 1.5px 2.5px rgba(0,0,0,.25); }
+:root[data-theme="dark"] .ed-root .switch input:not(:checked) ~ .track { background: rgba(255,255,255,.097); }
+.win:not(.key) .ed-root .switch input:checked ~ .track, .ed-shot.inactive .ed-root .switch input:checked ~ .track { background: rgba(0,0,0,.146); }
+:root[data-theme="dark"] .win:not(.key) .ed-root .switch input:checked ~ .track,
+:root[data-theme="dark"] .ed-shot.inactive .ed-root .switch input:checked ~ .track { background: rgba(255,255,255,.143); }

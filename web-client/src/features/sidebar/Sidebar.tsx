@@ -36,6 +36,7 @@ import * as M from './model';
 import { AgentAvatar, AgentGlyph, AgentStatusDot, UnreadMark, STATUS_COLOR } from './AgentAvatar';
 import { DialogHost, showSheet, confirmAlert, RoomNameSheet } from './Dialogs';
 import { NicknameSheet } from './NicknameSheet';
+import { SidebarInboxRow, useHasInbox } from '../inbox';
 import { sessionActions, workspaceActions, openSurface, sessionCommand, type SessionActions } from './actions';
 import './sidebar.css';
 
@@ -65,6 +66,7 @@ export function Sidebar() {
   const sessions = useRemote(host, s => s.agentSessions) ?? EMPTY;
   const rooms = useRemote(host, s => s.agentRooms) ?? EMPTY_ROOMS;
   const m = useListModel();
+  const hasInbox = useHasInbox(host);
   const sessRef = useRef(sessions); sessRef.current = sessions;
   const mRef = useRef(m); mRef.current = m;
   const actions = useMemo(() => sessionActions({
@@ -115,7 +117,7 @@ export function Sidebar() {
       {sidebarCollapsed
         ? <CompactRail m={m} sessions={sessions} selection={selection} select={select} onSession={selectSession}
                        onNew={newSession} onSwitchboard={actions.openSwitchboard} />
-        : <FullSidebar m={m} sessions={sessions} rooms={rooms} selection={selection} select={select}
+        : <FullSidebar hasInbox={hasInbox} m={m} sessions={sessions} rooms={rooms} selection={selection} select={select}
                        onSession={selectSession} onNew={newSession} actions={actions} modHeld={modHeld} />}
       <DialogHost />
     </div>
@@ -131,6 +133,8 @@ interface FullProps {
   m: M.ListModel; sessions: AgentSession[]; rooms: AgentRoom[];
   selection: StageSelection; select: (s: StageSelection) => void;
   onSession: (id: string) => void; onNew: () => void; actions: SessionActions; modHeld: boolean;
+  /** The server keeps sessions: the Inbox row leads, and Sessions folds under its header. */
+  hasInbox?: boolean;
 }
 
 function FullSidebar(p: FullProps) {
@@ -152,6 +156,7 @@ function FullSidebar(p: FullProps) {
       </div>
       <div className="sb-scroll">
         <div className="sb-list">
+          {p.hasInbox && <SidebarInboxRow />}
           <CodingTasksSection {...p} />
           <AutomationsSection {...p} />
           <SessionSections {...p} filter={filter} />
@@ -231,7 +236,10 @@ function AutomationsSection(p: FullProps) {
 function SessionSections(p: FullProps & { filter: string }) {
   const { m, sessions, rooms, selection, actions, filter } = p;
   const menu = useMenu();
-  const [expanded, setExpanded] = usePersisted('sessions.listExpanded', true);
+  // With an inbox the list starts folded (sidebar.chatsExpanded); without, it keeps its own fold.
+  const [listExpanded, setListExpanded] = usePersisted('sessions.listExpanded', true);
+  const [chatsExpanded, setChatsExpanded] = usePersisted('sidebar.chatsExpanded', false);
+  const [expanded, setExpanded] = p.hasInbox ? [chatsExpanded, setChatsExpanded] : [listExpanded, setListExpanded];
   const [foldedRooms, setFoldedRooms] = usePersisted<string[]>('sessions.foldedRooms', []);
   const [archivedExpanded, setArchivedExpanded] = usePersisted('sessions.archivedExpanded', false);
   const [endedExpanded, setEndedExpanded] = usePersisted('sessions.endedExpanded', false);
@@ -289,6 +297,9 @@ function SessionSections(p: FullProps & { filter: string }) {
       if (M.isArchived(s)) items.push({ label: 'Unarchive', action: () => actions.unarchive(s.id) });
       else items.push({ label: live ? 'End & Archive' : 'Archive', action: () => actions.archive(s.id) });
       if (live) items.push({ label: 'End session', action: () => actions.close(s.id) });
+      // Claude Code's own way to end a /ship watch: the wake-up is cancelled.
+      if (!M.hasEnded(s) && M.shipWatching(s, m.now) != null)
+        items.push({ label: 'Stop Watching Pull Request', action: () => actions.resumeWith(s.id, '/ship stop') });
       items.push({ separator: true });
       items.push({ label: 'Nickname…', action: () => showSheet(420, close =>
         <NicknameSheet session={s} sessions={sessions} close={close} onSet={(n, r) => actions.setNickname(s.id, n, r)} />) });
@@ -385,8 +396,8 @@ function SessionSections(p: FullProps & { filter: string }) {
         )}
         {activeRooms.map(r => roomBlock(r, list))}
         {M.BUCKETS.filter(b => b !== 'ended').map(b => {
-          const group = loose.filter(s => M.bucket(s, m) === b);
-          const stopped = b === 'asleep' ? loose.filter(s => M.bucket(s, m) === 'ended') : [];
+          const group = loose.filter(s => M.shownBucket(s, m) === b);
+          const stopped = b === 'asleep' ? loose.filter(s => M.shownBucket(s, m) === 'ended') : [];
           if (!group.length && !stopped.length) return null;
           const folded = stopped.length > 0 && !endedExpanded && !q;
           return (
@@ -649,6 +660,9 @@ function tabDepth(tab: M.MirrorTab, tabs: M.MirrorTab[]): number {
   return depth;
 }
 
+/** The red triangle by a compromised workspace's name (CompromiseRemedy.badgeHelp). */
+const COMPROMISED_HELP = "Marked compromised: Bromure caught this workspace sending a credential somewhere it shouldn't (the request was blocked). Starting it asks to wipe its disk and home first. Right-click to wipe it now, or to clear the mark if it was a false alarm.";
+
 function VMSection(p: FullProps & { row: M.ProfileRow; entry?: M.VMEntry; native?: boolean }) {
   const { host } = useHostCtx();
   const { row, entry } = p;
@@ -729,9 +743,9 @@ function VMSection(p: FullProps & { row: M.ProfileRow; entry?: M.VMEntry; native
         {selected && <span className="sb-vm-bar" style={{ background: row.accentHex }} />}
         <VMIcon accentHex={row.accentHex} state={row.state} native={p.native} />
         <span className="sb-vm-names">
-          <span className="sb-vm-name" title={row.notes ? row.notes.slice(0, 200) : undefined}>
-            <span className="sb-ellipsis">{row.name}</span>
-            {row.compromised && <SF name="exclamationmark.triangle.fill" size={9} color="var(--red)" style={{ marginLeft: 5 }} />}
+          <span className="sb-vm-name">
+            <span className="sb-ellipsis" title={M.notesExcerpt(row.notes) || undefined}>{row.name}</span>
+            {row.compromised && <span title={COMPROMISED_HELP} style={{ display: 'inline-flex', marginLeft: 5 }}><SF name="exclamationmark.triangle.fill" size={9} color="var(--red)" /></span>}
           </span>
           {p.native ? <span className="sb-vm-state" style={{ color: 'var(--orange)' }}>Not sandboxed</span>
                     : stateLabel && <span className="sb-vm-state">{stateLabel}</span>}
@@ -861,7 +875,7 @@ function CompactRail({ m, sessions, selection, select, onSession, onNew, onSwitc
         </button>
       )}
       {M.orderedAll(sessions, m).map(s => {
-        const b = M.bucket(s, m);
+        const b = M.shownBucket(s, m);
         const accent = m.rows.find(r => r.id === s.profileID)?.accentHex ?? '#888888';
         return (
           <button key={s.id} className="sb-rail-btn" onClick={() => onSession(s.id)} title={`${s.title} — ${M.statusLine(s, m)}`}

@@ -64,5 +64,5 @@ export function AgentAvatar({ tool, size = 26, status, style }: { tool: string; 
 
 /** A reply nobody has read: a slowly turning orb. */
 export function UnreadMark({ size = 9, style }: { size?: number; style?: React.CSSProperties }) {
-  return <span className="unread-mark" title="Unread" aria-label="Unread" style={{ width: size, height: size, ...style }} />;
+  return <span className="unread-mark" title="Unread" aria-label="Unread" style={{ width: size, height: size, ['--orb' as any]: size + 'px', ...style }} />;
 }

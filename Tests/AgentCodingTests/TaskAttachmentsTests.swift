@@ -430,7 +430,7 @@ struct TaskAttachmentsTests {
                 // As the app: an unknown task first, then the routes.
                 guard let t = store.task(id) else { return ["error": "unknown task"] }
                 if action == "assign" {
-                    guard t.stage == .backlog || t.stage == .planning else {
+                    guard t.isWaitingToStart else {
                         return ["error": TaskDispatcher.assignRefusal]
                     }
                     let a = TaskAssignment(kind: .session, id: UUID(uuidString: body["id"] as? String ?? "") ?? UUID(),

@@ -388,7 +388,7 @@ export function ModelsBoard({ ctx, settings, onChange, layer }: {
       setServerModels(ids); setProbe({ s: 'ok', n: ids.length });
     } catch (e: any) {
       setServerModels([]);
-      setProbe({ s: 'failed', why: `${ctx.hostName} couldn’t reach it: ${e?.message ?? e}` });
+      setProbe({ s: 'failed', why: String(e?.message ?? e) });
     }
   };
   useEffect(() => { if (res.localServer?.baseURL) probeServer(); }, []); // eslint-disable-line react-hooks/exhaustive-deps

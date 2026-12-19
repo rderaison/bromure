@@ -11,14 +11,21 @@ import type { StorageInfo } from '../ctx';
 import { val } from '../model';
 import { Caption, Divider, Headline, formatBytes } from '../ui';
 import { RadioGroup, Stepper, relativeAge } from './FoldersKit';
+import { MAX_HOME_GB, existingHomeGB, homeBounds } from '../homeSize';
+import { useRemote } from '../../../app/store';
 
-const MIN_HOME_GB = 8;
 const REMOTE_HELP = 'Erasing and restoring storage is done on the server.';
 
 export function ResourcesPane() {
-  const { doc, set, update, mode, storage, refreshStorage, opened } = useEditor();
-  // Each time the pane shows, the storage is measured again.
-  useEffect(() => { refreshStorage(); }, [refreshStorage]);
+  const { doc, set, update, mode, storage, refreshStorage, opened, host, workspaceID } = useEditor();
+  // Each time the pane shows, and when the workspace starts or stops or its
+  // home image changes (FatClientController.storageChanged), the storage is
+  // measured again.
+  const row = useRemote(host, s => {
+    const w = s.workspaces.find(x => x.id === workspaceID);
+    return w ? `${w.state ?? ''}|${w.compromised ?? ''}|${w.homeImageBytes ?? ''}` : '';
+  });
+  useEffect(() => { refreshStorage(); }, [refreshStorage, row]);
   const real = mode === 'workspace' && storage;
   const memory = val<number>(doc, 'memoryGB');
   const network = val<'nat' | 'bridged'>(doc, 'networkMode');
@@ -68,12 +75,10 @@ export function ResourcesPane() {
 function HomeSize({ storage, setting, saved, onChange }: {
   storage: StorageInfo | null; setting: number | null; saved: number | null; onChange: (gb: number | null) => void;
 }) {
-  const existing = storage && storage.homeCapacity > 0 ? Math.floor(storage.homeCapacity / 2 ** 30) : null;
-  const def = storage?.defaultHomeGB ?? 16;
-  const current = existing ?? def;
-  const floor = existing ?? MIN_HOME_GB;
-  const shown = setting != null ? Math.max(setting, floor) : current;
-  const settingFor = (v: number) => { const gb = Math.min(1024, Math.max(floor, v)); return gb === current && saved == null ? null : gb; };
+  const existing = existingHomeGB(storage);
+  const { current, floor, shown: shownFor, setting: settingOf } = homeBounds(existing, storage?.defaultHomeGB ?? 16);
+  const shown = shownFor(setting);
+  const settingFor = (v: number) => settingOf(v, saved);
   const [text, setText] = useState<string | null>(null);
   return (
     <div className="edm-pane" style={{ gap: 6 }}>
@@ -84,10 +89,10 @@ function HomeSize({ storage, setting, saved, onChange }: {
                onBlur={() => { const n = parseInt(text ?? '', 10); if (!isNaN(n)) onChange(settingFor(n)); setText(null); }}
                onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
         <span className="ed-body">GB</span>
-        <Stepper value={shown} min={floor} max={1024} step={8} onChange={v => onChange(settingFor(v))} />
+        <Stepper value={shown} min={floor} max={MAX_HOME_GB} step={8} onChange={v => onChange(settingFor(v))} />
       </div>
       <Caption>{existing == null
-        ? `From ${floor} GB up to 1024 GB. The home is created at this size when the workspace first starts; after that it can grow but not shrink. The disk image only takes the space its files use.`
+        ? `From ${floor} GB up to ${MAX_HOME_GB} GB. The home is created at this size when the workspace first starts; after that it can grow but not shrink. The disk image only takes the space its files use.`
         : `From ${current} GB (its current size — a home can't shrink) up to 1024 GB. A bigger home takes effect the next time the workspace starts. The disk image only takes the space its files use.`}</Caption>
     </div>
   );

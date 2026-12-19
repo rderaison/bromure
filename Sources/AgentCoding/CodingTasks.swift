@@ -211,10 +211,18 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     /// the host, under task-attachments/<task>/<attachment>. nil: none.
     var attachments: [TaskAttachment]? = nil
 
-    /// Attachments can be added or removed: not started yet.
-    var attachmentsEditable: Bool {
+    /// Waiting to start: in the Backlog (or Planning), and no start being
+    /// checked. A start captures the card's workspace while it is still in
+    /// the Backlog; queuing it elsewhere then (an assignment, a hand-over)
+    /// redirected a card whose worktree was already starting in the old one
+    /// (Finding CWE-362, "Final attachment assignment can redirect a card
+    /// while its original worktree is starting").
+    var isWaitingToStart: Bool {
         (stage == .backlog || stage == .planning) && !isStarting
     }
+
+    /// Attachments can be added or removed: not started yet.
+    var attachmentsEditable: Bool { isWaitingToStart }
 
     /// The brief's list of the files attached to the task, where they are on
     /// the machine the work happens on (and, when some couldn't be copied,
@@ -930,6 +938,9 @@ final class CodingTaskStore {
                 .appendingPathComponent("tasks.json")
         }
         load()
+        // Uploads under way when the host last stopped are gone with it;
+        // their staged bytes go too, whatever happens to their tasks next.
+        sweepStrayUploads()
     }
 
     func task(_ id: UUID) -> CodingTask? {
@@ -940,10 +951,35 @@ final class CodingTaskStore {
     /// `addAttachment` / `removeAttachment` (whose bytes are on disk) — an
     /// editor's copy saved later, or a client's doc, never drops or forges
     /// them.
+    /// A card whose start is being checked keeps the workspace the start
+    /// captured (and the rest of what it launches with), its assignee and
+    /// its start mark: a save then (an editor's
+    /// snapshot, a client's document) moved it to another session's
+    /// workspace while its worktree went on starting in the first (Finding
+    /// CWE-362, "Final attachment assignment can redirect a card while its
+    /// original worktree is starting" -- the same as through `/assign`).
+    nonisolated static func keepStart(of old: CodingTask, in new: inout CodingTask) {
+        guard old.isStarting else { return }
+        new.profileID = old.profileID
+        new.assignment = old.assignment
+        new.startingAt = old.startingAt
+        // What the start captured and launches with: its column (another
+        // one dropped the start, or faked an In Progress card with no
+        // run), the repo, the agent, how the repo is made, the branch it
+        // resumes.
+        new.stage = old.stage
+        new.repoPath = old.repoPath
+        new.tool = old.tool
+        new.initRepo = old.initRepo
+        new.cloneURL = old.cloneURL
+        new.resumeBranch = old.resumeBranch
+    }
+
     func upsert(_ task: CodingTask) {
         if let i = tasks.firstIndex(where: { $0.id == task.id }) {
             var t = task
             t.attachments = tasks[i].attachments
+            Self.keepStart(of: tasks[i], in: &t)
             Self.settleComments(before: tasks[i], after: &t)
             if !Self.sameContent(tasks[i], t) { t.updatedAt = Date() }
             tasks[i] = t
@@ -1064,6 +1100,13 @@ final class CodingTaskStore {
     @ObservationIgnored private(set) var pendingUploads: [UUID: PendingUpload] = [:]
     /// How long an upload may sit without a piece before it's dropped.
     nonisolated static let uploadExpiry: TimeInterval = 30 * 60
+    /// `uploadExpiry`, shortened by tests.
+    @ObservationIgnored var uploadIdleLimit: TimeInterval = CodingTaskStore.uploadExpiry
+    /// Drops uploads gone idle while any are under way -- expiry used to
+    /// run only on the next upload's traffic, so an abandoned one with none
+    /// after it kept its bytes on disk (Finding CWE-459, "Abandoned task
+    /// uploads can remain on disk indefinitely after host restart").
+    @ObservationIgnored private var expiryWatch: Task<Void, Never>?
 
     func uploadURL(taskID: UUID, uploadID: UUID) -> URL {
         attachmentsFolder(taskID).appendingPathComponent(".upload-" + uploadID.uuidString)
@@ -1095,6 +1138,7 @@ final class CodingTaskStore {
         pendingUploads[id] = PendingUpload(taskID: taskID, name: TaskAttachment.sanitizedName(name),
                                            isImage: isImage, expected: expected,
                                            received: first.count, touchedAt: now)
+        watchUploadExpiry()
         return (id, nil)
     }
 
@@ -1162,10 +1206,20 @@ final class CodingTaskStore {
         return true
     }
 
-    /// `.upload-*` files in the task's folder no upload owns (a host
-    /// restart forgets the uploads under way): deleted.
+    /// `.upload-*` files no upload owns (a host restart forgets the uploads
+    /// under way): deleted -- in every task's folder at launch (a task
+    /// whose upload was cut off may never see another upload: started,
+    /// left in the Backlog), in the task's own before a new upload.
+    func sweepStrayUploads() {
+        let dirs = (try? FileManager.default.contentsOfDirectory(atPath: attachmentsDirectory.path)) ?? []
+        for d in dirs { sweepStrayUploads(in: attachmentsDirectory.appendingPathComponent(d, isDirectory: true)) }
+    }
+
     func sweepStrayUploads(_ taskID: UUID) {
-        let folder = attachmentsFolder(taskID)
+        sweepStrayUploads(in: attachmentsFolder(taskID))
+    }
+
+    private func sweepStrayUploads(in folder: URL) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         for n in names where n.hasPrefix(".upload-") {
             if let id = UUID(uuidString: String(n.dropFirst(".upload-".count))), pendingUploads[id] != nil { continue }
@@ -1175,9 +1229,31 @@ final class CodingTaskStore {
 
     /// Uploads with no piece for `uploadExpiry` are dropped.
     func expireUploads(now: Date = Date()) {
-        for (id, u) in pendingUploads where now.timeIntervalSince(u.touchedAt) > Self.uploadExpiry {
+        for (id, u) in pendingUploads where now.timeIntervalSince(u.touchedAt) > uploadIdleLimit {
             cancelUpload(id)
         }
+    }
+
+    /// While uploads are under way, wake when the stalest would expire and
+    /// drop what has: no other traffic needed. Ends when none are left.
+    private func watchUploadExpiry() {
+        guard expiryWatch == nil else { return }
+        expiryWatch = Task { @MainActor [weak self] in
+            while let next = self?.nextUploadExpiry() {
+                let wait = next.timeIntervalSinceNow
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                // Cancelled: its slot freed below, so a later upload starts
+                // a watch of its own.
+                guard !Task.isCancelled, let store = self else { break }
+                store.expireUploads()
+            }
+            self?.expiryWatch = nil
+        }
+    }
+
+    /// When the stalest upload under way expires; nil when there are none.
+    private func nextUploadExpiry() -> Date? {
+        pendingUploads.values.map(\.touchedAt).min()?.addingTimeInterval(uploadIdleLimit + 0.01)
     }
 
     /// Take an attachment off a task that hasn't started (its file deleted).
@@ -3092,6 +3168,17 @@ final class CodingTaskEngine {
     /// repository of its own) — a task that can't start never flashes In
     /// Progress, on the board or over the API; it keeps its column and
     /// shows the reason.
+    /// A card started here runs in a worktree of its own: a session or
+    /// room it was queued for no longer has it. Left on the card, Stop read
+    /// the run as a hand-over -- it reset the card but never put the agent's
+    /// session away or kept its branch, so the agent worked on and a second
+    /// start cut another branch (Finding: "Stop leaves a manually started
+    /// worktree running when the card still has a session assignment"). The
+    /// dispatcher counted it as that session's task too, holding its queue.
+    nonisolated static func runsInOwnWorktree(_ t: inout CodingTask) {
+        if let a = t.assignment, a.kind != .worktree { t.assignment = nil }
+    }
+
     func start(_ taskID: UUID) {
         guard let task = store.task(taskID),
               task.stage == .backlog || task.stage == .planning,
@@ -3231,6 +3318,10 @@ final class CodingTaskEngine {
                                          comment: "task start"))
                 return
             }
+            // Launched (no await since In Progress): no longer queued for a
+            // session. A launch that couldn't go out reverted above, still
+            // queued.
+            self.store.mutate(taskID) { Self.runsInOwnWorktree(&$0) }
             BACDebug.log("tasks", "started “\(title)” → \(slug)")
             if let typedBrief {
                 self.typeOpeningBrief(taskID, profileID: profileID, branch: "wt/" + slug,
@@ -3435,6 +3526,7 @@ final class CodingTaskEngine {
             }
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
+                Self.runsInOwnWorktree(&$0)
                 $0.branch = branch
                 $0.branchSlug = String(branch.dropFirst(3))
                 $0.resumeBranch = nil
@@ -5713,7 +5805,8 @@ extension CodingTaskEngine {
                                    patience: TimeInterval = 600) async -> TypeResult {
         await typeWhenFreeResult(exec: { cmd in try await delegate.guestExec(profileID: profileID, command: cmd, timeout: 20) },
                                  type: { t, line in await delegate.typeOnMachine(profileID: profileID, target: t, text: line) },
-                                 target: target, text: text, patience: patience)
+                                 target: target, text: text, patience: patience,
+                                 lane: PaneTypingLanes.key(profileID: profileID, target: target))
     }
 }
 
@@ -5749,82 +5842,10 @@ enum CodingTaskEngine {
         return PaneTypeGuard.typeCommand(target: t, text: text)
     }
 
-    /// The guest command that tails a plan session's live agent transcript.
-    /// The agent runs IN the task's configured directory, so the session
-    /// store entry is derived from that path the way each tool encodes it
-    /// (`AgentSessionLocator`); `since` (epoch seconds) skips transcripts
-    /// of earlier sessions in the same directory. Output is capped so a
-    /// long session stays cheap to poll. Nil when the path has characters
-    /// we won't quote.
-    /// Mirrors the macOS engine's copy, with one fat-client-only twist: the
-    /// pending-question (pq) file is keyed by the guest's LOGICAL `$(pwd)`, but
-    /// the reader only knows tmux's PHYSICAL path, so for a symlinked workspace
-    /// the exact name misses. We fall back to the freshest pq written in the
-    /// last few minutes (one plan runs at a time per VM), so a live planning
-    /// question still surfaces.
-    // @port-skip other-platform: the fat client's own copy (no TranscriptPin), not the macOS engine's twin
-    nonisolated static func planTranscriptCommand(guestCwd: String, since: Int,
-                                                  agent: String? = nil,
-                                                  pinnedWindow: Int? = nil,
-                                                  pin: TranscriptPin = TranscriptPin()) -> String? {
-        guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
-        else { return nil }
-        // Located as the macOS engine does: the session's own conversation
-        // (`pin`), else the file the window's agent named, else the folder's
-        // newest -- two sessions of one agent in one folder would otherwise
-        // read each other's.
-        var cmd = AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,
-                                                   pinnedWindow: pinnedWindow, pin: pin)
-        cmd += "if [ -n \"$f\" ]; then tail -c 300000 \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi; "
-        if agent == nil || agent == "claude" {
-            // The pq dump is Claude's pending AskUserQuestion — no other
-            // tool writes one.
-            let enc2 = path.replacingOccurrences(of: ".", with: "-")
-                .replacingOccurrences(of: "/", with: "-")
-            let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "q=\(pq); "
-                + "if [ ! -f \"$q\" ]; then n=$(date +%s); "
-                + "q=$(find \"$HOME/.bromure\" -maxdepth 1 -name 'pq-*.json' "
-                + "-newermt @$((n-300)) 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); fi; "
-                + "if [ -n \"$q\" ] && [ -n \"$(find \"$q\" -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then echo; tr -d '\\n' < \"$q\"; echo; fi"
-        }
-        return cmd
-    }
+    // planTranscriptCommand: the shared builder (CodingTaskCommands.swift).
 
-    /// The fat client's twin of the macOS engine's `transcriptChunkCommand`:
-    /// the same incremental reader (header lines, then whole JSONL lines from
-    /// `knownOffset`, or the window before it for "earlier"), so the phone
-    /// keeps the whole conversation instead of re-tailing a small window.
-    /// Located like `planTranscriptCommand` here, pq fallback included; the
-    /// pending question rides its own header line.
-    nonisolated static func transcriptChunkCommand(
-        guestCwd: String, since: Int, agent: String? = nil, pinnedWindow: Int? = nil,
-        pin: TranscriptPin = TranscriptPin(),
-        knownPath: String?, knownOffset: Int, bytes: Int, earlier: Bool) -> String? {
-        guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
-        else { return nil }
-        var cmd = AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,
-                                                   pinnedWindow: pinnedWindow, pin: pin)
-        cmd += "if [ -n \"$f\" ]; then printf '%s\\n' \"$f\"; "
-        if agent == nil || agent == "claude" {
-            let enc2 = path.replacingOccurrences(of: ".", with: "-")
-                .replacingOccurrences(of: "/", with: "-")
-            let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "q=\(pq); "
-                + "if [ ! -f \"$q\" ]; then n=$(date +%s); "
-                + "q=$(find \"$HOME/.bromure\" -maxdepth 1 -name 'pq-*.json' "
-                + "-newermt @$((n-300)) 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); fi; "
-                + "if [ -n \"$q\" ] && [ -n \"$(find \"$q\" -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then tr -d '\\n' < \"$q\"; fi; "
-        }
-        cmd += "echo; "
-        let known = "'" + (knownPath ?? "").replacingOccurrences(of: "'", with: "'\\''") + "'"
-        cmd += "python3 - \"$f\" \(known) \(knownOffset) \(bytes) "
-            + (earlier ? "earlier" : "tail")
-            + " <<'BROMURE_PY' | iconv -f UTF-8 -t UTF-8 -c\n" + TranscriptChunkReader.python + "\nBROMURE_PY\nfi"
-        return cmd
-    }
+    // transcriptChunkCommand: the shared builder (CodingTaskCommands.swift),
+    // as the macOS engine uses it.
 
     /// The guest command that answers a live AskUserQuestion picker by typing
     /// its key sequence. Byte-identical to the macOS engine's copy — the phone

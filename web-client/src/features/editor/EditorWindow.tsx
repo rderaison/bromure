@@ -23,8 +23,10 @@ import {
   searchCategories, settingsDocument, val, wholeDocument, type CategoryID, type Doc,
 } from './model';
 import { EditorCtx, type EditorCtxValue, type EditorMode, type StorageInfo } from './ctx';
+import { existingHomeGB, homeSetting } from './homeSize';
 import { CategoryIcon } from './glyphs';
 import { PANES } from './panes';
+import { useMonoTrack } from '../../ui/monoTrack';
 import './editor.css';
 
 export interface EditorTarget {
@@ -86,6 +88,9 @@ export function EditorWindow({ host, target, close, setTitle, registerCloseGuard
           draft.id = crypto.randomUUID().toUpperCase();
           draft.name = `Workspace ${n}`;
           delete draft.createdAt;
+          // A new workspace's agents reach every workspace, whatever the
+          // template holds (ProfileStore.newProfileFromTemplate).
+          delete draft.agentReach;
           const storage: StorageInfo | null = defaults?.homeImageGB
             ? { baseBytes: 0, hasDisk: false, diskBytes: 0, hasHome: false, homeBytes: 0, homeCapacity: 0, homeIsImage: false, isRunning: false, defaultHomeGB: defaults.homeImageGB }
             : null;
@@ -188,11 +193,24 @@ function EditorBody({ host, target, loaded, close, setTitle, registerCloseGuard,
   }, [host, target.mode, target.workspaceID]);
   useEffect(() => () => revertFirewall(), [revertFirewall]);
 
+  // Each remeasure is numbered: a slower answer from before a newer one is
+  // dropped (ProfileEditorView.remeasureLands). A setting below the image
+  // that is there now is raised to its size (clampHomeSetting).
+  const storageSeq = useRef(0);
   const refreshStorage = useCallback(() => {
     if (target.mode !== 'workspace') return;
+    const asked = ++storageSeq.current;
     host.request<StorageInfo>('GET', `/profiles/${seg(target.workspaceID!)}?storage=1`)
-      .then(s => { if (s && typeof s.baseBytes === 'number') setStorage(s); }).catch(() => {});
-  }, [host, target.mode, target.workspaceID]);
+      .then(s => {
+        if (!s || typeof s.baseBytes !== 'number' || asked !== storageSeq.current) return;
+        setStorage(s);
+        setDoc(d => {
+          const gb = homeSetting(d.homeImageGB ?? null, existingHomeGB(s), loaded.opened.homeImageGB ?? null);
+          if (gb === (d.homeImageGB ?? null)) return d;
+          const c = { ...d }; if (gb == null) delete c.homeImageGB; else c.homeImageGB = gb; return c;
+        });
+      }).catch(() => {});
+  }, [host, target.mode, target.workspaceID, loaded.opened]);
 
   const name = String(doc.name ?? '').trim();
   const titleText = name || (isNew ? 'New workspace' : 'Edit workspace');
@@ -241,14 +259,17 @@ function EditorBody({ host, target, loaded, close, setTitle, registerCloseGuard,
         close();
         if (generateSSH && r.sshPublicKey) window.dispatchEvent(new CustomEvent('bromure:editor-alert', { detail: sshAlert(r.sshPublicKey) }));
       } else {
-        const out = settingsDocument(doc, loaded.opened);
+        const held = { ...doc };
+        const gb = homeSetting(doc.homeImageGB ?? null, existingHomeGB(storage), loaded.opened.homeImageGB ?? null);
+        if (gb == null) delete held.homeImageGB; else held.homeImageGB = gb;
+        const out = settingsDocument(held, loaded.opened);
         if (generateSSH) out.generateSSH = true;
         const r = await host.request<Doc>('PUT', `/profiles/${seg(target.workspaceID!)}`, out, { allowError: true });
         if (r?.ok !== true) throw new Error(r?.error ?? 'save failed');
         fw.current.kept = true;
         host.refreshSoon();
         const state = workspaces.find(w => w.id === target.workspaceID)?.state;
-        const restart = restartRequiringChanges(loaded.opened, doc) && (state === 'running' || state === 'booting');
+        const restart = restartRequiringChanges(loaded.opened, held) && (state === 'running' || state === 'booting');
         close();
         if (generateSSH && r.sshPublicKey) window.dispatchEvent(new CustomEvent('bromure:editor-alert', { detail: sshAlert(r.sshPublicKey) }));
         if (restart) window.dispatchEvent(new CustomEvent('bromure:editor-alert', { detail: restartAlert(host, target.workspaceID!, String(doc.name)) }));
@@ -265,6 +286,8 @@ function EditorBody({ host, target, loaded, close, setTitle, registerCloseGuard,
 
   // Keyboard: Return = Save (defaultAction), Escape = Cancel (cancelAction).
   const rootRef = useRef<HTMLDivElement>(null);
+  // Inline code is tracked to SF Mono's advance.
+  useMonoTrack(rootRef, '--ed-mono-track');
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (alert) return;
     const t = e.target as HTMLElement;

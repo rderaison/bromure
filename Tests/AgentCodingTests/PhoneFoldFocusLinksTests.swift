@@ -25,7 +25,7 @@ struct PhoneFoldFocusLinksTests {
         let body = s[host.lowerBound..<grid.lowerBound]
         #expect(!body.contains("NavigationLink {"))
         #expect(!body.contains("NavigationLink { "))
-        for (opened, focus) in [("coding", "coding"), ("automations", "automations"), ("grid", "grid")] {
+        for (opened, focus) in [("inbox", "inbox"), ("coding", "coding"), ("automations", "automations"), ("grid", "grid")] {
             #expect(body.contains("case .\(opened): publishFocus(.\(focus))"))
             #expect(body.contains("case .\(focus): openBoard = .\(opened)"))
         }

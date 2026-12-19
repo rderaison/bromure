@@ -14,7 +14,7 @@ describe('probeCustomServer', () => {
   it('asks the host and returns its model ids', async () => {
     const h = fakeHost({ ok: true, models: ['qwen3-coder', 'glm-4.6'] });
     expect(await probeCustomServer(h.request, 'http://10.0.0.5:8000/v1', '••••••••')).toEqual(['qwen3-coder', 'glm-4.6']);
-    expect(h.calls).toEqual([{ method: 'POST', path: '/models/probe-server', body: { baseURL: 'http://10.0.0.5:8000/v1', apiKey: '••••••••' }, opts: { allowError: true } }]);
+    expect(h.calls).toEqual([{ method: 'POST', path: '/models/probe-server', body: { baseURL: 'http://10.0.0.5:8000/v1', apiKey: '••••••••' }, opts: { allowError: true, statusInto: expect.any(Object) } }]);
   });
 
   it('sends no key when there is none', async () => {
@@ -43,6 +43,11 @@ describe('probeCustomServer', () => {
   it('says so when the host predates the route', async () => {
     const h = fakeHost({ error: 'bad action or repo' });
     await expect(probeCustomServer(h.request, 'http://x')).rejects.toThrow(PROBE_TOO_OLD);
+  });
+
+  it('names the HTTP status when the host gives no reason', async () => {
+    const request = async (_m: string, _p: string, _b?: unknown, opts?: any) => { opts.statusInto.status = 502; return {}; };
+    await expect(probeCustomServer(request, 'http://x')).rejects.toThrow("The server couldn't test the connection (HTTP 502).");
   });
 
   it('never touches the network itself', async () => {

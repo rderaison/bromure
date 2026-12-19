@@ -10,7 +10,7 @@ import { useHostCtx } from '../../app/hostContext';
 import type { AgentSession, Workspace } from '../../core/remote/types';
 import { AgentAvatar, AgentStatusDot } from '../sidebar/AgentAvatar';
 import {
-  bucket as bucketOf, dot, goneReason, hasEnded, hasFolder, isArchived, isBranch, branchSummary, mergeLine,
+  bucket as bucketOf, shownBucket as shownBucketOf, dot, goneReason, hasEnded, hasFolder, isArchived, isBranch, branchSummary, mergeLine,
   type ListModel,
 } from '../sidebar/model';
 import { sessionActions, sessionCommand, openSurface, type SessionActions } from '../sidebar/actions';
@@ -37,7 +37,7 @@ function MetaLine({ s, m, ws, detail, onMachine, onMachineMenu, tip }: {
   s: AgentSession; m: ListModel; ws?: Workspace; detail: number;
   onMachine: () => void; onMachineMenu: (e: React.MouseEvent) => void; tip: ReturnType<typeof useTooltip>['bind'];
 }) {
-  const b = bucketOf(s, m);
+  const b = shownBucketOf(s, m);
   const st = dot(s, m);
   const gone = goneReason(s, m);
   const branch = s.worktreeBranch as string | undefined;
@@ -64,7 +64,7 @@ function MetaLine({ s, m, ws, detail, onMachine, onMachineMenu, tip }: {
             <span className="sh-square" style={{ background: ws.accentHex ?? '#888' }} />
             <span>{ws.name}</span>
           </span>
-          {native && <span className="sh-item" style={{ color: 'var(--orange)' }}><SF name="exclamationmark.triangle.fill" size={10} />Not sandboxed</span>}
+          {native && <span className="sh-item" style={{ color: 'var(--orange)', gap: 4 }} {...tip(`Runs natively on ${ws.name} — not in a sandboxed VM. Its agents can reach everything on that Mac.`)}><SF name="shield.slash.fill" size={10} weight={600} />Not sandboxed</span>}
         </>
       )}
       {detail >= 5 && (
@@ -198,7 +198,7 @@ export function SessionHeader({ s, m, sessions, workspaces }: { s: AgentSession;
     host, selection: ctx.selection, select, sessions: () => host.state?.agentSessions ?? [], model: () => m,
   }), { declineMerge: (id: string) => sessionCommand(host, id, 'branch-decline') });
   const ws = workspaces.find(w => w.id === s.profileID);
-  const b = bucketOf(s, m);
+  const b = shownBucketOf(s, m);
   const gone = goneReason(s, m) != null;
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState('');

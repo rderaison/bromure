@@ -203,7 +203,7 @@ extension SessionStores {
             let ask = (body["ask"] as? String).flatMap(UUID.init(uuidString:))
             Task { @MainActor [weak self] in _ = await self?.taskDispatcher?.answer(id, askID: ask, text: text, attachments: files) }
         case "recall":
-            if let why = taskDispatcher?.recall(id) { return ["ok": false, "error": why] }
+            if let why = taskDispatcher?.recall(id, run: body["run"] as? String) { return ["ok": false, "error": why] }
         case "locate":
             Task { @MainActor [weak self] in _ = await self?.taskDispatcher?.relocateDelivery(id) }
         case "plan", "plan-start":   // plan-start: legacy alias

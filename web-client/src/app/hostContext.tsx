@@ -7,6 +7,7 @@ import type { RemoteHost } from '../core/remote/host';
 /** What the stage shows (RemoteHostWindow's presentation state). */
 export type StageSelection =
   | { kind: 'home' }
+  | { kind: 'inbox' }   // the decisions inbox (the window's home when the server has workspaces)
   | { kind: 'session'; sessionID: string }
   | { kind: 'room'; roomID: string; zoomedSessionID?: string }
   | { kind: 'workspace'; workspaceID: string; windowIndex?: number }   // a machine's terminal / dashboard

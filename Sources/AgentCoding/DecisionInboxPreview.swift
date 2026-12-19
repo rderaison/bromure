@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import SwiftUI
 
 // `bromure-ac __shot-ui inbox[-question|-approval|-turn|-consent|-zero]`:
@@ -39,7 +41,9 @@ enum DecisionInboxPreview {
     /// Kept alive for the shot's life (the model holds its host weakly).
     static var host: InboxPreviewHost?
 
-    static func view(_ which: String) -> (AnyView, NSSize) {
+    /// The fixture's inbox, on `which` shot's message (the iOS app's demo
+    /// shows it too).
+    static func model(_ which: String) -> DecisionInboxModel {
         let (host, ids) = fixture(empty: which == "inbox-zero")
         Self.host = host
         let model = DecisionInboxModel(host: host, defaults: UserDefaults(suiteName: "inbox-preview-\(UUID().uuidString)")!)
@@ -53,6 +57,12 @@ enum DecisionInboxPreview {
         }
         // Prefetch the questions' text for the list.
         Task { for id in model.needsYou.map(\.id) { await model.load(id) } }
+        return model
+    }
+
+    #if os(macOS)
+    static func view(_ which: String) -> (AnyView, NSSize) {
+        let model = model(which)
         let list = SessionListModel()
         list.inboxSelected = true
         let view = AnyView(HStack(spacing: 0) {
@@ -79,6 +89,7 @@ enum DecisionInboxPreview {
         })
         return (view, NSSize(width: 1320, height: 820))
     }
+    #endif
 
     struct IDs { var question = UUID(), approval = UUID(), turn = UUID(), consent = UUID() }
 

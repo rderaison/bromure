@@ -18,6 +18,7 @@ import { openSurface } from '../palette/events';
 import { workspaceActions } from '../sidebar/actions';
 import { showAlert } from '../sidebar/Dialogs';
 import type { RemoteState, VMTab } from '../../core/remote/types';
+import { freshTab, stageScope, stageSnapshot, tabActionsEnabled, tabInView, toggleLinux, workspaceOnStage } from './stageScope';
 import './menubar.css';
 
 const MANUAL_URL = 'https://bromure.io/en/docs/agentic-coding';
@@ -66,9 +67,39 @@ export function MenuBar() {
 
   const mc = machineContext(selection, st as RemoteState | undefined);
   const ws = workspaceActions(host);
-  const tab = mc?.tab;
-  const isWorktree = !!tab?.worktreeBranch;
-  const isGit = !!(tab?.isGitRepo || tab?.repoRoot || isWorktree);
+  // With this window in front the menu acts on its stage (RemoteHostWindow
+  // stageScope / tabInView / workspaceOnStage): the tab in view by its own
+  // index — none while a session rests or launches, never the active one
+  // when the shown tab is gone.
+  const scope = stageScope(selection, st as RemoteState | undefined);
+  const tab = tabInView(scope, st as RemoteState | undefined);
+  const { newWorktree: canNewWorktree, worktree: isWorktree } = tabActionsEnabled(tab);
+  const inView = scope.workspace;
+  const onStage = workspaceOnStage(selection);
+  const onStageName = (st?.workspaces?.find(w => w.id === onStage)?.name as string | undefined) ?? 'this machine';
+  const selectionRef = useRef(selection); selectionRef.current = selection;
+  // Workspaces › New Tab / ⌘T: a terminal in the workspace in view, shown once
+  // the roster has it (~5 s) — unless the user went elsewhere meanwhile
+  // (showNewestTab / StageSnapshot).
+  const newTabInView = () => {
+    if (!inView) return;
+    const before = new Set(((st?.vms?.find(v => v.id === inView)?.tabs ?? []) as VMTab[]).map(t => t.index));
+    const askedFrom = stageSnapshot(selectionRef.current);
+    ws.newTab(inView);
+    let tries = 0;
+    const tick = () => {
+      if (stageSnapshot(selectionRef.current) !== askedFrom) return;
+      const fresh = freshTab(before, ((host.state?.vms?.find(v => v.id === inView)?.tabs ?? []) as VMTab[]));
+      if (fresh != null) { select({ kind: 'workspace', workspaceID: inView, windowIndex: fresh }); return; }
+      if (++tries < 50) setTimeout(tick, 100);
+    };
+    setTimeout(tick, 100);
+  };
+  const toggleTerminal = () => {
+    const t = toggleLinux(selection, st as RemoteState | undefined, viewMode);
+    if (t.kind === 'view') setViewMode(t.mode);
+    else if (t.kind === 'select') { if (t.terminal) setViewMode('terminal'); select(t.selection); }
+  };
   const rooms = (st?.agentRooms ?? []).filter(r => !(r as any).archivedAt);
 
   const nextRoom = () => {
@@ -77,9 +108,12 @@ export function MenuBar() {
     select({ kind: 'room', roomID: rooms[(i + 1) % rooms.length].id });
   };
   const addToGrid = () => {
-    if (!mc || !tab) return;
-    const cells = ((st?.gridLayout?.cells ?? []) as any[]).filter(c => !(c.profileID === mc.profileID && c.windowIndex === tab.index));
-    host.send('POST', '/grid-layout', { cells: [...cells, { profileID: mc.profileID, windowIndex: tab.index, label: tab.title ?? '' }], autoFill: st?.gridLayout?.autoFill ?? true });
+    // The web window has a grid (GridStage), which the Mac's remote window
+    // doesn't: this keeps its own machine/tab pick (machineContext).
+    const gt = mc?.tab;
+    if (!mc || !gt) return;
+    const cells = ((st?.gridLayout?.cells ?? []) as any[]).filter(c => !(c.profileID === mc.profileID && c.windowIndex === gt.index));
+    host.send('POST', '/grid-layout', { cells: [...cells, { profileID: mc.profileID, windowIndex: gt.index, label: gt.title ?? '' }], autoFill: st?.gridLayout?.autoFill ?? true });
   };
   const fullScreen = () => {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -112,31 +146,31 @@ export function MenuBar() {
       { separator: true },
       { label: 'Connect to Remote Bromure…', shortcut: shortcut('k', ['shift', 'cmd']), action: () => openSurface('connect') },
       { separator: true },
-      { label: 'New tab', shortcut: shortcut('t'), disabled: !mc?.running, action: () => mc && ws.newTab(mc.profileID) },
-      { label: 'Add Terminal to Grid', shortcut: shortcut('d'), disabled: !mc?.running || !tab || !!tab.containerID, action: addToGrid },
+      { label: 'New tab', shortcut: shortcut('t'), disabled: !inView, action: newTabInView },
+      { label: 'Add Terminal to Grid', shortcut: shortcut('d'), disabled: !mc?.running || !mc.tab || !!mc.tab.containerID, action: addToGrid },
       { separator: true },
       { label: 'Automations', shortcut: shortcut('a', ['shift', 'cmd']), action: () => openSurface('automation-board') },
       { label: 'Tasks', shortcut: shortcut('t', ['shift', 'cmd']), action: () => openSurface('task-board') },
       { separator: true },
-      { label: 'Terminal', shortcut: shortcut('u', ['opt', 'cmd']), disabled: selection.kind !== 'session',
+      { label: 'Terminal', shortcut: shortcut('u', ['opt', 'cmd']),
         checked: selection.kind === 'session' ? viewMode === 'terminal' : undefined,
-        action: () => setViewMode(viewMode === 'terminal' ? 'chat' : 'terminal') },
-      { label: 'Delete', disabled: selection.kind !== 'workspace' || !mc, action: () => mc && ws.deleteWorkspace(mc.profileID, mc.name) },
+        action: toggleTerminal },
+      { label: 'Delete', disabled: !onStage, action: () => onStage && ws.deleteWorkspace(onStage, onStageName) },
       { separator: true },
-      { label: 'New worktree', shortcut: shortcut('g', ['shift', 'cmd']), disabled: !mc?.running || !tab || !isGit,
-        action: () => { if (!mc || !tab) return; if (selection.kind === 'session') openSurface('new-branch', { sessionID: selection.sessionID }); else openSurface('new-worktree', { profileID: mc.profileID, index: tab.index }); } },
+      { label: 'New worktree', shortcut: shortcut('g', ['shift', 'cmd']), disabled: !canNewWorktree,
+        action: () => { if (!inView || !tab) return; if (selection.kind === 'session') openSurface('new-branch', { sessionID: selection.sessionID }); else openSurface('new-worktree', { profileID: inView, index: tab.index }); } },
       { label: 'Merge worktree', shortcut: shortcut('m', ['shift', 'cmd']), disabled: !isWorktree,
-        action: () => mc && tab && openSurface('tab-merge', { profileID: mc.profileID, index: tab.index }) },
+        action: () => inView && tab && openSurface('tab-merge', { profileID: inView, index: tab.index }) },
       { label: 'Attach terminal', disabled: !isWorktree,
-        action: () => mc && tab && host.send('POST', `/sessions/${encodeURIComponent(mc.profileID)}/worktree`, { action: 'terminal', args: [tab.rootRepo ?? tab.repoRoot ?? '', tab.worktreeBranch ?? ''] }) },
+        action: () => inView && tab && host.send('POST', `/sessions/${encodeURIComponent(inView)}/worktree`, { action: 'terminal', args: [tab.rootRepo ?? tab.repoRoot ?? '', tab.worktreeBranch ?? ''] }) },
       { label: 'Discard worktree', disabled: !isWorktree, destructive: true,
         action: async () => {
-          if (!mc || !tab) return;
+          if (!inView || !tab) return;
           const v = await showAlert(`Discard worktree “${tab.title ?? tab.worktreeBranch}”?`, 'Its branch and checkout are deleted, with any uncommitted or unmerged work. The tab closes.',
             [{ label: 'Discard', value: 'ok', destructive: true }, { label: 'Cancel', value: 'cancel', default: true }]);
           if (v !== 'ok') return;
-          host.send('POST', `/sessions/${encodeURIComponent(mc.profileID)}/worktree`, { action: 'remove', args: [tab.rootRepo ?? tab.repoRoot ?? '', tab.worktreeBranch ?? ''] });
-          ws.closeTab(mc.profileID, tab.index);
+          host.send('POST', `/sessions/${encodeURIComponent(inView)}/worktree`, { action: 'remove', args: [tab.rootRepo ?? tab.repoRoot ?? '', tab.worktreeBranch ?? ''] });
+          ws.closeTab(inView, tab.index);
         } },
       ...(electron ? [{ separator: true } as MenuItem, { label: 'Close Window', shortcut: shortcut('w'), action: () => electron!.windowControl('close') }] : []),
     ] },
@@ -166,7 +200,7 @@ export function MenuBar() {
         { separator: true } as MenuItem,
       ] : []),
       { label: 'Workspace Manager', shortcut: shortcut('0'), action: () => openSurface('machines') },
-      { label: 'Trace Inspector…', shortcut: shortcut('i', ['shift', 'cmd']), action: () => openSurface('trace', mc ? { profileID: mc.profileID } : {}) },
+      { label: 'Trace Inspector…', shortcut: shortcut('i', ['shift', 'cmd']), action: () => openSurface('trace', inView ? { profileID: inView } : {}) },
       { label: 'Security…', action: () => openSurface('security') },
     ] },
     { title: 'Help', items: [
@@ -206,7 +240,7 @@ export function MenuBar() {
       else if (e.altKey && isMac && !e.shiftKey && k === 'u') label = 'Terminal';
       else if (!isMac && e.altKey && !e.shiftKey && k === 'u') label = 'Terminal';
       else if (e.shiftKey && !twoMod && k === 'm') label = 'Merge worktree';
-      else if (!e.shiftKey && !e.altKey && !twoMod) label = k === 'd' ? 'Add Terminal to Grid' : k === '0' ? 'Workspace Manager' : null;
+      else if (!e.shiftKey && !e.altKey && !twoMod) label = k === 'd' ? 'Add Terminal to Grid' : k === '0' ? 'Workspace Manager' : k === 't' ? 'New tab' : null;
       else if (e.shiftKey && (k === '?' || k === '/')) label = 'Bromure Agentic Coding Manual';
       const item = label ? find(label) : undefined;
       if (!item || item.disabled || !item.action) return;

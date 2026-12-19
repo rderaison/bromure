@@ -546,6 +546,14 @@ struct BromureAC: ParsableCommand {
                 FileHandle.standardError.write(Data("[shot] wrote \(data.count) bytes → \(path)\n".utf8))
                 Darwin.exit(0)
             }
+            // macOS 26's scroll-edge pocket is a backdrop: cacheDisplay draws it
+            // as black over a scrolled chat, hiding the transcript under it.
+            func hidePockets(_ v: NSView) {
+                let kind = "\(type(of: v))"
+                if ["BackdropView", "PocketMask", "LuminanceAdjustment"].contains(kind) { v.isHidden = true }
+                v.subviews.forEach(hidePockets)
+            }
+            hidePockets(host)
             if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2),
                                           pixelsHigh: Int(bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4,
                                           hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -6918,7 +6926,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     Task { @MainActor in _ = await self.taskDispatcher.answer(id, askID: ask, text: text, attachments: files) }
                 case "recall":
                     // Only a task handed out: anything else says why.
-                    if let why = self.taskDispatcher.recall(id) { return ["ok": false, "error": why] }
+                    if let why = self.taskDispatcher.recall(id, run: body["run"] as? String) { return ["ok": false, "error": why] }
                 case "plan", "plan-start":   // plan-start: legacy alias
                     self.codingTaskEngine.plan(id)
                 case "send-back":

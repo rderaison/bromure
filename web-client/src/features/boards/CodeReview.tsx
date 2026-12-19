@@ -3,7 +3,9 @@
 // PipelineBand, HubFindingsTab + HubFindingsFlow, FindingsList,
 // FindingDetailPanel). Same sections, same charts, same verbs.
 
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import { useMonoTrack } from '../../ui/monoTrack';
+import { WrenchScrewdriverGlyph, ChevronDownGlyph, RingGlyph, PaperplaneFillGlyph } from './glyphs';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
 import { seg } from '../../core/remote/host';
 import type { RemoteState } from '../../core/remote/types';
@@ -14,6 +16,8 @@ import { MiniSpinner, confirm } from './kanban';
 import { Markdown } from './Markdown';
 import { requestResending } from './resend';
 import { canRunAnyway, RUN_ANYWAY_HELP } from './runAnyway';
+import { type HandOverReply, Tally, handable, triage, gate, partialText, range, selectionAfterChange, ticksShown, tickAllState } from './findingsBulk';
+import { isMod } from '../../platform';
 import { isArchived, isDeleted, isSwitchboard } from '../sidebar/model';
 
 // ── Vocabulary (RepoFinding.Severity / .Status) ──────────────────────────
@@ -113,18 +117,31 @@ export function useFindingActions(host: RemoteHost, st: RemoteState, showFlash: 
   // the task the first send queued), so a request that got no answer at all is
   // sent once more. A connection that died while idle (sleep, a network
   // change) is only found out by the request riding it; the resend reconnects.
-  const handOver = async (path: string, body: any, success: string, failure: (why: string) => string, retry: () => void,
-                          resend = false) => {
+  /** One hand-over, its answer as a reply (the bulk bar counts them). */
+  const reply = async (path: string, body: any, resend = false): Promise<HandOverReply> => {
     try {
       const r = await requestResending(() => host.request<any>('POST', path, body, { allowError: true } as any), resend);
       host.refreshSoon();
-      if (r?.flagged) {
-        confirm({ title: "This finding's text was flagged",
-          message: `The prompt-injection screen flagged it (${r.warning ?? r.error ?? ''}). It came from an agent reading repository content, and the agent you hand it to would read it too. Check it before handing it over.`,
-          buttons: [{ label: 'Hand It Over Anyway', role: 'destructive', action: retry }, { label: 'Cancel', role: 'cancel' }] });
-      } else if (r?.error) showFlash(failure(r.error === 'not found' ? 'the server runs an older Bromure — update it to hand findings to a session' : r.error), true);
-      else showFlash(success);
-    } catch { showFlash(failure("the server didn't answer"), true); }
+      if (r?.flagged) return { kind: 'flagged', warning: r.warning ?? r.error ?? '' };
+      if (r?.error) return { kind: 'failed', why: r.error === 'not found' ? 'the server runs an older Bromure — update it to hand findings to a session' : r.error };
+      return { kind: 'done' };
+    } catch { return { kind: 'failed', why: "the server didn't answer" }; }
+  };
+  const handOver = async (path: string, body: any, success: string, failure: (why: string) => string, retry: () => void,
+                          resend = false) => {
+    const r = await reply(path, body, resend);
+    if (r.kind === 'flagged') {
+      confirm({ title: "This finding's text was flagged",
+        message: `The prompt-injection screen flagged it (${r.warning ?? ''}). It came from an agent reading repository content, and the agent you hand it to would read it too. Check it before handing it over.`,
+        buttons: [{ label: 'Hand It Over Anyway', role: 'destructive', action: retry }, { label: 'Cancel', role: 'cancel' }] });
+    } else if (r.kind === 'failed') showFlash(failure(r.why), true);
+    else showFlash(success);
+  };
+  /** Quiet hand-overs, for the bulk bar: it reports once for the batch. */
+  const quiet = {
+    fix: (id: string, confirmed: boolean) => reply(`/findings/${seg(id)}/fix`, confirmed ? { confirmed: true } : {}, true),
+    route: (id: string, room: string | undefined, confirmed: boolean) => reply(`/findings/${seg(id)}/switchboard`, { ...(room ? { room } : {}), ...(confirmed ? { confirmed: true } : {}) }),
+    ask: (id: string, session: string, confirmed: boolean) => reply(`/findings/${seg(id)}/session`, { session, confirmed, handOver: crypto.randomUUID() }, true),
   };
   const fix = (id: string, confirmed = false) => handOver(`/findings/${seg(id)}/fix`, confirmed ? { confirmed: true } : {},
     "Fix started — an agent is working on it in its own branch. It moves to In review when it's ready.", w => `Couldn't start the fix: ${w}`, () => fix(id, true), true);
@@ -166,7 +183,7 @@ export function useFindingActions(host: RemoteHost, st: RemoteState, showFlash: 
     if ('clientX' in e && e.type === 'contextmenu') { e.preventDefault(); openMenu(e, triageItems(x, onOpen)); }
     else openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), triageItems(x));
   };
-  return { fix, route, ask, setStatus, markDuplicate, deleteFinding, routeItems, fixMenu, triageItems, rowMenu, openMenu };
+  return { fix, route, ask, quiet, showFlash, setStatus, markDuplicate, deleteFinding, routeItems, fixMenu, triageItems, rowMenu, openMenu };
 }
 export type FindingActions = ReturnType<typeof useFindingActions>;
 
@@ -177,8 +194,8 @@ function FixButton({ f, fa }: { f: any; fa: FindingActions }) {
   return (
     <span className="bx-cr-fixcell">
       <span className="bx-cr-split" onClick={e => e.stopPropagation()}>
-        <button onClick={() => fa.fix(f.id)}><SF name="wrench.and.screwdriver" size={12} />Fix</button>
-        <button className="chev" onClick={e => fa.fixMenu(e, f)}><SF name="chevron.down" size={9} weight={600} /></button>
+        <button onClick={() => fa.fix(f.id)}><WrenchScrewdriverGlyph />Fix</button>
+        <button className="chev" onClick={e => fa.fixMenu(e, f)}><ChevronDownGlyph /></button>
       </span>
     </span>
   );
@@ -432,13 +449,14 @@ function FindingDetail({ f, st, fa, others, onClose, onOpenTask, openRun }: {
         <SeverityBadge severity={f.severity} />
         <span className="secondary" style={{ fontSize: 11 }}>{categoryName(f.category)}{f.cwe ? ' · ' + f.cwe : ''}</span>
         <span className="spacer" />
-        <button className="bx-cr-more" onClick={onClose} title="Close"><SF name="xmark" size={12} /></button>
+        <button className="bx-cr-more bx-cr-close" onClick={onClose} title="Close"><SF name="xmark" size={18} weight={300} /></button>
       </div>
       <div className="bx-cr-detail-body selectable">
         <div style={{ fontSize: 15, fontWeight: 600 }}>{f.title}</div>
         <div className="bd-hrow" style={{ gap: 8 }}>
           <button className="btn small bx-cr-statusbtn" onClick={statusMenu} title="Change the status">
-            <span className="dot" style={{ background: statusTint(f.status) }} />{statusName(f.status)}<SF name="chevron.down" size={9} weight={600} />
+            {/* A pull-down's title is its text: NSMenu drops the label's dot. */}
+            <span className="bx-cr-statusbtn-label">{statusName(f.status)}</span><ChevronDownGlyph size={6} weight={1.4} />
           </button>
           <span className="spacer" />
           {f.status === 'new' && <Button size="small" onClick={() => fa.setStatus(f.id, 'triaged')}>Move to Backlog</Button>}
@@ -465,8 +483,11 @@ function FindingDetail({ f, st, fa, others, onClose, onOpenTask, openRun }: {
           </div>
         ) : canFix ? (
           <div className="bd-stack" style={{ gap: 6 }}>
-            <Button size="large" variant="prominent" icon="wrench.and.screwdriver" className="bx-cr-wide" onClick={() => fa.fix(f.id)}>Start a Fix</Button>
-            <Button size="large" icon="person.2.wave.2" className="bx-cr-wide" onClick={e => fa.openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), fa.routeItems(f))}>Ask a Session or the Switchboard…</Button>
+            <Button size="large" variant="prominent" className="bx-cr-wide bx-cr-startfix" onClick={() => fa.fix(f.id)}><WrenchScrewdriverGlyph size={16} />Start a Fix</Button>
+            {/* Menu(.button).controlSize(.large): sized to its label, the indicator after it. */}
+            <button className="btn large bx-cr-askbtn" onClick={e => fa.openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), fa.routeItems(f))}>
+              <SF name="person.2.wave.2" size={18} />Ask a Session or the Switchboard…<ChevronDownGlyph size={9.5} weight={1.6} />
+            </button>
             <div className="secondary" style={{ fontSize: 11 }}>An agent fixes it on a branch of its own — or the Switchboard proposes which of your running sessions should. You review the change before anything merges.</div>
           </div>
         ) : null}
@@ -477,9 +498,9 @@ function FindingDetail({ f, st, fa, others, onClose, onOpenTask, openRun }: {
           <span>First seen</span><span>{dateTime(f.firstSeenAt)}</span>
           <span>Last seen</span><span>{dateTime(f.lastSeenAt)}{f.seenCount > 1 ? ` · reported ${f.seenCount} times` : ''}</span>
         </div>
-        <div className="bx-cr-section"><div className="bx-cr-section-title">What's wrong</div><Markdown text={f.summary ?? ''} /></div>
+        <div className="bx-cr-section"><div className="bx-cr-section-title">What's wrong</div><Markdown inlineOnly text={f.summary ?? ''} /></div>
         {f.evidence && <div className="bx-cr-section"><div className="bx-cr-section-title">Evidence</div><pre className="bx-cr-evidence">{f.evidence}</pre></div>}
-        {f.recommendation && <div className="bx-cr-section"><div className="bx-cr-section-title">Recommendation</div><Markdown text={f.recommendation} /></div>}
+        {f.recommendation && <div className="bx-cr-section"><div className="bx-cr-section-title">Recommendation</div><Markdown inlineOnly text={f.recommendation} /></div>}
         {runs.length > 0 && (
           <div className="bx-cr-section"><div className="bx-cr-section-title">Reported by</div>
             {runs.map(r => <button key={r.id} className="bx-cr-runlink" onClick={() => openRun(r)}><span className="truncate">{autos.find(a => a.id === r.automationID)?.name ?? ''}</span><span className="spacer" /><span className="secondary">{dateTime(r.firedAt)}</span></button>)}
@@ -500,15 +521,18 @@ export function filterFindings(all: any[], q: Pick<FindingsQuery, 'status' | 'se
     && (!needle || [f.title, f.file ?? '', f.summary ?? '', f.cwe ?? '', f.repo].join(' ').toLowerCase().includes(needle))));
 }
 
-export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter, onOpenTask, openRun }: {
+export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter, onOpenTask, openRun, checked, setChecked }: {
   st: RemoteState; fa: FindingActions; q: FindingsQuery; setQ: (p: Partial<FindingsQuery>) => void;
   repoFilter: string | null; setRepoFilter: (r: string | null) => void; onOpenTask: (id: string) => void; openRun: (r: Run) => void;
+  /** Ticked findings, for the bulk bar (the hub keeps them across tabs). */
+  checked: Set<string>; setChecked: (s: Set<string>) => void;
 }) {
   const all = (st.automations?.findings ?? []) as any[];
   const watched = ((st.automations?.watches ?? []) as any[]).map(w => w.repo);
   const repos = [...new Set(all.map(x => x.repo as string))].sort();
   const repo = repoFilter && (watched.includes(repoFilter) || repos.includes(repoFilter)) ? repoFilter : null;
   const rows = filterFindings(all, q, repo);
+  const ids = rows.map(r => r.id as string);
   // Only a finding the filters show can be on the detail panel: one they
   // exclude (another repository picked since, a status filter it no longer
   // matches) must not stay there with live Fix / status / delete controls
@@ -516,6 +540,37 @@ export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter,
   const sel = q.selected ? rows.find(x => x.id === q.selected) : undefined;
   const compact = !!sel;
   const listRef = useRef<HTMLDivElement>(null);
+  const anchor = useRef<string | null>(null);
+  // The rows changed (a filter, a status moving out of the one shown): a
+  // selected finding that left them is deselected, and ticks stay only on
+  // rows still shown — a bulk action never reaches a finding out of sight.
+  const prevIDs = useRef<string[]>(ids);
+  const idsKey = ids.join(',');
+  useEffect(() => {
+    const kept = selectionAfterChange(q.selected, prevIDs.current, ids);
+    if (kept !== q.selected) setQ({ selected: kept });
+    const shown = ticksShown(checked, ids);
+    if (shown.size !== checked.size) setChecked(shown);
+    prevIDs.current = ids;
+  }, [idsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Esc clears the ticks.
+  useEffect(() => {
+    if (!checked.size) return;
+    const on = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.sheet-backdrop, .menu')) setChecked(new Set()); };
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, [checked, setChecked]);
+  const toggle = (id: string) => { const n = new Set(checked); n.has(id) ? n.delete(id) : n.add(id); setChecked(n); anchor.current = id; };
+  const click = (e: React.MouseEvent, id: string) => {
+    if (e.shiftKey || isMod(e as any)) {
+      if (e.shiftKey && anchor.current) setChecked(new Set([...checked, ...range(anchor.current, id, ids)]));
+      else { const n = new Set(checked); n.has(id) ? n.delete(id) : n.add(id); setChecked(n); }
+      anchor.current = id;
+    } else {
+      setQ({ selected: q.selected === id ? null : id });
+      anchor.current = id;
+    }
+  };
   const move = (d: number) => {
     if (!rows.length) return;
     const i = rows.findIndex(r => r.id === q.selected);
@@ -523,18 +578,22 @@ export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter,
     setQ({ selected: next.id });
     listRef.current?.querySelector(`[data-id="${next.id}"]`)?.scrollIntoView({ block: 'nearest' });
   };
+  const allState = tickAllState(checked, ids);
+  const tickedRows = rows.filter(r => checked.has(r.id));
+  const rootRef = useRef<HTMLDivElement>(null);
+  useMonoTrack(rootRef, '--bx-mono-track');
   return (
-    <div className="bx-cr-findings">
+    <div className="bx-cr-findings" ref={rootRef}>
       <FindingsFlow findings={repo ? all.filter(f => f.repo === repo) : all} />
       <div className="bx-cr-filters">
         <SearchField value={q.search} onChange={v => setQ({ search: v })} placeholder="Search findings" style={{ flex: 1 }} />
         <span className="bx-cr-flabel">Status</span>
-        <PopUp value={q.status} onChange={v => setQ({ status: v })} options={[{ value: 'open', label: 'Open' }, { value: 'all', label: 'All' }, { value: '-', label: '', divider: true }, ...STATUSES.map(s => ({ value: s as string, label: statusName(s) }))]} />
+        <FilterPopUp value={q.status} onChange={v => setQ({ status: v })} options={[{ value: 'open', label: 'Open' }, { value: 'all', label: 'All' }, { value: '-', label: '', divider: true }, ...STATUSES.map(s => ({ value: s as string, label: statusName(s) }))]} />
         <span className="bx-cr-flabel">Severity</span>
-        <PopUp value={q.severity} onChange={v => setQ({ severity: v })} options={[{ value: '', label: 'Any severity' }, ...SEVERITIES.map(s => ({ value: s as string, label: sevName(s) }))]} />
+        <FilterPopUp value={q.severity} onChange={v => setQ({ severity: v })} options={[{ value: '', label: 'Any severity' }, ...SEVERITIES.map(s => ({ value: s as string, label: sevName(s) }))]} />
         {repos.length > 1 && <><span className="bx-cr-flabel">Repository</span>
-          <PopUp value={repo ?? ''} onChange={v => setRepoFilter(v || null)} options={[{ value: '', label: 'All repositories' }, ...repos.map(r => ({ value: r, label: r }))]} /></>}
-        <span className="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>{rows.length} finding{rows.length === 1 ? '' : 's'}</span>
+          <FilterPopUp value={repo ?? ''} onChange={v => setRepoFilter(v || null)} options={[{ value: '', label: 'All repositories' }, ...repos.map(r => ({ value: r, label: r }))]} /></>}
+        <span className="bx-cr-count">{rows.length} finding(s)</span>
       </div>
       <div className="bx-cr-split-pane">
         <div className="bx-cr-table" tabIndex={0} onKeyDown={e => { if (e.key === 'ArrowDown') { e.preventDefault(); move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); } }}>
@@ -547,37 +606,152 @@ export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter,
               <Button onClick={() => { setQ({ search: '', severity: '', status: 'all' }); setRepoFilter(null); }}>Clear Filters</Button></div>
           ) : <>
             <div className="bx-cr-thead">
+              <button className="bx-cr-tick" title={allState === 'all' ? 'Untick All' : 'Tick All Shown'} aria-label={allState === 'all' ? 'Untick All' : 'Tick All Shown'}
+                      style={{ color: allState === 'none' ? 'var(--label-secondary)' : 'var(--accent)' }}
+                      onClick={() => setChecked(allState === 'all' ? new Set() : new Set(ids))}>
+                <TickGlyph state={allState === 'all' ? 'on' : allState === 'some' ? 'some' : 'off'} />
+              </button>
               <span style={{ width: 72 }}>Severity</span><span style={{ flex: 1 }}>Finding</span>
               {!compact && <span style={{ width: 160 }}>Repository</span>}
               <span style={{ width: 104 }}>Status</span>
               {!compact && <span style={{ width: 120 }}>Seen</span>}
-              <span style={{ width: 78 + 22 + 12 }} />
+              <span style={{ width: 78 + 20 + 12 }} />
             </div>
-            <div className="bx-cr-tbody" ref={listRef}>
-              {rows.map(f => (
-                <div key={f.id} data-id={f.id} className={cx('bx-cr-trow', q.selected === f.id && 'on')}
-                     onClick={() => setQ({ selected: q.selected === f.id ? null : f.id })}
-                     onContextMenu={e => fa.rowMenu(e, f, () => setQ({ selected: f.id }))}>
-                  <span style={{ width: 72, flexShrink: 0 }}><SeverityBadge severity={f.severity} compact /></span>
-                  <span className="bd-stack" style={{ gap: 2, flex: 1, minWidth: 0 }}>
-                    <span className="bd-hrow" style={{ gap: 5, minWidth: 0 }}>
-                      {f.screenWarning && <span title="Flagged by the prompt-injection screen"><SF name="exclamationmark.shield.fill" size={12} color="var(--orange)" /></span>}
-                      <span className="bx-cr-title truncate">{f.title}</span>
+            <div className="bx-cr-tbody" ref={listRef} style={{ paddingBottom: checked.size ? 72 : 6 }}>
+              {rows.map(f => {
+                const ticked = checked.has(f.id);
+                return (
+                  <div key={f.id} data-id={f.id} className={cx('bx-cr-trow', q.selected === f.id && 'on', ticked && 'ticked')}
+                       style={{ ['--sev' as any]: sevTint(f.severity), ['--sev-a' as any]: isOpen(f.status) ? '90%' : '35%' }}
+                       onClick={e => click(e, f.id)}
+                       onContextMenu={e => fa.rowMenu(e, f, () => setQ({ selected: f.id }))}>
+                    <button className={cx('bx-cr-tick', 'row', ticked && 'on')} onClick={e => { e.stopPropagation(); toggle(f.id); }}
+                            title="Tick to act on several findings at once (⌘-click, ⇧-click a range)" aria-label={ticked ? 'Untick' : 'Tick'}>
+                      <TickGlyph state={ticked ? 'on' : 'off'} />
+                    </button>
+                    <span style={{ width: 72, flexShrink: 0 }}><SeverityBadge severity={f.severity} compact /></span>
+                    <span className="bd-stack" style={{ gap: 2, flex: 1, minWidth: 0 }}>
+                      <span className="bd-hrow" style={{ gap: 5, minWidth: 0 }}>
+                        {f.screenWarning && <span title="Flagged by the prompt-injection screen"><SF name="exclamationmark.shield.fill" size={12} color="var(--orange)" /></span>}
+                        <span className="bx-cr-title truncate">{f.title}</span>
+                      </span>
+                      <span className="bx-cr-loc truncate">{compact ? [f.repo, location(f)].filter(Boolean).join(' · ') : (location(f) || categoryName(f.category))}</span>
                     </span>
-                    <span className="bx-cr-loc truncate">{compact ? [f.repo, location(f)].filter(Boolean).join(' · ') : (location(f) || categoryName(f.category))}</span>
-                  </span>
-                  {!compact && <span className="secondary truncate" style={{ width: 160, flexShrink: 0, fontSize: 12 }}>{f.repo}</span>}
-                  <span style={{ width: 104, flexShrink: 0 }}><StatusPill status={f.status} /></span>
-                  {!compact && <span className="secondary truncate" style={{ width: 120, flexShrink: 0, fontSize: 11.5 }}>{relNamed(f.lastSeenAt)}{f.seenCount > 1 ? ` · ×${f.seenCount}` : ''}</span>}
-                  <FixButton f={f} fa={fa} />
-                  <RowMenuButton f={f} fa={fa} />
-                </div>
-              ))}
+                    {!compact && <span className="secondary truncate" style={{ width: 160, flexShrink: 0, fontSize: 12 }}>{f.repo}</span>}
+                    <span style={{ width: 104, flexShrink: 0 }}><StatusPill status={f.status} /></span>
+                    {!compact && <span className="secondary truncate" style={{ width: 120, flexShrink: 0, fontSize: 11.5 }}>{relNamed(f.lastSeenAt)}{f.seenCount > 1 ? ` · ×${f.seenCount}` : ''}</span>}
+                    <FixButton f={f} fa={fa} />
+                    <RowMenuButton f={f} fa={fa} />
+                  </div>
+                );
+              })}
             </div>
           </>}
+          {tickedRows.length > 0 && <FindingsBulkBar findings={tickedRows} st={st} fa={fa} clear={() => setChecked(new Set())} />}
         </div>
         {sel && <FindingDetail f={sel} st={st} fa={fa} onClose={() => setQ({ selected: null })} onOpenTask={onOpenTask} openRun={openRun}
                                others={all.filter(o => o.repo === sel.repo && o.profileID === sel.profileID && o.id !== sel.id && o.status !== 'duplicate')} />}
+      </div>
+    </div>
+  );
+}
+
+/** The filter bar's pop-ups: as wide as their widest item, as a
+ *  `.fixedSize()` NSPopUpButton is (hidden copies of every label size it). */
+function FilterPopUp({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: { value: string; label: string; divider?: boolean }[] }) {
+  return (
+    <span className="bx-cr-pop">
+      <PopUp value={value} onChange={onChange} options={options} />
+      {options.filter(o => !o.divider).map(o => <span key={o.value} className="bx-cr-pop-ghost" aria-hidden>{o.label}</span>)}
+    </span>
+  );
+}
+
+/** `circle` / `checkmark.circle.fill` / `minus.circle.fill` at 14 pt, filled as the SF Symbols are. */
+function TickGlyph({ state }: { state: 'off' | 'on' | 'some' }) {
+  if (state === 'off') return <RingGlyph />;
+  return <span className="bx-cr-disc"><SF name={state === 'on' ? 'checkmark' : 'minus'} size={9} weight={700} /></span>;
+}
+
+/** The bar over the Findings table while findings are ticked: send them all
+ *  to one session (or a Switchboard), start their fixes, triage them
+ *  (FindingsBulkBar). One flash per batch. */
+function FindingsBulkBar({ findings, st, fa, clear }: { findings: any[]; st: RemoteState; fa: FindingActions; clear: () => void }) {
+  const can = handable(findings);
+  const t = triage(findings);
+  const sessions = sessionChoices(st);
+  const rooms = (st.agentRooms ?? []) as { id: string; name: string }[];
+  const many = (send: (id: string, ok: boolean) => Promise<HandOverReply>, ids: string[], confirmed: Set<string>, success: (n: number) => string) => {
+    const tally = new Tally(ids.length);
+    for (const id of ids) send(id, confirmed.has(id)).then(r => {
+      tally.add(r);
+      if (!tally.finished) return;
+      if (tally.firstFailure) fa.showFlash(partialText(tally.sent, tally.total, tally.firstFailure), true);
+      else fa.showFlash(success(tally.sent));
+    });
+  };
+  /** Runs `go` on the findings an agent can take — asking first when some
+   *  were flagged (sent confirmed, or left out) — then clears the ticks. */
+  const gated = (go: (confirmed: Set<string>, ids: string[]) => void) => {
+    const ids = can.map(f => f.id as string);
+    const flagged = new Set(can.filter(f => f.screenWarning).map(f => f.id as string));
+    const run = (include: boolean) => {
+      const g = gate(ids, flagged, include);
+      if (!g.send.length) fa.showFlash('Nothing was sent: every one of them was flagged.', true);
+      else go(g.confirmed, g.send);
+      clear();
+    };
+    if (!flagged.size) { run(false); return; }
+    confirm({
+      title: `${flagged.size} of these findings were flagged`,
+      message: 'The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too.',
+      buttons: [{ label: 'Hand Them Over Anyway', role: 'destructive', action: () => run(true) },
+                { label: 'Skip the Flagged Ones', action: () => run(false) }, { label: 'Cancel', role: 'cancel' }],
+    });
+  };
+  const routeAll = (room?: string) => gated((ok, ids) => many((id, c) => fa.quiet.route(id, room, c), ids, ok,
+    n => `Asked the Switchboard about ${n} findings — it will propose sessions and wait for your OK.`));
+  const sendMenu = (e: React.MouseEvent) => {
+    const items: MenuItem[] = [];
+    if (sessions.length) {
+      items.push({ header: 'Sessions' });
+      for (const c of sessions) items.push({ label: c.label, action: () => gated((ok, ids) => many((id, k) => fa.quiet.ask(id, c.id, k), ids, ok, n => `Sent ${n} findings to ${c.short}.`)) });
+      items.push({ separator: true });
+    }
+    items.push({ header: 'Switchboard' }, { label: 'Ask the Switchboard Who Should Fix Them', action: () => routeAll() });
+    for (const r of rooms) items.push({ label: `Ask ${r.name}'s Switchboard`, action: () => routeAll(r.id) });
+    fa.openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), items);
+  };
+  const triageMenu = (e: React.MouseEvent) => {
+    const apply = (ids: string[], status: string, note?: string) => { ids.forEach(id => fa.setStatus(id, status, note)); clear(); };
+    const items: MenuItem[] = [];
+    if (t.backlog.length) items.push({ label: 'Move to Backlog', action: () => apply(t.backlog, 'triaged') });
+    if (t.close.length) items.push({ label: 'Mark as Fixed', action: () => apply(t.close, 'fixed', 'Marked fixed by hand') },
+                                   { label: 'Dismiss (Not an Issue)', action: () => apply(t.close, 'dismissed', 'Dismissed') });
+    if (t.reopen.length) items.push({ label: 'Reopen', action: () => apply(t.reopen, 'new') });
+    fa.openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), items);
+  };
+  return (
+    <div className="bx-cr-bulk-wrap">
+      <div className="bx-cr-bulk">
+        <span className="bx-cr-bulk-n">{findings.length} selected</span>
+        <span className="bx-cr-bulk-div" />
+        {/* Measured against the Mac's .controlSize(.small) buttons: a 20 pt
+            rounded rect, the title 26 pt in, a menu's chevron 16.5 pt past it. */}
+        <button className="bx-cr-bbtn prominent pull" disabled={!can.length} onClick={sendMenu}
+                title={can.length < findings.length ? 'Only open findings without a fix yet go to an agent' : 'Hand them all to one session, or a Switchboard'}>
+          <span className="bx-cr-bico"><PaperplaneFillGlyph /></span>Send {can.length} To…<ChevronDownGlyph size={7} weight={1.5} />
+        </button>
+        <button className="bx-cr-bbtn bordered" disabled={!can.length} title="A new fix session for each"
+                onClick={() => gated((ok, ids) => many(fa.quiet.fix, ids, ok, n => `Started ${n} fixes.`))}>
+          <WrenchScrewdriverGlyph size={13} />Start Fixes
+        </button>
+        <button className="bx-cr-bbtn pull triage" onClick={triageMenu}>
+          <span className="bx-cr-bico"><SF name="tray.full" size={15} /></span>Triage<ChevronDownGlyph size={7} weight={1.5} />
+        </button>
+        <button className="bx-cr-bulk-close" title="Clear the Selection (Esc)" aria-label="Clear the Selection (Esc)" onClick={clear}>
+          <span className="bx-cr-disc sm"><SF name="xmark" size={7} weight={700} /></span>
+        </button>
       </div>
     </div>
   );

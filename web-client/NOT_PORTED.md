@@ -124,7 +124,11 @@ could not be carried over, or that works differently, and why.
   connector row is not shown. Fleet admission rows (pending/blocked native
   machines) are not shown. Grid drag-and-drop of terminals onto the Grid node
   is not supported (rows can be removed from the Grid by right-click).
-- **Unread orb** is a CSS conic gradient turning every 6 s (no glow shader).
+- **Unread orb** is a CSS conic gradient turning every 6 s under a fixed
+  highlight (no glow shader); it springs in with a CSS overshoot curve.
+- **"Delete All Checkpoints"** (the machine menu's ⌥ alternate of Delete
+  Checkpoint…) is not offered: the Mac's fat client doesn't wire it either and
+  the server has no route for it.
 - **Agent glyphs** are the app's own SVGs (Resources/icons), so they match;
   the Switchboard's "wand.and.rays" and the Automations "bolt.badge.clock"
   are Lucide stand-ins.
@@ -226,7 +230,15 @@ could not be carried over, or that works differently, and why.
   budgets) isn't needed in the DOM: replies render whole, a huge reply (>40k
   chars) or long message of yours collapses with Show all.
 - **Dropped folders** can't be read by a browser as a tree: files and pasted
-  images attach and upload (guest file ops); folders don't.
+  images attach and upload (guest file ops); folders don't. The Mac's
+  "still reading the drop" wait (Send disabled while a big drop loads) has no
+  counterpart: a browser's dropped File is readable at once.
+- **Restart Browser** (the session's browser pane menu, when the agent's
+  browser wedges) isn't offered: the web client has no browser pane VM (the
+  desktop app's globe opens a native window, which is just closed and reopened).
+- **While you were away / New divider** remember what was read per browser
+  (localStorage, like the Mac's per-Mac UserDefaults) — not synced with the
+  server's unread mark.
 - **Demo fixtures:** fixture sessions (no VM) read the server's copy of their
   conversation (`GET /agent-sessions/<id>/transcript`); dev runs can instead
   serve the fixture dir and pass `?fixtures=<base-url>`.
@@ -298,6 +310,15 @@ could not be carried over, or that works differently, and why.
   In Progress to start, Review → Done); no spring-loaded animation.
 - **Answer sheet attachments**: files dropped on the sheet go as base64 (11 MB
   cap, like the fat client); folders can't be packed from a browser drop.
+- **Task attachments** (task editor's Attached Files): "Attach Files…" opens the
+  browser's file picker (no NSOpenPanel "Attach" prompt); a dropped folder is
+  refused, as on the Mac. Images are recognised by MIME type or extension.
+- **Findings menus**: the kit menu has no submenus, so "Ask a Session to Fix
+  It ▸" and "Ask a Room's Switchboard ▸" are flattened into headed sections of
+  the same menu (same order of sessions: by name, Finder-style). The bulk bar's
+  material is a blurred translucent fill, not NSVisualEffectView.
+- **"Stopped without handing in"** uses Lucide's hand for SF `hand.raised.slash`
+  (no slashed hand in Lucide).
 - **Live run window**: the native run window embeds the run's live terminal;
   the web one offers "Open Session" (the tab on the main stage) while the run
   is live, then the transcript / outcome view.
@@ -327,9 +348,9 @@ could not be carried over, or that works differently, and why.
 - **Cloudflare quick tunnels** (the ports card's globe — expose a guest web service at a trycloudflare.com URL) run `cloudflared` as a local subprocess on the Mac; not available in the web client. The globe is omitted.
 - **Local browser pane VM** (the fat client's per-workspace Chromium VM next to the stage, and its browser-MCP relay) needs Virtualization.framework on the client; not ported. The desktop app's globe (⌃⌘B / Ctrl+Alt+B) opens a **built-in browser window** instead (`electron/browser.ts`): an in-memory session whose PAC sends only the workspace subnet to a loopback HTTP proxy that answers only this session's random credential, each connection carried over the window's SSH forward lane (`forward <ip> <port>`), the rest direct — the reach of the Mac's pane, without its VM isolation or agent control. Agents' browser-MCP calls are handled by the server itself, as when no Mac client is attached. The hosted app has no globe (the user's own browser is the browser).
 - **Remote Access settings** (the server's SSH front door) are changed on the server itself (Bromure › Remote Access… there, or `bromure-ac remote`); the client has no menu or palette entry for them.
-- **Files pane drag-out** (dragging a guest file to the Finder/desktop as a lazily-downloaded file promise) has no web equivalent; use the row's context menu › Save to Downloads (browser download / Electron save dialog). Drag-in of files **and folders** works (folders travel as one gzipped tar the guest unpacks, built in the browser).
+- **Files pane drag-out** works in the desktop app (the file is downloaded first, then dragged); the hosted app has no equivalent — use the row's context menu › Save to Downloads. Drag-in of files **and folders** works (folders travel as one gzipped tar the guest unpacks, built in the browser).
 - **Pop-out file viewer window** (full-screen-capable) is not ported; the preview stays in the pane's split.
-- **Syntax highlighting** in the file preview (Highlightr / highlight.js) is not bundled (no new dependencies): source previews are plain monospaced text. Video previews aren't shown (images are).
+- **Syntax highlighting** in the file preview (Highlightr / highlight.js) is not bundled (no new dependencies): source previews are plain monospaced text. Images and videos (mp4/m4v/mov, "Play video") preview as on the Mac, except HEIC/HEIF/TIFF, which browsers can't decode: those read "Binary file".
 - **Diff line comments to the agent from the Files pane** (typed into the agent's tab through the pane-type guard) are not ported; the Review window's comments (stored on the server's session record and sent with "Send to Agent") are.
 - **Reboot ⌥-force**: hold Alt (Option) while clicking Reboot for a forced reboot — same as macOS, but Alt-click may be captured by some Linux window managers.
 - **New Machine** opens the workspace editor's new-workspace flow (editor surface); the credential-scan wizard variant is not offered here.
@@ -378,8 +399,8 @@ New workspace via `POST /profiles` (drafted from the host's template).
   and opens its page here; providers needing a localhost OAuth callback can't
   finish from the web (device-code flows work). Agent model menus and the Fusion
   judge list curated ids only (live `/v1/models` needs server-held keys; use
-  "Custom id…"). "Test Connection" for a custom server runs from the client
-  (a host-only or CORS-less server fails here). On-device catalog = bundled
+  "Custom id…"). "Test Connection" for a custom server runs on the host
+  (`POST /models/probe-server`), as in the macOS fat client. On-device catalog = bundled
   baseline + server-reported models. Model menus are flattened (no submenus).
 - **Squelch**: savings come from the host's ledger (`GET /squelch`) — the
   macOS fat client shows the client's (empty) ledger.
@@ -393,3 +414,66 @@ New workspace via `POST /profiles` (drafted from the host's template).
   host's override prompt adds one while the editor is open.
 - **Prompt Injection / PII**: no model-download confirmation/progress; the
   host downloads the detector model when needed.
+- **Base image** (Workspaces › Base Image… window, the launch-time "New
+  recommended packages" alert with Skip Permanently, and the "A new base image
+  is ready" workspace chooser) manages the base image of the Mac the app runs
+  on, at its own launch; the server does that for itself and has no remote
+  route for it (the macOS fat client doesn't offer it either).
+- **Browser off**: the pane switch and captions are ported; the browser-pane
+  placeholder ("The web browser is turned off for this workspace.") has no web
+  counterpart, since the web client has no per-workspace browser pane (see
+  "Local browser pane VM").
+- **Localization**: the client is English only, so translated strings (e.g.
+  the formal German of the remote sign-in sheet) don't apply.
+
+## Remote window & the Mac acting on itself (changes since agentic-coding-v5.4.0)
+
+- **Menu bar stage resolution** follows RemoteHostWindow (workspace in view,
+  tab in view by its own index, Delete = the workspace on stage, late New
+  tab). Two differences: **Add Terminal to Grid** stays enabled (the web
+  window has a grid stage; the Mac's remote window has none and disables
+  it), and only ⌘T joined the same resolution — ⌘1–9 / ⌘W keep the
+  sidebar's and the terminal stage's own handling. "New Workspace from My
+  Configs…" (the credential-scan wizard) is not offered (see Machines).
+- **Remote sign-in machine's terminal window** (closing it cancels the run):
+  the web shows no such window. The sign-in sheet's Cancel sends the same
+  `POST /subscriptions/cancel {registration}`, and no failure sheet follows a
+  run cancelled that way. The progress sheet re-appears when the page is
+  ready if it was hidden, because the web needs the callback address pasted
+  back (the Mac closes it then).
+- **Network tunnel diagnoses**: the Mac's causes (launchd state, Login Items,
+  socket owner, helper signature) are about its macOS privileged helper. The
+  Linux helper reports its own one-line reasons, which fill the same sheet.
+- **First-run wizard** (VMs / This Mac / "Only as a client" cards, the This
+  Mac "Agents" step), **client-only mode** (no menu-bar item, quit with the
+  last window, "Set Up Agents on This Mac…"), and the **last-window quit**:
+  they set up or end the app on the Mac itself; the web client is always
+  only a client, and Electron already quits with its window.
+- **This Mac** (Coding Agents window, Settings › This Mac, the no-sandbox /
+  not-ready / "Stop Using This Mac…" alerts, the This Mac sidebar row and
+  placeholder): they run agents on the computer the app runs on, which a
+  remote window doesn't. A server's native machines get the shared cues
+  (new-session tile and footnote, session header badge); their sidebar rows
+  belong to the sidebar's port.
+- **Crash restore offer and the quit's "Restore these workspaces…" panel**:
+  about the Mac's own workspaces at its own launch / quit. A server restores
+  its own; its questions (if any) reach the web through `/state.pendingPrompts`.
+- **Consent-panel placement** (centred on the asking window, side by side
+  with a 12 pt gap, an OK ordered behind a question): the web shows the
+  server's prompts as stacked corner cards, which never overlap and take no
+  keyboard, so an OK can't take a Return meant for a question.
+- **"Save for Investigation"** on the compromise alert is on the Mac's own
+  panel only (a local folder picker); the web gets the server's three
+  buttons.
+
+## Decisions inbox (changes since agentic-coding-v5.4.0)
+
+- **Animations**: SwiftUI springs (reader slide-in, row insert/remove,
+  matched-geometry tab underline, numeric count transitions) are CSS
+  stand-ins with the same durations; rows animate in but not out.
+- **Read state** (`decisionInbox.dismissed` / `decisionInbox.seen`) is kept
+  per server in this client's local storage, as the Mac's fat client keeps it
+  in its own UserDefaults: another client of the same server has its own.
+- **Materials**: `.regularMaterial` under the action bar and composer is a
+  translucent fill with a backdrop blur.
+- **The compact sidebar rail** has no Inbox button, as on the Mac.

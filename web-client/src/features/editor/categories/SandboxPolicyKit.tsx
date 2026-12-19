@@ -4,10 +4,11 @@
 // and SandboxPolicyCards.swift's PolicyCard / PolicyIcon / PolicyRow /
 // PolicyStatus.
 
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { SF } from '../../../ui/icons';
 import { Popover, cx } from '../../../ui/kit';
 import { InfoTip } from '../ui';
+import { MacCheck, Stepper as MacStepper } from './FoldersKit';
 import './SandboxPolicy.css';
 
 /** Toggle(...) default macOS style: a 16pt checkbox and its label. */
@@ -15,10 +16,9 @@ export function Check({ checked, onChange, disabled, children, title, className 
   checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; children?: React.ReactNode; title?: string; className?: string;
 }) {
   return (
-    <label className={cx('sp-check', disabled && 'disabled', className)} title={title}>
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />
-      {children != null && <span className="sp-check-label">{children}</span>}
-    </label>
+    <MacCheck checked={checked} onChange={onChange} disabled={disabled} help={title} className={cx('sp-check', className)}>
+      {children != null ? <span className="sp-check-label">{children}</span> : undefined}
+    </MacCheck>
   );
 }
 
@@ -29,8 +29,9 @@ export function RadioGroup<T extends string>({ value, options, onChange, disable
   return (
     <div className={cx('sp-radios', disabled && 'disabled')} role="radiogroup">
       {options.map(o => (
-        <label key={o.value} className="sp-radio">
+        <label key={o.value} className="edm-radio sp-radio">
           <input type="radio" checked={o.value === value} disabled={disabled} onChange={() => onChange(o.value)} />
+          <span className="edm-radio-dot" aria-hidden />
           <span>{o.label}</span>
         </label>
       ))}
@@ -38,12 +39,114 @@ export function RadioGroup<T extends string>({ value, options, onChange, disable
   );
 }
 
-/** GroupBox(label: Label(title, systemImage:)) { … .padding(8) } */
+/** GroupBox label symbols drawn to the Mac's 1x render, in label coordinates
+ *  (x from the icon's left, y from the label's top). `adv` is the symbol's
+ *  advance plus the Label's spacing (where the title starts); `h` the label
+ *  row's height (ladybug's antennae make that label 1pt taller). */
+const GBOX_GLYPHS: Record<string, { adv: number; h: number; ty?: number; g: React.ReactNode }> = {
+  calendar: { adv: 20, h: 16, g: (
+    <g fill="currentColor">
+      <path d="M2 2h7a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm-1 2.6V10a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V4.6Z" />
+      <g opacity=".3"><rect x="4" y="5" width="1" height="1.6" /><rect x="6" y="5" width="1" height="1.6" /><rect x="8" y="5" width="1" height="1.6" /></g>
+      <g opacity=".45"><rect x="2" y="7" width="1" height="1" /><rect x="4" y="7" width="1" height="1" /><rect x="6" y="7" width="1" height="1" /><rect x="8" y="7" width="1" height="1" /></g>
+      <g opacity=".55"><rect x="2" y="9" width="1" height="1" /><rect x="4" y="9" width="1" height="1" /><rect x="6" y="9" width="1" height="1" /></g>
+    </g>) },
+  ladybug: { adv: 21, h: 17, g: (
+    <g fill="none" stroke="currentColor" strokeLinecap="round">
+      <ellipse cx="6" cy="4.6" rx="2.3" ry="1.8" fill="currentColor" stroke="none" />
+      <path d="M4.6 3.2 3.9 1.6M7.4 3.2l.7-1.6" strokeWidth=".9" />
+      <ellipse cx="6" cy="9.3" rx="4.4" ry="4" strokeWidth="1" />
+      <path d="M6 6.6v6.4" strokeWidth=".7" opacity=".45" />
+      <path d="M1.6 5.6.8 4.9M10.4 5.6l.8-.7M.4 8.6h1.1M10.5 8.6h1.1M1.8 11.9l-.8.8M10.2 11.9l.8.8" strokeWidth=".9" />
+      <g fill="currentColor" stroke="none"><circle cx="4.5" cy="7.5" r=".75" /><circle cx="7.5" cy="7.5" r=".75" /><circle cx="3.6" cy="9.6" r=".75" /><circle cx="8.4" cy="9.6" r=".75" /><circle cx="4.6" cy="11.5" r=".7" /><circle cx="7.4" cy="11.5" r=".7" /></g>
+    </g>) },
+  'checkmark.shield': { adv: 18, h: 16, g: (
+    <g fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 2.4C3.4 2.4 1.7 3 .5 3.6V8c0 2.3 2 3.6 4 4.4 2-.8 4-2.1 4-4.4V3.6C7.3 3 5.6 2.4 4.5 2.4Z" strokeWidth=".95" />
+      <path d="m2.7 7.1 1.2 1.7 2.3-3.4" strokeWidth=".95" />
+    </g>) },
+  scroll: { adv: 21, h: 16, g: (
+    <g fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth=".9">
+      <path d="M1.2 4.4A1.15 1.15 0 1 1 2.5 3.1V11c0 .9.5 1.5 1.3 1.5H10c.8 0 1.2-.6 1.2-1.4V10.1H4.6V11.6" />
+      <path d="M1.2 2H9.2c.6 0 1 .4 1 1.1V9.9" />
+      <path d="M4.5 4.6h3.6M4.5 6.6H6.4" strokeWidth=".75" opacity=".7" />
+    </g>) },
+  'person.crop.circle.badge.checkmark': { adv: 20, h: 16, ty: -2, g: (
+    <g>
+      <defs>
+        <mask id="sp-gm-pcbc" maskUnits="userSpaceOnUse" x="-5" y="-2" width="20" height="18">
+          <rect x="-5" y="-2" width="20" height="18" fill="#fff" />
+          <circle cx="-.5" cy="9" r="3.7" fill="#000" />
+        </mask>
+        <mask id="sp-gm-pcbc-check" maskUnits="userSpaceOnUse" x="-5" y="-2" width="20" height="18">
+          <rect x="-5" y="-2" width="20" height="18" fill="#fff" />
+          <path d="m-1.8 9.1.9.9 1.6-1.9" fill="none" stroke="#000" strokeWidth=".95" strokeLinecap="round" strokeLinejoin="round" />
+        </mask>
+      </defs>
+      <g mask="url(#sp-gm-pcbc)" fill="currentColor">
+        <circle cx="4.5" cy="6.5" r="4.8" fill="none" stroke="currentColor" strokeWidth="1" />
+        <circle cx="4.4" cy="5.1" r="1.55" />
+        <path d="M1.7 10.4c.7-1.3 1.7-1.9 2.9-1.9s2.2.6 2.9 1.9c-.8.8-1.8 1.2-2.9 1.2s-2.1-.4-2.9-1.2Z" />
+      </g>
+      <circle cx="-.5" cy="9" r="2.7" fill="currentColor" mask="url(#sp-gm-pcbc-check)" />
+    </g>) },
+  'lock.fill': { adv: 19, h: 16, g: (
+    <g fill="currentColor">
+      <path d="M2.7 6V4.1a1.85 1.85 0 0 1 3.7 0V6" fill="none" stroke="currentColor" strokeWidth=".95" />
+      <rect x="1" y="6" width="6.3" height="5.9" rx="1" />
+    </g>) },
+};
+
+const WRAP_SLACK = 0;
+
+/** GroupBox(label: Label(title, systemImage:)) { … .padding(8) }
+ *  A GroupBox is as wide as its content: wrapped text reports its longest
+ *  line, not the width it was offered. CSS can't shrink a box to its wrapped
+ *  lines, so measure them once laid out at full width. A text field or a
+ *  Divider (both flexible in SwiftUI) keeps the box full width. */
 export function GBox({ icon, title, children, style }: { icon: string; title: React.ReactNode; children?: React.ReactNode; style?: React.CSSProperties }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const fit = () => {
+      box.style.width = '';
+      if (box.querySelector('input[type=text], input[type=password], input:not([type]), textarea, .sp-hdivider, .sp-fill')) return;
+      const r = box.getBoundingClientRect();
+      const cs = getComputedStyle(box);
+      let right = r.left + parseFloat(cs.paddingLeft);
+      const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        if (!n.textContent?.trim()) continue;
+        range.selectNodeContents(n);
+        for (const lr of range.getClientRects()) if (lr.width) right = Math.max(right, lr.right);
+      }
+      box.querySelectorAll('svg, button, .sp-menu, .edm-check-box').forEach(e => {
+        const er = e.getBoundingClientRect();
+        if (er.width) right = Math.max(right, er.right);
+      });
+      // WRAP_SLACK (0 for now) would trim the hug for the ~1pt CoreText sets a
+      // line wider than Chromium; measured, no box needed it.
+      const w = Math.ceil(right - r.left + parseFloat(cs.paddingRight) - WRAP_SLACK);
+      if (w < r.width) box.style.width = `${w}px`;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    if (box.parentElement) ro.observe(box.parentElement);
+    return () => ro.disconnect();
+  });
   return (
     <div className="sp-gbox-wrap">
-      <div className="sp-gbox-label"><SF name={icon} size={13} /><span>{title}</span></div>
-      <div className="sp-gbox" style={style}>{children}</div>
+      {GBOX_GLYPHS[icon] ? (
+        <div className={cx('sp-gbox-label', 'drawn')} style={{ height: GBOX_GLYPHS[icon].h }}>
+          <span className="sp-gbox-icon" style={{ width: GBOX_GLYPHS[icon].adv }}>
+            <svg viewBox={`0 0 13 ${GBOX_GLYPHS[icon].h}`} width="13" height={GBOX_GLYPHS[icon].h} aria-hidden>{GBOX_GLYPHS[icon].g}</svg>
+          </span>
+          <span style={GBOX_GLYPHS[icon].ty != null ? { top: GBOX_GLYPHS[icon].ty } : undefined}>{title}</span>
+        </div>
+      ) : <div className="sp-gbox-label"><SF name={icon} size={13} /><span>{title}</span></div>}
+      <div className="sp-gbox" ref={ref} style={style}>{children}</div>
     </div>
   );
 }
@@ -55,10 +158,7 @@ export function Stepper({ value, min, max, onChange, disabled, children }: {
   return (
     <span className={cx('sp-stepper-wrap', disabled && 'disabled')}>
       <span className="sp-stepper-label">{children}</span>
-      <span className="sp-stepper">
-        <button disabled={disabled || value >= max} onClick={() => onChange(Math.min(max, value + 1))} aria-label="Increment"><SF name="chevron.up" size={11} weight={600} /></button>
-        <button disabled={disabled || value <= min} onClick={() => onChange(Math.max(min, value - 1))} aria-label="Decrement"><SF name="chevron.down" size={11} weight={600} /></button>
-      </span>
+      <MacStepper value={value} min={min} max={max} disabled={disabled} onChange={onChange} />
     </span>
   );
 }
@@ -76,7 +176,8 @@ export function MenuPicker<T extends string>({ value, options, onChange, disable
         {options.map(o => <span key={o.value} style={{ visibility: o.value === value ? 'visible' : 'hidden' }}>{o.label}</span>)}
         {!cur && <span>{value}</span>}
       </span>
-      <SF name="chevron.up.chevron.down" size={11} weight={600} />
+      {/* NSPopUpButton's up/down chevrons, drawn to the 1x render (7×10). */}
+      <svg className="sp-menu-chev" viewBox="0 0 7 10" width="7" height="10" aria-hidden><path d="M.6 3.4 3.5.6l2.9 2.8M.6 6.6l2.9 2.8 2.9-2.8" /></svg>
       <select value={value} disabled={disabled} aria-label={ariaLabel} onChange={e => onChange(e.target.value as T)}>
         {options.map(o => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
       </select>
@@ -133,7 +234,13 @@ export function Allowlist({ title, list, onChange }: { title: string; list: stri
           </button>
         </div>
       ))}
-      <div><SmallButton icon="plus.circle" onClick={() => onChange([...list, ''])}>Add entry</SmallButton></div>
+      <div>
+        {/* Button { Label("Add entry", systemImage: "plus.circle") }.buttonStyle(.bordered).controlSize(.small) */}
+        <button className="sp-smallbtn sp-addentry" onClick={() => onChange([...list, ''])}>
+          <svg viewBox="0 0 11 11" width="11" height="11" aria-hidden><circle cx="5.5" cy="5.5" r="4.95" /><path d="M5.5 3v5M3 5.5h5" /></svg>
+          Add entry
+        </button>
+      </div>
     </div>
   );
 }

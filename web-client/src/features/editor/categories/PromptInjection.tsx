@@ -22,7 +22,7 @@ export function PromptInjectionPane() {
   const active = p.detectSourceInjection || p.detectRulesInjection;
   return (
     <div className="sp-pane">
-      <div className="sp-caption">Bromure scans the agent&rsquo;s AI traffic on-device for injected instructions — nothing leaves the Mac. Each detector uses a local model, downloaded from bromure.io the first time you enable it.</div>
+      <div className="sp-caption">Bromure scans the agent's AI traffic on-device for injected instructions — nothing leaves the Mac. Each detector uses a local model, downloaded from bromure.io the first time you enable it.</div>
       <GBox icon="brain" title="Detectors">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {/* The detector model lives on the machine that runs the proxy; a

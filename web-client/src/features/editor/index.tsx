@@ -48,7 +48,13 @@ export function openNewWorkspace(wm: WM, host: RemoteHost, category?: CategoryID
   openEditor(wm, host, 'editor:new', { mode: 'new', category: resolveCategory(category) }, `New workspace — ${host.target.name}`);
 }
 
-export interface OpenDetail { what: 'settings' | 'preferences' | 'new-workspace'; workspaceID?: string; category?: string }
+export interface OpenDetail {
+  what: 'settings' | 'preferences' | 'new-workspace'; workspaceID?: string;
+  /** The same as workspaceID: what the Security Overview's protection cells
+   *  and the integration bridge send. */
+  profileID?: string;
+  category?: string;
+}
 
 /** Mount once per host window: routes `bromure:open` to the editor, shows the
  *  editor's after-save alerts (new SSH key, restart to apply), and serves the
@@ -72,7 +78,7 @@ export function EditorEventBridge() {
       else if (d.what === 'new-workspace') openNewWorkspace(wm, host, d.category);
       else {
         const s = selRef.current;
-        const id = d.workspaceID ?? (s.kind === 'workspace' ? s.workspaceID
+        const id = d.workspaceID ?? d.profileID ?? (s.kind === 'workspace' ? s.workspaceID
           : s.kind === 'session' ? host.state?.agentSessions?.find(x => x.id === s.sessionID)?.profileID : undefined);
         if (id) openWorkspaceSettings(wm, host, id, d.category);
       }
