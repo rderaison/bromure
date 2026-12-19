@@ -946,7 +946,7 @@ final class SwitchboardEngine {
     @discardableResult
     func send(_ s: AgentSession, _ text: String,
               settle: TimeInterval = SwitchboardEngine.sendSettle,
-              via: Relay = .switchboard) async throws -> SendOutcome {
+              via: Relay = .switchboard, follow: Bool = false) async throws -> SendOutcome {
         guard let delegate else { throw ActError.refused("No host.") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ActError.refused("Nothing to send.") }
@@ -981,20 +981,17 @@ final class SwitchboardEngine {
             }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line,
                lane: PaneTypingLanes.key(profileID: s.profileID,
                                          target: AgentSessionEngine.paneTarget(s) ?? .index(w))) }
-            switch await Self.result(of: typing, within: settle) {
-            case .typed?:
-                return .typed
-            case .refused(let why)?:
-                throw ActError.refused(Self.refusalText(why, label(s)))
-            case .menuOpen?, .draftInBox?, nil:
-                Task { [weak self] in
-                    let final = await typing.value
-                    guard let self, final != .typed else { return }
-                    self.append(.sendFailed, s, "A message for \(self.label(s)) was never typed: \(Self.typeFailureText(final))",
-                                notable: true)
-                }
-                return .queued
+            // `follow`: to its end (the inbox's reply, whose draft goes
+            // only once it's in).
+            let r = follow ? await typing.value : await Self.result(of: typing, within: settle)
+            if let done = try Self.settled(r, label(s)) { return done }
+            Task { [weak self] in
+                let final = await typing.value
+                guard let self, final != .typed else { return }
+                self.append(.sendFailed, s, "A message for \(self.label(s)) was never typed: \(Self.typeFailureText(final))",
+                            notable: true)
             }
+            return .queued
         } else {
             resume(s, message: line)
             return .resumed
@@ -1037,6 +1034,20 @@ final class SwitchboardEngine {
         case .identity: return "\(who)'s tab is another session's now — nothing was typed."
         case .shell: return "A shell, not \(who)'s agent, holds its tab — nothing was typed."
         case .agent: return "Another agent holds \(who)'s tab — nothing was typed."
+        }
+    }
+
+    /// A typing's result, once it's known: typed, or an error saying why
+    /// nothing went in. nil: still going (queued for a busy prompt). A
+    /// typing that already gave up (a menu or someone's text stayed) is not
+    /// "queued" -- nothing is still trying (Finding CWE-252, "Local inbox
+    /// clears replies that were never typed").
+    nonisolated static func settled(_ r: CodingTaskEngine.TypeResult?, _ label: String) throws -> SendOutcome? {
+        switch r {
+        case nil: return nil
+        case .typed?: return .typed
+        case .refused(let why)?: throw ActError.refused(refusalText(why, label))
+        case let r?: throw ActError.refused("The message for \(label) was never typed: \(typeFailureText(r)).")
         }
     }
 
