@@ -211,10 +211,18 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     /// the host, under task-attachments/<task>/<attachment>. nil: none.
     var attachments: [TaskAttachment]? = nil
 
-    /// Attachments can be added or removed: not started yet.
-    var attachmentsEditable: Bool {
+    /// Waiting to start: in the Backlog (or Planning), and no start being
+    /// checked. A start captures the card's workspace while it is still in
+    /// the Backlog; queuing it elsewhere then (an assignment, a hand-over)
+    /// redirected a card whose worktree was already starting in the old one
+    /// (Finding CWE-362, "Final attachment assignment can redirect a card
+    /// while its original worktree is starting").
+    var isWaitingToStart: Bool {
         (stage == .backlog || stage == .planning) && !isStarting
     }
+
+    /// Attachments can be added or removed: not started yet.
+    var attachmentsEditable: Bool { isWaitingToStart }
 
     /// The brief's list of the files attached to the task, where they are on
     /// the machine the work happens on (and, when some couldn't be copied,
