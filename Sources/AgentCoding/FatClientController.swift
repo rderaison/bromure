@@ -5981,7 +5981,7 @@ final class RemoteHostWindow: NSWindow {
     /// The inbox on the stage — the home of a mirror that has sessions.
     func showInbox(tab: DecisionInboxModel.Tab? = nil) {
         startInbox()
-        if let tab { inbox.tab = tab }
+        if let tab { inbox.tab = tab; inbox.openID = nil }
         clearSessionStage()
         clearTaskBoard()
         controller.listModel.gridSelected = false

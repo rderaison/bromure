@@ -471,4 +471,71 @@ struct DecisionInboxTests {
         // A fallback past the buttons isn't one.
         #expect(RemoteHostController.inboxConsent(["id": id.uuidString, "buttons": ["OK"], "fallback": 3])?.denyIndex == nil)
     }
+
+    @Test("a finished turn for someone else — a board task's, a delegate's, an answer to another agent — is Done")
+    func turnsForSomeoneElse() async {
+        let h = FakeHost()
+        let mine = h.add("mine", .idle, unread: true)
+        h.transcripts[mine.id] = [TranscriptItem(id: 1, kind: .userText("fix it"), timestamp: nil),
+                                  TranscriptItem(id: 2, kind: .assistantText("Fixed."), timestamp: nil)]
+        let review = h.add("bromure · Commits", .idle, unread: true)
+        var t = CodingTask(profileID: UUID(), stage: .inProgress, branchSlug: "commits")
+        t.sessionID = review.id
+        h.tasks = [t]
+        h.add("delegate", .idle, unread: true) { $0.delegationID = UUID() }
+        let peer = h.add("Code reviewer", .asleep, unread: true)
+        h.transcripts[peer.id] = [
+            TranscriptItem(id: 1, kind: .userText("You review diffs."), timestamp: nil),
+            TranscriptItem(id: 2, kind: .assistantText("Ready."), timestamp: nil),
+            TranscriptItem(id: 3, kind: .userText(DelegationNotice.prefix + " @macdev2 asks you (request 909fac60): review this"),
+                           timestamp: nil),
+            TranscriptItem(id: 4, kind: .assistantText("LGTM."), timestamp: nil)]
+        let m = model(h)
+        m.refresh()
+        // Before its reading, the peer's turn can't be told from the user's.
+        #expect(Set(m.needsYou.map(\.subject)) == ["mine", "Code reviewer"])
+        #expect(Set(m.done.map(\.subject)) == ["bromure · Commits", "delegate"])
+        for d in m.needsYou { await m.load(d.id, force: true) }
+        #expect(m.needsYou.map(\.subject) == ["mine"])
+        #expect(Set(m.done.map(\.subject)) == ["bromure · Commits", "delegate", "Code reviewer"])
+    }
+
+    @Test("a finished turn waits in the inbox for a day, then Done keeps it a week, its dot on")
+    func freshness() {
+        let h = FakeHost()
+        h.add("an hour ago", .idle, unread: true, ago: 3600)
+        h.add("two days ago", .asleep, unread: true, ago: 2 * 86400)
+        h.add("read, yesterday", .idle, ago: 30 * 3600)
+        h.add("ten days ago", .asleep, unread: true, ago: 10 * 86400)
+        h.add("quota", .needsYou, ago: 3 * 86400) { $0.providerError = "quota" }
+        let m = model(h)
+        m.refresh()
+        // What blocks an agent first, however old; then what just finished.
+        #expect(m.needsYou.map(\.subject) == ["quota", "an hour ago"])
+        #expect(m.askCount == 1 && m.freshCount == 1)
+        #expect(m.done.map(\.subject) == ["read, yesterday", "two days ago"])
+        #expect(m.done.map(\.unread) == [false, true])
+        // A day later the fresh one has gone to Done by itself.
+        m.refresh(now: Date().addingTimeInterval(86400))
+        #expect(m.needsYou.map(\.subject) == ["quota"])
+        #expect(m.done.first?.subject == "an hour ago")
+    }
+
+    @Test("a notice typed after the user's own finished turn, not answered yet, leaves it theirs; a Done card's session too")
+    func unansweredNoticeAndDoneCard() async {
+        let h = FakeHost()
+        let mine = h.add("mine", .idle, unread: true)
+        h.transcripts[mine.id] = [
+            TranscriptItem(id: 1, kind: .userText("fix it"), timestamp: nil),
+            TranscriptItem(id: 2, kind: .assistantText("Fixed."), timestamp: nil),
+            TranscriptItem(id: 3, kind: .userText(DelegationNotice.prefix + " @peer says: thanks"), timestamp: nil)]
+        let card = h.add("card done", .idle, unread: true)
+        var t = CodingTask(profileID: UUID(), stage: .done, branchSlug: "x")
+        t.sessionID = card.id
+        h.tasks = [t]
+        let m = model(h)
+        m.refresh()
+        for d in m.needsYou { await m.load(d.id, force: true) }
+        #expect(Set(m.needsYou.map(\.subject)) == ["mine", "card done"])
+    }
 }

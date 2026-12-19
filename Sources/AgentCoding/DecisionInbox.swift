@@ -60,6 +60,10 @@ struct Decision: Identifiable, Equatable {
         }
     }
 
+    /// An agent waits on the user (a question, a dialog, a failure, a
+    /// sign-in, a task's or Bromure's ask), not a finished turn.
+    var isAsk: Bool { kind != .turnDone }
+
     enum Priority: Int, Comparable {
         case low = 1, normal, high, urgent
         static func < (a: Priority, b: Priority) -> Bool { a.rawValue < b.rawValue }
@@ -122,6 +126,9 @@ struct DecisionDetail: Equatable {
     var questions: [TranscriptQuestion] = []
     /// When the round was asked (its first question's time), if known.
     var askedAt: Date?
+    /// The turn answered a line the host typed (another agent's request, a
+    /// Switchboard or policy notice), not the user: it isn't theirs to read.
+    var answeredHost = false
     /// The dialog on the agent's screen.
     var prompt: TerminalPrompt?
     var failure: SessionFailure?
@@ -194,7 +201,7 @@ final class DecisionInboxModel {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .needsYou:   return NSLocalizedString("Needs you", comment: "inbox tab")
+            case .needsYou:   return NSLocalizedString("For you", comment: "inbox tab: what waits on the user, and turns that just finished")
             case .inProgress: return NSLocalizedString("In progress", comment: "inbox tab")
             case .done:       return NSLocalizedString("Done", comment: "inbox tab")
             }
@@ -268,6 +275,10 @@ final class DecisionInboxModel {
     }
 
     var unreadCount: Int { needsYou.filter(\.unread).count }
+    /// What waits on the user (the badge); finished turns aside.
+    var askCount: Int { needsYou.filter(\.isAsk).count }
+    /// Turns that finished in the last day, unread.
+    var freshCount: Int { needsYou.count - askCount }
 
     func decision(_ id: String) -> Decision? {
         needsYou.first { $0.id == id } ?? inProgress.first { $0.id == id } ?? done.first { $0.id == id }
@@ -297,7 +308,9 @@ final class DecisionInboxModel {
         var needs: [Decision] = []
         var working: [Decision] = []
         var finished: [Decision] = []
-        let tasksBySession = Dictionary(host.inboxTasks.compactMap { t in t.sessionID.map { ($0, t) } },
+        // A Done card's session is the user's again.
+        let tasksBySession = Dictionary(host.inboxTasks.filter { $0.stage != .done }
+                                            .compactMap { t in t.sessionID.map { ($0, t) } },
                                         uniquingKeysWith: { a, _ in a })
         for s in host.inboxSessions where !s.isDeleted && !s.isArchived && !s.isSwitchboard {
             let bucket = host.inboxBucket(s)
@@ -316,11 +329,16 @@ final class DecisionInboxModel {
                     sessionID: s.id, signature: "working"))
             case .idle, .asleep:
                 let d = turnDecision(s, workspace: ws)
-                if s.isUnread, dismissed[d.id] != d.signature {
+                let age = now.timeIntervalSince(d.at)
+                let unread = s.isUnread && dismissed[d.id] != d.signature
+                if unread, age < Self.freshWindow,
+                   !Self.turnForSomeoneElse(s, task: tasksBySession[s.id], read: details[d.id], key: d.readKey) {
                     needs.append(d)
-                } else if now.timeIntervalSince(d.at) < Self.doneWindow {
+                } else if age < Self.doneWindow {
+                    // Done; never read keeps its dot (an agent's turn that
+                    // went stale, or that answered someone else).
                     var r = d
-                    r.unread = false
+                    r.unread = unread && d.unread
                     finished.append(r)
                 }
             case .ended:
@@ -396,12 +414,39 @@ final class DecisionInboxModel {
         prefetch()
     }
 
-    static let doneWindow: TimeInterval = 3 * 24 * 3600
+    /// How long a finished turn waits in Needs you ("Just finished") before
+    /// it goes to Done by itself: finished overnight still waits in the
+    /// morning.
+    static let freshWindow: TimeInterval = 24 * 3600
+    /// How long Done keeps a finished turn: a week. Older ones are only in
+    /// the Sessions list.
+    static let doneWindow: TimeInterval = 7 * 24 * 3600
+
+    /// A finished turn that waits on someone other than the user: a board
+    /// task's agent (the board is where its work comes back — it asks
+    /// through the task), an agent started for a delegation (its delegator
+    /// reads the answer), or a turn that answered a line the host typed
+    /// (another agent's request, a notice). Done, not Needs you.
+    static func turnForSomeoneElse(_ s: AgentSession, task: CodingTask?, read: DecisionDetail?, key: String) -> Bool {
+        if task != nil || s.delegationID != nil { return true }
+        guard let read, read.signature == key else { return false }
+        return read.answeredHost
+    }
+
+    /// A line the host typed at the agent's prompt, not the user's words.
+    static func isHostLine(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [DelegationNotice.prefix, DelegationNotice.switchboardPrefix, PolicySteering.notePrefix]
+            .contains { t.hasPrefix($0) }
+    }
     static let rereadAfter: TimeInterval = 15
     static let unreadMark = "~"
 
     /// Most pressing first; among equals, the newest.
+    /// What blocks an agent (asked, failed, a dialog) before what just
+    /// finished; then by priority, newest first.
     static func ranked(_ a: Decision, _ b: Decision) -> Bool {
+        if a.isAsk != b.isAsk { return a.isAsk }
         if a.priority != b.priority { return a.priority > b.priority }
         return a.at > b.at
     }
@@ -556,6 +601,12 @@ final class DecisionInboxModel {
         // user turn).
         let lastUser = tail.lastIndex { if case .userText = $0.kind { return true }; return false }
         let turn = tail[(lastUser.map { tail.index(after: $0) } ?? tail.startIndex)...]
+        // Only when the agent answered that line: a notice typed after the
+        // user's own finished turn, not answered yet, leaves it theirs.
+        if let i = lastUser, case .userText(let t) = tail[i].kind,
+           turn.contains(where: { if case .assistantText = $0.kind { return true }; return false }) {
+            d.answeredHost = isHostLine(t)
+        }
         if let m = turn.last(where: { if case .assistantText = $0.kind { return true }; return false }),
            case .assistantText(let text) = m.kind {
             d.message = text

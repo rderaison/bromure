@@ -67,7 +67,7 @@ enum DecisionInboxPreview {
                 .padding(.horizontal, 12)
                 .frame(height: 32)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor))
-                InboxNavSection(inbox: model, list: list, chatsExpanded: .constant(false), onShow: { _ in })
+                InboxNavSection(inbox: model, list: list, onShow: { _ in })
                 Spacer()
             }
             .padding(.horizontal, 10)

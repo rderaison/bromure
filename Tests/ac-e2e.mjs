@@ -5709,7 +5709,7 @@ for n, c in enumerate(calls, 1):
           if (row) return row;
           await sleep(1000);
         }
-        throw new Error(`${what} never showed in Needs you: ` +
+        throw new Error(`${what} never showed in For you: ` +
                         JSON.stringify({ needsYou: mine(last && last.needsYou), done: mine(last && last.done) }).slice(0, 600));
       }
       async function act(id, op, extra = {}) {
@@ -5730,7 +5730,7 @@ for n, c in enumerate(calls, 1):
           assertEq(r.shown, true, "showInbox didn't put the inbox on the stage");
         });
 
-        await test("35.2 a finished turn arrives in Needs you, unread, with the agent's reply as its preview", async () => {
+        await test("35.2 a finished turn arrives in For you, unread, with the agent's reply as its preview", async () => {
           if (vm.error) throw new Error(vm.error);
           const M = `ace2e inbox opening ${n}`;
           const r = await dbg("start-session", { profile: vm.name, tool: "claude", cwd: `~/ace2e-inbox-${n}`,
@@ -5822,7 +5822,7 @@ for n, c in enumerate(calls, 1):
                  `the second box didn't get option 2: ${lines.join(" | ")}`);
         });
 
-        await test("35.7 a message put away leaves Needs you and stays away", async () => {
+        await test("35.7 a message put away leaves For you and stays away", async () => {
           assert(sid && win != null, "no session from 35.2");
           const D = `ace2e inbox dismiss ${n}`;
           await gx(vm.id, typeInto(win, D));

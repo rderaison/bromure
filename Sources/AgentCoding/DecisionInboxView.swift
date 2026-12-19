@@ -199,7 +199,11 @@ private struct DecisionList: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 2) {
+                            let firstFresh = model.tab == .needsYou ? list.first { !$0.isAsk }?.id : nil
                             ForEach(list) { d in
+                                if d.id == firstFresh {
+                                    JustFinishedHeader(afterAsks: list.first?.isAsk == true)
+                                }
                                 DecisionRow(decision: d, focused: model.focusID == d.id,
                                             sending: model.sending.contains(d.id))
                                     .id(d.id)
@@ -244,7 +248,7 @@ private struct DecisionList: View {
     private func rowMenu(_ d: Decision) -> some View {
         Button(NSLocalizedString("Open", comment: "inbox")) { model.open(d.id) }
         if let sid = d.sessionID {
-            Button(NSLocalizedString("Open Chat", comment: "inbox")) { model.host?.inboxOpenChat(sid) }
+            Button(NSLocalizedString("Open Session", comment: "inbox")) { model.host?.inboxOpenChat(sid) }
         }
         if model.tab == .needsYou, d.kind != .consent {
             Divider()
@@ -337,7 +341,8 @@ private struct DecisionList: View {
 
     private func count(_ t: DecisionInboxModel.Tab) -> Int {
         switch t {
-        case .needsYou: return model.needsYou.count
+        // As the sidebar: what waits on the user; else what just finished.
+        case .needsYou: return model.askCount > 0 ? model.askCount : model.freshCount
         case .inProgress: return model.inProgress.count
         case .done: return model.done.count
         }
@@ -624,7 +629,7 @@ private struct DecisionReader: View {
             iconButton("chevron.up", help: NSLocalizedString("Previous (k)", comment: "inbox")) { model.step(-1) }
             iconButton("chevron.down", help: NSLocalizedString("Next (j)", comment: "inbox")) { model.step(1) }
             if let sid = decision.sessionID {
-                iconButton("bubble.left.and.text.bubble.right", help: NSLocalizedString("Open the chat (o)", comment: "inbox")) {
+                iconButton("bubble.left.and.text.bubble.right", help: NSLocalizedString("Open the session (o)", comment: "inbox")) {
                     model.host?.inboxOpenChat(sid)
                 }
             }
@@ -866,7 +871,7 @@ private struct DecisionReader: View {
             case .trust where p.canAnswerTrust:
                 EmptyView()
             default:
-                Text(NSLocalizedString("This one is answered in the chat.", comment: "inbox"))
+                Text(NSLocalizedString("This one is answered in its session.", comment: "inbox"))
                     .font(.system(size: 12.5)).foregroundStyle(.secondary)
             }
         }
@@ -1010,7 +1015,7 @@ private struct DecisionReader: View {
     @ViewBuilder
     private var chatButton: some View {
         if let sid = decision.sessionID {
-            PillButton(title: NSLocalizedString("Open chat", comment: "inbox"), key: "O", primary: false) {
+            PillButton(title: NSLocalizedString("Open session", comment: "inbox"), key: "O", primary: false) {
                 model.host?.inboxOpenChat(sid)
             }
         }
@@ -1181,42 +1186,13 @@ private struct OptionRow: View {
 struct InboxNavSection: View {
     @Bindable var inbox: DecisionInboxModel
     @Bindable var list: SessionListModel
-    @Binding var chatsExpanded: Bool
     let onShow: (DecisionInboxModel.Tab) -> Void
 
     var body: some View {
         VStack(spacing: 1) {
             row(symbol: "tray.full", title: NSLocalizedString("Inbox", comment: "sidebar"),
-                count: inbox.needsYou.count, highlight: inbox.unreadCount > 0,
-                selected: list.inboxSelected && inbox.tab == .needsYou) { onShow(.needsYou) }
-            row(symbol: "sparkles", title: NSLocalizedString("In progress", comment: "sidebar"),
-                count: inbox.inProgress.count, highlight: false,
-                selected: list.inboxSelected && inbox.tab == .inProgress) { onShow(.inProgress) }
-            row(symbol: "checkmark.circle", title: NSLocalizedString("Done", comment: "sidebar: the inbox's Done list"),
-                count: 0, highlight: false,
-                selected: list.inboxSelected && inbox.tab == .done) { onShow(.done) }
-            Button {
-                withAnimation(.snappy(duration: 0.22)) { chatsExpanded.toggle() }
-            } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .frame(width: 18)
-                        .foregroundStyle(.secondary)
-                    Text(NSLocalizedString("Chats", comment: "sidebar: the session list"))
-                        .font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(chatsExpanded ? 90 : 0))
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 30)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(NSLocalizedString("Every conversation, as chats", comment: "sidebar"))
+                count: inbox.askCount > 0 ? inbox.askCount : inbox.freshCount, highlight: inbox.askCount > 0,
+                selected: list.inboxSelected) { onShow(.needsYou) }
         }
     }
 
@@ -1251,5 +1227,25 @@ struct InboxNavSection: View {
         }
         .buttonStyle(.plain)
         .animation(.snappy, value: count)
+    }
+}
+
+/// Above the turns that finished lately, under what waits on the user.
+private struct JustFinishedHeader: View {
+    let afterAsks: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(NSLocalizedString("Just finished", comment: "inbox: the group of turns that finished in the last day"))
+                .font(.system(size: 11, weight: .semibold))
+                .textCase(.uppercase)
+                .tracking(0.6)
+                .foregroundStyle(.secondary)
+            Rectangle().fill(Color.acHairline).frame(height: 1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, afterAsks ? 16 : 4)
+        .padding(.bottom, 4)
+        .help(NSLocalizedString("Turns that ended in the last day, unread. They move to Done after a day.", comment: "inbox"))
     }
 }

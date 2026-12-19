@@ -4302,7 +4302,10 @@ struct SessionSidebar: View {
     /// and the chats fold away under them.
     var inbox: DecisionInboxModel? = nil
     var onShowInbox: (DecisionInboxModel.Tab) -> Void = { _ in }
-    @AppStorage("sidebar.chatsExpanded") private var chatsExpanded = false
+    /// The Sessions section's fold while the inbox is home (folded at
+    /// first: the inbox is the way in). Without the inbox the section
+    /// keeps its own fold.
+    @AppStorage("sidebar.chatsExpanded") private var sessionsUnfolded = false
     /// Sessions-first sidebar (host window only): the new-session screen + selection.
     var onNewSession: () -> Void = {}
     var onSelectSession: (UUID) -> Void = { _ in }
@@ -4467,11 +4470,12 @@ struct SessionSidebar: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 3) {
                 // The inbox's lists first, then the boards, then the
-                // conversations (folded away while the inbox is home).
+                // sessions (folded under their header while the inbox is
+                // home: it unfolds in place).
                 // Only where there are sessions to wait on (a rich client's
                 // server too old for them has none).
                 if let inbox, model.sessionsFirst {
-                    InboxNavSection(inbox: inbox, list: model, chatsExpanded: $chatsExpanded,
+                    InboxNavSection(inbox: inbox, list: model,
                                     onShow: onShowInbox)
                         .padding(.bottom, 6)
                 }
@@ -4487,15 +4491,13 @@ struct SessionSidebar: View {
                     openFindings: openFindingCount,
                     onNew: onNewAutomation,
                     onShowBoard: onShowAutomationBoard)
-                if inbox == nil || !model.sessionsFirst || chatsExpanded || !sessionFilter.isEmpty {
-                    SessionSectionsView(store: sessionStore, model: model,
-                                        filter: sessionFilter, onSelect: onSelectSession,
-                                        actions: sessionActions,
-                                        rooms: roomStore?.rooms ?? [],
-                                        contentSearch: contentSearch,
-                                        lastReply: lastReply)
-                        .transition(.opacity)
-                }
+                SessionSectionsView(store: sessionStore, model: model,
+                                    filter: sessionFilter, onSelect: onSelectSession,
+                                    actions: sessionActions,
+                                    rooms: roomStore?.rooms ?? [],
+                                    contentSearch: contentSearch,
+                                    lastReply: lastReply,
+                                    fold: inbox != nil && model.sessionsFirst ? $sessionsUnfolded : nil)
                 machinesSection
                 nativeSection
             }
