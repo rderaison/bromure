@@ -1604,12 +1604,11 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
 
     /// `path` (one of `folderPaths`) is shared read-only. Compared as the
     /// same folder, not the same string (`/x/` is `/x`, a symlink is its
-    /// target, `/X` is `/x` as on the Mac's case-insensitive disks): an
-    /// entry spelled differently by the API must not quietly mount
-    /// read-write. Any doubt errs toward read-only.
+    /// target, `/X` is `/x` on a case-insensitive disk): an entry spelled
+    /// differently by the API must not quietly mount read-write. Any doubt
+    /// errs toward read-only.
     public func isFolderReadOnly(_ path: String) -> Bool {
-        let key = Self.folderKey(path)
-        return readOnlyFolderPaths.contains { Self.folderKey($0) == key }
+        Self.isReadOnly(path, keys: Set(readOnlyFolderPaths.map(Self.folderKey)))
     }
 
     /// The entries of `readOnly` that mark one of `folders` (compared as
@@ -1622,13 +1621,41 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// through here.
     static func readOnly(_ readOnly: [String], of folders: [String]) -> [String] {
         guard !readOnly.isEmpty else { return [] }
-        let keys = Set(folders.map(folderKey))
+        // A mark stays when `isFolderReadOnly` would find one of `folders`
+        // read-only by it: the same folder, or the spelling of one that
+        // couldn't be looked up.
+        let keys = Set(folders.flatMap { [folderKey($0), spellingKey($0)] })
         return readOnly.filter { keys.contains(folderKey($0)) }
     }
 
+    /// `path` is one of the read-only folders `keys` (their `folderKey`s)
+    /// name: the same folder, or an entry that couldn't be looked up here
+    /// (missing, not readable) spelled like it, case ignored.
+    static func isReadOnly(_ path: String, keys: Set<String>) -> Bool {
+        keys.contains(folderKey(path)) || keys.contains(spellingKey(path))
+    }
+
+    /// The folder `path` names: a folder that exists is its volume and file
+    /// number, which tells `Repo` from `repo` on a case-sensitive volume
+    /// and makes them one folder on a case-insensitive one. A path that
+    /// doesn't exist here (not created yet, another machine's) falls back
+    /// to its spelling, with case ignored: errs toward read-only.
     static func folderKey(_ path: String) -> String {
+        let resolved = resolvedFolderPath(path)
+        if let a = try? FileManager.default.attributesOfItem(atPath: resolved),
+           let volume = (a[.systemNumber] as? NSNumber)?.uint64Value,
+           let file = (a[.systemFileNumber] as? NSNumber)?.uint64Value {
+            return "file:\(volume):\(file)"
+        }
+        return spellingKey(path)
+    }
+
+    /// The key of a path that couldn't be looked up: its spelling, case ignored.
+    static func spellingKey(_ path: String) -> String { "path:" + resolvedFolderPath(path).lowercased() }
+
+    private static func resolvedFolderPath(_ path: String) -> String {
         URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-            .standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            .standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     /// Public half of the SSH key generated for this profile, for the user

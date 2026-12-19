@@ -798,8 +798,7 @@ final class RemoteMenuApp {
     /// removed folder's read-only setting when it is added again").
     static func dropReadOnly(of path: String, in doc: inout [String: Any]) {
         guard let ro = doc["readOnlyFolderPaths"] as? [String] else { return }
-        let key = Profile.folderKey(path)
-        doc["readOnlyFolderPaths"] = ro.filter { Profile.folderKey($0) != key }
+        doc["readOnlyFolderPaths"] = ro.filter { !Profile.isReadOnly(path, keys: [Profile.folderKey($0)]) }
     }
 
     private func editFolders(_ doc: inout [String: Any]) -> Bool {
