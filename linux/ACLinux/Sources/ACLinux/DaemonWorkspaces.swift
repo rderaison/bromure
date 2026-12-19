@@ -168,7 +168,7 @@ extension Daemon {
 
     /// The compact summary a client's workspace list and CLI read.
     // partial: the MAC is the VM record's (macOS: MACBindings)
-    // @port ACAppDelegate.automationProfileDescribe(_: String) h=f0e4c0339194b0f0 @b10aa434
+    // @port ACAppDelegate.automationProfileDescribe(_: String) h=8946a3f03057a10e @cdbf1d3f0
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onDescribeProfile h=4d057509dc3dc017 @d3ebbda2
     func describe(_ p: Profile) -> [String: Any]? {
         let rec = registry.find(p.id.uuidString.lowercased())
@@ -187,6 +187,7 @@ extension Daemon {
             "closeAction": p.closeAction.rawValue,
             "bootAtStartup": p.bootAtStartup,
             "folderPaths": p.folderPaths,
+            "readOnlyFolderPaths": p.folderPaths.filter(p.isFolderReadOnly),
             "mcpServers": p.mcpServers.map { $0.name },
             "sshKeySet": (p.sshPublicKey?.isEmpty == false),
             "importedSSHKeys": p.importedSSHKeys.count,

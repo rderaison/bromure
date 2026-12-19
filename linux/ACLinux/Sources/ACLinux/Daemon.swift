@@ -1464,7 +1464,7 @@ public actor Daemon {
         } catch {
             return "\(error)"
         }
-        return Self.snapshotSharesDrift(saved: Self.readSnapshotShares(dir: dir), now: shareFolders(rec))
+        return Self.snapshotSharesDrift(saved: Self.readSnapshotShares(dir: dir), now: Self.shareSignature(shareFolders(rec), readOnly: readOnlyShares(rec)))
     }
 
     /// The shared folders a snapshot was taken with (part of macOS's
@@ -1478,7 +1478,8 @@ public actor Daemon {
     /// a folder edit since applies at the next boot, not to this one.
     // @port-skip linux-only: see writeSnapshotShares
     static func launchedShares(_ config: MachineConfig) -> [String] {
-        config.shares.filter { $0.tag.hasPrefix("share-") }.map(\.hostPath)
+        let shares = config.shares.filter { $0.tag.hasPrefix("share-") }
+        return shareSignature(shares.map(\.hostPath), readOnly: Set(shares.filter(\.readOnly).map(\.hostPath)))
     }
 
     // @port-skip linux-only: see writeSnapshotShares
@@ -1958,7 +1959,7 @@ public actor Daemon {
     // @port SessionDisk.bumpSeedGeneration() h=5a70c460432aec13 @e81ff085
     // @port UbuntuSandboxVM.init(imageManager: UbuntuImageManager) h=e1cba0f019e9d897 @132bb730
     // @port UbuntuSandboxVM.init(imageManager: UbuntuImageManager, sessionDisk: SessionDisk) h=c6b945e2bc28a7d8 @132bb730
-    // @port UbuntuSandboxVM.prepare() h=f5dccff3dc476eeb @132bb730
+    // @port UbuntuSandboxVM.prepare() h=71b22af1e297b600 @cdbf1d3f0
     // @port UbuntuSandboxVM.prepare() / case .nat: h=4196bb9ffb041bd1 @132bb730
     private func launchVM(_ rec: inout VMRecord, restoreFrom: String? = nil) async throws {
         BootTrace.begin("bromure-" + rec.shortId)
@@ -2321,8 +2322,9 @@ public actor Daemon {
                      .init(tag: "bromure-outbox", hostPath: dir + "/outbox")]
         // Host folders (a managed machine's, a workspace's shared folders):
         // the fstab's share-<N> slots.
+        let readOnly = readOnlyShares(rec)
         for (i, folder) in shareFolders(rec).enumerated() {
-            qc.shares.append(.init(tag: "share-\(i + 1)", hostPath: folder))
+            qc.shares.append(.init(tag: "share-\(i + 1)", hostPath: folder, readOnly: readOnly.contains(folder)))
         }
         qc.macAddress = rec.mac
         qc.extraDisks = [.init(path: dir + "/home.img")]
