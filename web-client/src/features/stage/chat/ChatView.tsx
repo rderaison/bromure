@@ -23,6 +23,11 @@ import { isArchived } from '../../sidebar/model';
 import { isMod } from '../../../platform';
 import { ScratchTerminalDrawer } from '../../terminal/ScratchTerminalDrawer';
 import { pastedFiles } from './pasteFiles';
+import {
+  timeMarkers, firstNewRow, scrubDate, scrubLabel, ChatSeenStore, ChatArrivalTracker, sameSummary, SCRUB_HIDE_MS,
+  type TimeMarker, type UnseenSummary,
+} from './indicators';
+import { TimeMarkerRow, NewDivider, WhileAwayPanel, ScrubLabel, JumpToLatest, usePresence, NEW_DIVIDER_ID } from './IndicatorViews';
 import './chat.css';
 
 // ── Model hook ──────────────────────────────────────────────────────────
@@ -56,6 +61,13 @@ function useChatModel(sessionID: string, mode: 'live' | 'copy'): ChatModel {
 function useTailFollow(dep: unknown) {
   const ref = useRef<HTMLDivElement>(null);
   const sticky = useRef(true);
+  // At the tail, within a slack (a third of a small pane): no "Jump to latest".
+  const [pinned, setPinned] = useState(true);
+  const auto = useRef(false);
+  const judge = (el: HTMLDivElement) => {
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setPinned(el.clientHeight <= 0 || below <= Math.min(160, el.clientHeight / 3));
+  };
   useLayoutEffect(() => {
     const el = ref.current;
     if (el && sticky.current) el.scrollTop = el.scrollHeight;
@@ -63,20 +75,71 @@ function useTailFollow(dep: unknown) {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const onScroll = () => { sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; };
-    const ro = new ResizeObserver(() => { if (sticky.current) el.scrollTop = el.scrollHeight; });
+    const onScroll = () => {
+      // A smooth scroll to the end runs through the slack: it stays following.
+      if (!auto.current) sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      judge(el);
+    };
+    const end = () => { auto.current = false; };
+    const ro = new ResizeObserver(() => { if (sticky.current) el.scrollTop = el.scrollHeight; judge(el); });
     el.addEventListener('scroll', onScroll);
+    el.addEventListener('scrollend', end);
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
-    return () => { el.removeEventListener('scroll', onScroll); ro.disconnect(); };
+    return () => { el.removeEventListener('scroll', onScroll); el.removeEventListener('scrollend', end); ro.disconnect(); };
   }, []);
-  return ref;
+  const toTail = () => {
+    const el = ref.current;
+    if (!el) return;
+    sticky.current = true;
+    auto.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
+  const release = () => { sticky.current = false; };
+  return { ref, sticky, pinned, toTail, release };
+}
+
+const seenStore = new ChatSeenStore();
+
+/** The floating day · time label while scrolling back (ScrubLabelState). */
+function useScrubLabel(scroller: React.RefObject<HTMLDivElement | null>, sticky: React.MutableRefObject<boolean>, enabled: boolean) {
+  const [label, setLabel] = useState<string | null>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !enabled) return;
+    let hide: ReturnType<typeof setTimeout> | undefined;
+    let lastTop = el.scrollTop;
+    const on = () => {
+      const moved = Math.abs(el.scrollTop - lastTop) > 0.5;
+      lastTop = el.scrollTop;
+      if (sticky.current) { setLabel(null); return; }
+      if (!moved) return;
+      const top = el.getBoundingClientRect().top;
+      let at: number | undefined, first: number | undefined;
+      for (const r of el.querySelectorAll<HTMLElement>('[data-ts]')) {
+        const box = r.getBoundingClientRect();
+        if (box.bottom < top) { at = +r.dataset.ts!; continue; }
+        const y = box.top - top;
+        if (first == null) first = +r.dataset.ts!;
+        if (y <= 12) at = +r.dataset.ts!; else break;
+      }
+      const d = at ?? first;
+      if (d != null) setLabel(scrubLabel(d));
+      clearTimeout(hide);
+      hide = setTimeout(() => setLabel(null), SCRUB_HIDE_MS);
+    };
+    el.addEventListener('scroll', on);
+    return () => { el.removeEventListener('scroll', on); clearTimeout(hide); };
+  }, [scroller, sticky, enabled]);
+  return label;
 }
 
 // ── Transcript rows ─────────────────────────────────────────────────────
 
-function Rows({ items, working, model, conv, onPick }: {
+function Rows({ items, working, model, conv, onPick, indicators, newSince }: {
   items: TranscriptItem[]; working: boolean; model: ChatModel; conv?: { c: ThreadedConversation; filtered: boolean } | null; onPick?: (id: string) => void;
+  /** The day / pause markers and the "New" divider (the live chat, not a read-back). */
+  indicators?: boolean; newSince?: number | null;
 }) {
   const dark = useSyncExternalStore(appearance.subscribe, appearance.effective) === 'dark';
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -92,6 +155,8 @@ function Rows({ items, working, model, conv, onPick }: {
   const toggle = (id: string) => setExpanded(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   void select; void setViewMode; void lastUser;
   const headers = useMemo(() => conv && !conv.filtered ? threadHeaders(conv.c, layout.rows) : null, [conv, layout]);
+  const markers = useMemo(() => indicators ? timeMarkers(layout.rows) : new Map<string, TimeMarker>(), [indicators, layout]);
+  const newRow = indicators && newSince != null ? firstNewRow(layout.rows, newSince) : undefined;
   const rowView = (r: Row): React.ReactNode => {
     if (r.t === 'activity') return <ActivityGroupView key={r.id} items={r.items} live={r.id === liveRun} />;
     if (r.t === 'changes') return <TurnChangesView key={r.id} changes={r.changes} onOpen={() => openSurface('review', { sessionID: model['sessionID'], files: r.changes.files, since: r.changes.since })} />;
@@ -117,8 +182,17 @@ function Rows({ items, working, model, conv, onPick }: {
       {layout.rows.map(r => {
         const hdr = headers?.get(r.id);
         const threads = hdr && conv ? hdr.map(k => conv.c.threads.find(t => t.id === k)).filter((t): t is SwitchboardThread => !!t) : [];
-        if (!threads.length) return rowView(r);
-        return <React.Fragment key={r.id}><ThreadHeader threads={threads} dark={dark} onPick={onPick} />{rowView(r)}</React.Fragment>;
+        const marker = markers.get(r.id);
+        const isNew = r.id === newRow && newSince != null;
+        if (!threads.length && !marker && !isNew) return rowView(r);
+        return (
+          <React.Fragment key={r.id}>
+            {marker && <TimeMarkerRow marker={marker} />}
+            {isNew && <NewDivider since={newSince!} />}
+            {threads.length > 0 && <ThreadHeader threads={threads} dark={dark} onPick={onPick} />}
+            {rowView(r)}
+          </React.Fragment>
+        );
       })}
       {live.length > 0 && (
         <QuestionBatchCard key={'q:' + live.map(i => (i.kind as any).q.question).join('\u001f')}
@@ -135,7 +209,7 @@ function MessageChrome({ item, copy, children }: { item: TranscriptItem; copy?: 
   const text = copy ?? (k.t === 'userText' || k.t === 'assistantText' ? k.text : '');
   if (!(k.t === 'userText' || k.t === 'assistantText') || (k.t === 'userText' && isHostAside(k.text))) return <>{children}</>;
   return (
-    <div className="chat-msg">
+    <div className="chat-msg" data-ts={scrubDate(item)}>
       {children}
       <div className="chat-msg-tools">
         {item.timestamp != null && <span className="chat-msg-time">{new Date(item.timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>}
@@ -253,8 +327,10 @@ function AttachmentChips({ files, onRemove }: { files: File[]; onRemove: (i: num
 /** The composer with its palettes, attachments and held-messages strip. */
 const TERM_COMMAND: SlashCommand = { name: 'term', description: "Open a terminal here, in this session's folder", source: 'bromure', tag: 'Bromure' };
 
-function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: ph, restStatus }: {
+function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: ph, restStatus, onSent }: {
   model: ChatModel; session: AgentSession; accent: string; mode: 'live' | 'rest'; onRestSend?: (text: string) => void; placeholder?: string; restStatus?: string | null;
+  /** You said something: the "While you were away" panel has done its job. */
+  onSent?: () => void;
 }) {
   const snap = useSyncExternalStore(model.subscribe, model.get);
   const { host } = useHostCtx();
@@ -298,6 +374,7 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     if (!c.takesArgument) { send(t); }
   };
   const send = async (raw = text) => {
+    onSent?.();
     if (mode === 'rest') {
       const t = raw.trim();
       if (!t) return;
@@ -384,7 +461,8 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
   const snap = useSyncExternalStore(model.subscribe, model.get);
   const { host } = useHostCtx();
   const [dropping, setDropping] = useState(false);
-  const scroller = useTailFollow(snap.items.length + ':' + snap.working + ':' + (snap.items[snap.items.length - 1]?.id ?? ''));
+  const tail = useTailFollow(snap.items.length + ':' + snap.working + ':' + (snap.items[snap.items.length - 1]?.id ?? ''));
+  const scroller = tail.ref;
   const composerMode = mode === 'rest' ? 'rest' : 'live';
   const lastIsReply = snap.items[snap.items.length - 1]?.kind.t === 'assistantText';
   const lastIsActivity = snap.items.length > 0 && isActivity(snap.items[snap.items.length - 1]);
@@ -395,9 +473,46 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
   const dark = useSyncExternalStore(appearance.subscribe, appearance.effective) === 'dark';
   const shownItems = sb.c ? itemsIn(sb.c, threadFilter) : snap.items;
   const conv = sb.c ? { c: sb.c, filtered: effectiveFilter(sb.c, threadFilter) != null } : null;
+  // What's new on arriving (the panel), and where it begins (the divider,
+  // which stays after the panel is put away). The live chat only.
+  const indicators = mode !== 'rest' && parts !== 'composer';
+  const [whileAway, setWhileAway] = useState<UnseenSummary | null>(null);
+  const [newSince, setNewSince] = useState<number | null>(null);
+  const arrival = useRef<ChatArrivalTracker | null>(null);
+  const pinnedRef = useRef(tail.pinned);
+  pinnedRef.current = tail.pinned;
+  const itemsRef = useRef(snap.items);
+  itemsRef.current = snap.items;
+  const readyRef = useRef(false);
+  readyRef.current = !snap.loading;
+  useEffect(() => {
+    if (!indicators || parts !== 'all') return;
+    const tracker = arrival.current = new ChatArrivalTracker();
+    const tick = () => {
+      const found = tracker.tick(session.id, itemsRef.current, readyRef.current,
+        document.visibilityState === 'visible' && document.hasFocus(), pinnedRef.current, seenStore);
+      if (found) { setNewSince(found.since); setWhileAway(w => sameSummary(w, found) ? w : found); }
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [indicators, parts, session.id]);
+  const scrub = useScrubLabel(scroller, tail.sticky, indicators);
+  const away = usePresence(!!whileAway, 150);
+  const lastAway = useRef<UnseenSummary | null>(null);
+  if (whileAway) lastAway.current = whileAway;
+  const jumpShown = usePresence(indicators && !tail.pinned && !empty, 180);
+  const jumpToNew = (s: UnseenSummary) => {
+    setWhileAway(null);
+    // What's new may be outside the Switchboard thread on show.
+    setThreadFilter(null);
+    if (s.firstItemIndex == null) { tail.toTail(); return; }
+    tail.release();
+    requestAnimationFrame(() => scroller.current?.querySelector(`[data-anchor="${NEW_DIVIDER_ID}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  };
   const composer = (
     <ComposerArea model={model} session={session} accent={accent} mode={composerMode} placeholder={placeholder} restStatus={restStatus}
-                  onRestSend={t => sessionCommand(host, session.id, 'resume', { message: t })} />
+                  onRestSend={t => sessionCommand(host, session.id, 'resume', { message: t })} onSent={() => setWhileAway(null)} />
   );
   if (parts === 'composer') return <div className="chat chat-composer-only">{composer}</div>;
   return (
@@ -408,6 +523,7 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
       {sb.c && sb.c.threads.length > 0 && (
         <ThreadBar c={sb.c} filter={threadFilter} setFilter={setThreadFilter} waiting={sb.waiting} dark={dark} />
       )}
+      <div className="chat-scroll-wrap">
       <div className="chat-scroll" ref={scroller}>
         <div className="chat-column">
           {(snap.canLoadEarlier) && (
@@ -434,11 +550,26 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
             </div>
           ) : (
             <>
-              <Rows items={shownItems} working={snap.working} model={model} conv={conv} onPick={setThreadFilter} />
+              <Rows items={shownItems} working={snap.working} model={model} conv={conv} onPick={setThreadFilter}
+                    indicators={indicators} newSince={newSince} />
               {snap.working && !lastIsActivity && (lastIsReply ? <StreamingCaret /> : <ThinkingRow since={snap.workingSince} />)}
             </>
           )}
         </div>
+      </div>
+      {indicators && (
+        <div className={cx('chat-overlay-top', !away.mounted && 'no-away')}>
+          {away.mounted && lastAway.current && (
+            <div className={cx('chat-away-wrap', away.on && 'on')}>
+              <WhileAwayPanel summary={lastAway.current} onJump={() => jumpToNew(lastAway.current!)} onDismiss={() => setWhileAway(null)} />
+            </div>
+          )}
+          <ScrubLabel label={scrub} />
+        </div>
+      )}
+      {jumpShown.mounted && (
+        <div className={cx('chat-jump-wrap', jumpShown.on && 'on')}><JumpToLatest onClick={() => tail.toTail()} /></div>
+      )}
       </div>
       {todo && todo.kind.t === 'todo' && composerMode === 'live' && (
         <div className="chat-todo-pin"><TodoListView title={todo.kind.title} rows={todo.kind.rows} /></div>
@@ -477,7 +608,7 @@ function SwitchboardNoticeLine({ text, thread, time, dark, onPick }: {
   let rest = text;
   if (thread) for (const f of [`“${thread.name}” `, `${thread.name} `]) if (rest.startsWith(f)) { rest = rest.slice(f.length); break; }
   return (
-    <div className="sb-notice">
+    <div className="sb-notice" data-ts={time}>
       {thread && (
         <button className="sb-thead-name" title="Show only this thread" onClick={() => onPick?.(thread.id)}>
           <Swatch t={thread} dark={dark} /><span style={{ color: threadInk(thread.hue, dark) }}>{thread.name}</span>
@@ -499,7 +630,7 @@ function ThreadBar({ c, filter, setFilter, waiting, dark }: {
     const ink = t ? threadInk(t.hue, dark) : 'var(--label)';
     return (
       <button key={key} className={cx('sb-chip', selected && 'on')} onClick={onClick}
-              style={selected ? { background: `color-mix(in srgb, ${ink} 14%, transparent)`, borderColor: `color-mix(in srgb, ${ink} 60%, transparent)` } : undefined}>
+              style={selected ? { background: `color-mix(in srgb, ${ink} 14%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${ink} 60%, transparent)` } : undefined}>
         {t && <Swatch t={t} dark={dark} />}
         <span>{label}</span>
         {t && <span className="sb-chip-count">{t.count}</span>}
