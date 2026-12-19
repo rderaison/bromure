@@ -150,6 +150,10 @@ export function InboxShot({ which }: { which: string }) {
     void (async () => {
       for (const d of [...m.needsYou]) await m.load(d.id);
       if (open) m.open(open);
+      // The reader focuses its composer on open, but an offscreen shot window never
+      // holds focus, so the focused look the Mac's shot has is raised by hand.
+      if (which === 'inbox-turn') setTimeout(() => document.querySelector('.ib-composer textarea')
+        ?.dispatchEvent(new FocusEvent('focusin', { bubbles: true })), 300);
     })();
     return m;
   }, [which]);

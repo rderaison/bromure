@@ -7,7 +7,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { SF } from '../../ui/icons';
 import { AgentAvatar } from '../sidebar/AgentAvatar';
-import { Markdown } from '../stage/chat/Markdown';
+import { MarkdownBlocks } from './MarkdownBlocks';
 import { toolDisplayName } from '../stage/sessionState';
 import { modKey } from '../../platform';
 import type { TranscriptItem, TranscriptQuestion } from '../stage/transcript/types';
@@ -72,6 +72,52 @@ function PriorityBars({ priority }: { priority: Priority }) {
   );
 }
 
+/** The two kind symbols Lucide has no likeness of, drawn on its 24-unit grid
+ *  so they take the same size and stroke as the Lucide glyphs beside them:
+ *  lock.shield (a shield with a lock inside, not a tick) and
+ *  questionmark.bubble (a square bubble, not a round one). */
+const KIND_GLYPH: Record<string, React.ReactNode> = {
+  'lock.shield': <>
+    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+    <rect x="9" y="11" width="6" height="5" rx="1" fill="currentColor" stroke="none" />
+    <path d="M10.3 11V9.7a1.7 1.7 0 0 1 3.4 0V11" />
+  </>,
+  'questionmark.bubble': <>
+    <path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" />
+    <path d="M9.6 8.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.3" />
+    <circle cx="12" cy="15.4" r=".4" fill="currentColor" />
+  </>,
+};
+
+/** A kind's symbol: the drawn likeness when Lucide has none, else the Lucide one. */
+function KindSymbol({ name, size, weight, color, style }: { name: string; size: number; weight: number; color?: string; style?: React.CSSProperties }) {
+  const g = KIND_GLYPH[name];
+  if (!g) return <SF name={name} size={size} weight={weight} color={color} style={style} />;
+  const stroke = weight >= 700 ? 2.6 : weight >= 600 ? 2.2 : weight >= 500 ? 1.9 : 1.6;
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color ?? 'currentColor'} strokeWidth={stroke}
+         strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color, ...style }} aria-hidden>{g}</svg>
+  );
+}
+
+let maskSeq = 0;
+/** lock.shield.fill as the Mac draws it in the mark (measured at 28 pt): a
+ *  white shield with the lock punched through, so the tile's gradient shows
+ *  in the lock. Coordinates are in the mark's own box. */
+function LockShield({ size }: { size: number }) {
+  const [id] = useState(() => 'ib-ls' + maskSeq++);
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden style={{ position: 'absolute', inset: 0 }}>
+      <mask id={id}>
+        <path d="M13.6 7.6c1.7.8 3.5 1.3 4.8 1.5.4.1.6.4.6.8v4.2c0 3.4-2.1 5.6-5.4 6.8-3.3-1.2-5.4-3.4-5.4-6.8V9.9c0-.4.2-.7.6-.8 1.3-.2 3.1-.7 4.8-1.5Z" fill="#fff" />
+        <rect x="11.2" y="13.4" width="4.8" height="4.4" rx="0.7" fill="#000" />
+        <path d="M12.45 13.5v-1.8a1.15 1.15 0 0 1 2.3 0v1.8" fill="none" stroke="#000" strokeWidth="1.1" />
+      </mask>
+      <rect width="28" height="28" fill="#fff" mask={`url(#${id})`} />
+    </svg>
+  );
+}
+
 /** Who's asking: the agent's mark, or Bromure's shield. */
 function SenderMark({ tool, kind, size = 26 }: { tool?: string; kind?: DecisionKind; size?: number }) {
   if (tool) return <AgentAvatar tool={tool} size={size} />;
@@ -82,12 +128,7 @@ function SenderMark({ tool, kind, size = 26 }: { tool?: string; kind?: DecisionK
       background: task ? 'linear-gradient(135deg, #3E63DD, #6E56CF)' : 'linear-gradient(135deg, #E5484D, #C2298A)',
     }}>
       {task ? <SF name="checklist" size={size * 0.46} weight={600} color="#fff" /> : (
-        // lock.shield.fill: a white shield with the lock cut out of it.
-        <span style={{ position: 'relative', display: 'inline-flex' }}>
-          <SF name="shield.fill" size={size * 0.5} weight={600} color="#fff" />
-          <SF name="lock.fill" size={size * 0.22} weight={700} color="#D33A6A"
-              style={{ position: 'absolute', left: '50%', top: '46%', transform: 'translate(-50%, -50%)' }} />
-        </span>
+        <LockShield size={size} />
       )}
     </span>
   );
@@ -97,7 +138,9 @@ function Chip({ text, symbol, tint, leading }: { text: string; symbol?: string; 
   return (
     <span className="ib-chip">
       {leading}
-      {symbol && <SF name={symbol} size={10.5} weight={600} color={tint ?? 'var(--label-secondary)'} />}
+      {symbol && // SF's 10.5 pt glyph inks about a quarter bigger than Lucide's 10.5 box, with a
+        // right bearing: drawn at 12.5 with 1.5 pt after, the label lands where the Mac's does.
+        <KindSymbol name={symbol} size={12.5} weight={600} color={tint ?? 'var(--label-secondary)'} style={{ marginRight: 1.5 }} />}
       {text && <span>{text}</span>}
     </span>
   );
@@ -138,11 +181,31 @@ function Countdown({ deadline, className }: { deadline: number; className?: stri
 
 // ── the page ──
 
+/** SF Mono advances 0.618 em; a page can't reach it (Chromium hides the
+ *  system's dot-prefixed fonts, and it can't be shipped), so whatever
+ *  monospace the platform gives is tracked out or in to the same advance
+ *  and command text keeps the Mac's columns. Measured once, in em. */
+let monoTrack: string | undefined;
+function monoTracking(el: HTMLElement) {
+  if (monoTrack === undefined) {
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font:100px var(--font-mono)';
+    probe.textContent = '0'.repeat(10);
+    el.appendChild(probe);
+    const advance = probe.getBoundingClientRect().width / 1000;
+    probe.remove();
+    monoTrack = advance > 0.4 && advance < 0.8 ? `${(0.618 - advance).toFixed(4)}em` : '0em';
+  }
+  return monoTrack;
+}
+
 export function DecisionInboxView({ model }: { model: DecisionInboxModel }) {
   const snap = useInbox(model);
   const d = snap.openID ? model.decision(snap.openID) : undefined;
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (root.current) root.current.style.setProperty('--ib-mono-track', monoTracking(root.current)); }, []);
   return (
-    <div className="ib">
+    <div className="ib" ref={root}>
       {d ? <DecisionReader key={d.id} model={model} snap={snap} decision={d} /> : <DecisionList model={model} snap={snap} />}
     </div>
   );
@@ -283,7 +346,7 @@ function DecisionRow({ decision: d, focused, sending, onOpen, onMenu }: {
           <span className={'ib-subject' + (d.unread ? '' : ' read')}>{d.subject}</span>
           {d.kind !== 'turnDone' && (
             <span className="ib-kind" style={{ color: kindTint(d.kind), '--ib-tint': kindTint(d.kind) } as React.CSSProperties}>
-              <SF name={KIND_SYMBOL[d.kind]} size={9.5} weight={700} />{KIND_LABEL[d.kind]}
+              <KindSymbol name={KIND_SYMBOL[d.kind]} size={11.5} weight={700} style={{ marginRight: 1 }} />{KIND_LABEL[d.kind]}
             </span>
           )}
           <span className="ib-spacer" />
@@ -320,7 +383,14 @@ function InboxEmpty({ model, snap }: { model: DecisionInboxModel; snap: InboxSna
     <div className="ib-empty">
       <div className="ib-empty-art">
         <span className="ib-empty-glow" />
-        <SF name={symbol} size={44} weight={300} className="ib-empty-symbol" />
+        {symbol === 'checkmark.circle'
+          // 44 pt light, hierarchical, accent fading to 0.6 downwards: as measured off the Mac.
+          ? <svg className="ib-empty-symbol" width="48" height="48" viewBox="-24 -24 48 48" style={{ transform: 'translate(0.3px, -1.2px)', opacity: 1 }} aria-hidden>
+              <defs><linearGradient id="ib-zero-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--accent)" /><stop offset="1" stopColor="var(--accent)" stopOpacity="0.6" /></linearGradient></defs>
+              <circle r="20.4" fill="none" stroke="url(#ib-zero-g)" strokeOpacity="0.5" strokeWidth="2" />
+              <path d="M-9.35 1.55-2.5 9.7 8.8-7.8" fill="none" stroke="url(#ib-zero-g)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          : <SF name={symbol} size={44} weight={300} className="ib-empty-symbol" />}
       </div>
       <div className="ib-empty-title">{title}</div>
       <div className="ib-empty-sub">{subtitle}</div>
@@ -413,7 +483,10 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
     <div className="ib-reader" ref={root} tabIndex={0} onKeyDown={onKey}>
       <div className="ib-topbar">
         <button type="button" className="ib-back" title="Back to the inbox (esc)" onClick={() => model.close()}>
-          <SF name="chevron.left" size={12} weight={600} /><span>Inbox</span>
+          {/* chevron.left, 12 pt semibold, inked and advanced as the Mac's */}
+          <svg width="10" height="12" viewBox="0 0 10 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"
+               strokeLinejoin="round" style={{ overflow: 'visible', flexShrink: 0 }} aria-hidden><path d="M6.1 2.4 1.9 6.75 6.1 11.1" /></svg>
+          <span>Inbox</span>
         </button>
         <span className="ib-slash">/</span>
         <span className="ib-crumb">{d.subject}</span>
@@ -491,8 +564,29 @@ function autoGrow(t: HTMLTextAreaElement) {
   t.style.height = Math.min(t.scrollHeight, line * 8) + 'px';
 }
 
+/** The reader bar's symbols at 12.5 pt medium, drawn in the button's own
+ *  30 × 30 box where the Mac's land (measured off its render): Lucide's
+ *  versions sit smaller and thinner. */
+const BAR_GLYPH: Record<string, React.ReactNode> = {
+  'chevron.up': <path d="M10.75 18.25 15.5 13.25 20.25 18.25" />,
+  'chevron.down': <path d="M10.75 13.25 15.5 18.25 20.25 13.25" />,
+  'checkmark': <path d="M10.75 16.75 14.25 20.25 20.25 11.25" />,
+  'bubble.left.and.text.bubble.right': <>
+    <path d="M9 9.6h6.6a2.4 2.4 0 0 1 2.4 2.4v1H14a2 2 0 0 0-2 2v3H10l-1.6 2v-2A2.4 2.4 0 0 1 6.6 15.6V12A2.4 2.4 0 0 1 9 9.6Z" />
+    <path d="M14.2 13.6h7a1.8 1.8 0 0 1 1.8 1.8v3.6a1.8 1.8 0 0 1-1.8 1.8h-.6v1.9l-1.9-1.9h-4.5a1.8 1.8 0 0 1-1.8-1.8v-3.6a1.8 1.8 0 0 1 1.8-1.8Z" />
+    <path d="M15.4 16.1h4.6M15.4 18.2h4.6" />
+  </>,
+};
+
 function IconButton({ symbol, help, onClick }: { symbol: string; help: string; onClick: () => void }) {
-  return <button type="button" className="ib-iconbtn" title={help} onClick={onClick}><SF name={symbol} size={12.5} weight={500} /></button>;
+  const g = BAR_GLYPH[symbol];
+  return (
+    <button type="button" className="ib-iconbtn" title={help} onClick={onClick}>
+      {g ? <svg width="30" height="30" viewBox="0 0 30 30" fill="none" stroke="currentColor" strokeWidth={symbol.startsWith('bubble') ? 1.25 : 1.5}
+                strokeLinecap="round" strokeLinejoin="round" aria-hidden>{g}</svg>
+         : <SF name={symbol} size={12.5} weight={500} />}
+    </button>
+  );
 }
 
 function QuickReply({ title, disabled, onClick }: { title: string; disabled?: boolean; onClick: () => void }) {
@@ -541,11 +635,11 @@ function LetterContent({ model, decision: d, snap, busy, picked, toggle }: {
   }
   if (d.kind === 'taskAsk') {
     const t = model.host?.tasks().find(x => x.id === d.taskID);
-    return <Markdown text={t?.pendingQuestion ?? d.preview} className="ib-md" />;
+    return <MarkdownBlocks text={t?.pendingQuestion ?? d.preview} />;
   }
   return (
     <>
-      {detail?.message ? <Markdown text={detail.message} className="ib-md" />
+      {detail?.message ? <MarkdownBlocks text={detail.message} />
         : !detail ? <div className="ib-preview-body">{d.preview}</div> : null}
       {detail && detail.questions.length > 0 ? <Questions qs={detail.questions} picked={picked} toggle={toggle} />
         : detail?.prompt ? <PromptView p={detail.prompt} busy={busy} onPick={i => { void model.pick(d.id, i); }} />

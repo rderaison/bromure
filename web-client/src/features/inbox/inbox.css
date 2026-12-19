@@ -46,10 +46,10 @@
 .ib-row:hover { background: rgb(var(--ib-fg) / 0.035); }
 .ib-row.focused { background: var(--ac-selection); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
 .ib-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-.ib-mark { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.ib-mark { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .ib-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.ib-row-l1 { display: flex; align-items: center; gap: 8px; height: 17px; }
-.ib-subject { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--label); flex-shrink: 1; }
+.ib-row-l1 { display: flex; align-items: center; gap: 8px; min-height: 16.5px; }
+.ib-subject { font-size: 13.5px; line-height: 16.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--label); flex-shrink: 1; }
 .ib-subject.read { opacity: 0.82; }
 .ib-kind { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px; border-radius: 9px; flex-shrink: 0;
   font-size: 10.5px; font-weight: 600; background: color-mix(in srgb, var(--ib-tint) 10%, transparent); }
@@ -72,14 +72,15 @@
 .ib-empty { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; gap: 14px;
   animation: ib-fade .6s cubic-bezier(.2, .9, .3, 1); }
 .ib-empty::before { content: ''; flex: 1 1 0; }
-.ib-empty::after { content: ''; flex: 2 1 0; }
+/* Two Spacers on the Mac: twice the top's share, plus the 14 pt gap between them. */
+.ib-empty::after { content: ''; flex: 2 1 0; margin-top: 14px; }
 .ib-empty-art { position: relative; width: 180px; height: 180px; display: flex; align-items: center; justify-content: center; }
 .ib-empty-glow { position: absolute; inset: 0; border-radius: 50%; animation: ib-grow .6s cubic-bezier(.2, .9, .3, 1);
   background: radial-gradient(circle closest-side, color-mix(in srgb, var(--accent) 22%, transparent) 4%, transparent 100%); }
 @keyframes ib-grow { from { transform: scale(0.8); } }
 .ib-empty-symbol { position: relative; color: var(--accent); opacity: 0.85; }
-.ib-empty-title { font-size: 30px; font-weight: 600; letter-spacing: -0.4px; line-height: 36px; }
-.ib-empty-sub { font-size: 13.5px; color: var(--label-secondary); text-align: center; max-width: 360px; line-height: 18px; }
+.ib-empty-title { font-size: 30px; font-weight: 600; letter-spacing: -0.4px; line-height: 34px; }
+.ib-empty-sub { font-size: 13.5px; color: var(--label-secondary); text-align: center; max-width: 360px; line-height: 16.1px; }
 .ib-atwork { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; margin-top: 6px;
   border-radius: 16px; font-size: 13px; font-weight: 500; background: rgb(var(--ib-fg) / 0.05);
   box-shadow: inset 0 0 0 1px var(--ac-hairline); }
@@ -102,7 +103,7 @@
 .ib-reader-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .ib-column { display: flex; flex-direction: column; gap: 18px; max-width: 760px; margin: 0 auto; padding: 28px 36px 0; box-sizing: content-box; }
 .ib-titleblock { display: flex; flex-direction: column; gap: 12px; }
-.ib-titleblock .ib-title { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ib-titleblock .ib-title { line-height: 29px; margin-bottom: 1px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .ib-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .ib-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 12px;
   font-size: 11.5px; font-weight: 500; white-space: nowrap; background: rgb(var(--ib-fg) / 0.035); box-shadow: inset 0 0 0 1px var(--ac-hairline); }
@@ -127,12 +128,13 @@
 .ib-letter-who { display: flex; flex-direction: column; gap: 1px; }
 .ib-letter-name { font-size: 13px; font-weight: 600; }
 .ib-letter-date { font-size: 11.5px; color: var(--label-tertiary); }
-/* MarkdownBlocks at 13.5: tighter than the chat's own rhythm. */
-.ib-md.md { font-size: 13.5px; line-height: 16px; }
-.ib-md .md-p { margin: 0 0 5px; }
-.ib-md .md-list { margin: 0 0 5px; padding-left: 12px; }
-.ib-md .md-list li { margin: 1px 0; }
-.ib-consent, .ib-preview-body { font-size: 13.5px; line-height: 18px; white-space: pre-wrap; }
+/* MarkdownBlocks (CodingKanbanView.swift). */
+.ib-mdb { display: flex; flex-direction: column; line-height: 1.25; }
+.ib-mdb-bullets { display: flex; flex-direction: column; gap: 2px; }
+.ib-mdb-bullet { display: flex; gap: 6px; }
+.ib-mdb .md-code { font-family: var(--font-mono); letter-spacing: var(--ib-mono-track, 0); font-size: inherit; background: none; padding: 0; }
+.ib-mdb-code { margin: 0; padding: 6px; border-radius: 5px; background: rgb(var(--ib-fg) / 0.05); font-family: var(--font-mono); letter-spacing: var(--ib-mono-track, 0); white-space: pre-wrap; }
+.ib-consent, .ib-preview-body { font-size: 13.5px; line-height: 16px; white-space: pre-wrap; }
 .ib-preview-body { color: var(--label-secondary); }
 .ib-questions { display: flex; flex-direction: column; gap: 18px; padding-top: 4px; }
 .ib-question, .ib-prompt { display: flex; flex-direction: column; gap: 10px; }
@@ -142,7 +144,7 @@
 .ib-qheader { font-size: 10.5px; font-weight: 600; letter-spacing: 0.6px; color: var(--label-tertiary); }
 .ib-q { font-size: 15px; font-weight: 600; line-height: 19px; }
 .ib-meta { font-size: 11.5px; color: var(--label-tertiary); }
-.ib-cmd { margin: 0; padding: 12px; border-radius: 10px; background: rgb(var(--ib-fg) / 0.045); font-family: var(--font-mono);
+.ib-cmd { margin: 0; padding: 12px; border-radius: 10px; background: rgb(var(--ib-fg) / 0.045); font-family: var(--font-mono); letter-spacing: var(--ib-mono-track, 0);
   font-size: 12px; line-height: 15px; white-space: pre-wrap; word-break: break-word; }
 .ib-answered-there { font-size: 12.5px; color: var(--label-secondary); }
 .ib-options { display: flex; flex-direction: column; gap: 6px; }
@@ -162,8 +164,8 @@
 .ib-radio.on { border: 6px solid var(--accent); }
 .ib-option-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .ib-option-line { display: flex; align-items: center; gap: 6px; }
-.ib-option-label { font-size: 13.5px; font-weight: 500; color: var(--label); }
-.ib-option-detail { font-size: 12px; color: var(--label-secondary); }
+.ib-option-label { font-size: 13.5px; line-height: 16.5px; font-weight: 500; color: var(--label); }
+.ib-option-detail { font-size: 12px; line-height: 14.5px; color: var(--label-secondary); }
 .ib-suggested { font-size: 10px; font-weight: 600; color: var(--accent); height: 16px; line-height: 16px; padding: 0 6px; border-radius: 8px;
   background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
@@ -193,7 +195,8 @@
 .ib-composer.focused { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 8px 20px rgba(0, 0, 0, 0.12); }
 .ib-field { display: block; width: 100%; box-sizing: border-box; resize: none; border: 0; outline: none; background: transparent;
   padding: 14px 16px 10px; font: inherit; font-size: 13.5px; line-height: 17.5px; color: var(--label); }
-.ib-field::placeholder { color: var(--placeholder); }
+/* The Mac's vertical TextField draws its prompt in secondary, not placeholder grey (measured). */
+.ib-field::placeholder { color: var(--label-secondary); }
 .ib-composer-row { display: flex; align-items: center; gap: 8px; padding: 0 10px 10px; }
 .ib-quick { height: 28px; padding: 0 11px; border-radius: 14px; font-size: 12px; font-weight: 500;
   background: rgb(var(--ib-fg) / 0.05); box-shadow: inset 0 0 0 1px var(--ac-hairline); }
