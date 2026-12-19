@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { keyOwnedByControl } from '../src/ui/keys';
+
+/** A minimal element: `closest` walks up `parent`, matching on `tag` (or
+ *  `role`) the way the real selector list would. */
+class El {
+  constructor(public tag: string, public parent: El | null = null, public role?: string) {}
+  closest(_sel: string): El | null {
+    for (let e: El | null = this; e; e = e.parent) {
+      if (['button', 'input', 'textarea', 'select', 'a'].includes(e.tag) || e.role === 'button') return e;
+    }
+    return null;
+  }
+  contains(o: unknown): boolean {
+    for (let e = o as El | null; e; e = e.parent) if (e === this) return true;
+    return false;
+  }
+}
+
+describe('Enter on a focused control belongs to that control (CWE-451)', () => {
+  const reader = new El('div');
+  const decline = new El('button', reader);
+  const label = new El('span', decline);
+
+  it('Enter, Space or Tab on a focused Decline is the button\'s, not the reader\'s shortcut', () => {
+    expect(keyOwnedByControl({ key: 'Enter', target: decline }, reader)).toBe(true);
+    expect(keyOwnedByControl({ key: ' ', target: decline }, reader)).toBe(true);
+    expect(keyOwnedByControl({ key: 'Tab', target: decline }, reader)).toBe(true);
+    expect(keyOwnedByControl({ key: 'Enter', target: label }, reader)).toBe(true);
+  });
+
+  it('on the reader itself, Enter is still the primary action', () => {
+    expect(keyOwnedByControl({ key: 'Enter', target: reader }, reader)).toBe(false);
+    expect(keyOwnedByControl({ key: 'Enter', target: new El('div', reader) }, reader)).toBe(false);
+  });
+
+  it('other shortcuts keep working with a button focused', () => {
+    for (const key of ['j', 'k', 'e', '1', 'ArrowDown', 'Escape']) {
+      expect(keyOwnedByControl({ key, target: decline }, reader)).toBe(false);
+    }
+  });
+
+  it('a sheet\'s window listener only yields to the sheet\'s own buttons', () => {
+    const sheet = new El('div');
+    const cancel = new El('button', sheet);
+    const behind = new El('button', new El('div'));
+    expect(keyOwnedByControl({ key: 'Enter', target: cancel }, sheet)).toBe(true);
+    expect(keyOwnedByControl({ key: 'Enter', target: behind }, sheet)).toBe(false);
+    expect(keyOwnedByControl({ key: 'Enter', target: null }, sheet)).toBe(false);
+  });
+
+  it('every container Return shortcut that acts on a choice checks it first', () => {
+    const src = (p: string) => readFileSync(new URL('../src/' + p, import.meta.url), 'utf8');
+    expect(src('features/inbox/InboxView.tsx').match(/keyOwnedByControl\(e, e\.currentTarget\)/g)?.length).toBe(2);
+    expect(src('features/connect/TrustPrompts.tsx')).toMatch(/key === 'Enter' && !keyOwnedByControl\(e, e\.currentTarget\)\) \{ e\.preventDefault\(\); onTrust\(\)/);
+    expect(src('features/security/prompts/PromptsOverlay.tsx')).toMatch(/keyOwnedByControl\(e, box\.current\)\) return;/);
+    expect(src('features/machines/parts.tsx')).toMatch(/keyOwnedByControl\(e, box\.current\)\) return;/);
+    expect(src('features/machines/RewindSheet.tsx')).toMatch(/keyOwnedByControl\(e, box\.current\)\) return;/);
+    expect(src('features/boards/kanban.tsx')).toMatch(/key === 'Enter' && !keyOwnedByControl\(e, box\.current\)/);
+  });
+});

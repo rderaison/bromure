@@ -5,6 +5,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { SF as BaseSF } from '../../ui/icons';
 import { cx, Spinner } from '../../ui/kit';
+import { keyOwnedByControl } from '../../ui/keys';
 
 /** SF with the tint applied to fills too (a `.fill` glyph fills with currentColor). */
 export function SF(p: React.ComponentProps<typeof BaseSF>) {
@@ -219,14 +220,18 @@ export function Confirm({ title, message, confirm, destructive, onConfirm, onCan
   title: string; message?: string; confirm: string; destructive?: boolean; onConfirm: () => void; onCancel: () => void;
   cancelLabel?: string; extra?: { label: string; onClick: () => void };
 }) {
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel(); else if (e.key === 'Enter') onConfirm(); };
+    const k = (e: KeyboardEvent) => {
+      if (keyOwnedByControl(e, box.current)) return;   // Enter on a focused Cancel is Cancel's
+      if (e.key === 'Escape') onCancel(); else if (e.key === 'Enter') onConfirm();
+    };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [onCancel, onConfirm]);
   return (
     <div className="sheet-backdrop mc-alert-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onCancel(); }}>
-      <div className="mc-alert">
+      <div ref={box} className="mc-alert">
         <div className="mc-alert-icon"><img alt="" src={appIconDataURI} /></div>
         <div className="mc-alert-title">{title}</div>
         {message && <div className="mc-alert-msg">{message}</div>}

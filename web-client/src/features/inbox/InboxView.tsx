@@ -17,6 +17,7 @@ import {
   DecisionInboxModel, KIND_LABEL, KIND_SYMBOL, PRIORITY_LABEL, TAB_TITLE, isAsk, sender as senderOf,
   type Decision, type DecisionKind, type InboxSnapshot, type Priority, type Tab,
 } from './model';
+import { keyOwnedByControl } from '../../ui/keys';
 import './inbox.css';
 
 /** Profile.Tool.allCases: the filter chips' order. */
@@ -208,6 +209,7 @@ function DecisionList({ model, snap }: { model: DecisionInboxModel; snap: InboxS
   const firstFresh = snap.tab === 'needsYou' ? list.find(x => !isAsk(x))?.id : undefined;
   const onKey = (e: React.KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (keyOwnedByControl(e, e.currentTarget)) return;   // a focused button takes its own Enter/Space/Tab
     const k = e.key;
     if (k === 'ArrowUp' || k === 'k') model.step(-1);
     else if (k === 'ArrowDown' || k === 'j') model.step(1);
@@ -449,6 +451,8 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
   const onKey = (e: React.KeyboardEvent) => {
     if (composerFocused) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    // Enter on a focused button (Decline, Back, …) is that button's, never ↵'s primary.
+    if (keyOwnedByControl(e, e.currentTarget)) return;
     const k = e.key;
     if (k === 'Escape') model.close();
     else if (k === 'ArrowUp' || k === 'k') model.step(-1);
