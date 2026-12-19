@@ -161,7 +161,9 @@ struct DecisionInboxTests {
     @Test("the finding: an answer in words past the limit sends nothing, says why, and keeps the round")
     func longWordsRefused() async {
         let long = String(repeating: "word ", count: 500) + "and the last instruction"   // 2,524 characters
-        #expect(SwitchboardKeys.overLimit(long)?.contains("2,524") == true)
+        let nf = NumberFormatter(); nf.numberStyle = .decimal
+        let n = { (v: Int) in nf.string(from: NSNumber(value: v)) ?? "\(v)" }   // the locale's grouping
+        #expect(SwitchboardKeys.overLimit(long)?.contains(n(2524)) == true)
         #expect(SwitchboardKeys.overLimit(String(repeating: "x", count: SwitchboardKeys.textLimit)) == nil)
         let single = TranscriptQuestion(question: "a", header: "", multiSelect: false,
                                         options: [.init(label: "x", description: "")])
@@ -177,7 +179,7 @@ struct DecisionInboxTests {
         await m.load(id, force: true)
         #expect(await m.answer(id, picks: [[]], texts: [long]) == false)
         #expect(h.answered.isEmpty)
-        #expect(m.errors[id]?.contains("2,000") == true)
+        #expect(m.errors[id]?.contains(n(SwitchboardKeys.textLimit)) == true)
         #expect(m.needsYou.map(\.id) == [id])
         // Shortened, it goes.
         #expect(await m.answer(id, picks: [[]], texts: ["and the last instruction"]))
