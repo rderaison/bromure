@@ -956,7 +956,7 @@ function swiftDouble(d: number): string {
 
 /** True (exit 0) while an agent's option picker is on screen in "$_bt". */
 export const PICKER_VISIBLE_IN_TARGET =
-  "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qE 'Enter to (select|confirm)'";
+  "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
 
 /** An AskUserQuestion picker's key sequence into the target, each key re-guarded; "" when none valid. */
 export function answerKeysCommand(target: PaneTarget, keys: string[]): string {

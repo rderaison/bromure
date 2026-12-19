@@ -579,8 +579,12 @@ private struct DecisionReader: View {
     let decision: Decision
     @State private var showEarlier = false
     @State private var picks: [[Int]] = []
+    /// Questions answered in words instead, by question.
+    @State private var texts: [Int: String] = [:]
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
+    /// The question whose answer-in-words field has the keyboard.
+    @FocusState private var wordsFocused: Int?
     @FocusState private var readerFocused: Bool
     @Environment(\.inboxChrome) private var chrome
 
@@ -626,39 +630,40 @@ private struct DecisionReader: View {
         }
         .onKeyPress(.escape) {
             if composerFocused, !draft.isEmpty { return .ignored }
+            if wordsFocused != nil { wordsFocused = nil; readerFocused = true; return .handled }
             model.close(); return .handled
         }
         .onKeyPress(keys: [.upArrow, "k"]) { _ in
-            guard !composerFocused else { return .ignored }
+            guard !typing else { return .ignored }
             model.step(-1); return .handled
         }
         .onKeyPress(keys: [.downArrow, "j"]) { _ in
-            guard !composerFocused else { return .ignored }
+            guard !typing else { return .ignored }
             model.step(1); return .handled
         }
         .onKeyPress("e") {
-            guard !composerFocused, decision.kind != .consent else { return .ignored }
+            guard !typing, decision.kind != .consent else { return .ignored }
             withAnimation { model.dismiss(decision.id) }
             return .handled
         }
         .onKeyPress("o") {
-            guard !composerFocused, let sid = decision.sessionID else { return .ignored }
+            guard !typing, let sid = decision.sessionID else { return .ignored }
             model.host?.inboxOpenChat(sid); return .handled
         }
         .onKeyPress("r") {
-            guard !composerFocused, needsComposer else { return .ignored }
+            guard !typing, needsComposer else { return .ignored }
             composerFocused = true; return .handled
         }
         .onKeyPress(.return) {
-            guard !composerFocused else { return .ignored }
+            guard !typing else { return .ignored }
             primary?(); return .handled
         }
         .onKeyPress(characters: .decimalDigits) { press in
-            guard !composerFocused, let n = Int(press.characters), n >= 1 else { return .ignored }
+            guard !typing, let n = Int(press.characters), n >= 1 else { return .ignored }
             pickNumber(n); return .handled
         }
         .onChange(of: detail?.questions.count) { _, n in
-            if let n, picks.count != n { picks = Array(repeating: [], count: n) }
+            if let n, picks.count != n { picks = Array(repeating: [], count: n); texts = [:] }
         }
         #if os(iOS)
         // No top bar of its own under a navigation bar: its buttons go up
@@ -670,9 +675,12 @@ private struct DecisionReader: View {
         }
         #endif
         .onAppear {
-            if let n = detail?.questions.count { picks = Array(repeating: [], count: n) }
+            if let n = detail?.questions.count { picks = Array(repeating: [], count: n); texts = [:] }
         }
     }
+
+    /// The keyboard is in a field: the reader's keys are text there.
+    private var typing: Bool { composerFocused || wordsFocused != nil }
 
     // MARK: Top bar
 
@@ -923,10 +931,36 @@ private struct DecisionReader: View {
                             }
                         }
                     }
+                    if model.takesWords(decision.id) { wordsField(qi, multi: q.multiSelect) }
                 }
             }
         }
         .padding(.top, 4)
+    }
+
+    /// The question answered in words: the agent's picker's own row for it
+    /// ("Type something else"). Typing in it replaces a single-select's pick.
+    private func wordsField(_ qi: Int, multi: Bool) -> some View {
+        TextField(NSLocalizedString("Type something else…", comment: "inbox"),
+                  text: Binding(get: { texts[qi] ?? "" }, set: { t in
+                      texts[qi] = t
+                      if !multi, !t.trimmingCharacters(in: .whitespaces).isEmpty, picks.indices.contains(qi) { picks[qi] = [] }
+                  }))
+            .textFieldStyle(.plain)
+            .font(.system(size: 13.5))
+            .focused($wordsFocused, equals: qi)
+            .onSubmit { primary?() }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 34)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.045)))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.acHairline, lineWidth: 1))
+            .disabled(busy)
+    }
+
+    /// Question q's answer in words, if typed.
+    private func words(_ q: Int) -> String? {
+        guard let t = texts[q]?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
     }
 
     /// "24 hours (Recommended)": the agent's own pick, shown as a tag.
@@ -998,6 +1032,7 @@ private struct DecisionReader: View {
             if let i = picks[q].firstIndex(of: o) { picks[q].remove(at: i) } else { picks[q].append(o) }
         } else {
             picks[q] = [o]
+            texts[q] = nil     // an option instead of words
         }
     }
 
@@ -1012,9 +1047,16 @@ private struct DecisionReader: View {
         }
     }
 
+    private var answerTexts: [String?] {
+        (detail?.questions.indices).map { $0.map { words($0) } } ?? []
+    }
+
     private var questionsAnswered: Bool {
         guard let qs = detail?.questions, !qs.isEmpty, picks.count == qs.count else { return false }
-        return zip(qs, picks).allSatisfy { q, p in q.multiSelect || !p.isEmpty }
+        let worded = model.takesWords(decision.id)
+        return zip(qs, picks).enumerated().allSatisfy { i, qp in
+            qp.0.multiSelect || !qp.1.isEmpty || (worded && words(i) != nil)
+        }
     }
 
     // MARK: Actions
@@ -1030,7 +1072,7 @@ private struct DecisionReader: View {
     /// What ↵ does.
     private var primary: (() -> Void)? {
         if let qs = detail?.questions, !qs.isEmpty {
-            return questionsAnswered ? { Task { await model.answer(decision.id, picks: picks) } } : nil
+            return questionsAnswered ? { Task { await model.answer(decision.id, picks: picks, texts: answerTexts) } } : nil
         }
         if let p = detail?.prompt {
             if p.kind == .trust, p.canAnswerTrust { return { Task { await model.pick(decision.id, option: 0) } } }
@@ -1058,7 +1100,7 @@ private struct DecisionReader: View {
         if let qs = detail?.questions, !qs.isEmpty {
             if questionsAnswered {
                 PillButton(title: NSLocalizedString("Send answer", comment: "inbox"), key: "↵", busy: busy) {
-                    Task { await model.answer(decision.id, picks: picks) }
+                    Task { await model.answer(decision.id, picks: picks, texts: answerTexts) }
                 }
             } else {
                 // Nothing to send yet: say how to pick, not a dead button.

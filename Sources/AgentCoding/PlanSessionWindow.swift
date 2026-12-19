@@ -497,7 +497,8 @@ private struct PlanSessionView: View {
                             TranscriptQuestionBatchCard(
                                 questions: questions,
                                 onSubmit: onSendKeys,
-                                onSubmitAnswers: onSendAnswers)
+                                onSubmitAnswers: onSendAnswers,
+                                allowsOther: true)   // a plan session is Claude's, streamed or not
                                 // A new batch = fresh local answers. Keyed by
                                 // the question TEXTS: consecutive rounds can
                                 // land at the same item indices (both live

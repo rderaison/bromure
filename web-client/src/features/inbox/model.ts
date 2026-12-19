@@ -772,7 +772,11 @@ function same(a: Decision[], b: Decision[]): boolean {
   return true;
 }
 
-/** TranscriptQuestion.answerKeys (ClaudeTranscriptView.swift). */
+/** TranscriptQuestion.answerKeys (ClaudeTranscriptView.swift): a
+ *  single-select moves down to its pick and takes it with Enter (Claude Code
+ *  2.1 commits a digit at once and moves on, so "digit, Enter" answered the
+ *  next question too); a multi-select toggles digits, then Right; a round of
+ *  several, or a multi-select, ends on its Submit tab: Enter. */
 export function answerKeys(questions: TranscriptQuestion[], picks: number[][]): string[] {
   const keys: string[] = [];
   questions.forEach((q, i) => {
@@ -780,11 +784,11 @@ export function answerKeys(questions: TranscriptQuestion[], picks: number[][]): 
     if (q.multiSelect) {
       keys.push(...sel.map(s => String(s + 1)));
       keys.push('Right');
-      if (i === questions.length - 1) keys.push('Enter');
     } else if (sel.length) {
-      keys.push(String(sel[0] + 1), 'Enter');
+      keys.push(...Array<string>(sel[0]).fill('Down'), 'Enter');
     }
   });
+  if (keys.length && (questions.length > 1 || questions[0]?.multiSelect)) keys.push('Enter');
   return keys;
 }
 

@@ -2344,16 +2344,21 @@ enum SessionHome {
         // An error card is up: the user has to look — the agent may be
         // retrying (its hooks say "working") but nothing gets answered.
         if s.providerError != nil { return .needsYou }
+        // Just answered: working on it, not still needing the user while the
+        // keys go in and the agent's hooks catch up (seconds, and the
+        // inbox, the dot and the Switchboard all said "Needs you").
+        let answered = AnswerHolds.shared.holds(s.id, waitingSince: tab.needsInputSince)
         switch tab.agentStatus {
-        case .needsInput: return .needsYou
+        case .needsInput: return answered ? .working : .needsYou
         // A dialog on its screen while its hooks still say working: a tool
         // blocked on the user (omp's `ask` runs inside its turn).
-        case .working:    return s.awaitingAnswer == true ? .needsYou : .working
+        case .working:    return s.awaitingAnswer == true && !answered ? .needsYou : .working
         // Its hooks say done, its transcript says a turn is running (Kimi).
         case .done:
             if s.transcriptWorking == true { return .working }
             // A dialog on its screen waits for the user's answer.
-            return s.awaitingAnswer == true ? .needsYou : .idle
+            guard s.awaitingAnswer == true else { return .idle }
+            return answered ? .working : .needsYou
         }
     }
 
@@ -3521,4 +3526,46 @@ func prettyGuestPath(_ path: String) -> String {
     if path == home || path == "~" || path.isEmpty { return "~" }
     if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
     return path
+}
+
+/// Sessions the user just answered (a question, a dialog): read as working
+/// for a few seconds rather than still waiting on them -- the answer's keys
+/// take a second each to go in, and the agent's hooks say "working" only
+/// once it picks up. Only the wait that was answered: one that began after
+/// the answer (the agent asked again) shows at once. In memory, per app.
+@MainActor
+@Observable
+final class AnswerHolds {
+    static let shared = AnswerHolds()
+    static let window: TimeInterval = 15
+
+    private var at: [UUID: Date] = [:]
+
+    /// `id` answered now (before its keys go in: they take seconds).
+    func hold(_ id: UUID, now: Date = Date()) {
+        at[id] = now
+        // Ends on its own: whatever reads it is told to look again.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((Self.window + 0.1) * 1e9))
+            if self?.at[id] == now { self?.at[id] = nil }
+        }
+    }
+
+    /// The answer didn't go in: it still needs the user.
+    func release(_ id: UUID) { at[id] = nil }
+
+    /// `send` an answer to session `sid`, held while it goes in and the
+    /// agent picks it up -- unless it fails.
+    static func holding(_ sid: UUID, _ send: () async throws -> Void) async throws {
+        shared.hold(sid)
+        do { try await send() } catch { shared.release(sid); throw error }
+    }
+
+    /// Answered within the window, and the wait it answered is the one
+    /// now (`waitingSince` nil: not known, taken as that one).
+    func holds(_ id: UUID, waitingSince: Date?, now: Date = Date()) -> Bool {
+        guard let a = at[id], now.timeIntervalSince(a) < Self.window else { return false }
+        if let since = waitingSince, since > a { return false }
+        return true
+    }
 }

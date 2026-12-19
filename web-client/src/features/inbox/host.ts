@@ -154,7 +154,7 @@ export class RemoteInboxHost implements DecisionInboxHost {
     if (!keys.length || keys.length > 64 || !keys.every(k => ALLOWED_KEYS.has(k))) throw new InboxError('Not an answer.');
     let shown = '';
     try {
-      shown = await this.exec(s)(`tmux capture-pane -p -t bromure:${w} 2>/dev/null | grep -qE 'Enter to (select|confirm)' && echo BROMURE_PICKER`, 8);
+      shown = await this.exec(s)(`tmux capture-pane -p -t bromure:${w} 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle' && echo BROMURE_PICKER`, 8);
     } catch {}
     if (!shown.includes('BROMURE_PICKER')) throw new InboxError("The question isn't on the agent's screen anymore.");
     let out = '';

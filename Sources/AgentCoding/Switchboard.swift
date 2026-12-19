@@ -1061,8 +1061,10 @@ final class SwitchboardEngine {
             throw ActError.refused("Keys must be 1–12 of: " + Self.allowedKeys.sorted().joined(separator: " "))
         }
         if via == .switchboard { markTouched(s.id) }
-        try await SessionScreenOps.press(s, keys, target: AgentSessionEngine.paneTarget(s) ?? .index(w)) {
-            try await self.exec(s, $0, timeout: $1)
+        try await AnswerHolds.holding(s.id) {
+            try await SessionScreenOps.press(s, keys, target: AgentSessionEngine.paneTarget(s) ?? .index(w)) {
+                try await self.exec(s, $0, timeout: $1)
+            }
         }
     }
 

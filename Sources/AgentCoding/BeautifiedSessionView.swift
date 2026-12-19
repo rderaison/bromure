@@ -2362,10 +2362,13 @@ final class BeautifiedSessionModel: ObservableObject {
         guard await provider.execGuest(CodingTaskEngine.pickerVisibleCommand(tabIndex: idx), timeout: 8) != nil
         else { return false }
         setWorking(true)
+        let sid = currentSession?()?.id
+        if let sid { AnswerHolds.shared.hold(sid) }
         // The session's own window, re-checked before every key.
         let ok = await provider.execGuest(
             PaneTypeGuard.answerKeysCommand(target: provider.paneTarget(window: idx), keys: keys),
             timeout: 60) != nil
+        if !ok, let sid { AnswerHolds.shared.release(sid) }
         await rescanSoon()
         return ok
     }
@@ -3984,9 +3987,9 @@ struct BeautifiedSessionView: View {
                             let questions = live.compactMap {
                                 if case .question(let q) = $0.kind { q } else { nil }
                             }
-                            TranscriptQuestionBatchCard(questions: questions) { keys in
+                            TranscriptQuestionBatchCard(questions: questions, onSubmit: { keys in
                                 await model.answerQuestions(keys: keys)
-                            }
+                            }, allowsOther: TranscriptQuestion.takesWords(agent: model.agentKind))
                             // Fresh local picks per round, keyed by the texts
                             // (consecutive rounds can reuse item indices).
                             .id("q:" + questions.map(\.question).joined(separator: "\u{1f}"))

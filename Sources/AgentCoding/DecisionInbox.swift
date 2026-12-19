@@ -701,6 +701,12 @@ final class DecisionInboxModel {
         return i > 0 ? l[i - 1].id : nil
     }
 
+    /// Whether decision `id`'s questions can be answered in words.
+    func takesWords(_ id: String) -> Bool {
+        guard let sid = decision(id)?.sessionID, let s = host?.inboxSessions.first(where: { $0.id == sid }) else { return false }
+        return TranscriptQuestion.takesWords(agent: s.tool.rawValue)
+    }
+
     /// Reply in words (a finished turn, an error's "try again", a task's question).
     func reply(_ id: String, _ text: String) async -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -721,11 +727,13 @@ final class DecisionInboxModel {
     }
 
     /// Answer a question round: `picks[i]` the options chosen for question i.
-    func answer(_ id: String, picks: [[Int]]) async -> Bool {
+    /// `texts[i]`: question i answered in words instead (`takesWords`).
+    func answer(_ id: String, picks: [[Int]], texts: [String?] = []) async -> Bool {
         guard let host, let d = decision(id), let sid = d.sessionID,
               let s = host.inboxSessions.first(where: { $0.id == sid }),
               let qs = details[id]?.questions, !qs.isEmpty else { return false }
-        let keys = TranscriptQuestion.answerKeys(qs, picks: picks)
+        let words = TranscriptQuestion.takesWords(agent: s.tool.rawValue) ? texts : []
+        let keys = TranscriptQuestion.answerKeys(qs, picks: picks, texts: words)
         guard !keys.isEmpty else { return false }
         return await act(d) {
             // The keys are the round the user read: only while that round
@@ -741,7 +749,7 @@ final class DecisionInboxModel {
                 Task { await self.load(id, force: true) }
                 throw changed
             }
-            try await host.inboxAnswerQuestions(s, keys)
+            try await AnswerHolds.holding(sid) { try await host.inboxAnswerQuestions(s, keys) }
             host.inboxMarkRead(sid)
         }
     }
@@ -805,7 +813,7 @@ final class DecisionInboxModel {
                 throw InboxError.refused(NSLocalizedString("The agent's screen changed — here is what it shows now.", comment: "inbox error"))
             }
             let keys = now.kind == .trust ? now.trustKeys : now.keys(picking: index)
-            try await host.inboxPressKeys(s, keys)
+            try await AnswerHolds.holding(sid) { try await host.inboxPressKeys(s, keys) }
             host.inboxMarkRead(sid)
         }
     }

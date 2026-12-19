@@ -259,7 +259,13 @@ final class TabsModel {
         /// This tab's coding-agent status — per agent, per tab. Driven by the
         /// MITM proxy (working, non-Claude) and Claude's per-window hooks
         /// (working / done / needsInput). Drives the status dot on the icon.
-        var agentStatus: AgentStatus = .done
+        var agentStatus: AgentStatus = .done {
+            didSet { if agentStatus == .needsInput, oldValue != .needsInput { needsInputSince = Date() } }
+        }
+        /// When it last began waiting on the user (nil: since before this
+        /// tab was seen): an answer given after it answered that wait
+        /// (`AnswerHolds`).
+        var needsInputSince: Date?
         /// The tmux window id ("@12"), from the guest's own roster; nil on a
         /// mirrored one or from an older guest. Never reused while tmux lives,
         /// unlike `index`: it tells a launch's new tab apart (`AgentSessionStore`).

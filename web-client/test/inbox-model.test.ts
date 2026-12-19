@@ -209,8 +209,10 @@ describe('Decisions inbox', () => {
   it('question keys: single-select digit+Enter; multi-select toggles then Right (and Enter last)', () => {
     const single = { question: 'a', header: '', multiSelect: false, options: [{ label: 'x', description: '' }, { label: 'y', description: '' }] };
     const multi = { ...single, question: 'b', multiSelect: true };
-    expect(answerKeys([single, multi], [[1], [1, 0]])).toEqual(['2', 'Enter', '1', '2', 'Right', 'Enter']);
-    expect(answerKeys([multi, single], [[], [0]])).toEqual(['Right', '1', 'Enter']);
+    expect(answerKeys([single, multi], [[1], [1, 0]])).toEqual(['Down', 'Enter', '1', '2', 'Right', 'Enter']);
+    expect(answerKeys([multi, single], [[], [0]])).toEqual(['Right', 'Enter', 'Enter']);
+    expect(answerKeys([single], [[0]])).toEqual(['Enter']);
+    expect(answerKeys([single, single], [[1], [0]])).toEqual(['Down', 'Enter', 'Enter', 'Enter']);
   });
 
   it("one line: markdown's marks and newlines go", () => {

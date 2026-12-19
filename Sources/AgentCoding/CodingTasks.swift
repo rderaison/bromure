@@ -2820,8 +2820,16 @@ enum PaneTypeGuard {
     }
 
     /// True (exit 0) while an agent's option picker is on screen in "$_bt".
+    /// Also while its free-text row is being typed in ("enter to submit"),
+    /// the way a typed answer goes in.
     nonisolated static let pickerVisibleInTarget =
-        "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qE 'Enter to (select|confirm)'"
+        "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE '\(pickerFooter)|enter to submit'"
+
+    /// An agent's option picker's footer, any case (grep -iE): Claude Code
+    /// before 2.1 wrote "Enter to select" / "Enter to confirm"; 2.1 writes
+    /// them lower-case, and a multi-select's says only "space to toggle".
+    /// A case-sensitive probe refused every answer on 2.1.
+    nonisolated static let pickerFooter = "enter to (select|confirm)|space to toggle"
 
     /// An AskUserQuestion picker's key sequence into the target: digits
     /// literally and only while the picker is still on screen (it can
@@ -2832,6 +2840,13 @@ enum PaneTypeGuard {
     nonisolated static func answerKeysCommand(target: PaneTarget, keys: [String]) -> String {
         let named = ["Enter", "Right", "Left", "Down", "Up", "Tab", "Space"]
         let steps = keys.compactMap { k -> String? in
+            // A typed answer (the picker's free-text row is in focus): only
+            // while the picker is there -- else it would be a chat message --
+            // and the whole answer fails without it.
+            if let b64 = SwitchboardKeys.textPayload(k) {
+                return "{ _bg || exit 1; \(pickerVisibleInTarget) || exit 1; "
+                    + "tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
+            }
             let isDigit = k.count == 1 && k.first!.isNumber
             guard isDigit || named.contains(k) else { return nil }
             let send = "tmux send-keys -t \"$_bt\" \(isDigit ? "-l " : "")\(k)"
@@ -5076,7 +5091,7 @@ final class CodingTaskEngine {
     /// multiple-choice question, the exact shape a remote reader most needs.
     nonisolated static func pickerVisibleCommand(tabIndex: Int) -> String {
         "tmux capture-pane -p -t bromure:\(tabIndex) 2>/dev/null "
-            + "| grep -qE 'Enter to (select|confirm)'"
+            + "| grep -qiE '\(PaneTypeGuard.pickerFooter)'"
     }
 
     /// By index (the window is resolved to its id once, and re-checked —
@@ -5863,7 +5878,7 @@ enum CodingTaskEngine {
     /// multiple-choice question, the exact shape a remote reader most needs.
     nonisolated static func pickerVisibleCommand(tabIndex: Int) -> String {
         "tmux capture-pane -p -t bromure:\(tabIndex) 2>/dev/null "
-            + "| grep -qE 'Enter to (select|confirm)'"
+            + "| grep -qiE '\(PaneTypeGuard.pickerFooter)'"
     }
 
     /// By index (the window is resolved to its id once, and re-checked —

@@ -225,7 +225,7 @@ struct CodingTasksTests {
         let probe = "tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
             // Both Claude footers: single-select "Enter to select",
             // multi-select "… Enter to confirm".
-            + "| grep -qE 'Enter to (select|confirm)'"
+            + "| grep -qiE '\(PaneTypeGuard.pickerFooter)|enter to submit'"
         let cmd = CodingTaskEngine.answerKeysCommand(
             tabIndex: 3, keys: ["1", "Right", "Enter"])
         // The window is resolved to its id once and every key re-checks it

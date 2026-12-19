@@ -151,7 +151,7 @@ struct DecisionInboxTests {
         #expect(m.details[id]?.message == "One thing first.")
         #expect(m.details[id]?.earlier.count == 1)
         #expect(await m.answer(id, picks: [[1]]))
-        #expect(h.answered.first?.1 == ["2", "Enter"])
+        #expect(h.answered.first?.1 == ["Down", "Enter"])
         #expect(m.needsYou.isEmpty)
     }
 
@@ -231,14 +231,76 @@ struct DecisionInboxTests {
         #expect(d.earlier.compactMap { if case .userText(let t) = $0.kind { return t }; return nil } == ["first", "second"])
     }
 
-    @Test("question keys: single-select digit+Enter; multi-select toggles then Right (and Enter last)")
+    @Test("question keys: single-select arrows+Enter; multi-select toggles then Right; Submit tab last")
     func keys() {
         let single = TranscriptQuestion(question: "a", header: "", multiSelect: false,
                                         options: [.init(label: "x", description: ""), .init(label: "y", description: "")])
         let multi = TranscriptQuestion(question: "b", header: "", multiSelect: true,
                                        options: [.init(label: "x", description: ""), .init(label: "y", description: "")])
-        #expect(TranscriptQuestion.answerKeys([single, multi], picks: [[1], [1, 0]]) == ["2", "Enter", "1", "2", "Right", "Enter"])
-        #expect(TranscriptQuestion.answerKeys([multi, single], picks: [[], [0]]) == ["Right", "1", "Enter"])
+        // Claude Code 2.1 takes a digit at once and moves on: "2", "Enter"
+        // answered y, then the next question's first option. Arrows read the
+        // same to every version.
+        #expect(TranscriptQuestion.answerKeys([single, multi], picks: [[1], [1, 0]])
+                == ["Down", "Enter", "1", "2", "Right", "Enter"])
+        #expect(TranscriptQuestion.answerKeys([multi, single], picks: [[], [0]]) == ["Right", "Enter", "Enter"])
+        // One single-select: no Submit tab.
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]]) == ["Enter"])
+        #expect(TranscriptQuestion.answerKeys([single, single], picks: [[1], [0]]) == ["Down", "Enter", "Enter", "Enter"])
+    }
+
+    @Test("question keys: an answer in words goes into the row after the options")
+    func wordKeys() throws {
+        let single = TranscriptQuestion(question: "a", header: "", multiSelect: false,
+                                        options: [.init(label: "x", description: ""), .init(label: "y", description: "")])
+        let multi = TranscriptQuestion(question: "b", header: "", multiSelect: true,
+                                       options: [.init(label: "x", description: ""), .init(label: "y", description: "")])
+        let green = try #require(SwitchboardKeys.text("Green please"))
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]], texts: ["Green please"]) == ["Down", "Down", green, "Enter"])
+        // Multi: picks, the free row (toggled and focused), its text, Enter to
+        // confirm, Enter on Next -- then the Submit tab.
+        let mango = try #require(SwitchboardKeys.text("Mango"))
+        #expect(TranscriptQuestion.answerKeys([multi], picks: [[0]], texts: [" Mango "])
+                == ["1", "3", mango, "Enter", "Enter", "Enter"])
+        // Blank words are no answer.
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[1]], texts: ["  \n "]) == ["Down", "Enter"])
+        #expect(TranscriptQuestion.takesWords(agent: "claude"))
+        #expect(!TranscriptQuestion.takesWords(agent: "codex"))
+    }
+
+    @Test("a text key: one line, no control characters, base64 -- nothing else passes")
+    func textKey() throws {
+        let k = try #require(SwitchboardKeys.text("line one\nline two\u{1b}[31m"))
+        let b64 = try #require(SwitchboardKeys.textPayload(k))
+        #expect(String(data: Data(base64Encoded: b64)!, encoding: .utf8) == "line one line two[31m")
+        #expect(SwitchboardKeys.answerKeyAllowed(k))
+        #expect(!SwitchboardKeys.answerKeyAllowed("Text:not base64!"))
+        #expect(!SwitchboardKeys.answerKeyAllowed("Text:" + Data("a\u{7}b".utf8).base64EncodedString()))
+        #expect(!SwitchboardKeys.answerKeyAllowed("Text:'; rm -rf /"))
+        #expect(SwitchboardKeys.text("   ") == nil)
+        #expect(SwitchboardKeys.text(String(repeating: "x", count: 5000)).flatMap(SwitchboardKeys.textPayload)
+            .flatMap { Data(base64Encoded: $0) }?.count == SwitchboardKeys.textLimit)
+        // Typed only while the picker is there; otherwise the whole answer fails.
+        let cmd = PaneTypeGuard.answerKeysCommand(target: .index(2), keys: ["Down", k, "Enter"])
+        #expect(cmd.contains("|| exit 1; tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '\(b64)' | base64 -d)\""))
+    }
+
+    @Test("the picker probe matches Claude Code's footers in any case, and a multi-select's that names no Enter")
+    func pickerFooter() throws {
+        func matches(_ line: String) throws -> Bool {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/grep")
+            p.arguments = ["-qiE", PaneTypeGuard.pickerFooter]
+            let inp = Pipe(); p.standardInput = inp
+            try p.run()
+            inp.fileHandleForWriting.write(Data(line.utf8)); try inp.fileHandleForWriting.close()
+            p.waitUntilExit()
+            return p.terminationStatus == 0
+        }
+        #expect(try matches("Enter to select · ↑/↓ to navigate · Esc to cancel"))
+        #expect(try matches("Space to toggle, Enter to confirm, a to select all"))
+        #expect(try matches("↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"))
+        #expect(try matches("↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel"))
+        #expect(try !matches("❯ \n  ⏵⏵ auto mode on (shift+tab to cycle)"))
     }
 
     @Test("one line: markdown's marks and newlines go")
@@ -347,7 +409,7 @@ struct DecisionInboxTests {
         // Its own picker back: answered.
         h.screens[s.id] = picker
         #expect(await m.answer(id, picks: [[0]]))
-        #expect(h.answered.first?.1 == ["1", "Enter"])
+        #expect(h.answered.first?.1 == ["Enter"])
     }
 
     @Test("put away before it was read: the first reading keeps it away, the next question doesn't")
