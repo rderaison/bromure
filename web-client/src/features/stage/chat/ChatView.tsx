@@ -23,6 +23,7 @@ import { isArchived, isQuiet } from '../../sidebar/model';
 import { isMod } from '../../../platform';
 import { ScratchTerminalDrawer } from '../../terminal/ScratchTerminalDrawer';
 import { pastedFiles } from './pasteFiles';
+import { applyMonoTrack } from './monoTrack';
 import { shownQueued, offersEdit, offersDelete, queuedIcon, queuedStatus, type QueuedRow } from './queue';
 import {
   timeMarkers, firstNewRow, scrubDate, scrubLabel, ChatSeenStore, ChatArrivalTracker, sameSummary, SCRUB_HIDE_MS,
@@ -241,7 +242,7 @@ export function ChatComposer({ placeholder, text, setText, onSend, disabled, bus
     const el = ta.current; if (!el) return;
     el.style.height = '0px';
     const line = 13.5 * 1.2 + 3;
-    el.style.height = Math.min(Math.max(24, el.scrollHeight), Math.round(line * 12)) + 'px';
+    el.style.height = Math.min(Math.max(23, el.scrollHeight), Math.round(line * 12)) + 'px';
   }, [text]);
   useEffect(() => {
     if (autofocus && !document.activeElement?.closest('input, textarea, [contenteditable]')) ta.current?.focus();
@@ -580,7 +581,7 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
   );
   if (parts === 'composer') return <div className="chat chat-composer-only">{composer}</div>;
   return (
-    <div className={cx('chat', dropping && 'dropping')}
+    <div className={cx('chat', dropping && 'dropping')} ref={applyMonoTrack}
          onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
          onDragLeave={e => { if (e.currentTarget === e.target) setDropping(false); }}
          onDrop={e => { e.preventDefault(); setDropping(false); const f = [...e.dataTransfer.files]; if (f.length) window.dispatchEvent(new CustomEvent('bromure:chat-drop', { detail: { session: session.id, files: f } })); }}>
@@ -696,6 +697,15 @@ function SwitchboardNoticeLine({ text, thread, time, dark, onPick }: {
 }
 
 /** SwitchboardThreadBar: every chain, one click to read only it. */
+/** SwiftUI gives a Text a whole number of points across: a chip's words
+ *  take as much room here (keyed by their text, so a new one measures again). */
+function wholePoints(el: HTMLElement | null) {
+  if (!el) return;
+  el.style.width = '';
+  const w = el.getBoundingClientRect().width;
+  if (w > 0) el.style.width = Math.ceil(w - 0.01) + 'px';
+}
+
 function ThreadBar({ c, filter, setFilter, waiting, dark }: {
   c: ThreadedConversation; filter: string | null; setFilter: (f: string | null) => void; waiting: Set<string>; dark: boolean;
 }) {
@@ -706,8 +716,8 @@ function ThreadBar({ c, filter, setFilter, waiting, dark }: {
       <button key={key} className={cx('sb-chip', selected && 'on')} onClick={onClick}
               style={selected ? { background: `color-mix(in srgb, ${ink} 14%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${ink} 60%, transparent)` } : undefined}>
         {t && <Swatch t={t} dark={dark} />}
-        <span>{label}</span>
-        {t && <span className="sb-chip-count">{t.count}</span>}
+        <span key={'l' + label} ref={wholePoints}>{label}</span>
+        {t && <span key={'c' + t.count} ref={wholePoints} className="sb-chip-count">{t.count}</span>}
         {t?.sessionID && waiting.has(t.sessionID) && <span style={{ color: 'var(--red)' }}>Needs you</span>}
       </button>
     );
