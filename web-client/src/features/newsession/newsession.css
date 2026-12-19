@@ -168,3 +168,7 @@
 .ns-alert { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 20px 20px 4px; text-align: center; }
 .ns-alert-title { font-weight: 600; font-size: 13px; }
 .ns-alert-text { font-size: 11px; color: var(--label); }
+/* A native machine (NativeMachine.tint = orange): the cue, every time. */
+.ns-machine-icon.native { background: color-mix(in srgb, var(--orange) 85%, transparent); }
+.ns-footnote.native { color: var(--orange); }
+.ns-footnote.native svg { vertical-align: -1px; margin-right: 4px; }
