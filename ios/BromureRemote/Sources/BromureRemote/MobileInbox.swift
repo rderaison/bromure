@@ -44,6 +44,19 @@ final class MobileInbox {
         all[key] = i
         return i
     }
+
+    /// The host left (`HostControllerStore` stopped its controller): its
+    /// inbox goes now -- timer, routes and what it read -- not when the
+    /// controller is finally freed, which the screens' routes put off
+    /// (Finding CWE-401, "Mobile inbox navigation callbacks retain
+    /// departed hosts and keep fetching transcripts").
+    static func retire(_ c: RemoteHostController) {
+        guard let i = all.removeValue(forKey: ObjectIdentifier(c)) else { return }
+        i.model.stop()
+        i.model.host = nil
+        i.openSession = { _ in }
+        i.openTasks = {}
+    }
 }
 
 /// The inbox as a pushed screen (iPhone) or the detail column (iPad).

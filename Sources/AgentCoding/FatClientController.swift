@@ -939,7 +939,12 @@ final class RemoteHostController {
 
     // MARK: Polling
 
+    /// Stopped (the host left, its window closed): what still holds this
+    /// controller -- an inbox -- reads nothing more through it.
+    private(set) var isStopped = false
+
     func start() {
+        isStopped = false
         // Idempotent: a re-`start()` (e.g. iOS re-appear when popping back from
         // a pushed child) must not stack a second timer. The poll now runs for
         // the whole time a host is open, straight through child navigation.
@@ -989,6 +994,7 @@ final class RemoteHostController {
 #endif
 
     func stop() {
+        isStopped = true
         Self.liveHosts[host.id] = nil
 #if os(macOS)
         // Nobody will report these again, and a reopened window is a new
@@ -4588,6 +4594,7 @@ final class RemoteHostWindow: NSWindow {
             popOutWindows[id]?.close()   // willClose → reapPopOut retires the controller
         }
         controller.stop()
+        inbox.stop()
         for (_, m) in warmChats { m.stop() }
         warmChats.removeAll()
         warmChatOrder.removeAll()
