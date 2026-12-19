@@ -4607,3 +4607,4 @@
 "%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else." = "將通知 %@ 停止並捨棄已做的工作。卡片回到待辦，標示為「已中斷」，可指派給其他人。";
 "Interrupted — taken back from %@" = "已中斷 — 已從 %@ 收回";
 "Assign it to someone else, or start it" = "指派給其他人，或直接開始";
+"The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "該任務未指派給工作階段或房間：請使用「停止並退回待辦」。";

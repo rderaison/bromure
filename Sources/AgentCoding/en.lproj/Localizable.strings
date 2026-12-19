@@ -4638,3 +4638,4 @@
 "%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else." = "%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else.";
 "Interrupted — taken back from %@" = "Interrupted — taken back from %@";
 "Assign it to someone else, or start it" = "Assign it to someone else, or start it";
+"The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "The task isn't assigned to a session or a room: use Stop & Return to Backlog.";

@@ -88,5 +88,13 @@ struct TaskCancelAssignedTests {
         #expect(try src("linux/ACLinux/Sources/ACLinux/DaemonTasks.swift")
             .contains("if let why = taskDispatcher?.recall(id) { return [\"ok\": false, \"error\": why] }"))
         #expect(try src("web-client/src/features/boards/TaskBoard.tsx").contains("onRecall={() => confirmCancel(t)}"))
+        // Taken back while the request went out: the new delegation is
+        // cancelled, never tied to the Interrupted card.
+        let dispatch = try src("Sources/AgentCoding/TaskDispatch.swift")
+        let handed = try #require(dispatch.range(of: "stillWanted: { engine.stillRun(taskID, run) })"))
+        let tied = try #require(dispatch.range(of: "store.mutate(taskID) { $0.delegationID = d.id }"))
+        let between = dispatch[handed.upperBound..<tied.lowerBound]
+        #expect(between.contains("guard engine.stillRun(taskID, run) else"))
+        #expect(between.contains("reason: Self.takenBackReason"))
     }
 }

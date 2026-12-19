@@ -4606,3 +4606,4 @@
 "%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else." = "Se le pide a %@ que se detenga y descarte el trabajo hecho. La tarjeta vuelve al Backlog, marcada como Interrumpida, para asignarla a otra persona.";
 "Interrupted — taken back from %@" = "Interrumpida — retirada a %@";
 "Assign it to someone else, or start it" = "Asígnala a otra persona o iníciala";
+"The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "La tarea no está asignada a una sesión ni a una sala: usa «Detener y volver al backlog».";

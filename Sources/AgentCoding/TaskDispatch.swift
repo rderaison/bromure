@@ -245,6 +245,15 @@ final class TaskDispatcher {
                     to: target, title: task.title, text: brief([]),
                     attachments: files, withFiles: brief,
                     stillWanted: { engine.stillRun(taskID, run) })
+                // Taken back (Cancel, Stop) while the request went out: the
+                // assignee is told to drop it, the card left as it is now --
+                // never re-tied to a delegation it no longer has.
+                guard engine.stillRun(taskID, run) else {
+                    try? await delegate.delegationEngine.cancel(
+                        from: DelegationEngine.boardSessionID, delegationKey: d.id.uuidString,
+                        reason: Self.takenBackReason, by: .user)
+                    return
+                }
                 store.mutate(taskID) { $0.delegationID = d.id }
                 BACDebug.log("tasks", "“\(task.title)” handed to \(assignment.label)")
             } catch {
@@ -837,6 +846,12 @@ final class TaskDispatcher {
             return NSLocalizedString("No such task.", comment: "task stop refused")
         }
         guard task.stage == .inProgress else { return CodingTaskEngine.stopRefusal(task.stage) }
+        // A task run in its own worktree has no assignee to take it from:
+        // Stop & Return to Backlog puts its session away.
+        guard task.delegationID != nil || (task.assignment.map { $0.kind != .worktree } ?? false) else {
+            return NSLocalizedString("The task isn't assigned to a session or a room: use Stop & Return to Backlog.",
+                                     comment: "task take-back refused")
+        }
         if let did = task.delegationID {
             Task {
                 try? await delegate.delegationEngine.cancel(

@@ -4604,3 +4604,4 @@
 "%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else." = "%@に停止して作業内容を破棄するよう伝えます。カードは「中断」の印を付けてバックログに戻り、別の担当者に割り当てられます。";
 "Interrupted — taken back from %@" = "中断 — %@から取り戻しました";
 "Assign it to someone else, or start it" = "別の担当者に割り当てるか、開始してください";
+"The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "このタスクはセッションにもルームにも割り当てられていません。「停止してバックログに戻す」を使ってください。";
