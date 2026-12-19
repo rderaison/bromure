@@ -265,6 +265,7 @@
     "Sources/AgentCoding/SessionCommands.swift",
     "Sources/AgentCoding/SessionDisk+Compromise.swift",
     "Sources/AgentCoding/SessionModels.swift",
+    "Sources/AgentCoding/SessionScreenOps.swift",
     "Sources/AgentCoding/SessionSignIn.swift",
     "Sources/AgentCoding/SessionStartCoalescer.swift",
     "Sources/AgentCoding/SignInCallbackPage.swift",
