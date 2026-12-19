@@ -18,6 +18,7 @@ struct TaskDirectStartAssignmentTests {
         var actions: [String] = []
         var recalled: [UUID] = []
         var execs: [String] = []
+        var launches = true
         init(ws: Profile) { self.ws = ws }
 
         func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String {
@@ -26,7 +27,7 @@ struct TaskDirectStartAssignmentTests {
             return ""
         }
         func automationWorktreeCommand(profileNameOrID: String, action: String, args: [String]) -> Bool {
-            actions.append(action); return true
+            actions.append(action); return launches
         }
         func guestFileOp(profileID: Profile.ID, op: [String: Any], timeout: Int) async throws -> [String: Any] { ["ok": true] }
         func typeOnMachine(profileID: Profile.ID, target: PaneTarget, text: String) async -> RemoteTypeResult { .unsupported }
@@ -105,6 +106,16 @@ struct TaskDirectStartAssignmentTests {
         let (_, store, engine, t) = setup()
         store.mutate(t.id) { $0.profileID = UUID() }   // its workspace is gone
         engine.start(t.id)
+        #expect(store.task(t.id)?.stage == .backlog)
+        #expect(store.task(t.id)?.assignment == Self.busy)
+    }
+
+    @Test("a launch that couldn't go out reverts the card, still queued for its session")
+    func failedLaunchKeepsAssignment() async throws {
+        let (host, store, engine, t) = setup()
+        host.launches = false
+        engine.start(t.id)
+        await Self.settle { host.actions.contains("run") && store.task(t.id)?.lastError != nil }
         #expect(store.task(t.id)?.stage == .backlog)
         #expect(store.task(t.id)?.assignment == Self.busy)
     }

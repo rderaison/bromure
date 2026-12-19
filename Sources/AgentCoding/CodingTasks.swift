@@ -3227,7 +3227,6 @@ final class CodingTaskEngine {
             // Checks passed: In Progress, on the branch the launch makes.
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
-                Self.runsInOwnWorktree(&$0)
                 $0.branchSlug = slug
                 $0.startedAt = Date()
                 // Its prompt says to hand in with `agent-status.sh handin`.
@@ -3243,6 +3242,10 @@ final class CodingTaskEngine {
                                          comment: "task start"))
                 return
             }
+            // Launched (no await since In Progress): no longer queued for a
+            // session. A launch that couldn't go out reverted above, still
+            // queued.
+            self.store.mutate(taskID) { Self.runsInOwnWorktree(&$0) }
             BACDebug.log("tasks", "started “\(title)” → \(slug)")
             if let typedBrief {
                 self.typeOpeningBrief(taskID, profileID: profileID, branch: "wt/" + slug,
