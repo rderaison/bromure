@@ -17,7 +17,7 @@
 
 .chat-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; overflow-x: hidden; display: flex; flex-direction: column; }
 .chat-column {
-  display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 940px; margin: auto auto 0; padding: 16px 20px;
+  display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 940px; margin: auto auto 0; padding: 16px 20px 15px;
   min-width: 0;
 }
 .chat-column > * { min-width: 0; }
@@ -37,7 +37,7 @@
 .chat-user::before { content: ''; position: absolute; left: 0; top: 0; width: 52px; height: 2px; background: var(--chat-brand); }
 .chat-user.cont { padding-top: 10px; }
 .chat-user.cont::before { display: none; }
-.chat-user-head { display: flex; gap: 6px; font-size: 10px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; line-height: 12px; }
+.chat-user-head { display: flex; gap: 6px; font-size: 10px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; line-height: 13px; }
 .chat-user-you { color: var(--chat-brand-strong); }
 .chat-user-sep, .chat-user-time { color: var(--chat-brand-secondary); font-variant-numeric: tabular-nums; }
 .chat-user-text { font-size: 13px; font-weight: 500; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -60,20 +60,31 @@
 .chat-msg-time { font-size: 10.5px; font-variant-numeric: tabular-nums; }
 
 /* Markdown (claudeReader: 14pt body, .24em line spacing) */
-.md { font-size: 14px; line-height: 19px; color: var(--label); overflow-wrap: anywhere; }
+/* SwiftUI: a line is the font's natural height (16.7 at 14 pt, its frame 17),
+   lines 0.24 em apart; the leading sits between lines only, so a paragraph
+   gives back half of it above and below. */
+.md { font-size: 14px; line-height: 20.06px; color: var(--label); overflow-wrap: anywhere; }
 .md > :last-child { margin-bottom: 0 !important; }
-.md-p { margin: 0 0 0.85em; }
+.md > .md-p:last-child { margin-bottom: -1.56px !important; }
+.md-p { margin: -1.5px 0 calc(0.85em - 1.56px); }
 .md-h { margin: 0.9em 0 0.4em; font-weight: 700; line-height: 1.25; }
 .md > .md-h:first-child { margin-top: 0; }
 .md-h1 { font-size: 21px; }
 .md-h2 { font-size: 18.2px; }
 .md-h3 { font-size: 15.7px; font-weight: 600; }
 .md h4.md-h, .md h5.md-h, .md h6.md-h { font-size: 14px; font-weight: 600; }
-.md-code { font-family: var(--font-mono); font-size: 0.92em; background: rgba(142, 142, 147, 0.12); padding: 0 2px; border-radius: 3px; }
+.md-code { font-family: var(--font-mono); font-size: 0.92em; line-height: 1; letter-spacing: var(--chat-mono-track, 0); background: rgba(142, 142, 147, 0.12); padding: 1px 0; }
 .md-link { color: var(--accent); text-decoration: none; }
 .md-link:hover { text-decoration: underline; }
-.md-list { margin: 0 0 0.85em; padding-left: 1.6em; }
-.md-list li { margin: 0.12em 0; }
+/* MarkdownUI lists: the marker trails a 1.5 em column, 8 pt before the
+   words; items 0.12 em apart, each line a paragraph's (see .md-p). */
+.md-list { margin: 0 0 calc(0.85em - 1.56px); padding-left: 29px; }
+.md-list li { margin: 0 0 calc(0.12em - 3.06px); }
+.md-list > li:first-child { margin-top: -1.5px; }
+.md-list > li:last-child { margin-bottom: -1.56px; }
+.md ol.md-list { list-style: none; counter-reset: md-ol; }
+.md ol.md-list > li { position: relative; counter-increment: md-ol; }
+.md ol.md-list > li::before { content: counter(md-ol) "."; position: absolute; right: calc(100% + 8px); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .md-list li > .md-p, .md-list li > .md-list { margin-bottom: 0.2em; }
 .md-list.loose li > .md-p { margin-bottom: 0.7em; }
 .md-list.loose > li:last-child > .md-p:last-child { margin-bottom: 0; }
@@ -83,20 +94,30 @@
 .md-quote { margin: 0.3em 0 0.85em; padding-left: 12px; border-left: 3px solid rgba(142, 142, 147, 0.35); color: var(--label-secondary); font-style: italic; }
 .md-hr { border: none; border-top: 1px solid var(--separator); margin: 0.8em 0; }
 .md-fence { margin: 0.4em 0 0.85em; }
-.md-fence-head { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid color-mix(in srgb, var(--separator) 40%, transparent); }
-.md-fence-lang { font-family: var(--font-mono); font-size: 9.8px; font-weight: 500; color: var(--label-secondary); }
-.md-fence-body { margin: 0; padding: 12px; overflow-x: auto; font-family: var(--font-mono); font-size: 12px; line-height: 1.4; }
+/* TranscriptCodeFence: a 27 pt header, a hairline, then the code at 0.86 em
+   with lines 0.2 em apart (its natural 14.3 + 2.4), 12 pt around a line's frame. */
+.md-fence-head { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-bottom: 1px solid color-mix(in srgb, var(--separator) 40%, transparent); }
+.md-fence-lang { font-family: var(--font-mono); font-size: 9.8px; font-weight: 500; line-height: 12px; color: var(--label-secondary); letter-spacing: var(--chat-mono-track, 0); }
+.md-fence-body { margin: 0; padding: 11.15px 12px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.04px; line-height: 16.7px; letter-spacing: var(--chat-mono-track, 0); }
 .md-table-wrap { overflow-x: auto; margin: 0.5em 0 0.9em; }
 .md-table { border-collapse: separate; border-spacing: 0; border: 1px solid rgba(128,128,128,.22); border-radius: 8px; overflow: hidden; font-size: 13.3px; }
 .md-table th, .md-table td { line-height: 16px; padding: 7px 12px; text-align: left; vertical-align: top; border-top: 1px solid rgba(128,128,128,.14); }
 .md-table thead th { border-top: none; font-weight: 600; background: rgba(128,128,128,.08); }
 .md-table tbody tr:nth-child(even) td { background: rgba(128,128,128,.03); }
-.hl-k { color: #9B2393; } .hl-s { color: #C41A16; } .hl-n { color: #1C00CF; } .hl-c { color: #5D6C79; font-style: italic; }
+/* Highlightr's themes, as the Mac uses them: xcode, atom-one-dark. */
+.md-fence-body { color: #000; }
+:root[data-theme="dark"] .md-fence-body { color: #ABB2BF; }
+.hl-k { color: #AA0D91; } .hl-s { color: #C41A16; } .hl-n { color: #1C00CF; } .hl-t { color: #5C2699; } .hl-c { color: #007400; }
 :root[data-theme="dark"] .hl-k { color: #C678DD; } :root[data-theme="dark"] .hl-s { color: #98C379; }
-:root[data-theme="dark"] .hl-n { color: #D19A66; } :root[data-theme="dark"] .hl-c { color: #7F848E; }
+:root[data-theme="dark"] .hl-n { color: #D19A66; } :root[data-theme="dark"] .hl-t { color: #D19A66; }
+:root[data-theme="dark"] .hl-c { color: #5C6370; font-style: italic; }
+
+.md strong { font-weight: 600; }
 
 /* Cards (TranscriptStyle) */
-.chat-card { background: var(--chat-card-fill); border: 1px solid var(--chat-card-stroke); border-radius: 8px; overflow: hidden; }
+.chat-card { position: relative; background: var(--chat-card-fill); border-radius: 8px; overflow: hidden; }
+/* transcriptCard: the stroke is drawn inside, over the card, not around it. */
+.chat-card::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--chat-card-stroke); border-radius: inherit; pointer-events: none; }
 .chat-card-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--chat-head-fill); }
 .chat-card-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: none; background: transparent; padding: 0; color: inherit; text-align: left; }
 .chat-card-title { font-size: 11.5px; font-weight: 600; color: var(--label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -137,7 +158,7 @@
 .chat-activity { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .chat-activity-pill {
   display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border-radius: 999px; border: none; max-width: 100%;
-  background: color-mix(in srgb, var(--label) 4%, transparent); color: var(--label-secondary); font-size: 12px; line-height: 14px;
+  background: color-mix(in srgb, var(--label) 4%, transparent); color: var(--label-secondary); font-size: 12px; line-height: 15px;
 }
 .chat-activity-pill:hover, .chat-activity-pill.open { background: color-mix(in srgb, var(--label) 7%, transparent); }
 .chat-activity-syms { display: inline-flex; gap: 3px; color: var(--label-tertiary); }
@@ -204,7 +225,7 @@
 .chat-composer.focused { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--composer-accent) 55%, transparent) inset, 0 2px 8px rgba(0,0,0,.04); }
 .chat-composer-text {
   border: none; outline: none; resize: none; background: transparent; color: var(--label); padding: 0; margin: 0;
-  font: inherit; font-size: 13.5px; line-height: 19px; min-height: 24px; padding-top: 2px; width: 100%;
+  font: inherit; font-size: 13.5px; line-height: 19px; min-height: 23px; padding-top: 0; width: 100%;
 }
 .chat-composer-text::placeholder { color: var(--placeholder); color: color-mix(in srgb, var(--label) 50%, transparent); }
 .chat-composer-text:focus-visible { outline: none; }
@@ -212,8 +233,9 @@
 .chat-composer-hint { font-size: 10.5px; color: var(--label-quaternary); white-space: pre; }
 :root[data-theme="dark"] .chat-composer-hint { color: rgba(255,255,255,.18); }
 .chat-composer-send, .chat-composer-stop { width: 27px; height: 27px; border-radius: 8px; border: none; display: grid; place-items: center; color: #fff; flex-shrink: 0; }
-.chat-composer-send { background: rgba(142, 142, 147, 0.28); }
-.chat-composer-send:disabled { color: rgba(255,255,255,.9); }
+.chat-composer-send { background: color-mix(in srgb, var(--label-secondary) 28%, transparent); }
+/* A disabled plain button: SwiftUI dims all of it to half. */
+.chat-composer-send:disabled { opacity: 0.5; }
 .chat-composer-stop { background: var(--red); }
 
 .chat-attachments { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 2px; }
@@ -250,28 +272,28 @@
 .chat-palette-tag { font-size: 10px; font-weight: 600; color: var(--accent); padding: 2px 6px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
 /* Switchboard threads */
-.sb-bar { display: flex; gap: 6px; padding: 8px 20px; overflow-x: auto; flex-shrink: 0; border-bottom: 1px solid color-mix(in srgb, var(--label) 10%, transparent); }
+.sb-bar { display: flex; gap: 6px; padding: 8px 20px; overflow-x: auto; flex-shrink: 0; box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--label) 10%, transparent); }
 .sb-bar::-webkit-scrollbar { display: none; }
 .sb-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 12%, transparent);
   background: transparent; color: var(--label-secondary); font-size: 10px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase;
-  white-space: nowrap; line-height: 12px; border-radius: 0; flex-shrink: 0;
+  white-space: nowrap; line-height: 13px; border-radius: 0; flex-shrink: 0;
 }
 .sb-chip.on { color: var(--label); }
 .sb-chip-count { color: var(--label-secondary); font-variant-numeric: tabular-nums; }
 .sb-swatch { width: 8px; height: 8px; flex-shrink: 0; display: inline-block; }
 .sb-thead { display: flex; align-items: center; gap: 10px; padding-top: 8px; }
 .sb-thead-name { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; padding: 0;
-  font-size: 10px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; white-space: nowrap; line-height: 12px; }
+  font-size: 10px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; white-space: nowrap; line-height: 13px; }
 .sb-thead-rule { flex: 1; height: 1px; }
 .sb-notice { display: flex; align-items: center; gap: 8px; padding-top: 8px; }
-.sb-notice-text { font-size: 12px; color: var(--label-secondary); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.sb-notice-text { font-size: 12px; line-height: 15px; color: var(--label-secondary); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .sb-notice-time { font-size: 10.5px; color: var(--label-tertiary); font-variant-numeric: tabular-nums; }
 
 /* Time markers, "New", while you were away, scrub label, jump to latest
    (TranscriptIndicators.swift, BrandInk) */
 .chat-brand-label { font-size: 10px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; line-height: 12px; white-space: nowrap; }
-.chat-brand-label.s11 { font-size: 11px; letter-spacing: 1.32px; line-height: 13px; }
+.chat-brand-label.s11 { font-size: 11px; letter-spacing: 1.32px; line-height: 14px; }
 .chat-tmark { display: flex; align-items: center; gap: 10px; padding-top: 4px; }
 .chat-tmark.day { padding-top: 10px; }
 .chat-tmark-day { color: var(--label); }

@@ -102,10 +102,14 @@ export function ChatShot({ which }: { which: string }) {
     const t = setTimeout(async () => {
       const s = document.querySelector<HTMLElement>('.chat-scroll');
       if (!s) return;
-      const top = Math.max(0, s.scrollHeight - s.clientHeight) * (1 - f);
+      // As the Mac's scrollBack computes it: its scroll view runs under the
+      // 32 pt title bar down to the divider (33 pt more than ours) and its
+      // document keeps 16 pt of padding below the tail it follows.
+      const top = () => Math.max(0, s.scrollHeight + 16 - (s.clientHeight + 33)) * (1 - f) + 32;
       const from = s.scrollTop;
-      for (let i = 1; i <= 10; i++) { s.scrollTop = from + (top - from) * i / 10; await new Promise(r => setTimeout(r, 40)); }
-    }, 500);
+      // The target is read at each step: rows still settling change it.
+      for (let i = 1; i <= 10; i++) { s.scrollTop = from + (top() - from) * i / 10; await new Promise(r => setTimeout(r, 40)); }
+    }, 1000);
     return () => clearTimeout(t);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const thread = q.get('thread');
@@ -120,7 +124,7 @@ export function ChatShot({ which }: { which: string }) {
   return (
     <HostCtxProvider host={host}><MenuHost>
       <div style={{ position: 'fixed', inset: 0, display: 'flex', flexDirection: 'column', background: 'var(--window-bg)' }}>
-        <div style={{ height: 32, flexShrink: 0 }} />
+        <div style={{ height: 32, flexShrink: 0, background: 'var(--ac-canvas)' }} />
         <ChatView session={board} accent="var(--accent)" mode="fixture" />
       </div>
     </MenuHost></HostCtxProvider>
