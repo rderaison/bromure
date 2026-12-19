@@ -47,6 +47,22 @@ struct TaskBoardStopTests {
         #expect(!engine.hasPendingTabClose(profileID: t.profileID, branch: "wt/other"))
     }
 
+    @Test("Stop on a task being handed to a session (no delegation yet) takes it off the queue")
+    func stopDuringHandOver() {
+        let s = store()
+        let engine = CodingTaskEngine(store: s, delegate: nil)
+        var t = CodingTask(title: "Handing", profileID: UUID())
+        t.stage = .inProgress
+        t.startedAt = Date()
+        t.assignment = TaskAssignment(kind: .session, id: UUID(), label: "@hot")
+        s.upsert(t)
+        // Routed to the dispatcher's recall (no delegate here: nothing
+        // else happens), never the worktree path that leaves it assigned.
+        #expect(engine.stopToBacklog(t.id) == nil)
+        #expect(s.task(t.id)?.resumeBranch == nil)
+        #expect(s.task(t.id)?.stage == .inProgress)
+    }
+
     @Test("an agent that died at launch reads Couldn't start, and the board counts it as needing you")
     func couldntStartIsCounted() {
         let tasks = store()

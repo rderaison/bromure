@@ -69,9 +69,12 @@ final class TaskDispatcher {
     /// Queue a backlog task for a session or a room — or, with nil, take it
     /// off any queue. The assignee picks it up by itself: whenever it has no
     /// board task in progress, the oldest task queued for it is handed over.
-    func assign(_ taskID: UUID, to assignment: TaskAssignment?) {
+    /// false: no such task, or it isn't waiting any more (started, done) --
+    /// nothing changed.
+    @discardableResult
+    func assign(_ taskID: UUID, to assignment: TaskAssignment?) -> Bool {
         guard let delegate, let task = delegate.codingTaskStore.task(taskID),
-              task.stage == .backlog || task.stage == .planning else { return }
+              task.stage == .backlog || task.stage == .planning else { return false }
         // Queued for a session: the work happens in its workspace, so that's
         // the card's — not whichever workspace the editor defaulted to.
         let worker = assignment.flatMap { $0.kind == .session ? delegate.sessionRecord($0.id) : nil }
@@ -82,7 +85,11 @@ final class TaskDispatcher {
         }
         BACDebug.log("tasks", "“\(task.title)” queued for \(assignment?.label ?? "nobody")")
         pump()
+        return true
     }
+
+    /// The control API's answer to queuing a task that isn't waiting any more.
+    nonisolated static let assignRefusal = "the task isn't waiting to start any more"
 
     private static func sameAssignee(_ a: TaskAssignment?, _ b: TaskAssignment?) -> Bool {
         a?.same(as: b) ?? false
@@ -166,7 +173,13 @@ final class TaskDispatcher {
             $0.deliverySummary = nil
             $0.queuedAt = nil
         }
+        // This hand-over's run: Stop & Return to Backlog while the files are
+        // copied ends it (Finding CWE-362's sibling).
+        guard let run = store.task(taskID).map(CodingTaskEngine.runMark) else { return }
+        let engine = delegate.codingTaskEngine
         func revert(_ why: String) {
+            // Taken back meanwhile: the stop said what happens to it.
+            guard engine.stillRun(taskID, run) else { return }
             store.mutate(taskID) {
                 $0.stage = prior
                 $0.startedAt = nil
@@ -218,17 +231,42 @@ final class TaskDispatcher {
             }
             // The task's attached files land in the assignee's inbox with the
             // request (every hand-over copies them again: a retry finds them).
-            let files = store.droppedFiles(for: taskID)
+            // A stored copy that can't be read: not handed over without it
+            // (the assignee would never know it was attached) -- the card
+            // says which, back in the queue until the user re-attaches or
+            // removes them.
+            let (files, unreadable) = store.attachedFiles(for: taskID)
+            guard unreadable.isEmpty else {
+                revert(Self.unreadableAttachments(unreadable))
+                return
+            }
             do {
                 let d = try await delegate.delegationEngine.requestFromBoard(
                     to: target, title: task.title, text: brief([]),
-                    attachments: files, withFiles: brief)
+                    attachments: files, withFiles: brief,
+                    stillWanted: { engine.stillRun(taskID, run) })
+                // Taken back (Cancel, Stop) while the request went out: the
+                // assignee is told to drop it, the card left as it is now --
+                // never re-tied to a delegation it no longer has.
+                guard engine.stillRun(taskID, run) else {
+                    try? await delegate.delegationEngine.cancel(
+                        from: DelegationEngine.boardSessionID, delegationKey: d.id.uuidString,
+                        reason: Self.takenBackReason, by: .user)
+                    return
+                }
                 store.mutate(taskID) { $0.delegationID = d.id }
                 BACDebug.log("tasks", "“\(task.title)” handed to \(assignment.label)")
             } catch {
                 revert((error as? DelegationRefusal)?.why ?? error.localizedDescription)
             }
         }
+    }
+
+    /// Why a hand-over didn't go: these attached files can't be read.
+    nonisolated static func unreadableAttachments(_ names: [String]) -> String {
+        String(format: NSLocalizedString(
+            "Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry.",
+            comment: "task assign: attachments missing"), names.joined(separator: ", "))
     }
 
     /// The request text: the task, and how to do it so the board can review.
@@ -788,26 +826,60 @@ final class TaskDispatcher {
         return true
     }
 
-    /// Take a task back from its assignee (back to the backlog).
-    func recall(_ taskID: UUID) {
-        guard let delegate, let task = delegate.codingTaskStore.task(taskID) else { return }
+    /// What the assignee is told when the user takes its task back: stop,
+    /// and drop the work -- the task may go to someone else.
+    nonisolated static let takenBackReason =
+        "The user cancelled this task on the board and took it back from you. "
+        + "Stop working on it now and disregard the work you did for it: "
+        + "don't commit, push, merge or deliver anything for it. "
+        + "It may be given to someone else."
+
+    /// Take a task back from its assignee (Cancel on its card): the
+    /// assignee is told to stop and disregard its work, the card goes back
+    /// to the Backlog unassigned and marked Interrupted, to assign again.
+    /// Only a task handed out -- In Progress, or being handed over -- has
+    /// an assignee to take it from: anything else is refused with the
+    /// reason (nil = taken back).
+    @discardableResult
+    func recall(_ taskID: UUID) -> String? {
+        guard let delegate, let task = delegate.codingTaskStore.task(taskID) else {
+            return NSLocalizedString("No such task.", comment: "task stop refused")
+        }
+        guard task.stage == .inProgress else { return CodingTaskEngine.stopRefusal(task.stage) }
+        // A task run in its own worktree has no assignee to take it from:
+        // Stop & Return to Backlog puts its session away.
+        guard task.delegationID != nil || (task.assignment.map { $0.kind != .worktree } ?? false) else {
+            return NSLocalizedString("The task isn't assigned to a session or a room: use Stop & Return to Backlog.",
+                                     comment: "task take-back refused")
+        }
         if let did = task.delegationID {
             Task {
                 try? await delegate.delegationEngine.cancel(
                     from: DelegationEngine.boardSessionID, delegationKey: did.uuidString,
-                    reason: "The user took this task back on the board.", by: .user)
+                    reason: Self.takenBackReason, by: .user)
             }
         }
-        delegate.codingTaskStore.mutate(taskID) {
-            $0.stage = .backlog
-            $0.startedAt = nil
-            $0.branchSlug = nil
-            $0.delegationID = nil
-            $0.assignment = nil
-            $0.pendingQuestion = nil
-            $0.pendingAskID = nil
-            $0.assigneeNote = nil
-        }
+        delegate.codingTaskStore.mutate(taskID) { Self.takeBack(&$0) }
+        BACDebug.log("tasks", "“\(task.title)”: taken back from \(task.assignment?.label ?? "its assignee")")
+        return nil
+    }
+
+    /// The card a take-back leaves: in the Backlog, unassigned, nothing of
+    /// the assignee's run left on it, marked Interrupted (from whom).
+    nonisolated static func takeBack(_ t: inout CodingTask, now: Date = Date()) {
+        let from = t.assignment?.label
+        t.stage = .backlog
+        t.startedAt = nil
+        t.branchSlug = nil
+        t.delegationID = nil
+        t.assignment = nil
+        t.pendingQuestion = nil
+        t.pendingAskID = nil
+        t.assigneeNote = nil
+        t.lastError = nil
+        t.turnEndedAt = nil
+        t.interruptedAt = now
+        t.interruptedFrom = from
     }
 
     // MARK: Housekeeping

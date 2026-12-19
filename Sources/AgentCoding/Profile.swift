@@ -6212,6 +6212,13 @@ public final class ProfileStore {
               fi
             fi
             if [ "$signal" != "start" ]; then
+              # A hand-in is the task's one and only: its own file, named for
+              # it alone (agent-status-<win>-handin-<nonce>.txt), never the
+              # tab's replaceable one -- the next hook's report (omp's async
+              # `working`, the turn's `done` while the host is slow) replaced
+              # it unread and the task stayed In Progress (Finding CWE-362).
+              hf=""
+              [ -z "$handin" ] || hf="$d/agent-status-$idx-handin-$(date +%s%N 2>/dev/null)-$$.txt"
               # One file per tab, and the host collects it about every half
               # second: a report written before then replaces the last one
               # unread. A turn's end or a question the host hasn't collected
@@ -6220,7 +6227,7 @@ public final class ProfileStore {
               # Notification) right after a `done` lost the done, and the
               # task never left In Progress.
               f="$d/agent-status-$idx.txt"
-              case "$(head -c 16 "$f" 2>/dev/null)" in
+              [ -n "$hf" ] || case "$(head -c 16 "$f" 2>/dev/null)" in
                 done*|needsInput*)
                   n=0
                   while [ -e "$f" ] && [ "$n" -lt 15 ]; do sleep 0.1; n=$((n + 1)); done ;;
@@ -6237,8 +6244,8 @@ public final class ProfileStore {
               # And a hand-in says so (a note still owed made it needsInput: not one).
               { printf '%s\n%s' "$signal" "$sid"; [ -z "$ship" ] || printf '\n%s' "$ship"
                 [ -z "$wt" ] || printf '\nworktree %s' "$wt"
-                [ -z "$handin" ] || [ "$signal" != done ] || printf '\nhandin'; } > "$d/.agent-status-$idx.tmp" 2>/dev/null \
-                && mv -f "$d/.agent-status-$idx.tmp" "$d/agent-status-$idx.txt" 2>/dev/null || true
+                [ -z "$hf" ] || printf '\nhandin'; } > "$d/.agent-status-$idx-$$.tmp" 2>/dev/null \
+                && mv -f "$d/.agent-status-$idx-$$.tmp" "${hf:-$f}" 2>/dev/null || true
             fi
             # Remember the transcript per tab: the host then reads THIS
             # agent's transcript even when another agent in the same folder

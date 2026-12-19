@@ -174,6 +174,20 @@ enum AgentStatus: String, Sendable {
         firstLine(signal) != "idle"
     }
 
+    /// The window a hook's report file names: `agent-status-<win>.txt`, the
+    /// tab's replaceable status, or `agent-status-<win>-handin-<nonce>.txt`,
+    /// a hand-in in a file of its own that no later report can replace
+    /// (Finding CWE-362). Nil for anything else.
+    static func reportWindow(fileName name: String) -> Int? {
+        guard name.hasPrefix("agent-status-"), name.hasSuffix(".txt") else { return nil }
+        let stem = name.dropFirst("agent-status-".count).dropLast(".txt".count)
+        if let w = Int(stem), w >= 0 { return w }
+        guard let r = stem.range(of: "-handin-"), let w = Int(stem[..<r.lowerBound]), w >= 0,
+              !stem[r.upperBound...].isEmpty,
+              stem[r.upperBound...].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
+        return w
+    }
+
     /// Whether the report is a task agent's deliberate hand-in
     /// (`agent-status.sh handin`): a `done` carrying a `handin` line. A plain
     /// `done` is only a turn's end -- a provider crash ends one too -- and

@@ -36,6 +36,120 @@ struct TaskAttachmentsTests {
         #expect(cut.count == 200 && cut.hasSuffix(".csv"))
     }
 
+    /// Finding CWE-459, "Interrupted chunk uploads leave truncated files
+    /// ready for dispatch": a file whose size was announced is attached only
+    /// once all of it is in.
+    @Test("an upload in pieces is attached only when whole; cut off, it's never on the task")
+    func piecesPublishedWhole() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        let r = try store.beginUpload(to: t.id, name: "big.bin", isImage: false, expected: 6, first: Data("abc".utf8))
+        #expect(r.attachment == nil)
+        #expect(store.task(t.id)?.attachments == nil)          // nothing a start would stage
+        #expect(store.attachedFiles(for: t.id).files.isEmpty)
+        let more = try store.continueUpload(taskID: t.id, uploadID: r.id, data: Data("de".utf8))
+        #expect(more.attachment == nil && more.received == 5)
+        let done = try #require(try store.continueUpload(taskID: t.id, uploadID: r.id, data: Data("f".utf8)).attachment)
+        #expect(done.id == r.id && done.size == 6 && done.name == "big.bin")
+        #expect(store.task(t.id)?.attachments?.map(\.id) == [r.id])
+        #expect(try Data(contentsOf: store.attachmentURL(taskID: t.id, attachmentID: r.id)) == Data("abcdef".utf8))
+        #expect(!FileManager.default.fileExists(atPath: store.uploadURL(taskID: t.id, uploadID: r.id).path))
+        #expect(store.pendingUploads.isEmpty)
+    }
+
+    @Test("an upload given up, overrun, abandoned or overtaken by the start leaves nothing behind")
+    func piecesCleanedUp() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        // Given up (the client's remove).
+        let a = try store.beginUpload(to: t.id, name: "a", isImage: false, expected: 4, first: Data("ab".utf8))
+        try store.removeAttachment(taskID: t.id, attachmentID: a.id)
+        #expect(store.pendingUploads[a.id] == nil)
+        #expect(!FileManager.default.fileExists(atPath: store.uploadURL(taskID: t.id, uploadID: a.id).path))
+        // More than announced.
+        let b = try store.beginUpload(to: t.id, name: "b", isImage: false, expected: 3, first: Data("ab".utf8))
+        #expect(throws: TaskAttachmentError.sizeMismatch) {
+            try store.continueUpload(taskID: t.id, uploadID: b.id, data: Data("cd".utf8))
+        }
+        #expect(store.pendingUploads[b.id] == nil)
+        #expect(throws: TaskAttachmentError.sizeMismatch) {
+            try store.beginUpload(to: t.id, name: "c", isImage: false, expected: 1, first: Data("ab".utf8))
+        }
+        // Abandoned: expired after a while without a piece.
+        let now = Date()
+        let c = try store.beginUpload(to: t.id, name: "c", isImage: false, expected: 4, first: Data("ab".utf8), now: now)
+        store.expireUploads(now: now.addingTimeInterval(CodingTaskStore.uploadExpiry + 1))
+        #expect(store.pendingUploads[c.id] == nil)
+        #expect(!FileManager.default.fileExists(atPath: store.uploadURL(taskID: t.id, uploadID: c.id).path))
+        // The task started meanwhile: refused, dropped.
+        let d = try store.beginUpload(to: t.id, name: "d", isImage: false, expected: 4, first: Data("ab".utf8))
+        store.mutate(t.id) { $0.stage = .inProgress }
+        #expect(throws: TaskAttachmentError.started) {
+            try store.continueUpload(taskID: t.id, uploadID: d.id, data: Data("cd".utf8))
+        }
+        #expect(store.pendingUploads.isEmpty)
+        #expect(store.task(t.id)?.attachments == nil)
+        // A host restart forgot one under way: the next upload sweeps it.
+        store.mutate(t.id) { $0.stage = .backlog }
+        let e = try store.beginUpload(to: t.id, name: "e", isImage: false, expected: 4, first: Data("ab".utf8))
+        let stray = store.uploadURL(taskID: t.id, uploadID: UUID())
+        try Data("x".utf8).write(to: stray)
+        _ = try store.beginUpload(to: t.id, name: "f", isImage: false, expected: 4, first: Data("ab".utf8))
+        #expect(!FileManager.default.fileExists(atPath: stray.path))
+        #expect(FileManager.default.fileExists(atPath: store.uploadURL(taskID: t.id, uploadID: e.id).path))
+        // A whole file in one piece sweeps too.
+        let stray2 = store.uploadURL(taskID: t.id, uploadID: UUID())
+        try Data("x".utf8).write(to: stray2)
+        _ = try store.beginUpload(to: t.id, name: "g", isImage: false, expected: 1, first: Data("g".utf8))
+        #expect(!FileManager.default.fileExists(atPath: stray2.path))
+    }
+
+    @Test("over the control verbs: a first piece with its size answers pending, the last one attaches")
+    func piecesOverCommands() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        let first = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "name": "x.txt", "isImage": false, "size": 4, "data": Data("ab".utf8).base64EncodedString()]))
+        #expect(first["pending"] as? Bool == true)
+        #expect((first["attachments"] as? [[String: Any]])?.isEmpty == true)
+        let id = try #require((first["attachment"] as? [String: Any])?["id"] as? String)
+        let last = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "append": id, "data": Data("cd".utf8).base64EncodedString()]))
+        #expect(last["pending"] == nil)
+        #expect((last["attachments"] as? [[String: Any]])?.count == 1)
+        #expect(store.task(t.id)?.attachments?.first?.size == 4)
+        // Whole in one piece: attached at once. No size: as before.
+        let one = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "name": "y.txt", "size": 1, "data": Data("y".utf8).base64EncodedString()]))
+        #expect(one["pending"] == nil && (one["attachments"] as? [[String: Any]])?.count == 2)
+        let legacy = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "name": "z.txt", "data": Data("z".utf8).base64EncodedString()]))
+        #expect((legacy["attachments"] as? [[String: Any]])?.count == 3)
+    }
+
+    /// Finding CWE-391, "Delegated tasks silently omit unreadable
+    /// attachments": a file whose stored copy is gone is named, by
+    /// attachment -- one sharing its name with a readable one included.
+    @Test("an attachment whose stored copy is gone is reported by name, not dropped")
+    func unreadableReported() throws {
+        let (store, _) = makeStore()
+        let t = backlogTask(store)
+        let a = try store.addAttachment(to: t.id, name: "spec.md", data: Data("v1".utf8), isImage: false)
+        _ = try store.addAttachment(to: t.id, name: "spec.md", data: Data("v2".utf8), isImage: false)
+        _ = try store.addAttachment(to: t.id, name: "notes.txt", data: Data("n".utf8), isImage: false)
+        var got = store.attachedFiles(for: t.id)
+        #expect(got.files.count == 3 && got.unreadable.isEmpty)
+        try FileManager.default.removeItem(at: store.attachmentURL(taskID: t.id, attachmentID: a.id))
+        got = store.attachedFiles(for: t.id)
+        #expect(got.files.map(\.name).sorted() == ["notes.txt", "spec.md"])
+        #expect(got.unreadable == ["spec.md"])
+        let why = TaskDispatcher.unreadableAttachments(got.unreadable)
+        #expect(why.contains("spec.md"))
+    }
+
     @Test("add keeps the bytes on the host, the metadata on the task; remove deletes both")
     func addRemove() throws {
         let (store, dir) = makeStore()
@@ -47,7 +161,7 @@ struct TaskAttachmentsTests {
         let url = store.attachmentURL(taskID: t.id, attachmentID: a.id)
         #expect(url.path.hasPrefix(dir.appendingPathComponent("task-attachments").path))
         #expect(try Data(contentsOf: url) == Data("pdf".utf8))
-        #expect(store.droppedFiles(for: t.id) == [DroppedFile(name: "spec.pdf", data: Data("pdf".utf8), isImage: false)])
+        #expect(store.attachedFiles(for: t.id).files == [DroppedFile(name: "spec.pdf", data: Data("pdf".utf8), isImage: false)])
         // Persisted: a reload sees it.
         let reloaded = CodingTaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
         #expect(reloaded.task(t.id)?.attachments == [a])
@@ -202,7 +316,9 @@ struct TaskAttachmentsTests {
         #expect((more["attachment"] as? [String: Any])?["size"] as? Int == 3)
         #expect(store.attachmentCommand(t.id, action: "attachments", body: ["name": "x"])?["error"] != nil)
         #expect(store.attachmentCommand(t.id, action: "attachments/not-a-uuid", body: [:])?["error"] != nil)
-        let removed = try #require(store.attachmentCommand(t.id, action: "attachments/\(aid)", body: [:]))
+        // The bare item names the file, it doesn't take it off (a GET's path).
+        #expect(store.attachmentCommand(t.id, action: "attachments/\(aid)", body: [:])?["error"] != nil)
+        let removed = try #require(store.attachmentCommand(t.id, action: "attachments/\(aid)/remove", body: [:]))
         #expect(removed["ok"] as? Bool == true && (removed["attachments"] as? [Any])?.isEmpty == true)
         store.mutate(t.id) { $0.stage = .testing }
         let late = store.attachmentCommand(t.id, action: "attachments", body: [
@@ -282,6 +398,142 @@ struct TaskAttachmentsTests {
         let bodyText = text.range(of: "\r\n\r\n").map { String(text[$0.upperBound...]) } ?? ""
         let obj = (try? JSONSerialization.jsonObject(with: Data(bodyText.utf8))) as? [String: Any] ?? [:]
         return (status, obj)
+    }
+
+    /// Finding CWE-362, "Final assignment POST can resurrect a deleted task
+    /// or revert concurrent edits": after the files went up, the client
+    /// POSTed the whole pre-upload document again. Now only the assignment
+    /// goes, onto the task as it is.
+    @Test("after the uploads only the assignment is sent: edits made meanwhile stay, a task deleted meanwhile stays gone")
+    func finalAssignOnly() async throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sock = NSTemporaryDirectory() + "tf-\(UUID().uuidString.prefix(6)).sock"
+        let server = ACAutomationServer(unixSocketPath: sock)
+        nonisolated(unsafe) var upserts = 0
+        // What another client does while the first file goes up.
+        nonisolated(unsafe) var meanwhile: ((UUID) -> Void)?
+        server.onUpsertTask = { doc in
+            MainActor.assumeIsolated {
+                upserts += 1
+                if case .success = store.upsert(doc: doc, decode: Self.decode) { return true }
+                return false
+            }
+        }
+        server.onTaskCommand = { id, action, body in
+            MainActor.assumeIsolated {
+                // As the app: an unknown task first, then the routes.
+                guard let t = store.task(id) else { return ["error": "unknown task"] }
+                if action == "assign" {
+                    guard t.stage == .backlog || t.stage == .planning else {
+                        return ["error": TaskDispatcher.assignRefusal]
+                    }
+                    let a = TaskAssignment(kind: .session, id: UUID(uuidString: body["id"] as? String ?? "") ?? UUID(),
+                                           label: body["label"] as? String ?? "")
+                    store.mutate(id) { $0.assignment = a }
+                    return ["ok": true]
+                }
+                let r = store.attachmentCommand(id, action: action, body: body) ?? ["error": "unknown action"]
+                if let m = meanwhile { meanwhile = nil; m(id) }
+                return r
+            }
+        }
+        server.start()
+        defer { server.stop(); unlink(sock) }
+        try await Task.sleep(for: .milliseconds(200))
+        let client = ControlClient(socketPath: sock)
+        let file = DroppedFile(name: "spec.md", data: Data("spec".utf8), isImage: false)
+
+        // Edited by someone else while the file went up.
+        var t = CodingTask(title: "Mine", profileID: UUID())
+        t.assignment = TaskAssignment(kind: .session, id: UUID(), label: "@hot")
+        meanwhile = { id in store.mutate(id) { $0.title = "Theirs"; $0.details = "edited" } }
+        let doc1 = Self.doc(t), task1 = t
+        let why1 = await Task.detached {
+            RemoteHostController.sendTask(task1, doc: doc1, adding: [file], removing: [], client: client)
+        }.value
+        #expect(why1 == nil)
+        #expect(upserts == 1)   // the document once, before the files
+        #expect(store.task(t.id)?.title == "Theirs")
+        #expect(store.task(t.id)?.details == "edited")
+        #expect(store.task(t.id)?.assignment?.label == "@hot")
+        #expect(store.task(t.id)?.attachments?.count == 1)
+
+        // Deleted while the file went up: not brought back.
+        upserts = 0
+        var u = CodingTask(title: "Gone", profileID: UUID())
+        u.assignment = TaskAssignment(kind: .session, id: UUID(), label: "@hot")
+        meanwhile = { id in store.remove(id) }
+        let doc2 = Self.doc(u), task2 = u
+        let why2 = await Task.detached {
+            RemoteHostController.sendTask(task2, doc: doc2, adding: [file], removing: [], client: client)
+        }.value
+        #expect(why2 == "unknown task")
+        #expect(upserts == 1)
+        #expect(store.task(u.id) == nil)
+
+        // Started meanwhile: the host says so, the task keeps its state.
+        var v = CodingTask(title: "Started", profileID: UUID())
+        v.assignment = TaskAssignment(kind: .session, id: UUID(), label: "@hot")
+        meanwhile = { id in store.mutate(id) { $0.stage = .inProgress } }
+        let doc3 = Self.doc(v), task3 = v
+        let why3 = await Task.detached {
+            RemoteHostController.sendTask(task3, doc: doc3, adding: [file], removing: [], client: client)
+        }.value
+        #expect(why3 == TaskDispatcher.assignRefusal)
+        #expect(store.task(v.id)?.stage == .inProgress)
+        #expect(store.task(v.id)?.assignment == nil)
+    }
+
+    /// Finding CWE-650, "GET requests delete task attachments": the method
+    /// and the path name the command together.
+    @Test("a task route's command needs its method: GET/PUT run nothing, DELETE only the task or a file")
+    func routeActions() {
+        let id = UUID().uuidString, aid = UUID().uuidString
+        #expect(CodingTaskStore.routeAction(method: "POST", rest: "\(id)/start") == "start")
+        #expect(CodingTaskStore.routeAction(method: "POST", rest: "\(id)/attachments") == "attachments")
+        #expect(CodingTaskStore.routeAction(method: "POST", rest: "\(id)/attachments/\(aid)/remove") == "attachments/\(aid)/remove")
+        #expect(CodingTaskStore.routeAction(method: "DELETE", rest: id) == "delete")
+        #expect(CodingTaskStore.routeAction(method: "DELETE", rest: "\(id)/attachments/\(aid)") == "attachments/\(aid)/remove")
+        for (m, r) in [("GET", "\(id)/attachments/\(aid)"), ("GET", "\(id)/attachments/\(aid)/remove"),
+                       ("GET", "\(id)/start"), ("GET", id), ("HEAD", "\(id)/start"), ("PUT", "\(id)/attachments"),
+                       ("DELETE", "\(id)/start"), ("DELETE", "\(id)/attachments"),
+                       ("DELETE", "\(id)/attachments/\(aid)/remove"), ("DELETE", "\(id)/attachments/")] {
+            #expect(CodingTaskStore.routeAction(method: m, rest: r) == nil, "\(m) \(r)")
+        }
+    }
+
+    @Test("over the API: a GET of an attachment leaves it, a POST without /remove leaves it")
+    func getDoesNotDelete() async throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sock = NSTemporaryDirectory() + "tg-\(UUID().uuidString.prefix(6)).sock"
+        let server = ACAutomationServer(unixSocketPath: sock)
+        server.onTaskCommand = { id, action, body in
+            MainActor.assumeIsolated {
+                store.attachmentCommand(id, action: action, body: body) ?? ["error": "unknown action"]
+            }
+        }
+        server.start()
+        defer { server.stop(); unlink(sock) }
+        try await Task.sleep(for: .milliseconds(200))
+        let t = backlogTask(store)
+        let a = try store.addAttachment(to: t.id, name: "spec.md", data: Data("s".utf8), isImage: false)
+        let item = "/tasks/\(t.id.uuidString)/attachments/\(a.id.uuidString)"
+        let got = try await Task.detached { try Self.call(sock, "GET", item) }.value
+        #expect(got.0 == 405)
+        let posted = try await Task.detached { try Self.call(sock, "POST", item) }.value
+        #expect(posted.0 == 400)
+        #expect(store.task(t.id)?.attachments?.count == 1)
+        #expect(FileManager.default.fileExists(atPath: store.attachmentURL(taskID: t.id, attachmentID: a.id).path))
+        // The two ways that do take it off.
+        let deleted = try await Task.detached { try Self.call(sock, "DELETE", item) }.value
+        #expect(deleted.0 == 200 && store.task(t.id)?.attachments == nil)
+        let b = try store.addAttachment(to: t.id, name: "b", data: Data("b".utf8), isImage: false)
+        let removed = try await Task.detached {
+            try Self.call(sock, "POST", "/tasks/\(t.id.uuidString)/attachments/\(b.id.uuidString)/remove")
+        }.value
+        #expect(removed.0 == 200 && store.task(t.id)?.attachments == nil)
     }
 
     @Test("over the API: create with a file, add one, take one off (POST …/remove), the list in GET /tasks")

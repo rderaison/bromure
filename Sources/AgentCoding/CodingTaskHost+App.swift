@@ -10,6 +10,6 @@ extension ACAppDelegate: CodingTaskHost {
     func dispatcherSteerLanding(_ taskID: UUID, text: String) async -> Bool {
         await taskDispatcher.steerLanding(taskID, text: text)
     }
-    func dispatcherRecall(_ taskID: UUID) { taskDispatcher.recall(taskID) }
+    func dispatcherRecall(_ taskID: UUID) { _ = taskDispatcher.recall(taskID) }
 }
 #endif

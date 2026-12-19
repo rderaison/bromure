@@ -3394,6 +3394,99 @@ final class RemoteHostController {
     /// the host's 16 MB request body (a bigger file goes up in pieces).
     nonisolated static let attachmentChunk = 6 * 1024 * 1024
 
+    /// A task's save with attachment changes, request by request over
+    /// `client`: the task (unassigned while files are to go up), the
+    /// removals, the files in pieces, then -- only then -- its assignment.
+    /// nil when it all went, else why.
+    nonisolated static func sendTask(_ task: CodingTask, doc: [String: Any], adding files: [DroppedFile],
+                                     removing: [UUID], client: ControlClient) -> String? {
+        func failure(_ r: (status: Int, json: [String: Any])) -> String {
+            (r.json["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? String(format: NSLocalizedString("The host refused it (HTTP %d).", comment: "fat client: landing failed"), r.status)
+        }
+        // An assigned backlog task is handed out by the host's dispatcher
+        // (every few seconds): saved assigned before its files were up,
+        // it could start without them -- and a started task takes no
+        // more. Assigned only once they're all there.
+        // Removals too: started before they're done, the run keeps the
+        // files the user took off (a started task refuses the remove).
+        let uploads = files.contains { $0.folder == nil && !$0.packedFolder }
+        let assignLater = (uploads || !removing.isEmpty) && doc["assignment"] != nil
+        var first = doc
+        if assignLater { first.removeValue(forKey: "assignment") }
+        do {
+            let saved = try client.request("POST", "/tasks", body: first)
+            guard saved.status == 200 else { return failure((saved.status, saved.json)) }
+            let base = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/attachments"
+            for aid in removing {
+                // POST …/remove, never DELETE: a host from before
+                // attachments reads any DELETE under /tasks/{id} as
+                // "delete the task" -- removing one file took the whole
+                // task. That host answers this form "unknown action".
+                let r = try client.request("POST", base + "/" + ControlClient.encodeSegment(aid.uuidString) + "/remove")
+                guard r.status == 200 else { return failure((r.status, r.json)) }
+            }
+            for f in files where f.folder == nil && !f.packedFolder {
+                guard f.data.count <= TaskAttachment.maxBytes else {
+                    return TaskAttachmentError.tooLarge.message
+                }
+                var attachmentID: String?
+                // A file cut off midway is dropped on the host, never
+                // left half there: its size goes with the first piece,
+                // so it's only attached once it's all in (an older host
+                // ignores it), and a failure gives the rest up.
+                func giveUp(_ why: String) -> String {
+                    if let attachmentID {
+                        _ = try? client.request("POST", base + "/" + ControlClient.encodeSegment(attachmentID) + "/remove")
+                    }
+                    return why
+                }
+                for piece in Self.attachmentChunks(f.data.count) {
+                    var body: [String: Any] = ["data": f.data.subdata(in: piece).base64EncodedString()]
+                    if let attachmentID {
+                        body["append"] = attachmentID
+                    } else {
+                        body["name"] = f.name
+                        body["isImage"] = f.isImage
+                        body["size"] = f.data.count
+                    }
+                    let r: ControlClient.Response
+                    do {
+                        r = try client.request("POST", base, body: body, recvTimeoutSeconds: 120)
+                    } catch {
+                        return giveUp(error.localizedDescription)
+                    }
+                    guard r.status == 200 else { return giveUp(failure((r.status, r.json))) }
+                    attachmentID = attachmentID
+                        ?? ((r.json["attachment"] as? [String: Any])?["id"] as? String)
+                    guard attachmentID != nil else { return giveUp(failure((r.status, r.json))) }
+                }
+            }
+            // Only the assignment, onto the task as it is now -- never
+            // the whole document again: edited, started or deleted by
+            // someone else while the files went up, the task kept its
+            // state (the save before the uploads is the editor's).
+            // Finding CWE-362, "Final assignment POST can resurrect a
+            // deleted task or revert concurrent edits": a task deleted
+            // meanwhile answers "unknown task", one started "isn't
+            // waiting".
+            if assignLater, let a = task.assignment {
+                let assigned = try client.request(
+                    "POST", "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/assign",
+                    body: Self.assignBody(a))
+                guard assigned.status == 200 else { return failure((assigned.status, assigned.json)) }
+            }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// POST /tasks/{id}/assign's body for `a`.
+    nonisolated static func assignBody(_ a: TaskAssignment) -> [String: Any] {
+        ["kind": a.kind.rawValue, "id": a.id.uuidString, "label": a.label]
+    }
+
     /// The pieces a file goes up in (`attachmentChunk` each; one, empty,
     /// for an empty file).
     nonisolated static func attachmentChunks(_ count: Int, chunk: Int = attachmentChunk) -> [Range<Int>] {
@@ -3414,61 +3507,8 @@ final class RemoteHostController {
         let token = beginOutgoing()
         defer { endOutgoing(token); pollOnce() }
         return await Task.detached(priority: .userInitiated) { () -> String? in
-            let client = RemoteTransport.bulkClient(for: host)
-            func failure(_ r: (status: Int, json: [String: Any])) -> String {
-                (r.json["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                    ?? String(format: NSLocalizedString("The host refused it (HTTP %d).", comment: "fat client: landing failed"), r.status)
-            }
-            // An assigned backlog task is handed out by the host's dispatcher
-            // (every few seconds): saved assigned before its files were up,
-            // it could start without them -- and a started task takes no
-            // more. Assigned only once they're all there.
-            // Removals too: started before they're done, the run keeps the
-            // files the user took off (a started task refuses the remove).
-            let uploads = files.contains { $0.folder == nil && !$0.packedFolder }
-            let assignLater = (uploads || !removing.isEmpty) && doc["assignment"] != nil
-            var first = doc
-            if assignLater { first.removeValue(forKey: "assignment") }
-            do {
-                let saved = try client.request("POST", "/tasks", body: first)
-                guard saved.status == 200 else { return failure((saved.status, saved.json)) }
-                let base = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/attachments"
-                for aid in removing {
-                    // POST …/remove, never DELETE: a host from before
-                    // attachments reads any DELETE under /tasks/{id} as
-                    // "delete the task" -- removing one file took the whole
-                    // task. That host answers this form "unknown action".
-                    let r = try client.request("POST", base + "/" + ControlClient.encodeSegment(aid.uuidString) + "/remove")
-                    guard r.status == 200 else { return failure((r.status, r.json)) }
-                }
-                for f in files where f.folder == nil && !f.packedFolder {
-                    guard f.data.count <= TaskAttachment.maxBytes else {
-                        return TaskAttachmentError.tooLarge.message
-                    }
-                    var attachmentID: String?
-                    for piece in Self.attachmentChunks(f.data.count) {
-                        var body: [String: Any] = ["data": f.data.subdata(in: piece).base64EncodedString()]
-                        if let attachmentID {
-                            body["append"] = attachmentID
-                        } else {
-                            body["name"] = f.name
-                            body["isImage"] = f.isImage
-                        }
-                        let r = try client.request("POST", base, body: body, recvTimeoutSeconds: 120)
-                        guard r.status == 200 else { return failure((r.status, r.json)) }
-                        attachmentID = attachmentID
-                            ?? ((r.json["attachment"] as? [String: Any])?["id"] as? String)
-                        guard attachmentID != nil else { return failure((r.status, r.json)) }
-                    }
-                }
-                if assignLater {
-                    let assigned = try client.request("POST", "/tasks", body: doc)
-                    guard assigned.status == 200 else { return failure((assigned.status, assigned.json)) }
-                }
-                return nil
-            } catch {
-                return error.localizedDescription
-            }
+            Self.sendTask(task, doc: doc, adding: files, removing: removing,
+                          client: RemoteTransport.bulkClient(for: host))
         }.value
     }
 
@@ -6470,7 +6510,7 @@ final class RemoteHostWindow: NSWindow {
                     },
                     assign: { id, a in
                         if let a {
-                            c.taskCommand(id, "assign", body: ["kind": a.kind.rawValue, "id": a.id.uuidString, "label": a.label])
+                            c.taskCommand(id, "assign", body: RemoteHostController.assignBody(a))
                         } else {
                             c.taskCommand(id, "assign", body: ["kind": "none"])
                         }

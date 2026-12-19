@@ -227,7 +227,8 @@ final class LinuxSessionHost: AgentSessionHost {
             for (dir, name) in files where name.hasPrefix("agent-status-") && name.hasSuffix(".txt") {
                 let raw = GuestOutbox.read(dir + name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 try? fm.removeItem(atPath: dir + name)
-                guard let index = Int(name.dropFirst("agent-status-".count).dropLast(".txt".count)), !raw.isEmpty,
+                // A hand-in's own file (agent-status-<win>-handin-<nonce>.txt) too.
+                guard let index = AgentStatus.reportWindow(fileName: name), !raw.isEmpty,
                       let status = AgentStatus(signal: raw) else { continue }
                 let lines = raw.split(whereSeparator: \.isNewline)
                 let conversation = lines.count > 1 ? String(lines[1]).trimmingCharacters(in: .whitespaces) : nil

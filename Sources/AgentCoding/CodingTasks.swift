@@ -201,6 +201,11 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     /// (`explicitHandIn` tasks): the card offers Move to Review. Cleared
     /// when the task is handed in or the agent is given more to do.
     var turnEndedAt: Date? = nil
+    /// Taken back from its assignee mid-work (Cancel on the card): when, and
+    /// from whom (the assignment's label). The Backlog card says so, ready
+    /// to go to someone else; starting or handing it out again clears it.
+    var interruptedAt: Date? = nil
+    var interruptedFrom: String? = nil
     /// Files attached to the task, uploaded into the workspace when it runs
     /// (`CodingTaskStore.addAttachment`). Metadata only: the bytes stay on
     /// the host, under task-attachments/<task>/<attachment>. nil: none.
@@ -897,6 +902,8 @@ struct TaskAttachmentError: Error, Equatable, LocalizedError {
         "That attachment no longer exists.", comment: "task attachments: refusal"))
     static let writeFailed = TaskAttachmentError(message: NSLocalizedString(
         "The file couldn't be saved.", comment: "task attachments: refusal"))
+    static let sizeMismatch = TaskAttachmentError(message: NSLocalizedString(
+        "The file didn't arrive as announced: more bytes than its size.", comment: "task attachments: refusal"))
 }
 
 // MARK: - Store
@@ -969,7 +976,8 @@ final class CodingTaskStore {
         // The card is gone; its archived transcript goes with it. (The
         // fat-client mirror never calls remove — deletes ride the tunnel.)
         TaskTranscriptArchive.remove(id)
-        // And its attached files.
+        // And its attached files, uploads under way included.
+        for (uid, u) in pendingUploads where u.taskID == id { pendingUploads[uid] = nil }
         try? FileManager.default.removeItem(at: attachmentsFolder(id))
     }
 
@@ -1036,8 +1044,146 @@ final class CodingTaskStore {
         return updated
     }
 
+    // MARK: Uploads in pieces
+
+    /// A file being uploaded in pieces whose whole size was announced: its
+    /// bytes kept aside (`.upload-<id>` in the task's folder) and NOT on the
+    /// task until the last piece is in -- an interrupted upload never
+    /// leaves a truncated file the next start would hand the agent as
+    /// whole, and a retry doesn't leave a second one (Finding CWE-459,
+    /// "Interrupted chunk uploads leave truncated files ready for
+    /// dispatch"). Abandoned ones expire.
+    struct PendingUpload {
+        let taskID: UUID
+        let name: String
+        let isImage: Bool
+        let expected: Int
+        var received: Int
+        var touchedAt: Date
+    }
+    @ObservationIgnored private(set) var pendingUploads: [UUID: PendingUpload] = [:]
+    /// How long an upload may sit without a piece before it's dropped.
+    nonisolated static let uploadExpiry: TimeInterval = 30 * 60
+
+    func uploadURL(taskID: UUID, uploadID: UUID) -> URL {
+        attachmentsFolder(taskID).appendingPathComponent(".upload-" + uploadID.uuidString)
+    }
+
+    /// Start an upload of `expected` bytes with its first piece; published
+    /// at once when that's all of it.
+    func beginUpload(to taskID: UUID, name: String, isImage: Bool, expected: Int, first: Data,
+                     now: Date = Date()) throws -> (id: UUID, attachment: TaskAttachment?) {
+        expireUploads(now: now)
+        guard let t = task(taskID) else { throw TaskAttachmentError.unknownTask }
+        guard t.attachmentsEditable else { throw TaskAttachmentError.started }
+        guard expected >= 0, expected <= TaskAttachment.maxBytes else { throw TaskAttachmentError.tooLarge }
+        guard first.count <= expected else { throw TaskAttachmentError.sizeMismatch }
+        let open = pendingUploads.values.filter { $0.taskID == taskID }.count
+        guard (t.attachments ?? []).count + open < TaskAttachment.maxCount else { throw TaskAttachmentError.tooMany }
+        sweepStrayUploads(taskID)
+        if first.count == expected {
+            let a = try addAttachment(to: taskID, name: name, data: first, isImage: isImage)
+            return (a.id, a)
+        }
+        let id = UUID()
+        do {
+            try prepareAttachmentsFolder(taskID)
+            try first.write(to: uploadURL(taskID: taskID, uploadID: id), options: .atomic)
+        } catch {
+            throw TaskAttachmentError.writeFailed
+        }
+        pendingUploads[id] = PendingUpload(taskID: taskID, name: TaskAttachment.sanitizedName(name),
+                                           isImage: isImage, expected: expected,
+                                           received: first.count, touchedAt: now)
+        return (id, nil)
+    }
+
+    /// The next piece of an upload; the attachment once the last is in.
+    func continueUpload(taskID: UUID, uploadID: UUID, data: Data,
+                        now: Date = Date()) throws -> (received: Int, attachment: TaskAttachment?) {
+        expireUploads(now: now)
+        guard var u = pendingUploads[uploadID], u.taskID == taskID else {
+            throw TaskAttachmentError.unknownAttachment
+        }
+        let url = uploadURL(taskID: taskID, uploadID: uploadID)
+        guard let t = task(taskID), t.attachmentsEditable else {
+            cancelUpload(uploadID)
+            throw task(taskID) == nil ? TaskAttachmentError.unknownTask : TaskAttachmentError.started
+        }
+        guard u.received + data.count <= u.expected else {
+            cancelUpload(uploadID)
+            throw TaskAttachmentError.sizeMismatch
+        }
+        do {
+            let h = try FileHandle(forWritingTo: url)
+            defer { try? h.close() }
+            try h.seekToEnd()
+            try h.write(contentsOf: data)
+        } catch {
+            cancelUpload(uploadID)
+            throw TaskAttachmentError.writeFailed
+        }
+        u.received += data.count
+        u.touchedAt = now
+        guard u.received == u.expected else {
+            pendingUploads[uploadID] = u
+            return (u.received, nil)
+        }
+        // Whole: published under the upload's id, the bytes moved in place.
+        pendingUploads[uploadID] = nil
+        guard (t.attachments ?? []).count < TaskAttachment.maxCount else {
+            try? FileManager.default.removeItem(at: url)
+            throw TaskAttachmentError.tooMany
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
+        guard size == u.expected else {
+            try? FileManager.default.removeItem(at: url)
+            throw TaskAttachmentError.sizeMismatch
+        }
+        let a = TaskAttachment(id: uploadID, name: u.name, size: u.expected, isImage: u.isImage)
+        do {
+            let dest = attachmentURL(taskID: taskID, attachmentID: uploadID)
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: url, to: dest)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw TaskAttachmentError.writeFailed
+        }
+        mutate(taskID) { $0.attachments = ($0.attachments ?? []) + [a] }
+        return (u.received, a)
+    }
+
+    /// Drop an upload under way (a client giving up, a remove): its bytes
+    /// deleted. false when there's no such upload.
+    @discardableResult
+    func cancelUpload(_ uploadID: UUID) -> Bool {
+        guard let u = pendingUploads.removeValue(forKey: uploadID) else { return false }
+        try? FileManager.default.removeItem(at: uploadURL(taskID: u.taskID, uploadID: uploadID))
+        return true
+    }
+
+    /// `.upload-*` files in the task's folder no upload owns (a host
+    /// restart forgets the uploads under way): deleted.
+    func sweepStrayUploads(_ taskID: UUID) {
+        let folder = attachmentsFolder(taskID)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for n in names where n.hasPrefix(".upload-") {
+            if let id = UUID(uuidString: String(n.dropFirst(".upload-".count))), pendingUploads[id] != nil { continue }
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(n))
+        }
+    }
+
+    /// Uploads with no piece for `uploadExpiry` are dropped.
+    func expireUploads(now: Date = Date()) {
+        for (id, u) in pendingUploads where now.timeIntervalSince(u.touchedAt) > Self.uploadExpiry {
+            cancelUpload(id)
+        }
+    }
+
     /// Take an attachment off a task that hasn't started (its file deleted).
     func removeAttachment(taskID: UUID, attachmentID: UUID) throws {
+        // An upload still under way: dropped (a client giving up on it).
+        if pendingUploads[attachmentID]?.taskID == taskID { cancelUpload(attachmentID); return }
         guard let t = task(taskID) else { throw TaskAttachmentError.unknownTask }
         guard t.attachmentsEditable else { throw TaskAttachmentError.started }
         guard t.attachments?.contains(where: { $0.id == attachmentID }) == true else {
@@ -1069,14 +1215,23 @@ final class CodingTaskStore {
         return refusals.isEmpty ? nil : refusals.joined(separator: "\n")
     }
 
-    /// A task's attached files, as a launch carries them (memory-mapped);
-    /// one whose file is gone is left out.
-    func droppedFiles(for taskID: UUID) -> [DroppedFile] {
-        (task(taskID)?.attachments ?? []).compactMap { a in
-            guard let data = try? Data(contentsOf: attachmentURL(taskID: taskID, attachmentID: a.id),
-                                       options: .mappedIfSafe) else { return nil }
-            return DroppedFile(name: a.name, data: data, isImage: a.isImage)
+    /// A task's attached files, as a launch carries them (memory-mapped),
+    /// and the names of those whose stored copy can't be read -- by
+    /// attachment, never by name (two files may share one). Every caller
+    /// says what's missing; none drops it silently (Finding CWE-391,
+    /// "Delegated tasks silently omit unreadable attachments").
+    func attachedFiles(for taskID: UUID) -> (files: [DroppedFile], unreadable: [String]) {
+        var files: [DroppedFile] = []
+        var unreadable: [String] = []
+        for a in task(taskID)?.attachments ?? [] {
+            if let data = try? Data(contentsOf: attachmentURL(taskID: taskID, attachmentID: a.id),
+                                    options: .mappedIfSafe) {
+                files.append(DroppedFile(name: a.name, data: data, isImage: a.isImage))
+            } else {
+                unreadable.append(a.name)
+            }
         }
+        return (files, unreadable)
     }
 
     private func prepareAttachmentsFolder(_ taskID: UUID) throws {
@@ -1121,11 +1276,38 @@ final class CodingTaskStore {
         return .success(task(decoded.id) ?? decoded)
     }
 
+    /// The task command a request to `/tasks/<rest>` names (`rest`: the
+    /// path after `/tasks/`, its id first), by method AND path together --
+    /// nil when the pair isn't one (the routers answer 405 before anything
+    /// changes). A GET there used to run the command too: a read or a
+    /// prefetch of `/tasks/<id>/attachments/<aid>` deleted the file, of
+    /// `/tasks/<id>/start` started the task; any DELETE under a task deleted
+    /// the whole task (Finding CWE-650, "GET requests delete task
+    /// attachments"). Read routes (`GET …/transcript`) are matched before.
+    ///   POST   /tasks/<id>/<action>                 → <action>
+    ///   DELETE /tasks/<id>                          → delete
+    ///   DELETE /tasks/<id>/attachments/<aid>        → attachments/<aid>/remove
+    nonisolated static func routeAction(method: String, rest: String) -> String? {
+        let parts = rest.split(separator: "/", maxSplits: 1).map(String.init)
+        let sub = parts.count > 1 ? parts[1] : nil
+        switch method {
+        case "POST":
+            return sub ?? ""
+        case "DELETE":
+            guard let sub else { return "delete" }
+            let seg = sub.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard seg.count == 2, seg[0] == "attachments", !seg[1].isEmpty else { return nil }
+            return "attachments/" + seg[1] + "/remove"
+        default:
+            return nil
+        }
+    }
+
     /// The attachment verbs of `/tasks/<id>/…` (`action` is the path after
-    /// the id): nil when `action` isn't one of them.
+    /// the id, as `routeAction` gives it): nil when `action` isn't one.
     ///   POST   attachments            {name, data (base64), isImage}  → add
     ///   POST   attachments            {append: <attachment id>, data} → more bytes
-    ///   POST|DELETE attachments/<aid> (or attachments/<aid>/remove)    → remove
+    ///   POST   attachments/<aid>/remove (DELETE attachments/<aid>)    → remove
     /// Answers `{ok: true, attachment?, attachments: [...]}`, or `{error}`.
     func attachmentCommand(_ id: UUID, action: String, body: [String: Any]) -> [String: Any]? {
         guard action == "attachments" || action.hasPrefix("attachments/") else { return nil }
@@ -1143,16 +1325,38 @@ final class CodingTaskStore {
                 let a: TaskAttachment
                 if let more = body["append"] as? String {
                     guard let aid = UUID(uuidString: more) else { return ["error": "Bad attachment id"] }
-                    a = try appendAttachment(taskID: id, attachmentID: aid, data: data)
+                    if pendingUploads[aid] != nil {
+                        let r = try continueUpload(taskID: id, uploadID: aid, data: data)
+                        guard let done = r.attachment else {
+                            return Self.pendingDict(aid, received: r.received, attachments: list())
+                        }
+                        a = done
+                    } else {
+                        // An attachment published from its first piece (a
+                        // client that doesn't announce the size).
+                        a = try appendAttachment(taskID: id, attachmentID: aid, data: data)
+                    }
                 } else {
                     guard let name = body["name"] as? String else { return ["error": "name required"] }
-                    a = try addAttachment(to: id, name: name, data: data, isImage: body["isImage"] as? Bool ?? false)
+                    let isImage = body["isImage"] as? Bool ?? false
+                    if let size = (body["size"] as? NSNumber)?.intValue {
+                        // The whole size announced: kept aside until it's all in.
+                        let r = try beginUpload(to: id, name: name, isImage: isImage, expected: size, first: data)
+                        guard let done = r.attachment else {
+                            return Self.pendingDict(r.id, received: data.count, attachments: list())
+                        }
+                        a = done
+                    } else {
+                        a = try addAttachment(to: id, name: name, data: data, isImage: isImage)
+                    }
                 }
                 return ["ok": true, "attachment": Self.attachmentDict(a), "attachments": list()]
             }
             let rest = action.dropFirst("attachments/".count).split(separator: "/").map(String.init)
+            // Only the remove verb: `attachments/<aid>` alone names the file,
+            // it doesn't take it off.
             guard let first = rest.first, let aid = UUID(uuidString: first),
-                  rest.count == 1 || (rest.count == 2 && rest[1] == "remove") else {
+                  rest.count == 2, rest[1] == "remove" else {
                 return ["error": "Bad attachment id"]
             }
             try removeAttachment(taskID: id, attachmentID: aid)
@@ -1162,6 +1366,14 @@ final class CodingTaskStore {
         } catch {
             return ["error": error.localizedDescription]
         }
+    }
+
+    /// An upload's answer while pieces are still to come: its id under
+    /// `attachment` (what the next piece names in `append`), not yet in
+    /// `attachments`.
+    static func pendingDict(_ id: UUID, received: Int, attachments: [[String: Any]]) -> [String: Any] {
+        ["ok": true, "pending": true, "received": received,
+         "attachment": ["id": id.uuidString, "size": received], "attachments": attachments]
     }
 
     static func attachmentDict(_ a: TaskAttachment) -> [String: Any] {
@@ -1174,6 +1386,11 @@ final class CodingTaskStore {
         let before = tasks[i]
         change(&tasks[i])
         Self.settleComments(before: before, after: &tasks[i])
+        // Off the Backlog again (started, handed out): no longer interrupted.
+        if before.stage == .backlog, tasks[i].stage != .backlog {
+            tasks[i].interruptedAt = nil
+            tasks[i].interruptedFrom = nil
+        }
         if !Self.sameContent(before, tasks[i]) { tasks[i].updatedAt = Date() }
         save()
     }
@@ -3036,17 +3253,14 @@ final class CodingTaskEngine {
     /// task until it's deleted.
     func stageAttachments(_ taskID: UUID, profileID: UUID,
                           delegate: any CodingTaskHost) async -> AgentSessionEngine.StagedFiles {
-        let files = store.droppedFiles(for: taskID)
-        let missing = (store.task(taskID)?.attachments ?? []).count - files.count
-        guard !files.isEmpty || missing > 0 else { return AgentSessionEngine.StagedFiles() }
+        let (files, unreadable) = store.attachedFiles(for: taskID)
+        guard !files.isEmpty || !unreadable.isEmpty else { return AgentSessionEngine.StagedFiles() }
         var staged = await AgentSessionEngine.stage(files) { op, timeout in
             try await delegate.guestFileOp(profileID: profileID, op: op, timeout: timeout)
         }
-        if missing > 0 {
-            let have = Set(files.map(\.name))
-            staged.failed += (store.task(taskID)?.attachments ?? []).map(\.name).filter { !have.contains($0) }
-        }
-        BACDebug.log("tasks", "staged \(staged.paths.count)/\(files.count + max(0, missing)) attached file(s) for \(taskID)")
+        // Their stored copy is gone: the brief says they weren't delivered.
+        staged.failed += unreadable
+        BACDebug.log("tasks", "staged \(staged.paths.count)/\(files.count + unreadable.count) attached file(s) for \(taskID)")
         return staged
     }
 
@@ -3159,11 +3373,30 @@ final class CodingTaskEngine {
         }
     }
 
+    /// Which run of a task an async step works for: Stop & Return to
+    /// Backlog, a discard, or a new start changes it (stage, its start
+    /// time, its branch), so a step that awaited can tell its run is over.
+    struct RunMark: Equatable {
+        let stage: CodingTask.Stage
+        let startedAt: Date?
+        let branch: String?
+    }
+
+    nonisolated static func runMark(_ t: CodingTask) -> RunMark {
+        RunMark(stage: t.stage, startedAt: t.startedAt, branch: t.branch)
+    }
+
+    /// The task still exists and is on the run `mark` was taken in.
+    func stillRun(_ taskID: UUID, _ mark: RunMark) -> Bool {
+        store.task(taskID).map(Self.runMark) == mark
+    }
+
     /// Start a task that was stopped back to the Backlog: on its kept
     /// branch and checkout, the agent's conversation resumed. A branch
     /// that's gone since means a fresh start.
     private func resumeStopped(_ taskID: UUID, branch: String) {
         guard let task = store.task(taskID), let delegate else { return }
+        let priorStage = task.stage
         store.mutate(taskID) { $0.startingAt = Date(); $0.queuedAt = nil; $0.lastError = nil }
         Task { [weak self] in
             guard let self else { return }
@@ -3195,6 +3428,11 @@ final class CodingTaskEngine {
             case .ok, .worktreeMissing:
                 break
             }
+            // Removed, or started some other way, while the checks ran.
+            guard let now = self.store.task(taskID), now.isStarting, now.stage == priorStage else {
+                self.store.mutate(taskID) { $0.startingAt = nil }
+                return
+            }
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
                 $0.branch = branch
@@ -3208,9 +3446,18 @@ final class CodingTaskEngine {
                 $0.pendingRefusal = nil   // an earlier run's
             }
             BACDebug.log("tasks", "“\(task.title)”: resuming on its kept branch \(branch)")
+            // This run: Stop & Return to Backlog during the copy below ends
+            // it, and nothing may be launched for it after that (Finding
+            // CWE-362, "Stopping a resumed task during file transfer still
+            // launches the agent").
+            guard let run = self.store.task(taskID).map(Self.runMark) else { return }
             // Its attached files (some may have been added while it was
             // stopped) go in again, as on a first start.
             let staged = await self.stageAttachments(taskID, profileID: task.profileID, delegate: delegate)
+            guard self.stillRun(taskID, run) else {
+                BACDebug.log("tasks", "“\(task.title)”: stopped while its files were copied — not resumed")
+                return
+            }
             let prompt = Self.resumePrompt(for: self.store.task(taskID) ?? task,
                                            attached: staged.paths, notAttached: staged.failed)
             if await self.relaunchConversation(taskID, branch: branch, prompt: prompt, closeWindow: nil) {
@@ -3841,9 +4088,12 @@ final class CodingTaskEngine {
     func deliverToConversation(_ taskID: UUID, branch: String, text: String) async -> Bool {
         guard let delegate, let task = store.task(taskID) else { return false }
         let profileID = task.profileID
+        let run = Self.runMark(task)
         let idx = await tabIndex(profileID: profileID, branch: branch)
         let state: AgentPaneProbe.State? = idx == nil ? nil
             : await agentState(profileID: profileID, windowIndex: idx!, confirmShell: true)
+        // Stopped while the tab was probed: nothing is typed for it.
+        guard stillRun(taskID, run) else { return false }
         let ok: Bool
         switch AgentPaneProbe.route(window: idx, state: state) {
         case .type:
@@ -3889,6 +4139,9 @@ final class CodingTaskEngine {
                                       closeWindow: Int?) async -> Bool {
         guard let delegate, let task = store.task(taskID) else { return false }
         let profileID = task.profileID
+        // The run this relaunch is for: stopped, discarded or restarted
+        // while the checks below await, nothing is launched or typed for it.
+        let run = Self.runMark(task)
         @MainActor func fail(_ reason: String, restart: Bool = false) {
             store.mutate(taskID) {
                 $0.lastError = reason
@@ -3904,6 +4157,7 @@ final class CodingTaskEngine {
         // killed.
         if let w = closeWindow {
             if case .running? = await agentState(profileID: profileID, windowIndex: w) {
+                guard stillRun(taskID, run) else { return false }
                 BACDebug.log("tasks", "“\(task.title)”: agent came up in tab \(w) — typing instead")
                 let r = await Self.typeWhenFreeResult(delegate, profileID: profileID,
                                                       target: .task(branch: branch),
@@ -3941,6 +4195,12 @@ final class CodingTaskEngine {
             delegate.agentSessionStore.setArchived(sid, false)
         }
         let typed = AgentPaneProbe.typesOpeningMessage(task.tool)
+        // Last look before the agent is launched (and the archived session
+        // brought back for it, above).
+        guard stillRun(taskID, run) else {
+            BACDebug.log("tasks", "“\(task.title)”: stopped before its relaunch — not launched")
+            return false
+        }
         guard delegate.automationWorktreeCommand(
             profileNameOrID: profileID.uuidString, action: "task-resume",
             args: [root, branch, store.task(taskID)?.parentBranch ?? "",
@@ -5266,7 +5526,10 @@ final class CodingTaskEngine {
             return NSLocalizedString("No such task.", comment: "task stop refused")
         }
         guard task.stage == .inProgress else { return Self.stopRefusal(task.stage) }
-        if task.delegationID != nil {
+        // Handed to a session or room -- or being handed (its files still
+        // copying, no delegation yet): taken back off the queue too, or the
+        // dispatcher hands it out again at once.
+        if task.delegationID != nil || (task.assignment.map { $0.kind != .worktree } ?? false) {
             delegate?.dispatcherRecall(taskID)
             return nil
         }

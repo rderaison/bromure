@@ -669,7 +669,8 @@ final class DelegationEngine {
     /// `text`, with the list appended).
     func requestFromBoard(to peerID: UUID, title: String, text: String,
                           attachments: [DroppedFile] = [],
-                          withFiles: (([String]) -> String)? = nil) async throws -> Delegation {
+                          withFiles: (([String]) -> String)? = nil,
+                          stillWanted: (() -> Bool)? = nil) async throws -> Delegation {
         guard let peer = sessions.session(peerID), !peer.isDeleted else {
             throw DelegationRefusal("That session no longer exists.")
         }
@@ -699,6 +700,13 @@ final class DelegationEngine {
         var landed: [String] = []
         if !attachments.isEmpty {
             landed = try await landBoardAttachments(attachments, in: inbox, profileID: peer.profileID)
+        }
+        // The board took the task back while the scan and the copy ran (a
+        // stop): nothing is opened or sent for it.
+        if let stillWanted, !stillWanted() {
+            // Its files don't stay in the assignee's inbox either.
+            if !landed.isEmpty { await discardCopies([(peer.profileID, [inbox])]) }
+            throw DelegationRefusal("The task was taken back before it was handed over.")
         }
         var d = Delegation(profileID: peer.profileID, parentSessionID: Self.boardSessionID,
                            childSessionID: peer.id,
