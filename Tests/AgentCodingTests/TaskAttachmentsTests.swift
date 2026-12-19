@@ -36,6 +36,100 @@ struct TaskAttachmentsTests {
         #expect(cut.count == 200 && cut.hasSuffix(".csv"))
     }
 
+    /// Finding CWE-459, "Interrupted chunk uploads leave truncated files
+    /// ready for dispatch": a file whose size was announced is attached only
+    /// once all of it is in.
+    @Test("an upload in pieces is attached only when whole; cut off, it's never on the task")
+    func piecesPublishedWhole() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        let r = try store.beginUpload(to: t.id, name: "big.bin", isImage: false, expected: 6, first: Data("abc".utf8))
+        #expect(r.attachment == nil)
+        #expect(store.task(t.id)?.attachments == nil)          // nothing a start would stage
+        #expect(store.droppedFiles(for: t.id).isEmpty)
+        let more = try store.continueUpload(taskID: t.id, uploadID: r.id, data: Data("de".utf8))
+        #expect(more.attachment == nil && more.received == 5)
+        let done = try #require(try store.continueUpload(taskID: t.id, uploadID: r.id, data: Data("f".utf8)).attachment)
+        #expect(done.id == r.id && done.size == 6 && done.name == "big.bin")
+        #expect(store.task(t.id)?.attachments?.map(\.id) == [r.id])
+        #expect(try Data(contentsOf: store.attachmentURL(taskID: t.id, attachmentID: r.id)) == Data("abcdef".utf8))
+        #expect(!FileManager.default.fileExists(atPath: store.uploadURL(taskID: t.id, uploadID: r.id).path))
+        #expect(store.pendingUploads.isEmpty)
+    }
+
+    @Test("an upload given up, overrun, abandoned or overtaken by the start leaves nothing behind")
+    func piecesCleanedUp() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        // Given up (the client's remove).
+        let a = try store.beginUpload(to: t.id, name: "a", isImage: false, expected: 4, first: Data("ab".utf8))
+        try store.removeAttachment(taskID: t.id, attachmentID: a.id)
+        #expect(store.pendingUploads[a.id] == nil)
+        #expect(!FileManager.default.fileExists(atPath: store.uploadURL(taskID: t.id, uploadID: a.id).path))
+        // More than announced.
+        let b = try store.beginUpload(to: t.id, name: "b", isImage: false, expected: 3, first: Data("ab".utf8))
+        #expect(throws: TaskAttachmentError.sizeMismatch) {
+            try store.continueUpload(taskID: t.id, uploadID: b.id, data: Data("cd".utf8))
+        }
+        #expect(store.pendingUploads[b.id] == nil)
+        #expect(throws: TaskAttachmentError.sizeMismatch) {
+            try store.beginUpload(to: t.id, name: "c", isImage: false, expected: 1, first: Data("ab".utf8))
+        }
+        // Abandoned: expired after a while without a piece.
+        let now = Date()
+        let c = try store.beginUpload(to: t.id, name: "c", isImage: false, expected: 4, first: Data("ab".utf8), now: now)
+        store.expireUploads(now: now.addingTimeInterval(CodingTaskStore.uploadExpiry + 1))
+        #expect(store.pendingUploads[c.id] == nil)
+        #expect(!FileManager.default.fileExists(atPath: store.uploadURL(taskID: t.id, uploadID: c.id).path))
+        // The task started meanwhile: refused, dropped.
+        let d = try store.beginUpload(to: t.id, name: "d", isImage: false, expected: 4, first: Data("ab".utf8))
+        store.mutate(t.id) { $0.stage = .inProgress }
+        #expect(throws: TaskAttachmentError.started) {
+            try store.continueUpload(taskID: t.id, uploadID: d.id, data: Data("cd".utf8))
+        }
+        #expect(store.pendingUploads.isEmpty)
+        #expect(store.task(t.id)?.attachments == nil)
+        // A host restart forgot one under way: the next upload sweeps it.
+        store.mutate(t.id) { $0.stage = .backlog }
+        let e = try store.beginUpload(to: t.id, name: "e", isImage: false, expected: 4, first: Data("ab".utf8))
+        let stray = store.uploadURL(taskID: t.id, uploadID: UUID())
+        try Data("x".utf8).write(to: stray)
+        _ = try store.beginUpload(to: t.id, name: "f", isImage: false, expected: 4, first: Data("ab".utf8))
+        #expect(!FileManager.default.fileExists(atPath: stray.path))
+        #expect(FileManager.default.fileExists(atPath: store.uploadURL(taskID: t.id, uploadID: e.id).path))
+        // A whole file in one piece sweeps too.
+        let stray2 = store.uploadURL(taskID: t.id, uploadID: UUID())
+        try Data("x".utf8).write(to: stray2)
+        _ = try store.beginUpload(to: t.id, name: "g", isImage: false, expected: 1, first: Data("g".utf8))
+        #expect(!FileManager.default.fileExists(atPath: stray2.path))
+    }
+
+    @Test("over the control verbs: a first piece with its size answers pending, the last one attaches")
+    func piecesOverCommands() throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = backlogTask(store)
+        let first = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "name": "x.txt", "isImage": false, "size": 4, "data": Data("ab".utf8).base64EncodedString()]))
+        #expect(first["pending"] as? Bool == true)
+        #expect((first["attachments"] as? [[String: Any]])?.isEmpty == true)
+        let id = try #require((first["attachment"] as? [String: Any])?["id"] as? String)
+        let last = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "append": id, "data": Data("cd".utf8).base64EncodedString()]))
+        #expect(last["pending"] == nil)
+        #expect((last["attachments"] as? [[String: Any]])?.count == 1)
+        #expect(store.task(t.id)?.attachments?.first?.size == 4)
+        // Whole in one piece: attached at once. No size: as before.
+        let one = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "name": "y.txt", "size": 1, "data": Data("y".utf8).base64EncodedString()]))
+        #expect(one["pending"] == nil && (one["attachments"] as? [[String: Any]])?.count == 2)
+        let legacy = try #require(store.attachmentCommand(t.id, action: "attachments", body: [
+            "name": "z.txt", "data": Data("z".utf8).base64EncodedString()]))
+        #expect((legacy["attachments"] as? [[String: Any]])?.count == 3)
+    }
+
     @Test("add keeps the bytes on the host, the metadata on the task; remove deletes both")
     func addRemove() throws {
         let (store, dir) = makeStore()

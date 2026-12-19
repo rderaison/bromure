@@ -4569,3 +4569,4 @@
 "Not attached (a folder, unreadable, or over %@): %@" = "添付されませんでした（フォルダ、読み取り不可、または%@超）：%@";
 "Some files weren't attached" = "一部のファイルが添付されませんでした";
 "%d attached files" = "添付ファイル%d個";
+"The file didn't arrive as announced: more bytes than its size." = "ファイルが予告どおりに届きませんでした：サイズより多くのバイトがあります。";

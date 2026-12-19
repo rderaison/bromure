@@ -4603,3 +4603,4 @@
 "Not attached (a folder, unreadable, or over %@): %@" = "Not attached (a folder, unreadable, or over %@): %@";
 "Some files weren't attached" = "Some files weren't attached";
 "%d attached files" = "%d attached files";
+"The file didn't arrive as announced: more bytes than its size." = "The file didn't arrive as announced: more bytes than its size.";
