@@ -351,6 +351,13 @@ final class DelegationEngine {
     /// until the wake is known to have worked -- read then -- or failed --
     /// left unread, owed again.
     private var wakesInFlight: [UUID: (ids: Set<UUID>, at: Date)] = [:]
+    /// Sessions whose last wake was cut short -- the workspace came down
+    /// again with no error (Memory saver's shutdown, a stop) -- owed the
+    /// next one at once (`wakeRetryDue`). A refused or failed boot (a model
+    /// still downloading, a start that timed out: `lastError`) isn't: its
+    /// retry waits `renoticeAfter`, or the three tries went in a minute and
+    /// the message was never noticed again once the boot could work.
+    private var interruptedWakes: Set<UUID> = []
     /// Before this, a session not launching yet reads as the wake not having
     /// begun (an attached machine's mirror lags the resume), not as failed.
     var wakeGrace: TimeInterval = 30
@@ -370,6 +377,7 @@ final class DelegationEngine {
             if s.agentAlive == true, s.windowIndex != nil, !s.hasEnded {
                 store.markRead(Array(wake.ids))
                 wakesInFlight[sid] = nil
+                interruptedWakes.remove(sid)
             } else if now.timeIntervalSince(wake.at) >= wakeGrace,
                       s.lastError != nil || s.hasEnded || s.agentAlive == false
                         || delegate?.workspaceUp(s.profileID) == false {
@@ -381,6 +389,7 @@ final class DelegationEngine {
                 // and be woken again, its tries spent on a slow boot.
                 BACDebug.log("delegation", "wake of “\(s.title)” failed: \(s.lastError ?? "no agent") — its message stays unread")
                 wakesInFlight[sid] = nil
+                if s.lastError == nil { interruptedWakes.insert(sid) } else { interruptedWakes.remove(sid) }
             }
         }
     }
@@ -1911,6 +1920,7 @@ final class DelegationEngine {
             // (`settleWakes`); a failed wake leaves it unread, for a repeat
             // at `renoticeAfter` and the inbox.
             markNoticed(confirmed: false)
+            interruptedWakes.remove(sessionID)   // this wake is the retry
             BACDebug.log("delegation", "resuming “\(s.title)” with \(items.count) notice(s)")
             if let refused = resume(sessionID, message: line, quietly: true) {
                 BACDebug.log("delegation", "wake of “\(s.title)” refused: \(refused)")
@@ -2034,10 +2044,13 @@ final class DelegationEngine {
 
     /// A message a wake handed on, still unread, its session's workspace off
     /// again and no wake under way: woken for again now (see
-    /// `DelegationStore.owesNotice(wakeRetry:)`). A VM boots in well under a
-    /// second -- three minutes' wait was all delay.
+    /// `DelegationStore.owesNotice(wakeRetry:)`) -- when that wake was cut
+    /// short (`interruptedWakes`): a VM boots in well under a second, three
+    /// minutes' wait was all delay. A boot that was refused or failed keeps
+    /// the wait: tried again at once, it fails again the same way.
     private func wakeRetryDue(_ sessionID: UUID) -> Bool {
-        guard wakesInFlight[sessionID] == nil, let s = sessions.session(sessionID), !s.isLaunching else { return false }
+        guard interruptedWakes.contains(sessionID), wakesInFlight[sessionID] == nil,
+              let s = sessions.session(sessionID), !s.isLaunching else { return false }
         return workspaceAsleep(s)
     }
 
