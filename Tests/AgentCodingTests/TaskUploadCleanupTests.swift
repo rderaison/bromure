@@ -41,6 +41,57 @@ struct TaskUploadCleanupTests {
         #expect(again.task(a.id)?.attachments?.count == 1)
     }
 
+    /// Finding CWE-59, "Startup cleanup follows linked folders and deletes
+    /// unrelated .upload-* entries": the launch sweep listed and removed by
+    /// path, so a task folder that's a link took it into the link's target,
+    /// and any `.upload-*` there went -- directories recursively.
+    @Test("the finding: the sweep never goes through a link, and removes only staging files")
+    func sweepStaysHome() throws {
+        let fm = FileManager.default
+        let d = dir()
+        defer { try? fm.removeItem(at: d) }
+        let url = d.appendingPathComponent("tasks.json")
+        let store = CodingTaskStore(fileURL: url)
+        let t = CodingTask(title: "Waiting", profileID: UUID())
+        store.upsert(t)
+        try fm.createDirectory(at: store.attachmentsFolder(t.id), withIntermediateDirectories: true)
+
+        // Elsewhere: a folder with entries that look like staging.
+        let outside = d.appendingPathComponent("outside", isDirectory: true)
+        try fm.createDirectory(at: outside.appendingPathComponent(".upload-backup/keep", isDirectory: true),
+                               withIntermediateDirectories: true)
+        let outsideFile = outside.appendingPathComponent(".upload-" + UUID().uuidString)
+        try Data("theirs".utf8).write(to: outsideFile)
+        // A "task folder" that's a link to it.
+        let linked = store.attachmentsDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createSymbolicLink(at: linked, withDestinationURL: outside)
+
+        // In the real task folder: a stray staging file (goes), and what
+        // isn't one (stays): a directory, an odd name, a link.
+        let home = store.attachmentsFolder(t.id)
+        let stray = home.appendingPathComponent(".upload-" + UUID().uuidString)
+        try Data("stray".utf8).write(to: stray)
+        let dirNamed = home.appendingPathComponent(".upload-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dirNamed, withIntermediateDirectories: true)
+        let odd = home.appendingPathComponent(".upload-backup")
+        try Data("odd".utf8).write(to: odd)
+        let linkNamed = home.appendingPathComponent(".upload-" + UUID().uuidString)
+        try fm.createSymbolicLink(at: linkNamed, withDestinationURL: outsideFile)
+
+        _ = CodingTaskStore(fileURL: url)          // the launch sweep
+        #expect(!fm.fileExists(atPath: stray.path))
+        #expect(fm.fileExists(atPath: outsideFile.path))
+        #expect(fm.fileExists(atPath: outside.appendingPathComponent(".upload-backup/keep").path))
+        #expect(fm.fileExists(atPath: dirNamed.path))
+        #expect(fm.fileExists(atPath: odd.path))
+        #expect((try? fm.destinationOfSymbolicLink(atPath: linkNamed.path)) != nil)
+
+        // A task whose folder is the link: its own sweep doesn't follow it.
+        let linkedID = try #require(UUID(uuidString: linked.lastPathComponent))
+        store.sweepStrayUploads(linkedID)
+        #expect(fm.fileExists(atPath: outsideFile.path))
+    }
+
     @Test("an upload left idle expires by itself, without another upload")
     func idleExpires() async throws {
         let d = dir()

@@ -1216,20 +1216,60 @@ final class CodingTaskStore {
     /// whose upload was cut off may never see another upload: started,
     /// left in the Backlog), in the task's own before a new upload.
     func sweepStrayUploads() {
-        let dirs = (try? FileManager.default.contentsOfDirectory(atPath: attachmentsDirectory.path)) ?? []
-        for d in dirs { sweepStrayUploads(in: attachmentsDirectory.appendingPathComponent(d, isDirectory: true)) }
+        let pending = Set(pendingUploads.keys)
+        Self.sweepUploads(root: attachmentsDirectory.path, task: nil) { pending.contains($0) }
     }
 
     func sweepStrayUploads(_ taskID: UUID) {
-        sweepStrayUploads(in: attachmentsFolder(taskID))
+        let pending = Set(pendingUploads.keys)
+        Self.sweepUploads(root: attachmentsDirectory.path, task: taskID) { pending.contains($0) }
     }
 
-    private func sweepStrayUploads(in folder: URL) {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        for n in names where n.hasPrefix(".upload-") {
-            if let id = UUID(uuidString: String(n.dropFirst(".upload-".count))), pendingUploads[id] != nil { continue }
-            try? FileManager.default.removeItem(at: folder.appendingPathComponent(n))
+    /// Delete the `.upload-<uuid>` regular files in the task folders under
+    /// `root` (one task's, or every one named by a task id) that `keep`
+    /// doesn't claim. Opened without following a link -- the root's last
+    /// component, each task folder -- and deleted relative to the folder
+    /// opened: a folder there that's a link to elsewhere is passed over,
+    /// never swept through, and nothing but a staging file is removed (a
+    /// directory, a link, an odd name stays). By path, a linked task folder
+    /// led the sweep into its target, deleting its `.upload-*` entries,
+    /// directories recursively (Finding CWE-59, "Startup cleanup follows
+    /// linked folders and deletes unrelated .upload-* entries").
+    nonisolated static func sweepUploads(root: String, task: UUID?, keep: (UUID) -> Bool) {
+        let rfd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard rfd >= 0 else { return }
+        defer { close(rfd) }
+        let tasks = task.map { [$0.uuidString] }
+            ?? entries(rfd).filter { UUID(uuidString: $0)?.uuidString == $0 }
+        for name in tasks {
+            let dfd = openat(rfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard dfd >= 0 else { continue }
+            defer { close(dfd) }
+            for n in entries(dfd) where n.hasPrefix(".upload-") {
+                guard let id = UUID(uuidString: String(n.dropFirst(".upload-".count))),
+                      ".upload-" + id.uuidString == n, !keep(id) else { continue }
+                var st = stat()
+                guard fstatat(dfd, n, &st, AT_SYMLINK_NOFOLLOW) == 0,
+                      (st.st_mode & S_IFMT) == S_IFREG else { continue }
+                unlinkat(dfd, n, 0)
+            }
         }
+    }
+
+    /// The names in the directory open on `fd` (its own descriptor read,
+    /// `fd` left open).
+    private nonisolated static func entries(_ fd: Int32) -> [String] {
+        let copy = dup(fd)
+        guard copy >= 0, let dir = fdopendir(copy) else { if copy >= 0 { close(copy) }; return [] }
+        defer { closedir(dir) }
+        var out: [String] = []
+        while let e = readdir(dir) {
+            let name = withUnsafeBytes(of: e.pointee.d_name) { raw in
+                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            if name != ".", name != ".." { out.append(name) }
+        }
+        return out
     }
 
     /// Uploads with no piece for `uploadExpiry` are dropped.
