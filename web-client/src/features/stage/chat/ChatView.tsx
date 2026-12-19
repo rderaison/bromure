@@ -4,6 +4,7 @@
 // and the strip of messages that couldn't be typed.
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { resumeWithFiles as resumeFiles } from './resumeFiles';
 import { SF } from '../../../ui/icons';
 import { cx, Spinner } from '../../../ui/kit';
 import { useHostCtx } from '../../../app/hostContext';
@@ -428,24 +429,10 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
   // A paused session's composer takes files too: they go with the resume.
   const [notice, setNotice] = useState<string | null>(null);
   const [resuming, setResuming] = useState(false);
-  const resumeWithFiles = async (words: string, f: File[]) => {
-    setNotice(null);
-    setResuming(true);
-    setText(''); setFiles([]);
-    const attachments = await Promise.all(f.map(async x => ({ name: x.name, data: fileB64(new Uint8Array(await x.arrayBuffer())), isImage: x.type.startsWith('image/') })));
-    let r: any = null;
-    try { r = await host.request<any>('POST', `/agent-sessions/${encodeURIComponent(session.id)}/resume`, { message: words, attachments }, { timeoutMs: 150_000, allowError: true }); }
-    catch { r = null; }
-    setResuming(false);
-    host.refreshSoon();
-    if (r?.ok !== true || (typeof r.attachments === 'number' && r.attachments !== f.length)) {
-      setText(t => t ? words + '\n\n' + t : words); setFiles(x => [...f, ...x]);
-      setNotice('Not sent: the other machine didn\'t take it. Send again.');
-    } else if (r.attachments == null) {
-      setFiles(x => [...f, ...x]);
-      setNotice("The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them.");
-    }
-  };
+  const resumeWithFiles = (words: string, f: File[]) => resumeFiles(words, f, {
+    request: body => host.request<any>('POST', `/agent-sessions/${encodeURIComponent(session.id)}/resume`, body, { timeoutMs: 150_000, allowError: true }),
+    setText, setFiles, setNotice, setResuming, refreshSoon: () => host.refreshSoon(),
+  });
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!rows.length) return false;
     if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => (h + 1) % rows.length); return true; }
@@ -649,12 +636,6 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
       {parts === 'all' && composer}
     </div>
   );
-}
-
-function fileB64(bytes: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
 }
 
 const mb = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' KB';
