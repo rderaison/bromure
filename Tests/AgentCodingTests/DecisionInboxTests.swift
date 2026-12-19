@@ -155,6 +155,38 @@ struct DecisionInboxTests {
         #expect(m.needsYou.isEmpty)
     }
 
+    /// Finding: "Typed picker answers silently lose everything after 2,000
+    /// characters". The text key kept the first 2,000 and the picker still
+    /// submitted with Enter: a long answer lost its end while it read as sent.
+    @Test("the finding: an answer in words past the limit sends nothing, says why, and keeps the round")
+    func longWordsRefused() async {
+        let long = String(repeating: "word ", count: 500) + "and the last instruction"   // 2,524 characters
+        let nf = NumberFormatter(); nf.numberStyle = .decimal
+        let n = { (v: Int) in nf.string(from: NSNumber(value: v)) ?? "\(v)" }   // the locale's grouping
+        #expect(SwitchboardKeys.overLimit(long)?.contains(n(2524)) == true)
+        #expect(SwitchboardKeys.overLimit(String(repeating: "x", count: SwitchboardKeys.textLimit)) == nil)
+        let single = TranscriptQuestion(question: "a", header: "", multiSelect: false,
+                                        options: [.init(label: "x", description: "")])
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[]], texts: [long]).isEmpty)
+
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        h.transcripts[s.id] = [question()]
+        h.screens[s.id] = "☐ Pick\n\nWhich?\n\n❯ 1. A\n  2. B\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        #expect(await m.answer(id, picks: [[]], texts: [long]) == false)
+        #expect(h.answered.isEmpty)
+        #expect(m.errors[id]?.contains(n(SwitchboardKeys.textLimit)) == true)
+        #expect(m.needsYou.map(\.id) == [id])
+        // Shortened, it goes.
+        #expect(await m.answer(id, picks: [[]], texts: ["and the last instruction"]))
+        #expect(h.answered.count == 1)
+        #expect(m.errors[id] == nil)
+    }
+
     @Test("an approval is picked only while the same dialog is on screen")
     func approvalRevalidated() async {
         let h = FakeHost()
@@ -277,8 +309,10 @@ struct DecisionInboxTests {
         #expect(!SwitchboardKeys.answerKeyAllowed("Text:" + Data("a\u{7}b".utf8).base64EncodedString()))
         #expect(!SwitchboardKeys.answerKeyAllowed("Text:'; rm -rf /"))
         #expect(SwitchboardKeys.text("   ") == nil)
-        #expect(SwitchboardKeys.text(String(repeating: "x", count: 5000)).flatMap(SwitchboardKeys.textPayload)
+        // At the limit it's typed whole; past it, not at all (never cut).
+        #expect(SwitchboardKeys.text(String(repeating: "x", count: SwitchboardKeys.textLimit)).flatMap(SwitchboardKeys.textPayload)
             .flatMap { Data(base64Encoded: $0) }?.count == SwitchboardKeys.textLimit)
+        #expect(SwitchboardKeys.text(String(repeating: "x", count: 5000)) == nil)
         // Typed only while the picker is there; otherwise the whole answer fails.
         let cmd = PaneTypeGuard.answerKeysCommand(target: .index(2), keys: ["Down", k, "Enter"])
         #expect(cmd.contains("|| exit 1; tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '\(b64)' | base64 -d)\""))

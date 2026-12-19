@@ -449,7 +449,7 @@ struct TranscriptQuestionBatchCard: View {
         else { return false }
         // A multi-select may legitimately be submitted with nothing picked;
         // it counts as answered once visited or picked.
-        if other(i) != nil { return true }
+        if let t = other(i) { return SwitchboardKeys.overLimit(t) == nil }
         return q.multiSelect ? (picks[i] != nil) : !(picks[i] ?? []).isEmpty
     }
 
@@ -565,6 +565,14 @@ struct TranscriptQuestionBatchCard: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
                     .disabled(sending || sent)
+                // Over the limit: said here, and Submit waits (the words
+                // are kept, to shorten).
+                if let why = other(i).flatMap(SwitchboardKeys.overLimit) {
+                    Text(why)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if q.multiSelect && picks[tab] == nil {
                 Button(NSLocalizedString("None of these", comment: "question batch")) {
@@ -2639,7 +2647,10 @@ extension TranscriptQuestion {
     /// after the options). Others' pickers are answered by their options.
     static func takesWords(agent: String?) -> Bool { agent == "claude" }
 
+    /// No keys when an answer in words is over the limit: nothing sent
+    /// rather than its beginning (callers say why, `SwitchboardKeys.overLimit`).
     static func answerKeys(_ questions: [TranscriptQuestion], picks: [[Int]], texts: [String?] = []) -> [String] {
+        guard !texts.contains(where: { $0.map { SwitchboardKeys.overLimit($0) != nil } ?? false }) else { return [] }
         var keys: [String] = []
         for (i, q) in questions.enumerated() {
             let sel = (picks.indices.contains(i) ? picks[i] : []).sorted()
