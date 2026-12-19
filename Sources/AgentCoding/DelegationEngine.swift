@@ -371,7 +371,10 @@ final class DelegationEngine {
                 store.markRead(Array(wake.ids))
                 wakesInFlight[sid] = nil
             } else if now.timeIntervalSince(wake.at) >= wakeGrace,
-                      s.lastError != nil || s.hasEnded || s.agentAlive == false {
+                      s.lastError != nil || s.hasEnded || s.agentAlive == false || workspaceAsleep(s) {
+                // Off again (Memory saver shut it down before the agent
+                // took the message, a stop): failed now, not at
+                // `wakeGiveUp` -- the message is woken for again at once.
                 BACDebug.log("delegation", "wake of “\(s.title)” failed: \(s.lastError ?? "no agent") — its message stays unread")
                 wakesInFlight[sid] = nil
             }
@@ -1835,7 +1838,8 @@ final class DelegationEngine {
     /// read_inbox for the full text.
     private func deliverNotices(to sessionID: UUID) {
         let now = Date()
-        var items = store.unnoticed(for: sessionID, now: now, interrupts: DelegationNotice.interrupts)
+        var items = store.unnoticed(for: sessionID, now: now, interrupts: DelegationNotice.interrupts,
+                                    wakeRetry: wakeRetryDue(sessionID))
         // What remote hosts hold for a session of ours (as its parent),
         // once any files have landed here.
         var remote: [(RemoteDelegationLink, Delegation, DelegationMessage)] = []
@@ -1888,8 +1892,7 @@ final class DelegationEngine {
         // the Switchboard has it: Memory saver's rest (mirrored from an
         // attached machine too), or the host saying the workspace is down.
         // The host saying it's UP wins over a rest flag not cleared yet.
-        let up = delegate?.workspaceUp(s.profileID)
-        let asleep = up == false || (s.restingIdle == true && up != true)
+        let asleep = workspaceAsleep(s)
         if s.windowIndex == nil || s.hasEnded || s.agentAlive == false || asleep {
             // The agent is gone: a resume brings it back with the notice —
             // an ended delegate picks its work back up on a steer, a peer
@@ -1912,9 +1915,10 @@ final class DelegationEngine {
             let whole = items.filter { _, m in
                 DelegationNotice.carriesWhole(m) && remote.allSatisfy { $0.2.id != m.id }
             }.map { $0.1.id }
-            if !whole.isEmpty {
-                wakesInFlight[sessionID] = ((wakesInFlight[sessionID]?.ids ?? []).union(whole), now)
-            }
+            // Recorded even when it carries nothing whole: a wake under way
+            // keeps Memory saver off the workspace (`holdsWorkspaceAwake`)
+            // and is never doubled by a retry (`wakeRetryDue`).
+            wakesInFlight[sessionID] = ((wakesInFlight[sessionID]?.ids ?? []).union(whole), now)
             return
         }
         // Typed only into a tab the liveness probe has seen this agent in:
@@ -1999,14 +2003,62 @@ final class DelegationEngine {
     /// for a message still unread (see `DelegationStore.owesNotice`).
     private func recipientsOwed() -> Set<UUID> {
         var out: Set<UUID> = []
+        var retry: [UUID: Bool] = [:]
         let now = Date()
         for d in store.delegations {
-            for m in d.messages
-            where DelegationStore.owesNotice(m, in: d, interrupts: DelegationNotice.interrupts(m.kind, request: d.isRequest), now: now) {
-                out.insert(m.to == .parent ? d.parentSessionID : d.childSessionID)
+            for m in d.messages {
+                let to = m.to == .parent ? d.parentSessionID : d.childSessionID
+                if out.contains(to) { continue }
+                let wakeRetry = retry[to] ?? { let r = wakeRetryDue(to); retry[to] = r; return r }()
+                if DelegationStore.owesNotice(m, in: d, interrupts: DelegationNotice.interrupts(m.kind, request: d.isRequest),
+                                              now: now, wakeRetry: wakeRetry) {
+                    out.insert(to)
+                }
             }
         }
         return out
+    }
+
+    /// The session's workspace is off: shut down, suspended, put to rest by
+    /// Memory saver (mirrored from an attached machine too), or the host
+    /// saying it's down. The host saying it's UP wins over a rest flag not
+    /// cleared yet.
+    private func workspaceAsleep(_ s: AgentSession) -> Bool {
+        let up = delegate?.workspaceUp(s.profileID)
+        return up == false || (s.restingIdle == true && up != true)
+    }
+
+    /// A message a wake handed on, still unread, its session's workspace off
+    /// again and no wake under way: woken for again now (see
+    /// `DelegationStore.owesNotice(wakeRetry:)`). A VM boots in well under a
+    /// second -- three minutes' wait was all delay.
+    private func wakeRetryDue(_ sessionID: UUID) -> Bool {
+        guard wakesInFlight[sessionID] == nil, let s = sessions.session(sessionID), !s.isLaunching else { return false }
+        return workspaceAsleep(s)
+    }
+
+    /// A session in workspace `profileID` is owed a message -- one not yet
+    /// typed or handed to a wake, or a wake under way -- so Memory saver
+    /// leaves the workspace up: it was shutting down a workspace woken for a
+    /// message before its agent had taken it, and the message waited for
+    /// the next wake. Bounded by `wakeGiveUp`: a message that can't get
+    /// through doesn't keep a workspace up for good.
+    func holdsWorkspaceAwake(_ profileID: UUID, now: Date = Date()) -> Bool {
+        let here = Set(sessions.sessions.filter { $0.profileID == profileID }.map(\.id))
+        guard !here.isEmpty else { return false }
+        for (sid, wake) in wakesInFlight where here.contains(sid) && now.timeIntervalSince(wake.at) < Self.wakeGiveUp {
+            return true
+        }
+        for d in store.delegations {
+            for m in d.messages where m.noticedAt == nil {
+                let to = m.to == .parent ? d.parentSessionID : d.childSessionID
+                guard here.contains(to), now.timeIntervalSince(m.at) < Self.wakeGiveUp,
+                      DelegationStore.owesNotice(m, in: d, interrupts: DelegationNotice.interrupts(m.kind, request: d.isRequest),
+                                                 now: now) else { continue }
+                return true
+            }
+        }
+        return false
     }
 
     /// Every few seconds: type what a busy prompt couldn't take, look after

@@ -191,6 +191,7 @@ final class LinuxMemorySaver {
             remoteViewer: RemoteViewers.shared.watching(v.id, within: MemorySaver.remoteViewerFresh),
             terminalAttached: TerminalAttaches.shared.count(v.id.uuidString) > 0,
             sessionLaunching: sessions.contains { $0.profileID == v.id && $0.isLaunching },
+            messageOwed: SessionStores.shared?.delegationEngine?.holdsWorkspaceAwake(v.id) ?? false,
             switchboardHere: MemorySaver.runsSwitchboard(v.id, in: sessions),
             agentStatuses: LinuxSessionHost.shared?.liveAgentStatuses(v.id) ?? [],
             runningContainers: v.runningContainers)
