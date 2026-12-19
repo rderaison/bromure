@@ -159,6 +159,8 @@ describe('the rules', () => {
     expect(base64(new Uint8Array([104, 105]))).toBe('aGk=');
     expect(formatSize(512)).toBe('512 bytes');
     expect(formatSize(12345)).toBe('12 KB');
-    expect(formatSize(6 * 1024 * 1024)).toBe('6.0 MB');
+    expect(formatSize(6 * 1024 * 1024)).toBe('6.3 MB');
+    expect(formatSize(482_133)).toBe('482 KB');
+    expect(formatSize(1_204)).toBe('1 KB');
   });
 });

@@ -159,10 +159,11 @@ export function removeAttachment(request: Request, taskID: string, attachmentID:
   return request('POST', `/tasks/${seg(taskID)}/attachments/${seg(attachmentID)}/remove`, {});
 }
 
+/** ByteCountFormatter (.file) as the Mac shows it: decimal units, KB whole,
+ *  MB to one decimal, GB to two. */
 export function formatSize(n: number) {
-  if (n < 1024) return `${n} bytes`;
-  const units = ['KB', 'MB', 'GB'];
-  let v = n / 1024, i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+  if (n < 1000) return `${n} bytes`;
+  if (n < 1e6) return `${Math.round(n / 1e3)} KB`;
+  if (n < 1e9) return `${(n / 1e6).toFixed(1)} MB`;
+  return `${(n / 1e9).toFixed(2)} GB`;
 }
