@@ -92,5 +92,9 @@ struct ReadOnlyFoldersTests {
         #expect(!ac.contains("old.folderPaths != new.folderPaths"))
         let fc = try Self.src("Sources/AgentCoding/FatClientController.swift")
         #expect(!fc.contains("old.folderPaths != new.folderPaths"))
+        // The API's upsert (shared with Linux) refuses a folder change while suspended.
+        let edits = try Self.src("Sources/AgentCoding/ProfileEdits.swift")
+        #expect(edits.contains("existing.folderShareSignature != incoming.folderShareSignature"))
+        #expect(!edits.contains("existing.folderPaths != incoming.folderPaths"))
     }
 }
