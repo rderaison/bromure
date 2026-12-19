@@ -5,7 +5,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, Sheet, Spinner, cx } from '../../../ui/kit';
-import { isAgentSignInURL, parseCallbackPaste, deliverCallback } from './signIn';
+import { isAgentSignInURL, parseCallbackPaste, deliverCallback, registrationEnd, MISSED_REGISTRATION_END, REGISTRATION_WAIT_MS } from './signIn';
 import { canListenLoopback, startCallbackTunnel } from './callbackTunnel';
 import { openExternal } from '../../../platform';
 import { useRemote } from '../../../app/store';
@@ -210,16 +210,23 @@ export function useSignIn(ctx: EditorCtxValue) {
   const [page, setPage] = useState<{ url?: string; refused?: boolean; callback?: { vmIP: string; port: number }; listening?: boolean; listenError?: string }>({});
   const pending = useRemote(host, s => s.pendingRegistration);
   const ended = useRemote(host, s => s.registrationsEnded);
+  const endedOne = useRemote(host, s => s.registrationEnded);
+  // The run was seen in flight: gone from /state without an end means over.
+  const seenPending = useRef(false);
   const stopTunnel = () => { tunnel.current?.stop(); tunnel.current = null; };
   useEffect(() => () => stopTunnel(), []);
   useEffect(() => {
     const p = pending as any;
     if (!run || !p || p.id !== run.id) return;
+    seenPending.current = true;
     const next: Partial<typeof page> = {};
     if (p.url && !opened.current.has(p.url)) {
       opened.current.add(p.url);
       if (isAgentSignInURL(p.url, run.provider)) { next.url = p.url; openExternal(p.url); }
       else next.refused = true;            // never opened: not that agent's sign-in page
+      // The progress sheet may have been hidden: the page's own step (the
+      // address to paste back here) needs the sheet again.
+      setHidden(false);
     }
     const refused = next.refused ?? page.refused;
     const port = Number(p.callbackPort) || 0;
@@ -238,14 +245,23 @@ export function useSignIn(ctx: EditorCtxValue) {
     }
     setPage(x => ({ ...x, ...next }));
   }, [pending, run]); // eslint-disable-line react-hooks/exhaustive-deps
-  const finishRun = () => { stopTunnel(); setRun(null); setPage({}); opened.current.clear(); };
+  const finishRun = () => { stopTunnel(); setRun(null); setPage({}); opened.current.clear(); seenPending.current = false; };
+  // A run that ends without its credential says why (the host's reason), as
+  // the Mac's "Register with %@" warning sheet does.
+  const failed = (r: RunInfo, message?: string) =>
+    setAsk({ title: `Register with ${r.name}`, message: message || MISSED_REGISTRATION_END, ok: 'OK', cancel: '' });
   useEffect(() => {
     if (!run) return;
-    const e = ((ended as any[]) ?? []).find(x => x?.id === run.id);
+    const e = registrationEnd(run.id, { pendingRegistration: pending, registrationsEnded: ended, registrationEnded: endedOne }, seenPending.current);
     if (!e) return;
     finishRun();
-    if (!e.success) setAsk({ title: 'Register', message: e.message || 'The sign-in didn’t complete. You can try again.', ok: 'OK', cancel: '' });
-  }, [ended, run]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!e.success) failed(run, e.message);
+  }, [ended, endedOne, pending, run]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!run) return;
+    const t = setTimeout(() => { finishRun(); failed(run); }, REGISTRATION_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [run]); // eslint-disable-line react-hooks/exhaustive-deps
   // Sign-ins from a workspace not created yet go to the host's shared store.
   const profileId = mode === 'workspace' ? workspaceID : undefined;
   const register = (p: Provider) => {
@@ -257,8 +273,8 @@ export function useSignIn(ctx: EditorCtxValue) {
       onOK: async () => {
         try {
           const r = await host.request<any>('POST', '/subscriptions/register', { provider: REGISTER_NAME[p], ...(profileId ? { profileId } : {}) }, { allowError: true });
-          if (r?.registration) { opened.current.clear(); setPage({}); setHidden(false); setRun({ id: r.registration, provider: REGISTER_NAME[p]!, name }); }
-          else setAsk({ title: `Register with ${name}`, message: r?.error || 'The sign-in didn’t complete. You can try again.', ok: 'OK', cancel: '' });
+          if (r?.registration) { opened.current.clear(); seenPending.current = false; setPage({}); setHidden(false); setRun({ id: r.registration, provider: REGISTER_NAME[p]!, name }); }
+          else setAsk({ title: `Register with ${name}`, message: r?.error || MISSED_REGISTRATION_END, ok: 'OK', cancel: '' });
           host.refreshSoon();
         } catch (e: any) { setAsk({ title: `Register with ${name}`, message: String(e?.message ?? e), ok: 'OK', cancel: '' }); }
       },
@@ -274,6 +290,7 @@ export function useSignIn(ctx: EditorCtxValue) {
     onOK: () => host.send('POST', '/subscriptions/forget', { provider: SUB_KEY[p], ...(profileId ? { profileId } : {}) }),
   });
   const sheet = ask ? <AskSheet ask={ask} done={() => setAsk(null)} />
+    : run && !hidden && !page.url && !page.refused ? <SignInProgressSheet name={run.name} hostName={hostName} onHide={() => setHidden(true)} />
     : run && !hidden ? <SignInSheet run={run} page={page} hostName={hostName} onCancel={cancelRun} onHide={() => setHidden(true)}
                          deliver={async path => {
                            const cb = page.callback!;
@@ -285,6 +302,23 @@ export function useSignIn(ctx: EditorCtxValue) {
 }
 
 interface RunInfo { id: string; provider: string; name: string }
+
+/** "Signing in to %@…" while the host boots its sign-in machine and the page
+ *  isn't there yet (RemoteSignInProgressView): a VStack(spacing 14) padded
+ *  20 in a 380-wide sheet. Hide only hides it; the sign-in goes on. */
+export function SignInProgressSheet({ name, hostName, onHide }: { name: string; hostName: string; onHide: () => void }) {
+  return (
+    <Sheet width={380} onClose={onHide}>
+      <div className="mdl-signin">
+        <div className="mdl-signin-head"><Spinner size={16} /><span className="mdl-signin-title">Signing in to {name}…</span></div>
+        <div className="mdl-signin-body">
+          Starting a private sign-in machine on {hostName}. The sign-in page opens in your browser when it's ready, usually within a minute.
+        </div>
+        <div className="mdl-signin-buttons"><Button onClick={onHide}>Hide</Button></div>
+      </div>
+    </Sheet>
+  );
+}
 
 /** The in-flight sign-in: open the page again, and — when the browser can't
  *  reach the callback on this computer (always, in a web page) — paste the
