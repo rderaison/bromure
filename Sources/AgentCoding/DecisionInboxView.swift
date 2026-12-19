@@ -410,7 +410,11 @@ private struct DecisionRow: View {
     }
 
     private var senderLine: String {
-        decision.workspace.isEmpty ? decision.sender : decision.sender + " · " + decision.workspace
+        // "@nick · Grok · workspace": the agent too when the session goes by a nickname.
+        var parts = [decision.sender]
+        if decision.nickname?.isEmpty == false, let tool = decision.tool { parts.append(tool.displayName) }
+        if !decision.workspace.isEmpty { parts.append(decision.workspace) }
+        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder

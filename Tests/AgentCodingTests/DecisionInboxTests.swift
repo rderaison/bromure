@@ -564,4 +564,17 @@ struct DecisionInboxTests {
         #expect(await memo.items(id, raw, agent: "claude").count == 2)
         #expect(await memo.parses == 5)   // the first id was dropped: parsed again
     }
+
+    @Test("a message names its session by its @nickname when it has one")
+    func nicknameAsSender() {
+        let h = FakeHost()
+        h.add("Code reviewer", .idle, unread: true) { $0.nickname = "stickler" }
+        h.add("plain", .idle, unread: true)
+        let m = model(h)
+        m.refresh()
+        let byTitle = Dictionary(uniqueKeysWithValues: m.needsYou.map { ($0.subject, $0) })
+        #expect(byTitle["Code reviewer"]?.sender == "@stickler")
+        #expect(byTitle["plain"]?.nickname == nil)
+        #expect(byTitle["plain"]?.sender == Profile.Tool.claude.displayName)
+    }
 }

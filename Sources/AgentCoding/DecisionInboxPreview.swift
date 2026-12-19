@@ -115,6 +115,7 @@ enum DecisionInboxPreview {
         guard !empty else { return (h, ids) }
 
         let q = session("Payment webhook retries", .claude, api, .needsYou, ago: 120, unread: true)
+        h.sessions[h.sessions.count - 1].nickname = "payments"
         ids.question = q.id
         h.transcripts[q.id] = [
             user("The Stripe webhook drops events when our DB is slow. Make it resilient.", ago: 1800),

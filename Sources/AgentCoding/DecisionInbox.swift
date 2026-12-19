@@ -87,6 +87,8 @@ struct Decision: Identifiable, Equatable {
     var preview: String
     /// Who's asking (nil: Bromure itself).
     var tool: Profile.Tool?
+    /// The session's @nickname, when it has one.
+    var nickname: String?
     var workspace: String
     var at: Date
     /// Not opened since it came in.
@@ -107,7 +109,9 @@ struct Decision: Identifiable, Equatable {
     /// detail's own content, which the signature carries.
     var readKey: String = ""
 
+    /// "@nick" when the session has one, else its agent.
     var sender: String {
+        if let nickname, !nickname.isEmpty { return "@" + nickname }
         if let tool { return tool.displayName }
         return kind == .taskAsk ? NSLocalizedString("Task board", comment: "inbox sender") : "Bromure"
     }
@@ -403,6 +407,13 @@ final class DecisionInboxModel {
         finished.removeAll { resolvedIDs.contains($0.id) }
         finished.sort { $0.at > $1.at }
         finished = resolved.map { var d = $0.decision; d.at = $0.at; d.unread = false; return d } + finished
+        // Its session's @nickname, by whom the user knows it.
+        let nicks = Dictionary(host.inboxSessions.compactMap { s in s.nickname.map { (s.id, $0) } },
+                               uniquingKeysWith: { a, _ in a })
+        func named(_ l: [Decision]) -> [Decision] {
+            l.map { d in var d = d; d.nickname = d.sessionID.flatMap { nicks[$0] }; return d }
+        }
+        needs = named(needs); working = named(working); finished = named(finished)
         if needs != needsYou { needsYou = needs }
         if working != inProgress { inProgress = working }
         if finished != done { done = finished }
