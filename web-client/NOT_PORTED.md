@@ -456,3 +456,15 @@ New workspace via `POST /profiles` (drafted from the host's template).
 - **"Save for Investigation"** on the compromise alert is on the Mac's own
   panel only (a local folder picker); the web gets the server's three
   buttons.
+
+## Decisions inbox (changes since agentic-coding-v5.4.0)
+
+- **Animations**: SwiftUI springs (reader slide-in, row insert/remove,
+  matched-geometry tab underline, numeric count transitions) are CSS
+  stand-ins with the same durations; rows animate in but not out.
+- **Read state** (`decisionInbox.dismissed` / `decisionInbox.seen`) is kept
+  per server in this client's local storage, as the Mac's fat client keeps it
+  in its own UserDefaults: another client of the same server has its own.
+- **Materials**: `.regularMaterial` under the action bar and composer is a
+  translucent fill with a backdrop blur.
+- **The compact sidebar rail** has no Inbox button, as on the Mac.
