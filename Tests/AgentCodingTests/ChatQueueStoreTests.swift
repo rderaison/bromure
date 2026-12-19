@@ -374,7 +374,7 @@ struct ChatTypingTargetTests {
         #expect(!keys.contains("bromure:2"))
         let answer = PaneTypeGuard.answerKeysCommand(target: t, keys: ["1", "Right", "Enter", "; rm -rf /"])
         #expect(answer.hasPrefix(PaneTypeGuard.prelude(t)))
-        #expect(answer.contains("{ _bg || exit 1; \(PaneTypeGuard.pickerVisibleInTarget) && tmux send-keys -t \"$_bt\" -l 1; true; }"))
+        #expect(answer.contains("{ _bg || exit 1; \(PaneTypeGuard.pickerVisibleInTarget) && tmux send-keys -t \"$_bt\" -l 1 && _dg=1; true; }"))
         #expect(answer.contains("{ _bg || exit 1; tmux send-keys -t \"$_bt\" Enter; }"))
         #expect(!answer.contains("rm -rf"))
         #expect(PaneTypeGuard.answerKeysCommand(target: t, keys: ["; rm -rf /"]).isEmpty)

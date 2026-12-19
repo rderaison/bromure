@@ -2855,11 +2855,16 @@ enum PaneTypeGuard {
             let isDigit = k.count == 1 && k.first!.isNumber
             guard isDigit || named.contains(k) else { return nil }
             let send = "tmux send-keys -t \"$_bt\" \(isDigit ? "-l " : "")\(k)"
-            return isDigit ? "{ _bg || exit 1; \(pickerVisibleInTarget) && \(send); true; }"
+            return isDigit ? "{ _bg || exit 1; \(pickerVisibleInTarget) && \(send) && _dg=1; true; }"
                            : "{ _bg || exit 1; \(send); }"
         }
         guard !steps.isEmpty else { return "" }
-        return prelude(target) + steps.joined(separator: "; sleep 1; ")
+        // A late digit, after an instant commit closed the picker, is let go;
+        // but an answer none of whose digits went in (a lone single-select's
+        // only key, with no picker on screen) failed -- not answered.
+        let digits = keys.contains { $0.count == 1 && $0.first!.isNumber }
+        return prelude(target) + "_dg=; " + steps.joined(separator: "; sleep 1; ")
+            + (digits ? "; [ -n \"$_dg\" ]" : "")
     }
 }
 

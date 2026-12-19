@@ -17,6 +17,21 @@ struct GuardedTypeTests {
     }
 
     @discardableResult
+    private static func status(_ command: String, env: [String: String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", command]
+        var e = ProcessInfo.processInfo.environment
+        e.removeValue(forKey: "TMUX")
+        for (k, v) in env { e[k] = v }
+        p.environment = e
+        p.standardOutput = Pipe()
+        p.standardError = Pipe()
+        try? p.run()
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+
     private static func sh(_ command: String, env: [String: String]) -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -94,8 +109,16 @@ struct GuardedTypeTests {
 
         // K2's own id and name: the digit goes in.
         let right = PaneTarget.chat(window: 1, windowID: id1, display: "K2", worktree: nil)
-        let ok = Self.sh(PaneTypeGuard.answerKeysCommand(target: right, keys: ["2"]), env: env)
-        #expect(!ok.contains(PaneTypeGuard.refusedMarker))
+        // With no picker on screen, an answer whose only key is a digit
+        // (a single-select's) sends nothing and fails -- not "answered".
+        Self.sh("tmux new-window -t bromure:2 \"bash -c 'printf no-picker; exec -a claude cat'\" "
+                + "&& tmux set-option -w -t bromure:2 @display K3", env: env)
+        Thread.sleep(forTimeInterval: 0.5)
+        let id2 = Self.sh("tmux display-message -p -t bromure:2 '#{window_id}'", env: env)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let bare = PaneTarget.chat(window: 2, windowID: id2, display: "K3", worktree: nil)
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: bare, keys: ["2"]), env: env) != 0)
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: right, keys: ["2"]), env: env) == 0)
         Thread.sleep(forTimeInterval: 0.3)
         #expect(Self.sh("tmux capture-pane -p -t bromure:1", env: env).components(separatedBy: "\n")
             .contains { $0.trimmingCharacters(in: .whitespaces) == "2" })
