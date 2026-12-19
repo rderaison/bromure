@@ -214,6 +214,62 @@ struct DelegationWakeTests {
         #expect(unread(s, d) == 1)
     }
 
+    // Finding: "Temporary boot refusals exhaust delegation retries before a
+    // model finishes downloading". Every failed wake was retried at once:
+    // a boot refused while a required model downloads failed each try the
+    // same way, all three spent in about a minute, and once the download
+    // finished nothing woke the session for the message again.
+
+    /// What a refused boot leaves: its launch over, an error, the workspace off.
+    private func bootRefused(_ s: Setup) {
+        s.host.up[s.peer.profileID] = false
+        s.sessions.mutate(s.peer.id) {
+            $0.launchingSince = nil; $0.restingIdle = true; $0.agentAlive = nil
+            $0.lastError = "The workspace did not start in time"
+        }
+    }
+
+    @Test("the finding: a refused boot is retried after renoticeAfter, not at once; the retry then works")
+    func refusedBootKeepsBackoff() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        #expect(noticeCount(s, d) == 1)
+        // The model is still downloading: the boot is refused.
+        bootRefused(s)
+        for _ in 0..<5 { s.engine.tick() }
+        #expect(noticeCount(s, d) == 1, "no try spent while the boot can't work")
+        #expect(s.sessions.session(s.peer.id)?.isLaunching == false)
+        #expect(unread(s, d) == 1)
+        // The download finishes before the normal first retry comes due;
+        // at renoticeAfter the message wakes the session, and this works.
+        s.store.mutate(d.id) { dd in
+            for i in dd.messages.indices { dd.messages[i].noticedAt = Date().addingTimeInterval(-DelegationStore.renoticeAfter - 1) }
+        }
+        s.engine.tick()
+        #expect(noticeCount(s, d) == 2)
+        #expect(s.sessions.session(s.peer.id)?.isLaunching == true)
+        s.host.up[s.peer.profileID] = true
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil; $0.restingIdle = nil; $0.lastError = nil; $0.agentAlive = true }
+        s.engine.tick()
+        #expect(unread(s, d) == 0)
+    }
+
+    @Test("after a cut-short wake's retry is refused, the next waits renoticeAfter")
+    func interruptedThenRefused() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        shutDownByMemorySaver(s)
+        s.engine.tick()   // cut short: retried at once
+        #expect(noticeCount(s, d) == 2)
+        bootRefused(s)
+        for _ in 0..<5 { s.engine.tick() }
+        #expect(noticeCount(s, d) == 2)
+    }
+
     @Test("a wake under way is not doubled while the workspace boots")
     func wakeNotDoubled() async throws {
         let s = setup(rest: true, peerUp: nil)
