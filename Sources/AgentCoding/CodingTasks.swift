@@ -930,6 +930,9 @@ final class CodingTaskStore {
                 .appendingPathComponent("tasks.json")
         }
         load()
+        // Uploads under way when the host last stopped are gone with it;
+        // their staged bytes go too, whatever happens to their tasks next.
+        sweepStrayUploads()
     }
 
     func task(_ id: UUID) -> CodingTask? {
@@ -1064,6 +1067,13 @@ final class CodingTaskStore {
     @ObservationIgnored private(set) var pendingUploads: [UUID: PendingUpload] = [:]
     /// How long an upload may sit without a piece before it's dropped.
     nonisolated static let uploadExpiry: TimeInterval = 30 * 60
+    /// `uploadExpiry`, shortened by tests.
+    @ObservationIgnored var uploadIdleLimit: TimeInterval = CodingTaskStore.uploadExpiry
+    /// Drops uploads gone idle while any are under way -- expiry used to
+    /// run only on the next upload's traffic, so an abandoned one with none
+    /// after it kept its bytes on disk (Finding CWE-459, "Abandoned task
+    /// uploads can remain on disk indefinitely after host restart").
+    @ObservationIgnored private var expiryWatch: Task<Void, Never>?
 
     func uploadURL(taskID: UUID, uploadID: UUID) -> URL {
         attachmentsFolder(taskID).appendingPathComponent(".upload-" + uploadID.uuidString)
@@ -1095,6 +1105,7 @@ final class CodingTaskStore {
         pendingUploads[id] = PendingUpload(taskID: taskID, name: TaskAttachment.sanitizedName(name),
                                            isImage: isImage, expected: expected,
                                            received: first.count, touchedAt: now)
+        watchUploadExpiry()
         return (id, nil)
     }
 
@@ -1162,10 +1173,20 @@ final class CodingTaskStore {
         return true
     }
 
-    /// `.upload-*` files in the task's folder no upload owns (a host
-    /// restart forgets the uploads under way): deleted.
+    /// `.upload-*` files no upload owns (a host restart forgets the uploads
+    /// under way): deleted -- in every task's folder at launch (a task
+    /// whose upload was cut off may never see another upload: started,
+    /// left in the Backlog), in the task's own before a new upload.
+    func sweepStrayUploads() {
+        let dirs = (try? FileManager.default.contentsOfDirectory(atPath: attachmentsDirectory.path)) ?? []
+        for d in dirs { sweepStrayUploads(in: attachmentsDirectory.appendingPathComponent(d, isDirectory: true)) }
+    }
+
     func sweepStrayUploads(_ taskID: UUID) {
-        let folder = attachmentsFolder(taskID)
+        sweepStrayUploads(in: attachmentsFolder(taskID))
+    }
+
+    private func sweepStrayUploads(in folder: URL) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         for n in names where n.hasPrefix(".upload-") {
             if let id = UUID(uuidString: String(n.dropFirst(".upload-".count))), pendingUploads[id] != nil { continue }
@@ -1175,9 +1196,29 @@ final class CodingTaskStore {
 
     /// Uploads with no piece for `uploadExpiry` are dropped.
     func expireUploads(now: Date = Date()) {
-        for (id, u) in pendingUploads where now.timeIntervalSince(u.touchedAt) > Self.uploadExpiry {
+        for (id, u) in pendingUploads where now.timeIntervalSince(u.touchedAt) > uploadIdleLimit {
             cancelUpload(id)
         }
+    }
+
+    /// While uploads are under way, wake when the stalest would expire and
+    /// drop what has: no other traffic needed. Ends when none are left.
+    private func watchUploadExpiry() {
+        guard expiryWatch == nil else { return }
+        expiryWatch = Task { @MainActor [weak self] in
+            while let next = self?.nextUploadExpiry() {
+                let wait = next.timeIntervalSinceNow
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                guard !Task.isCancelled, let store = self else { return }
+                store.expireUploads()
+            }
+            self?.expiryWatch = nil
+        }
+    }
+
+    /// When the stalest upload under way expires; nil when there are none.
+    private func nextUploadExpiry() -> Date? {
+        pendingUploads.values.map(\.touchedAt).min()?.addingTimeInterval(uploadIdleLimit + 0.01)
     }
 
     /// Take an attachment off a task that hasn't started (its file deleted).
