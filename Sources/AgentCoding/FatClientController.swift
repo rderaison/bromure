@@ -2412,12 +2412,15 @@ final class RemoteHostController {
         // The server may read the live file in a guest that is still waking
         // (its own exec bound is 20 s) and ships the whole conversation:
         // well past the 12 s default a control call gets.
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path, recvTimeoutSeconds: 60)
+        // Decoded there too: tens of MB of base64 in a bridged string (read
+        // a character at a time) held the main thread for seconds.
+        let decoded = await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path, recvTimeoutSeconds: 60),
+                  resp.status == 200,
+                  let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["transcript"] as? String, !b64.isEmpty,
-              let data = Data(base64Encoded: b64) else { return nil }
+        guard let data = decoded else { return nil }
         rememberTranscript(id, data)
         return data
     }
@@ -2814,12 +2817,13 @@ final class RemoteHostController {
     func fetchTraceBody(id: UUID, kind: TraceStore.BodyKind) async -> Data? {
         let host = self.host
         let path = "/trace/body?id=\(id.uuidString)&kind=\(kind.rawValue)"
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path)
+        // Decoded off the main thread (see fetchSessionTranscript).
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path),
+                  resp.status == 200,
+                  let b64 = resp.json["body"] as? String, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["body"] as? String, !b64.isEmpty else { return nil }
-        return Data(base64Encoded: b64)
     }
 #endif
 
@@ -3474,12 +3478,13 @@ final class RemoteHostController {
     func fetchRunTranscript(_ id: UUID) async -> Data? {
         let host = self.host
         let path = "/automation-runs/\(ControlClient.encodeSegment(id.uuidString))/transcript"
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path)
+        // Decoded off the main thread (see fetchSessionTranscript).
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path),
+                  resp.status == 200,
+                  let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
-        return Data(base64Encoded: b64)
     }
 
     /// Fetch a coding task's transcript from the host, over the tunnel. The
@@ -3488,20 +3493,23 @@ final class RemoteHostController {
     func fetchTaskTranscript(_ id: UUID) async -> Data? {
         let host = self.host
         let path = "/tasks/\(ControlClient.encodeSegment(id.uuidString))/transcript"
-        let result = await Task.detached(priority: .userInitiated) {
-            Result { try RemoteTransport.bulkClient(for: host).request("GET", path) }
-        }.value
-        switch result {
-        case .failure(let error):
-            FatClientLog.log("task transcript \(id.uuidString.prefix(8)): request failed — \(error)")
-            return nil
-        case .success(let resp):
+        // Decoded off the main thread (see fetchSessionTranscript).
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            let resp: (status: Int, json: [String: Any])
+            do {
+                let r = try RemoteTransport.bulkClient(for: host).request("GET", path)
+                resp = (r.status, r.json)
+            } catch {
+                FatClientLog.log("task transcript \(id.uuidString.prefix(8)): request failed — \(error)")
+                return nil
+            }
             let b64 = resp.json["transcript"] as? String ?? ""
+            // utf16: a bridged string's length without walking it.
             FatClientLog.log("task transcript \(id.uuidString.prefix(8)): status=\(resp.status) "
-                + "b64=\(b64.count) error=\(resp.json["error"] as? String ?? "-")")
+                + "b64=\(b64.utf16.count) error=\(resp.json["error"] as? String ?? "-")")
             guard resp.status == 200, !b64.isEmpty else { return nil }
             return Data(base64Encoded: b64)
-        }
+        }.value
     }
 
     func upsertAutomation(_ automation: ScheduledAutomation) {
@@ -6298,13 +6306,14 @@ final class RemoteHostWindow: NSWindow {
                 guard let self else { return nil }
                 let host = self.controller.host
                 let path = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/transcript"
-                let resp = try? await Task.detached(priority: .userInitiated) {
-                    try RemoteTransport.bulkClient(for: host).request("GET", path)
+                // Decoded off the main thread (see fetchSessionTranscript).
+                return await Task.detached(priority: .userInitiated) { () -> String? in
+                    guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path),
+                          resp.status == 200,
+                          let b64 = resp.json["transcript"] as? String,
+                          let data = Data(base64Encoded: b64) else { return nil }
+                    return String(decoding: data, as: UTF8.self)
                 }.value
-                guard let resp, resp.status == 200,
-                      let b64 = resp.json["transcript"] as? String,
-                      let data = Data(base64Encoded: b64) else { return nil }
-                return String(decoding: data, as: UTF8.self)
             },
             workspaceName: { [weak self] id in
                 self?.controller.profile(for: id)?.name ?? ""
