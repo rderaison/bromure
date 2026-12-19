@@ -43,7 +43,7 @@ public final class PolicySteering: @unchecked Sendable {
     /// At most this many notes per tab a minute: a loop probing paths gets
     /// told a few times, not drowned.
     static let burst = 5
-    static let notePrefix = "[Bromure policy]"
+    static let notePrefix = DelegationNotice.policyPrefix
     /// An agent process's own connection (no tool in it) counts as its
     /// background traffic when it made no tool call for this long.
     static let toolQuiet: TimeInterval = 30

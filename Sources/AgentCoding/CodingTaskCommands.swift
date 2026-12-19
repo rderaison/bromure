@@ -77,8 +77,7 @@ extension CodingTaskEngine {
             let enc2 = path.replacingOccurrences(of: ".", with: "-")
                 .replacingOccurrences(of: "/", with: "-")
             let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "if [ -n \"$(find \(pq) -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then tr -d '\\n' < \(pq); fi; "
+            cmd += pendingQuestionDump(pq, since: since, framed: false) + "; "
         }
         cmd += "echo; "
         let py = transcriptReaderPython
@@ -177,7 +176,7 @@ extension CodingTaskEngine {
     nonisolated static func planTranscriptCommand(guestCwd: String, since: Int,
                                                   agent: String? = nil,
                                                   pinnedWindow: Int? = nil,
-                                                  pin: TranscriptPin) -> String? {
+                                                  pin: TranscriptPin = TranscriptPin()) -> String? {
         guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
         else { return nil }
         var cmd = transcriptLocatePrefix(path: path, since: since, agent: agent,
@@ -198,10 +197,28 @@ extension CodingTaskEngine {
             let enc2 = path.replacingOccurrences(of: ".", with: "-")
                 .replacingOccurrences(of: "/", with: "-")
             let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "if [ -n \"$(find \(pq) -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then echo; tr -d '\\n' < \(pq); echo; fi"
+            cmd += pendingQuestionDump(pq, since: since, framed: true)
         }
         return cmd
+    }
+
+    /// Prints the pending-question dump `pq` (a shell-quoted path) when it's
+    /// newer than `since`; `framed` puts it on lines of its own. On iOS, a
+    /// missing dump falls back to the newest one of the last 5 minutes: the
+    /// phone may only know the session's folder by a different spelling
+    /// than the hook's $(pwd), which names the dump.
+    nonisolated static func pendingQuestionDump(_ pq: String, since: Int, framed: Bool) -> String {
+        let print = framed ? "echo; tr -d '\\n' < \"$q\"; echo" : "tr -d '\\n' < \"$q\""
+        #if os(iOS)
+        let fallback = "if [ ! -f \"$q\" ]; then n=$(date +%s); "
+            + "q=$(find \"$HOME/.bromure\" -maxdepth 1 -name 'pq-*.json' "
+            + "-newermt @$((n-300)) 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); fi; "
+        #else
+        let fallback = ""
+        #endif
+        return "q=\(pq); " + fallback
+            + "if [ -n \"$q\" ] && [ -n \"$(find \"$q\" -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
+            + "then \(print); fi"
     }
 }
 

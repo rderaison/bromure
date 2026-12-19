@@ -668,6 +668,9 @@ enum DelegationNotice {
     /// What the Switchboard engine types at its agent ("[Switchboard] “wago”
     /// finished its turn — call next_events."): the host's aside as well.
     static let switchboardPrefix = "[Switchboard]"
+    /// How a Bromure policy note starts (PolicySteering): kept here, with
+    /// the other host asides, for the readers every platform has.
+    static let policyPrefix = "[Bromure policy]"
 
     /// A typed Switchboard notice, as the reader should see it: the prefix
     /// and the agent's instruction ("— call next_events.") left out.

@@ -110,7 +110,7 @@ struct SessionFailure: Equatable {
         if let d = match(.auth)  { return SessionFailure(kind: .auth,  detail: d) }
         // The launcher's "<tool> exited with status N": what the agent said
         // before it went is the useful part.
-        if let d = AgentSessionEngine.earlyExitReason(tail.joined(separator: "\n")) {
+        if let d = TerminalScan.earlyExitReason(tail.joined(separator: "\n")) {
             return SessionFailure(kind: .generic, detail: clean(d))
         }
         // The agent stopped before it could start a turn — a run that died
@@ -387,5 +387,37 @@ enum TerminalScan {
         if let p = TerminalPrompt.detect(tail: tail, agent: agent) { return .prompt(p) }
         if let f = SessionFailure.detect(tail: tail, agent: agent) { return .failure(f) }
         return nil
+    }
+}
+
+extension TerminalScan {
+    /// What a launcher's tab says when its agent died: the line the agent
+    /// printed before the launcher's "<tool> exited with status N" (or that
+    /// line itself when the agent said nothing). nil while it hasn't died.
+    /// `tool` nil: whichever agent the tab ran.
+    nonisolated static func earlyExitReason(_ screen: String, tool: String? = nil) -> String? {
+        // The launcher colors its line; a captured screen can keep the
+        // codes, or what's left of them ("33[31m").
+        let lines = screen.components(separatedBy: "\n").map {
+            $0.replacingOccurrences(of: #"(\x{1b}|\\?0?33)?\[[0-9;]*m"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+        }
+        let marker = tool.map { "[bromure-ac] \($0) exited with status" }
+        guard let i = lines.lastIndex(where: { l in
+            if let marker { return l.contains(marker) }
+            return l.range(of: #"\[bromure-ac\] \S+ exited with status"#, options: .regularExpression) != nil
+        }) else { return nil }
+        // What the agent printed since the launcher started it; an error
+        // line wins over what follows it ("See log: …").
+        let start = lines[..<i].lastIndex(where: { $0.contains("[bromure-ac] starting") }).map { $0 + 1 } ?? 0
+        // Box art the TUI left behind ("╰────╯") says nothing.
+        let printed = lines[start..<i].filter {
+            !$0.isEmpty && !$0.contains("[bromure-ac]") && $0.contains(where: { $0.isLetter || $0.isNumber })
+        }
+        let errorish = #"(?i)\b(error|failed|fatal|not found|no such|cannot|can't|invalid|no conversation|no model)\b"#
+        let said = printed.last(where: { $0.range(of: errorish, options: .regularExpression) != nil }) ?? printed.last
+        let exitLine = lines[i]
+        let reason = said ?? exitLine.replacingOccurrences(of: "[bromure-ac] ", with: "")
+        return reason.count > 200 ? String(reason.prefix(200)) + "…" : reason
     }
 }

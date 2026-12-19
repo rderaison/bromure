@@ -70,6 +70,15 @@ SHARED = [
     "AgentLabels.swift",        # which agent a tab label names (BromureIcons forwards)
     "PlatformCompat.swift",     # threadAutoreleasepool, tcpSocket, cloneFile (Profile uses cloneFile)
     "AgentSessionViews.swift",  # shared row/section views (sessions home)
+    # The decisions inbox: model, view, the mirror as its source, and the
+    # screen reading + guarded tmux answers it shares with the Switchboard
+    "DecisionInbox.swift",
+    "DecisionInboxView.swift",
+    "DecisionInboxPreview.swift",  # the demo fixture (BROMURE_DEBUG_INBOX_DEMO)
+    "DecisionInbox+Remote.swift",
+    "SessionScreenOps.swift",
+    "SessionChatModels.swift",  # ComposerDrafts: the shared composer drafts SessionStageViews keeps
+    "TerminalScreens.swift",    # TerminalScan: what's on an agent's screen (a dialog, an error)
     "SubscriptionNotifications.swift",  # bromureSubscriptionStoresChanged (the profile editor observes it)
     "InstructionPresets.swift",  # session-instructions presets + editor (fat-client mirror)
     "InstructionPresetStore.swift",  # the presets and their store (the editor is InstructionPresets.swift)

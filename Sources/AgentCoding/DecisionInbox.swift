@@ -447,7 +447,7 @@ final class DecisionInboxModel {
     /// A line the host typed at the agent's prompt, not the user's words.
     static func isHostLine(_ text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return [DelegationNotice.prefix, DelegationNotice.switchboardPrefix, PolicySteering.notePrefix]
+        return [DelegationNotice.prefix, DelegationNotice.switchboardPrefix, DelegationNotice.policyPrefix]
             .contains { t.hasPrefix($0) }
     }
     static let rereadAfter: TimeInterval = 15

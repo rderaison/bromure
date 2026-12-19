@@ -5749,82 +5749,10 @@ enum CodingTaskEngine {
         return PaneTypeGuard.typeCommand(target: t, text: text)
     }
 
-    /// The guest command that tails a plan session's live agent transcript.
-    /// The agent runs IN the task's configured directory, so the session
-    /// store entry is derived from that path the way each tool encodes it
-    /// (`AgentSessionLocator`); `since` (epoch seconds) skips transcripts
-    /// of earlier sessions in the same directory. Output is capped so a
-    /// long session stays cheap to poll. Nil when the path has characters
-    /// we won't quote.
-    /// Mirrors the macOS engine's copy, with one fat-client-only twist: the
-    /// pending-question (pq) file is keyed by the guest's LOGICAL `$(pwd)`, but
-    /// the reader only knows tmux's PHYSICAL path, so for a symlinked workspace
-    /// the exact name misses. We fall back to the freshest pq written in the
-    /// last few minutes (one plan runs at a time per VM), so a live planning
-    /// question still surfaces.
-    // @port-skip other-platform: the fat client's own copy (no TranscriptPin), not the macOS engine's twin
-    nonisolated static func planTranscriptCommand(guestCwd: String, since: Int,
-                                                  agent: String? = nil,
-                                                  pinnedWindow: Int? = nil,
-                                                  pin: TranscriptPin = TranscriptPin()) -> String? {
-        guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
-        else { return nil }
-        // Located as the macOS engine does: the session's own conversation
-        // (`pin`), else the file the window's agent named, else the folder's
-        // newest -- two sessions of one agent in one folder would otherwise
-        // read each other's.
-        var cmd = AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,
-                                                   pinnedWindow: pinnedWindow, pin: pin)
-        cmd += "if [ -n \"$f\" ]; then tail -c 300000 \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi; "
-        if agent == nil || agent == "claude" {
-            // The pq dump is Claude's pending AskUserQuestion — no other
-            // tool writes one.
-            let enc2 = path.replacingOccurrences(of: ".", with: "-")
-                .replacingOccurrences(of: "/", with: "-")
-            let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "q=\(pq); "
-                + "if [ ! -f \"$q\" ]; then n=$(date +%s); "
-                + "q=$(find \"$HOME/.bromure\" -maxdepth 1 -name 'pq-*.json' "
-                + "-newermt @$((n-300)) 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); fi; "
-                + "if [ -n \"$q\" ] && [ -n \"$(find \"$q\" -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then echo; tr -d '\\n' < \"$q\"; echo; fi"
-        }
-        return cmd
-    }
+    // planTranscriptCommand: the shared builder (CodingTaskCommands.swift).
 
-    /// The fat client's twin of the macOS engine's `transcriptChunkCommand`:
-    /// the same incremental reader (header lines, then whole JSONL lines from
-    /// `knownOffset`, or the window before it for "earlier"), so the phone
-    /// keeps the whole conversation instead of re-tailing a small window.
-    /// Located like `planTranscriptCommand` here, pq fallback included; the
-    /// pending question rides its own header line.
-    nonisolated static func transcriptChunkCommand(
-        guestCwd: String, since: Int, agent: String? = nil, pinnedWindow: Int? = nil,
-        pin: TranscriptPin = TranscriptPin(),
-        knownPath: String?, knownOffset: Int, bytes: Int, earlier: Bool) -> String? {
-        guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
-        else { return nil }
-        var cmd = AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,
-                                                   pinnedWindow: pinnedWindow, pin: pin)
-        cmd += "if [ -n \"$f\" ]; then printf '%s\\n' \"$f\"; "
-        if agent == nil || agent == "claude" {
-            let enc2 = path.replacingOccurrences(of: ".", with: "-")
-                .replacingOccurrences(of: "/", with: "-")
-            let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "q=\(pq); "
-                + "if [ ! -f \"$q\" ]; then n=$(date +%s); "
-                + "q=$(find \"$HOME/.bromure\" -maxdepth 1 -name 'pq-*.json' "
-                + "-newermt @$((n-300)) 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); fi; "
-                + "if [ -n \"$q\" ] && [ -n \"$(find \"$q\" -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then tr -d '\\n' < \"$q\"; fi; "
-        }
-        cmd += "echo; "
-        let known = "'" + (knownPath ?? "").replacingOccurrences(of: "'", with: "'\\''") + "'"
-        cmd += "python3 - \"$f\" \(known) \(knownOffset) \(bytes) "
-            + (earlier ? "earlier" : "tail")
-            + " <<'BROMURE_PY' | iconv -f UTF-8 -t UTF-8 -c\n" + TranscriptChunkReader.python + "\nBROMURE_PY\nfi"
-        return cmd
-    }
+    // transcriptChunkCommand: the shared builder (CodingTaskCommands.swift),
+    // as the macOS engine uses it.
 
     /// The guest command that answers a live AskUserQuestion picker by typing
     /// its key sequence. Byte-identical to the macOS engine's copy — the phone

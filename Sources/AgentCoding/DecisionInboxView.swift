@@ -26,6 +26,37 @@ struct DecisionInboxView: View {
     }
 }
 
+/// How the inbox sits in its window. The Mac's stage draws its own title
+/// and breadcrumb, and hints at the keys; the iPhone and iPad app's
+/// navigation bar holds the title and the way back, there's no keyboard to
+/// hint at, and a phone's margins are narrower.
+struct InboxChrome: Equatable {
+    /// The "Inbox" title and the reader's "‹ Inbox / subject" breadcrumb.
+    var ownTitle = true
+    /// The keyboard's marks: the keycaps on the buttons ("↵", "E", "1–3")
+    /// and the list's cursor row.
+    var keyHints = true
+    /// The page's side margin (the list's; the reader's is 4 more).
+    var margin: CGFloat = 32
+
+    static let desktop = InboxChrome()
+    /// In a navigation stack on a touch screen; `compact`: a phone's width.
+    static func touch(compact: Bool) -> InboxChrome {
+        InboxChrome(ownTitle: false, keyHints: false, margin: compact ? 16 : 28)
+    }
+}
+
+private struct InboxChromeKey: EnvironmentKey {
+    static let defaultValue = InboxChrome.desktop
+}
+
+extension EnvironmentValues {
+    var inboxChrome: InboxChrome {
+        get { self[InboxChromeKey.self] }
+        set { self[InboxChromeKey.self] = newValue }
+    }
+}
+
 // MARK: - Shared bits
 
 private enum InboxStyle {
@@ -159,12 +190,13 @@ private struct PillButton: View {
     var disabled = false
     let action: () -> Void
     @State private var hover = false
+    @Environment(\.inboxChrome) private var chrome
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 if busy { ProgressView().controlSize(.small).tint(primary ? .white : .secondary) }
                 Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                if let key { Keycap(key: key, inverted: primary) }
+                if let key, chrome.keyHints { Keycap(key: key, inverted: primary) }
             }
             .padding(.horizontal, 16)
             .frame(height: 36)
@@ -186,12 +218,13 @@ private struct DecisionList: View {
     @Bindable var model: DecisionInboxModel
     @FocusState private var focused: Bool
     @Namespace private var tabs
+    @Environment(\.inboxChrome) private var chrome
 
     var body: some View {
         VStack(spacing: 0) {
             header
             tabBar
-            Rectangle().fill(Color.acHairline).frame(height: 1).padding(.horizontal, 28)
+            Rectangle().fill(Color.acHairline).frame(height: 1).padding(.horizontal, chrome.margin - 4)
             let list = model.visibleList
             if list.isEmpty {
                 InboxEmpty(model: model)
@@ -204,7 +237,7 @@ private struct DecisionList: View {
                                 if d.id == firstFresh {
                                     JustFinishedHeader(afterAsks: list.first?.isAsk == true)
                                 }
-                                DecisionRow(decision: d, focused: model.focusID == d.id,
+                                DecisionRow(decision: d, focused: chrome.keyHints && model.focusID == d.id,
                                             sending: model.sending.contains(d.id))
                                     .id(d.id)
                                     .onTapGesture { model.open(d.id) }
@@ -213,7 +246,7 @@ private struct DecisionList: View {
                                                             removal: .opacity.combined(with: .scale(scale: 0.98))))
                             }
                         }
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, chrome.margin - 14)
                         .padding(.vertical, 10)
                         .animation(.spring(response: 0.35, dampingFraction: 0.88), value: list.map(\.id))
                     }
@@ -256,25 +289,39 @@ private struct DecisionList: View {
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(NSLocalizedString("Inbox", comment: "inbox title"))
-                .font(InboxStyle.title)
-                .tracking(-0.3)
-            Spacer()
-            let counts = model.toolCounts
-            if counts.count > 1 {
-                HStack(spacing: 6) {
-                    filterChip(nil, NSLocalizedString("All", comment: "inbox filter"), count: nil)
-                    ForEach(counts, id: \.tool) { c in
-                        filterChip(c.tool, nil, count: c.count)
-                    }
-                }
+    @ViewBuilder private var header: some View {
+        let counts = model.toolCounts
+        if chrome.ownTitle {
+            HStack(alignment: .firstTextBaseline) {
+                Text(NSLocalizedString("Inbox", comment: "inbox title"))
+                    .font(InboxStyle.title)
+                    .tracking(-0.3)
+                Spacer()
+                if counts.count > 1 { filterChips(counts) }
+            }
+            .padding(.horizontal, chrome.margin)
+            .padding(.top, 26)
+            .padding(.bottom, 14)
+        } else if counts.count > 1 {
+            // Under the navigation bar's title: the chips alone, scrolling
+            // sideways when the agents don't fit.
+            ScrollView(.horizontal, showsIndicators: false) {
+                filterChips(counts).padding(.horizontal, chrome.margin)
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+        } else {
+            Color.clear.frame(height: 10)
+        }
+    }
+
+    private func filterChips(_ counts: [(tool: Profile.Tool, count: Int)]) -> some View {
+        HStack(spacing: 6) {
+            filterChip(nil, NSLocalizedString("All", comment: "inbox filter"), count: nil)
+            ForEach(counts, id: \.tool) { c in
+                filterChip(c.tool, nil, count: c.count)
             }
         }
-        .padding(.horizontal, 32)
-        .padding(.top, 26)
-        .padding(.bottom, 14)
     }
 
     private func filterChip(_ tool: Profile.Tool?, _ title: String?, count: Int?) -> some View {
@@ -336,7 +383,7 @@ private struct DecisionList: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 32)
+        .padding(.horizontal, chrome.margin)
     }
 
     private func count(_ t: DecisionInboxModel.Tab) -> Int {
@@ -448,6 +495,7 @@ private struct Countdown: View {
 private struct InboxEmpty: View {
     @Bindable var model: DecisionInboxModel
     @State private var appear = false
+    @Environment(\.inboxChrome) private var chrome
 
     var body: some View {
         VStack(spacing: 14) {
@@ -515,7 +563,10 @@ private struct InboxEmpty: View {
     private var subtitle: String {
         switch model.tab {
         case .needsYou: return NSLocalizedString("Nothing needs you right now. Questions, approvals and finished work will land here.", comment: "inbox empty")
-        case .inProgress: return NSLocalizedString("No agent is working. Start one with ⌘N.", comment: "inbox empty")
+        case .inProgress:
+            return chrome.keyHints
+                ? NSLocalizedString("No agent is working. Start one with ⌘N.", comment: "inbox empty")
+                : NSLocalizedString("No agent is working.", comment: "inbox empty, no keyboard")
         case .done: return NSLocalizedString("What you answer or put away shows up here.", comment: "inbox empty")
         }
     }
@@ -531,14 +582,17 @@ private struct DecisionReader: View {
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
     @FocusState private var readerFocused: Bool
+    @Environment(\.inboxChrome) private var chrome
 
     private var detail: DecisionDetail? { model.details[decision.id] }
     private var busy: Bool { model.sending.contains(decision.id) }
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
-            Rectangle().fill(Color.acHairline).frame(height: 1)
+            if chrome.ownTitle {
+                topBar
+                Rectangle().fill(Color.acHairline).frame(height: 1)
+            }
             ZStack(alignment: .bottom) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -554,13 +608,13 @@ private struct DecisionReader: View {
                         Color.clear.frame(height: needsComposer ? 190 : 90)
                     }
                     .frame(maxWidth: InboxStyle.column, alignment: .leading)
-                    .padding(.horizontal, 36)
+                    .padding(.horizontal, chrome.margin + 4)
                     .padding(.top, 28)
                     .frame(maxWidth: .infinity)
                 }
                 actionArea
                     .padding(.bottom, 22)
-                    .padding(.horizontal, 36)
+                    .padding(.horizontal, chrome.margin + 4)
             }
         }
         .focusable()
@@ -606,6 +660,15 @@ private struct DecisionReader: View {
         .onChange(of: detail?.questions.count) { _, n in
             if let n, picks.count != n { picks = Array(repeating: [], count: n) }
         }
+        #if os(iOS)
+        // No top bar of its own under a navigation bar: its buttons go up
+        // into the bar, as the system draws them.
+        .toolbar {
+            if !chrome.ownTitle {
+                ToolbarItemGroup(placement: .topBarTrailing) { barButtons }
+            }
+        }
+        #endif
         .onAppear {
             if let n = detail?.questions.count { picks = Array(repeating: [], count: n) }
         }
@@ -615,6 +678,16 @@ private struct DecisionReader: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
+            if chrome.ownTitle { breadcrumb }
+            Spacer()
+            iconButtons
+        }
+        .padding(.horizontal, chrome.ownTitle ? 22 : chrome.margin - 4)
+        .frame(height: chrome.ownTitle ? 50 : 44)
+    }
+
+    /// "‹ Inbox / subject" — where the navigation bar isn't the way back.
+    @ViewBuilder private var breadcrumb: some View {
             Button { model.close() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
@@ -629,7 +702,28 @@ private struct DecisionReader: View {
             Text(decision.subject)
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
-            Spacer()
+    }
+
+    #if os(iOS)
+    /// The top bar's buttons as a navigation bar's: bare symbols.
+    @ViewBuilder private var barButtons: some View {
+        Button { model.step(-1) } label: { Image(systemName: "chevron.up") }
+            .accessibilityLabel(NSLocalizedString("Previous", comment: "inbox"))
+        Button { model.step(1) } label: { Image(systemName: "chevron.down") }
+            .accessibilityLabel(NSLocalizedString("Next", comment: "inbox"))
+        if let sid = decision.sessionID {
+            Button { model.host?.inboxOpenChat(sid) } label: { Image(systemName: "bubble.left.and.text.bubble.right") }
+                .accessibilityLabel(NSLocalizedString("Open session", comment: "inbox"))
+        }
+        if decision.kind != .consent, model.tab == .needsYou {
+            Button { withAnimation { model.dismiss(decision.id) } } label: { Image(systemName: "checkmark") }
+                .accessibilityLabel(NSLocalizedString("Mark as Done", comment: "inbox"))
+        }
+    }
+    #endif
+
+    /// Previous, next, open the session, done.
+    @ViewBuilder private var iconButtons: some View {
             iconButton("chevron.up", help: NSLocalizedString("Previous (k)", comment: "inbox")) { model.step(-1) }
             iconButton("chevron.down", help: NSLocalizedString("Next (j)", comment: "inbox")) { model.step(1) }
             if let sid = decision.sessionID {
@@ -642,9 +736,6 @@ private struct DecisionReader: View {
                     withAnimation { model.dismiss(decision.id) }
                 }
             }
-        }
-        .padding(.horizontal, 22)
-        .frame(height: 50)
     }
 
     private func iconButton(_ symbol: String, help: String, _ action: @escaping () -> Void) -> some View {
@@ -975,7 +1066,7 @@ private struct DecisionReader: View {
                     Text(NSLocalizedString("Pick an answer", comment: "inbox"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.secondary)
-                    if qs.count == 1 { Keycap(key: "1–\(qs[0].options.count)") }
+                    if qs.count == 1, chrome.keyHints { Keycap(key: "1–\(qs[0].options.count)") }
                 }
                 .padding(.horizontal, 16)
                 .frame(height: 36)
