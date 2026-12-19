@@ -317,6 +317,12 @@ final class RemoteHostController {
     /// dismiss one the instant its id leaves /state (answered on another
     /// surface — another fat client, or the host locally).
     private var openPrompts: [String: (alert: NSAlert, window: NSWindow)] = [:]
+    /// The same prompts as decisions for the mirror window's inbox: read
+    /// there, answered there or on their sheet — first one wins host-side.
+    private(set) var inboxPrompts: [DecisionConsent] = []
+    /// Answered from here (its sheet or the inbox) and still in `/state`
+    /// until the host has it: kept out of the inbox meanwhile.
+    private var answeredPromptIDs: Set<UUID> = []
 #else
     /// The remote's pending decision prompts, published for SwiftUI (.alert on
     /// iOS) — same /state + `/prompts/{id}/answer` wire contract as the macOS
@@ -1715,7 +1721,46 @@ final class RemoteHostController {
              body: ["choice": choice])
     }
 #else
+    /// A pending prompt as an inbox decision. Its deny is its safe choice
+    /// (`fallback`); when and until when it asks come from newer hosts.
+    nonisolated static func inboxConsent(_ p: [String: Any]) -> DecisionConsent? {
+        guard let raw = p["id"] as? String, let id = UUID(uuidString: raw) else { return nil }
+        let buttons = (p["buttons"] as? [String]) ?? ["OK"]
+        let fallback = (p["fallback"] as? Int).flatMap { buttons.indices.contains($0) ? $0 : nil }
+        let deadline = (p["deadline"] as? Double).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        let asked = (p["askedAt"] as? Double).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        return DecisionConsent(id: id, profileID: (p["profileID"] as? String).flatMap(UUID.init(uuidString:)),
+                               title: p["title"] as? String ?? "", message: p["message"] as? String ?? "",
+                               choices: buttons, denyIndex: fallback, deadline: deadline,
+                               askedAt: asked ?? Date())
+    }
+
+    /// Answer a pending prompt from the inbox: back over the tunnel, its
+    /// sheet taken down. False when it's no longer pending here.
+    func answerInboxPrompt(_ id: UUID, choice: Int) -> Bool {
+        guard let p = inboxPrompts.first(where: { $0.id == id }), p.choices.indices.contains(choice) else { return false }
+        let key = id.uuidString
+        answeredPromptIDs.insert(id)
+        inboxPrompts.removeAll { $0.id == id }
+        // Shown already: never again from the same snapshot.
+        promptedIDs.insert(key)
+        if let open = openPrompts.removeValue(forKey: key) {
+            open.window.endSheet(open.alert.window, returnCode: .abort)
+        }
+        send("POST", "/prompts/\(ControlClient.encodeSegment(key))/answer", body: ["choice": choice])
+        return true
+    }
+
     private func applyPendingPrompts(_ prompts: [[String: Any]]) {
+        // What the inbox lists: everything pending, its first-seen time kept
+        // when the host sends none.
+        let seen = Dictionary(inboxPrompts.map { ($0.id, $0.askedAt) }, uniquingKeysWith: { a, _ in a })
+        answeredPromptIDs.formIntersection(prompts.compactMap { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) })
+        inboxPrompts = prompts.compactMap { p -> DecisionConsent? in
+            guard var c = Self.inboxConsent(p), !answeredPromptIDs.contains(c.id) else { return nil }
+            if p["askedAt"] == nil, let t = seen[c.id] { c.askedAt = t }
+            return c
+        }
         // Prune answered/expired ids so the set can't grow unbounded.
         let current = Set(prompts.compactMap { $0["id"] as? String })
         promptedIDs.formIntersection(current)
@@ -1754,6 +1799,11 @@ final class RemoteHostController {
                 // Aborted because the prompt was answered on another surface:
                 // it's already gone from /state, nothing to send back.
                 guard resp != .abort else { return }
+                // Answered here: out of the inbox now, not at the next snapshot.
+                if let u = UUID(uuidString: id) {
+                    self.answeredPromptIDs.insert(u)
+                    self.inboxPrompts.removeAll { $0.id == u }
+                }
                 let choice = resp.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
                 self.send("POST", "/prompts/\(ControlClient.encodeSegment(id))/answer",
                           body: ["choice": max(0, min(choice, buttons.count - 1))])
@@ -2362,12 +2412,15 @@ final class RemoteHostController {
         // The server may read the live file in a guest that is still waking
         // (its own exec bound is 20 s) and ships the whole conversation:
         // well past the 12 s default a control call gets.
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path, recvTimeoutSeconds: 60)
+        // Decoded there too: tens of MB of base64 in a bridged string (read
+        // a character at a time) held the main thread for seconds.
+        let decoded = await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path, recvTimeoutSeconds: 60),
+                  resp.status == 200,
+                  let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["transcript"] as? String, !b64.isEmpty,
-              let data = Data(base64Encoded: b64) else { return nil }
+        guard let data = decoded else { return nil }
         rememberTranscript(id, data)
         return data
     }
@@ -2764,12 +2817,13 @@ final class RemoteHostController {
     func fetchTraceBody(id: UUID, kind: TraceStore.BodyKind) async -> Data? {
         let host = self.host
         let path = "/trace/body?id=\(id.uuidString)&kind=\(kind.rawValue)"
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path)
+        // Decoded off the main thread (see fetchSessionTranscript).
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path),
+                  resp.status == 200,
+                  let b64 = resp.json["body"] as? String, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["body"] as? String, !b64.isEmpty else { return nil }
-        return Data(base64Encoded: b64)
     }
 #endif
 
@@ -3464,12 +3518,13 @@ final class RemoteHostController {
     func fetchRunTranscript(_ id: UUID) async -> Data? {
         let host = self.host
         let path = "/automation-runs/\(ControlClient.encodeSegment(id.uuidString))/transcript"
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path)
+        // Decoded off the main thread (see fetchSessionTranscript).
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path),
+                  resp.status == 200,
+                  let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
-        return Data(base64Encoded: b64)
     }
 
     /// Fetch a coding task's transcript from the host, over the tunnel. The
@@ -3478,20 +3533,23 @@ final class RemoteHostController {
     func fetchTaskTranscript(_ id: UUID) async -> Data? {
         let host = self.host
         let path = "/tasks/\(ControlClient.encodeSegment(id.uuidString))/transcript"
-        let result = await Task.detached(priority: .userInitiated) {
-            Result { try RemoteTransport.bulkClient(for: host).request("GET", path) }
-        }.value
-        switch result {
-        case .failure(let error):
-            FatClientLog.log("task transcript \(id.uuidString.prefix(8)): request failed — \(error)")
-            return nil
-        case .success(let resp):
+        // Decoded off the main thread (see fetchSessionTranscript).
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            let resp: (status: Int, json: [String: Any])
+            do {
+                let r = try RemoteTransport.bulkClient(for: host).request("GET", path)
+                resp = (r.status, r.json)
+            } catch {
+                FatClientLog.log("task transcript \(id.uuidString.prefix(8)): request failed — \(error)")
+                return nil
+            }
             let b64 = resp.json["transcript"] as? String ?? ""
+            // utf16: a bridged string's length without walking it.
             FatClientLog.log("task transcript \(id.uuidString.prefix(8)): status=\(resp.status) "
-                + "b64=\(b64.count) error=\(resp.json["error"] as? String ?? "-")")
+                + "b64=\(b64.utf16.count) error=\(resp.json["error"] as? String ?? "-")")
             guard resp.status == 200, !b64.isEmpty else { return nil }
             return Data(base64Encoded: b64)
-        }
+        }.value
     }
 
     func upsertAutomation(_ automation: ScheduledAutomation) {
@@ -4667,12 +4725,15 @@ final class RemoteHostWindow: NSWindow {
         var newSession: Bool
         var shown: Profile.ID?
         var dashboard: Profile.ID?
+        /// The inbox went up since: a late tab doesn't take its place.
+        var inbox = false
     }
 
     private var stageSnapshot: StageSnapshot {
         StageSnapshot(session: selectedSessionID, room: controller.listModel.selectedRoomID,
                       newSession: controller.listModel.newSessionSelected,
-                      shown: shownWorkspace, dashboard: shownDashboard?.id)
+                      shown: shownWorkspace, dashboard: shownDashboard?.id,
+                      inbox: controller.listModel.inboxSelected)
     }
 
     /// A late presentation still belongs: nothing was navigated to since.
@@ -5830,6 +5891,7 @@ final class RemoteHostWindow: NSWindow {
         gridView?.removeFromSuperview()
         unmountTerminal()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -5947,6 +6009,57 @@ final class RemoteHostWindow: NSWindow {
     // MARK: Coding-task board (mirrors the local stage surface)
 
     private var taskBoardHost: NSHostingView<CodingKanbanView>?
+
+    // MARK: - Decisions inbox (the server's, read and answered from here)
+
+    let inbox = DecisionInboxModel(host: nil)
+    private var inboxSource: RemoteInboxHost?
+    private var inboxHost: NSHostingView<DecisionInboxView>?
+
+    /// The inbox's model reads this mirror (started once; its timer keeps
+    /// the sidebar's counts fresh while another surface is up).
+    func startInbox() {
+        guard inboxSource == nil else { return }
+        let source = RemoteInboxHost(window: self)
+        inboxSource = source
+        inbox.host = source
+        inbox.start()
+    }
+
+    /// The inbox on the stage — the home of a mirror that has sessions.
+    func showInbox(tab: DecisionInboxModel.Tab? = nil) {
+        startInbox()
+        if let tab { inbox.tab = tab; inbox.openID = nil }
+        clearSessionStage()
+        clearTaskBoard()
+        controller.listModel.gridSelected = false
+        controller.listModel.selectedID = nil
+        gridView?.removeFromSuperview()
+        unmountTerminal()
+        clearAutomationBoard()
+        clearVMDashboard()
+        clearDockerDashboard()
+        clearKubeDashboard()
+        clearRegistryDashboard()
+        hideShownBrowser()
+        setFilePaneOpen(false)
+        if inboxHost == nil {
+            let host = NSHostingView(rootView: DecisionInboxView(model: inbox))
+            host.sizingOptions = []
+            host.translatesAutoresizingMaskIntoConstraints = false
+            inboxHost = host
+        }
+        controller.listModel.inboxSelected = true
+        mount(inboxHost!)
+        inbox.refresh()
+        makeFirstResponder(inboxHost)
+    }
+
+    private func clearInbox() {
+        guard controller.listModel.inboxSelected else { return }
+        controller.listModel.inboxSelected = false
+        inboxHost?.removeFromSuperview()
+    }
 
     /// Review windows for the mirrored board: the diff is read from the
     /// remote guest over the tunnel; comments and stage moves POST to the
@@ -6233,13 +6346,14 @@ final class RemoteHostWindow: NSWindow {
                 guard let self else { return nil }
                 let host = self.controller.host
                 let path = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/transcript"
-                let resp = try? await Task.detached(priority: .userInitiated) {
-                    try RemoteTransport.bulkClient(for: host).request("GET", path)
+                // Decoded off the main thread (see fetchSessionTranscript).
+                return await Task.detached(priority: .userInitiated) { () -> String? in
+                    guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path),
+                          resp.status == 200,
+                          let b64 = resp.json["transcript"] as? String,
+                          let data = Data(base64Encoded: b64) else { return nil }
+                    return String(decoding: data, as: UTF8.self)
                 }.value
-                guard let resp, resp.status == 200,
-                      let b64 = resp.json["transcript"] as? String,
-                      let data = Data(base64Encoded: b64) else { return nil }
-                return String(decoding: data, as: UTF8.self)
             },
             workspaceName: { [weak self] id in
                 self?.controller.profile(for: id)?.name ?? ""
@@ -6319,6 +6433,7 @@ final class RemoteHostWindow: NSWindow {
     }
 
     func showTaskBoard() {
+        clearInbox()
         clearSessionStage()
         controller.listModel.gridSelected = false
         controller.listModel.selectedID = nil
@@ -6694,8 +6809,12 @@ final class RemoteHostWindow: NSWindow {
     private func selectInitialSession() {
         let remembered = UserDefaults.standard.string(forKey: Self.remoteSelectedSessionKey)
             .flatMap(UUID.init(uuidString:))
-        if let s = SessionHome.initialSession(in: controller.sessionStore, model: controller.listModel,
-                                              remembered: remembered) {
+        // Home is the decisions inbox, as on the server's own window — once
+        // there's a workspace to have agents in.
+        if !controller.profiles.isEmpty {
+            showInbox()
+        } else if let s = SessionHome.initialSession(in: controller.sessionStore, model: controller.listModel,
+                                                     remembered: remembered) {
             selectSession(s.id)
         } else {
             showNewSession()
@@ -6931,6 +7050,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -7018,6 +7138,7 @@ final class RemoteHostWindow: NSWindow {
         gridView?.removeFromSuperview()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -7324,6 +7445,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -7518,7 +7640,7 @@ final class RemoteHostWindow: NSWindow {
 
     private static let debugReadBackActions: Set<String> = [
         "get-mirror-state", "window-info", "focused", "trace-records", "shot", "fc-drop-images",
-        "request-report", "settings-window",
+        "request-report", "settings-window", "inbox-result",
     ]
 
     /// Drive rich-client features headlessly for the E2E harness. Control-plane
@@ -7835,6 +7957,13 @@ final class RemoteHostWindow: NSWindow {
                         st["mentions"] = (m.peerMentions?() ?? []).map { "@\($0.nick)" + ($0.assigned ? "" : "*") }
                         return st
                     }]
+        case "inbox", "inbox-act", "inbox-result":
+            // E2E 35 (fat client): the server's decisions in this mirror's
+            // inbox, answered from here (see DecisionInboxModel.debug).
+            if action == "inbox", p["show"] as? Bool == true { showInbox() } else { startInbox() }
+            var out = inbox.debug(action, p)
+            if action == "inbox" { out["shown"] = controller.listModel.inboxSelected }
+            return out
         case "coding-board":
             // Show the mirrored coding board and report its column counts.
             // Optional "shot" writes an offscreen PNG of the window.
@@ -8595,6 +8724,8 @@ final class RemoteHostWindow: NSWindow {
             },
             sessionStore: c.sessionStore,
             roomStore: c.roomStore,
+            inbox: inbox,
+            onShowInbox: { [weak self] tab in self?.showInbox(tab: tab) },
             onNewSession: { [weak self] in self?.showNewSession() },
             onSelectSession: { [weak self] id in self?.selectSession(id) },
             sessionActions: sessionStageActions,
@@ -8628,6 +8759,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -8667,6 +8799,7 @@ final class RemoteHostWindow: NSWindow {
         gridView?.removeFromSuperview()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -8682,6 +8815,7 @@ final class RemoteHostWindow: NSWindow {
         gridView?.removeFromSuperview()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -8837,6 +8971,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -8887,6 +9022,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -9003,6 +9139,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -9559,6 +9696,7 @@ final class RemoteHostWindow: NSWindow {
     }
 
     private func mount(_ view: NSView) {
+        if view !== inboxHost { clearInbox() }
         Self.mount(view, on: stage, keeping: policyDrawerHost)
     }
 

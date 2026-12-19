@@ -234,6 +234,8 @@ struct BromureAC: ParsableCommand {
             switch which {
             case let w where w.hasPrefix("hub-"):
                 (view, size) = AutomationHubPreview.view(w)
+            case let w where w.hasPrefix("inbox"):
+                (view, size) = DecisionInboxPreview.view(w)
             case "slash":
                 // The "/" palette with Bromure's /term on top of the agent's.
                 size = NSSize(width: 620, height: 330)
@@ -5486,7 +5488,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         cwd: params["cwd"] as? String ?? "~",
                         cloneURL: params["cloneURL"] as? String,
                         openingMessage: params["message"] as? String))
-                    self.ensureUnifiedWindow().selectSession(id)
+                    // `select: false`: start it in the background (E2E 35:
+                    // the inbox stays on stage, so its replies stay unread).
+                    if params["select"] as? Bool != false { self.ensureUnifiedWindow().selectSession(id) }
                     return ["ok": true, "id": id.uuidString]
                 case "start-unattended":
                     // E2E: boot a workspace the way an automation does
@@ -5692,6 +5696,13 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     guard let id = self.unifiedWindow?.selectedID, let pane = self.pane(for: id)
                     else { return ["error": "no session on stage"] }
                     return pane.debugDropImages()
+                case "inbox", "inbox-act", "inbox-result":
+                    // E2E 35: the decisions inbox (see DecisionInboxModel.debug).
+                    let w = self.ensureUnifiedWindow()
+                    if action == "inbox", params["show"] as? Bool == true { w.showInbox() } else { w.startInbox() }
+                    var out = w.inbox.debug(action, params)
+                    if action == "inbox" { out["shown"] = w.listModel.inboxSelected }
+                    return out
                 case "sessions":
                     let model = self.unifiedWindow?.listModel
                     return ["filePaneOpen": self.unifiedWindow?.filePaneOpen ?? false,

@@ -1,0 +1,580 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+// The decisions inbox: every moment an agent waits on the user is one
+// ranked message, answered through the host's view-free paths.
+
+@MainActor
+private final class FakeHost: DecisionInboxHost {
+    var sessions: [AgentSession] = []
+    var buckets: [UUID: SessionBucket] = [:]
+    var transcripts: [UUID: [TranscriptItem]] = [:]
+    var screens: [UUID: String] = [:]
+    var tasks: [CodingTask] = []
+    var consents: [DecisionConsent] = []
+    var sent: [(UUID, String)] = []
+    var pressed: [(UUID, [String])] = []
+    var answered: [(UUID, [String])] = []
+    var read: [UUID] = []
+    var taskAnswers: [(UUID, String)] = []
+    var consentAnswers: [(UUID, Int)] = []
+    var sendFails = false
+
+    var inboxSessions: [AgentSession] { sessions }
+    func inboxBucket(_ s: AgentSession) -> SessionBucket { buckets[s.id] ?? .idle }
+    func inboxWorkspaceName(_ profileID: UUID) -> String { "ws" }
+    var inboxTasks: [CodingTask] { tasks }
+    var inboxConsents: [DecisionConsent] { consents }
+    func inboxLastReply(_ id: UUID) -> String? { nil }
+    func inboxTranscript(_ s: AgentSession) async -> [TranscriptItem] { transcripts[s.id] ?? [] }
+    func inboxScreen(_ s: AgentSession) async -> String? { screens[s.id] }
+    func inboxSend(_ s: AgentSession, _ text: String) async throws {
+        if sendFails { throw InboxError.refused("nope") }
+        sent.append((s.id, text))
+    }
+    func inboxPressKeys(_ s: AgentSession, _ keys: [String]) async throws { pressed.append((s.id, keys)) }
+    func inboxAnswerQuestions(_ s: AgentSession, _ keys: [String]) async throws { answered.append((s.id, keys)) }
+    func inboxMarkRead(_ id: UUID) { read.append(id) }
+    func inboxAnswerTask(_ taskID: UUID, askID: UUID?, text: String) async -> Bool {
+        taskAnswers.append((taskID, text)); return true
+    }
+    func inboxAnswerConsent(_ id: UUID, choice: Int) -> Bool { consentAnswers.append((id, choice)); return true }
+    func inboxOpenChat(_ sessionID: UUID) {}
+    func inboxOpenTask(_ taskID: UUID) {}
+
+    @discardableResult
+    func add(_ title: String, _ bucket: SessionBucket, unread: Bool = false, ago: TimeInterval = 60,
+             change: (inout AgentSession) -> Void = { _ in }) -> AgentSession {
+        var s = AgentSession(profileID: UUID(), tool: .claude, title: title)
+        s.activeAt = Date().addingTimeInterval(-ago)
+        s.replies = unread ? 2 : 1
+        s.readReplies = 1
+        change(&s)
+        sessions.append(s)
+        buckets[s.id] = bucket
+        return s
+    }
+}
+
+@Suite("Decisions inbox")
+@MainActor
+struct DecisionInboxTests {
+    private func model(_ host: FakeHost) -> DecisionInboxModel {
+        DecisionInboxModel(host: host, defaults: UserDefaults(suiteName: "inbox-tests-\(UUID().uuidString)")!)
+    }
+
+    private func question() -> TranscriptItem {
+        TranscriptItem(id: 9, kind: .question(TranscriptQuestion(
+            question: "Which?", header: "Pick", multiSelect: false,
+            options: [.init(label: "A", description: ""), .init(label: "B", description: "")])),
+            timestamp: Date())
+    }
+
+    @Test("each state lands in its list; the most pressing first")
+    func classification() {
+        let h = FakeHost()
+        h.add("working", .working)
+        h.add("finished, unread", .idle, unread: true, ago: 10)
+        h.add("finished, read", .idle, ago: 30)
+        h.add("signin", .needsYou) { $0.needsSignIn = true }
+        h.add("quota", .needsYou, ago: 5) { $0.providerError = "quota" }
+        h.add("ended", .ended)
+        h.add("archived", .needsYou) { $0.archivedAt = Date() }
+        let cid = UUID()
+        h.consents = [DecisionConsent(id: cid, profileID: nil, title: "Install x?", message: "m",
+                                      choices: ["Allow", "Deny"], denyIndex: 1, deadline: nil,
+                                      askedAt: Date().addingTimeInterval(-500))]
+        let m = model(h)
+        m.refresh()
+        #expect(m.needsYou.map(\.subject) == ["Install x?", "quota", "signin", "finished, unread"])
+        #expect(m.needsYou.map(\.kind) == [.consent, .failure, .signIn, .turnDone])
+        #expect(m.inProgress.map(\.subject) == ["working"])
+        #expect(m.done.map(\.subject) == ["finished, read"])
+    }
+
+    @Test("a task's question is the task's message, not its session's")
+    func taskAsk() async {
+        let h = FakeHost()
+        let s = h.add("task session", .needsYou)
+        var t = CodingTask(profileID: UUID(), stage: .inProgress, branchSlug: "x")
+        t.title = "Dark mode"
+        t.sessionID = s.id
+        t.pendingQuestion = "Follow the OS?"
+        t.pendingAskID = UUID()
+        h.tasks = [t]
+        let m = model(h)
+        m.refresh()
+        #expect(m.needsYou.count == 1)
+        let d = m.needsYou[0]
+        #expect(d.kind == .taskAsk && d.subject == "Dark mode" && d.preview == "Follow the OS?")
+        #expect(await m.reply(d.id, "Yes"))
+        #expect(h.taskAnswers.first?.1 == "Yes")
+        #expect(h.sent.isEmpty)
+    }
+
+    @Test("put away stays away until something new comes in")
+    func dismissal() {
+        let h = FakeHost()
+        let s = h.add("turn", .idle, unread: true)
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        m.dismiss(id)
+        #expect(m.needsYou.isEmpty)
+        #expect(h.read == [s.id])
+        #expect(m.done.first?.id == id)
+        // The same reply again: still away. A new reply: back.
+        m.refresh()
+        #expect(m.needsYou.isEmpty)
+        h.sessions[0].replies = 3
+        m.refresh()
+        #expect(m.needsYou.map(\.id) == [id])
+    }
+
+    @Test("a question round is read from the transcript and answered with the picker's keys")
+    func questionRound() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        h.transcripts[s.id] = [
+            TranscriptItem(id: 1, kind: .userText("do it"), timestamp: nil),
+            TranscriptItem(id: 2, kind: .assistantText("One thing first."), timestamp: nil),
+            question(),
+        ]
+        h.screens[s.id] = "☐ Pick\n\nWhich?\n\n❯ 1. A\n  2. B\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        #expect(m.needsYou[0].kind == .question)
+        #expect(m.needsYou[0].preview == "Which?")
+        #expect(m.details[id]?.message == "One thing first.")
+        #expect(m.details[id]?.earlier.count == 1)
+        #expect(await m.answer(id, picks: [[1]]))
+        #expect(h.answered.first?.1 == ["2", "Enter"])
+        #expect(m.needsYou.isEmpty)
+    }
+
+    @Test("an approval is picked only while the same dialog is on screen")
+    func approvalRevalidated() async {
+        let h = FakeHost()
+        let s = h.add("a", .needsYou) { $0.awaitingAnswer = true }
+        let dialog = """
+        Do you want to proceed?
+        ❯ 1. Yes
+          2. No, and tell Claude what to do differently (esc)
+        """
+        h.screens[s.id] = dialog
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        guard m.details[id]?.prompt != nil else {
+            Issue.record("the dialog wasn't read: \(String(describing: m.details[id]))"); return
+        }
+        #expect(m.needsYou[0].kind == .approval)
+        // The screen moved on: nothing is pressed.
+        h.screens[s.id] = "$ "
+        #expect(await m.pick(id, option: 1) == false)
+        #expect(h.pressed.isEmpty)
+        #expect(m.errors[id] != nil)
+        // Back: picked from the cursor row.
+        h.screens[s.id] = dialog
+        await m.load(id, force: true)
+        #expect(await m.pick(id, option: 2))
+        #expect(h.pressed.first?.1 == ["Down", "Enter"])
+    }
+
+    @Test("a reply that fails stays in Needs you, with why")
+    func failedReply() async {
+        let h = FakeHost()
+        h.add("turn", .idle, unread: true)
+        h.sendFails = true
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        #expect(await m.reply(id, "go on") == false)
+        #expect(m.errors[id] == "nope")
+        #expect(m.needsYou.map(\.id) == [id])
+        h.sendFails = false
+        #expect(await m.reply(id, "go on"))
+        #expect(m.needsYou.isEmpty)
+    }
+
+    @Test("a consent is answered by its id")
+    func consent() {
+        let h = FakeHost()
+        let cid = UUID()
+        h.consents = [DecisionConsent(id: cid, profileID: nil, title: "t", message: "m",
+                                      choices: ["Allow", "Deny"], denyIndex: 1, deadline: Date().addingTimeInterval(60),
+                                      askedAt: Date())]
+        let m = model(h)
+        m.refresh()
+        #expect(m.choose("c:" + cid.uuidString, choice: 1))
+        #expect(h.consentAnswers.first?.1 == 1)
+    }
+
+    @Test("detail: the round, the agent's words, the turns before — host notices aren't the user's")
+    func detail() {
+        let items: [TranscriptItem] = [
+            TranscriptItem(id: 1, kind: .userText("first"), timestamp: nil),
+            TranscriptItem(id: 2, kind: .assistantText("ok"), timestamp: nil),
+            TranscriptItem(id: 3, kind: .userText(DelegationNotice.prefix + " something"), timestamp: nil),
+            TranscriptItem(id: 4, kind: .userText("second"), timestamp: nil),
+            TranscriptItem(id: 5, kind: .assistantText("working on it"), timestamp: nil),
+            TranscriptItem(id: 6, kind: .assistantText("Need a call."), timestamp: nil),
+            TranscriptItem(id: 7, kind: .thinking("hm"), timestamp: nil),
+        ]
+        let d = DecisionInboxModel.detail(from: items, signature: "x")
+        #expect(d.message == "Need a call.")
+        #expect(d.questions.isEmpty)
+        #expect(d.earlier.compactMap { if case .userText(let t) = $0.kind { return t }; return nil } == ["first", "second"])
+    }
+
+    @Test("question keys: single-select digit+Enter; multi-select toggles then Right (and Enter last)")
+    func keys() {
+        let single = TranscriptQuestion(question: "a", header: "", multiSelect: false,
+                                        options: [.init(label: "x", description: ""), .init(label: "y", description: "")])
+        let multi = TranscriptQuestion(question: "b", header: "", multiSelect: true,
+                                       options: [.init(label: "x", description: ""), .init(label: "y", description: "")])
+        #expect(TranscriptQuestion.answerKeys([single, multi], picks: [[1], [1, 0]]) == ["2", "Enter", "1", "2", "Right", "Enter"])
+        #expect(TranscriptQuestion.answerKeys([multi, single], picks: [[], [0]]) == ["Right", "1", "Enter"])
+    }
+
+    @Test("one line: markdown's marks and newlines go")
+    func oneLine() {
+        #expect(DecisionInboxModel.oneLine("I did it.\n\n- **Headline:** new\n# Next") == "I did it. Headline: new Next")
+    }
+
+    private static let proceed = { (cmd: String) in """
+    ╭──────────────────────────────────────────────╮
+    │ Bash command                                 │
+    │                                              │
+    │   \(cmd)
+    │                                              │
+    │ Do you want to proceed?                      │
+    │ ❯ 1. Yes                                     │
+    │   2. No, and tell Claude what to do differently (esc)
+    ╰──────────────────────────────────────────────╯
+    """ }
+
+    @Test("another permission box with the same Yes/No is another dialog: nothing pressed")
+    func differentDialogSameLabels() async {
+        let h = FakeHost()
+        let s = h.add("a", .needsYou) { $0.awaitingAnswer = true }
+        h.screens[s.id] = Self.proceed("ls -la")
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        guard let shown = m.details[id]?.prompt else { Issue.record("not read"); return }
+        #expect(!shown.detail.isEmpty)
+        h.screens[s.id] = Self.proceed("rm -rf /srv/data")
+        #expect(await m.pick(id, option: 1) == false)
+        #expect(await m.decline(id) == false)
+        #expect(h.pressed.isEmpty)
+    }
+
+    @Test("a trust box without its folder never matches the next one")
+    func trustWithoutFolder() {
+        let p = TerminalPrompt(kind: .trust, detail: "")
+        #expect(!DecisionInboxModel.sameDialog(p, p))
+        let f = TerminalPrompt(kind: .trust, detail: "/home/ubuntu/api")
+        #expect(DecisionInboxModel.sameDialog(f, f))
+        #expect(!DecisionInboxModel.sameDialog(TerminalPrompt(kind: .trust, detail: "/home/ubuntu/evil"), f))
+    }
+
+    @Test("a question round's keys go only to that round, with its picker on screen")
+    func roundRevalidated() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil), question()]
+        h.screens[s.id] = "Which?\n❯ 1. A\n  2. B\nEnter to select"
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        // A permission box took the picker's place (same footer).
+        h.screens[s.id] = Self.proceed("psql prod") + "\nEnter to select"
+        #expect(await m.answer(id, picks: [[0]]) == false)
+        // Another round replaced it in the transcript.
+        h.screens[s.id] = "Which?\n❯ 1. A\n  2. B\nEnter to select"
+        h.transcripts[s.id]!.append(TranscriptItem(id: 10, kind: .question(TranscriptQuestion(
+            question: "Deploy where?", header: "", multiSelect: false,
+            options: [.init(label: "A", description: ""), .init(label: "B", description: "")])), timestamp: nil))
+        h.transcripts[s.id]!.remove(at: 1)
+        #expect(await m.answer(id, picks: [[0]]) == false)
+        #expect(h.answered.isEmpty)
+    }
+
+    @Test("dismissing a question hides that question, not the next one in the same turn")
+    func dismissOneQuestion() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil), question()]
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        m.dismiss(id)
+        #expect(m.needsYou.isEmpty)
+        await m.load(id, force: true)
+        #expect(m.needsYou.isEmpty)
+        h.transcripts[s.id]![1] = TranscriptItem(id: 9, kind: .question(TranscriptQuestion(
+            question: "And this?", header: "", multiSelect: false,
+            options: [.init(label: "C", description: "")])), timestamp: nil)
+        await m.load(id, force: true)
+        #expect(m.needsYou.map(\.preview) == ["And this?"])
+    }
+
+    @Test("a Yes/No question's keys never go into a permission box")
+    func yesNoRoundVersusPermissionBox() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil),
+            TranscriptItem(id: 2, kind: .question(TranscriptQuestion(
+                question: "Ship it?", header: "", multiSelect: false,
+                options: [.init(label: "Yes", description: ""), .init(label: "No", description: "")])), timestamp: nil)]
+        let picker = "Ship it?\n\n❯ 1. Yes\n  2. No\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+        h.screens[s.id] = picker
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        h.screens[s.id] = Self.proceed("git push --force origin main")
+        #expect(await m.answer(id, picks: [[0]]) == false)
+        #expect(h.answered.isEmpty)
+        // Its own picker back: answered.
+        h.screens[s.id] = picker
+        #expect(await m.answer(id, picks: [[0]]))
+        #expect(h.answered.first?.1 == ["1", "Enter"])
+    }
+
+    @Test("put away before it was read: the first reading keeps it away, the next question doesn't")
+    func dismissBeforeRead() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil), question()]
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        m.dismiss(id)
+        #expect(m.needsYou.isEmpty)
+        // The inbox reads it by itself (it's out of the list: no prefetch).
+        for _ in 0..<50 where m.details[id] == nil { await Task.yield() }
+        #expect(m.details[id] != nil)
+        m.refresh()
+        #expect(m.needsYou.isEmpty)
+        h.transcripts[s.id]![1] = TranscriptItem(id: 9, kind: .question(TranscriptQuestion(
+            question: "And this?", header: "", multiSelect: false,
+            options: [.init(label: "C", description: "")])), timestamp: nil)
+        await m.load(id, force: true)
+        #expect(m.needsYou.map(\.preview) == ["And this?"])
+    }
+
+    @Test("put away before it was read: a question asked after that isn't hidden")
+    func dismissBeforeReadNewerAsk() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        m.dismiss(id)
+        // What the first reading finds was asked after the dismissal.
+        h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil),
+            TranscriptItem(id: 2, kind: .question(TranscriptQuestion(
+                question: "Later?", header: "", multiSelect: false,
+                options: [.init(label: "Y", description: "")])), timestamp: Date().addingTimeInterval(5))]
+        await m.load(id, force: true)
+        #expect(m.needsYou.map(\.preview) == ["Later?"])
+    }
+
+    @Test("a Yes/No question doesn't match a permission box's rows, even under the picker's footer")
+    func wholeLabels() {
+        let q = TranscriptQuestion(question: "Ship?", header: "", multiSelect: false,
+                                   options: [.init(label: "Yes", description: ""), .init(label: "No", description: "")])
+        let box = "Do you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently (esc)\nEnter to select"
+        #expect(!DecisionInboxModel.pickerShows(q, on: box))
+        #expect(DecisionInboxModel.pickerShows(q, on: "Ship?\n❯ 1. Yes\n  2. No\nEnter to select"))
+    }
+
+    @Test("a put-away mark left unread (a relaunch) is read again, and the next ask shows")
+    func unreadMarkAfterRelaunch() async {
+        let h = FakeHost()
+        let s = h.add("q", .needsYou) { $0.awaitingAnswer = true }
+        let defaults = UserDefaults(suiteName: "inbox-tests-\(UUID().uuidString)")!
+        let id = "s:" + s.id.uuidString
+        defaults.set([id: DecisionInboxModel.unreadMark + "1::0@\(Date().addingTimeInterval(-60).timeIntervalSince1970)"],
+                     forKey: "decisionInbox.dismissed")
+        h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil),
+            TranscriptItem(id: 2, kind: .question(TranscriptQuestion(
+                question: "Asked since?", header: "", multiSelect: false,
+                options: [.init(label: "Y", description: "")])), timestamp: Date())]
+        let m = DecisionInboxModel(host: h, defaults: defaults)
+        m.refresh()
+        #expect(m.needsYou.isEmpty)
+        for _ in 0..<50 where m.details[id] == nil { await Task.yield() }
+        m.refresh()
+        #expect(m.needsYou.map(\.preview) == ["Asked since?"])
+    }
+
+    // The e2e stub's screens (Tests/ac-e2e.mjs, section 35) read the way
+    // the section expects — so a failure there is the app, not the stub.
+    @Test("the e2e stub's picker is a question's picker; its permission box a dialog with its command")
+    func e2eStubScreens() {
+        let q = TranscriptQuestion(question: "ace2e pick a color t1", header: "Color", multiSelect: false,
+                                   options: [.init(label: "Red", description: "warm"), .init(label: "Blue", description: "cool")])
+        let picker = ["ace2e-stub reply: hello", "", " ☐ Color", "", " ace2e pick a color t1", "", " ❯ 1. Red", "      warm",
+                      "   2. Blue", "      cool", "   3. Type something.", "", " Enter to select · ↑/↓ to navigate · Esc to cancel"]
+            .joined(separator: "\n")
+        #expect(TerminalScan.classify(picker, agent: "claude") == nil)
+        #expect(DecisionInboxModel.pickerShows(q, on: picker, agent: "claude"))
+        let box = ["╭──────────────────────────────────────────────────────────╮",
+                   "│ Bash command                                             │",
+                   "│                                                          │",
+                   "│   echo ace2e-ok-1",
+                   "│   ace2e permission                                       │",
+                   "│                                                          │",
+                   "│ Do you want to proceed?                                  │",
+                   "│ ❯ 1. Yes                                                 │",
+                   "│   2. No, and tell Claude what to do differently (esc)    │",
+                   "╰──────────────────────────────────────────────────────────╯"].joined(separator: "\n")
+        guard case .prompt(let p)? = TerminalScan.classify(box, agent: "claude") else {
+            Issue.record("the stub's box isn't a dialog"); return
+        }
+        #expect(p.detail.contains("ace2e-ok-1"))
+        #expect(p.options.map(\.index) == [1, 2])
+        #expect(p.keys(picking: 2) == ["Down", "Enter"])
+        #expect(!DecisionInboxModel.pickerShows(q, on: box, agent: "claude"))
+        let other = box.replacingOccurrences(of: "ace2e-ok-1", with: "ace2e-ok-2")
+        guard case .prompt(let p2)? = TerminalScan.classify(other, agent: "claude") else { return }
+        #expect(!DecisionInboxModel.sameDialog(p2, p))
+    }
+
+    @Test("a rich client reads a server's pending prompt as a consent: its safe choice is the deny")
+    func remotePromptAsConsent() {
+        let id = UUID(), ws = UUID()
+        let asked = Date().addingTimeInterval(-30), until = Date().addingTimeInterval(90)
+        let c = RemoteHostController.inboxConsent([
+            "id": id.uuidString, "profileID": ws.uuidString, "title": "Install x?", "message": "m",
+            "buttons": ["Allow once", "Don't allow"], "fallback": 1,
+            "askedAt": asked.timeIntervalSince1970, "deadline": until.timeIntervalSince1970])
+        #expect(c?.id == id && c?.profileID == ws && c?.choices == ["Allow once", "Don't allow"])
+        #expect(c?.denyIndex == 1)
+        #expect(abs((c?.deadline ?? .distantPast).timeIntervalSince(until)) < 0.01)
+        #expect(abs((c?.askedAt ?? .distantPast).timeIntervalSince(asked)) < 0.01)
+        // An older server: no fallback, no times — no deny, no countdown.
+        let old = RemoteHostController.inboxConsent([
+            "id": id.uuidString, "profileID": "", "title": "t", "message": "m", "buttons": ["OK"]])
+        #expect(old?.denyIndex == nil && old?.deadline == nil && old?.profileID == nil)
+        #expect(RemoteHostController.inboxConsent(["id": "not-a-uuid"]) == nil)
+        // A fallback past the buttons isn't one.
+        #expect(RemoteHostController.inboxConsent(["id": id.uuidString, "buttons": ["OK"], "fallback": 3])?.denyIndex == nil)
+    }
+
+    @Test("a finished turn for someone else — a board task's, a delegate's, an answer to another agent — is Done")
+    func turnsForSomeoneElse() async {
+        let h = FakeHost()
+        let mine = h.add("mine", .idle, unread: true)
+        h.transcripts[mine.id] = [TranscriptItem(id: 1, kind: .userText("fix it"), timestamp: nil),
+                                  TranscriptItem(id: 2, kind: .assistantText("Fixed."), timestamp: nil)]
+        let review = h.add("bromure · Commits", .idle, unread: true)
+        var t = CodingTask(profileID: UUID(), stage: .inProgress, branchSlug: "commits")
+        t.sessionID = review.id
+        h.tasks = [t]
+        h.add("delegate", .idle, unread: true) { $0.delegationID = UUID() }
+        let peer = h.add("Code reviewer", .asleep, unread: true)
+        h.transcripts[peer.id] = [
+            TranscriptItem(id: 1, kind: .userText("You review diffs."), timestamp: nil),
+            TranscriptItem(id: 2, kind: .assistantText("Ready."), timestamp: nil),
+            TranscriptItem(id: 3, kind: .userText(DelegationNotice.prefix + " @macdev2 asks you (request 909fac60): review this"),
+                           timestamp: nil),
+            TranscriptItem(id: 4, kind: .assistantText("LGTM."), timestamp: nil)]
+        let m = model(h)
+        m.refresh()
+        // Before its reading, the peer's turn can't be told from the user's.
+        #expect(Set(m.needsYou.map(\.subject)) == ["mine", "Code reviewer"])
+        #expect(Set(m.done.map(\.subject)) == ["bromure · Commits", "delegate"])
+        for d in m.needsYou { await m.load(d.id, force: true) }
+        #expect(m.needsYou.map(\.subject) == ["mine"])
+        #expect(Set(m.done.map(\.subject)) == ["bromure · Commits", "delegate", "Code reviewer"])
+    }
+
+    @Test("a finished turn waits in the inbox for a day, then Done keeps it a week, its dot on")
+    func freshness() {
+        let h = FakeHost()
+        h.add("an hour ago", .idle, unread: true, ago: 3600)
+        h.add("two days ago", .asleep, unread: true, ago: 2 * 86400)
+        h.add("read, yesterday", .idle, ago: 30 * 3600)
+        h.add("ten days ago", .asleep, unread: true, ago: 10 * 86400)
+        h.add("quota", .needsYou, ago: 3 * 86400) { $0.providerError = "quota" }
+        let m = model(h)
+        m.refresh()
+        // What blocks an agent first, however old; then what just finished.
+        #expect(m.needsYou.map(\.subject) == ["quota", "an hour ago"])
+        #expect(m.askCount == 1 && m.freshCount == 1)
+        #expect(m.done.map(\.subject) == ["read, yesterday", "two days ago"])
+        #expect(m.done.map(\.unread) == [false, true])
+        // A day later the fresh one has gone to Done by itself.
+        m.refresh(now: Date().addingTimeInterval(86400))
+        #expect(m.needsYou.map(\.subject) == ["quota"])
+        #expect(m.done.first?.subject == "an hour ago")
+    }
+
+    @Test("a notice typed after the user's own finished turn, not answered yet, leaves it theirs; a Done card's session too")
+    func unansweredNoticeAndDoneCard() async {
+        let h = FakeHost()
+        let mine = h.add("mine", .idle, unread: true)
+        h.transcripts[mine.id] = [
+            TranscriptItem(id: 1, kind: .userText("fix it"), timestamp: nil),
+            TranscriptItem(id: 2, kind: .assistantText("Fixed."), timestamp: nil),
+            TranscriptItem(id: 3, kind: .userText(DelegationNotice.prefix + " @peer says: thanks"), timestamp: nil)]
+        let card = h.add("card done", .idle, unread: true)
+        var t = CodingTask(profileID: UUID(), stage: .done, branchSlug: "x")
+        t.sessionID = card.id
+        h.tasks = [t]
+        let m = model(h)
+        m.refresh()
+        for d in m.needsYou { await m.load(d.id, force: true) }
+        #expect(Set(m.needsYou.map(\.subject)) == ["mine", "card done"])
+    }
+
+    @Test("a transcript is parsed off the main thread, once while its bytes are the same")
+    func parsedTranscriptMemo() async {
+        let memo = ParsedTranscriptMemo(limit: 2)
+        let id = UUID()
+        func line(_ text: String) -> String {
+            #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"\#(text)"}]}}"# + "\n"
+        }
+        var raw = Data(line("one").utf8)
+        let a = await memo.items(id, raw, agent: "claude")
+        #expect(a.count == 1)
+        #expect(await memo.parses == 1)
+        _ = await memo.items(id, raw, agent: "claude")
+        #expect(await memo.parses == 1)   // same bytes: not parsed again
+        #expect(ParsedTranscriptMemo.key(raw) == ParsedTranscriptMemo.key(Data(line("one").utf8)))
+        raw.append(Data(line("two").utf8))
+        #expect(ParsedTranscriptMemo.key(raw) != ParsedTranscriptMemo.key(Data(line("one").utf8)))
+        let b = await memo.items(id, raw, agent: "claude")
+        #expect(b.count == 2)
+        #expect(await memo.parses == 2)
+        // Over the limit: the memo starts over rather than grow.
+        _ = await memo.items(UUID(), raw, agent: "claude")
+        _ = await memo.items(UUID(), raw, agent: "claude")
+        #expect(await memo.items(id, raw, agent: "claude").count == 2)
+        #expect(await memo.parses == 5)   // the first id was dropped: parsed again
+    }
+
+    @Test("a message names its session by its @nickname when it has one")
+    func nicknameAsSender() {
+        let h = FakeHost()
+        h.add("Code reviewer", .idle, unread: true) { $0.nickname = "stickler" }
+        h.add("plain", .idle, unread: true)
+        let m = model(h)
+        m.refresh()
+        let byTitle = Dictionary(uniqueKeysWithValues: m.needsYou.map { ($0.subject, $0) })
+        #expect(byTitle["Code reviewer"]?.sender == "@stickler")
+        #expect(byTitle["plain"]?.nickname == nil)
+        #expect(byTitle["plain"]?.sender == Profile.Tool.claude.displayName)
+    }
+}

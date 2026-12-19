@@ -1,0 +1,193 @@
+import AppKit
+import SwiftUI
+
+// `bromure-ac __shot-ui inbox[-question|-approval|-turn|-consent|-zero]`:
+// the decisions inbox over a fixture — sessions in every state, a board
+// task's question, a supply-chain consent — no machine, no agent.
+
+@MainActor
+final class InboxPreviewHost: DecisionInboxHost {
+    var sessions: [AgentSession] = []
+    var buckets: [UUID: SessionBucket] = [:]
+    var transcripts: [UUID: [TranscriptItem]] = [:]
+    var screens: [UUID: String] = [:]
+    var tasks: [CodingTask] = []
+    var consents: [DecisionConsent] = []
+    var names: [UUID: String] = [:]
+    var replies: [UUID: String] = [:]
+
+    var inboxSessions: [AgentSession] { sessions }
+    func inboxBucket(_ s: AgentSession) -> SessionBucket { buckets[s.id] ?? .idle }
+    func inboxWorkspaceName(_ profileID: UUID) -> String { names[profileID] ?? "" }
+    var inboxTasks: [CodingTask] { tasks }
+    var inboxConsents: [DecisionConsent] { consents }
+    func inboxLastReply(_ id: UUID) -> String? { replies[id] }
+    func inboxTranscript(_ s: AgentSession) async -> [TranscriptItem] { transcripts[s.id] ?? [] }
+    func inboxScreen(_ s: AgentSession) async -> String? { screens[s.id] }
+    func inboxSend(_ s: AgentSession, _ text: String) async throws {}
+    func inboxPressKeys(_ s: AgentSession, _ keys: [String]) async throws {}
+    func inboxAnswerQuestions(_ s: AgentSession, _ keys: [String]) async throws {}
+    func inboxMarkRead(_ id: UUID) {}
+    func inboxAnswerTask(_ taskID: UUID, askID: UUID?, text: String) async -> Bool { true }
+    func inboxAnswerConsent(_ id: UUID, choice: Int) -> Bool { true }
+    func inboxOpenChat(_ sessionID: UUID) {}
+    func inboxOpenTask(_ taskID: UUID) {}
+}
+
+@MainActor
+enum DecisionInboxPreview {
+    /// Kept alive for the shot's life (the model holds its host weakly).
+    static var host: InboxPreviewHost?
+
+    static func view(_ which: String) -> (AnyView, NSSize) {
+        let (host, ids) = fixture(empty: which == "inbox-zero")
+        Self.host = host
+        let model = DecisionInboxModel(host: host, defaults: UserDefaults(suiteName: "inbox-preview-\(UUID().uuidString)")!)
+        model.refresh()
+        switch which {
+        case "inbox-question": model.open("s:" + ids.question.uuidString)
+        case "inbox-approval": model.open("s:" + ids.approval.uuidString)
+        case "inbox-turn": model.open("s:" + ids.turn.uuidString)
+        case "inbox-consent": model.open("c:" + ids.consent.uuidString)
+        default: break
+        }
+        // Prefetch the questions' text for the list.
+        Task { for id in model.needsYou.map(\.id) { await model.load(id) } }
+        let list = SessionListModel()
+        list.inboxSelected = true
+        let view = AnyView(HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus").font(.system(size: 12, weight: .bold))
+                    Text("New session").font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Text("⌘N").font(.system(size: 11)).opacity(0.7)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor))
+                InboxNavSection(inbox: model, list: list, onShow: { _ in })
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 44)
+            .frame(width: 250)
+            .background(Color.acSidebar)
+            Rectangle().fill(Color.acHairline).frame(width: 1)
+            DecisionInboxView(model: model)
+        })
+        return (view, NSSize(width: 1320, height: 820))
+    }
+
+    struct IDs { var question = UUID(), approval = UUID(), turn = UUID(), consent = UUID() }
+
+    static func fixture(empty: Bool) -> (InboxPreviewHost, IDs) {
+        let h = InboxPreviewHost()
+        var ids = IDs()
+        let api = UUID(), web = UUID(), infra = UUID()
+        h.names = [api: "api", web: "web", infra: "infra"]
+        let now = Date()
+        func session(_ title: String, _ tool: Profile.Tool, _ ws: UUID, _ bucket: SessionBucket,
+                     ago: TimeInterval, unread: Bool = false, id: UUID = UUID()) -> AgentSession {
+            var s = AgentSession(profileID: ws, tool: tool, title: title)
+            s.id = id
+            s.activeAt = now.addingTimeInterval(-ago)
+            s.replies = unread ? 3 : 2
+            s.readReplies = 2
+            h.buckets[s.id] = bucket
+            h.sessions.append(s)
+            return s
+        }
+        func say(_ text: String, ago: TimeInterval) -> TranscriptItem {
+            TranscriptItem(id: 0, kind: .assistantText(text), timestamp: now.addingTimeInterval(-ago))
+        }
+        func user(_ text: String, ago: TimeInterval) -> TranscriptItem {
+            TranscriptItem(id: 0, kind: .userText(text), timestamp: now.addingTimeInterval(-ago))
+        }
+        // Always some work going on.
+        _ = session("Index the audit log by tenant", .codex, infra, .working, ago: 40)
+        _ = session("Port the billing cron to Temporal", .claude, api, .working, ago: 300)
+        _ = session("Fix flaky checkout e2e", .omp, web, .working, ago: 900)
+        h.replies = [:]
+        let docs = session("Refresh the API reference", .hermes, web, .idle, ago: 7200)
+        h.replies[docs.id] = "The reference is regenerated from the OpenAPI spec; 14 endpoints gained examples."
+        guard !empty else { return (h, ids) }
+
+        let q = session("Payment webhook retries", .claude, api, .needsYou, ago: 120, unread: true)
+        h.sessions[h.sessions.count - 1].nickname = "payments"
+        ids.question = q.id
+        h.transcripts[q.id] = [
+            user("The Stripe webhook drops events when our DB is slow. Make it resilient.", ago: 1800),
+            say("I'll wrap the handler in an idempotent retry and move the work off the request path.", ago: 1700),
+            user("Sounds good — keep it simple, no new infra.", ago: 1600),
+            say("Done: events are written to an outbox table first, then processed by a worker with exponential backoff. Duplicate deliveries are dropped by event id.\n\nOne decision before I wire the worker: **how long should we keep retrying a failing event?**", ago: 130),
+            TranscriptItem(id: 0, kind: .question(TranscriptQuestion(
+                question: "How long should a failing webhook event keep retrying?",
+                header: "Retry window", multiSelect: false,
+                options: [
+                    .init(label: "1 hour", description: "Fast feedback; a longer outage loses events to the dead-letter table."),
+                    .init(label: "24 hours (Recommended)", description: "Matches Stripe's own redelivery window."),
+                    .init(label: "72 hours", description: "Survives a long weekend outage; more stale work on recovery."),
+                ])), timestamp: now.addingTimeInterval(-120)),
+        ]
+
+        let a = session("Migrate users to the new schema", .claude, infra, .needsYou, ago: 300, unread: true)
+        ids.approval = a.id
+        h.sessions[h.sessions.count - 1].awaitingAnswer = true
+        h.transcripts[a.id] = [
+            user("Ship the users schema migration to staging.", ago: 2400),
+            say("Migration 0042 is written and passes locally. I need to run it against staging.", ago: 320),
+        ]
+        h.screens[a.id] = """
+        ╭──────────────────────────────────────────────────────────────────────╮
+        │ Bash command                                                         │
+        │                                                                      │
+        │   psql "$STAGING_DATABASE_URL" -f migrations/0042_users_split.sql    │
+        │   Apply migration 0042 to staging                                    │
+        │                                                                      │
+        │ Do you want to proceed?                                              │
+        │ ❯ 1. Yes                                                             │
+        │   2. Yes, and don't ask again for psql commands in /home/ubuntu/api  │
+        │   3. No, and tell Claude what to do differently (esc)                │
+        ╰──────────────────────────────────────────────────────────────────────╯
+        """
+
+        let t = session("Landing page hero copy", .kimi, web, .idle, ago: 600, unread: true)
+        ids.turn = t.id
+        h.transcripts[t.id] = [
+            user("Rewrite the hero section: shorter, and lead with the security story.", ago: 3000),
+            say("""
+            I rewrote the hero and pushed it to `feat/hero-copy`.
+
+            - **Headline:** "Every agent in its own sandbox."
+            - **Subhead:** cut from 41 to 18 words; leads with isolation, then speed.
+            - **CTA:** "Start free" stays, the secondary link now goes to the security page.
+
+            Preview is live at the branch URL. Want me to open the pull request?
+            """, ago: 600),
+        ]
+        h.replies[t.id] = "I rewrote the hero and pushed it to feat/hero-copy."
+
+        let f = session("Nightly e2e suite", .codex, web, .needsYou, ago: 1500)
+        h.sessions[h.sessions.count - 1].providerError = "quota"
+
+        var task = CodingTask(profileID: api, stage: .inProgress, branchSlug: "dark-mode")
+        task.title = "Dark mode for settings"
+        task.pendingQuestion = "Should the theme follow the OS by default, or start in light mode and let users opt in?"
+        task.pendingAskID = UUID()
+        task.updatedAt = now.addingTimeInterval(-900)
+        h.tasks = [task]
+
+        let cid = UUID()
+        ids.consent = cid
+        h.consents = [DecisionConsent(
+            id: cid, profileID: web,
+            title: "Install left-pad 9.0.1?",
+            message: "An agent in “web” wants to install left-pad 9.0.1, published 3 hours ago. Bromure holds packages younger than 12 hours: they haven't had time to be checked for malware.",
+            choices: ["Allow once", "Don't allow"], denyIndex: 1,
+            deadline: now.addingTimeInterval(95), askedAt: now.addingTimeInterval(-25))]
+        _ = f
+        return (h, ids)
+    }
+}

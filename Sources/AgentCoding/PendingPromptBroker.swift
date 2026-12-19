@@ -59,6 +59,9 @@ final class PendingPromptBroker {
         var answer: Int?
         /// Shared with the other surfaces asking the same question.
         var claim: SurfaceClaim? = nil
+        let askedAt = Date()
+        /// When it resolves to `fallback` unanswered.
+        var deadline: Date? = nil
     }
 
     private(set) var prompts: [UUID: Prompt] = [:]
@@ -110,6 +113,11 @@ final class PendingPromptBroker {
                 "title": $0.title,
                 "message": $0.message,
                 "buttons": $0.buttons,
+                // For a client's decisions inbox: its safe choice, when it
+                // was asked and until when (older clients ignore these).
+                "fallback": $0.fallback,
+                "askedAt": $0.askedAt.timeIntervalSince1970,
+                "deadline": $0.deadline?.timeIntervalSince1970 ?? 0,
             ]
         }
     }
@@ -141,7 +149,8 @@ final class PendingPromptBroker {
              buttons: [String], fallback: Int, timeout: TimeInterval = 180) -> Int {
         guard Self.hasLiveListener() else { return fallback }
         let p = Prompt(id: UUID(), profileID: profileID, title: title,
-                       message: message, buttons: buttons, fallback: fallback)
+                       message: message, buttons: buttons, fallback: fallback,
+                       deadline: Date().addingTimeInterval(timeout))
         prompts[p.id] = p
         defer { prompts[p.id] = nil }
         let deadline = Date().addingTimeInterval(timeout)
@@ -189,7 +198,8 @@ final class PendingPromptBroker {
         guard holdWithoutListener || Self.hasLiveListener(), !Task.isCancelled else { return nil }
         let id = UUID()
         prompts[id] = Prompt(id: id, profileID: profileID, title: title,
-                             message: message, buttons: buttons, fallback: fallback, claim: claim)
+                             message: message, buttons: buttons, fallback: fallback, claim: claim,
+                             deadline: Date().addingTimeInterval(timeout))
         defer { prompts[id] = nil }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

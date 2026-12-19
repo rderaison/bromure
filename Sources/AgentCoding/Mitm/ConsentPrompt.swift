@@ -162,6 +162,7 @@ final class ConsentPanelPresenter {
 
     struct Request {
         let id = UUID()
+        let askedAt = Date()
         let profileID: UUID
         let title: String
         let message: String
@@ -259,6 +260,35 @@ final class ConsentPanelPresenter {
     /// the debug state.
     var openCount: Int { active.count + queues.values.reduce(0) { $0 + $1.count } }
     var shownTitles: [String] { active.values.map(\.request.title) }
+
+    /// The questions waiting on the user — on screen or queued behind
+    /// another — for the decisions inbox. Notices and acknowledgements
+    /// aren't decisions.
+    var openQuestions: [Request] {
+        (active.values.map(\.request) + queues.values.flatMap { $0.map(\.0) })
+            .filter { !$0.isNotice && !$0.isAcknowledgement }
+    }
+
+    /// Answer one question by its id (the decisions inbox), on screen or
+    /// still queued. False when it's no longer open.
+    @discardableResult
+    func answer(requestID: UUID, choice: Int) -> Bool {
+        if let (slot, a) = active.first(where: { $0.value.request.id == requestID }) {
+            guard choice >= 0, choice < a.request.choices.count else { return false }
+            resolve(slot, requestID: requestID, choice: choice)
+            return true
+        }
+        for (slot, q) in queues {
+            guard let i = q.firstIndex(where: { $0.0.id == requestID }) else { continue }
+            let (req, cont) = q[i]
+            guard choice >= 0, choice < req.choices.count else { return false }
+            var rest = q
+            rest.remove(at: i)
+            queues[slot] = rest.isEmpty ? nil : rest
+            return cont.resume(choice)
+        }
+        return false
+    }
 
     func present(profileID: UUID, title: String, message: String, choices: [String],
                  denyIndex: Int, style: NSAlert.Style, detailText: String?,
