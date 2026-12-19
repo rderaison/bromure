@@ -157,7 +157,7 @@ function tunnelHelp(t: TunnelController): string {
     case 'active': return 'Direct network access to the remote\'s VMs is ON — click to turn off';
     case 'starting': return 'Starting the network tunnel…';
     case 'waiting-subnet': return 'Waiting for the remote to report its workspace subnet (start a workspace) — click to cancel';
-    case 'failed': return `Network tunnel failed — click to retry${t.reason ? `\n${t.reason}` : ''}`;
+    case 'failed': return 'Network tunnel failed — click to retry';   // the why is in the failure sheet (and the console)
     case 'unavailable': return `Direct network access to the remote's VMs isn't available: ${t.reason}`;
     default: return 'Enable direct network access to the remote\'s VMs (192.168.x.x from any local app)';
   }
