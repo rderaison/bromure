@@ -3092,6 +3092,17 @@ final class CodingTaskEngine {
     /// repository of its own) — a task that can't start never flashes In
     /// Progress, on the board or over the API; it keeps its column and
     /// shows the reason.
+    /// A card started here runs in a worktree of its own: a session or
+    /// room it was queued for no longer has it. Left on the card, Stop read
+    /// the run as a hand-over -- it reset the card but never put the agent's
+    /// session away or kept its branch, so the agent worked on and a second
+    /// start cut another branch (Finding: "Stop leaves a manually started
+    /// worktree running when the card still has a session assignment"). The
+    /// dispatcher counted it as that session's task too, holding its queue.
+    nonisolated static func runsInOwnWorktree(_ t: inout CodingTask) {
+        if let a = t.assignment, a.kind != .worktree { t.assignment = nil }
+    }
+
     func start(_ taskID: UUID) {
         guard let task = store.task(taskID),
               task.stage == .backlog || task.stage == .planning,
@@ -3216,6 +3227,7 @@ final class CodingTaskEngine {
             // Checks passed: In Progress, on the branch the launch makes.
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
+                Self.runsInOwnWorktree(&$0)
                 $0.branchSlug = slug
                 $0.startedAt = Date()
                 // Its prompt says to hand in with `agent-status.sh handin`.
@@ -3435,6 +3447,7 @@ final class CodingTaskEngine {
             }
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
+                Self.runsInOwnWorktree(&$0)
                 $0.branch = branch
                 $0.branchSlug = String(branch.dropFirst(3))
                 $0.resumeBranch = nil
