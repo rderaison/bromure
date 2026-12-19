@@ -259,6 +259,11 @@ export const isGitHub = (h: string) => { h = h.toLowerCase(); return h === 'gith
 export const isGitLab = (h: string) => { h = h.toLowerCase(); return h === 'gitlab.com' || h.startsWith('gitlab.'); };
 export const isBitbucket = (h: string) => h.toLowerCase() === 'bitbucket.org';
 
+/** The hosts the proxy enforces a forge's write policy on (Profile.enforcedGuardrails,
+ *  `gitForgeBlockReason`) — wider than the provider lists above. */
+export const gitLabPolicyHost = (h: string) => { h = h.toLowerCase(); return h === 'gitlab.com' || h.endsWith('.gitlab.com') || h.startsWith('gitlab.'); };
+export const bitbucketPolicyHost = (h: string) => { h = h.toLowerCase(); return h === 'bitbucket.org' || h.endsWith('.bitbucket.org'); };
+
 /** Where a credential's write policy lives: a guardrails key, a database row, or none. */
 export function modeSlot(doc: Doc, r: CredRef): { guardrail: string } | { db: string } | null {
   switch (r.kind) {
@@ -266,8 +271,8 @@ export function modeSlot(doc: Doc, r: CredRef): { guardrail: string } | { db: st
       const host = String(findBy(doc, 'gitHTTPSCredentials', r.arg)?.host ?? '');
       if (!host) return null;
       if (isGitHub(host)) return { guardrail: 'github' };
-      if (isGitLab(host)) return { guardrail: 'gitlab' };
-      if (isBitbucket(host)) return { guardrail: 'bitbucket' };
+      if (gitLabPolicyHost(host)) return { guardrail: 'gitlab' };
+      if (bitbucketPolicyHost(host)) return { guardrail: 'bitbucket' };
       return null;
     }
     case 'aws': return { guardrail: 'aws' };
