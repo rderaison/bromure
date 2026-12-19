@@ -710,11 +710,16 @@ final class SwitchboardEngine {
         if let live = await delegate?.fetchSessionTranscript(s), !live.isEmpty {
             raw = Data(live.utf8)
         } else {
-            raw = sessionEngine.transcripts.load(s.id)
+            // Off the main thread: the read waits on the cache's queue.
+            raw = await SessionTranscriptCache.loadDetached(s.id)
         }
         guard let raw else { return [] }
-        return AgentTranscript.parse(raw, agent: s.tool.rawValue)
+        return await parsed.items(s.id, raw, agent: s.tool.rawValue)
     }
+
+    /// The conversations read lately, parsed (the inbox reads its waiting
+    /// sessions again every few seconds; most haven't changed).
+    private let parsed = ParsedTranscriptMemo()
 
     /// The last lines on the session's screen — what a permission prompt or
     /// a TUI dialog looks like, which no transcript records.
@@ -1104,6 +1109,42 @@ final class SwitchboardEngine {
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+    }
+}
+
+/// A session's transcript parsed off the main thread, and not parsed again
+/// while its bytes end the same. A long Grok or Claude session is tens of
+/// MB of JSON: parsed on the main thread, the inbox's read-ahead froze the
+/// app for seconds, every time it looked again.
+@MainActor
+final class ParsedTranscriptMemo {
+    private var memo: [UUID: (key: Int, items: [TranscriptItem])] = [:]
+    /// The inbox reads at most 8 ahead; a few more are what the user opens.
+    private let limit: Int
+    /// How many parses ran (tests).
+    private(set) var parses = 0
+
+    init(limit: Int = 12) { self.limit = limit }
+
+    func items(_ id: UUID, _ data: Data, agent: String?) async -> [TranscriptItem] {
+        let key = Self.key(data)
+        if let m = memo[id], m.key == key { return m.items }
+        parses += 1
+        let items = await Task.detached(priority: .utility) {
+            AgentTranscript.parse(data, agent: agent)
+        }.value
+        if memo[id] == nil, memo.count >= limit { memo.removeAll() }
+        memo[id] = (key, items)
+        return items
+    }
+
+    /// Its size and its last 4 KB: a transcript grows at its end, and a
+    /// rewrite (a compaction, a clear) changes its size.
+    nonisolated static func key(_ data: Data) -> Int {
+        var h = Hasher()
+        h.combine(data.count)
+        data.suffix(4096).withUnsafeBytes { h.combine(bytes: $0) }
+        return h.finalize()
     }
 }
 

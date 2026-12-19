@@ -29,8 +29,11 @@ final class RemoteInboxHost: DecisionInboxHost {
 
     func inboxTranscript(_ s: AgentSession) async -> [TranscriptItem] {
         guard let c, let data = await c.fetchSessionTranscript(s.id) ?? c.cachedTranscript(s.id) else { return [] }
-        return AgentTranscript.parse(data, agent: s.tool.rawValue)
+        return await parsed.items(s.id, data, agent: s.tool.rawValue)
     }
+
+    /// Parsed off the main thread, and once per change.
+    private let parsed = ParsedTranscriptMemo()
 
     func inboxScreen(_ s: AgentSession) async -> String? {
         guard let c else { return nil }

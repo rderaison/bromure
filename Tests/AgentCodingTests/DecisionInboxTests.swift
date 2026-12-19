@@ -538,4 +538,30 @@ struct DecisionInboxTests {
         for d in m.needsYou { await m.load(d.id, force: true) }
         #expect(Set(m.needsYou.map(\.subject)) == ["mine", "card done"])
     }
+
+    @Test("a transcript is parsed off the main thread, once while its bytes are the same")
+    func parsedTranscriptMemo() async {
+        let memo = ParsedTranscriptMemo(limit: 2)
+        let id = UUID()
+        func line(_ text: String) -> String {
+            #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"\#(text)"}]}}"# + "\n"
+        }
+        var raw = Data(line("one").utf8)
+        let a = await memo.items(id, raw, agent: "claude")
+        #expect(a.count == 1)
+        #expect(await memo.parses == 1)
+        _ = await memo.items(id, raw, agent: "claude")
+        #expect(await memo.parses == 1)   // same bytes: not parsed again
+        #expect(ParsedTranscriptMemo.key(raw) == ParsedTranscriptMemo.key(Data(line("one").utf8)))
+        raw.append(Data(line("two").utf8))
+        #expect(ParsedTranscriptMemo.key(raw) != ParsedTranscriptMemo.key(Data(line("one").utf8)))
+        let b = await memo.items(id, raw, agent: "claude")
+        #expect(b.count == 2)
+        #expect(await memo.parses == 2)
+        // Over the limit: the memo starts over rather than grow.
+        _ = await memo.items(UUID(), raw, agent: "claude")
+        _ = await memo.items(UUID(), raw, agent: "claude")
+        #expect(await memo.items(id, raw, agent: "claude").count == 2)
+        #expect(await memo.parses == 5)   // the first id was dropped: parsed again
+    }
 }
