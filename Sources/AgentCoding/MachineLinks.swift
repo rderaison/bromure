@@ -951,6 +951,8 @@ extension AttachedMachine: AgentHostLink {
         /// Its tab's agent status, and the turn stamp, at the last poll.
         var status: String?
         var activeAt: Date?
+        /// Its tab then (nil: not known, a tally kept before this was).
+        var window: Int?
     }
 
     /// The sessions as listed, with a reply count for each one the machine
@@ -977,14 +979,19 @@ extension AttachedMachine: AgentHostLink {
                 let before = t.status.flatMap(AgentStatus.init(rawValue:))
                 let edge = now.map { isReply(from: before, to: $0) } ?? false
                 let stamped = s.activeAt.map { $0 > (t.activeAt ?? .distantPast) } ?? false
-                // The stamp also moves when an agent starts: only a turn of
-                // an agent already there, in a tab still listed, counts.
-                if edge || (stamped && before != nil && now != nil && now != .working) { t.replies += 1 }
+                // A Sidecar that keeps no count stamps an agent's start too
+                // (SessionStart, also once its folder-trust dialog is
+                // cleared): only a turn of an agent already there counts --
+                // one stamped before, in the same tab (a resume opens a new
+                // one), still listed, not working.
+                let sameAgent = t.activeAt != nil && (t.window == nil || t.window == s.windowIndex)
+                if edge || (stamped && sameAgent && before != nil && now != nil && now != .working) { t.replies += 1 }
                 t.status = now?.rawValue
                 if let a = s.activeAt { t.activeAt = a }
+                t.window = s.windowIndex
                 tallies[s.id] = t
             } else {
-                tallies[s.id] = MachineReplyTally(status: now?.rawValue, activeAt: s.activeAt)
+                tallies[s.id] = MachineReplyTally(status: now?.rawValue, activeAt: s.activeAt, window: s.windowIndex)
             }
             out[i].replies = tallies[s.id]?.replies
             out[i].readReplies = tallies[s.id]?.read

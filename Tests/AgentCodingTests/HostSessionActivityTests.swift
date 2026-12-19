@@ -55,6 +55,13 @@ struct HostSessionActivityTests {
         let hooks = try Self.src("Sources/AgentHost/ClaudeHooks.swift")
         #expect(hooks.contains(#"(state == "done" || state == "needsInput") && current != state"#))
         #expect(hooks.contains(#""@bromure_active_at""#))
+        // Finding: "Claude startup can create an unread reply before any
+        // turn". SessionStart reports "start": ready (done), never stamped --
+        // the Sidecar counts a stamp while not working as a finished turn.
+        #expect(hooks.contains(#""SessionStart": [hook("start")],"#))
+        #expect(!hooks.contains(#""SessionStart": [hook("done")]"#))
+        #expect(hooks.contains(#"let starting = state == "start""#))
+        #expect(hooks.contains(#"if !starting, state == "done" || state == "needsInput","#))
         let tmux = try Self.src("Sources/AgentHost/Tmux.swift")
         #expect(tmux.contains(#""@bromure_active_at","#))
         #expect(tmux.contains("activeAt: TimeInterval(f[15]).map(Date.init(timeIntervalSince1970:))"))

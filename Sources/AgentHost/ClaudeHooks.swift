@@ -29,7 +29,8 @@ enum ClaudeHooks {
                 "allow": ["mcp__delegation"],
             ],
             "hooks": [
-                "SessionStart": [hook("done")],
+                // "start": ready, as done, but no turn ended (no stamp).
+                "SessionStart": [hook("start")],
                 "UserPromptSubmit": [hook("working")],
                 "PreToolUse": [hook("working"), pqPre],
                 "PostToolUse": [pqPost],
@@ -55,7 +56,9 @@ enum ClaudeHooks {
     /// view looks for it (`~/.bromure/transcript-<idx>.path`: the path, then
     /// "<pane id> <boot id>" — no boot id on macOS, so it's empty there too).
     /// A status change that is the agent's last activity: into done (a turn
-    /// ended, or the agent started) or needsInput (it asks).
+    /// ended) or needsInput (it asks). The agent starting (SessionStart's
+    /// "start", also after the folder-trust dialog) isn't a turn: its stamp
+    /// read as a finished turn, a reply before the user had said anything.
     static func marksActivity(from current: String, to state: String) -> Bool {
         (state == "done" || state == "needsInput") && current != state
     }
@@ -71,6 +74,8 @@ enum ClaudeHooks {
         // back). Only a real prompt is needsInput; other notices (auth,
         // quota…) say nothing about the turn. As bromure-ac's guest hook.
         var state = state
+        let starting = state == "start"
+        if starting { state = "done" }
         if state == "needsInput", let type = json["notification_type"] as? String, !type.isEmpty {
             switch type {
             case "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input": break
@@ -86,7 +91,7 @@ enum ClaudeHooks {
         // the session cards count from). Only on a change of status, so a
         // repeat (an idle_prompt read as done) leaves the time where it was.
         // (Read only then: working hooks fire on every tool call.)
-        if state == "done" || state == "needsInput",
+        if !starting, state == "done" || state == "needsInput",
            Self.marksActivity(from: Tmux.run(["display-message", "-p", "-t", pane, "#{@bromure_status}"], timeout: 5)
                                 .out.trimmingCharacters(in: .whitespacesAndNewlines), to: state) {
             args += [";", "set-option", "-w", "-t", pane, "@bromure_active_at",
