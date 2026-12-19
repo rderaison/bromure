@@ -116,7 +116,8 @@ export function BoardShot({ name }: { name: string }) {
   const frame = isSheet
     ? `body{background:var(--shot-window)}:root{--shot-window:#fff}:root[data-theme="dark"]{--shot-window:#1e1e1e}
        .sheet-backdrop{background:transparent;justify-content:flex-start}
-       .sheet{margin-top:32px;max-height:none;border-radius:0;box-shadow:none;background:var(--shot-window)}`
+       .sheet{margin-top:32px;max-height:none;border-radius:0;box-shadow:none;background:var(--shot-window)}
+       .bx-te{height:calc(100vh - 32px)}`
     : `.bd-board>.bd-header-wrap{margin-top:32px}`;
   const wrap = (host: RemoteHost, child: React.ReactNode) => (
     <MenuHost><HostCtxProvider host={host}><WindowHost><style>{frame}</style><div style={{ position: 'fixed', inset: 0, display: 'flex' }}>{child}</div></WindowHost></HostCtxProvider></MenuHost>

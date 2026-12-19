@@ -4,7 +4,7 @@
 // FindingDetailPanel). Same sections, same charts, same verbs.
 
 import { useMonoTrack } from './mono';
-import { WrenchScrewdriverGlyph, ChevronDownGlyph, RingGlyph } from './glyphs';
+import { WrenchScrewdriverGlyph, ChevronDownGlyph, RingGlyph, PaperplaneFillGlyph } from './glyphs';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
 import { seg } from '../../core/remote/host';
@@ -736,17 +736,21 @@ function FindingsBulkBar({ findings, st, fa, clear }: { findings: any[]; st: Rem
       <div className="bx-cr-bulk">
         <span className="bx-cr-bulk-n">{findings.length} selected</span>
         <span className="bx-cr-bulk-div" />
-        <Button size="small" variant="prominent" disabled={!can.length} onClick={sendMenu}
+        {/* Measured against the Mac's .controlSize(.small) buttons: a 20 pt
+            rounded rect, the title 26 pt in, a menu's chevron 16.5 pt past it. */}
+        <button className="bx-cr-bbtn prominent pull" disabled={!can.length} onClick={sendMenu}
                 title={can.length < findings.length ? 'Only open findings without a fix yet go to an agent' : 'Hand them all to one session, or a Switchboard'}>
-          <SF name="paperplane.fill" size={11} />Send {can.length} To…<SF name="chevron.down" size={8} weight={700} className="bx-cr-bulk-chev" />
-        </Button>
-        <Button size="small" icon="wrench.and.screwdriver" disabled={!can.length} title="A new fix session for each"
-                onClick={() => gated((ok, ids) => many(fa.quiet.fix, ids, ok, n => `Started ${n} fixes.`))}>Start Fixes</Button>
-        <Button size="small" onClick={triageMenu}>
-          <SF name="tray.full" size={12} />Triage<SF name="chevron.down" size={8} weight={700} className="bx-cr-bulk-chev" />
-        </Button>
+          <span className="bx-cr-bico"><PaperplaneFillGlyph /></span>Send {can.length} To…<ChevronDownGlyph size={7} weight={1.5} />
+        </button>
+        <button className="bx-cr-bbtn bordered" disabled={!can.length} title="A new fix session for each"
+                onClick={() => gated((ok, ids) => many(fa.quiet.fix, ids, ok, n => `Started ${n} fixes.`))}>
+          <WrenchScrewdriverGlyph size={13} />Start Fixes
+        </button>
+        <button className="bx-cr-bbtn pull triage" onClick={triageMenu}>
+          <span className="bx-cr-bico"><SF name="tray.full" size={15} /></span>Triage<ChevronDownGlyph size={7} weight={1.5} />
+        </button>
         <button className="bx-cr-bulk-close" title="Clear the Selection (Esc)" aria-label="Clear the Selection (Esc)" onClick={clear}>
-          <span className="bx-cr-disc"><SF name="xmark" size={8.5} weight={700} /></span>
+          <span className="bx-cr-disc sm"><SF name="xmark" size={7} weight={700} /></span>
         </button>
       </div>
     </div>

@@ -46,15 +46,16 @@ export function BranchGlyph({ size = 16, color = 'currentColor', style }: G) {
   );
 }
 
-/** `switch.2` — two toggles, the top one on (knob left, filled), the
- *  bottom one off (knob right, hollow). */
-export function Switch2Glyph({ size = 16, color = 'currentColor', style }: G) {
+/** `switch.2` — two toggles: the top one outlined with its knob left, the
+ *  bottom one solid with its knob (cut out) right. */
+export function Switch2Glyph({ size = 15, color = 'currentColor', style }: G) {
+  const id = React.useId();
   return (
-    <svg {...box(16, 16, size, style)}>
-      <rect x="0.6" y="1.4" width="14.8" height="6" rx="3" fill={color} />
-      <circle cx="4.2" cy="4.4" r="1.8" fill="#fff" opacity=".85" />
-      <rect x="0.6" y="8.6" width="14.8" height="6" rx="3" fill={color} />
-      <circle cx="11.8" cy="11.6" r="1.8" fill="#fff" opacity=".85" />
+    <svg {...box(15, 15, size, style)}>
+      <mask id={id}><rect width="15" height="15" fill="#fff" /><circle cx="11.2" cy="11.6" r="2.1" fill="#000" /></mask>
+      <rect x="0.75" y="0.75" width="13.5" height="5.9" rx="2.95" fill="none" stroke={color} strokeWidth={1.5} />
+      <circle cx="3.8" cy="3.7" r="1.9" fill={color} />
+      <rect x="0" y="8.2" width="15" height="6.8" rx="3.4" fill={color} mask={`url(#${id})`} />
     </svg>
   );
 }
@@ -85,4 +86,14 @@ export function Grid2x2FillGlyph({ size = 16, color = 'currentColor', style }: G
 /** `circle` at 14 pt: a 13 pt ring. */
 export function RingGlyph({ size = 14, color = 'currentColor', style }: G) {
   return <svg {...box(14, 14, size, style)} fill="none" stroke={color} strokeWidth={1.1}><circle cx="7" cy="7" r="6.2" /></svg>;
+}
+
+/** `paperplane.fill` — a solid dart pointing up-right, notched at the tail. */
+export function PaperplaneFillGlyph({ size = 11.5, color = 'currentColor', style }: G) {
+  return <svg {...box(12, 12, size, style)}><path d="M11.4 0.6Q11.7 0.9 11.5 1.3L7.4 11.2Q7.1 11.8 6.6 11.2L5.2 6.8 0.8 5.4Q0.2 5 0.8 4.6L10.7 0.5Q11.1 0.3 11.4 0.6Z" fill={color} /></svg>;
+}
+
+/** `chevron.up.chevron.down` — a pop-up button's indicator. */
+export function UpDownGlyph({ size = 7.5, color = 'currentColor', weight = 1.5, style }: G & { weight?: number }) {
+  return <svg {...box(7.5, 12, size, style)} fill="none" stroke={color} strokeWidth={weight} strokeLinecap="round" strokeLinejoin="round"><path d="M0.8 4.2L3.75 0.9 6.7 4.2M0.8 7.8L3.75 11.1 6.7 7.8" /></svg>;
 }

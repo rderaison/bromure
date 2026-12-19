@@ -9,6 +9,7 @@ import type { RemoteState } from '../../core/remote/types';
 import { SF } from '../../ui/icons';
 import { Button, Checkbox, Popover, Segmented, Sheet, Spinner, cx, useMenu, type MenuItem } from '../../ui/kit';
 import { isMod } from '../../platform';
+import { UpDownGlyph, ChevronDownGlyph, BranchGlyph, Switch2Glyph, PersonCircleFillGlyph, Grid2x2FillGlyph } from './glyphs';
 import { type CodingTask, type Assignment, assignmentIcon, toolName, NEW_AGENT, SWITCHBOARD, type Choices, tasksOf } from './model';
 import { attachmentsOf, canChangeAttachments, checkAdd, errorText, formatSize, isUnsupported, probeAttachments, hostSaysAttachments,
          saveTaskWithFiles } from './attachments';
@@ -118,7 +119,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   const chip = (icon: string, text: string, onClick: (e: React.MouseEvent) => void, opts?: { tint?: string; active?: boolean; disabled?: boolean; title?: string }) => (
     <button className={cx('bx-te-chip', opts?.active && 'active')} disabled={opts?.disabled} title={opts?.title}
             style={opts?.tint ? { ['--chip' as any]: opts.tint } : undefined} onClick={onClick}>
-      <SF name={icon} size={11} weight={600} /><span className="truncate">{text}</span><SF name="chevron.down" size={8} weight={700} style={{ opacity: 0.6 }} />
+      <SF name={icon} size={11} weight={600} /><span className="truncate">{text}</span><ChevronDownGlyph size={6.5} weight={1.6} style={{ opacity: 0.6, margin: '0 1.5px 0 2.5px' }} />
     </button>
   );
   const assigneeMenu = (e: React.MouseEvent) => {
@@ -146,7 +147,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
            onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false); }}
            onDrop={onDrop}>
         <div className="bx-te-top">
-          <span className="bx-te-kind"><SF name={isNew ? 'plus.circle.fill' : 'pencil.circle.fill'} size={12} />{isNew ? 'New Task' : 'Edit Task'}</span>
+          <span className="bx-te-kind"><SF name={isNew ? 'plus.circle.fill' : 'pencil.circle.fill'} size={13} />{isNew ? 'New Task' : 'Edit Task'}</span>
           <span className="spacer" />
           {!isNew && <TaskDate t={t} full />}
           {t.stage !== 'backlog' && <span className="bx-te-stage">{t.stage[0].toUpperCase() + t.stage.slice(1)}</span>}
@@ -180,7 +181,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
               { label: 'Open a pull request', checked: t.finish === 'pullRequest', action: () => set({ finish: 'pullRequest' }) },
             ])}>
               {t.finish ? finishLabel(t.finish) : `Workspace default (${finishLabel((profile as any)?.taskFinish)})`}
-              <SF name="chevron.up.chevron.down" size={9} weight={600} />
+              <UpDownGlyph />
             </button>
           </span>
         </div>
@@ -322,6 +323,17 @@ function useAttachmentSupport(host: RemoteHost, st: RemoteState, taskID?: string
   return seen ? true : known;
 }
 
+/** The assign sheet's row symbols, drawn to the Mac's measured ink (16 pt SF). */
+function rowGlyph(icon: string) {
+  switch (icon) {
+    case 'arrow.triangle.branch': return <BranchGlyph size={16.3} style={{ marginTop: -3 }} />;
+    case 'switch.2': return <Switch2Glyph size={15} style={{ marginTop: -2 }} />;
+    case 'person.crop.circle.fill': return <PersonCircleFillGlyph size={17.3} style={{ marginTop: 1 }} />;
+    case 'square.grid.2x2.fill': return <Grid2x2FillGlyph size={16} />;
+    default: return <SF name={icon} size={16} />;
+  }
+}
+
 export function AssignTaskSheet({ task, choices, finishWithPR, setFinishWithPR, onPick, onCancel }: {
   task: CodingTask; choices: Choices; finishWithPR: boolean; setFinishWithPR: (v: boolean) => void;
   onPick: (a: Assignment | null) => void; onCancel: () => void;
@@ -333,7 +345,7 @@ export function AssignTaskSheet({ task, choices, finishWithPR, setFinishWithPR, 
   const a = task.assignment;
   const row = (icon: string, tint: string, title: string, sub: string, selected: boolean, pick: () => void) => (
     <button className={cx('bx-as-row', selected && 'selected')} onClick={pick}>
-      <span className="bx-as-icon" style={{ color: tint }}><SF name={icon} size={16} /></span>
+      <span className="bx-as-icon" style={{ color: tint }}>{rowGlyph(icon)}</span>
       <span className="bx-as-text"><span className="bx-as-title truncate">{title}</span>{sub && <span className="bx-as-sub truncate">{sub}</span>}</span>
       {selected && <SF name="checkmark" size={13} color="var(--accent)" />}
     </button>
