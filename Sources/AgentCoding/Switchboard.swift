@@ -557,7 +557,8 @@ final class SwitchboardEngine {
                       delivered: @escaping @MainActor () -> Void = {},
                       failed: @escaping @MainActor (String) -> Void = { _ in }) -> UUID? {
         guard let sid = ensureSwitchboard(preferred: preferredWorkspace, room: room) else { return nil }
-        let folder = "finding-\(findingID.uuidString.prefix(8).lowercased())"
+        // The whole id: two findings sharing a prefix shared finding.md.
+        let folder = "finding-\(findingID.uuidString.lowercased())"
         let safeRepo = String(repo.filter { $0.isLetter || $0.isNumber || "._-/".contains($0) }.prefix(100))
         let sev = RepoFinding.Severity(rawValue: severity)?.rawValue ?? "medium"
         func line(_ file: String) -> String {
@@ -812,6 +813,16 @@ final class SwitchboardEngine {
         var folder: String { self == .switchboard ? "switchboard" : "reply" }
     }
 
+    /// A long message's own folder in the machine's inbox. One per send: a
+    /// folder by the second was shared by two sessions of one workspace
+    /// answered in the same second, the second message overwriting the
+    /// first's file -- the first agent then read and acted on the other's
+    /// (Finding CWE-362, "Concurrent long inbox replies overwrite each other
+    /// in the same workspace").
+    nonisolated static func messageFolder(_ via: Relay) -> String {
+        "\(via.folder)-\(UUID().uuidString.lowercased())"
+    }
+
     /// What became of a `send`.
     enum SendOutcome: Equatable {
         /// Typed into its live prompt.
@@ -954,7 +965,7 @@ final class SwitchboardEngine {
         var line = trimmed
         if trimmed.contains("\n") || trimmed.count > 400 {
             let b64 = Data(trimmed.utf8).base64EncodedString()
-            let file = try await writeToInbox(s, folder: "\(via.folder)-\(Int(Date().timeIntervalSince1970))",
+            let file = try await writeToInbox(s, folder: Self.messageFolder(via),
                                               name: "message.md", base64: b64)
             line = via == .switchboard
                 ? "A message from the user (relayed by the Switchboard) is in \(file) — read it and act on it."

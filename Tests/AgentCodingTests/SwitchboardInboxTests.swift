@@ -39,4 +39,36 @@ struct SwitchboardInboxTests {
         #expect(sh.terminationStatus == 0)
         #expect(try String(contentsOfFile: dir + "/finding.md", encoding: .utf8) == text)
     }
+
+    /// Finding CWE-362, "Concurrent long inbox replies overwrite each other
+    /// in the same workspace": a long reply's folder was named by the
+    /// second, so two sent at once shared message.md.
+    @Test("the finding: two long messages sent at once each get their own file")
+    func messageFoldersAreUnique() throws {
+        let a = SwitchboardEngine.messageFolder(.inbox), b = SwitchboardEngine.messageFolder(.inbox)
+        #expect(a != b)
+        #expect(a.hasPrefix("reply-") && SwitchboardEngine.messageFolder(.switchboard).hasPrefix("switchboard-"))
+        // Both written into one inbox, as two sends in one second did.
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-race-\(UUID().uuidString.prefix(6))").path
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let base = try #require(SwitchboardEngine.inboxBase(attached: true, reportedHome: home))
+        for (folder, text) in [(a, "for session one\nstep 1"), (b, "for session two\nstep 2")] {
+            let sh = Process()
+            sh.executableURL = URL(fileURLWithPath: "/bin/sh")
+            sh.arguments = ["-c", SwitchboardEngine.inboxWriteCommand(dir: base + "/" + folder, name: "message.md",
+                                                                      base64: Data(text.utf8).base64EncodedString())]
+            try sh.run(); sh.waitUntilExit()
+            #expect(sh.terminationStatus == 0)
+        }
+        #expect(try String(contentsOfFile: base + "/" + a + "/message.md", encoding: .utf8) == "for session one\nstep 1")
+        #expect(try String(contentsOfFile: base + "/" + b + "/message.md", encoding: .utf8) == "for session two\nstep 2")
+        // The send names its file through this, not the clock.
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let src = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/Switchboard.swift"), encoding: .utf8)
+        #expect(src.contains("writeToInbox(s, folder: Self.messageFolder(via),"))
+        #expect(!src.contains("\\(via.folder)-\\(Int(Date().timeIntervalSince1970))"))
+        // A finding's brief: by its whole id, not a prefix two could share.
+        #expect(src.contains("let folder = \"finding-\\(findingID.uuidString.lowercased())\""))
+    }
 }
