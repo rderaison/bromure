@@ -427,10 +427,11 @@ struct DecisionInboxTests {
         #expect(v.components(separatedBy: "model.answer(decision.id, picks: picks, texts: answerTexts, round: pickedRound)").count == 3)
         #expect(!v.contains("model.answer(decision.id, picks: picks, texts: answerTexts)"))
         // The chat's question cards start over on another round, options too.
-        for f in ["Sources/AgentCoding/BeautifiedSessionView.swift", "Sources/AgentCoding/PlanSessionWindow.swift"] {
+        for f in ["Sources/AgentCoding/BeautifiedSessionView.swift", "Sources/AgentCoding/PlanSessionWindow.swift",
+                  "ios/BromureRemote/Sources/BromureRemote/WorkspaceScreen.swift"] {
             let src = try String(contentsOf: top.appendingPathComponent(f), encoding: .utf8)
-            #expect(src.contains("TranscriptQuestion.roundKey(questions))"), "\(f)")
-            #expect(!src.contains("questions.map(\\.question).joined"), "\(f)")
+            #expect(src.contains("TranscriptQuestion.roundKey("), "\(f)")
+            #expect(!src.contains("uestions.map(\\.question).joined"), "\(f)")
         }
         let q = { (labels: [String]) in TranscriptQuestion(question: "Which?", header: "", multiSelect: false,
                                                             options: labels.map { .init(label: $0, description: "") }) }
