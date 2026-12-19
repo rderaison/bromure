@@ -1326,11 +1326,11 @@ final class ACAutomationServer {
                 .flatMap(UUID.init(uuidString:)) else {
                 sendResponse(fd: fd, status: 400, body: ["error": "Bad task id"]); return
             }
-            // DELETE /tasks/{id} deletes the task; DELETE
-            // /tasks/{id}/attachments/{aid} takes a file off it.
-            let action = m == "DELETE"
-                ? (parts.count > 1 && parts[1].hasPrefix("attachments/") ? parts[1] : "delete")
-                : (parts.count > 1 ? parts[1] : "")
+            // The method and the path together name the command: only POST
+            // drives a task, DELETE deletes it or takes a file off it.
+            guard let action = CodingTaskStore.routeAction(method: m, rest: rest) else {
+                sendResponse(fd: fd, status: 405, body: ["error": "\(m) isn't allowed there"]); return
+            }
             if action == "answer", let answer = onTaskAnswer {
                 sendResponse(fd: fd, status: 200, body: Self.awaitTaskAnswer(answer, id: id, body: bodyJSON))
                 return

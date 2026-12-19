@@ -1121,11 +1121,38 @@ final class CodingTaskStore {
         return .success(task(decoded.id) ?? decoded)
     }
 
+    /// The task command a request to `/tasks/<rest>` names (`rest`: the
+    /// path after `/tasks/`, its id first), by method AND path together --
+    /// nil when the pair isn't one (the routers answer 405 before anything
+    /// changes). A GET there used to run the command too: a read or a
+    /// prefetch of `/tasks/<id>/attachments/<aid>` deleted the file, of
+    /// `/tasks/<id>/start` started the task; any DELETE under a task deleted
+    /// the whole task (Finding CWE-650, "GET requests delete task
+    /// attachments"). Read routes (`GET …/transcript`) are matched before.
+    ///   POST   /tasks/<id>/<action>                 → <action>
+    ///   DELETE /tasks/<id>                          → delete
+    ///   DELETE /tasks/<id>/attachments/<aid>        → attachments/<aid>/remove
+    nonisolated static func routeAction(method: String, rest: String) -> String? {
+        let parts = rest.split(separator: "/", maxSplits: 1).map(String.init)
+        let sub = parts.count > 1 ? parts[1] : nil
+        switch method {
+        case "POST":
+            return sub ?? ""
+        case "DELETE":
+            guard let sub else { return "delete" }
+            let seg = sub.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard seg.count == 2, seg[0] == "attachments", !seg[1].isEmpty else { return nil }
+            return "attachments/" + seg[1] + "/remove"
+        default:
+            return nil
+        }
+    }
+
     /// The attachment verbs of `/tasks/<id>/…` (`action` is the path after
-    /// the id): nil when `action` isn't one of them.
+    /// the id, as `routeAction` gives it): nil when `action` isn't one.
     ///   POST   attachments            {name, data (base64), isImage}  → add
     ///   POST   attachments            {append: <attachment id>, data} → more bytes
-    ///   POST|DELETE attachments/<aid> (or attachments/<aid>/remove)    → remove
+    ///   POST   attachments/<aid>/remove (DELETE attachments/<aid>)    → remove
     /// Answers `{ok: true, attachment?, attachments: [...]}`, or `{error}`.
     func attachmentCommand(_ id: UUID, action: String, body: [String: Any]) -> [String: Any]? {
         guard action == "attachments" || action.hasPrefix("attachments/") else { return nil }
@@ -1151,8 +1178,10 @@ final class CodingTaskStore {
                 return ["ok": true, "attachment": Self.attachmentDict(a), "attachments": list()]
             }
             let rest = action.dropFirst("attachments/".count).split(separator: "/").map(String.init)
+            // Only the remove verb: `attachments/<aid>` alone names the file,
+            // it doesn't take it off.
             guard let first = rest.first, let aid = UUID(uuidString: first),
-                  rest.count == 1 || (rest.count == 2 && rest[1] == "remove") else {
+                  rest.count == 2, rest[1] == "remove" else {
                 return ["error": "Bad attachment id"]
             }
             try removeAttachment(taskID: id, attachmentID: aid)

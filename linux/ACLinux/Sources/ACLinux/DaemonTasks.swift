@@ -31,9 +31,9 @@ extension Daemon {
         case (let m, let p) where p.hasPrefix("/tasks/"):
             let parts = p.dropFirst("/tasks/".count).split(separator: "/", maxSplits: 1).map(String.init)
             guard let id = parts.first.map(Self.segment).flatMap(UUID.init(uuidString:)) else { return .error(400, "Bad task id") }
-            let action = m == "DELETE"
-                ? (parts.count > 1 && parts[1].hasPrefix("attachments/") ? parts[1] : "delete")
-                : (parts.count > 1 ? parts[1] : "")
+            // The method and the path together name the command (macOS: the same).
+            guard let action = CodingTaskStore.routeAction(method: m, rest: String(p.dropFirst("/tasks/".count)))
+            else { return .error(405, "\(m) isn't allowed there") }
             if action == "answer" { return await taskAnswer(id, doc) }
             if action == "plan-cmd" {
                 // Answered once the command was written to the driver.
