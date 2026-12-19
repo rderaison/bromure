@@ -4613,3 +4613,6 @@
 /* Shared folders: read-only */
 "%@ (read-only)" = "%@ (lecture seule)";
 "The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "L’espace de travail peut lire ce dossier mais pas le modifier — imposé par l’hyperviseur : rien dans la VM ne peut y écrire. Prend effet au prochain démarrage.";
+
+/* picker answer too long */
+"An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again." = "Une réponse rédigée peut compter au plus %@ caractères ; celle-ci en a %@. Raccourcissez-la, puis renvoyez-la.";

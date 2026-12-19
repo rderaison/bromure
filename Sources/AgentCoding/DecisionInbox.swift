@@ -733,6 +733,11 @@ final class DecisionInboxModel {
               let s = host.inboxSessions.first(where: { $0.id == sid }),
               let qs = details[id]?.questions, !qs.isEmpty else { return false }
         let words = TranscriptQuestion.takesWords(agent: s.tool.rawValue) ? texts : []
+        // Too long to type: said, nothing sent, the words kept to shorten.
+        if let why = words.lazy.compactMap({ $0.flatMap(SwitchboardKeys.overLimit) }).first {
+            errors[id] = why
+            return false
+        }
         let keys = TranscriptQuestion.answerKeys(qs, picks: picks, texts: words)
         guard !keys.isEmpty else { return false }
         return await act(d) {
