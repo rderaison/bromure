@@ -145,7 +145,7 @@ describe('Decisions inbox', () => {
     expect(m.details[id]?.message).toBe('One thing first.');
     expect(m.details[id]?.earlier.length).toBe(1);
     expect(await m.answer(id, [[1]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['2', 'Enter']);
+    expect(h.answered[0]?.[1]).toEqual(['Down', 'Enter']);
     expect(m.needsYou).toEqual([]);
   });
 
@@ -300,7 +300,7 @@ describe('Decisions inbox', () => {
     expect(h.answered).toEqual([]);
     h.screens.set(s.id, picker);
     expect(await m.answer(id, [[0]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['1', 'Enter']);
+    expect(h.answered[0]?.[1]).toEqual(['Enter']);
   });
 
   it("put away before it was read: the first reading keeps it away, the next question doesn't", async () => {
