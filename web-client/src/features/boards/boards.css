@@ -243,7 +243,15 @@
 .bx-as-empty.small { font-size: 11.5px; padding: 8px 12px 0; }
 .bx-as-foot { display: flex; align-items: center; padding: 14px; gap: 8px; }
 .bx-ans { display: flex; flex-direction: column; gap: 14px; padding: 20px; height: 100%; }
-.bx-ans.drop { box-shadow: inset 0 0 0 2px var(--accent); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.bx-ans { position: relative; }
+/* Dragging files over the sheet: a dashed accent outline over a faint tint. */
+.bx-ans.drop::after { content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: 10px; border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.bx-ans-chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
+.bx-ans-chip { position: relative; width: 84px; height: 64px; flex-shrink: 0; border-radius: 8px; overflow: hidden; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 15%, transparent); }
+.bx-ans-chip > img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bx-ans-chip-ph { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--label-secondary); background: color-mix(in srgb, var(--label) 6%, transparent); }
+.bx-ans-chip-ph > span { font-size: 9.5px; max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bx-ans-chip-x { position: absolute; top: 3px; right: 3px; width: 14px; height: 14px; border-radius: 50%; border: none; padding: 0; display: grid; place-items: center; background: rgba(0,0,0,.55); color: #fff; }
 .bx-ans-q { flex: 1; min-height: 120px; overflow: auto; padding: 12px; border-radius: 8px; background: color-mix(in srgb, var(--red) 6%, transparent); }
 .bx-ans-input { min-height: 140px; border: none; outline: none; resize: none; padding: 8px; border-radius: 8px; background: var(--fill-tertiary); font: 13.5px/1.4 var(--font-ui); color: var(--label); }
 .bx-ans-input:focus { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent); }
@@ -403,7 +411,7 @@
 .bx-cr-bulk-wrap { position: absolute; left: 0; right: 0; bottom: 14px; display: flex; justify-content: center; pointer-events: none; animation: bx-cr-bulk-in .25s cubic-bezier(.2,.9,.3,1.1); }
 @keyframes bx-cr-bulk-in { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
 .bx-cr-bulk { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 16px; border-radius: 999px;
-  background: color-mix(in srgb, var(--window-bg, var(--ac-canvas)) 72%, transparent); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
+  background: color-mix(in srgb, var(--ac-canvas) 72%, transparent); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 10%, transparent), 0 5px 14px rgba(0,0,0,.18); white-space: nowrap; }
 .bx-cr-bulk .btn { gap: 4px; }
 .bx-cr-bulk-n { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -520,3 +528,25 @@
 .bx-rv-comment { display: flex; align-items: baseline; gap: 6px; margin: 2px 12px 4px 100px; padding: 6px 8px; border-radius: 6px; font: 12px var(--font-ui); white-space: normal; background: color-mix(in srgb, var(--purple) 8%, transparent); }
 .bx-rv-general { flex-shrink: 0; padding: 8px 12px; border-top: 0.5px solid var(--separator); display: flex; flex-direction: column; gap: 6px; }
 .bx-rv-general .bx-rv-comment { margin: 0; }
+
+/* AssignedTaskCard's Cancel…: a borderless small destructive button (10.5 pt semibold). */
+.bd-cancel-btn { border: none; background: transparent; padding: 0 2px; display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; font-weight: 600; color: var(--red); }
+.bd-cancel-btn:hover { filter: brightness(0.85); }
+/* The backlog card's attachment count. */
+.bd-clip { display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; color: var(--label-secondary); white-space: nowrap; flex-shrink: 0; }
+/* The task editor's Attached Files card (TaskEditorSheet.attachmentsCard). */
+.bx-te-att { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; flex-shrink: 0;
+  background: color-mix(in srgb, var(--label) 3.5%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 8%, transparent); }
+.bx-te-att.drop { background: color-mix(in srgb, var(--label) 8%, transparent); box-shadow: inset 0 0 0 1px var(--accent); }
+.bx-te-att-head { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--label-secondary); }
+.bx-te-att-empty { font-size: 11px; color: var(--label-tertiary); }
+.bx-te-att-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bx-te-att-icon { width: 16px; display: grid; place-items: center; color: var(--label-secondary); flex-shrink: 0; }
+.bx-te-att-name { font-size: 12px; display: flex; min-width: 0; white-space: nowrap; }
+.bx-te-att-name > .head { overflow: hidden; text-overflow: ellipsis; }
+.bx-te-att-name > .tail { flex-shrink: 0; }
+.bx-te-att-size { font-size: 11px; color: var(--label-secondary); white-space: nowrap; flex-shrink: 0; }
+.bx-te-att-remove { border: none; background: transparent; padding: 0; color: var(--label-secondary); display: grid; place-items: center; }
+.bx-te-att-disc { width: 13px; height: 13px; border-radius: 50%; background: currentColor; display: grid; place-items: center; }
+.bx-te-att-disc > svg { color: var(--ac-canvas); }
+.bx-te-att-refusal { font-size: 11px; color: var(--red); white-space: pre-line; }

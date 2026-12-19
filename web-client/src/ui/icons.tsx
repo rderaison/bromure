@@ -99,6 +99,8 @@ const MAP: Record<string, L> = {
   'plus.bubble.fill': 'MessageSquarePlus', 'plus.square.dashed': 'SquareDashed', 'point.topleft.down.curvedto.point.bottomright.up': 'GitCommitHorizontal',
   'shippingbox.and.arrow.backward': 'PackageOpen', 'square.stack.3d.up.fill': 'Layers',
   'cube.transparent.fill': 'Box', 'building.columns.fill': 'Landmark', 'doc.text.fill': 'FileText', 'scroll': 'Scroll', 'arrow.up.forward.square': 'SquareArrowUpRight', 'person.crop.circle.badge.questionmark': 'UserRoundSearch',
+  // Task board (Stopped without handing in): no slashed hand in Lucide.
+  'hand.raised.slash': 'Hand',
 };
 
 const FILLED = /\.fill$/;

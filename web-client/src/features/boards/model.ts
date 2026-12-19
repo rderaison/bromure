@@ -12,6 +12,8 @@ export interface Assignment { kind: 'worktree' | 'session' | 'room' | 'switchboa
 export interface TaskComment { id: string; text: string; file?: string; line?: number; createdAt?: string; sentAt?: string; undelivered?: boolean }
 export interface Landing { mode: 'merge' | 'squash' | 'pr'; target: string; phase: 'checking' | 'fastMerging' | 'agentLanding' | 'needsYou' | 'landed'; detail?: string; agentLine?: string; handingOver?: boolean; startedAt?: string }
 
+export interface TaskAttachment { id: string; name: string; size: number; isImage: boolean }
+
 export interface CodingTask {
   id: string; title: string; details: string; stage: Stage;
   profileID: string; repoPath: string; tool: string;
@@ -23,6 +25,12 @@ export interface CodingTask {
   parentTaskID?: string; dependsOn?: string[]; queueRank?: number;
   lastError?: string; restartNeeded?: boolean;
   interruptedAt?: string; interruptedFrom?: string;
+  /** The agent's turn ended without handing the task in. */
+  turnEndedAt?: string;
+  /** A merged task's branch and checkout: removed (true) or kept (false). */
+  checkoutRemoved?: boolean;
+  /** Files attached to the task (the bytes stay on the host). */
+  attachments?: TaskAttachment[];
   assignment?: Assignment; delegationID?: string; pendingQuestion?: string; pendingAskID?: string; assigneeNote?: string; deliverySummary?: string;
   validation?: any; validationRequestedAt?: string; validatedAt?: string;
   landing?: Landing; codeChanges?: number; locatingSince?: string; sessionID?: string; finish?: any;
@@ -106,9 +114,9 @@ export function doneText(t: CodingTask) {
   switch (c?.kind) {
     case 'merged': {
       const into = c.target ? `Merged into ${c.target}` : 'Merged';
-      if (c.verified) return into;
+      if (c.verified) return into + checkoutSuffix(t);
       if (c.by === 'user') return into + ' · marked by you';
-      return into + ` · reported by ${c.by ?? 'the agent'}, not verified`;
+      return into + ` · reported by ${c.by ?? 'the agent'}, not verified` + checkoutSuffix(t);
     }
     case 'prOpened': {
       const n = c.url?.split('/').pop();
@@ -118,6 +126,9 @@ export function doneText(t: CodingTask) {
     default: return 'Closed without merging';
   }
 }
+/** What became of a merged task's branch and checkout. */
+export const checkoutSuffix = (t: CodingTask) => t.checkoutRemoved === true ? ' · branch and checkout removed'
+  : t.checkoutRemoved === false ? ' · branch and checkout kept' : '';
 export function landingLine(t: CodingTask): string | null {
   if (t.stage !== 'testing') return null;
   const l = t.landing;
@@ -451,7 +462,7 @@ export function assigneeChoices(st: RemoteState): Choices {
     // Every session: a list cut to the first 40 left the others unassignable.
     .filter(s => !s.archivedAt && !(s as any).deletedAt && (s as any).role !== 'switchboard')
     .map(s => ({ id: s.id, label: s.nickname ? '@' + s.nickname : s.title, workspace: workspaceOf(st, s.profileID)?.name ?? '', busy: false, profileID: s.profileID }))
-    .sort((a, b) => byName(a.label, b.label) || a.workspace.localeCompare(b.workspace));
+    .sort((a, b) => byName(a.label, b.label) || byName(a.workspace, b.workspace));
   const rooms = (st.agentRooms ?? []).filter(r => !(r as any).archivedAt).map(r => ({ id: r.id, name: r.name })).sort((a, b) => byName(a.name, b.name));
   return { sessions, rooms };
 }
