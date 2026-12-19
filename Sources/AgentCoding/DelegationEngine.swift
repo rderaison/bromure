@@ -371,10 +371,14 @@ final class DelegationEngine {
                 store.markRead(Array(wake.ids))
                 wakesInFlight[sid] = nil
             } else if now.timeIntervalSince(wake.at) >= wakeGrace,
-                      s.lastError != nil || s.hasEnded || s.agentAlive == false || workspaceAsleep(s) {
-                // Off again (Memory saver shut it down before the agent
-                // took the message, a stop): failed now, not at
-                // `wakeGiveUp` -- the message is woken for again at once.
+                      s.lastError != nil || s.hasEnded || s.agentAlive == false
+                        || delegate?.workspaceUp(s.profileID) == false {
+                // Off again, by the host's own word (Memory saver shut it
+                // down before the agent took the message, a stop): failed
+                // now, not at `wakeGiveUp` -- the message is woken for again
+                // at once. Not a rest flag alone: an attached machine's
+                // workspace (up unknown) still booting would read as failed
+                // and be woken again, its tries spent on a slow boot.
                 BACDebug.log("delegation", "wake of “\(s.title)” failed: \(s.lastError ?? "no agent") — its message stays unread")
                 wakesInFlight[sid] = nil
             }

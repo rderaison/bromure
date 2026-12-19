@@ -228,6 +228,19 @@ struct DelegationWakeTests {
         #expect(noticeCount(s, d) == 1)
     }
 
+    @Test("a wake whose workspace's state is unknown (an attached machine) isn't failed by a rest flag while it boots")
+    func unknownUpNotFailed() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        // Booting on the machine: the mirror's launch mark gone, its rest
+        // flag still set, up unknown.
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil }
+        s.engine.tick(); s.engine.tick()
+        #expect(noticeCount(s, d) == 1)
+    }
+
     @Test("a running agent that read past a notice still gets its repeat after renoticeAfter, not at once")
     func runningAgentWaitsForRepeat() async throws {
         let s = setup(rest: false, peerUp: true)
