@@ -4604,3 +4604,4 @@
 "Some files weren't attached" = "Some files weren't attached";
 "%d attached files" = "%d attached files";
 "The file didn't arrive as announced: more bytes than its size." = "The file didn't arrive as announced: more bytes than its size.";
+"Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry." = "Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry.";

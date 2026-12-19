@@ -4570,3 +4570,4 @@
 "Some files weren't attached" = "Certains fichiers n’ont pas été joints";
 "%d attached files" = "%d fichiers joints";
 "The file didn't arrive as announced: more bytes than its size." = "Le fichier n’est pas arrivé comme annoncé : plus d’octets que sa taille.";
+"Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry." = "Non transmise : ces fichiers joints ne sont plus lisibles — %@. Joignez-les à nouveau ou retirez-les, puis réessayez.";

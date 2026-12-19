@@ -47,7 +47,7 @@ struct TaskAttachmentsTests {
         let r = try store.beginUpload(to: t.id, name: "big.bin", isImage: false, expected: 6, first: Data("abc".utf8))
         #expect(r.attachment == nil)
         #expect(store.task(t.id)?.attachments == nil)          // nothing a start would stage
-        #expect(store.droppedFiles(for: t.id).isEmpty)
+        #expect(store.attachedFiles(for: t.id).files.isEmpty)
         let more = try store.continueUpload(taskID: t.id, uploadID: r.id, data: Data("de".utf8))
         #expect(more.attachment == nil && more.received == 5)
         let done = try #require(try store.continueUpload(taskID: t.id, uploadID: r.id, data: Data("f".utf8)).attachment)
@@ -130,6 +130,26 @@ struct TaskAttachmentsTests {
         #expect((legacy["attachments"] as? [[String: Any]])?.count == 3)
     }
 
+    /// Finding CWE-391, "Delegated tasks silently omit unreadable
+    /// attachments": a file whose stored copy is gone is named, by
+    /// attachment -- one sharing its name with a readable one included.
+    @Test("an attachment whose stored copy is gone is reported by name, not dropped")
+    func unreadableReported() throws {
+        let (store, _) = makeStore()
+        let t = backlogTask(store)
+        let a = try store.addAttachment(to: t.id, name: "spec.md", data: Data("v1".utf8), isImage: false)
+        _ = try store.addAttachment(to: t.id, name: "spec.md", data: Data("v2".utf8), isImage: false)
+        _ = try store.addAttachment(to: t.id, name: "notes.txt", data: Data("n".utf8), isImage: false)
+        var got = store.attachedFiles(for: t.id)
+        #expect(got.files.count == 3 && got.unreadable.isEmpty)
+        try FileManager.default.removeItem(at: store.attachmentURL(taskID: t.id, attachmentID: a.id))
+        got = store.attachedFiles(for: t.id)
+        #expect(got.files.map(\.name).sorted() == ["notes.txt", "spec.md"])
+        #expect(got.unreadable == ["spec.md"])
+        let why = TaskDispatcher.unreadableAttachments(got.unreadable)
+        #expect(why.contains("spec.md"))
+    }
+
     @Test("add keeps the bytes on the host, the metadata on the task; remove deletes both")
     func addRemove() throws {
         let (store, dir) = makeStore()
@@ -141,7 +161,7 @@ struct TaskAttachmentsTests {
         let url = store.attachmentURL(taskID: t.id, attachmentID: a.id)
         #expect(url.path.hasPrefix(dir.appendingPathComponent("task-attachments").path))
         #expect(try Data(contentsOf: url) == Data("pdf".utf8))
-        #expect(store.droppedFiles(for: t.id) == [DroppedFile(name: "spec.pdf", data: Data("pdf".utf8), isImage: false)])
+        #expect(store.attachedFiles(for: t.id).files == [DroppedFile(name: "spec.pdf", data: Data("pdf".utf8), isImage: false)])
         // Persisted: a reload sees it.
         let reloaded = CodingTaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
         #expect(reloaded.task(t.id)?.attachments == [a])

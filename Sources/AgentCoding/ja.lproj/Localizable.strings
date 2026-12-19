@@ -4570,3 +4570,4 @@
 "Some files weren't attached" = "一部のファイルが添付されませんでした";
 "%d attached files" = "添付ファイル%d個";
 "The file didn't arrive as announced: more bytes than its size." = "ファイルが予告どおりに届きませんでした：サイズより多くのバイトがあります。";
+"Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry." = "引き渡していません：次の添付ファイルが読み取れなくなっています — %@。もう一度添付するか削除してから、再試行してください。";

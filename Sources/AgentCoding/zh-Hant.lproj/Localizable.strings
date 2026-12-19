@@ -4573,3 +4573,4 @@
 "Some files weren't attached" = "部分檔案未能加入";
 "%d attached files" = "%d 個附件";
 "The file didn't arrive as announced: more bytes than its size." = "檔案與宣告的不符：位元組數超過了其大小。";
+"Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry." = "未移交：以下附件已無法讀取 — %@。請重新附加或移除它們，然後重試。";

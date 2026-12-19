@@ -4570,3 +4570,4 @@
 "Some files weren't attached" = "部分文件未能添加";
 "%d attached files" = "%d 个附件";
 "The file didn't arrive as announced: more bytes than its size." = "文件与声明的不符：字节数超过了其大小。";
+"Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry." = "未移交：以下附件已无法读取 — %@。请重新附加或移除它们，然后重试。";

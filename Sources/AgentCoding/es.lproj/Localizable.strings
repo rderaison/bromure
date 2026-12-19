@@ -4572,3 +4572,4 @@
 "Some files weren't attached" = "Algunos archivos no se adjuntaron";
 "%d attached files" = "%d archivos adjuntos";
 "The file didn't arrive as announced: more bytes than its size." = "El archivo no llegó como se anunció: más bytes que su tamaño.";
+"Not handed over: these attached files can't be read any more — %@. Attach them again, or remove them, then retry." = "No se ha entregado: estos archivos adjuntos ya no se pueden leer — %@. Vuelve a adjuntarlos o quítalos y reinténtalo.";
