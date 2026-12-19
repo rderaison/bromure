@@ -269,6 +269,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     /// Coding-task kanban board overlay.
     private let taskBoardSlot = NSView()
     private var taskBoardHosting: NSHostingView<CodingKanbanView>?
+    /// The decisions inbox: the home surface.
+    private let inboxSlot = NSView()
+    private var inboxHosting: NSHostingView<DecisionInboxView>?
+    let inbox = DecisionInboxModel(host: nil)
     /// Sessions-first stage. `sessionSlot` is an overlay (below the header)
     /// for what a session shows when its chat isn't on screen (the launch
     /// surface, the ended/asleep page, the new-session screen);
@@ -513,6 +517,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             },
             sessionStore: acDelegate.homeSessionStore,
             roomStore: acDelegate.agentRoomStore,
+            inbox: inbox,
+            onShowInbox: { [weak self] tab in self?.showInbox(tab: tab) },
             onNewSession: { [weak self] in self?.showNewSession() },
             onSelectSession: { [weak self] id in self?.selectSession(id) },
             sessionActions: sessionStageActions,
@@ -677,6 +683,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         paintCanvas(taskBoardSlot)
         taskBoardSlot.isHidden = true
         stage.addSubview(taskBoardSlot)
+        inboxSlot.translatesAutoresizingMaskIntoConstraints = false
+        inboxSlot.wantsLayer = true
+        paintCanvas(inboxSlot)
+        inboxSlot.isHidden = true
+        stage.addSubview(inboxSlot)
         // Tasks-first stage overlay (task detail / inline review / composer).
         sessionSlot.translatesAutoresizingMaskIntoConstraints = false
         sessionSlot.wantsLayer = true
@@ -829,6 +840,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             taskBoardSlot.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
             taskBoardSlot.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
             taskBoardSlot.bottomAnchor.constraint(equalTo: stage.bottomAnchor),
+            inboxSlot.topAnchor.constraint(equalTo: stage.topAnchor),
+            inboxSlot.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+            inboxSlot.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
+            inboxSlot.bottomAnchor.constraint(equalTo: stage.bottomAnchor),
             // Below the task header, so the header (when shown) tops every
             // task surface — the live pane and the overlays alike.
             sessionSlot.topAnchor.constraint(equalTo: headerHost.bottomAnchor),
@@ -1447,6 +1462,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     var stageShowsNonMachineSurface: Bool {
         selectedSessionID != nil || listModel.newSessionSelected || listModel.selectedRoomID != nil
             || listModel.automationBoardSelected || listModel.taskBoardSelected || listModel.gridSelected
+            || listModel.inboxSelected
             || vmDashboardSelectedID != nil || dockerSelectedID != nil
             || kubeSelectedID != nil || registrySelectedID != nil || automationEditorVisible
     }
@@ -1485,7 +1501,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         }
         if let id = vmDashboardSelectedID ?? dockerSelectedID { return id }
         if listModel.selectedRoomID != nil || listModel.newSessionSelected
-            || listModel.automationBoardSelected || listModel.taskBoardSelected
+            || listModel.automationBoardSelected || listModel.taskBoardSelected || listModel.inboxSelected
             || kubeSelectedID != nil || registrySelectedID != nil || automationEditorVisible {
             return nil
         }
@@ -1551,6 +1567,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         guard clearAutomationEditor() else { return }   // dirty draft kept
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -1656,6 +1673,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         hideGrid()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -2094,8 +2112,12 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             setFilePaneOpen(false, animated: false)
         }
         delegate.agentSessionStore.reconcile(entries: delegate.sessionEntries(for: listModel))
-        if let s = SessionHome.initialSession(in: delegate.homeSessionStore, model: listModel,
-                                              remembered: rememberedSessionID) {
+        // Home is the decisions inbox — once there's a workspace to have
+        // agents in (before that, the new-session screen sets one up).
+        if listModel.sessionsFirst, !delegate.profiles.isEmpty {
+            showInbox()
+        } else if let s = SessionHome.initialSession(in: delegate.homeSessionStore, model: listModel,
+                                                     remembered: rememberedSessionID) {
             selectSession(s.id)
         } else {
             showNewSession()
@@ -2145,6 +2167,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         hideGrid()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -2256,6 +2279,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         hideGrid()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -2965,6 +2989,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         hideGrid()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -3076,6 +3101,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         guard clearAutomationEditor() else { return }   // dirty draft kept
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         hideGrid()
         clearVMDashboard()
         clearKubeDashboard()
@@ -3148,6 +3174,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         guard clearAutomationEditor() else { return }   // dirty draft kept
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         hideGrid()
         clearVMDashboard()
         clearDockerDashboard()
@@ -3277,6 +3304,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         guard clearAutomationEditor() else { return }   // dirty draft kept
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         hideGrid()
         clearVMDashboard()
         clearDockerDashboard()
@@ -3419,6 +3447,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         guard clearAutomationEditor() else { return }   // dirty draft kept
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -3508,6 +3537,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         hideGrid()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -3605,6 +3635,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         guard clearAutomationEditor() else { return }   // dirty draft kept
         hideGrid()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -3736,6 +3767,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         clearRegistryDashboard()
         clearVMDashboard()
         clearSessionStage()
+        clearInbox()
         listModel.taskBoardSelected = true
         if taskBoardHosting == nil {
             let view = CodingKanbanView(
@@ -3801,6 +3833,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                     save: { [weak self] task in
                         self?.acDelegate?.codingTaskStore.upsert(task)
                     },
+                    saveWithAttachments: { [weak self] task, add, remove, done in
+                        done(self?.acDelegate?.codingTaskStore.save(task, adding: add, removing: remove))
+                    },
                     validate: { [weak self] task in
                         // Persist the draft first so the result has a home.
                         self?.acDelegate?.codingTaskStore.upsert(task)
@@ -3824,7 +3859,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                         await self?.acDelegate?.taskDispatcher.answer(id, askID: ask, text: text,
                                                                       attachments: files) ?? false
                     },
-                    recall: { [weak self] id in self?.acDelegate?.taskDispatcher.recall(id) },
+                    recall: { [weak self] id in _ = self?.acDelegate?.taskDispatcher.recall(id) },
                     openAssignee: { [weak self] task in
                         guard let self, let a = task.assignment else { return }
                         switch a.kind {
@@ -3860,10 +3895,58 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         taskBoardSlot.isHidden = true
     }
 
+    /// The decisions inbox as the stage surface — the window's home.
+    func showInbox(tab: DecisionInboxModel.Tab? = nil) {
+        guard let delegate = acDelegate else { return }
+        guard clearAutomationEditor() else { return }   // dirty draft kept
+        hideGrid()
+        clearAutomationBoard()
+        clearDockerDashboard()
+        clearKubeDashboard()
+        clearRegistryDashboard()
+        clearVMDashboard()
+        clearSessionStage()
+        clearTaskBoard()
+        startInbox()
+        if let tab { inbox.tab = tab; inbox.openID = nil }
+        listModel.inboxSelected = true
+        if inboxHosting == nil {
+            let host = NonMovableHostingView(rootView: DecisionInboxView(model: inbox))
+            host.sizingOptions = []
+            host.translatesAutoresizingMaskIntoConstraints = false
+            inboxSlot.addSubview(host)
+            NSLayoutConstraint.activate([
+                host.topAnchor.constraint(equalTo: inboxSlot.topAnchor),
+                host.bottomAnchor.constraint(equalTo: inboxSlot.bottomAnchor),
+                host.leadingAnchor.constraint(equalTo: inboxSlot.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: inboxSlot.trailingAnchor),
+            ])
+            inboxHosting = host
+        }
+        inboxSlot.isHidden = false
+        inbox.refresh()
+        makeFirstResponder(inboxHosting)
+    }
+
+    /// The inbox keeps its counts current from the window's first home on
+    /// (the sidebar shows them whatever is on stage).
+    func startInbox() {
+        guard inbox.host == nil, let delegate = acDelegate else { return }
+        inbox.host = delegate
+        inbox.start()
+    }
+
+    func clearInbox() {
+        guard listModel.inboxSelected else { return }
+        listModel.inboxSelected = false
+        inboxSlot.isHidden = true
+    }
+
     /// Land on a worktree tab from a board card: leave any overlay and
     /// select the tab (main-window position) — the grid's jump, reused.
     func focusWorktreeTab(profileID: Profile.ID, slug: String) {
         clearTaskBoard()
+        clearInbox()
         clearAutomationBoard()
         hideGrid()
         clearSessionStage()
@@ -3925,6 +4008,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         // tab while a kanban is up switches the (hidden) terminal and
         // looks like a dead click.
         clearTaskBoard()
+        clearInbox()
         clearAutomationBoard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -3953,6 +4037,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         guard clearAutomationEditor() else { return }   // dirty draft kept
         hideGrid()
         clearTaskBoard()
+        clearInbox()
         clearAutomationBoard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -4213,6 +4298,14 @@ struct SessionSidebar: View {
     var sessionStore: AgentSessionStore? = nil
     /// Rooms of sessions (host window only).
     var roomStore: AgentRoomStore? = nil
+    /// The decisions inbox (host window only): its lists head the sidebar,
+    /// and the chats fold away under them.
+    var inbox: DecisionInboxModel? = nil
+    var onShowInbox: (DecisionInboxModel.Tab) -> Void = { _ in }
+    /// The Sessions section's fold while the inbox is home (folded at
+    /// first: the inbox is the way in). Without the inbox the section
+    /// keeps its own fold.
+    @AppStorage("sidebar.chatsExpanded") private var sessionsUnfolded = false
     /// Sessions-first sidebar (host window only): the new-session screen + selection.
     var onNewSession: () -> Void = {}
     var onSelectSession: (UUID) -> Void = { _ in }
@@ -4376,8 +4469,16 @@ struct SessionSidebar: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 3) {
-                // The boards first, right under New session — then the
-                // sessions.
+                // The inbox's lists first, then the boards, then the
+                // sessions (folded under their header while the inbox is
+                // home: it unfolds in place).
+                // Only where there are sessions to wait on (a rich client's
+                // server too old for them has none).
+                if let inbox, model.sessionsFirst {
+                    InboxNavSection(inbox: inbox, list: model,
+                                    onShow: onShowInbox)
+                        .padding(.bottom, 6)
+                }
                 CodingTasksSection(
                     store: taskStore,
                     model: model,
@@ -4395,7 +4496,8 @@ struct SessionSidebar: View {
                                     actions: sessionActions,
                                     rooms: roomStore?.rooms ?? [],
                                     contentSearch: contentSearch,
-                                    lastReply: lastReply)
+                                    lastReply: lastReply,
+                                    fold: inbox != nil && model.sessionsFirst ? $sessionsUnfolded : nil)
                 machinesSection
                 nativeSection
             }

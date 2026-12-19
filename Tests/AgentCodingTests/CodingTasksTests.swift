@@ -14,9 +14,11 @@ struct CodingTasksTests {
         #expect(p.hasPrefix("Fix the leak\n\n## Context"))
         #expect(p.contains("COMMIT all of your work"))
         #expect(p.contains("do not merge into any other branch"))
-        // The explicit hand-to-review signal — same script the Stop hook
-        // runs, so the transition doesn't depend on hook inference alone.
-        #expect(p.contains("agent-status.sh done"))
+        // The explicit hand-to-review signal — its own word, not the Stop
+        // hook's `done`: a turn's end alone hands nothing in.
+        #expect(p.contains("agent-status.sh handin"))
+        #expect(!p.contains("agent-status.sh done"))
+        #expect(p.contains("Ending your turn does NOT hand the task in"))
         // Board MCP tools are announced.
         #expect(p.contains("board_ready_for_review"))
         // Delegation breaks completion detection — the prompt forbids it.
@@ -358,7 +360,7 @@ struct CodingTasksTests {
         #expect(p.hasPrefix("This session was RESTARTED"))
         #expect(p.contains("git status"))
         #expect(p.contains("Fix the leak"))
-        #expect(p.contains("agent-status.sh done"))   // full directives ride along
+        #expect(p.contains("agent-status.sh handin"))   // full directives ride along
     }
 
     @Test("Tasks decode without optional fields (forward compat)")

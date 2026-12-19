@@ -455,18 +455,7 @@ struct TranscriptQuestionBatchCard: View {
     /// multi-select toggles digits then moves on with Right — plus a final
     /// Enter when it's the last question, where Right lands on Submit.
     private func submitKeys() -> [String] {
-        var keys: [String] = []
-        for (i, q) in questions.enumerated() {
-            let sel = (picks[i] ?? []).sorted()
-            if q.multiSelect {
-                keys += sel.map { "\($0 + 1)" }
-                keys.append("Right")
-                if i == questions.count - 1 { keys.append("Enter") }
-            } else if let s = sel.first {
-                keys += ["\(s + 1)", "Enter"]
-            }
-        }
-        return keys
+        TranscriptQuestion.answerKeys(questions, picks: questions.indices.map { Array(picks[$0] ?? []) })
     }
 
     private func toggle(_ option: Int) {
@@ -2604,3 +2593,26 @@ final class TranscriptHighlightCache {
     }
 }
 #endif
+
+// MARK: - Question keys (the card's, and the decisions inbox's)
+
+extension TranscriptQuestion {
+    /// The picker's real key semantics, front to back: a single-select
+    /// answers with digit+Enter (the picker advances itself); a
+    /// multi-select toggles digits then moves on with Right — plus a final
+    /// Enter when it's the last question, where Right lands on Submit.
+    static func answerKeys(_ questions: [TranscriptQuestion], picks: [[Int]]) -> [String] {
+        var keys: [String] = []
+        for (i, q) in questions.enumerated() {
+            let sel = (picks.indices.contains(i) ? picks[i] : []).sorted()
+            if q.multiSelect {
+                keys += sel.map { "\($0 + 1)" }
+                keys.append("Right")
+                if i == questions.count - 1 { keys.append("Enter") }
+            } else if let s = sel.first {
+                keys += ["\(s + 1)", "Enter"]
+            }
+        }
+        return keys
+    }
+}

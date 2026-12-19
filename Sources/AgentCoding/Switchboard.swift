@@ -710,23 +710,21 @@ final class SwitchboardEngine {
         if let live = await delegate?.fetchSessionTranscript(s), !live.isEmpty {
             raw = Data(live.utf8)
         } else {
-            raw = sessionEngine.transcripts.load(s.id)
+            // Off the main thread: the read waits on the cache's queue.
+            raw = await SessionTranscriptCache.loadDetached(s.id)
         }
         guard let raw else { return [] }
-        return AgentTranscript.parse(raw, agent: s.tool.rawValue)
+        return await parsed.items(s.id, raw, agent: s.tool.rawValue)
     }
+
+    /// The conversations read lately, parsed (the inbox reads its waiting
+    /// sessions again every few seconds; most haven't changed).
+    private let parsed = ParsedTranscriptMemo()
 
     /// The last lines on the session's screen — what a permission prompt or
     /// a TUI dialog looks like, which no transcript records.
     func screen(_ s: AgentSession, lines: Int = 40) async -> String? {
-        guard let w = s.windowIndex, !s.hasEnded else { return nil }
-        let out = try? await exec(
-            s,
-            // awk drops the blank rows under the last line of output.
-            "tmux capture-pane -p -J -t bromure:\(w) 2>/dev/null "
-                + "| awk 'NF{n=NR} {l[NR]=$0} END{for(i=1;i<=n;i++)print l[i]}' | tail -n \(lines)",
-            timeout: 10)
-        return out?.trimmingCharacters(in: .newlines)
+        await SessionScreenOps.screen(s, lines: lines) { try await self.exec(s, $0, timeout: $1) }
     }
 
     /// What a session is waiting on: its AskUserQuestion (with numbered
@@ -803,7 +801,18 @@ final class SwitchboardEngine {
 
     // MARK: Acting on sessions
 
-    enum ActError: Error { case refused(String) }
+    enum ActError: LocalizedError {
+        case refused(String)
+        var errorDescription: String? { if case .refused(let s) = self { return s }; return nil }
+    }
+
+    /// Who acts on a session: the Switchboard (its events then say what
+    /// came of it), or the user from the decisions inbox (it doesn't wake
+    /// the Switchboard, and the agent reads a reply as the user's own).
+    enum Relay: Equatable {
+        case switchboard, inbox
+        var folder: String { self == .switchboard ? "switchboard" : "reply" }
+    }
 
     /// What became of a `send`.
     enum SendOutcome: Equatable {
@@ -938,17 +947,20 @@ final class SwitchboardEngine {
     /// sibling: "Failed session handoffs are recorded as sent").
     @discardableResult
     func send(_ s: AgentSession, _ text: String,
-              settle: TimeInterval = SwitchboardEngine.sendSettle) async throws -> SendOutcome {
+              settle: TimeInterval = SwitchboardEngine.sendSettle,
+              via: Relay = .switchboard) async throws -> SendOutcome {
         guard let delegate else { throw ActError.refused("No host.") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ActError.refused("Nothing to send.") }
-        markTouched(s.id)
+        if via == .switchboard { markTouched(s.id) }
         var line = trimmed
         if trimmed.contains("\n") || trimmed.count > 400 {
             let b64 = Data(trimmed.utf8).base64EncodedString()
-            let file = try await writeToInbox(s, folder: "switchboard-\(Int(Date().timeIntervalSince1970))",
+            let file = try await writeToInbox(s, folder: "\(via.folder)-\(Int(Date().timeIntervalSince1970))",
                                               name: "message.md", base64: b64)
-            line = "A message from the user (relayed by the Switchboard) is in \(file) — read it and act on it."
+            line = via == .switchboard
+                ? "A message from the user (relayed by the Switchboard) is in \(file) — read it and act on it."
+                : "The user's reply is in \(file) — read it and act on it."
         }
         // No window to read the session's state from (the app never opened
         // its main window — a login launch, a server): its workspace's, from
@@ -1040,7 +1052,7 @@ final class SwitchboardEngine {
     /// Named keys the Switchboard may press (SwitchboardKeys).
     static let allowedKeys = SwitchboardKeys.allowed
 
-    func press(_ s: AgentSession, _ keys: [String]) async throws {
+    func press(_ s: AgentSession, _ keys: [String], via: Relay = .switchboard) async throws {
         guard let w = s.windowIndex, !s.hasEnded else {
             throw ActError.refused("That session has no live tab to type into.")
         }
@@ -1048,16 +1060,18 @@ final class SwitchboardEngine {
         guard bad.isEmpty, !keys.isEmpty, keys.count <= 12 else {
             throw ActError.refused("Keys must be 1–12 of: " + Self.allowedKeys.sorted().joined(separator: " "))
         }
-        markTouched(s.id)
-        // Into the session's own window (resolved once to its id and checked
-        // to still be its agent's), never whatever took its index.
-        let target = AgentSessionEngine.paneTarget(s) ?? .index(w)
-        let cmd = PaneTypeGuard.prelude(target) + "if _bg; then "
-            + keys.map { "tmux send-keys -t \"$_bt\" \($0)" }.joined(separator: " && sleep 0.15 && ")
-            + "; fi"
-        let out = try await exec(s, cmd, timeout: 15)
-        if PaneTypeGuard.refusal(in: out) != nil {
-            throw ActError.refused("That session's tab no longer shows its agent — nothing was pressed.")
+        if via == .switchboard { markTouched(s.id) }
+        try await SessionScreenOps.press(s, keys, target: AgentSessionEngine.paneTarget(s) ?? .index(w)) {
+            try await self.exec(s, $0, timeout: $1)
+        }
+    }
+
+    /// Answer the AskUserQuestion picker on `s`'s screen (the decisions
+    /// inbox) — only while it's there: keys sent after it closed land in
+    /// the agent's input and interrupt it, which reads as declining.
+    func answerQuestions(_ s: AgentSession, keys: [String]) async throws {
+        try await SessionScreenOps.answerQuestions(s, keys: keys, target: AgentSessionEngine.paneTarget(s)) {
+            try await self.exec(s, $0, timeout: $1)
         }
     }
 
@@ -1095,5 +1109,98 @@ final class SwitchboardEngine {
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+    }
+}
+
+/// A session's transcript parsed off the main thread, and not parsed again
+/// while its bytes end the same. A long Grok or Claude session is tens of
+/// MB of JSON: parsed on the main thread, the inbox's read-ahead froze the
+/// app for seconds, every time it looked again.
+@MainActor
+final class ParsedTranscriptMemo {
+    private var memo: [UUID: (key: Int, items: [TranscriptItem])] = [:]
+    /// The inbox reads at most 8 ahead; a few more are what the user opens.
+    private let limit: Int
+    /// How many parses ran (tests).
+    private(set) var parses = 0
+
+    init(limit: Int = 12) { self.limit = limit }
+
+    func items(_ id: UUID, _ data: Data, agent: String?) async -> [TranscriptItem] {
+        let key = Self.key(data)
+        if let m = memo[id], m.key == key { return m.items }
+        parses += 1
+        let items = await Task.detached(priority: .utility) {
+            AgentTranscript.parse(data, agent: agent)
+        }.value
+        if memo[id] == nil, memo.count >= limit { memo.removeAll() }
+        memo[id] = (key, items)
+        return items
+    }
+
+    /// Its size and its last 4 KB: a transcript grows at its end, and a
+    /// rewrite (a compaction, a clear) changes its size.
+    nonisolated static func key(_ data: Data) -> Int {
+        var h = Hasher()
+        h.combine(data.count)
+        data.suffix(4096).withUnsafeBytes { h.combine(bytes: $0) }
+        return h.finalize()
+    }
+}
+
+/// A session's screen, read and answered with a command run where its
+/// agent runs: the local engine's exec, or a rich client's guest exec on
+/// its server — the same guarded tmux either way.
+enum SessionScreenOps {
+    typealias Exec = (_ command: String, _ timeout: Int) async throws -> String
+
+    /// The last lines on its screen (nil: no live tab, or unreadable).
+    static func screen(_ s: AgentSession, lines: Int = 40, exec: Exec) async -> String? {
+        guard let w = s.windowIndex, !s.hasEnded else { return nil }
+        let out = try? await exec(
+            // awk drops the blank rows under the last line of output.
+            "tmux capture-pane -p -J -t bromure:\(w) 2>/dev/null "
+                + "| awk 'NF{n=NR} {l[NR]=$0} END{for(i=1;i<=n;i++)print l[i]}' | tail -n \(lines)",
+            10)
+        return out?.trimmingCharacters(in: .newlines)
+    }
+
+    /// Press `keys` (1–12 named keys) in its own window — resolved once to
+    /// its id and checked to still be its agent's, never whatever took its
+    /// index.
+    static func press(_ s: AgentSession, _ keys: [String], target: PaneTarget, exec: Exec) async throws {
+        guard s.windowIndex != nil, !s.hasEnded else {
+            throw SwitchboardEngine.ActError.refused("That session has no live tab to type into.")
+        }
+        guard !keys.isEmpty, keys.count <= 12, keys.allSatisfy(SwitchboardKeys.allowed.contains) else {
+            throw SwitchboardEngine.ActError.refused("Keys must be 1–12 of: " + SwitchboardKeys.allowed.sorted().joined(separator: " "))
+        }
+        let cmd = PaneTypeGuard.prelude(target) + "if _bg; then "
+            + keys.map { "tmux send-keys -t \"$_bt\" \($0)" }.joined(separator: " && sleep 0.15 && ")
+            + "; fi"
+        let out = try await exec(cmd, 15)
+        if PaneTypeGuard.refusal(in: out) != nil {
+            throw SwitchboardEngine.ActError.refused("That session's tab no longer shows its agent — nothing was pressed.")
+        }
+    }
+
+    /// Answer the AskUserQuestion picker on its screen — only while it's
+    /// there: keys sent after it closed land in the agent's input and
+    /// interrupt it, which reads as declining.
+    static func answerQuestions(_ s: AgentSession, keys: [String], target: PaneTarget?, exec: Exec) async throws {
+        guard let w = s.windowIndex, !s.hasEnded else {
+            throw SwitchboardEngine.ActError.refused(NSLocalizedString("That session has no live tab to answer in.", comment: "inbox error"))
+        }
+        guard !keys.isEmpty, keys.count <= 64, keys.allSatisfy(SwitchboardKeys.allowed.contains) else {
+            throw SwitchboardEngine.ActError.refused("Not an answer.")
+        }
+        let shown = try? await exec(CodingTaskEngine.pickerVisibleCommand(tabIndex: w) + " && echo BROMURE_PICKER", 8)
+        guard shown?.contains("BROMURE_PICKER") == true else {
+            throw SwitchboardEngine.ActError.refused(NSLocalizedString("The question isn't on the agent's screen anymore.", comment: "inbox error"))
+        }
+        let out = try await exec(PaneTypeGuard.answerKeysCommand(target: target ?? .index(w), keys: keys), 60)
+        if PaneTypeGuard.refusal(in: out) != nil {
+            throw SwitchboardEngine.ActError.refused(NSLocalizedString("That session's tab no longer shows its agent — nothing was answered.", comment: "inbox error"))
+        }
     }
 }

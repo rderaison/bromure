@@ -195,6 +195,16 @@ Whatever the scope, **Run Baseline Now** in a watch's **⋯** menu starts a one-
 
 Each review is pinned to a commit: when the review fires, the app asks GitHub (with the machine's github.com token) for the tip of the watched branch, the run's worktree starts at that commit — fetching first if the machine's checkout is behind — and the run list names the range it covered (*Review of new commits 1a2b3c4…5d6e7f8*). If GitHub cannot be asked, the agent fetches and reviews the branch tip itself and reports the commit it reviewed. If the branch history was rewritten, the agent falls back to the latest 20 commits and says so. The watched branch is the **Branch** field (empty = the repository's default branch), shared with the commit scan.
 
+### Acting on several findings
+
+The **Findings** tab lists each finding with its severity, location, status and a **Fix** button. To act on several at once, tick them: the circle at the start of each row, ⌘-click a row, or ⇧-click to tick a range (the circle in the header ticks every row shown). A bar appears over the list:
+
+- **Send *n* To…** hands them all to one session (**@name**) or to a Switchboard, which proposes who should fix them. Only open findings that don't have a fix yet are sent.
+- **Start Fixes** starts a new fix session for each.
+- **Triage** moves them to the backlog, marks them fixed, dismisses them or reopens them.
+
+If some were flagged by the prompt-injection screen, you're asked once whether to hand them over too or to skip them. One message says how the batch went. **Esc** clears the ticks.
+
 ### Choosing the agent
 
 The **Agent** picker offers every agent — Claude Code, Codex, Grok, Kimi Code and Oh My Pi — and defaults to the machine's main agent (or Claude Code). An agent that is not set up on the chosen machine is marked *(not set up here)*, with a warning: an unattended review would stop at its sign-in, so set it up in the machine's settings (or sign in from a session there) first.

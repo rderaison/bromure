@@ -76,7 +76,31 @@ final class AutomationHubModel {
         let go: () -> Void
     }
     var pendingFlagged: PendingFlagged?
+    /// Findings ticked in the Findings table, for the bulk bar (send them
+    /// all to one agent, start their fixes, triage them at once).
+    var checkedFindings: Set<UUID> = []
     private var flashToken = 0
+
+    /// Hand several findings over the same way (`send`, one call each) and
+    /// say once how it went: all sent, or how many didn't and why.
+    /// `confirmed`: the flagged ones the user OK'd for this batch.
+    func handOverMany(_ ids: [UUID], confirmed: Set<UUID>,
+                      send: (UUID, _ confirmed: Bool, @escaping @MainActor (HandOverReply) -> Void) -> Void,
+                      success: @escaping (Int) -> String, partial: @escaping (_ sent: Int, _ total: Int, _ why: String) -> String) {
+        guard !ids.isEmpty else { return }
+        var tally = FindingBulk.Tally(total: ids.count)
+        for id in ids {
+            send(id, confirmed.contains(id)) { [weak self] reply in
+                tally.add(reply)
+                guard tally.finished, let self else { return }
+                if let why = tally.firstFailure {
+                    self.showFlash(partial(tally.sent, tally.total, why), isError: true)
+                } else {
+                    self.showFlash(success(tally.sent))
+                }
+            }
+        }
+    }
 
     /// A hand-over's reply: the success flash only once it went; a flag
     /// the user hadn't OK'd asks them, and their OK runs `retry`.
@@ -166,6 +190,9 @@ struct AutomationHubView: View {
         /// how it came back — a refusal over a flag the user hasn't OK'd
         /// (one this copy of the finding didn't show) asks, then retries.
         var fix: (UUID, _ confirmed: Bool, @escaping @MainActor (HandOverReply) -> Void) -> Void = { _, _, _ in }
+        /// `fix` without the hub's own report of each one (the bulk bar
+        /// reports its batch once); nil = `fix` reports nothing itself.
+        var fixUnreported: ((UUID, _ confirmed: Bool, @escaping @MainActor (HandOverReply) -> Void) -> Void)?
         /// Ask a Switchboard (room nil = the global one) who should fix it.
         var routeToSwitchboard: ((UUID, UUID?, _ confirmed: Bool,
                                   @escaping @MainActor (HandOverReply) -> Void) -> Void)?
@@ -224,6 +251,7 @@ struct AutomationHubView: View {
                 ? NSLocalizedString("Now watching %@ — the first review is starting.", comment: "hub flash")
                 : NSLocalizedString("Now watching %@.", comment: "hub flash"), w.repo))
         }
+        a.fixUnreported = actions.fix
         a.fix = { id, confirmed, done in
             func go(_ confirmed: Bool) {
                 actions.fix(id, confirmed) { reply in
@@ -1662,6 +1690,14 @@ struct HubFindingsTab: View {
             Divider()
             HStack(spacing: 0) {
                 table
+                    .overlay(alignment: .bottom) {
+                        if !checkedRows.isEmpty {
+                            FindingsBulkBar(findings: checkedRows, hub: hub, actions: actions)
+                                .padding(.bottom, 14)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(duration: 0.25), value: checkedRows.isEmpty)
                 // Only a finding the filters show: one they exclude (another
                 // repository picked since…) must not stay on the panel with
                 // live Fix / status / delete beside a table scoped elsewhere.
@@ -1688,7 +1724,21 @@ struct HubFindingsTab: View {
         .onChange(of: filtered.map(\.id)) { old, new in
             let kept = Self.selectionAfterChange(hub.selectedFindingID, old: old, new: new)
             if kept != hub.selectedFindingID { hub.selectedFindingID = kept }
+            // Ticks only on rows the filters show: a bulk action never
+            // reaches a finding out of sight.
+            let shown = hub.checkedFindings.intersection(new)
+            if shown != hub.checkedFindings { hub.checkedFindings = shown }
         }
+        .onKeyPress(.escape) {
+            guard !hub.checkedFindings.isEmpty else { return .ignored }
+            hub.checkedFindings = []
+            return .handled
+        }
+    }
+
+    /// The ticked findings, in the table's order.
+    private var checkedRows: [RepoFinding] {
+        filtered.filter { hub.checkedFindings.contains($0.id) }
     }
 
     /// The selection the panel and the table follow: only a finding the
@@ -1774,7 +1824,8 @@ struct HubFindingsTab: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             FindingsList(rows: rows, compact: Self.shownSelection(hub.selectedFindingID, in: rows.map(\.id)) != nil,
-                         selection: $hub.selectedFindingID, onFix: { actions.startFix($0, confirmed: $1) },
+                         selection: $hub.selectedFindingID, checked: $hub.checkedFindings,
+                         onFix: { actions.startFix($0, confirmed: $1) },
                          onStatus: actions.setStatus)
         }
     }
@@ -1786,9 +1837,13 @@ struct FindingsList: View {
     let rows: [RepoFinding]
     let compact: Bool
     @Binding var selection: UUID?
+    /// Ticked rows (the bulk bar's): the checkbox, ⌘-click, ⇧-click a range.
+    @Binding var checked: Set<UUID>
     var onFix: (UUID, _ confirmed: Bool) -> Void
     var onStatus: (UUID, RepoFinding.Status, String?) -> Void = { _, _, _ in }
     @FocusState private var focused: Bool
+    /// Where a ⇧-click range starts: the last row ticked or clicked.
+    @State private var anchor: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1796,12 +1851,25 @@ struct FindingsList: View {
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    LazyVStack(spacing: 4) {
                         ForEach(rows) { f in
                             FindingListRow(finding: f, compact: compact,
                                            selected: selection == f.id,
+                                           checked: checked.contains(f.id),
+                                           onCheck: { toggle(f.id) },
                                            onSelect: {
-                                               selection = selection == f.id ? nil : f.id
+                                               let mods = NSEvent.modifierFlags
+                                               if mods.contains(.shift) || mods.contains(.command) {
+                                                   if mods.contains(.shift), let a = anchor {
+                                                       checked.formUnion(Self.range(from: a, to: f.id, in: rows.map(\.id)))
+                                                   } else {
+                                                       toggle(f.id)
+                                                   }
+                                                   anchor = f.id
+                                               } else {
+                                                   selection = selection == f.id ? nil : f.id
+                                                   anchor = f.id
+                                               }
                                                focused = true
                                            },
                                            onFix: { onFix(f.id, $0) },
@@ -1809,8 +1877,10 @@ struct FindingsList: View {
                                 .id(f.id)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+                    // Room for the bulk bar over the last rows.
+                    .padding(.bottom, checked.isEmpty ? 6 : 72)
                 }
                 .onChange(of: selection) { _, id in
                     if let id { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) } }
@@ -1824,6 +1894,17 @@ struct FindingsList: View {
         .onKeyPress(.upArrow) { move(-1); return .handled }
     }
 
+    private func toggle(_ id: UUID) {
+        if checked.contains(id) { checked.remove(id) } else { checked.insert(id) }
+        anchor = id
+    }
+
+    /// The rows from `a` to `b` (either order), both included.
+    static func range(from a: UUID, to b: UUID, in rows: [UUID]) -> Set<UUID> {
+        guard let i = rows.firstIndex(of: a), let j = rows.firstIndex(of: b) else { return [b] }
+        return Set(rows[min(i, j)...max(i, j)])
+    }
+
     private func move(_ delta: Int) {
         guard !rows.isEmpty else { return }
         let i = selection.flatMap { id in rows.firstIndex { $0.id == id } }
@@ -1833,6 +1914,21 @@ struct FindingsList: View {
 
     private var header: some View {
         HStack(spacing: 12) {
+            // Tick every row shown, or none.
+            let all = !rows.isEmpty && rows.allSatisfy { checked.contains($0.id) }
+            Button {
+                checked = all ? [] : Set(rows.map(\.id))
+            } label: {
+                Image(systemName: all ? "checkmark.circle.fill" : checked.isEmpty ? "circle" : "minus.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(checked.isEmpty ? Color.secondary : Color.accentColor)
+            }
+            .buttonStyle(.plain)
+            .frame(width: 18)
+            .help(all ? NSLocalizedString("Untick All", comment: "findings table")
+                      : NSLocalizedString("Tick All Shown", comment: "findings table"))
+            .accessibilityLabel(Text(all ? NSLocalizedString("Untick All", comment: "findings table")
+                                         : NSLocalizedString("Tick All Shown", comment: "findings table")))
             Text(NSLocalizedString("Severity", comment: "column")).frame(width: 72, alignment: .leading)
             Text(NSLocalizedString("Finding", comment: "column")).frame(maxWidth: .infinity, alignment: .leading)
             if !compact {
@@ -1844,10 +1940,12 @@ struct FindingsList: View {
             }
             Color.clear.frame(width: 78 + 20 + 12, height: 1)
         }
-        .font(.system(size: 11, weight: .medium))
+        .font(.system(size: 10.5, weight: .semibold))
+        .textCase(.uppercase)
+        .tracking(0.4)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 8)
     }
 }
 
@@ -1855,6 +1953,8 @@ private struct FindingListRow: View {
     let finding: RepoFinding
     let compact: Bool
     let selected: Bool
+    var checked = false
+    var onCheck: () -> Void = {}
     var onSelect: () -> Void
     var onFix: (_ confirmed: Bool) -> Void
     var onStatus: (RepoFinding.Status, String?) -> Void
@@ -1862,6 +1962,17 @@ private struct FindingListRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
+            Button(action: onCheck) {
+                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(checked ? Color.accentColor : Color.secondary.opacity(hovering ? 0.9 : 0.5))
+            }
+            .buttonStyle(.plain)
+            .frame(width: 18)
+            .help(NSLocalizedString("Tick to act on several findings at once (⌘-click, ⇧-click a range)",
+                                    comment: "findings table"))
+            .accessibilityLabel(Text(checked ? NSLocalizedString("Untick", comment: "findings table")
+                                             : NSLocalizedString("Tick", comment: "findings table")))
             SeverityBadge(severity: finding.severity, compact: true)
                 .frame(width: 72, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
@@ -1907,15 +2018,242 @@ private struct FindingListRow: View {
                 .frame(width: 78, alignment: .trailing)
             FindingRowMenu(finding: finding, onStatus: onStatus)
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
         .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 8).fill(
-            selected ? Color.accentColor.opacity(0.16)
-                     : Color.primary.opacity(hovering ? 0.045 : 0)))
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(
+                selected ? Color.accentColor.opacity(0.18)
+                    : checked ? Color.accentColor.opacity(0.09)
+                    : Color.primary.opacity(hovering ? 0.06 : 0.025)))
+        // The severity, at a glance down the list.
+        .overlay(alignment: .leading) {
+            Capsule().fill(finding.severity.tint.opacity(finding.status.isOpen ? 0.9 : 0.35))
+                .frame(width: 3)
+                .padding(.vertical, 12)
+                .padding(.leading, 4)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(selected || checked ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.06)))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(perform: onSelect)
         .contextMenu { FindingTriageItems(finding: finding, onStatus: onStatus, onOpen: onSelect) }
+    }
+}
+
+/// What the bulk bar does with the ticked findings, apart from the views.
+enum FindingBulk {
+    /// The ones an agent can still be given: open, no fix of their own yet.
+    static func handable(_ fs: [RepoFinding]) -> [RepoFinding] {
+        fs.filter { $0.status.isOpen && $0.taskID == nil }
+    }
+
+    /// The hand-overs' replies, counted until all are in.
+    struct Tally {
+        let total: Int
+        private(set) var sent = 0
+        private(set) var replies = 0
+        private(set) var firstFailure: String?
+        init(total: Int) { self.total = total }
+        var finished: Bool { replies >= total }
+        mutating func add(_ reply: HandOverReply) {
+            replies += 1
+            switch reply {
+            case .done: sent += 1
+            case .flagged:
+                firstFailure = firstFailure ?? NSLocalizedString("a flagged finding needs your OK — send it on its own",
+                                                                 comment: "findings bulk: why one didn't go")
+            case .failed(let why): firstFailure = firstFailure ?? why
+            }
+        }
+    }
+
+    /// The triage verbs that apply to every ticked finding.
+    static func triage(_ fs: [RepoFinding]) -> (backlog: [UUID], close: [UUID], reopen: [UUID]) {
+        (fs.filter { $0.status == .new }.map(\.id),
+         fs.filter { $0.status.isOpen }.map(\.id),
+         fs.filter { !$0.status.isOpen }.map(\.id))
+    }
+}
+
+/// The bar over the Findings table while findings are ticked: send them all
+/// to one session (or a Switchboard), start their fixes, triage them.
+struct FindingsBulkBar: View {
+    let findings: [RepoFinding]
+    @Bindable var hub: AutomationHubModel
+    let actions: AutomationHubView.Actions
+    /// A send waiting on the user's OK for the flagged ones among them.
+    @State private var pending: PendingSend?
+
+    private struct PendingSend {
+        let flagged: Int
+        let go: (_ includeFlagged: Bool) -> Void
+    }
+
+    private var handable: [RepoFinding] { FindingBulk.handable(findings) }
+
+    var body: some View {
+        let triage = FindingBulk.triage(findings)
+        HStack(spacing: 10) {
+            Text(String(format: NSLocalizedString("%d selected", comment: "findings bulk bar"), findings.count))
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+            Divider().frame(height: 16)
+            sendMenu
+            Button {
+                gated { confirmed, ids in
+                    hub.handOverMany(ids, confirmed: confirmed,
+                                     send: { id, ok, done in (actions.fixUnreported ?? actions.fix)(id, ok, done) },
+                                     success: { String(format: NSLocalizedString("Started %d fixes.", comment: "hub flash"), $0) },
+                                     partial: Self.partial)
+                }
+            } label: {
+                Label(NSLocalizedString("Start Fixes", comment: "findings bulk bar"), systemImage: "wrench.and.screwdriver")
+            }
+            .fixedSize()
+            .disabled(handable.isEmpty)
+            .help(NSLocalizedString("A new fix session for each", comment: "findings bulk bar"))
+            Menu {
+                if !triage.backlog.isEmpty {
+                    Button(NSLocalizedString("Move to Backlog", comment: "finding menu")) {
+                        apply(triage.backlog, .triaged, nil)
+                    }
+                }
+                if !triage.close.isEmpty {
+                    Button(NSLocalizedString("Mark as Fixed", comment: "finding menu")) {
+                        apply(triage.close, .fixed, NSLocalizedString("Marked fixed by hand", comment: "finding status note"))
+                    }
+                    Button(NSLocalizedString("Dismiss (Not an Issue)", comment: "finding menu")) {
+                        apply(triage.close, .dismissed, NSLocalizedString("Dismissed", comment: ""))
+                    }
+                }
+                if !triage.reopen.isEmpty {
+                    Button(NSLocalizedString("Reopen", comment: "finding menu")) { apply(triage.reopen, .new, nil) }
+                }
+            } label: {
+                Label(NSLocalizedString("Triage", comment: "findings bulk bar"), systemImage: "tray.full")
+            }
+            .fixedSize()
+            Button {
+                hub.checkedFindings = []
+            } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(NSLocalizedString("Clear the Selection (Esc)", comment: "findings bulk bar"))
+            .accessibilityLabel(Text(NSLocalizedString("Clear the Selection (Esc)", comment: "findings bulk bar")))
+        }
+        .controlSize(.small)
+        .fixedSize()
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
+        .alert(String(format: NSLocalizedString("%d of these findings were flagged", comment: "findings bulk bar"),
+                      pending?.flagged ?? 0),
+               isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+               presenting: pending) { p in
+            Button(NSLocalizedString("Hand Them Over Anyway", comment: "findings bulk bar"), role: .destructive) {
+                pending = nil; p.go(true)
+            }
+            Button(NSLocalizedString("Skip the Flagged Ones", comment: "findings bulk bar")) {
+                pending = nil; p.go(false)
+            }
+            Button(NSLocalizedString("Cancel", comment: ""), role: .cancel) { pending = nil }
+        } message: { _ in
+            Text(NSLocalizedString(
+                "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too.",
+                comment: "findings bulk bar"))
+        }
+    }
+
+    @ViewBuilder private var sendMenu: some View {
+        let sessions = actions.askSession == nil ? [] : actions.sessionChoices()
+        let rooms = actions.switchboardRooms()
+        Menu {
+            if let ask = actions.askSession, !sessions.isEmpty {
+                Section(NSLocalizedString("Sessions", comment: "findings bulk bar: send to")) {
+                    ForEach(PeerMention.byName(sessions)) { peer in
+                        Button(SwitchboardRouteItems.label(peer)) {
+                            let name = peer.assigned ? "@" + peer.nick : "“\(peer.title)”"
+                            gated { confirmed, ids in
+                                hub.handOverMany(ids, confirmed: confirmed,
+                                                 send: { id, ok, done in ask(id, peer.sessionID, ok, done) },
+                                                 success: { String(format: NSLocalizedString(
+                                                     "Sent %1$d findings to %2$@.", comment: "hub flash: count, session"), $0, name) },
+                                                 partial: Self.partial)
+                            }
+                        }
+                    }
+                }
+            }
+            if let route = actions.routeToSwitchboard {
+                Section(NSLocalizedString("Switchboard", comment: "findings bulk bar: send to")) {
+                    Button(NSLocalizedString("Ask the Switchboard Who Should Fix Them", comment: "findings bulk bar")) {
+                        routeAll(route, room: nil)
+                    }
+                    ForEach(rooms) { room in
+                        Button(String(format: NSLocalizedString("Ask %@'s Switchboard", comment: "findings bulk bar: room"), room.name)) {
+                            routeAll(route, room: room.id)
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label(String(format: NSLocalizedString("Send %d To…", comment: "findings bulk bar"), handable.count),
+                  systemImage: "paperplane.fill")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderedProminent)
+        .fixedSize()
+        .disabled(handable.isEmpty || (sessions.isEmpty && actions.routeToSwitchboard == nil))
+        .help(handable.count < findings.count
+              ? NSLocalizedString("Only open findings without a fix yet go to an agent", comment: "findings bulk bar")
+              : NSLocalizedString("Hand them all to one session, or a Switchboard", comment: "findings bulk bar"))
+    }
+
+    private func routeAll(_ route: @escaping (UUID, UUID?, Bool, @escaping @MainActor (HandOverReply) -> Void) -> Void,
+                          room: UUID?) {
+        gated { confirmed, ids in
+            hub.handOverMany(ids, confirmed: confirmed,
+                             send: { id, ok, done in route(id, room, ok, done) },
+                             success: { String(format: NSLocalizedString(
+                                 "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK.",
+                                 comment: "hub flash"), $0) },
+                             partial: Self.partial)
+        }
+    }
+
+    /// Runs `go` on the findings an agent can take -- asking first when some
+    /// were flagged (sent confirmed, or left out) -- then clears the ticks.
+    private func gated(_ go: @escaping (_ confirmed: Set<UUID>, _ ids: [UUID]) -> Void) {
+        let ids = handable.map(\.id)
+        let flagged = Set(handable.filter { $0.screenWarning != nil }.map(\.id))
+        let run: (Bool) -> Void = { include in
+            let send = include ? ids : ids.filter { !flagged.contains($0) }
+            if send.isEmpty {
+                hub.showFlash(NSLocalizedString("Nothing was sent: every one of them was flagged.",
+                                                comment: "findings bulk bar"), isError: true)
+            } else {
+                go(include ? flagged : [], send)
+            }
+            hub.checkedFindings = []
+        }
+        if flagged.isEmpty { run(false) } else { pending = PendingSend(flagged: flagged.count, go: run) }
+    }
+
+    private func apply(_ ids: [UUID], _ status: RepoFinding.Status, _ note: String?) {
+        for id in ids { actions.setStatus(id, status, note) }
+        hub.checkedFindings = []
+    }
+
+    static func partial(_ sent: Int, _ total: Int, _ why: String) -> String {
+        String(format: NSLocalizedString("%1$d of %2$d went; the others didn't: %3$@", comment: "hub flash: bulk hand-over"),
+               sent, total, why)
     }
 }
 

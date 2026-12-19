@@ -1139,6 +1139,25 @@ struct DelegationTests {
         #expect(!TaskDispatcher.closesNow(card, inLandingGrace: false))
     }
 
+    @Test("a board task taken back while its hand-over ran opens nothing and tells nobody")
+    func boardRequestTakenBack() async throws {
+        let f = fixture()
+        let hot = peer(in: f, workspace: f.profileID, nick: "hotfixes", window: 9)
+        var got: [DelegationMessage] = []
+        f.engine.onBoardMessage = { _, m in got.append(m) }
+        let before = f.store.delegations.count
+        await #expect(throws: DelegationRefusal.self) {
+            _ = try await f.engine.requestFromBoard(to: hot.id, title: "Fix it", text: "Fix it.",
+                                                    stillWanted: { false })
+        }
+        #expect(f.store.delegations.count == before)
+        #expect(got.isEmpty)
+        // Still wanted: handed over as before.
+        let d = try await f.engine.requestFromBoard(to: hot.id, title: "Fix it", text: "Fix it.",
+                                                    stillWanted: { true })
+        #expect(f.store.delegation(d.id) != nil)
+    }
+
     @Test("the board hands a task to a session: asks come back to it, it answers, the delivery reaches it")
     func boardRequest() async throws {
         let f = fixture()
@@ -1216,6 +1235,31 @@ struct DelegationTests {
         func hostSessionCommand(_ id: UUID, _ action: String, _ body: [String: Any]) {}
         func hostControl(_ method: String, _ path: String, _ body: [String: Any]?) async -> (status: Int, json: [String: Any])? { nil }
         func hostStartSession(tool: Profile.Tool, cwd: String, message: String) async -> UUID? { nil }
+    }
+
+    @Test("a board task taken back while its files were copied: the copies leave the inbox, nothing is opened")
+    func boardRequestTakenBackCleansUp() async throws {
+        let f = fixture()
+        let machine = RecordingMachine()
+        let mid = try #require(machine.agentHostID)
+        f.engine.agentHostLinks = { [machine] }
+        var agent = AgentSession(profileID: mid, tool: .claude, title: "Agent", cwd: "/home/ubuntu/w", windowIndex: 2)
+        agent.agentAlive = true
+        machine.hostSessions.upsert(agent)
+        let notes = DroppedFile(name: "notes.txt", data: Data("hi\n".utf8), isImage: false)
+        var wanted = true
+        machine.onFirstWrite = { wanted = false }   // the stop, during the copy
+        let before = f.store.delegations.count
+        await #expect(throws: DelegationRefusal.self) {
+            _ = try await f.engine.requestFromBoard(to: agent.id, title: "Fix it", text: "Fix it.",
+                                                    attachments: [notes], stillWanted: { wanted })
+        }
+        let written = try #require(machine.writes.first)
+        let folder = (written as NSString).deletingLastPathComponent
+        #expect(folder.hasPrefix(DelegationEngine.inboxBase + "/"))
+        #expect(machine.commands.contains { $0.hasPrefix("rm -rf -- ") && $0.contains(folder) },
+                "the hand-over's folder is removed: \(machine.commands)")
+        #expect(f.store.delegations.count == before)
     }
 
     /// Finding (CWE-772): an answer's attachments were copied into the asker's
@@ -1388,6 +1432,48 @@ struct DelegationTests {
         #expect(direct.contains("Do not merge or push"))
         #expect(!direct.contains("gh pr create"))
         #expect(TaskAssignment.switchboard.same(as: TaskAssignment(kind: .switchboard, id: UUID(), label: "x")))
+    }
+
+    @Test("a board task's attached files land in the assignee's inbox; the brief lists their paths there")
+    func boardRequestCarriesAttachments() async throws {
+        let f = fixture()
+        let machine = RecordingMachine()
+        let mid = try #require(machine.agentHostID)
+        f.engine.agentHostLinks = { [machine] }
+        var agent = AgentSession(profileID: mid, tool: .claude, title: "Agent", cwd: "/home/ubuntu/w", windowIndex: 2)
+        agent.agentAlive = true
+        machine.hostSessions.upsert(agent)
+        f.engine.onBoardMessage = { _, _ in }
+        let files = [DroppedFile(name: "spec.pdf", data: Data("pdf".utf8), isImage: false),
+                     DroppedFile(name: "spec.pdf", data: Data("again".utf8), isImage: false)]
+        let task = CodingTask(title: "Implement the spec", details: "See the PDF.", profileID: mid)
+        let d = try await f.engine.requestFromBoard(
+            to: agent.id, title: task.title, text: "unused", attachments: files,
+            withFiles: { TaskDispatcher.brief(for: task, slug: "s", viaRoom: false, attachedPaths: $0) })
+        let inbox = "\(DelegationEngine.inboxBase)/\(DelegationNotice.shortID(d.id))"
+        let expected = [inbox + "/spec.pdf", inbox + "/2-spec.pdf"]
+        let brief = try #require(d.messages.first)
+        #expect(brief.files == expected)
+        #expect(machine.writes.contains(expected[0]) && machine.writes.contains(expected[1]))
+        #expect(brief.text.contains("Attached files"))
+        for p in expected { #expect(brief.text.contains("- " + p)) }
+        // Listed after the description, before how to work on it.
+        let listed = try #require(brief.text.range(of: "Attached files"))
+        #expect(brief.text.range(of: "See the PDF.")!.lowerBound < listed.lowerBound)
+        #expect(listed.lowerBound < brief.text.range(of: "## How to work on it")!.lowerBound)
+        // Without a brief writer, the list is appended to the text.
+        let plain = try await f.engine.requestFromBoard(to: agent.id, title: "Again", text: "Look at it.",
+                                                        attachments: [files[0]])
+        #expect(plain.brief.hasPrefix("Look at it.\n\nAttached files"))
+    }
+
+    @Test("a room's brief asks its Switchboard to pass the attached files on")
+    func boardBriefAttachments() {
+        let task = CodingTask(title: "T", profileID: UUID())
+        let none = TaskDispatcher.brief(for: task, slug: "s", viaRoom: false)
+        #expect(!none.contains("Attached files"))
+        let room = TaskDispatcher.brief(for: task, slug: "s", viaRoom: true, attachedPaths: ["/x/a.txt"])
+        #expect(room.contains("- /x/a.txt") && room.contains("Pass these files on"))
     }
 
     @Test("nicknames: normalized, unique on the host, found case-insensitively")

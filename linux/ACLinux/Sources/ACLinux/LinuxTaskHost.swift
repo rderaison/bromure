@@ -364,7 +364,7 @@ extension LinuxSessionHost: CodingTaskHost, AutomationHost {
     }
 
     // @port ACAppDelegate.dispatcherRecall(_: UUID) h=20cea9c7d2978c98 @0c31f70f
-    func dispatcherRecall(_ taskID: UUID) { SessionStores.shared?.taskDispatcher?.recall(taskID) }
+    func dispatcherRecall(_ taskID: UUID) { _ = SessionStores.shared?.taskDispatcher?.recall(taskID) }
 
     // @port ACAppDelegate.settleCodingTaskRefusals(now: Date, liveBranches: (UUID)->[String]) h=6c290afbe8141d2e @0c31f70f
     func settleCodingTaskRefusals(now: Date, liveBranches: (UUID) -> [String]) {

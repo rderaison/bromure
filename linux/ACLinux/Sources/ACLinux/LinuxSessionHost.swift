@@ -217,7 +217,7 @@ final class LinuxSessionHost: AgentSessionHost {
     /// conversation, which may move the report to its own tab (Codex's
     /// shared server). macOS: UbuntuSandboxVM's outbox poll + onAgentStatus.
     // @port UbuntuSandboxVM.static isAgentHookFile(_: String) h=e13963421f41cba6 @132bb730
-    // @port ACAppDelegate.wireSandboxCallbacks(_: UbuntuSandboxVM) / sandbox.onAgentStatus h=acd34f82c8597150 @a6207770d
+    // @port ACAppDelegate.wireSandboxCallbacks(_: UbuntuSandboxVM) / sandbox.onAgentStatus h=45c2330337ef41e3 @3cef39a20
     func readAgentStatus() {
         guard let store = SessionStores.shared?.sessions else { return }
         let fm = FileManager.default
@@ -229,7 +229,8 @@ final class LinuxSessionHost: AgentSessionHost {
             for (dir, name) in files where name.hasPrefix("agent-status-") && name.hasSuffix(".txt") {
                 let raw = GuestOutbox.read(dir + name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 try? fm.removeItem(atPath: dir + name)
-                guard let index = Int(name.dropFirst("agent-status-".count).dropLast(".txt".count)), !raw.isEmpty,
+                // A hand-in's own file (agent-status-<win>-handin-<nonce>.txt) too.
+                guard let index = AgentStatus.reportWindow(fileName: name), !raw.isEmpty,
                       let status = AgentStatus(signal: raw) else { continue }
                 let lines = raw.split(whereSeparator: \.isNewline)
                 let conversation = lines.count > 1 ? String(lines[1]).trimmingCharacters(in: .whitespaces) : nil
@@ -239,7 +240,8 @@ final class LinuxSessionHost: AgentSessionHost {
                 let branch = Self.turnBranch(signal: raw, filedUnder: index, route: route)
                 setTabAgentStatus(id, index: w, status, turnEnded: AgentStatus.endsTurn(signal: raw),
                                   reportedBranch: branch,
-                                  routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil)
+                                  routedTab: branch == nil && w != index ? route.owner.flatMap(TabIdentity.init) : nil,
+                                  handIn: AgentStatus.handsIn(signal: raw))
                 // Line 3, at a turn's end: the tab's /ship watch, if any.
                 if case .some(let ref) = ClaudeShip.watch(inStatus: raw),
                    let s = store.session(profileID: id, windowIndex: w) {
@@ -325,9 +327,10 @@ final class LinuxSessionHost: AgentSessionHost {
     /// `routedTab`: a report re-routed here with no branch, the tab's own
     /// identity, to ask the guest when no roster has it.
     // partial: no pane on a server: the roster's tab model (macOS's no-pane branch)
-    // @port ACAppDelegate.setTabAgentStatus(_: Profile.ID, index: Int, _: AgentStatus, turnEnded: Bool, reportedBranch: String?, routedTab: TabIdentity?) h=b3e4df0d2346eca0 @a6207770d
+    // @port ACAppDelegate.setTabAgentStatus(_: Profile.ID, index: Int, _: AgentStatus, turnEnded: Bool, reportedBranch: String?, routedTab: TabIdentity?, handIn: Bool) h=76b334bce650de87 @3cef39a20
     func setTabAgentStatus(_ id: UUID, index: Int, _ status: AgentStatus, turnEnded: Bool = true,
-                           reportedBranch: String? = nil, routedTab: TabIdentity? = nil) {
+                           reportedBranch: String? = nil, routedTab: TabIdentity? = nil,
+                           handIn: Bool = false) {
         guard let store = SessionStores.shared?.sessions else { return }
         let before = agentStatus[id]?[index]
         agentStatus[id, default: [:]][index] = status
@@ -345,7 +348,8 @@ final class LinuxSessionHost: AgentSessionHost {
         // the roster doesn't list yet (a turn that ended moments after the
         // tab opened) is still finished, on the branch the hook reported.
         if turnEnded {
-            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch, routedTab: routedTab)
+            finishAgentTurn(id, index: index, branch: reportedBranch ?? tab?.worktreeBranch,
+                            routedTab: routedTab, handIn: handIn)
         }
         // A request or a reply held while this agent worked goes now.
         if tab != nil { SessionStores.shared?.delegationEngine?.promptFreed(profileID: id, window: index) }
@@ -403,12 +407,14 @@ final class LinuxSessionHost: AgentSessionHost {
     /// only while it still sits at this index, in the same boot. No branch:
     /// nothing finishes.
     /// `askGuest`: runs a command in the workspace (tests stand in for the guest).
-    // @port ACAppDelegate.finishAgentTurn(_: Profile.ID, index: Int, branch: String?, routedTab: TabIdentity?) h=bc57d04818a35957 @a6207770d
+    // @port ACAppDelegate.finishAgentTurn(_: Profile.ID, index: Int, branch: String?, routedTab: TabIdentity?, handIn: Bool) h=8321edf2c68a6fbc @3cef39a20
     func finishAgentTurn(_ id: UUID, index: Int, branch: String?, routedTab: TabIdentity? = nil,
+                         handIn: Bool = false,
                          askGuest: (@MainActor (String) async -> String?)? = nil) {
         func finish(_ branch: String) {
             SessionStores.shared?.automationEngine?.agentFinished(profileID: id, worktreeBranch: branch)
-            SessionStores.shared?.codingTaskEngine?.agentFinished(profileID: id, worktreeBranch: branch)
+            SessionStores.shared?.codingTaskEngine?.agentFinished(profileID: id, worktreeBranch: branch,
+                                                                  handIn: handIn)
         }
         if let branch { return finish(branch) }
         guard let tab = routedTab else {

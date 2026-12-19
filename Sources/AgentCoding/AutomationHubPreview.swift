@@ -37,6 +37,10 @@ enum AutomationHubPreview {
             hub.selectedFindingID = findingStore.findings
                 .first { $0.title.hasPrefix("SQL injection") }?.id
         case "hub-findings-list":   hub.showSecurity(.findings)
+        case "hub-findings-bulk":
+            // Three open findings ticked: the bulk bar over the table.
+            hub.showSecurity(.findings)
+            hub.checkedFindings = Set(findingStore.findings.filter(\.status.isOpen).prefix(3).map(\.id))
         case "hub-repositories":    hub.showSecurity(.repositories)
         case "hub-security":        hub.showSecurity(.overview)
         case "hub-board", "hub-runs": hub.tab = .runs

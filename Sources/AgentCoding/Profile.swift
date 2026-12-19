@@ -5889,6 +5889,10 @@ public final class ProfileStore {
             #!/bin/sh
             # Bromure Claude-hook status reporter → per-tab sidebar dot.
             # $1 = working|done|idle|needsInput (idle: at its prompt, no turn ended).
+            # `handin`: a board task's agent handing its task to review, run by
+            # the agent itself as its last action -- never by a hook. Reported
+            # as a `done` with a `handin` line: a plain `done` is only a turn's
+            # end (a provider crash ends one too) and hands no task in.
             # $2 = optional tmux pane. Claude/Kimi hooks run inside the tab's
             # pane, so $TMUX_PANE is set and $2 is omitted; omp's hook passes
             # $TMUX_PANE explicitly (its pi.exec may not inherit the env).
@@ -5928,6 +5932,10 @@ public final class ProfileStore {
               fi
               if [ -n "${undelivered:-}" ]; then set -- needsInput "${2:-}"; else set -- done "${2:-}"; fi
             fi
+            # A hand-in: no hook's event on stdin to read (the agent's shell
+            # may hold a pipe nobody closes), no note to drain.
+            handin=""
+            if [ "${1:-}" = handin ]; then handin=1; set -- done "${2:-}"; fi
             if [ "${1:-}" = policy ]; then
               pol_json=""
               if [ ! -t 0 ]; then pol_json=$(cat 2>/dev/null); fi
@@ -6061,7 +6069,7 @@ public final class ProfileStore {
             # Notification, WHICH notification. Not a terminal → nothing to read.
             hook_json=""
             if [ -n "${stop_read:-}" ]; then hook_json=$stop_json
-            elif [ ! -t 0 ]; then hook_json=$(cat 2>/dev/null); fi
+            elif [ -z "$handin" ] && [ ! -t 0 ]; then hook_json=$(cat 2>/dev/null); fi
             # Claude's Notification hook fires for more than questions: an
             # idle_prompt comes after the agent has merely sat at its prompt
             # for a while. Reporting that as "needs input" made every idle
@@ -6204,6 +6212,13 @@ public final class ProfileStore {
               fi
             fi
             if [ "$signal" != "start" ]; then
+              # A hand-in is the task's one and only: its own file, named for
+              # it alone (agent-status-<win>-handin-<nonce>.txt), never the
+              # tab's replaceable one -- the next hook's report (omp's async
+              # `working`, the turn's `done` while the host is slow) replaced
+              # it unread and the task stayed In Progress (Finding CWE-362).
+              hf=""
+              [ -z "$handin" ] || hf="$d/agent-status-$idx-handin-$(date +%s%N 2>/dev/null)-$$.txt"
               # One file per tab, and the host collects it about every half
               # second: a report written before then replaces the last one
               # unread. A turn's end or a question the host hasn't collected
@@ -6212,7 +6227,7 @@ public final class ProfileStore {
               # Notification) right after a `done` lost the done, and the
               # task never left In Progress.
               f="$d/agent-status-$idx.txt"
-              case "$(head -c 16 "$f" 2>/dev/null)" in
+              [ -n "$hf" ] || case "$(head -c 16 "$f" 2>/dev/null)" in
                 done*|needsInput*)
                   n=0
                   while [ -e "$f" ] && [ "$n" -lt 15 ]; do sleep 0.1; n=$((n + 1)); done ;;
@@ -6226,9 +6241,11 @@ public final class ProfileStore {
                 wt=$(tmux display-message -p -t "$pane" '#{@worktree}' 2>/dev/null)
                 case "$wt" in wt/*[!A-Za-z0-9._/@+-]*|wt/) wt="" ;; wt/*) ;; *) wt="" ;; esac
               fi
+              # And a hand-in says so (a note still owed made it needsInput: not one).
               { printf '%s\n%s' "$signal" "$sid"; [ -z "$ship" ] || printf '\n%s' "$ship"
-                [ -z "$wt" ] || printf '\nworktree %s' "$wt"; } > "$d/.agent-status-$idx.tmp" 2>/dev/null \
-                && mv -f "$d/.agent-status-$idx.tmp" "$d/agent-status-$idx.txt" 2>/dev/null || true
+                [ -z "$wt" ] || printf '\nworktree %s' "$wt"
+                [ -z "$hf" ] || printf '\nhandin'; } > "$d/.agent-status-$idx-$$.tmp" 2>/dev/null \
+                && mv -f "$d/.agent-status-$idx-$$.tmp" "${hf:-$f}" 2>/dev/null || true
             fi
             # Remember the transcript per tab: the host then reads THIS
             # agent's transcript even when another agent in the same folder

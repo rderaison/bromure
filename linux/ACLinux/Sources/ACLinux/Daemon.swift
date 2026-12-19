@@ -1042,7 +1042,7 @@ public actor Daemon {
     /// macOS's entry carries them (RunningSession's mirrors: a container's
     /// stats and arch merged by short id).
     // partial: the outbox read when /state is built and by the daemon's 500 ms loop; no ip.txt (the DHCP lease is the IP) nor home migration (ext4 homes)
-    // @port UbuntuSandboxVM.OutboxScanner.scan() h=b34f2dbf6dd6d9a9 @5fcf2b0dd
+    // @port UbuntuSandboxVM.OutboxScanner.scan() h=a2d07c959a5647cf @f980d746b
     // @port UbuntuSandboxVM.static parseListeningPorts(_: String) h=61192d9f084c50da @132bb730
     // partial: merged per /state build from outbox files
     // @port RunningSession.mirrorDockerList(_: [DockerContainer]) h=6271e800e20e457d @d3ebbda2
@@ -1169,6 +1169,9 @@ public actor Daemon {
             "secretsKeySource": SecretsVault.masterKeySource.map { .string($0.rawValue) } ?? .null,
             "pendingPrompts": JSONValue(foundation: prompts) ?? .array([]),
             "localModels": Self.localModels(),
+            // Takes files attached to a task (DaemonTasks): clients offer
+            // attaching only when this says so (macOS: the same key).
+            "taskAttachments": true,
             // A server has no window, so no grid (macOS without a window).
             "gridLayout": ["cells": .array([])],
             // Ordering for clients: the generation grows within one daemon

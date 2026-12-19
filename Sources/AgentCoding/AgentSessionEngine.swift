@@ -125,8 +125,22 @@ final class AgentSessionEngine {
     private func stageAttachments(_ files: [DroppedFile], sessionID: UUID,
                                   profileID: UUID, delegate: any AgentSessionHost) async -> StagedFiles {
         guard !files.isEmpty else { return StagedFiles() }
+        let staged = await Self.stage(files) { op, timeout in
+            try await delegate.guestFileOp(profileID: profileID, op: op, timeout: timeout)
+        }
+        BACDebug.log("sessions", "staged \(staged.paths.count)/\(files.count) attachment(s) for \(sessionID)")
+        return staged
+    }
+
+    /// Copy `files` into the machine's drop folder (`GuestDrop`) through
+    /// `fileOp` (a guest file-service op, with its timeout): their guest
+    /// paths, and the names of those that didn't land. A coding task's
+    /// launch stages its attached files the same way.
+    static func stage(_ files: [DroppedFile],
+                      fileOp: @escaping ([String: Any], Int) async throws -> [String: Any]) async -> StagedFiles {
+        guard !files.isEmpty else { return StagedFiles() }
         func op(_ dict: [String: Any]) async -> Bool {
-            (try? await delegate.guestFileOp(profileID: profileID, op: dict, timeout: 60)) != nil
+            (try? await fileOp(dict, 60)) != nil
         }
         guard await op(["op": "mkdir", "path": GuestDrop.baseDir]) else {
             return StagedFiles(failed: files.map(\.name))
@@ -138,10 +152,10 @@ final class AgentSessionEngine {
             let path = GuestDrop.path(index: i, name: "\(stamp)_\(f.name)")
             // A folder: its contents at `path` (see `FolderUpload`).
             if f.folder != nil || f.packedFolder {
-                let fileOp: FolderUpload.FileOp = { try await delegate.guestFileOp(profileID: profileID, op: $0, timeout: 600) }
+                let folderOp: FolderUpload.FileOp = { try await fileOp($0, 600) }
                 do {
-                    if let folder = f.folder { try await FolderUpload.upload(folder, into: path, op: fileOp) }
-                    else { try await FolderUpload.unpack(f.data, into: path, op: fileOp) }
+                    if let folder = f.folder { try await FolderUpload.upload(folder, into: path, op: folderOp) }
+                    else { try await FolderUpload.unpack(f.data, into: path, op: folderOp) }
                     paths.append(path)
                 } catch {
                     BACDebug.log("sessions", "folder attachment \(f.name) failed: \(error)")
@@ -155,7 +169,6 @@ final class AgentSessionEngine {
             if f.isImage { DropImageStore.store(f.data, for: path) }
             paths.append(path)
         }
-        BACDebug.log("sessions", "staged \(paths.count)/\(files.count) attachment(s) for \(sessionID)")
         return StagedFiles(paths: paths, failed: failed)
     }
 

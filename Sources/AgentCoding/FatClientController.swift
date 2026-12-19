@@ -58,6 +58,10 @@ final class RemoteHostController {
     @ObservationIgnored var securityHistoryRetryAt: Date?
     /// The host sends a timeline head in `/state`: it syncs by deltas.
     @ObservationIgnored var securityDeltaHost = false
+    /// The host takes files attached to a task (`taskAttachments` in
+    /// `/state`). An older one answers the upload "unknown action" after
+    /// the task is saved, so the editor doesn't offer it there.
+    private(set) var hostTakesAttachments = false
     /// The window asked for the host's history (kept while the host synced
     /// by deltas, which needs none), and a history fetch is owed: the host
     /// went back to mirroring after deltas.
@@ -313,6 +317,12 @@ final class RemoteHostController {
     /// dismiss one the instant its id leaves /state (answered on another
     /// surface — another fat client, or the host locally).
     private var openPrompts: [String: (alert: NSAlert, window: NSWindow)] = [:]
+    /// The same prompts as decisions for the mirror window's inbox: read
+    /// there, answered there or on their sheet — first one wins host-side.
+    private(set) var inboxPrompts: [DecisionConsent] = []
+    /// Answered from here (its sheet or the inbox) and still in `/state`
+    /// until the host has it: kept out of the inbox meanwhile.
+    private var answeredPromptIDs: Set<UUID> = []
 #else
     /// The remote's pending decision prompts, published for SwiftUI (.alert on
     /// iOS) — same /state + `/prompts/{id}/answer` wire contract as the macOS
@@ -1303,6 +1313,8 @@ final class RemoteHostController {
         applyGrid(grid)
         applyAutomations(autos)
         applyTasks((snapshot["tasks"] as? [String: Any]) ?? [:])
+        let attachments = snapshot["taskAttachments"] as? Bool == true
+        if attachments != hostTakesAttachments { hostTakesAttachments = attachments }
         // Only when present: a partial snapshot must not wipe the clusters.
         if let kube = snapshot["kubeClusters"] as? [String: Any] { applyKubeClusters(kube) }
         applySessions(snapshot["agentSessions"] as? [[String: Any]])
@@ -1709,7 +1721,46 @@ final class RemoteHostController {
              body: ["choice": choice])
     }
 #else
+    /// A pending prompt as an inbox decision. Its deny is its safe choice
+    /// (`fallback`); when and until when it asks come from newer hosts.
+    nonisolated static func inboxConsent(_ p: [String: Any]) -> DecisionConsent? {
+        guard let raw = p["id"] as? String, let id = UUID(uuidString: raw) else { return nil }
+        let buttons = (p["buttons"] as? [String]) ?? ["OK"]
+        let fallback = (p["fallback"] as? Int).flatMap { buttons.indices.contains($0) ? $0 : nil }
+        let deadline = (p["deadline"] as? Double).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        let asked = (p["askedAt"] as? Double).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        return DecisionConsent(id: id, profileID: (p["profileID"] as? String).flatMap(UUID.init(uuidString:)),
+                               title: p["title"] as? String ?? "", message: p["message"] as? String ?? "",
+                               choices: buttons, denyIndex: fallback, deadline: deadline,
+                               askedAt: asked ?? Date())
+    }
+
+    /// Answer a pending prompt from the inbox: back over the tunnel, its
+    /// sheet taken down. False when it's no longer pending here.
+    func answerInboxPrompt(_ id: UUID, choice: Int) -> Bool {
+        guard let p = inboxPrompts.first(where: { $0.id == id }), p.choices.indices.contains(choice) else { return false }
+        let key = id.uuidString
+        answeredPromptIDs.insert(id)
+        inboxPrompts.removeAll { $0.id == id }
+        // Shown already: never again from the same snapshot.
+        promptedIDs.insert(key)
+        if let open = openPrompts.removeValue(forKey: key) {
+            open.window.endSheet(open.alert.window, returnCode: .abort)
+        }
+        send("POST", "/prompts/\(ControlClient.encodeSegment(key))/answer", body: ["choice": choice])
+        return true
+    }
+
     private func applyPendingPrompts(_ prompts: [[String: Any]]) {
+        // What the inbox lists: everything pending, its first-seen time kept
+        // when the host sends none.
+        let seen = Dictionary(inboxPrompts.map { ($0.id, $0.askedAt) }, uniquingKeysWith: { a, _ in a })
+        answeredPromptIDs.formIntersection(prompts.compactMap { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) })
+        inboxPrompts = prompts.compactMap { p -> DecisionConsent? in
+            guard var c = Self.inboxConsent(p), !answeredPromptIDs.contains(c.id) else { return nil }
+            if p["askedAt"] == nil, let t = seen[c.id] { c.askedAt = t }
+            return c
+        }
         // Prune answered/expired ids so the set can't grow unbounded.
         let current = Set(prompts.compactMap { $0["id"] as? String })
         promptedIDs.formIntersection(current)
@@ -1748,6 +1799,11 @@ final class RemoteHostController {
                 // Aborted because the prompt was answered on another surface:
                 // it's already gone from /state, nothing to send back.
                 guard resp != .abort else { return }
+                // Answered here: out of the inbox now, not at the next snapshot.
+                if let u = UUID(uuidString: id) {
+                    self.answeredPromptIDs.insert(u)
+                    self.inboxPrompts.removeAll { $0.id == u }
+                }
                 let choice = resp.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
                 self.send("POST", "/prompts/\(ControlClient.encodeSegment(id))/answer",
                           body: ["choice": max(0, min(choice, buttons.count - 1))])
@@ -2356,12 +2412,15 @@ final class RemoteHostController {
         // The server may read the live file in a guest that is still waking
         // (its own exec bound is 20 s) and ships the whole conversation:
         // well past the 12 s default a control call gets.
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path, recvTimeoutSeconds: 60)
+        // Decoded there too: tens of MB of base64 in a bridged string (read
+        // a character at a time) held the main thread for seconds.
+        let decoded = await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path, recvTimeoutSeconds: 60),
+                  resp.status == 200,
+                  let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["transcript"] as? String, !b64.isEmpty,
-              let data = Data(base64Encoded: b64) else { return nil }
+        guard let data = decoded else { return nil }
         rememberTranscript(id, data)
         return data
     }
@@ -2758,12 +2817,13 @@ final class RemoteHostController {
     func fetchTraceBody(id: UUID, kind: TraceStore.BodyKind) async -> Data? {
         let host = self.host
         let path = "/trace/body?id=\(id.uuidString)&kind=\(kind.rawValue)"
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path)
+        // Decoded off the main thread (see fetchSessionTranscript).
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path),
+                  resp.status == 200,
+                  let b64 = resp.json["body"] as? String, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["body"] as? String, !b64.isEmpty else { return nil }
-        return Data(base64Encoded: b64)
     }
 #endif
 
@@ -3330,18 +3390,141 @@ final class RemoteHostController {
         send("POST", "/tasks", body: doc)
     }
 
+    /// Raw bytes per attachment request: base64 of a chunk stays well under
+    /// the host's 16 MB request body (a bigger file goes up in pieces).
+    nonisolated static let attachmentChunk = 6 * 1024 * 1024
+
+    /// A task's save with attachment changes, request by request over
+    /// `client`: the task (unassigned while files are to go up), the
+    /// removals, the files in pieces, then -- only then -- its assignment.
+    /// nil when it all went, else why.
+    nonisolated static func sendTask(_ task: CodingTask, doc: [String: Any], adding files: [DroppedFile],
+                                     removing: [UUID], client: ControlClient) -> String? {
+        func failure(_ r: (status: Int, json: [String: Any])) -> String {
+            (r.json["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? String(format: NSLocalizedString("The host refused it (HTTP %d).", comment: "fat client: landing failed"), r.status)
+        }
+        // An assigned backlog task is handed out by the host's dispatcher
+        // (every few seconds): saved assigned before its files were up,
+        // it could start without them -- and a started task takes no
+        // more. Assigned only once they're all there.
+        // Removals too: started before they're done, the run keeps the
+        // files the user took off (a started task refuses the remove).
+        let uploads = files.contains { $0.folder == nil && !$0.packedFolder }
+        let assignLater = (uploads || !removing.isEmpty) && doc["assignment"] != nil
+        var first = doc
+        if assignLater { first.removeValue(forKey: "assignment") }
+        do {
+            let saved = try client.request("POST", "/tasks", body: first)
+            guard saved.status == 200 else { return failure((saved.status, saved.json)) }
+            let base = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/attachments"
+            for aid in removing {
+                // POST …/remove, never DELETE: a host from before
+                // attachments reads any DELETE under /tasks/{id} as
+                // "delete the task" -- removing one file took the whole
+                // task. That host answers this form "unknown action".
+                let r = try client.request("POST", base + "/" + ControlClient.encodeSegment(aid.uuidString) + "/remove")
+                guard r.status == 200 else { return failure((r.status, r.json)) }
+            }
+            for f in files where f.folder == nil && !f.packedFolder {
+                guard f.data.count <= TaskAttachment.maxBytes else {
+                    return TaskAttachmentError.tooLarge.message
+                }
+                var attachmentID: String?
+                // A file cut off midway is dropped on the host, never
+                // left half there: its size goes with the first piece,
+                // so it's only attached once it's all in (an older host
+                // ignores it), and a failure gives the rest up.
+                func giveUp(_ why: String) -> String {
+                    if let attachmentID {
+                        _ = try? client.request("POST", base + "/" + ControlClient.encodeSegment(attachmentID) + "/remove")
+                    }
+                    return why
+                }
+                for piece in Self.attachmentChunks(f.data.count) {
+                    var body: [String: Any] = ["data": f.data.subdata(in: piece).base64EncodedString()]
+                    if let attachmentID {
+                        body["append"] = attachmentID
+                    } else {
+                        body["name"] = f.name
+                        body["isImage"] = f.isImage
+                        body["size"] = f.data.count
+                    }
+                    let r: ControlClient.Response
+                    do {
+                        r = try client.request("POST", base, body: body, recvTimeoutSeconds: 120)
+                    } catch {
+                        return giveUp(error.localizedDescription)
+                    }
+                    guard r.status == 200 else { return giveUp(failure((r.status, r.json))) }
+                    attachmentID = attachmentID
+                        ?? ((r.json["attachment"] as? [String: Any])?["id"] as? String)
+                    guard attachmentID != nil else { return giveUp(failure((r.status, r.json))) }
+                }
+            }
+            // Only the assignment, onto the task as it is now -- never
+            // the whole document again: edited, started or deleted by
+            // someone else while the files went up, the task kept its
+            // state (the save before the uploads is the editor's).
+            // Finding CWE-362, "Final assignment POST can resurrect a
+            // deleted task or revert concurrent edits": a task deleted
+            // meanwhile answers "unknown task", one started "isn't
+            // waiting".
+            if assignLater, let a = task.assignment {
+                let assigned = try client.request(
+                    "POST", "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/assign",
+                    body: Self.assignBody(a))
+                guard assigned.status == 200 else { return failure((assigned.status, assigned.json)) }
+            }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// POST /tasks/{id}/assign's body for `a`.
+    nonisolated static func assignBody(_ a: TaskAssignment) -> [String: Any] {
+        ["kind": a.kind.rawValue, "id": a.id.uuidString, "label": a.label]
+    }
+
+    /// The pieces a file goes up in (`attachmentChunk` each; one, empty,
+    /// for an empty file).
+    nonisolated static func attachmentChunks(_ count: Int, chunk: Int = attachmentChunk) -> [Range<Int>] {
+        guard count > 0 else { return [0..<0] }
+        return stride(from: 0, to: count, by: chunk).map { $0..<min($0 + chunk, count) }
+    }
+
+    /// Save a task with its attachment changes: the task first (the host must
+    /// know it before its files), then the files taken off, then the new
+    /// ones — each in pieces (`POST /tasks/<id>/attachments`, then
+    /// `{append}`). nil when everything went; else why not (what went
+    /// before stays).
+    func saveTask(_ task: CodingTask, adding files: [DroppedFile], removing: [UUID]) async -> String? {
+        guard let doc = ACAppDelegate.codableToDict(task) else {
+            return NSLocalizedString("The task couldn't be saved.", comment: "task attachments: fat client")
+        }
+        let host = self.host
+        let token = beginOutgoing()
+        defer { endOutgoing(token); pollOnce() }
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            Self.sendTask(task, doc: doc, adding: files, removing: removing,
+                          client: RemoteTransport.bulkClient(for: host))
+        }.value
+    }
+
     /// Fetch a run's archived transcript from the host, over the tunnel.
     /// nil = none captured (or transport failure) — the run window shows the
     /// outcome view instead.
     func fetchRunTranscript(_ id: UUID) async -> Data? {
         let host = self.host
         let path = "/automation-runs/\(ControlClient.encodeSegment(id.uuidString))/transcript"
-        let resp = try? await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host).request("GET", path)
+        // Decoded off the main thread (see fetchSessionTranscript).
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path),
+                  resp.status == 200,
+                  let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
+            return Data(base64Encoded: b64)
         }.value
-        guard let resp, resp.status == 200,
-              let b64 = resp.json["transcript"] as? String, !b64.isEmpty else { return nil }
-        return Data(base64Encoded: b64)
     }
 
     /// Fetch a coding task's transcript from the host, over the tunnel. The
@@ -3350,20 +3533,23 @@ final class RemoteHostController {
     func fetchTaskTranscript(_ id: UUID) async -> Data? {
         let host = self.host
         let path = "/tasks/\(ControlClient.encodeSegment(id.uuidString))/transcript"
-        let result = await Task.detached(priority: .userInitiated) {
-            Result { try RemoteTransport.bulkClient(for: host).request("GET", path) }
-        }.value
-        switch result {
-        case .failure(let error):
-            FatClientLog.log("task transcript \(id.uuidString.prefix(8)): request failed — \(error)")
-            return nil
-        case .success(let resp):
+        // Decoded off the main thread (see fetchSessionTranscript).
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            let resp: (status: Int, json: [String: Any])
+            do {
+                let r = try RemoteTransport.bulkClient(for: host).request("GET", path)
+                resp = (r.status, r.json)
+            } catch {
+                FatClientLog.log("task transcript \(id.uuidString.prefix(8)): request failed — \(error)")
+                return nil
+            }
             let b64 = resp.json["transcript"] as? String ?? ""
+            // utf16: a bridged string's length without walking it.
             FatClientLog.log("task transcript \(id.uuidString.prefix(8)): status=\(resp.status) "
-                + "b64=\(b64.count) error=\(resp.json["error"] as? String ?? "-")")
+                + "b64=\(b64.utf16.count) error=\(resp.json["error"] as? String ?? "-")")
             guard resp.status == 200, !b64.isEmpty else { return nil }
             return Data(base64Encoded: b64)
-        }
+        }.value
     }
 
     func upsertAutomation(_ automation: ScheduledAutomation) {
@@ -4476,24 +4662,16 @@ final class RemoteHostWindow: NSWindow {
                 }
             }
         }
-        // The workspace the user is looking at — a mounted terminal, else the
-        // dashboard, else the sidebar selection.
-        guard let id = shownWorkspace ?? shownDashboard?.id ?? controller.listModel.selectedID
-        else { return false }
+        // The workspace the user is looking at — a selected session's own,
+        // else a mounted terminal, else the dashboard, else the sidebar
+        // selection (see `stageScope`).
+        guard let id = workspaceInView else { return false }
         switch chars {
         case "t":
-            if fire {
-                // Remember which windows existed, create the shell on the
-                // server, then bring the new one to the front once the roster
-                // reflects it — so ⌘T's terminal becomes the active window like
-                // local mode instead of being created in the background.
-                let existing = Set(controller.tabsModel(for: id)?.tabs.map(\.index) ?? [])
-                controller.newTab(id)
-                showNewestTab(id, notIn: existing)
-            }
+            if fire { newTab(in: id) }
             return true
         case "w":
-            if fire, let idx = shownWindowIndex { controller.closeTab(id, index: idx) }
+            if fire, shownWorkspace == id, let idx = shownWindowIndex { controller.closeTab(id, index: idx) }
             return true
         default:
             guard let n = Int(chars), (1...9).contains(n),
@@ -4515,11 +4693,23 @@ final class RemoteHostWindow: NSWindow {
     /// soon as it surfaces in a /state poll (the create is async and the new
     /// window index isn't known until the roster refreshes). `notIn` is the set
     /// of window indices that existed before, so we pick the one that appeared.
+    ///
+    /// Only onto the stage it was asked from: the user who went elsewhere
+    /// meanwhile (another machine's resting session, a dashboard, a room)
+    /// kept that -- mounting the late tab over it left the other session
+    /// selected beside this machine's terminal, and ⌘T, the Trace
+    /// Inspector and the tab actions then meant the session's machine
+    /// (Finding CWE-362, "Delayed remote tab opening can route the next New
+    /// Tab to a different machine"). Shown, the new terminal takes the
+    /// stage from any session there: it isn't that session's tab.
     private func showNewestTab(_ id: Profile.ID, notIn existing: Set<Int>) {
+        let askedFrom = stageSnapshot
         Task { @MainActor in
             for _ in 0..<50 {   // ~5s; the roster polls ~every 0.75s
+                guard Self.stillOnStage(askedFrom, now: stageSnapshot) else { return }
                 if let fresh = controller.tabsModel(for: id)?.tabs
                     .map(\.index).filter({ !existing.contains($0) }).max() {
+                    clearSessionStage()
                     showWorkspace(id, window: fresh)
                     return
                 }
@@ -4527,6 +4717,27 @@ final class RemoteHostWindow: NSWindow {
             }
         }
     }
+
+    /// What the user has on stage, as far as a late presentation cares.
+    struct StageSnapshot: Equatable {
+        var session: UUID?
+        var room: UUID?
+        var newSession: Bool
+        var shown: Profile.ID?
+        var dashboard: Profile.ID?
+        /// The inbox went up since: a late tab doesn't take its place.
+        var inbox = false
+    }
+
+    private var stageSnapshot: StageSnapshot {
+        StageSnapshot(session: selectedSessionID, room: controller.listModel.selectedRoomID,
+                      newSession: controller.listModel.newSessionSelected,
+                      shown: shownWorkspace, dashboard: shownDashboard?.id,
+                      inbox: controller.listModel.inboxSelected)
+    }
+
+    /// A late presentation still belongs: nothing was navigated to since.
+    static func stillOnStage(_ asked: StageSnapshot, now: StageSnapshot) -> Bool { asked == now }
 
     override func sendEvent(_ event: NSEvent) {
         // Intercept the plain-⌘ chords before the keystroke reaches the guest
@@ -4540,7 +4751,7 @@ final class RemoteHostWindow: NSWindow {
         // ⇧⌘I opens the Trace Inspector, scoped to the workspace in view (else all)
         // — the local window's shortcut, applied to the remote's traces.
         if mods == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "i" {
-            openTraceInspector(for: shownWorkspace ?? shownDashboard?.id ?? controller.listModel.selectedID)
+            openTraceInspectorFromMenu()
             return true
         }
         if mods == [.command, .control] {
@@ -5286,6 +5497,98 @@ final class RemoteHostWindow: NSWindow {
     /// THIS Mac (where the user and their dotfiles are), while the workspace is
     /// created on the remote. That is the useful direction, and it is why the
     /// wizard is worth having here at all.
+    // MARK: Menu bar, with this window in front
+    //
+    // The app's menu bar acts on the machine whose window has the focus
+    // (ACAppDelegate.keyRemoteWindow): with this one in front, its host.
+
+    /// Workspaces → New Workspace…: created on this host, as the sidebar's "+".
+    func newWorkspaceFromMenu(withWizard: Bool) { createWorkspace(withWizard: withWizard) }
+
+    /// The workspace in view: what ⇧⌘I scopes the Trace Inspector to, and
+    /// what New Tab and the tab actions act on (see `stageScope`).
+    var workspaceInView: Profile.ID? { stageScope.workspace }
+
+    private var stageScope: (workspace: Profile.ID?, tabsOnStage: Bool) {
+        Self.stageScope(sessionSelected: selectedSessionID != nil,
+                        sessionProfile: controller.listModel.selectedSessionProfileID,
+                        shown: shownWorkspace, dashboard: shownDashboard?.id,
+                        selected: controller.listModel.selectedID)
+    }
+
+    /// The workspace the stage is about, and whether its tabs are on stage.
+    /// A session selected means its own machine: a resting or launching
+    /// one shows an overlay -- no terminal, no dashboard -- and the list's
+    /// `selectedID` still names the machine of the session shown before
+    /// (only a live session updates it), so New Tab opened a shell there
+    /// and the worktree actions offered that machine's tab while another
+    /// session was on screen. Its tabs are on stage only once it is live.
+    static func stageScope(sessionSelected: Bool, sessionProfile: Profile.ID?, shown: Profile.ID?,
+                           dashboard: Profile.ID?, selected: Profile.ID?)
+        -> (workspace: Profile.ID?, tabsOnStage: Bool) {
+        guard sessionSelected else { return (shown ?? dashboard ?? selected, true) }
+        return (sessionProfile, sessionProfile != nil && shown == sessionProfile)
+    }
+
+    /// Window → Trace Inspector…: this host's traces, scoped to the
+    /// workspace in view (else all), as ⇧⌘I does here.
+    func openTraceInspectorFromMenu() { openTraceInspector(for: workspaceInView) }
+
+    /// The workspace on stage, the one Workspaces → Delete Workspace means —
+    /// shown, not merely selected in the list.
+    var workspaceOnStage: Profile.ID? { shownWorkspace ?? shownDashboard?.id }
+
+    /// Workspaces → Delete Workspace: the one on stage here, with this
+    /// window's confirmation.
+    func deleteWorkspaceOnStageFromMenu() {
+        if let id = workspaceOnStage { confirmDeleteWorkspace(id) }
+    }
+
+    /// Workspaces → New Tab: a terminal in the workspace in view, as ⌘T.
+    func newTabFromMenu() {
+        if let id = workspaceInView { newTab(in: id) }
+    }
+
+    /// Remember which windows existed, create the shell on the server, then
+    /// bring the new one to the front once the roster reflects it — so the
+    /// new terminal becomes the active window like local mode instead of
+    /// being created in the background.
+    private func newTab(in id: Profile.ID) {
+        let existing = Set(controller.tabsModel(for: id)?.tabs.map(\.index) ?? [])
+        controller.newTab(id)
+        showNewestTab(id, notIn: existing)
+    }
+
+    /// The tab a Workspaces-menu tab action means: the one on stage -- a
+    /// mounted terminal, or the window a mounted chat is for -- else, with
+    /// nothing on stage, the active tab of the workspace in view.
+    var tabInView: (id: Profile.ID, tab: TabsModel.Tab)? {
+        let scope = stageScope
+        guard let id = scope.workspace, scope.tabsOnStage, let m = controller.tabsModel(for: id) else { return nil }
+        let displayed: (Profile.ID, Int)? =
+            mountedBeautifiedHost != nil ? beautifiedWorkspace.flatMap { w in beautifiedTabIndex.map { (w, $0) } }
+            : shownWorkspace.flatMap { w in shownWindowIndex.map { (w, $0) } }
+        return Self.tabInView(id, displayed: displayed, tabs: m.tabs, active: m.activeTab).map { (id, $0) }
+    }
+
+    /// `tabInView`'s choice. A chat on stage clears `shownWindowIndex`, and
+    /// the roster's active tab can move under it (a selection on the server,
+    /// a poll) -- Attach Terminal then ran in, and Merge/Discard asked about,
+    /// a tab other than the chat in view. The tab on stage is resolved by
+    /// its own index; gone from the roster means no tab (the items disable),
+    /// never the active one.
+    static func tabInView(_ id: Profile.ID, displayed: (Profile.ID, Int)?,
+                          tabs: [TabsModel.Tab], active: TabsModel.Tab?) -> TabsModel.Tab? {
+        guard let (w, i) = displayed, w == id else { return active }
+        return tabs.first { $0.index == i }
+    }
+
+    /// Workspaces → New Worktree / Merge / Discard / Terminal, on the tab in
+    /// view here, with this window's own confirmations.
+    func tabActionFromMenu(_ action: TabAction) {
+        if let t = tabInView { tabAction(t.id, index: t.tab.index, action: action) }
+    }
+
     private func createWorkspace(withWizard: Bool = false) {
         if withWizard { presentRemoteCredentialWizard(); return }
         presentNewWorkspaceEditor(draft: freshWorkspaceDraft())
@@ -5588,6 +5891,7 @@ final class RemoteHostWindow: NSWindow {
         gridView?.removeFromSuperview()
         unmountTerminal()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -5705,6 +6009,57 @@ final class RemoteHostWindow: NSWindow {
     // MARK: Coding-task board (mirrors the local stage surface)
 
     private var taskBoardHost: NSHostingView<CodingKanbanView>?
+
+    // MARK: - Decisions inbox (the server's, read and answered from here)
+
+    let inbox = DecisionInboxModel(host: nil)
+    private var inboxSource: RemoteInboxHost?
+    private var inboxHost: NSHostingView<DecisionInboxView>?
+
+    /// The inbox's model reads this mirror (started once; its timer keeps
+    /// the sidebar's counts fresh while another surface is up).
+    func startInbox() {
+        guard inboxSource == nil else { return }
+        let source = RemoteInboxHost(window: self)
+        inboxSource = source
+        inbox.host = source
+        inbox.start()
+    }
+
+    /// The inbox on the stage — the home of a mirror that has sessions.
+    func showInbox(tab: DecisionInboxModel.Tab? = nil) {
+        startInbox()
+        if let tab { inbox.tab = tab; inbox.openID = nil }
+        clearSessionStage()
+        clearTaskBoard()
+        controller.listModel.gridSelected = false
+        controller.listModel.selectedID = nil
+        gridView?.removeFromSuperview()
+        unmountTerminal()
+        clearAutomationBoard()
+        clearVMDashboard()
+        clearDockerDashboard()
+        clearKubeDashboard()
+        clearRegistryDashboard()
+        hideShownBrowser()
+        setFilePaneOpen(false)
+        if inboxHost == nil {
+            let host = NSHostingView(rootView: DecisionInboxView(model: inbox))
+            host.sizingOptions = []
+            host.translatesAutoresizingMaskIntoConstraints = false
+            inboxHost = host
+        }
+        controller.listModel.inboxSelected = true
+        mount(inboxHost!)
+        inbox.refresh()
+        makeFirstResponder(inboxHost)
+    }
+
+    private func clearInbox() {
+        guard controller.listModel.inboxSelected else { return }
+        controller.listModel.inboxSelected = false
+        inboxHost?.removeFromSuperview()
+    }
 
     /// Review windows for the mirrored board: the diff is read from the
     /// remote guest over the tunnel; comments and stage moves POST to the
@@ -5991,13 +6346,14 @@ final class RemoteHostWindow: NSWindow {
                 guard let self else { return nil }
                 let host = self.controller.host
                 let path = "/tasks/\(ControlClient.encodeSegment(task.id.uuidString))/transcript"
-                let resp = try? await Task.detached(priority: .userInitiated) {
-                    try RemoteTransport.bulkClient(for: host).request("GET", path)
+                // Decoded off the main thread (see fetchSessionTranscript).
+                return await Task.detached(priority: .userInitiated) { () -> String? in
+                    guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path),
+                          resp.status == 200,
+                          let b64 = resp.json["transcript"] as? String,
+                          let data = Data(base64Encoded: b64) else { return nil }
+                    return String(decoding: data, as: UTF8.self)
                 }.value
-                guard let resp, resp.status == 200,
-                      let b64 = resp.json["transcript"] as? String,
-                      let data = Data(base64Encoded: b64) else { return nil }
-                return String(decoding: data, as: UTF8.self)
             },
             workspaceName: { [weak self] id in
                 self?.controller.profile(for: id)?.name ?? ""
@@ -6077,6 +6433,7 @@ final class RemoteHostWindow: NSWindow {
     }
 
     func showTaskBoard() {
+        clearInbox()
         clearSessionStage()
         controller.listModel.gridSelected = false
         controller.listModel.selectedID = nil
@@ -6124,6 +6481,11 @@ final class RemoteHostWindow: NSWindow {
                     reorder: { c.taskCommand($0, "rank", body: ["rank": $1]) },
                     delete: { c.deleteTask($0) },
                     save: { c.upsertTask($0) },
+                    takesAttachments: { c.hostTakesAttachments },
+                    saveWithAttachments: { task, add, remove, done in
+                        // The task, then its files, in pieces, over the tunnel.
+                        Task { @MainActor in done(await c.saveTask(task, adding: add, removing: remove)) }
+                    },
                     validate: { task in
                         c.upsertTask(task)
                         c.taskCommand(task.id, "validate")
@@ -6148,7 +6510,7 @@ final class RemoteHostWindow: NSWindow {
                     },
                     assign: { id, a in
                         if let a {
-                            c.taskCommand(id, "assign", body: ["kind": a.kind.rawValue, "id": a.id.uuidString, "label": a.label])
+                            c.taskCommand(id, "assign", body: RemoteHostController.assignBody(a))
                         } else {
                             c.taskCommand(id, "assign", body: ["kind": "none"])
                         }
@@ -6447,8 +6809,12 @@ final class RemoteHostWindow: NSWindow {
     private func selectInitialSession() {
         let remembered = UserDefaults.standard.string(forKey: Self.remoteSelectedSessionKey)
             .flatMap(UUID.init(uuidString:))
-        if let s = SessionHome.initialSession(in: controller.sessionStore, model: controller.listModel,
-                                              remembered: remembered) {
+        // Home is the decisions inbox, as on the server's own window — once
+        // there's a workspace to have agents in.
+        if !controller.profiles.isEmpty {
+            showInbox()
+        } else if let s = SessionHome.initialSession(in: controller.sessionStore, model: controller.listModel,
+                                                     remembered: remembered) {
             selectSession(s.id)
         } else {
             showNewSession()
@@ -6684,6 +7050,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -6771,6 +7138,7 @@ final class RemoteHostWindow: NSWindow {
         gridView?.removeFromSuperview()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -7077,6 +7445,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -7271,7 +7640,7 @@ final class RemoteHostWindow: NSWindow {
 
     private static let debugReadBackActions: Set<String> = [
         "get-mirror-state", "window-info", "focused", "trace-records", "shot", "fc-drop-images",
-        "request-report", "settings-window",
+        "request-report", "settings-window", "inbox-result",
     ]
 
     /// Drive rich-client features headlessly for the E2E harness. Control-plane
@@ -7588,6 +7957,13 @@ final class RemoteHostWindow: NSWindow {
                         st["mentions"] = (m.peerMentions?() ?? []).map { "@\($0.nick)" + ($0.assigned ? "" : "*") }
                         return st
                     }]
+        case "inbox", "inbox-act", "inbox-result":
+            // E2E 35 (fat client): the server's decisions in this mirror's
+            // inbox, answered from here (see DecisionInboxModel.debug).
+            if action == "inbox", p["show"] as? Bool == true { showInbox() } else { startInbox() }
+            var out = inbox.debug(action, p)
+            if action == "inbox" { out["shown"] = controller.listModel.inboxSelected }
+            return out
         case "coding-board":
             // Show the mirrored coding board and report its column counts.
             // Optional "shot" writes an offscreen PNG of the window.
@@ -8348,6 +8724,8 @@ final class RemoteHostWindow: NSWindow {
             },
             sessionStore: c.sessionStore,
             roomStore: c.roomStore,
+            inbox: inbox,
+            onShowInbox: { [weak self] tab in self?.showInbox(tab: tab) },
             onNewSession: { [weak self] in self?.showNewSession() },
             onSelectSession: { [weak self] id in self?.selectSession(id) },
             sessionActions: sessionStageActions,
@@ -8381,6 +8759,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -8420,6 +8799,7 @@ final class RemoteHostWindow: NSWindow {
         gridView?.removeFromSuperview()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -8435,6 +8815,7 @@ final class RemoteHostWindow: NSWindow {
         gridView?.removeFromSuperview()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearDockerDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -8590,6 +8971,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearKubeDashboard()
         clearRegistryDashboard()
@@ -8640,6 +9022,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -8756,6 +9139,7 @@ final class RemoteHostWindow: NSWindow {
         unmountTerminal()
         clearAutomationBoard()
         clearTaskBoard()
+        clearInbox()
         clearVMDashboard()
         clearDockerDashboard()
         clearKubeDashboard()
@@ -9312,6 +9696,7 @@ final class RemoteHostWindow: NSWindow {
     }
 
     private func mount(_ view: NSView) {
+        if view !== inboxHost { clearInbox() }
         Self.mount(view, on: stage, keeping: policyDrawerHost)
     }
 

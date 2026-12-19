@@ -71,6 +71,8 @@ struct OpenShellAgentHookTests {
         let agent = dir.appendingPathComponent(SessionDisk.outboxAgentFolder)
         try fm.createDirectory(at: agent, withIntermediateDirectories: true)
         try "done\ns-1".write(to: agent.appendingPathComponent("agent-status-4.txt"), atomically: true, encoding: .utf8)
+        // A hand-in's own file (Finding CWE-362): delivered beside the tab's.
+        try "done\n\nhandin".write(to: agent.appendingPathComponent("agent-status-4-handin-17-9.txt"), atomically: true, encoding: .utf8)
         try #"{"tool_use_id":"t9"}"#.appending("\n")
             .write(to: agent.appendingPathComponent("agent-tool-4.jsonl"), atomically: true, encoding: .utf8)
         // Named like the outbox's own signals: not the hooks' to send.
@@ -85,7 +87,10 @@ struct OpenShellAgentHookTests {
         vm.onHomeMigrated = { migrated += 1 }
         let scanner = UbuntuSandboxVM.OutboxScanner(outbox: dir)
         for _ in 0..<24 { for apply in await scanner.tick().all { apply(vm) } }
-        #expect(statuses.count == 1 && statuses.first?.0 == 4 && statuses.first?.1 == "done\ns-1")
+        #expect(statuses.count == 2 && statuses.allSatisfy { $0.0 == 4 })
+        #expect(statuses.contains { $0.1 == "done\ns-1" })
+        #expect(statuses.contains { AgentStatus.handsIn(signal: $0.1) })
+        #expect(!fm.fileExists(atPath: agent.appendingPathComponent("agent-status-4-handin-17-9.txt").path))
         #expect(tools.count == 1 && tools.first?.1 == 4)
         #expect(opened.isEmpty && migrated == 0)
         #expect(!fm.fileExists(atPath: agent.appendingPathComponent("agent-status-4.txt").path))

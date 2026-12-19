@@ -439,7 +439,14 @@ struct SessionSectionsView: View {
     var contentSearch: (String) -> [UUID: String] = { _ in [:] }
     /// A session's last reply, for its row's tooltip.
     var lastReply: (UUID) -> String? = { _ in nil }
-    @AppStorage("sessions.listExpanded") private var expanded = true
+    /// The fold, when the sidebar keeps it (the inbox's own); else the
+    /// section's.
+    var fold: Binding<Bool>? = nil
+    @AppStorage("sessions.listExpanded") private var ownExpanded = true
+    private var expanded: Bool {
+        get { fold?.wrappedValue ?? ownExpanded }
+        nonmutating set { if let fold { fold.wrappedValue = newValue } else { ownExpanded = newValue } }
+    }
     /// Rooms folded in the sidebar (their members hidden) — remembered
     /// across launches, on this Mac and in a fat client alike (room ids are
     /// unique across machines).

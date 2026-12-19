@@ -128,6 +128,12 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
       buttons: [{ label: 'Mark Done', role: 'default', action: () => A.markDone(t.id) }, { label: 'Cancel', role: 'cancel' }],
     });
   };
+  // Assigned by mistake, or to the wrong one: taken back, to give to someone else.
+  const confirmCancel = (t: CodingTask) => confirm({
+    title: `Take “${t.title}” back from ${t.assignment?.label ?? 'its assignee'}?`,
+    message: `${t.assignment?.label ?? 'The assignee'} is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else.`,
+    buttons: [{ label: 'Cancel Task', role: 'destructive', action: () => A.recall(t.id) }, { label: 'Keep Working', role: 'cancel' }],
+  });
   const confirmDiscard = (t: CodingTask) => confirm({
     title: 'Discard this branch?',
     message: `The branch ${t.branch ?? (t.branchSlug ? 'wt/' + t.branchSlug : '')} and its checkout are deleted and the agent's session is put away. The task goes to Done as closed without merging; its transcript is kept.` + droppedSuffix(t),
@@ -277,7 +283,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                         emptyText="Nothing running"
                         onDrop={ids => ids.forEach(id => { const t = byID(id); if (t && (t.stage === 'backlog' || t.stage === 'planning') && t.title.trim()) A.start(id); })}>
             {inProgress.map(t => t.assignment && t.assignment.kind !== 'worktree'
-              ? <AssignedCard key={t.id} t={t} ws={wsName(t.profileID)} onOpen={() => A.openAssignee(t)} onAnswer={() => setAnswering(t)} onRecall={() => A.recall(t.id)} />
+              ? <AssignedCard key={t.id} t={t} ws={wsName(t.profileID)} onOpen={() => A.openAssignee(t)} onAnswer={() => setAnswering(t)} onRecall={() => confirmCancel(t)} />
               : (
                 <Removable key={t.id} onRemove={() => confirmRemove(t, () => A.destroy(t.id))}>
                   <InProgressCard t={t} st={st} ws={wsName(t.profileID)} accent={accent(t.profileID)}
@@ -468,6 +474,12 @@ function BacklogCard({ t, st, all, ws, accent, parentTitle, onEdit, onOpenSessio
         </div>
         <div className="bd-card-title">{untitled ? 'Untitled task' : t.title}</div>
         {excerpt && <div className="bd-excerpt l3">{excerpt}</div>}
+        {t.interruptedAt && (
+          <div className="bd-meta-line" style={{ color: 'var(--orange)' }} title="Assign it to someone else, or start it">
+            <SF name="pause.circle" size={10.5} />
+            <span className="truncate">{t.interruptedFrom ? `Interrupted — taken back from ${t.interruptedFrom}` : 'Interrupted'}</span>
+          </div>
+        )}
         {parentTitle && <div className="bd-meta-line"><SF name="arrow.turn.down.right" size={10} /><span className="truncate">part of “{parentTitle}”</span></div>}
         {t.lastError && <ErrorLine text={t.lastError} />}
         {isStarting(t) ? (
@@ -668,7 +680,7 @@ function AssignedCard({ t, ws, onOpen, onAnswer, onRecall }: { t: CodingTask; ws
           menu={() => [
             { label: 'Open Session', action: onOpen },
             ...(t.pendingQuestion ? [{ label: 'Answer…', action: onAnswer }] : []),
-            { separator: true }, { label: 'Stop & Return to Backlog', destructive: true, action: onRecall },
+            { separator: true }, { label: 'Cancel…', destructive: true, action: onRecall },
           ]}>
       <div className="bd-stack" style={{ gap: 8 }}>
         <div className="bd-hrow">
@@ -686,6 +698,11 @@ function AssignedCard({ t, ws, onOpen, onAnswer, onRecall }: { t: CodingTask; ws
           </div>
         ) : t.assigneeNote ? <div className="bd-meta-line l3" style={{ fontSize: 11 }}><SF name="text.bubble" size={11} /><span>{t.assigneeNote}</span></div> : null}
         {t.lastError && <div className="bd-state l2" style={{ color: 'var(--red)' }} title={t.lastError}>{t.lastError}</div>}
+        <div className="bd-hrow">
+          <span className="spacer" />
+          <button className="bd-link-btn" style={{ color: 'var(--red)' }} title="Take the task back from its assignee, to assign it to someone else"
+                  onClick={e => { e.stopPropagation(); onRecall(); }}>Cancel…</button>
+        </div>
       </div>
     </Card>
   );
