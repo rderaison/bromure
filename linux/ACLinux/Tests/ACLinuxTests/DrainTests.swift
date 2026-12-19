@@ -164,7 +164,7 @@ struct LookupTests {
         let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
         try Daemon.writeSnapshotShares(["/srv/a", "/srv/b"], dir: dir)
         let saved = Daemon.readSnapshotShares(dir: dir)
-        #expect(saved == ["/srv/a", "/srv/b"])
+        #expect(saved == .init(shares: ["/srv/a", "/srv/b"], legacy: false))
         #expect(Daemon.snapshotSharesDrift(saved: saved, now: ["/srv/a", "/srv/b"]) == nil)
         #expect(Daemon.snapshotSharesDrift(saved: saved, now: ["/srv/a"]) != nil)
         #expect(Daemon.snapshotSharesDrift(saved: nil, now: ["/srv/a"]) == nil, "an older snapshot: let through")
@@ -173,6 +173,34 @@ struct LookupTests {
         c.shares = [.init(tag: "bromure-meta", hostPath: "/m", readOnly: true), .init(tag: "share-1", hostPath: "/srv/a"),
                     .init(tag: "bromure-outbox", hostPath: "/o"), .init(tag: "share-2", hostPath: "/srv/b")]
         #expect(Daemon.launchedShares(c) == ["/srv/a", "/srv/b"])
+    }
+
+    /// A snapshot suspended by the build that wrote a read-only share as
+    /// "<path> (read-only)" resumes with the same folders; its state isn't
+    /// thrown away for the spelling. Where that name is also a real folder
+    /// it can't tell, and keeps the snapshot for an explicit discard.
+    @Test func anOlderBuildsReadOnlySharesStillResume() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let now = Daemon.shareSignature(["/work", "/src"], readOnly: ["/work"])
+        #expect(now == ["ro:/work", "/src"])
+        // As 9fb85a7a2 wrote it: a bare list.
+        try JSONSerialization.data(withJSONObject: ["/work (read-only)", "/src"]).write(to: URL(fileURLWithPath: dir + "/shares.json"))
+        let old = try #require(Daemon.readSnapshotShares(dir: dir))
+        #expect(old.legacy)
+        #expect(Daemon.snapshotSharesDrift(saved: old, now: now, exists: { _ in false }) == nil)
+        // "/work (read-only)" is a folder too: maybe a writable share of it.
+        let unclear = try #require(Daemon.snapshotSharesDrift(saved: old, now: now, exists: { $0 == "/work (read-only)" }))
+        #expect(unclear.keep)
+        // Really other folders, or writable now: changed, as before.
+        #expect(Daemon.snapshotSharesDrift(saved: old, now: ["/work", "/src"], exists: { _ in false })?.keep == false)
+        #expect(Daemon.snapshotSharesDrift(saved: old, now: ["ro:/work"], exists: { _ in false })?.keep == false)
+        // Plain paths from before read-only shares: equal is equal.
+        #expect(Daemon.snapshotSharesDrift(saved: .init(shares: ["/src"], legacy: true), now: ["/src"]) == nil)
+        // This build's own list: compared as written, the suffix means nothing.
+        try Daemon.writeSnapshotShares(["/work (read-only)"], dir: dir)
+        let mine = try #require(Daemon.readSnapshotShares(dir: dir))
+        #expect(!mine.legacy)
+        #expect(Daemon.snapshotSharesDrift(saved: mine, now: ["ro:/work"], exists: { _ in false })?.keep == false)
     }
 }
 

@@ -1444,7 +1444,8 @@ public actor Daemon {
         return nil
     }
 
-    /// The snapshot in `dir` still pairs with the VM's disks.
+    /// The snapshot in `dir` still pairs with the VM's disks and folders
+    /// (nil), or why not -- and whether it's kept all the same.
     // partial: a snapshot is refused by its disks' identity (SnapshotIdentity), not a configuration fingerprint; no drift log line
     // @port SessionDisk.var hasSavedState h=b4df5a45a3d143b3 @e81ff085
     // @port UbuntuSandboxVM.var hasSavedState h=6346abb08728ed60 @132bb730
@@ -1453,16 +1454,16 @@ public actor Daemon {
     // @port UbuntuSandboxVM.static writeFingerprint(_: [String:String], to: URL) h=48aa2f31892f7a4c @132bb730
     // @port UbuntuSandboxVM.static readFingerprint(at: URL) h=2d496d0f04794325 @132bb730
     // @port UbuntuSandboxVM.static drift(from: [String:String]?, to: [String:String]) h=07c62aeb2858e7c8 @132bb730
-    func snapshotUsable(_ rec: VMRecord, _ dir: String) -> String? {
+    func snapshotUsable(_ rec: VMRecord, _ dir: String) -> SnapshotRefusal? {
         let state = dir + "/vm.snap"
         guard FileManager.default.fileExists(atPath: state), FileManager.default.fileExists(atPath: dir + "/vm.mem") else {
-            return "no saved state"
+            return SnapshotRefusal(reason: "no saved state", keep: false)
         }
         do {
             try SnapshotIdentity.verify(state: state, overlay: (try machineConfig(rec, checked: false)).overlay)
             try SnapshotIdentity.verify(state: state, overlay: vmDir(rec.id) + "/home.img", disk: 1)
         } catch {
-            return "\(error)"
+            return SnapshotRefusal(reason: "\(error)", keep: false)
         }
         return Self.snapshotSharesDrift(saved: Self.readSnapshotShares(dir: dir), now: Self.shareSignature(shareFolders(rec), readOnly: readOnlyShares(rec)))
     }
@@ -1470,8 +1471,27 @@ public actor Daemon {
     /// The shared folders a snapshot was taken with (part of macOS's
     /// configuration fingerprint), beside it.
     // @port-skip linux-only: the folders half of the snapshot fingerprint (see snapshotUsable's claims)
+    /// Versioned (`{"v": 2, "shares": […]}`, read-only ones "ro:"): an
+    /// older build's bare list can't be mistaken for it.
     static func writeSnapshotShares(_ folders: [String], dir: String) throws {
-        try JSONSerialization.data(withJSONObject: folders).write(to: URL(fileURLWithPath: dir + "/shares.json"), options: .atomic)
+        let doc: [String: Any] = ["v": SavedShares.version, "shares": folders]
+        try JSONSerialization.data(withJSONObject: doc).write(to: URL(fileURLWithPath: dir + "/shares.json"), options: .atomic)
+    }
+
+    /// A snapshot's recorded shares. `legacy`: a bare list from an older
+    /// build -- plain paths, or (9fb85a7a2 only) a read-only one written
+    /// as "<path> (read-only)", which a writable folder's name could also be.
+    struct SavedShares: Equatable {
+        static let version = 2
+        var shares: [String]
+        var legacy: Bool
+    }
+
+    /// Why a snapshot can't resume (`keep`: it might still be right -- kept,
+    /// and a start needs an explicit discard).
+    struct SnapshotRefusal: Equatable {
+        var reason: String
+        var keep: Bool
     }
 
     /// The shared folders the VM was launched with (its share-N devices):
@@ -1483,16 +1503,31 @@ public actor Daemon {
     }
 
     // @port-skip linux-only: see writeSnapshotShares
-    static func readSnapshotShares(dir: String) -> [String]? {
-        FileManager.default.contents(atPath: dir + "/shares.json").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String] }
+    static func readSnapshotShares(dir: String) -> SavedShares? {
+        guard let data = FileManager.default.contents(atPath: dir + "/shares.json"),
+              let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        if let list = json as? [String] { return SavedShares(shares: list, legacy: true) }
+        guard let doc = json as? [String: Any], let list = doc["shares"] as? [String] else { return nil }
+        return SavedShares(shares: list, legacy: false)
     }
 
     /// Why a snapshot can't resume against the folders the VM has now (nil:
     /// it can). One taken before folders were recorded is let through.
+    /// An older build's list that reads as `now` written its way (a
+    /// read-only folder "X (read-only)") is the same shares -- unless a
+    /// folder by that very name exists (`exists`), which a writable share
+    /// could have been: then it can't tell, and the snapshot is kept.
     // @port-skip linux-only: see writeSnapshotShares
-    static func snapshotSharesDrift(saved: [String]?, now: [String]) -> String? {
-        guard let saved, saved != now else { return nil }
-        return "its shared folders changed since it was suspended"
+    static func snapshotSharesDrift(saved: SavedShares?, now: [String],
+                                    exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> SnapshotRefusal? {
+        guard let saved, saved.shares != now else { return nil }
+        let changed = SnapshotRefusal(reason: "its shared folders changed since it was suspended", keep: false)
+        guard saved.legacy else { return changed }
+        let oldForm = now.map { $0.hasPrefix("ro:") ? String($0.dropFirst(3)) + " (read-only)" : $0 }
+        guard saved.shares == oldForm else { return changed }
+        let unclear = oldForm.enumerated().filter { now[$0.offset].hasPrefix("ro:") && exists($0.element) }.map(\.element)
+        guard !unclear.isEmpty else { return nil }
+        return SnapshotRefusal(reason: "its saved shares can't be told apart from a folder named '\(unclear[0])'", keep: true)
     }
 
     /// `DELETE /vms/{id}` with `{"action": "shutdown"|"suspend"|"kill"}`; a
@@ -1659,8 +1694,13 @@ public actor Daemon {
             // boot. (A fresh start is refused where its config is made.)
             do { _ = try config.checkedImage() } catch { return .error(409, "Can't start '\(rec.name)': \(error)") }
             let dir = snapshotDir(rec.id)
-            if let why = snapshotUsable(rec, dir) {
+            if let verdict = snapshotUsable(rec, dir) {
+                let why = verdict.reason
                 if resumeOnly { return .error(409, "Can't resume '\(rec.name)': \(why); start it instead") }
+                // It may well be right: kept until it's discarded on purpose.
+                if verdict.keep, body["discardSavedState"] != .bool(true) {
+                    return .error(409, "Can't start '\(rec.name)': \(why). Its saved state is kept; start with --discard-saved-state to boot fresh without it")
+                }
                 FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': saved state not used (\(why)); booting fresh\n".utf8))
                 try? FileManager.default.removeItem(atPath: dir)
             } else {
