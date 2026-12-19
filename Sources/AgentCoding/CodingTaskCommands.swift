@@ -267,10 +267,34 @@ extension CodingTaskEngine {
     /// `type`: the machine's own guarded type (an attached Sidecar's
     /// `/type`), tried before the step-by-step one over `exec` -- on Windows
     /// that takes longer than an exec may (`ACAppDelegate.typeOnMachine`).
+    ///
+    /// `lane`: the pane's key (`PaneTypingLanes.key`). Typings into one pane
+    /// take turns, each to its end: two at once read each other's text in
+    /// the box -- a second message opening with the same words took the
+    /// first one's paste for its own, pressed its Enter, and reported its
+    /// own text delivered without ever typing it (Finding CWE-362, "Bulk
+    /// Switchboard routing can mark a finding delivered without sending
+    /// its brief").
     static func typeWhenFreeResult(exec: @escaping (String) async throws -> String,
                                    type: ((PaneTarget, String) async -> RemoteTypeResult)? = nil,
                                    target: PaneTarget,
-                                   text: String, patience: TimeInterval = 600) async -> TypeResult {
+                                   text: String, patience: TimeInterval = 600,
+                                   lane: String? = nil) async -> TypeResult {
+        guard let lane else {
+            return await typeWhenFreeUnqueued(exec: exec, type: type, target: target,
+                                              text: text, patience: patience)
+        }
+        await PaneTypingLanes.shared.acquire(lane)
+        let r = await typeWhenFreeUnqueued(exec: exec, type: type, target: target,
+                                           text: text, patience: patience)
+        await PaneTypingLanes.shared.release(lane)
+        return r
+    }
+
+    private static func typeWhenFreeUnqueued(exec: @escaping (String) async throws -> String,
+                                             type: ((PaneTarget, String) async -> RemoteTypeResult)?,
+                                             target: PaneTarget,
+                                             text: String, patience: TimeInterval) async -> TypeResult {
         let deadline = Date().addingTimeInterval(patience)
         var last: TypeResult = .menuOpen
         let label = "\(target.ref)"
@@ -378,6 +402,36 @@ extension CodingTaskEngine {
             return String(format: NSLocalizedString(
                 "The task's session tab is gone or now belongs to something else, so nothing was typed into it — Restart Session to bring %@ back.",
                 comment: "task send refused"), worker)
+        }
+    }
+}
+
+/// One typing at a time per agent pane (see `typeWhenFreeResult`'s `lane`):
+/// the next waits for the one before it to end -- typed, held or given up.
+actor PaneTypingLanes {
+    static let shared = PaneTypingLanes()
+    private var busy: Set<String> = []
+    private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    /// A pane on one machine: the workspace (or attached machine) and the
+    /// pane as the caller names it.
+    nonisolated static func key(profileID: UUID, target: PaneTarget) -> String {
+        "\(profileID.uuidString)|\(target.ref)"
+    }
+
+    func acquire(_ key: String) async {
+        guard busy.contains(key) else { busy.insert(key); return }
+        await withCheckedContinuation { waiting[key, default: []].append($0) }
+    }
+
+    /// The lane passes to the next in line, or is free.
+    func release(_ key: String) {
+        if var queue = waiting[key], !queue.isEmpty {
+            let next = queue.removeFirst()
+            waiting[key] = queue.isEmpty ? nil : queue
+            next.resume()
+        } else {
+            busy.remove(key)
         }
     }
 }
