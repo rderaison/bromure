@@ -1465,25 +1465,35 @@ public actor Daemon {
         } catch {
             return SnapshotRefusal(reason: "\(error)", keep: false)
         }
-        return Self.snapshotSharesDrift(saved: Self.readSnapshotShares(dir: dir), now: Self.shareSignature(shareFolders(rec), readOnly: readOnlyShares(rec)))
+        return Self.snapshotSharesDrift(saved: Self.readSnapshotShares(dir: dir), now: Self.shareSlots(shareFolders(rec), readOnly: readOnlyShares(rec)))
     }
 
     /// The shared folders a snapshot was taken with (part of macOS's
-    /// configuration fingerprint), beside it.
+    /// configuration fingerprint), beside it: `{"v": 2, "shares": [{"path",
+    /// "readOnly"}…]}`, one per share slot -- a folder's name is never read
+    /// as a mark, whatever it ends or starts with.
     // @port-skip linux-only: the folders half of the snapshot fingerprint (see snapshotUsable's claims)
-    /// Versioned (`{"v": 2, "shares": […]}`, read-only ones "ro:"): an
-    /// older build's bare list can't be mistaken for it.
-    static func writeSnapshotShares(_ folders: [String], dir: String) throws {
-        let doc: [String: Any] = ["v": SavedShares.version, "shares": folders]
+    static func writeSnapshotShares(_ slots: [ShareSlot], dir: String) throws {
+        let doc: [String: Any] = ["v": SavedShares.version,
+                                  "shares": slots.map { ["path": $0.path, "readOnly": $0.readOnly] as [String: Any] }]
         try JSONSerialization.data(withJSONObject: doc).write(to: URL(fileURLWithPath: dir + "/shares.json"), options: .atomic)
     }
 
-    /// A snapshot's recorded shares. `legacy`: a bare list from an older
-    /// build -- plain paths, or (9fb85a7a2 only) a read-only one written
-    /// as "<path> (read-only)", which a writable folder's name could also be.
+    /// A shared folder in its slot (share-1, share-2…): which host folder,
+    /// and whether the guest can write it.
+    struct ShareSlot: Equatable {
+        var path: String
+        var readOnly = false
+    }
+
+    /// A snapshot's recorded shares. `legacy`: an older build's bare list of
+    /// strings -- a plain path is writable, "ro:<path>" read-only (5d1dec6d0;
+    /// recorded paths are absolute, so that mark is the only reading); and
+    /// 9fb85a7a2 wrote a read-only one as "<path> (read-only)", read here as
+    /// the writable folder of that name it might also be.
     struct SavedShares: Equatable {
         static let version = 2
-        var shares: [String]
+        var shares: [ShareSlot]
         var legacy: Bool
     }
 
@@ -1497,37 +1507,45 @@ public actor Daemon {
     /// The shared folders the VM was launched with (its share-N devices):
     /// a folder edit since applies at the next boot, not to this one.
     // @port-skip linux-only: see writeSnapshotShares
-    static func launchedShares(_ config: MachineConfig) -> [String] {
-        let shares = config.shares.filter { $0.tag.hasPrefix("share-") }
-        return shareSignature(shares.map(\.hostPath), readOnly: Set(shares.filter(\.readOnly).map(\.hostPath)))
+    static func launchedShares(_ config: MachineConfig) -> [ShareSlot] {
+        config.shares.filter { $0.tag.hasPrefix("share-") }.map { ShareSlot(path: $0.hostPath, readOnly: $0.readOnly) }
     }
 
     // @port-skip linux-only: see writeSnapshotShares
     static func readSnapshotShares(dir: String) -> SavedShares? {
         guard let data = FileManager.default.contents(atPath: dir + "/shares.json"),
               let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
-        if let list = json as? [String] { return SavedShares(shares: list, legacy: true) }
-        guard let doc = json as? [String: Any], let list = doc["shares"] as? [String] else { return nil }
-        return SavedShares(shares: list, legacy: false)
+        if let list = json as? [String] {
+            return SavedShares(shares: list.map {
+                $0.hasPrefix("ro:") ? ShareSlot(path: String($0.dropFirst(3)), readOnly: true) : ShareSlot(path: $0)
+            }, legacy: true)
+        }
+        guard let doc = json as? [String: Any], let list = doc["shares"] as? [[String: Any]] else { return nil }
+        var slots: [ShareSlot] = []
+        for d in list {
+            guard let path = d["path"] as? String else { return nil }
+            slots.append(ShareSlot(path: path, readOnly: d["readOnly"] as? Bool ?? false))
+        }
+        return SavedShares(shares: slots, legacy: false)
     }
 
     /// Why a snapshot can't resume against the folders the VM has now (nil:
     /// it can). One taken before folders were recorded is let through.
-    /// An older build's list that reads as `now` written its way (a
-    /// read-only folder "X (read-only)") is the same shares -- unless a
-    /// folder by that very name exists (`exists`), which a writable share
-    /// could have been: then it can't tell, and the snapshot is kept.
+    /// 9fb85a7a2's list that reads as `now` written its way (a read-only
+    /// folder "X (read-only)") is the same shares -- unless a folder by that
+    /// very name exists (`exists`), which a writable share could have been:
+    /// then it can't tell, and the snapshot is kept.
     // @port-skip linux-only: see writeSnapshotShares
-    static func snapshotSharesDrift(saved: SavedShares?, now: [String],
+    static func snapshotSharesDrift(saved: SavedShares?, now: [ShareSlot],
                                     exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> SnapshotRefusal? {
         guard let saved, saved.shares != now else { return nil }
         let changed = SnapshotRefusal(reason: "its shared folders changed since it was suspended", keep: false)
         guard saved.legacy else { return changed }
-        let oldForm = now.map { $0.hasPrefix("ro:") ? String($0.dropFirst(3)) + " (read-only)" : $0 }
+        let oldForm = now.map { $0.readOnly ? ShareSlot(path: $0.path + " (read-only)") : $0 }
         guard saved.shares == oldForm else { return changed }
-        let unclear = oldForm.enumerated().filter { now[$0.offset].hasPrefix("ro:") && exists($0.element) }.map(\.element)
-        guard !unclear.isEmpty else { return nil }
-        return SnapshotRefusal(reason: "its saved shares can't be told apart from a folder named '\(unclear[0])'", keep: true)
+        let unclear = zip(now, oldForm).filter { $0.0.readOnly && exists($0.1.path) }.map(\.1.path)
+        guard let first = unclear.first else { return nil }
+        return SnapshotRefusal(reason: "its saved shares can't be told apart from a folder named '\(first)'", keep: true)
     }
 
     /// `DELETE /vms/{id}` with `{"action": "shutdown"|"suspend"|"kill"}`; a

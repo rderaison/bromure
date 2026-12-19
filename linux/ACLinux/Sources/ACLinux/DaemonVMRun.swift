@@ -215,13 +215,12 @@ extension Daemon {
         return Set(SessionDisk.sharedFolders(p.folderPaths, readOnly: ro).filter(\.readOnly).map(\.url.path))
     }
 
-    /// The shares as a snapshot records them: a read-only folder marked
-    /// "ro:" (an absolute path can't start with it), so a switch to or from
-    /// read-only cold-boots like a folder change (macOS:
-    /// folderShareSignature, the same marker). Writable ones read as before.
+    /// The shares as a snapshot records them: each folder with its
+    /// read-only flag, so a switch to or from read-only cold-boots like a
+    /// folder change (macOS: folderShareSignature).
     // @port-skip linux-only: see readOnlyShares
-    static func shareSignature(_ folders: [String], readOnly: Set<String>) -> [String] {
-        folders.map { readOnly.contains($0) ? "ro:" + $0 : $0 }
+    static func shareSlots(_ folders: [String], readOnly: Set<String>) -> [Daemon.ShareSlot] {
+        folders.map { Daemon.ShareSlot(path: $0, readOnly: readOnly.contains($0)) }
     }
 
     /// The workspace's shares.txt in its meta share ("<slot> <basename>"
