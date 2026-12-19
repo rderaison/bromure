@@ -19,9 +19,9 @@ import {
   relShort, relNamed, dateTimeLong, workspaceOf, accentOf, backlogRank, NEW_AGENT, SWITCHBOARD, taskSession,
 } from './model';
 import { BoardBackdrop, KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
+import { attachmentsOf, handOverSteps } from './attachments';
 import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, assigneeChoices } from './TaskSheets';
 import { openTaskReview, openTaskTranscript } from './TaskReview';
-import { saveTaskWithAttachments } from './attachments';
 import './boards.css';
 
 const post = (host: RemoteHost, id: string, action: string, body?: unknown) => host.send('POST', `/tasks/${seg(id)}/${action}`, body);
@@ -117,6 +117,13 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
     assign: (id: string, a: Assignment | null) => post(host, id, 'assign', a ? { kind: a.kind, id: a.id, label: a.label } : { kind: 'none' }),
     rank: (id: string, rank: number) => post(host, id, 'rank', { rank }),
     merge: (id: string) => openTaskReview(wm, host, id, 'merge'),
+  };
+  const handOver = (t: CodingTask, how: 'save' | 'plan', saved?: boolean) => {
+    for (const step of handOverSteps(t, how, saved)) {
+      if (step === 'post') A.save(t);
+      else if (step === 'assign' && t.assignment) A.assign(t.id, t.assignment);
+      else if (step === 'plan') A.plan(t.id);
+    }
   };
   const requestMarkDone = (t: CodingTask) => {
     if (t.stage === 'testing' && isNoCode(t)) { A.markDone(t.id); return; }
@@ -362,22 +369,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
       {editing && (
         <TaskEditorSheet host={host} st={st} task={editing.task} isNew={editing.isNew} choices={choices}
                          siblings={editing.task.parentTaskID ? tasks.filter(x => x.parentTaskID === editing.task.parentTaskID && x.id !== editing.task.id).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)) : []}
-                         onSave={t => {
-                           remember(t); A.save(t);
-                           if (t.stage === 'backlog' && t.assignment) A.assign(t.id, t.assignment);
-                           setEditing(null);
-                         }}
-                         onPlan={t => { A.save(t); A.plan(t.id); setEditing(null); }}
-                         onSaveAttachments={st.taskAttachments === true ? (t, add, remove, then) => {
-                           remember(t); setEditing(null);
-                           saveTaskWithAttachments(host, t, add, remove).then(why => {
-                             host.refreshSoon();
-                             if (why) confirm({ title: "Some files weren't attached", message: why, buttons: [{ label: 'OK', role: 'cancel' }] });
-                             // Queued only once its files are there; Plan First's follow-up likewise.
-                             if (!why && t.stage === 'backlog' && t.assignment) A.assign(t.id, t.assignment);
-                             if (!why) then();
-                           });
-                         } : undefined}
+                         onSave={(t, saved) => { remember(t); handOver(t, 'save', saved); setEditing(null); }}
+                         onPlan={(t, saved) => { handOver(t, 'plan', saved); setEditing(null); }}
                          onDelete={id => { A.delete(id); setEditing(null); }}
                          onCancel={() => setEditing(null)} />
       )}
@@ -434,6 +427,13 @@ function DateSlot({ t }: { t: CodingTask }) {
   return <span ref={ref} className="bd-date-slot" style={{ visibility: fits ? 'visible' : 'hidden' }}><TaskDate t={t} /></span>;
 }
 
+/** The paperclip and file count of a task with attachments. */
+function Clip({ t }: { t: CodingTask }) {
+  const files = attachmentsOf(t);
+  if (!files.length) return null;
+  return <span className="bd-clip" title={files.map(f => f.name).join('\n')} aria-label={`${files.length} attached files`}><SF name="paperclip" size={10.5} />{files.length}</span>;
+}
+
 function ErrorLine({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -473,11 +473,7 @@ function BacklogCard({ t, st, all, ws, accent, parentTitle, onEdit, onOpenSessio
           <WorkspaceChip name={ws} accent={accent} />
           <DateSlot t={t} />
           <span className="spacer" />
-          {!!t.attachments?.length && (
-            <span className="bd-clip" title={t.attachments.map(a => a.name).join('\n')} aria-label={`${t.attachments.length} attached files`}>
-              <SF name="paperclip" size={10.5} />{t.attachments.length}
-            </span>
-          )}
+          <Clip t={t} />
           {!planningLive && (
             <button className={cx('bd-assign', t.assignment && 'on')} onClick={onAssign}
                     title={t.assignment ? `Assigned to ${t.assignment.label} — click to change` : 'Who picks this task up'}>

@@ -19,7 +19,9 @@ let n = 0;
 const id = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
 
 function fakeHost(state: RemoteState): RemoteHost {
-  const base: any = { state, target: { id: 'shot', name: 'Shot' }, onState: () => () => {}, send: () => {}, request: async () => ({ ok: true }), refreshSoon: () => {} };
+  const base: any = { state, target: { id: 'shot', name: 'Shot' }, onState: () => () => {}, send: () => {}, refreshSoon: () => {},
+    // No attachments unless /state says so (the macOS preview's editor has none).
+    request: async (_m: string, p: string) => { if (/\/attachments/.test(p) && !(state as any).taskAttachments) throw new Error('unknown action'); return { ok: true }; } };
   return new Proxy(base, { get: (o, k) => (k in o ? o[k] : () => {}) }) as RemoteHost;
 }
 
@@ -113,9 +115,8 @@ export function BoardShot({ name }: { name: string }) {
       ? <AssignTaskSheet task={{ ...task, assignment: undefined }} choices={CHOICES} finishWithPR={false} setFinishWithPR={() => {}} onPick={() => {}} onCancel={() => {}} />
       : name === 'task-answer'
         ? <TaskAnswerSheet host={host} task={{ ...task, pendingQuestion: 'Keep the **old** layout on iPad, or apply the fix there too?', pendingAskID: 'a' }} onClose={() => {}} />
-        : <TaskEditorSheet host={host} st={{ ...st, taskAttachments: true }} task={task} isNew={name === 'hub-task-editor'} siblings={[]} choices={CHOICES}
-                           onSave={() => {}} onPlan={() => {}} onDelete={() => {}} onCancel={() => {}}
-                           onSaveAttachments={name === 'task-editor-files' ? () => {} : undefined} />;
+        : <TaskEditorSheet host={host} st={{ ...st, taskAttachments: name === 'task-editor-files' }} task={task} isNew={name === 'hub-task-editor'} siblings={[]} choices={CHOICES}
+                           onSave={() => {}} onPlan={() => {}} onDelete={() => {}} onCancel={() => {}} />;
     return wrap(host, sheet);
   }
   if (name === 'tasks') { const host = fakeHost(taskFixture(st)); return wrap(host, <TaskBoardView host={host} />); }
