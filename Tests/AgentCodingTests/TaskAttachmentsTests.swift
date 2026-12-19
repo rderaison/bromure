@@ -380,6 +380,91 @@ struct TaskAttachmentsTests {
         return (status, obj)
     }
 
+    /// Finding CWE-362, "Final assignment POST can resurrect a deleted task
+    /// or revert concurrent edits": after the files went up, the client
+    /// POSTed the whole pre-upload document again. Now only the assignment
+    /// goes, onto the task as it is.
+    @Test("after the uploads only the assignment is sent: edits made meanwhile stay, a task deleted meanwhile stays gone")
+    func finalAssignOnly() async throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sock = NSTemporaryDirectory() + "tf-\(UUID().uuidString.prefix(6)).sock"
+        let server = ACAutomationServer(unixSocketPath: sock)
+        nonisolated(unsafe) var upserts = 0
+        // What another client does while the first file goes up.
+        nonisolated(unsafe) var meanwhile: ((UUID) -> Void)?
+        server.onUpsertTask = { doc in
+            MainActor.assumeIsolated {
+                upserts += 1
+                if case .success = store.upsert(doc: doc, decode: Self.decode) { return true }
+                return false
+            }
+        }
+        server.onTaskCommand = { id, action, body in
+            MainActor.assumeIsolated {
+                // As the app: an unknown task first, then the routes.
+                guard let t = store.task(id) else { return ["error": "unknown task"] }
+                if action == "assign" {
+                    guard t.stage == .backlog || t.stage == .planning else {
+                        return ["error": TaskDispatcher.assignRefusal]
+                    }
+                    let a = TaskAssignment(kind: .session, id: UUID(uuidString: body["id"] as? String ?? "") ?? UUID(),
+                                           label: body["label"] as? String ?? "")
+                    store.mutate(id) { $0.assignment = a }
+                    return ["ok": true]
+                }
+                let r = store.attachmentCommand(id, action: action, body: body) ?? ["error": "unknown action"]
+                if let m = meanwhile { meanwhile = nil; m(id) }
+                return r
+            }
+        }
+        server.start()
+        defer { server.stop(); unlink(sock) }
+        try await Task.sleep(for: .milliseconds(200))
+        let client = ControlClient(socketPath: sock)
+        let file = DroppedFile(name: "spec.md", data: Data("spec".utf8), isImage: false)
+
+        // Edited by someone else while the file went up.
+        var t = CodingTask(title: "Mine", profileID: UUID())
+        t.assignment = TaskAssignment(kind: .session, id: UUID(), label: "@hot")
+        meanwhile = { id in store.mutate(id) { $0.title = "Theirs"; $0.details = "edited" } }
+        let doc1 = Self.doc(t), task1 = t
+        let why1 = await Task.detached {
+            RemoteHostController.sendTask(task1, doc: doc1, adding: [file], removing: [], client: client)
+        }.value
+        #expect(why1 == nil)
+        #expect(upserts == 1)   // the document once, before the files
+        #expect(store.task(t.id)?.title == "Theirs")
+        #expect(store.task(t.id)?.details == "edited")
+        #expect(store.task(t.id)?.assignment?.label == "@hot")
+        #expect(store.task(t.id)?.attachments?.count == 1)
+
+        // Deleted while the file went up: not brought back.
+        upserts = 0
+        var u = CodingTask(title: "Gone", profileID: UUID())
+        u.assignment = TaskAssignment(kind: .session, id: UUID(), label: "@hot")
+        meanwhile = { id in store.remove(id) }
+        let doc2 = Self.doc(u), task2 = u
+        let why2 = await Task.detached {
+            RemoteHostController.sendTask(task2, doc: doc2, adding: [file], removing: [], client: client)
+        }.value
+        #expect(why2 == "unknown task")
+        #expect(upserts == 1)
+        #expect(store.task(u.id) == nil)
+
+        // Started meanwhile: the host says so, the task keeps its state.
+        var v = CodingTask(title: "Started", profileID: UUID())
+        v.assignment = TaskAssignment(kind: .session, id: UUID(), label: "@hot")
+        meanwhile = { id in store.mutate(id) { $0.stage = .inProgress } }
+        let doc3 = Self.doc(v), task3 = v
+        let why3 = await Task.detached {
+            RemoteHostController.sendTask(task3, doc: doc3, adding: [file], removing: [], client: client)
+        }.value
+        #expect(why3 == TaskDispatcher.assignRefusal)
+        #expect(store.task(v.id)?.stage == .inProgress)
+        #expect(store.task(v.id)?.assignment == nil)
+    }
+
     /// Finding CWE-650, "GET requests delete task attachments": the method
     /// and the path name the command together.
     @Test("a task route's command needs its method: GET/PUT run nothing, DELETE only the task or a file")
