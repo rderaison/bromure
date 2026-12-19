@@ -949,7 +949,8 @@ final class CodingTaskStore {
     /// editor's copy saved later, or a client's doc, never drops or forges
     /// them.
     /// A card whose start is being checked keeps the workspace the start
-    /// captured, its assignee and its start mark: a save then (an editor's
+    /// captured (and the rest of what it launches with), its assignee and
+    /// its start mark: a save then (an editor's
     /// snapshot, a client's document) moved it to another session's
     /// workspace while its worktree went on starting in the first (Finding
     /// CWE-362, "Final attachment assignment can redirect a card while its
@@ -959,6 +960,16 @@ final class CodingTaskStore {
         new.profileID = old.profileID
         new.assignment = old.assignment
         new.startingAt = old.startingAt
+        // What the start captured and launches with: its column (another
+        // one dropped the start, or faked an In Progress card with no
+        // run), the repo, the agent, how the repo is made, the branch it
+        // resumes.
+        new.stage = old.stage
+        new.repoPath = old.repoPath
+        new.tool = old.tool
+        new.initRepo = old.initRepo
+        new.cloneURL = old.cloneURL
+        new.resumeBranch = old.resumeBranch
     }
 
     func upsert(_ task: CodingTask) {

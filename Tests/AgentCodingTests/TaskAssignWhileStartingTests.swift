@@ -116,12 +116,20 @@ struct TaskAssignWhileStartingTests {
         draft.assignment = TaskAssignment(kind: .session, id: worker.id, label: "@hot")
         draft.profileID = worker.profileID
         draft.startingAt = nil
+        draft.stage = .inProgress
+        draft.repoPath = "~/elsewhere"
+        draft.tool = .codex
+        draft.cloneURL = "https://example.invalid/x.git"
+        draft.resumeBranch = "wt/other"
         store.upsert(draft)
         let after = try #require(store.task(t.id))
         #expect(after.title == "Fix the login redirect (edited)")
         #expect(after.profileID == t.profileID)
         #expect(after.assignment == nil)
         #expect(after.startingAt == started.startingAt)
+        #expect(after.stage == started.stage && after.isStarting)
+        #expect(after.repoPath == started.repoPath && after.tool == started.tool)
+        #expect(after.cloneURL == started.cloneURL && after.resumeBranch == started.resumeBranch)
 
         // Nothing starting: the save takes them all.
         store.mutate(t.id) { $0.startingAt = nil }
