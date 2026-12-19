@@ -649,9 +649,10 @@ final class LinuxSessionHost: AgentSessionHost {
     /// Whether workspace `id` is up (running, not being stopped); nil when
     /// it isn't one of this server's. The Switchboard reads the list model
     /// first, which the daemon always has: this is its fallback.
-    // @port ACAppDelegate.workspaceUp(_: Profile.ID) h=12b13cae92e26e13 @7e10c5200
+    /// An attached Mac isn't one of its VMs either: it can't say, up or not.
+    // @port ACAppDelegate.workspaceUp(_: Profile.ID) h=af89733e35510b28 @1520d23d7
     func workspaceUp(_ id: Profile.ID) -> Bool? {
-        guard profile(for: id) != nil else { return nil }
+        guard profile(for: id) != nil, !isAttachedMachine(id) else { return nil }
         return Self.running.withLockedValue { $0.contains(id) } && !workspaceStopping(id)
     }
     // @port-skip linux-only: Daemon.startWorkspace

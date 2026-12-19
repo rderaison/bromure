@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Board task "Automations assigned to an agent should be transferable to
 /// another": a task handed to the wrong agent is cancelled from its card --
@@ -78,7 +82,7 @@ struct TaskCancelAssignedTests {
 
     @Test("Cancel is on the assigned card, confirmed; both hosts report a refusal")
     func wiring() throws {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         func src(_ f: String) throws -> String { try String(contentsOf: top.appendingPathComponent(f), encoding: .utf8) }
         let kanban = try src("Sources/AgentCoding/CodingKanbanView.swift")
         #expect(kanban.contains("Button(role: .destructive) { confirmingCancel = true }"))

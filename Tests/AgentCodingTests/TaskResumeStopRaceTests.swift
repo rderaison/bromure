@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding CWE-362, "Stopping a resumed task during file transfer still
 /// launches the agent": the resume of a stopped task went In Progress, then

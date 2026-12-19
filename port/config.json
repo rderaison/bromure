@@ -4205,6 +4205,38 @@
     {
       "id": "ConsolePresence.installLocalMonitor()",
       "reason": "AppKit-only: local input monitor (no local console on a server)"
+    },
+    {
+      "path": "Sources/AgentCoding/DecisionInbox.swift",
+      "reason": "ui: the decisions inbox window's model (a server has no window; its clients build the inbox from /state, the transcripts and guest exec)"
+    },
+    {
+      "path": "Sources/AgentCoding/DecisionInbox+App.swift",
+      "reason": "ui: the Mac app's own decisions inbox"
+    },
+    {
+      "path": "Sources/AgentCoding/DecisionInbox+Remote.swift",
+      "reason": "fat-client client side: the inbox over a server's mirror"
+    },
+    {
+      "path": "Sources/AgentCoding/DecisionInboxPreview.swift",
+      "reason": "ui"
+    },
+    {
+      "path": "Sources/AgentCoding/DecisionInboxView.swift",
+      "reason": "ui"
+    },
+    {
+      "id": "ACAppDelegate.validateForRemote(_: NSMenuItem, _: RemoteHostWindow)",
+      "reason": "ui: the menu bar with a fat client's window in front"
+    },
+    {
+      "id": "ConsentPanelPresenter.var openQuestions",
+      "reason": "AppKit-only: the Mac's consent panels, read by its decisions inbox"
+    },
+    {
+      "id": "ConsentPanelPresenter.answer(requestID: UUID, choice: Int)",
+      "reason": "AppKit-only: the Mac's consent panels, answered from its decisions inbox (Linux: the shared PendingPromptBroker)"
     }
   ],
   "skipInheriting": [

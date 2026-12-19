@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 // Board task: "Delegation doesn't start a workspace" -- a workspace Memory
 // saver put to rest never woke to a message from another session. Its

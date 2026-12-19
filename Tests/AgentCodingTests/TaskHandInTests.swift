@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Board task "Coding task closed by mistake on error": a task's agent (omp)
 /// lost its LLM server mid-task, its turn ended (omp's agent_end → `done`),
@@ -135,7 +139,7 @@ struct TaskHandInTests {
 
     @Test("the hand-in reaches the engine from the status file")
     func hostWiring() throws {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
         #expect(ac.contains("handIn: AgentStatus.handsIn(signal: signal))"))
         #expect(ac.contains("codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch, handIn: handIn)"))
@@ -151,7 +155,7 @@ struct TaskHandInTests {
         #expect(CodingTaskEngine.plannerPrompt(for: CodingTask(title: "p", profileID: UUID()))
             .contains("agent-status.sh done"))
         // Hooks report states; a hand-in is only ever the agent's own.
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         for f in ["Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py",
                   "Sources/AgentCoding/HermesHook.swift", "Sources/AgentCoding/GuestAgentConfigs.swift"] {
             let src = try String(contentsOf: top.appendingPathComponent(f), encoding: .utf8)

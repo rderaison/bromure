@@ -68,7 +68,7 @@ extension SessionStores {
 
     /// `POST /tasks/<id>/plan-events {since}`: the streamed plan session's
     /// rendered items from `since` on (a growing-log cursor).
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=5382ca24620444f2 @0e759d39a
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=0527320277b84fd0 @1520d23d7
     func planEvents(_ id: UUID, _ body: [String: Any]) -> [String: Any] {
         guard let task = codingTasks.task(id),
               let slug = task.branchSlug,

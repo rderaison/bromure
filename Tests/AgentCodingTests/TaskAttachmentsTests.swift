@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Board task "A coding task must have the ability to have attached files":
 /// files attached to a task are kept on the host, listed on the card, and
@@ -360,6 +364,7 @@ struct TaskAttachmentsTests {
         #expect(staged.failed == ["b.txt"])
     }
 
+    #if !canImport(ACLinux)   // the fat client and the Mac's server (Linux: TaskBoardRouteLinuxTests)
     @Test("a fat client uploads a file in pieces that fit the host's request cap")
     func chunks() {
         #expect(RemoteHostController.attachmentChunks(0) == [0..<0])
@@ -484,6 +489,7 @@ struct TaskAttachmentsTests {
         #expect(store.task(v.id)?.stage == .inProgress)
         #expect(store.task(v.id)?.assignment == nil)
     }
+    #endif
 
     /// Finding CWE-650, "GET requests delete task attachments": the method
     /// and the path name the command together.
@@ -503,6 +509,7 @@ struct TaskAttachmentsTests {
         }
     }
 
+    #if !canImport(ACLinux)
     @Test("over the API: a GET of an attachment leaves it, a POST without /remove leaves it")
     func getDoesNotDelete() async throws {
         let (store, dir) = makeStore()
@@ -594,6 +601,7 @@ struct TaskAttachmentsTests {
         }.value
         #expect(late.0 == 400 && late.1["error"] as? String == TaskAttachmentError.started.message)
     }
+    #endif
 
     @Test("an older tasks.json (no attachments key) still loads")
     func backCompat() throws {
@@ -607,6 +615,7 @@ struct TaskAttachmentsTests {
     }
 }
 
+#if !canImport(ACLinux)
 /// What a remote board offers: attaching only on a host that takes it, and a
 /// picked file's bytes mapped from a copy, not read into memory.
 @Suite("Coding task attachments: remote clients")
@@ -646,3 +655,4 @@ struct TaskAttachmentsRemoteTests {
         #expect(TaskEditorSheet.mappedCopy(of: dir.appendingPathComponent("missing")) == nil)
     }
 }
+#endif

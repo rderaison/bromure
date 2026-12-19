@@ -172,7 +172,7 @@ extension SessionStores {
     /// `DELETE /tasks/<id>`): macOS's, less what needs its task dispatcher
     /// (assign, answer, recall, locate); the plan stream's relay is
     /// DaemonPlanStreams.swift's.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=5382ca24620444f2 @0e759d39a
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=0527320277b84fd0 @1520d23d7
     func taskCommand(_ id: UUID, _ action: String, _ body: [String: Any]) -> [String: Any] {
         guard let engine = codingTaskEngine else { return ["error": "no task engine"] }
         guard codingTasks.task(id) != nil else { return ["error": "unknown task"] }

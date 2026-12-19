@@ -41,6 +41,21 @@ server nobody watches, such a request now takes 2 minutes to fail; as on
 macOS, `consent.timeoutSeconds` in the daemon's defaults shortens that (10
 at least).
 
+### Coding tasks: attached files, hand-ins, Cancel
+
+A task takes files (20 at most), kept in `task-attachments` beside the
+board's `tasks.json` and copied into the workspace when the task runs. A
+client offers it when the server's `/state` says `taskAttachments`.
+
+A task moves to Review when its agent hands it in, no longer whenever the
+agent's turn ends (a model provider's error ends one too). Tasks already
+running at the upgrade keep the old rule.
+
+A task given to a session or a room can be cancelled from its card: the
+assignee is told to stop, and the card returns to the Backlog.
+
+`/tasks/<id>/...` commands now need POST; another method is answered 405.
+
 ### Workspaces a power cut took down are offered back
 
 Workspaces that were running when the server went down without stopping them
