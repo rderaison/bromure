@@ -1604,17 +1604,45 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
 
     /// `path` (one of `folderPaths`) is shared read-only. Compared as the
     /// same folder, not the same string (`/x/` is `/x`, a symlink is its
-    /// target, `/X` is `/x` as on the Mac's case-insensitive disks): an
-    /// entry spelled differently by the API must not quietly mount
-    /// read-write. Any doubt errs toward read-only.
+    /// target, `/X` is `/x` where the disk ignores case, as the Mac's
+    /// usually do): an entry spelled differently by the API must not
+    /// quietly mount read-write. Any doubt errs toward read-only.
     public func isFolderReadOnly(_ path: String) -> Bool {
         let key = Self.folderKey(path)
         return readOnlyFolderPaths.contains { Self.folderKey($0) == key }
     }
 
     static func folderKey(_ path: String) -> String {
-        URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-            .standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+        let resolved = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        // Case folded only where the disk folds it: on a case-sensitive one
+        // (Linux's, a case-sensitive APFS volume) `/w/Data` and `/w/data`
+        // are two folders, and marking one read-only mustn't take the other.
+        return caseInsensitive(resolved) ? resolved.lowercased() : resolved
+    }
+
+    /// The file system holding `path` matches names regardless of case:
+    /// asked of the disk itself -- the deepest part of `path` that exists,
+    /// looked up again with its last cased name's case flipped. When it
+    /// can't tell (nothing there with a letter to flip), it says yes: two
+    /// spellings then count as one folder, erring toward read-only.
+    static func caseInsensitive(_ path: String) -> Bool {
+        let fm = FileManager.default
+        var existing = path
+        while !fm.fileExists(atPath: existing), existing != "/" {
+            existing = (existing as NSString).deletingLastPathComponent
+        }
+        var parts = (existing as NSString).pathComponents
+        guard let i = parts.lastIndex(where: { $0 != "/" && $0.lowercased() != $0.uppercased() }) else { return true }
+        let name = parts[i]
+        parts[i] = name == name.lowercased() ? name.uppercased() : name.lowercased()
+        let flipped = NSString.path(withComponents: parts)
+        func inode(_ p: String) -> [FileAttributeKey: Any]? { try? fm.attributesOfItem(atPath: p) }
+        guard let a = inode(NSString.path(withComponents: (existing as NSString).pathComponents)), let b = inode(flipped) else {
+            return false   // the other spelling isn't there: case counts
+        }
+        return (a[.systemFileNumber] as? NSNumber) == (b[.systemFileNumber] as? NSNumber)
+            && (a[.deviceIdentifier] as? NSNumber) == (b[.deviceIdentifier] as? NSNumber)
     }
 
     /// Public half of the SSH key generated for this profile, for the user
