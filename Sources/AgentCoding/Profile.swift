@@ -1612,6 +1612,20 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         return readOnlyFolderPaths.contains { Self.folderKey($0) == key }
     }
 
+    /// The entries of `readOnly` that mark one of `folders` (compared as
+    /// `isFolderReadOnly` does, so what's read-only stays so). A mark left
+    /// for a folder no longer shared would come back with it: re-added by an
+    /// editor that only writes `folderPaths` (the remote menu, a document),
+    /// it'd silently mount read-only instead of a new share's read-write
+    /// (Finding: "Remote menu keeps a removed folder's read-only setting
+    /// when it is added again"). Every load and document merge decodes
+    /// through here.
+    static func readOnly(_ readOnly: [String], of folders: [String]) -> [String] {
+        guard !readOnly.isEmpty else { return [] }
+        let keys = Set(folders.map(folderKey))
+        return readOnly.filter { keys.contains(folderKey($0)) }
+    }
+
     static func folderKey(_ path: String) -> String {
         URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
             .standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
@@ -2781,7 +2795,8 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         } else {
             folderPaths = []
         }
-        readOnlyFolderPaths = try c.decodeIfPresent([String].self, forKey: .readOnlyFolderPaths) ?? []
+        readOnlyFolderPaths = Self.readOnly(
+            try c.decodeIfPresent([String].self, forKey: .readOnlyFolderPaths) ?? [], of: folderPaths)
         sshPublicKey    = try c.decodeIfPresent(String.self, forKey: .sshPublicKey)
 
         createdAt       = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
