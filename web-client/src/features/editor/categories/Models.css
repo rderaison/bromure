@@ -117,13 +117,20 @@
 .fu-blurb { display: flex; flex-direction: column; gap: 4px; }
 .fu-blurb-head { display: flex; align-items: center; gap: 6px; }
 .fu-title { font-size: 13px; font-weight: 600; }
-.fu-blurb .mdl-caption b { color: var(--label); font-weight: 600; }
+.fu-bolt { fill: var(--yellow); flex-shrink: 0; margin-left: 1px; }
+/* Text("BETA").font(.caption2.bold()), padding 6 × 2, Capsule */
+.fu-beta .ed-beta { height: 16.5px; font-size: 10px; letter-spacing: 0; padding: 0 6px; }
+.fu-pane { margin-top: -.5px; }
+.fu-blurb .mdl-caption b { font-weight: 600; }
 .fu-blurb .mdl-caption svg { vertical-align: -1px; }
 .fu-rule { height: 1px; background: var(--ed-sep, var(--separator)); }
 .fu-sub { font-size: 11px; line-height: 14px; font-weight: 500; }
-.fu-leg { align-items: center; min-height: 16.5px; }
+.fu-leg { align-items: center; min-height: 16.25px; }
+.fu-pane > .mdl-caption + .fu-leg { margin-top: .75px; }
 .fu-leg-label { display: flex !important; flex-direction: row !important; align-items: center; gap: 6px; }
 .fu-leg-name { font-size: 13px; }
+.fu-glyph { position: relative; flex-shrink: 0; align-self: stretch; min-height: 16px; }
+.fu-glyph svg { position: absolute; left: 0; top: 0; overflow: visible; }
 .fu-leg.disabled { opacity: 1; }
 .fu-leg.disabled input { opacity: 0.4; }
 .fu-leg.disabled .fu-leg-label { opacity: 0.32; }
@@ -132,8 +139,18 @@
 .fu-localrow { display: flex; align-items: center; gap: 8px; }
 .fu-warn { color: var(--orange); }
 .fu-judge { display: flex; align-items: center; gap: 8px; }
-.fu-popup { height: 24px; border-radius: 6px; max-width: 200px; }
-.fu-provider { width: 140px; }
+.fu-popup { height: 24px; border-radius: 7px; max-width: 200px; padding: 0 10px 0 12px; gap: 18px; }
+.fu-popup .popup-chev { width: 7px; height: 11px; position: relative; }
+.fu-popup .popup-chev > svg { position: absolute; visibility: hidden; }
+/* chevron.up.chevron.down as NSPopUpButton draws it (7×11, measured) */
+.fu-popup .popup-chev::before {
+  content: ''; width: 7px; height: 11px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 11'%3E%3Cpath d='M.7 3.8 3.5.9l2.8 2.9M.7 7.2l2.8 2.9 2.8-2.9' fill='none' stroke='%23000' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 7px 11px no-repeat;
+}
+/* frame(maxWidth: 200) around "Provider" + the pop-up; a truncated title sits
+ * 6pt in from the bezel. */
+.fu-provider { width: 141px; padding-left: 5px; gap: 6px; }
+.fu-provider .popup-label { flex: 1; }
 .fu-idfield { max-width: 220px; }
 
 /* ── Squelch ──────────────────────────────────────────────────────────── */

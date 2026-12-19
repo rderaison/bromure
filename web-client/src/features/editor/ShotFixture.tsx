@@ -3,7 +3,7 @@
 // `bromure-ac __shot-ui browser-settings | browser-off | editor-new` renders,
 // for side-by-side comparison. Mounted by main.tsx for `?shot=editor`:
 //
-//   ?shot=editor&scene=browser-settings|browser-off|editor-new|workspace[&cat=<category>][&w=880&h=872]
+//   ?shot=editor&scene=browser-settings|browser-off|editor-new|prefs|workspace[&cat=<category>][&w=880&h=872]
 //
 // Nothing here talks to a host: every request is answered from the fixture.
 
@@ -31,7 +31,10 @@ function profileFor(scene: string): Doc {
 function fakeHost(scene: string): RemoteHost {
   const isNew = scene === 'editor-new';
   const workspaces = [{ id: isNew ? 'W1' : WS_ID, name: isNew ? 'Workspace 1' : 'Claude Dev', state: 'stopped' }];
-  const template: Doc = { id: TEMPLATE_ID, name: 'Defaults', tool: 'claude', authMode: 'subscription', memoryGB: 8, homeModel: 'ext4' };
+  // A host's template is a Profile() saved once: Profile.init's defaults (trace level, cursor,
+  // opacity), which differ from the decoder's for a key that's absent.
+  const template: Doc = { id: TEMPLATE_ID, name: 'Defaults', tool: 'claude', authMode: 'subscription', memoryGB: 8, homeModel: 'ext4',
+    traceLevel: 'aiDetails', cursorShape: 'block', windowOpacity: 0.97 };
   const answer = (method: string, path: string): any => {
     if (path === '/models/settings') return {};
     if (path === '/preferences') return template;
@@ -45,7 +48,10 @@ function fakeHost(scene: string): RemoteHost {
   };
   const host = {
     target: { name: 'Mac Studio', id: 'shot' },
-    state: { workspaces, agentSessions: [] },
+    // One installed local model, as on the Mac the reference shots come from
+    // (Fusion's local leg and judge pickers read it).
+    state: { workspaces, agentSessions: [],
+      localModels: { unifiedMemGB: 64, models: { 'mlx-community/Qwen3-8B-4bit-DWQ': { installed: true } } } },
     status: 'connected',
     onState: () => () => {},
     onChange: () => () => {},
@@ -64,7 +70,9 @@ export function ShotFixture() {
   const def = scene.startsWith('browser') ? 'browser' : undefined;
   const target: EditorTarget = scene === 'editor-new'
     ? { mode: 'new', category: resolveCategory(q.get('cat')) }
-    : { mode: 'workspace', workspaceID: WS_ID, category: resolveCategory(q.get('cat') ?? def) };
+    : scene === 'prefs'
+      ? { mode: 'preferences', category: resolveCategory(q.get('cat')) }
+      : { mode: 'workspace', workspaceID: WS_ID, category: resolveCategory(q.get('cat') ?? def) };
   return (
     <MenuHost>
       <div className={'ed-shot' + (q.get('inactive') === '1' ? ' inactive' : '')} style={{ zIndex: 0 }}>

@@ -73,16 +73,23 @@
 /* ── slider ─────────────────────────────────────────────────────────────── */
 .edm-slider { -webkit-appearance: none; appearance: none; height: 16px; background: transparent; margin: 0; flex: 1; min-width: 0; }
 .edm-slider::-webkit-slider-runnable-track {
-  height: 5px; border-radius: 3px;
+  height: 6px; border-radius: 3px;
   background: linear-gradient(to right, var(--accent) var(--pct), var(--fill) var(--pct));
 }
 .win:not(.key) .edm-slider::-webkit-slider-runnable-track, .ed-shot.inactive .edm-slider::-webkit-slider-runnable-track {
-  background: linear-gradient(to right, #C8C8C8 var(--pct), #EBEBEB var(--pct));
+  background: linear-gradient(to right, #C1C1C1 var(--pct), #E2E2E2 var(--pct));
+}
+:root[data-theme="dark"] .win:not(.key) .edm-slider::-webkit-slider-runnable-track,
+:root[data-theme="dark"] .ed-shot.inactive .edm-slider::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, #505050 var(--pct), #333333 var(--pct));
 }
 .edm-slider::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; margin-top: -7.5px; background: #fff;
+  /* macOS 26's knob: a 20×16 capsule */
+  -webkit-appearance: none; width: 20px; height: 16px; border-radius: 8px; margin-top: -5px; background: #fff;
   box-shadow: 0 0.5px 2px rgba(0,0,0,.25), 0 0 0 0.5px rgba(0,0,0,.08);
 }
+:root[data-theme="dark"] .win:not(.key) .edm-slider::-webkit-slider-thumb,
+:root[data-theme="dark"] .ed-shot.inactive .edm-slider::-webkit-slider-thumb { background: #DEDEDE; box-shadow: none; }
 
 /* ── radio group ───────────────────────────────────────────────────────── */
 .edm-radios { display: flex; flex-direction: column; gap: 6px; padding-top: 1px; }
@@ -133,9 +140,12 @@
 .edm-caption2 { font-size: 10px; line-height: 13px; }
 .edm-section-caps { font-size: 10px; line-height: 13px; font-weight: 600; color: var(--label-secondary); letter-spacing: 0.3px; }
 .edm-texteditor {
-  width: 100%; min-height: 120px; max-height: 220px; resize: vertical; font-family: var(--font-mono); font-size: 12px; line-height: 15px;
+  width: 100%; min-height: 120px; max-height: 220px; resize: vertical; font-family: var(--font-mono); font-size: 12px; line-height: 15px; letter-spacing: var(--ed-mono-track, 0);
   padding: 6px 11px; border-radius: 8px; border: 1px solid var(--fill); background: var(--text-bg); color: var(--label); outline: none;
 }
+/* The Mac's placeholder is an overlay inset 11pt from the editor's edge, not
+ * from inside its stroke: the stroke takes no width (strokeBorder). */
+.edm-texteditor { border: none; box-shadow: inset 0 0 0 1px var(--fill); padding: 7px 11px; }
 .edm-json { width: 100%; min-height: 80px; max-height: 160px; resize: vertical; font-family: var(--font-mono); font-size: 11px; line-height: 14px;
   padding: 4px; border-radius: 4px; border: 1px solid transparent; background: var(--control-bg); color: var(--label); outline: none; }
 .edm-json.invalid { border-color: color-mix(in srgb, var(--red) 50%, transparent); }
