@@ -3,6 +3,8 @@
 // PipelineBand, HubFindingsTab + HubFindingsFlow, FindingsList,
 // FindingDetailPanel). Same sections, same charts, same verbs.
 
+import { useMonoTrack } from './mono';
+import { WrenchScrewdriverGlyph, ChevronDownGlyph, RingGlyph, PaperplaneFillGlyph } from './glyphs';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
 import { seg } from '../../core/remote/host';
@@ -192,8 +194,8 @@ function FixButton({ f, fa }: { f: any; fa: FindingActions }) {
   return (
     <span className="bx-cr-fixcell">
       <span className="bx-cr-split" onClick={e => e.stopPropagation()}>
-        <button onClick={() => fa.fix(f.id)}><SF name="wrench.and.screwdriver" size={12} />Fix</button>
-        <button className="chev" onClick={e => fa.fixMenu(e, f)}><SF name="chevron.down" size={9} weight={600} /></button>
+        <button onClick={() => fa.fix(f.id)}><WrenchScrewdriverGlyph />Fix</button>
+        <button className="chev" onClick={e => fa.fixMenu(e, f)}><ChevronDownGlyph /></button>
       </span>
     </span>
   );
@@ -447,13 +449,14 @@ function FindingDetail({ f, st, fa, others, onClose, onOpenTask, openRun }: {
         <SeverityBadge severity={f.severity} />
         <span className="secondary" style={{ fontSize: 11 }}>{categoryName(f.category)}{f.cwe ? ' · ' + f.cwe : ''}</span>
         <span className="spacer" />
-        <button className="bx-cr-more" onClick={onClose} title="Close"><SF name="xmark" size={12} /></button>
+        <button className="bx-cr-more bx-cr-close" onClick={onClose} title="Close"><SF name="xmark" size={18} weight={300} /></button>
       </div>
       <div className="bx-cr-detail-body selectable">
         <div style={{ fontSize: 15, fontWeight: 600 }}>{f.title}</div>
         <div className="bd-hrow" style={{ gap: 8 }}>
           <button className="btn small bx-cr-statusbtn" onClick={statusMenu} title="Change the status">
-            <span className="dot" style={{ background: statusTint(f.status) }} />{statusName(f.status)}<SF name="chevron.down" size={9} weight={600} />
+            {/* A pull-down's title is its text: NSMenu drops the label's dot. */}
+            <span className="bx-cr-statusbtn-label">{statusName(f.status)}</span><ChevronDownGlyph size={6} weight={1.4} />
           </button>
           <span className="spacer" />
           {f.status === 'new' && <Button size="small" onClick={() => fa.setStatus(f.id, 'triaged')}>Move to Backlog</Button>}
@@ -480,8 +483,11 @@ function FindingDetail({ f, st, fa, others, onClose, onOpenTask, openRun }: {
           </div>
         ) : canFix ? (
           <div className="bd-stack" style={{ gap: 6 }}>
-            <Button size="large" variant="prominent" icon="wrench.and.screwdriver" className="bx-cr-wide" onClick={() => fa.fix(f.id)}>Start a Fix</Button>
-            <Button size="large" icon="person.2.wave.2" className="bx-cr-wide" onClick={e => fa.openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), fa.routeItems(f))}>Ask a Session or the Switchboard…</Button>
+            <Button size="large" variant="prominent" className="bx-cr-wide bx-cr-startfix" onClick={() => fa.fix(f.id)}><WrenchScrewdriverGlyph size={16} />Start a Fix</Button>
+            {/* Menu(.button).controlSize(.large): sized to its label, the indicator after it. */}
+            <button className="btn large bx-cr-askbtn" onClick={e => fa.openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), fa.routeItems(f))}>
+              <SF name="person.2.wave.2" size={18} />Ask a Session or the Switchboard…<ChevronDownGlyph size={9.5} weight={1.6} />
+            </button>
             <div className="secondary" style={{ fontSize: 11 }}>An agent fixes it on a branch of its own — or the Switchboard proposes which of your running sessions should. You review the change before anything merges.</div>
           </div>
         ) : null}
@@ -492,9 +498,9 @@ function FindingDetail({ f, st, fa, others, onClose, onOpenTask, openRun }: {
           <span>First seen</span><span>{dateTime(f.firstSeenAt)}</span>
           <span>Last seen</span><span>{dateTime(f.lastSeenAt)}{f.seenCount > 1 ? ` · reported ${f.seenCount} times` : ''}</span>
         </div>
-        <div className="bx-cr-section"><div className="bx-cr-section-title">What's wrong</div><Markdown text={f.summary ?? ''} /></div>
+        <div className="bx-cr-section"><div className="bx-cr-section-title">What's wrong</div><Markdown inlineOnly text={f.summary ?? ''} /></div>
         {f.evidence && <div className="bx-cr-section"><div className="bx-cr-section-title">Evidence</div><pre className="bx-cr-evidence">{f.evidence}</pre></div>}
-        {f.recommendation && <div className="bx-cr-section"><div className="bx-cr-section-title">Recommendation</div><Markdown text={f.recommendation} /></div>}
+        {f.recommendation && <div className="bx-cr-section"><div className="bx-cr-section-title">Recommendation</div><Markdown inlineOnly text={f.recommendation} /></div>}
         {runs.length > 0 && (
           <div className="bx-cr-section"><div className="bx-cr-section-title">Reported by</div>
             {runs.map(r => <button key={r.id} className="bx-cr-runlink" onClick={() => openRun(r)}><span className="truncate">{autos.find(a => a.id === r.automationID)?.name ?? ''}</span><span className="spacer" /><span className="secondary">{dateTime(r.firedAt)}</span></button>)}
@@ -574,18 +580,20 @@ export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter,
   };
   const allState = tickAllState(checked, ids);
   const tickedRows = rows.filter(r => checked.has(r.id));
+  const rootRef = useRef<HTMLDivElement>(null);
+  useMonoTrack(rootRef);
   return (
-    <div className="bx-cr-findings">
+    <div className="bx-cr-findings" ref={rootRef}>
       <FindingsFlow findings={repo ? all.filter(f => f.repo === repo) : all} />
       <div className="bx-cr-filters">
         <SearchField value={q.search} onChange={v => setQ({ search: v })} placeholder="Search findings" style={{ flex: 1 }} />
         <span className="bx-cr-flabel">Status</span>
-        <PopUp value={q.status} onChange={v => setQ({ status: v })} options={[{ value: 'open', label: 'Open' }, { value: 'all', label: 'All' }, { value: '-', label: '', divider: true }, ...STATUSES.map(s => ({ value: s as string, label: statusName(s) }))]} />
+        <FilterPopUp value={q.status} onChange={v => setQ({ status: v })} options={[{ value: 'open', label: 'Open' }, { value: 'all', label: 'All' }, { value: '-', label: '', divider: true }, ...STATUSES.map(s => ({ value: s as string, label: statusName(s) }))]} />
         <span className="bx-cr-flabel">Severity</span>
-        <PopUp value={q.severity} onChange={v => setQ({ severity: v })} options={[{ value: '', label: 'Any severity' }, ...SEVERITIES.map(s => ({ value: s as string, label: sevName(s) }))]} />
+        <FilterPopUp value={q.severity} onChange={v => setQ({ severity: v })} options={[{ value: '', label: 'Any severity' }, ...SEVERITIES.map(s => ({ value: s as string, label: sevName(s) }))]} />
         {repos.length > 1 && <><span className="bx-cr-flabel">Repository</span>
-          <PopUp value={repo ?? ''} onChange={v => setRepoFilter(v || null)} options={[{ value: '', label: 'All repositories' }, ...repos.map(r => ({ value: r, label: r }))]} /></>}
-        <span className="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>{rows.length} finding{rows.length === 1 ? '' : 's'}</span>
+          <FilterPopUp value={repo ?? ''} onChange={v => setRepoFilter(v || null)} options={[{ value: '', label: 'All repositories' }, ...repos.map(r => ({ value: r, label: r }))]} /></>}
+        <span className="bx-cr-count">{rows.length} finding(s)</span>
       </div>
       <div className="bx-cr-split-pane">
         <div className="bx-cr-table" tabIndex={0} onKeyDown={e => { if (e.key === 'ArrowDown') { e.preventDefault(); move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); } }}>
@@ -648,9 +656,20 @@ export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter,
   );
 }
 
+/** The filter bar's pop-ups: as wide as their widest item, as a
+ *  `.fixedSize()` NSPopUpButton is (hidden copies of every label size it). */
+function FilterPopUp({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: { value: string; label: string; divider?: boolean }[] }) {
+  return (
+    <span className="bx-cr-pop">
+      <PopUp value={value} onChange={onChange} options={options} />
+      {options.filter(o => !o.divider).map(o => <span key={o.value} className="bx-cr-pop-ghost" aria-hidden>{o.label}</span>)}
+    </span>
+  );
+}
+
 /** `circle` / `checkmark.circle.fill` / `minus.circle.fill` at 14 pt, filled as the SF Symbols are. */
 function TickGlyph({ state }: { state: 'off' | 'on' | 'some' }) {
-  if (state === 'off') return <SF name="circle" size={14} />;
+  if (state === 'off') return <RingGlyph />;
   return <span className="bx-cr-disc"><SF name={state === 'on' ? 'checkmark' : 'minus'} size={9} weight={700} /></span>;
 }
 
@@ -717,17 +736,21 @@ function FindingsBulkBar({ findings, st, fa, clear }: { findings: any[]; st: Rem
       <div className="bx-cr-bulk">
         <span className="bx-cr-bulk-n">{findings.length} selected</span>
         <span className="bx-cr-bulk-div" />
-        <Button size="small" variant="prominent" disabled={!can.length} onClick={sendMenu}
+        {/* Measured against the Mac's .controlSize(.small) buttons: a 20 pt
+            rounded rect, the title 26 pt in, a menu's chevron 16.5 pt past it. */}
+        <button className="bx-cr-bbtn prominent pull" disabled={!can.length} onClick={sendMenu}
                 title={can.length < findings.length ? 'Only open findings without a fix yet go to an agent' : 'Hand them all to one session, or a Switchboard'}>
-          <SF name="paperplane.fill" size={11} />Send {can.length} To…<SF name="chevron.down" size={8} weight={700} className="bx-cr-bulk-chev" />
-        </Button>
-        <Button size="small" icon="wrench.and.screwdriver" disabled={!can.length} title="A new fix session for each"
-                onClick={() => gated((ok, ids) => many(fa.quiet.fix, ids, ok, n => `Started ${n} fixes.`))}>Start Fixes</Button>
-        <Button size="small" onClick={triageMenu}>
-          <SF name="tray.full" size={12} />Triage<SF name="chevron.down" size={8} weight={700} className="bx-cr-bulk-chev" />
-        </Button>
+          <span className="bx-cr-bico"><PaperplaneFillGlyph /></span>Send {can.length} To…<ChevronDownGlyph size={7} weight={1.5} />
+        </button>
+        <button className="bx-cr-bbtn bordered" disabled={!can.length} title="A new fix session for each"
+                onClick={() => gated((ok, ids) => many(fa.quiet.fix, ids, ok, n => `Started ${n} fixes.`))}>
+          <WrenchScrewdriverGlyph size={13} />Start Fixes
+        </button>
+        <button className="bx-cr-bbtn pull triage" onClick={triageMenu}>
+          <span className="bx-cr-bico"><SF name="tray.full" size={15} /></span>Triage<ChevronDownGlyph size={7} weight={1.5} />
+        </button>
         <button className="bx-cr-bulk-close" title="Clear the Selection (Esc)" aria-label="Clear the Selection (Esc)" onClick={clear}>
-          <span className="bx-cr-disc"><SF name="xmark" size={8.5} weight={700} /></span>
+          <span className="bx-cr-disc sm"><SF name="xmark" size={7} weight={700} /></span>
         </button>
       </div>
     </div>

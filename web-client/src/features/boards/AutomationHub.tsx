@@ -11,6 +11,7 @@ import { useRemote } from '../../app/store';
 import { useHostCtx, usePersisted } from '../../app/hostContext';
 import { useWindows } from '../../app/windows';
 import { SF } from '../../ui/icons';
+import { PlusGlyph, PlayFillGlyph, ChevronDownGlyph } from './glyphs';
 import { Button, Checkbox, PopUp, Segmented, Sheet, Switch, TextField, cx, useMenu, type MenuItem } from '../../ui/kit';
 import {
   type Automation, type Run, type Kind, automationsOf, runsOf, classify, liveRunTab, outcomeGlyph, outcomeTint, scheduleSummary, moment,
@@ -109,7 +110,7 @@ export function AutomationHubView({ host, initialTab, initialSecTab, initialQuer
               <Segmented value={secTab} onChange={setSecTab} options={[{ value: 'overview', label: 'Overview' }, { value: 'findings', label: 'Findings' }, { value: 'repositories', label: 'Repositories' }]} />
               <span className="spacer" />
               <ScanNowButton watches={watches} onScan={actions.scanNow} />
-              <Button size="small" icon="plus" onClick={newWatch}>Watch a Repository…</Button>
+              <button className="bx-ah-sbtn bordered" onClick={newWatch}><PlusGlyph size={8.6} weight={1.3} />Watch a Repository…</button>
             </div>
           )}
         </div>
@@ -183,9 +184,11 @@ function HubTabBar<T extends string>({ value, onChange, tabs }: { value: T; onCh
 
 function ScanNowButton({ watches, onScan }: { watches: any[]; onScan: (w: any) => void }) {
   const openMenu = useMenu();
-  if (watches.length === 1) return <Button size="small" icon="play.fill" onClick={() => onScan(watches[0])}
-    title={watches[0].scheduledScope === 'newCommits' ? `Review the new commits on ${watches[0].repo} now` : `Run a full scan of ${watches[0].repo} now`}>Scan Now</Button>;
-  return <Button size="small" icon="play.fill" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), watches.map(w => ({ label: w.repo, action: () => onScan(w) })))}>Scan Now</Button>;
+  // One watch: a small button. More: a Menu, its indicator on the right.
+  if (watches.length === 1) return <button className="bx-ah-sbtn bordered" onClick={() => onScan(watches[0])}
+    title={watches[0].scheduledScope === 'newCommits' ? `Review the new commits on ${watches[0].repo} now` : `Run a full scan of ${watches[0].repo} now`}><PlayFillGlyph />Scan Now</button>;
+  return <button className="bx-ah-sbtn pulldown" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), watches.map(w => ({ label: w.repo, action: () => onScan(w) })))}>
+    <PlayFillGlyph /><span className="bx-ah-sbtn-label">Scan Now</span><ChevronDownGlyph size={6} weight={1.4} /></button>;
 }
 
 // ── Runs board ────────────────────────────────────────────────────────────
@@ -252,7 +255,7 @@ function RunsBoard({ st, actions, onNew }: { st: RemoteState; actions: Actions; 
                     {running > 0 && <span className="bx-ah-running" title="Runs in progress">{running}</span>}
                   </div>
                   <div className="bd-state truncate">{scheduleSummary(a, tz)}</div>
-                  <div className="bd-hrow" style={{ gap: 4 }}>
+                  <div className="bd-hrow bx-ah-nextrow" style={{ gap: 4 }}>
                     {!a.enabled ? <span className="bx-ah-paused">Paused</span>
                       : next ? <><SF name="clock" size={9} color="var(--label-tertiary)" /><span className="bd-date truncate">next {moment(next, tz)}</span></> : null}
                     <span className="spacer" />
