@@ -56,6 +56,28 @@ struct ReadOnlyFoldersTests {
         #expect(Profile.readOnly(["/x", "/Y/"], of: ["/y"]) == ["/Y/"])
     }
 
+    @Test("the finding, in one menu session: removed then re-added before or after a save, the folder is read-write")
+    func remoteMenuRemoveThenReadd() throws {
+        var p = Profile(name: "w", tool: .claude, authMode: .token)
+        p.folderPaths = ["/Users/me/src", "/Users/me/docs"]
+        p.readOnlyFolderPaths = ["/Users/me/src", "/Users/me/docs/"]
+        // The menu's document, fetched once and saved whole.
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        var doc = try #require(JSONSerialization.jsonObject(with: enc.encode(p)) as? [String: Any])
+        var folders = doc["folderPaths"] as? [String] ?? []
+        RemoteMenuApp.dropReadOnly(of: folders.remove(at: 1), in: &doc)
+        #expect(doc["readOnlyFolderPaths"] as? [String] == ["/Users/me/src"])
+        folders.append("/Users/me/docs")
+        doc["folderPaths"] = folders
+        let saved = try ProfileDocument.merge(doc, over: p).get()
+        #expect(!saved.isFolderReadOnly("/Users/me/docs"))
+        #expect(saved.isFolderReadOnly("/Users/me/src"))
+        // No list: nothing to drop, nothing added.
+        var bare: [String: Any] = ["folderPaths": ["/a"]]
+        RemoteMenuApp.dropReadOnly(of: "/a", in: &bare)
+        #expect(bare["readOnlyFolderPaths"] == nil)
+    }
+
     @Test("each share carries its read-only flag; names are unchanged")
     func shares() {
         let shares = SessionDisk.sharedFolders(["/a/src", "/b/src", "/c/docs"], readOnly: ["/b/src"])
