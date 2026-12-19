@@ -183,7 +183,13 @@ export class RemoteInboxHost implements DecisionInboxHost {
     if (!p || this.answeredPrompts.has(id)) return false;
     this.answeredPrompts.add(id);
     // Through the window's prompt cards, so the card goes down with it.
-    void promptInbox(this.host).answer(id, choice);
+    // Not sent, or it didn't arrive: back in the list, to answer again
+    // (kept out, the host would time out to its fallback with no way to
+    // answer here -- Finding CWE-252, "Failed consent POST permanently
+    // hides a pending prompt on the mirror").
+    void promptInbox(this.host).answer(id, choice, false).then(ok => {
+      if (!ok) { this.answeredPrompts.delete(id); this.host.refreshSoon(); }
+    });
     return true;
   }
 
