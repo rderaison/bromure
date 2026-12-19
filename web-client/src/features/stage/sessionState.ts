@@ -4,7 +4,7 @@
 import { agentKind } from '../newsession/agents';
 import type { AgentSession } from '../../core/remote/types';
 import {
-  bucket, bucketTitle, isArchived, isLaunching, isStartingUp, lastActivity, statusLine,
+  bucket, shownBucket, bucketTitle, isArchived, isLaunching, isStartingUp, lastActivity, statusLine,
   type Bucket, type ListModel,
 } from '../sidebar/model';
 
@@ -32,7 +32,7 @@ export function elapsed(since?: number, now = Date.now()): string | null {
 
 /** SessionHeaderView.statusText. */
 export function headerStatusText(s: AgentSession, m: ListModel): string {
-  const b = bucket(s, m);
+  const b = shownBucket(s, m);
   if (isLaunching(s) || (b === 'working' && isStartingUp(s, m.now)) || s.lastError) return statusLine(s, m);
   let detail: string | null = null;
   if (b === 'idle') detail = elapsed(lastActivity(s), m.now);
