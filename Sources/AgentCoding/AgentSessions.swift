@@ -3386,18 +3386,28 @@ final class SessionTranscriptCache: @unchecked Sendable {
     }
 
     /// `data`'s non-blank lines, as they are.
+    /// Scanned over the raw buffer (memchr): through `Data`'s indexed
+    /// accessors, a long transcript's split was most of a multi-second
+    /// main-thread stall.
     static func lines(_ data: Data) -> [Data] {
-        var lines: [Data] = []
-        var start = data.startIndex
-        while start < data.endIndex {
-            let nl = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
-            let line = data[start..<nl]
-            if line.contains(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D }) {
-                lines.append(Data(line))
+        data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) -> [Data] in
+            guard let base = buf.baseAddress, buf.count > 0 else { return [] }
+            var lines: [Data] = []
+            var start = 0
+            let end = buf.count
+            while start < end {
+                let nl = memchr(base + start, 0x0A, end - start)
+                    .map { base.distance(to: UnsafeRawPointer($0)) } ?? end
+                var blank = true
+                for i in start..<nl {
+                    let b = buf[i]
+                    if b != 0x20 && b != 0x09 && b != 0x0D { blank = false; break }
+                }
+                if !blank { lines.append(Data(bytes: base + start, count: nl - start)) }
+                start = nl + 1
             }
-            start = nl < data.endIndex ? data.index(after: nl) : data.endIndex
+            return lines
         }
-        return lines
     }
 
     /// The record with its image payloads replaced, the record itself when
