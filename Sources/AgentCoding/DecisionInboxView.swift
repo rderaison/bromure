@@ -881,6 +881,20 @@ private struct DecisionReader: View {
                 .font(.system(size: 13.5))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+            // What it asks about (a prompt injection's flagged text), as
+            // plain text, before any choice is offered.
+            if let detail = consent?.detail {
+                ScrollView {
+                    Text(verbatim: detail)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                }
+                .frame(maxHeight: 280)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.acHairline, lineWidth: 1))
+            }
         case .taskAsk:
             MarkdownBlocks(text: model.host?.inboxTasks.first { $0.id == decision.taskID }?.pendingQuestion ?? decision.preview)
                 .textSelection(.enabled)
@@ -900,9 +914,11 @@ private struct DecisionReader: View {
         }
     }
 
-    private var consentMessage: String {
-        model.host?.inboxConsents.first { "c:" + $0.id.uuidString == decision.id }?.message ?? decision.preview
+    private var consent: DecisionConsent? {
+        model.host?.inboxConsents.first { "c:" + $0.id.uuidString == decision.id }
     }
+
+    private var consentMessage: String { consent?.message ?? decision.preview }
 
     // Questions: each with its options, numbered like the keys that pick them.
     private func questionsView(_ qs: [TranscriptQuestion]) -> some View {

@@ -22,7 +22,8 @@ extension ACAppDelegate: DecisionInboxHost {
         ConsentPanelPresenter.shared.openQuestions.map {
             DecisionConsent(id: $0.id, profileID: $0.profileID, title: $0.title, message: $0.message,
                             choices: $0.choices, denyIndex: $0.denyIndex,
-                            deadline: $0.deadline, askedAt: $0.askedAt)
+                            deadline: $0.deadline, askedAt: $0.askedAt,
+                            detail: DecisionConsent.shownDetail($0.detailText))
         }
     }
 
