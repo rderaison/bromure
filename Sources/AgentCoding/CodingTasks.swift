@@ -201,6 +201,11 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     /// (`explicitHandIn` tasks): the card offers Move to Review. Cleared
     /// when the task is handed in or the agent is given more to do.
     var turnEndedAt: Date? = nil
+    /// Taken back from its assignee mid-work (Cancel on the card): when, and
+    /// from whom (the assignment's label). The Backlog card says so, ready
+    /// to go to someone else; starting or handing it out again clears it.
+    var interruptedAt: Date? = nil
+    var interruptedFrom: String? = nil
     /// Files attached to the task, uploaded into the workspace when it runs
     /// (`CodingTaskStore.addAttachment`). Metadata only: the bytes stay on
     /// the host, under task-attachments/<task>/<attachment>. nil: none.
@@ -1381,6 +1386,11 @@ final class CodingTaskStore {
         let before = tasks[i]
         change(&tasks[i])
         Self.settleComments(before: before, after: &tasks[i])
+        // Off the Backlog again (started, handed out): no longer interrupted.
+        if before.stage == .backlog, tasks[i].stage != .backlog {
+            tasks[i].interruptedAt = nil
+            tasks[i].interruptedFrom = nil
+        }
         if !Self.sameContent(before, tasks[i]) { tasks[i].updatedAt = Date() }
         save()
     }

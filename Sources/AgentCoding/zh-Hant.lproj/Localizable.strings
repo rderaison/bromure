@@ -4599,3 +4599,11 @@
 "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK." = "已就 %d 個發現詢問 Switchboard——它會推薦工作階段並等待你確認。";
 "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too." = "提示注入檢查標記了它們的文字。這些文字來自讀取儲存庫內容的代理，你交給的代理也會讀到。";
 "Nothing was sent: every one of them was flagged." = "未傳送任何內容：它們全部被標記。";
+"Cancel…" = "取消…";
+"Take the task back from its assignee, to assign it to someone else" = "從負責者手中收回任務，以便指派給其他人";
+"Take “%@” back from %@?" = "從 %2$@ 收回「%1$@」？";
+"Cancel Task" = "取消任務";
+"Keep Working" = "繼續工作";
+"%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else." = "將通知 %@ 停止並捨棄已做的工作。卡片回到待辦，標示為「已中斷」，可指派給其他人。";
+"Interrupted — taken back from %@" = "已中斷 — 已從 %@ 收回";
+"Assign it to someone else, or start it" = "指派給其他人，或直接開始";

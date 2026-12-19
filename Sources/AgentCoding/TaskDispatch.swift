@@ -817,26 +817,54 @@ final class TaskDispatcher {
         return true
     }
 
-    /// Take a task back from its assignee (back to the backlog).
-    func recall(_ taskID: UUID) {
-        guard let delegate, let task = delegate.codingTaskStore.task(taskID) else { return }
+    /// What the assignee is told when the user takes its task back: stop,
+    /// and drop the work -- the task may go to someone else.
+    nonisolated static let takenBackReason =
+        "The user cancelled this task on the board and took it back from you. "
+        + "Stop working on it now and disregard the work you did for it: "
+        + "don't commit, push, merge or deliver anything for it. "
+        + "It may be given to someone else."
+
+    /// Take a task back from its assignee (Cancel on its card): the
+    /// assignee is told to stop and disregard its work, the card goes back
+    /// to the Backlog unassigned and marked Interrupted, to assign again.
+    /// Only a task handed out -- In Progress, or being handed over -- has
+    /// an assignee to take it from: anything else is refused with the
+    /// reason (nil = taken back).
+    @discardableResult
+    func recall(_ taskID: UUID) -> String? {
+        guard let delegate, let task = delegate.codingTaskStore.task(taskID) else {
+            return NSLocalizedString("No such task.", comment: "task stop refused")
+        }
+        guard task.stage == .inProgress else { return CodingTaskEngine.stopRefusal(task.stage) }
         if let did = task.delegationID {
             Task {
                 try? await delegate.delegationEngine.cancel(
                     from: DelegationEngine.boardSessionID, delegationKey: did.uuidString,
-                    reason: "The user took this task back on the board.", by: .user)
+                    reason: Self.takenBackReason, by: .user)
             }
         }
-        delegate.codingTaskStore.mutate(taskID) {
-            $0.stage = .backlog
-            $0.startedAt = nil
-            $0.branchSlug = nil
-            $0.delegationID = nil
-            $0.assignment = nil
-            $0.pendingQuestion = nil
-            $0.pendingAskID = nil
-            $0.assigneeNote = nil
-        }
+        delegate.codingTaskStore.mutate(taskID) { Self.takeBack(&$0) }
+        BACDebug.log("tasks", "“\(task.title)”: taken back from \(task.assignment?.label ?? "its assignee")")
+        return nil
+    }
+
+    /// The card a take-back leaves: in the Backlog, unassigned, nothing of
+    /// the assignee's run left on it, marked Interrupted (from whom).
+    nonisolated static func takeBack(_ t: inout CodingTask, now: Date = Date()) {
+        let from = t.assignment?.label
+        t.stage = .backlog
+        t.startedAt = nil
+        t.branchSlug = nil
+        t.delegationID = nil
+        t.assignment = nil
+        t.pendingQuestion = nil
+        t.pendingAskID = nil
+        t.assigneeNote = nil
+        t.lastError = nil
+        t.turnEndedAt = nil
+        t.interruptedAt = now
+        t.interruptedFrom = from
     }
 
     // MARK: Housekeeping

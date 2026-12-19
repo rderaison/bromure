@@ -3827,7 +3827,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                         await self?.acDelegate?.taskDispatcher.answer(id, askID: ask, text: text,
                                                                       attachments: files) ?? false
                     },
-                    recall: { [weak self] id in self?.acDelegate?.taskDispatcher.recall(id) },
+                    recall: { [weak self] id in _ = self?.acDelegate?.taskDispatcher.recall(id) },
                     openAssignee: { [weak self] task in
                         guard let self, let a = task.assignment else { return }
                         switch a.kind {

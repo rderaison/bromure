@@ -4596,3 +4596,11 @@
 "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK." = "%d件の検出結果についてSwitchboardに尋ねました。セッションを提案し、承認を待ちます。";
 "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too." = "プロンプトインジェクション検査がその本文にフラグを付けました。リポジトリの内容を読んだエージェントによるもので、渡す先のエージェントもそれを読むことになります。";
 "Nothing was sent: every one of them was flagged." = "何も送信されませんでした。すべてにフラグが付いていました。";
+"Cancel…" = "キャンセル…";
+"Take the task back from its assignee, to assign it to someone else" = "担当者からタスクを取り戻し、別の担当者に割り当てます";
+"Take “%@” back from %@?" = "「%1$@」を%2$@から取り戻しますか？";
+"Cancel Task" = "タスクをキャンセル";
+"Keep Working" = "作業を続ける";
+"%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else." = "%@に停止して作業内容を破棄するよう伝えます。カードは「中断」の印を付けてバックログに戻り、別の担当者に割り当てられます。";
+"Interrupted — taken back from %@" = "中断 — %@から取り戻しました";
+"Assign it to someone else, or start it" = "別の担当者に割り当てるか、開始してください";

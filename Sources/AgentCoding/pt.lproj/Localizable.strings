@@ -4596,3 +4596,11 @@
 "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK." = "Switchboard consultado sobre %d descobertas — ele vai propor sessões e esperar seu OK.";
 "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too." = "O filtro de injeção de prompt sinalizou o texto delas. Ele veio de um agente que lia o conteúdo do repositório, e o agente para quem você as entregar também o leria.";
 "Nothing was sent: every one of them was flagged." = "Nada foi enviado: todas estavam sinalizadas.";
+"Cancel…" = "Cancelar…";
+"Take the task back from its assignee, to assign it to someone else" = "Retirar a tarefa de quem a recebeu, para atribuí-la a outra pessoa";
+"Take “%@” back from %@?" = "Retirar “%1$@” de %2$@?";
+"Cancel Task" = "Cancelar tarefa";
+"Keep Working" = "Continuar trabalhando";
+"%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else." = "%@ é instruído a parar e descartar o trabalho feito. O cartão volta para o Backlog, marcado como Interrompido, para ser atribuído a outra pessoa.";
+"Interrupted — taken back from %@" = "Interrompida — retirada de %@";
+"Assign it to someone else, or start it" = "Atribua a outra pessoa ou inicie-a";

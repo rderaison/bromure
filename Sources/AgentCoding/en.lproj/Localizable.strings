@@ -4630,3 +4630,11 @@
 "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK." = "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK.";
 "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too." = "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too.";
 "Nothing was sent: every one of them was flagged." = "Nothing was sent: every one of them was flagged.";
+"Cancel…" = "Cancel…";
+"Take the task back from its assignee, to assign it to someone else" = "Take the task back from its assignee, to assign it to someone else";
+"Take “%@” back from %@?" = "Take “%@” back from %@?";
+"Cancel Task" = "Cancel Task";
+"Keep Working" = "Keep Working";
+"%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else." = "%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else.";
+"Interrupted — taken back from %@" = "Interrupted — taken back from %@";
+"Assign it to someone else, or start it" = "Assign it to someone else, or start it";

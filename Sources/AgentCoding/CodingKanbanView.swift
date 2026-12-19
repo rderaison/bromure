@@ -1739,6 +1739,17 @@ private struct BacklogTaskCard: View {
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if task.interruptedAt != nil {
+                    let from = task.interruptedFrom ?? ""
+                    Label(from.isEmpty
+                          ? NSLocalizedString("Interrupted", comment: "backlog card: taken back from its assignee")
+                          : String(format: NSLocalizedString("Interrupted — taken back from %@", comment: "backlog card"), from),
+                          systemImage: "pause.circle")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .help(NSLocalizedString("Assign it to someone else, or start it", comment: "backlog card: interrupted"))
+                }
                 if let parentTitle {
                     Label(String(format: NSLocalizedString("part of “%@”", comment: ""),
                                  parentTitle),
@@ -2027,6 +2038,7 @@ private struct AssignedTaskCard: View {
     var attachmentLimit: Int? = nil
     var onRecall: () -> Void
     @State private var answering = false
+    @State private var confirmingCancel = false
 
     var body: some View {
         Button(action: onOpen) {
@@ -2086,10 +2098,38 @@ private struct AssignedTaskCard: View {
                 if let err = task.lastError {
                     Text(err).font(.system(size: 10.5)).foregroundStyle(.red).lineLimit(2).help(err)
                 }
+                // Assigned by mistake, or to the wrong one: taken back, to
+                // give to someone else.
+                HStack {
+                    Spacer(minLength: 0)
+                    Button(role: .destructive) { confirmingCancel = true } label: {
+                        Label(NSLocalizedString("Cancel…", comment: "assigned task card: take the task back"),
+                              systemImage: "xmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .help(NSLocalizedString("Take the task back from its assignee, to assign it to someone else",
+                                            comment: "assigned task card"))
+                }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .confirmationDialog(
+            String(format: NSLocalizedString("Take “%@” back from %@?", comment: "assigned task card: cancel confirmation"),
+                   task.title, task.assignment?.label ?? ""),
+            isPresented: $confirmingCancel
+        ) {
+            Button(NSLocalizedString("Cancel Task", comment: "assigned task card: cancel confirmation"),
+                   role: .destructive, action: onRecall)
+            Button(NSLocalizedString("Keep Working", comment: "assigned task card: cancel confirmation"),
+                   role: .cancel) {}
+        } message: {
+            Text(String(format: NSLocalizedString(
+                "%@ is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else.",
+                comment: "assigned task card: cancel confirmation"), task.assignment?.label ?? ""))
+        }
         .modifier(CardChrome(borderTint: task.pendingQuestion != nil ? .red : .indigo))
         .help(NSLocalizedString("Show the session working on it", comment: "task card"))
         .modifier(CardAccessibility(
@@ -2107,8 +2147,8 @@ private struct AssignedTaskCard: View {
                    ? [.init(title: NSLocalizedString("Answer…", comment: "task card"),
                             action: { answering = true })] : [])
                 + [.divider,
-                   .init(title: NSLocalizedString("Stop & Return to Backlog", comment: "task card"),
-                         role: .destructive, action: onRecall)])))
+                   .init(title: NSLocalizedString("Cancel…", comment: "assigned task card: take the task back"),
+                         role: .destructive, action: { confirmingCancel = true })])))
         .modifier(TaskAnswering(task: task, isPresented: $answering,
                                 attachmentLimit: attachmentLimit, onAnswer: onAnswer))
     }

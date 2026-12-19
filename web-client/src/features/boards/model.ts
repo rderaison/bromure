@@ -22,6 +22,7 @@ export interface CodingTask {
   merged?: boolean; prOpened?: boolean; pullRequestURL?: string; completion?: any;
   parentTaskID?: string; dependsOn?: string[]; queueRank?: number;
   lastError?: string; restartNeeded?: boolean;
+  interruptedAt?: string; interruptedFrom?: string;
   assignment?: Assignment; delegationID?: string; pendingQuestion?: string; pendingAskID?: string; assigneeNote?: string; deliverySummary?: string;
   validation?: any; validationRequestedAt?: string; validatedAt?: string;
   landing?: Landing; codeChanges?: number; locatingSince?: string; sessionID?: string; finish?: any;
