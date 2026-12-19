@@ -4613,3 +4613,6 @@
 /* Shared folders: read-only */
 "%@ (read-only)" = "%@ (somente leitura)";
 "The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "O espaço de trabalho pode ler esta pasta, mas não alterá-la — imposto pelo hipervisor, então nada na VM consegue escrever nela. Vale a partir do próximo início.";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "A sua resposta não chegou a %@. Escolha novamente.";

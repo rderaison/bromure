@@ -312,6 +312,12 @@ final class RemoteHostController {
     /// Answered from here (its sheet, alert or the inbox) and still in
     /// `/state` until the host has it: kept out of both meanwhile.
     private var answeredPromptIDs: Set<UUID> = []
+    /// Answered here, and the answer didn't reach the host: shown again,
+    /// saying so, to answer again.
+    private var promptRetries: Set<String> = []
+    /// The last `/state`'s pending prompts, to show one again at once when
+    /// its answer didn't go.
+    private var lastPendingPrompts: [[String: Any]] = []
 #if os(macOS)
     /// Guest links being asked about as sheets, so a later poll can take one
     /// down when another client handled it (its id in `guestLinksDone`).
@@ -1225,6 +1231,47 @@ final class RemoteHostController {
         }
     }
 
+    /// A pending prompt's answer, followed to the host's reply (`send`
+    /// drops it). Hidden here meanwhile. The host took it, or says it's no
+    /// longer pending (404: answered elsewhere, timed out): it stays hidden.
+    /// Anything else -- no answer, an error -- shows it again at once, to
+    /// answer again: hidden for good, the host would time out to its
+    /// fallback with this mirror unable to answer (Finding CWE-252, "Failed
+    /// consent POST permanently hides a pending prompt on the mirror").
+    private func postPromptAnswer(_ id: String, choice: Int) {
+        let host = self.host
+        let path = "/prompts/\(ControlClient.encodeSegment(id))/answer"
+        promptRetries.remove(id)
+        let token = beginOutgoing()
+        pollQueue.async { [weak self] in
+            let status = (try? RemoteTransport.client(for: host).request("POST", path, body: ["choice": choice]))?.status
+            FatClientLog.log("prompt answer \(id) status=\(status ?? -1)")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.endOutgoing(token)
+                if !Self.promptAnswerSettled(status: status) {
+                    if let u = UUID(uuidString: id) { self.answeredPromptIDs.remove(u) }
+                    self.promptRetries.insert(id)
+#if os(macOS)
+                    self.promptedIDs.remove(id)
+#endif
+                    self.applyPendingPrompts(self.lastPendingPrompts)
+                }
+                self.pollOnce()
+            }
+        }
+    }
+
+    /// The host has a prompt's answer, or the prompt is no longer pending.
+    nonisolated static func promptAnswerSettled(status: Int?) -> Bool {
+        guard let status else { return false }
+        return (200..<300).contains(status) || status == 404
+    }
+
+    nonisolated static func promptRetryNotice(_ hostName: String) -> String {
+        String(format: NSLocalizedString("Your answer didn't reach %@. Choose again.", comment: "fat client prompt"), hostName)
+    }
+
     /// Fire an arbitrary control-plane request off-main (ssh blocks), then poll.
     private func send(_ method: String, _ path: String, body: [String: Any]? = nil,
                       then refresh: Bool = true) {
@@ -1322,7 +1369,8 @@ final class RemoteHostController {
         applyRooms(snapshot["agentRooms"] as? [[String: Any]])
         applyInstructionPresets(snapshot["instructionPresets"] as? [[String: Any]])
         applyDelegations(snapshot["delegations"] as? [[String: Any]])
-        applyPendingPrompts((snapshot["pendingPrompts"] as? [[String: Any]]) ?? [])
+        lastPendingPrompts = (snapshot["pendingPrompts"] as? [[String: Any]]) ?? []
+        applyPendingPrompts(lastPendingPrompts)
         applySubscriptions((snapshot["subscriptions"] as? [String: Any]) ?? [:])
         applyPendingRegistration(snapshot["pendingRegistration"] as? [String: Any])
         applyGuestLinks(snapshot["guestLinks"] as? [[String: Any]],
@@ -1720,8 +1768,10 @@ final class RemoteHostController {
     private func inboxPromptsFrom(_ prompts: [[String: Any]]) -> [DecisionConsent] {
         let seen = Dictionary(inboxPrompts.map { ($0.id, $0.askedAt) }, uniquingKeysWith: { a, _ in a })
         answeredPromptIDs.formIntersection(prompts.compactMap { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) })
+        promptRetries.formIntersection(prompts.compactMap { $0["id"] as? String })
         return prompts.compactMap { p -> DecisionConsent? in
             guard var c = Self.inboxConsent(p), !answeredPromptIDs.contains(c.id) else { return nil }
+            if promptRetries.contains(c.id.uuidString) { c.message = Self.promptRetryNotice(host.name) + "\n\n" + c.message }
             if p["askedAt"] == nil, let t = seen[c.id] { c.askedAt = t }
             return c
         }
@@ -1736,10 +1786,11 @@ final class RemoteHostController {
             // drops it, or the next poll showed it again.
             guard let id = p["id"] as? String,
                   !(UUID(uuidString: id).map { answeredPromptIDs.contains($0) } ?? false) else { return nil }
+            let message = p["message"] as? String ?? ""
             return DecisionPrompt(
                 id: id,
                 title: p["title"] as? String ?? "Bromure — \(host.name)",
-                message: p["message"] as? String ?? "",
+                message: promptRetries.contains(id) ? Self.promptRetryNotice(host.name) + "\n\n" + message : message,
                 buttons: (p["buttons"] as? [String]) ?? ["OK"])
         }
         if decisionPrompts != parsed { decisionPrompts = parsed }
@@ -1753,8 +1804,7 @@ final class RemoteHostController {
             inboxPrompts.removeAll { $0.id == u }
         }
         decisionPrompts.removeAll { $0.id == id }
-        send("POST", "/prompts/\(ControlClient.encodeSegment(id))/answer",
-             body: ["choice": choice])
+        postPromptAnswer(id, choice: choice)
     }
 
     /// Answer a pending prompt from the inbox: its alert goes with it.
@@ -1777,7 +1827,7 @@ final class RemoteHostController {
         if let open = openPrompts.removeValue(forKey: key) {
             open.window.endSheet(open.alert.window, returnCode: .abort)
         }
-        send("POST", "/prompts/\(ControlClient.encodeSegment(key))/answer", body: ["choice": choice])
+        postPromptAnswer(key, choice: choice)
         return true
     }
 
@@ -1805,7 +1855,8 @@ final class RemoteHostController {
             promptedIDs.insert(id)
             let alert = NSAlert()
             alert.messageText = p["title"] as? String ?? "Bromure — \(host.name)"
-            alert.informativeText = p["message"] as? String ?? ""
+            let message = p["message"] as? String ?? ""
+            alert.informativeText = promptRetries.contains(id) ? Self.promptRetryNotice(host.name) + "\n\n" + message : message
             let buttons = (p["buttons"] as? [String]) ?? ["OK"]
             for b in buttons { alert.addButton(withTitle: b) }
             // Destructive-looking prompts shouldn't confirm on a stray Return.
@@ -1827,8 +1878,7 @@ final class RemoteHostController {
                     self.inboxPrompts.removeAll { $0.id == u }
                 }
                 let choice = resp.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-                self.send("POST", "/prompts/\(ControlClient.encodeSegment(id))/answer",
-                          body: ["choice": max(0, min(choice, buttons.count - 1))])
+                self.postPromptAnswer(id, choice: max(0, min(choice, buttons.count - 1)))
             }
         }
     }

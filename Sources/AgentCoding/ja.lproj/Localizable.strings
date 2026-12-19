@@ -4613,3 +4613,6 @@
 /* Shared folders: read-only */
 "%@ (read-only)" = "%@（読み取り専用）";
 "The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "ワークスペースはこのフォルダを読み取れますが、変更はできません。ハイパーバイザーで強制されるため、VM 内のどのプロセスも書き込めません。次回の起動から有効になります。";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "回答が %@ に届きませんでした。もう一度選んでください。";
