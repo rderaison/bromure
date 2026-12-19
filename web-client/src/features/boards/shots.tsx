@@ -54,7 +54,7 @@ function fixture(): RemoteState {
     const f = { id: id(), title, severity, category, cwe, file, line, repo: w.repo, profileID: w.profileID, watchID: w.id, runIDs: [r.id], commit: '9f2c1ab4e0',
       summary: o.summary ?? 'The value flows from the request into the sink without validation.', seenCount: o.seen ?? 1, status: o.status ?? 'new',
       firstSeenAt: iso(o.age + (o.seen ?? 1) * 30), lastSeenAt: iso(o.age), taskID: o.taskID };
-    findings.push(f); return f;
+    findings.unshift(f); return f; // FindingStore.ingest inserts at the front
   };
   add('SQL injection in order search', 'critical', 'security', 'CWE-89', 'src/orders/search.ts', 48, store, commitRun, { seen: 3, age: 2.6,
     summary: "`GET /api/orders?q=` builds its `WHERE` clause by concatenating `q` into the query string. Any authenticated customer can read **every** order, including other customers' addresses, and the same injection point allows `UNION` reads of the `users` table." });
@@ -103,8 +103,17 @@ const CHOICES: Choices = {
 export function BoardShot({ name }: { name: string }) {
   const st = fixture() as any;
   const findings = st.automations.findings as any[];
+  // The Mac renders into a titled, full-size-content window: its content
+  // sits under a 32 pt titlebar inset (the backdrop runs under it), and a
+  // sheet is drawn flat at the window's origin, on the window color.
+  const isSheet = /^(hub-task-editor|hub-assign|task-answer|task-editor-files)$/.test(name);
+  const frame = isSheet
+    ? `body{background:var(--shot-window)}:root{--shot-window:#fff}:root[data-theme="dark"]{--shot-window:#1e1e1e}
+       .sheet-backdrop{background:transparent;justify-content:flex-start}
+       .sheet{margin-top:32px;max-height:none;border-radius:0;box-shadow:none;background:var(--shot-window)}`
+    : `.bd-board>.bd-header-wrap{margin-top:32px}`;
   const wrap = (host: RemoteHost, child: React.ReactNode) => (
-    <MenuHost><HostCtxProvider host={host}><WindowHost><div style={{ position: 'fixed', inset: 0, display: 'flex' }}>{child}</div></WindowHost></HostCtxProvider></MenuHost>
+    <MenuHost><HostCtxProvider host={host}><WindowHost><style>{frame}</style><div style={{ position: 'fixed', inset: 0, display: 'flex' }}>{child}</div></WindowHost></HostCtxProvider></MenuHost>
   );
   if (name === 'hub-task-editor' || name === 'hub-assign' || name === 'task-answer' || name === 'task-editor-files') {
     const host = fakeHost(st);

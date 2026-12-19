@@ -3,6 +3,8 @@
 // PipelineBand, HubFindingsTab + HubFindingsFlow, FindingsList,
 // FindingDetailPanel). Same sections, same charts, same verbs.
 
+import { useMonoTrack } from './mono';
+import { WrenchScrewdriverGlyph, ChevronDownGlyph, RingGlyph } from './glyphs';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
 import { seg } from '../../core/remote/host';
@@ -192,8 +194,8 @@ function FixButton({ f, fa }: { f: any; fa: FindingActions }) {
   return (
     <span className="bx-cr-fixcell">
       <span className="bx-cr-split" onClick={e => e.stopPropagation()}>
-        <button onClick={() => fa.fix(f.id)}><SF name="wrench.and.screwdriver" size={12} />Fix</button>
-        <button className="chev" onClick={e => fa.fixMenu(e, f)}><SF name="chevron.down" size={9} weight={600} /></button>
+        <button onClick={() => fa.fix(f.id)}><WrenchScrewdriverGlyph />Fix</button>
+        <button className="chev" onClick={e => fa.fixMenu(e, f)}><ChevronDownGlyph /></button>
       </span>
     </span>
   );
@@ -574,18 +576,20 @@ export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter,
   };
   const allState = tickAllState(checked, ids);
   const tickedRows = rows.filter(r => checked.has(r.id));
+  const rootRef = useRef<HTMLDivElement>(null);
+  useMonoTrack(rootRef);
   return (
-    <div className="bx-cr-findings">
+    <div className="bx-cr-findings" ref={rootRef}>
       <FindingsFlow findings={repo ? all.filter(f => f.repo === repo) : all} />
       <div className="bx-cr-filters">
         <SearchField value={q.search} onChange={v => setQ({ search: v })} placeholder="Search findings" style={{ flex: 1 }} />
         <span className="bx-cr-flabel">Status</span>
-        <PopUp value={q.status} onChange={v => setQ({ status: v })} options={[{ value: 'open', label: 'Open' }, { value: 'all', label: 'All' }, { value: '-', label: '', divider: true }, ...STATUSES.map(s => ({ value: s as string, label: statusName(s) }))]} />
+        <FilterPopUp value={q.status} onChange={v => setQ({ status: v })} options={[{ value: 'open', label: 'Open' }, { value: 'all', label: 'All' }, { value: '-', label: '', divider: true }, ...STATUSES.map(s => ({ value: s as string, label: statusName(s) }))]} />
         <span className="bx-cr-flabel">Severity</span>
-        <PopUp value={q.severity} onChange={v => setQ({ severity: v })} options={[{ value: '', label: 'Any severity' }, ...SEVERITIES.map(s => ({ value: s as string, label: sevName(s) }))]} />
+        <FilterPopUp value={q.severity} onChange={v => setQ({ severity: v })} options={[{ value: '', label: 'Any severity' }, ...SEVERITIES.map(s => ({ value: s as string, label: sevName(s) }))]} />
         {repos.length > 1 && <><span className="bx-cr-flabel">Repository</span>
-          <PopUp value={repo ?? ''} onChange={v => setRepoFilter(v || null)} options={[{ value: '', label: 'All repositories' }, ...repos.map(r => ({ value: r, label: r }))]} /></>}
-        <span className="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>{rows.length} finding{rows.length === 1 ? '' : 's'}</span>
+          <FilterPopUp value={repo ?? ''} onChange={v => setRepoFilter(v || null)} options={[{ value: '', label: 'All repositories' }, ...repos.map(r => ({ value: r, label: r }))]} /></>}
+        <span className="bx-cr-count">{rows.length} finding(s)</span>
       </div>
       <div className="bx-cr-split-pane">
         <div className="bx-cr-table" tabIndex={0} onKeyDown={e => { if (e.key === 'ArrowDown') { e.preventDefault(); move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); } }}>
@@ -648,9 +652,20 @@ export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter,
   );
 }
 
+/** The filter bar's pop-ups: as wide as their widest item, as a
+ *  `.fixedSize()` NSPopUpButton is (hidden copies of every label size it). */
+function FilterPopUp({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: { value: string; label: string; divider?: boolean }[] }) {
+  return (
+    <span className="bx-cr-pop">
+      <PopUp value={value} onChange={onChange} options={options} />
+      {options.filter(o => !o.divider).map(o => <span key={o.value} className="bx-cr-pop-ghost" aria-hidden>{o.label}</span>)}
+    </span>
+  );
+}
+
 /** `circle` / `checkmark.circle.fill` / `minus.circle.fill` at 14 pt, filled as the SF Symbols are. */
 function TickGlyph({ state }: { state: 'off' | 'on' | 'some' }) {
-  if (state === 'off') return <SF name="circle" size={14} />;
+  if (state === 'off') return <RingGlyph />;
   return <span className="bx-cr-disc"><SF name={state === 'on' ? 'checkmark' : 'minus'} size={9} weight={700} /></span>;
 }
 

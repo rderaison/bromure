@@ -336,7 +336,8 @@ export const dateTimeLong = (d: string | Date) => { const x = new Date(d); retur
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]];
 function relParts(d: string | Date) {
   const s = (new Date(d).getTime() - Date.now()) / 1000;
-  for (const [u, n] of UNITS) if (Math.abs(s) >= n || u === 'second') return { v: Math.trunc(s / n), u };
+  // Foundation's .relative rounds to the nearest unit ("2.6 hours ago" → "3 hours ago").
+  for (const [u, n] of UNITS) if (Math.abs(s) >= n || u === 'second') return { v: Math.round(s / n) || 0, u };
   return { v: 0, u: 'second' as Intl.RelativeTimeFormatUnit };
 }
 const rtfNamed = new Intl.RelativeTimeFormat('en-US', { numeric: 'auto' });

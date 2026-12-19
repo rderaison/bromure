@@ -28,13 +28,17 @@
 .bd-header-wrap.bx-ah { padding: 10px 12px 4px; }
 .bd-header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: 20px; min-height: 48px; }
 .bx-ah-glass { border-radius: 20px; }
-.bx-ah-header { gap: 14px; }
+.bx-ah-header { gap: 14px; min-height: 0; }
+/* Dark: the Mac's GlassCapsule falls back to .thinMaterial + a 1 pt
+   primary-7% stroke (light uses Liquid Glass). */
+:root[data-theme="dark"] .bx-ah-glass { background: rgba(42,42,42,.45); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 7%, transparent); }
 .bd-title { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .bd-header-pills { display: inline-flex; gap: 6px; }
 .bd-primary {
   display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 6px; border: none;
   background: var(--accent); color: #fff; font-size: 13px; font-weight: 500; white-space: nowrap; flex-shrink: 0;
 }
+.bd-primary > svg:first-child { margin: 0 3px 0 1.5px; } /* SF plus's bearings: Label's 8.5 pt to the title */
 .bd-primary:active:not(:disabled) { filter: brightness(0.92); }
 .bd-primary:disabled { opacity: 0.45; }
 .bd-menu-btn {
@@ -283,13 +287,25 @@
 .bx-md a { color: var(--link); }
 
 /* ── Automations hub ──────────────────────────────────────────────────── */
-.bx-ah-tabs { display: inline-flex; align-items: center; padding: 2px; border-radius: 999px; background: var(--fill-tertiary); flex-shrink: 0; }
+.bx-ah-tabs { display: inline-flex; align-items: center; padding: 2px; border-radius: 999px; background: color-mix(in srgb, var(--label) 7%, transparent); flex-shrink: 0; }
 .bx-ah-tab { border: none; background: transparent; padding: 4px 12px; border-radius: 999px; font-size: 12.5px; color: var(--label-secondary); white-space: nowrap; }
 .bx-ah-tab.on { color: var(--label); font-weight: 600; background: var(--control-bg); box-shadow: 0 0.5px 1.5px rgba(0,0,0,.12); }
-:root[data-theme="dark"] .bx-ah-tab.on { background: color-mix(in srgb, #fff 18%, transparent); }
+:root[data-theme="dark"] .bx-ah-tab.on { background: color-mix(in srgb, var(--control-bg) 90%, transparent); }
 .bx-ah-tab-sep { width: 1px; height: 14px; background: var(--fill); }
-.bx-ah-secbar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-top: 0.5px solid color-mix(in srgb, var(--separator) 50%, transparent); margin: 0 12px; }
-.bx-ah-secbar .segmented button { height: 18px; font-size: 11px; }
+.bx-ah-secbar { position: relative; display: flex; align-items: center; gap: 12px; padding: 8px 16px; }
+/* Divider().opacity(0.5).padding(.horizontal, 12) */
+.bx-ah-secbar .bx-ah-sbtn { display: inline-flex; align-items: center; height: 20px; padding: 0 11px; gap: 4px; border: none; border-radius: 6px;
+  font-size: 11px; color: var(--label); white-space: nowrap; flex-shrink: 0; background: color-mix(in srgb, var(--label) 8%, transparent); }
+.bx-ah-secbar .bx-ah-sbtn.bordered { gap: 9.5px; background: var(--control-bg); box-shadow: 0 0 0 0.5px rgba(0,0,0,.08), 0 0.5px 1px rgba(0,0,0,.12); }
+:root[data-theme="dark"] .bx-ah-secbar .bx-ah-sbtn.bordered { background: color-mix(in srgb, #fff 11.5%, transparent); box-shadow: none; }
+.bx-ah-secbar .bx-ah-sbtn.pulldown { padding-right: 9px; gap: 3px; }
+.bx-ah-secbar .bx-ah-sbtn.pulldown .bx-ah-sbtn-label { margin-right: 13px; }
+.bx-ah-secbar::before { content: ''; position: absolute; top: 0; left: 12px; right: 12px; height: 1px; background: color-mix(in srgb, var(--separator) 50%, transparent); }
+/* Picker(.segmented).controlSize(.small).fixedSize(): a 20 pt rounded
+   rect, equal segments sized to the widest, the selection a darker fill. */
+.bx-ah-secbar .segmented { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 0; border-radius: 6px; background: color-mix(in srgb, var(--label) 7.5%, transparent); }
+.bx-ah-secbar .segmented button { height: 20px; padding: 0 10px; border-radius: 6px; font-size: 11px; }
+.bx-ah-secbar .segmented button.on, :root[data-theme="dark"] .bx-ah-secbar .segmented button.on { background: color-mix(in srgb, var(--label) 18%, transparent); box-shadow: none; }
 .bx-ah-flash { display: flex; align-items: center; gap: 8px; margin: 4px 12px 0; padding: 8px 16px; border-radius: 12px; font-size: 12px; background: color-mix(in srgb, var(--green) 10%, transparent); }
 .bx-ah-flash.error { background: color-mix(in srgb, var(--orange) 10%, transparent); }
 .bx-ah-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -369,7 +385,7 @@
 .bx-cr-arow.scan { padding-top: 7px; padding-bottom: 7px; }
 .bx-cr-arow:hover { background: color-mix(in srgb, var(--label) 5%, transparent); }
 .bx-cr-title { font-size: 12.5px; font-weight: 500; }
-.bx-cr-loc { font-size: 11px; font-family: var(--font-mono); color: var(--label-secondary); }
+.bx-cr-loc { font-size: 11px; font-family: var(--font-mono); letter-spacing: var(--bx-mono-track, 0); color: var(--label-secondary); }
 .bx-cr-when { font-size: 11px; color: var(--label-tertiary); text-align: right; white-space: nowrap; flex-shrink: 0; }
 .bx-cr-sev { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 5px; white-space: nowrap; color: var(--sev); background: color-mix(in srgb, var(--sev) 18%, transparent); }
 .bx-cr-sev.compact { font-size: 10px; padding: 2px 5px; }
@@ -377,11 +393,14 @@
 .bx-cr-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; white-space: nowrap; background: color-mix(in srgb, var(--label) 6%, transparent); }
 .bx-cr-pill .dot, .bx-cr-statusbtn .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
 .bx-cr-fixcell { width: 78px; flex-shrink: 0; display: flex; justify-content: flex-end; }
-.bx-cr-split { display: inline-flex; height: 20px; border-radius: 5px; overflow: hidden; background: var(--control-bg); box-shadow: 0 0 0 0.5px rgba(0,0,0,.12), 0 0.5px 1px rgba(0,0,0,.1); }
-.bx-cr-split button { border: none; background: transparent; color: var(--label); display: inline-flex; align-items: center; gap: 5px; padding: 0 7px; font-size: var(--fs-subheadline); }
+/* Menu(primaryAction:).menuStyle(.button).controlSize(.small): one 20 pt
+   rounded rect, a thin divider before the indicator. */
+.bx-cr-split { display: inline-flex; height: 20px; border-radius: 6px; overflow: hidden; background: color-mix(in srgb, var(--label) 8%, transparent); }
+.bx-cr-split button { border: none; background: transparent; color: var(--label); display: inline-flex; align-items: center; gap: 10.5px; padding: 0 9.5px 0 4px; font-size: 11px; }
 .bx-cr-split button:hover { background: color-mix(in srgb, var(--label) 6%, transparent); }
-.bx-cr-split .chev { padding: 0 5px; border-left: 0.5px solid var(--separator); }
-.bx-cr-more { border: none; background: transparent; width: 22px; height: 20px; display: grid; place-items: center; color: var(--label); border-radius: 5px; flex-shrink: 0; }
+.bx-cr-split .chev { position: relative; width: 20px; padding: 0; justify-content: center; }
+.bx-cr-split .chev::before { content: ''; position: absolute; left: 0; top: 4px; bottom: 4px; width: 1px; background: color-mix(in srgb, var(--label) 17%, transparent); }
+.bx-cr-more { border: none; background: transparent; width: 20px; height: 20px; display: grid; place-items: center; color: var(--label); border-radius: 5px; flex-shrink: 0; }
 .bx-cr-more:hover { background: color-mix(in srgb, var(--label) 7%, transparent); }
 .bx-cr-findings { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .bx-cr-flow { height: 150px; flex-shrink: 0; margin: 12px 16px 0; }
@@ -389,11 +408,21 @@
 .bx-cr-flow-label { font-size: 11px; font-weight: 500; fill: var(--label); }
 .bx-cr-flow-label .n { font-weight: 400; fill: var(--label-secondary); }
 .bx-cr-flow-empty { font-size: 12px; fill: var(--label-secondary); }
-.bx-cr-filters { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 0.5px solid var(--separator); }
-.bx-cr-flabel { font-size: 12px; white-space: nowrap; }
+.bx-cr-filters { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--separator); }
+.bx-cr-filters .search { height: 26px; gap: 4px; padding: 0 7px; border-radius: 7px; background: color-mix(in srgb, var(--label) 5%, transparent); }
+.bx-cr-filters .search > svg { width: 16px; height: 16px; }
+.bx-cr-flabel { font-size: 13px; letter-spacing: 0.2px; white-space: nowrap; } /* CoreText sets these ~1 pt wider */
+/* A bordered NSPopUpButton under .fixedSize(): as wide as its widest item. */
+.bx-cr-pop { display: inline-grid; flex-shrink: 0; }
+.bx-cr-pop > * { grid-area: 1 / 1; }
+.bx-cr-pop > .popup { height: 24px; padding: 0 3.25px 0 10px; border-radius: 6px; background: color-mix(in srgb, var(--label) 7%, transparent); justify-content: space-between; }
+.bx-cr-pop > .popup .popup-chev { width: 18px; height: 18px; background: transparent; }
+.bx-cr-pop > .popup .popup-chev > svg { width: 16px; height: 16px; stroke-width: 1.6px; }
+.bx-cr-pop-ghost { visibility: hidden; height: 0; overflow: hidden; padding: 0 35.5px 0 10px; font-size: var(--fs-body); white-space: nowrap; }
+.bx-cr-count { margin-left: 18px; /* Spacer()'s 8 pt minimum, between two 10 pt gaps */ font-size: 11px; white-space: nowrap; color: var(--label-secondary); }
 .bx-cr-split-pane { flex: 1; min-height: 0; display: flex; }
 .bx-cr-table { flex: 1; min-width: 0; display: flex; flex-direction: column; outline: none; }
-.bx-cr-thead { display: flex; align-items: center; gap: 12px; padding: 8px 22px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; color: var(--label-secondary); border-bottom: 0.5px solid var(--separator); }
+.bx-cr-thead { display: flex; align-items: center; gap: 12px; padding: 9px 22px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; color: var(--label-secondary); border-bottom: 1px solid var(--separator); }
 .bx-cr-tbody { flex: 1; overflow: auto; padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; }
 /* FindingListRow: a card with the severity stripe down its leading edge. */
 .bx-cr-trow { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 10px 9px 14px; border-radius: 10px; cursor: default; flex-shrink: 0;

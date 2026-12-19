@@ -2,6 +2,7 @@
 // container, card chrome, workspace chip, status pill, the board backdrop,
 // and a confirmation dialog in the macOS alert's shape.
 
+import { PlusGlyph } from './glyphs';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SF } from '../../ui/icons';
@@ -107,7 +108,7 @@ export function MiniSpinner({ size = 10 }: { size?: number }) {
 export function PrimaryButton({ icon, children, onClick, title, disabled }: { icon?: string; children?: React.ReactNode; onClick?: () => void; title?: string; disabled?: boolean }) {
   return (
     <button className="bd-primary" onClick={onClick} title={title} disabled={disabled}>
-      {icon && <SF name={icon} size={13} weight={500} />}{children}
+      {icon === 'plus' ? <PlusGlyph size={10.6} /> : icon && <SF name={icon} size={13} weight={500} />}{children}
     </button>
   );
 }
