@@ -4643,3 +4643,7 @@
 
 /* question batch, inbox: a question answered in words */
 "Type something else…" = "Type something else…";
+
+/* Shared folders: read-only */
+"%@ (read-only)" = "%@ (read-only)";
+"The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start.";

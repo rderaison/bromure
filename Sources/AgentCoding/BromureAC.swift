@@ -7443,6 +7443,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             "closeAction": p.closeAction.rawValue,
             "bootAtStartup": p.bootAtStartup,
             "folderPaths": p.folderPaths,
+            "readOnlyFolderPaths": p.folderPaths.filter(p.isFolderReadOnly),
             "mcpServers": p.mcpServers.map { $0.name },
             "sshKeySet": (p.sshPublicKey?.isEmpty == false),
             "importedSSHKeys": p.importedSSHKeys.count,
@@ -11970,7 +11971,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // runs on cold boot, not on resume. So changing folderPaths while
         // a saved state exists either crashes the restore or silently
         // ignores the new config. Warn the user and invalidate.
-        if let original = editing, original.folderPaths != profile.folderPaths {
+        if let original = editing, original.folderShareSignature != profile.folderShareSignature {
             let stateURL = store.profileDirectory(for: profile)
                 .appendingPathComponent("vm.state")
             if FileManager.default.fileExists(atPath: stateURL.path) {
@@ -12590,7 +12591,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             || old.bridgedInterfaceID != new.bridgedInterfaceID {
             changes.append(.networking)
         }
-        if old.folderPaths != new.folderPaths { changes.append(.sharedFolders) }
+        if old.folderShareSignature != new.folderShareSignature { changes.append(.sharedFolders) }
         if old.effectiveStrictSandbox != new.effectiveStrictSandbox { changes.append(.strictSandbox) }
         if old.effectiveKernelSentry != new.effectiveKernelSentry
             || OpenShellSandboxSpec.sectionsFingerprint(yaml: old.networkPolicy)

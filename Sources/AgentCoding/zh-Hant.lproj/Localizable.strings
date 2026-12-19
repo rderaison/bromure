@@ -4612,3 +4612,7 @@
 
 /* question batch, inbox: a question answered in words */
 "Type something else…" = "輸入其他內容…";
+
+/* Shared folders: read-only */
+"%@ (read-only)" = "%@（唯讀）";
+"The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "工作區可以讀取此資料夾，但不能變更它——由虛擬機器監控程式強制執行，VM 中的任何程式都無法寫入。下次啟動時生效。";

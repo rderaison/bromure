@@ -1590,6 +1590,32 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// mounted at /home/ubuntu/<basename>. Empty → no folder mounts.
     /// Capped at 8 by the base image's fstab pre-allocation.
     public var folderPaths: [String]
+    /// The folders of `folderPaths` the VM may only read. Their virtiofs
+    /// share is read-only in the hypervisor (`VZSharedDirectory(readOnly:)`):
+    /// no write reaches the Mac, whatever runs in the guest, root included.
+    public var readOnlyFolderPaths: [String] = []
+
+    /// What a boot attaches for the shared folders: each path, marked when
+    /// read-only. A change to it needs a cold boot (the shares are fixed in
+    /// the VM's configuration), like adding or removing a folder.
+    public var folderShareSignature: [String] {
+        folderPaths.map { isFolderReadOnly($0) ? "ro:" + $0 : $0 }
+    }
+
+    /// `path` (one of `folderPaths`) is shared read-only. Compared as the
+    /// same folder, not the same string (`/x/` is `/x`, a symlink is its
+    /// target, `/X` is `/x` as on the Mac's case-insensitive disks): an
+    /// entry spelled differently by the API must not quietly mount
+    /// read-write. Any doubt errs toward read-only.
+    public func isFolderReadOnly(_ path: String) -> Bool {
+        let key = Self.folderKey(path)
+        return readOnlyFolderPaths.contains { Self.folderKey($0) == key }
+    }
+
+    static func folderKey(_ path: String) -> String {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            .standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+    }
 
     /// Public half of the SSH key generated for this profile, for the user
     /// to paste into github.com/settings/keys. nil if the user opted out.
@@ -2654,6 +2680,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case ompProvider, ompBaseURL, ompModel
         case folderPath  // legacy: single folder, migrated to folderPaths
         case folderPaths
+        case readOnlyFolderPaths
         case createdAt, lastUsedAt, baseImageVersionAtClone, agentReach, color, comments
         case baseImageUpgradeDeclinedFor, baseImageUpgradeRemindAfter, baseImageUpgradeAcceptedFor
         case memoryGB, nativeTerminal, gitUserName, gitUserEmail, importedConfigFiles
@@ -2754,6 +2781,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         } else {
             folderPaths = []
         }
+        readOnlyFolderPaths = try c.decodeIfPresent([String].self, forKey: .readOnlyFolderPaths) ?? []
         sshPublicKey    = try c.decodeIfPresent(String.self, forKey: .sshPublicKey)
 
         createdAt       = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -2901,6 +2929,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         try c.encode(authMode, forKey: .authMode)
         try c.encodeIfPresent(apiKey, forKey: .apiKey)
         try c.encode(folderPaths, forKey: .folderPaths)
+        if !readOnlyFolderPaths.isEmpty { try c.encode(readOnlyFolderPaths, forKey: .readOnlyFolderPaths) }
         try c.encodeIfPresent(sshPublicKey, forKey: .sshPublicKey)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encodeIfPresent(lastUsedAt, forKey: .lastUsedAt)

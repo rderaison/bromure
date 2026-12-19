@@ -488,7 +488,9 @@ public final class SessionDisk {
     /// base-image version that was just cloned, for drift detection later.
     public private(set) var didCloneOnLastEnsure: Bool = false
 
-    public var sharedFolders: [SharedFolder] { Self.sharedFolders(profile.folderPaths) }
+    public var sharedFolders: [SharedFolder] {
+        Self.sharedFolders(profile.folderPaths, readOnly: Set(profile.readOnlyFolderPaths.map(Profile.folderKey)))
+    }
 
 
     // MARK: - EFI variable store
@@ -1090,7 +1092,7 @@ public final class SessionDisk {
         if !shares.isEmpty {
             s += "Mounted folders:\n"
             for share in shares {
-                s += "  ~/\(share.mountName) → \(share.url.path)\n"
+                s += "  ~/\(share.mountName) → \(share.url.path)\(share.readOnly ? " (read-only)" : "")\n"
             }
         }
         let usableCreds = profile.gitHTTPSCredentials.filter { $0.isUsable }

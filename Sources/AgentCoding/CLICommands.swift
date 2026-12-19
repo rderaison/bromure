@@ -722,7 +722,8 @@ struct ProfilesDescribe: ParsableCommand {
         row("last used", v["lastUsedAt"] as? String)
         if let folders = v["folderPaths"] as? [String], !folders.isEmpty {
             print("  shared folders:")
-            for f in folders { print("    - \(f)") }
+            let ro = Set(v["readOnlyFolderPaths"] as? [String] ?? [])
+            for f in folders { print("    - \(f)\(ro.contains(f) ? " (read-only)" : "")") }
         }
         if let mcp = v["mcpServers"] as? [String], !mcp.isEmpty {
             print("  mcp servers:")

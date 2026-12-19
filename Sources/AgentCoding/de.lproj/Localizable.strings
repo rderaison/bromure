@@ -4609,3 +4609,7 @@
 
 /* question batch, inbox: a question answered in words */
 "Type something else…" = "Etwas anderes eingeben…";
+
+/* Shared folders: read-only */
+"%@ (read-only)" = "%@ (schreibgeschützt)";
+"The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "Der Workspace kann diesen Ordner lesen, aber nicht ändern – vom Hypervisor erzwungen, sodass nichts in der VM darin schreiben kann. Gilt ab dem nächsten Start.";

@@ -1,0 +1,96 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+/// A shared Mac folder can be mounted read-only: its virtiofs share is
+/// read-only in the hypervisor, so nothing in the VM -- root, a remount --
+/// writes to the Mac.
+@Suite("Read-only shared folders")
+struct ReadOnlyFoldersTests {
+    private static func src(_ path: String) throws -> String {
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: top.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    @Test("the read-only set survives a save and reload; an older profile has none")
+    func codable() throws {
+        var p = Profile(name: "w", tool: .claude, authMode: .token)
+        p.folderPaths = ["/Users/me/src", "/Users/me/docs"]
+        p.readOnlyFolderPaths = ["/Users/me/docs"]
+        let back = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(p))
+        #expect(back.readOnlyFolderPaths == ["/Users/me/docs"])
+        // Not written when empty, and absent decodes to empty.
+        p.readOnlyFolderPaths = []
+        let json = try #require(String(data: JSONEncoder().encode(p), encoding: .utf8))
+        #expect(!json.contains("readOnlyFolderPaths"))
+        #expect(try JSONDecoder().decode(Profile.self, from: Data(json.utf8)).readOnlyFolderPaths.isEmpty)
+    }
+
+    @Test("each share carries its read-only flag; names are unchanged")
+    func shares() {
+        let shares = SessionDisk.sharedFolders(["/a/src", "/b/src", "/c/docs"], readOnly: ["/b/src"])
+        #expect(shares.map(\.mountName) == ["src", "src-2", "docs"])
+        #expect(shares.map(\.readOnly) == [false, true, false])
+        #expect(SessionDisk.sharedFolders(["/a/src"]).map(\.readOnly) == [false])
+    }
+
+    @Test("an entry spelled differently (a trailing slash, a dot segment) still marks its folder read-only")
+    func sameFolderOtherSpelling() {
+        var p = Profile(name: "w", tool: .claude, authMode: .token)
+        p.folderPaths = ["/Users/me/docs", "/Users/me/src/"]
+        p.readOnlyFolderPaths = ["/Users/me/docs/", "/Users/me/./src"]
+        #expect(p.isFolderReadOnly("/Users/me/docs"))
+        #expect(p.isFolderReadOnly("/Users/me/src/"))
+        #expect(p.folderShareSignature == ["ro:/Users/me/docs", "ro:/Users/me/src/"])
+        let disk = SessionDisk.sharedFolders(p.folderPaths, readOnly: Set(p.readOnlyFolderPaths.map(Profile.folderKey)))
+        #expect(disk.map(\.readOnly) == [true, true])
+        #expect(!p.isFolderReadOnly("/Users/me/docs2"))
+        // Another case, as the Mac's disks read it.
+        p.readOnlyFolderPaths = ["/users/ME/Docs"]
+        #expect(p.isFolderReadOnly("/Users/me/docs"))
+    }
+
+    @Test("an entry naming the folder through a symlink still marks it read-only")
+    func symlinkSpelling() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("ro-link-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        let real = dir.appendingPathComponent("real")
+        try fm.createDirectory(at: real, withIntermediateDirectories: true)
+        let link = dir.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: real)
+        var p = Profile(name: "w", tool: .claude, authMode: .token)
+        p.folderPaths = [real.path]
+        p.readOnlyFolderPaths = [link.path]
+        #expect(p.isFolderReadOnly(real.path))
+    }
+
+    @MainActor
+    @Test("turning read-only on or off needs a cold boot, like adding a folder")
+    func restartRequired() {
+        var a = Profile(name: "w", tool: .claude, authMode: .token)
+        a.folderPaths = ["/x", "/y"]
+        var b = a
+        #expect(a.folderShareSignature == b.folderShareSignature)
+        b.readOnlyFolderPaths = ["/y"]
+        #expect(a.folderShareSignature != b.folderShareSignature)
+        #expect(RemoteHostController.restartRequiringChanges(from: a, to: b))
+        // A stale entry for a folder no longer shared changes nothing.
+        var c = a
+        c.readOnlyFolderPaths = ["/gone"]
+        #expect(a.folderShareSignature == c.folderShareSignature)
+    }
+
+    @Test("the hypervisor share is read-only for a read-only folder; every folder-change check reads it")
+    func wiring() throws {
+        let vm = try Self.src("Sources/AgentCoding/UbuntuSandboxVM.swift")
+        #expect(vm.contains("directory: VZSharedDirectory(url: share.url, readOnly: share.readOnly)"))
+        #expect(!vm.contains("VZSharedDirectory(url: share.url, readOnly: false)"))
+        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        #expect(!ac.contains("original.folderPaths != profile.folderPaths"))
+        #expect(!ac.contains("existing.folderPaths != incoming.folderPaths"))
+        #expect(!ac.contains("old.folderPaths != new.folderPaths"))
+        let fc = try Self.src("Sources/AgentCoding/FatClientController.swift")
+        #expect(!fc.contains("old.folderPaths != new.folderPaths"))
+    }
+}
