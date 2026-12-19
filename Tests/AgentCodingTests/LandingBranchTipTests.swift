@@ -76,4 +76,55 @@ struct LandingBranchTipTests {
                                                         sourceDir: nil, tip: "$(touch /tmp/x)")
         #expect(!cmd.contains("touch"))
     }
+
+    /// Finding: "Deleted branch can verify a landing using the base commit
+    /// before task edits were committed". The check printed the tip before
+    /// looking at the checkout: a task at the target's commit with its edits
+    /// uncommitted recorded that base commit. The agent commits, deletes the
+    /// branch without the commit reaching the target, and the verify by
+    /// that tip -- already in the target -- said LANDED.
+    @Test("the finding: a dirty checkout records no tip and forgets the one kept; the deleted branch stays pending")
+    func dirtyCheckoutNoTip() throws {
+        let (dir, sh) = try repo()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let base = sh("git rev-parse main").trimmingCharacters(in: .whitespacesAndNewlines)
+        // The task's branch at the target's commit, its work uncommitted.
+        let wt = dir.appendingPathComponent("wt").path
+        _ = sh("git worktree add -q -b wt/y \(wt) main && echo work > \(wt)/w")
+        let check = sh(CodingTaskEngine.landingCheckCommand(root: dir.path, branch: "wt/y", target: "main",
+                                                            sourceDir: wt, mode: .merge))
+        #expect(CodingTaskEngine.parseLandingCheck(check) == .dirtySource)
+        #expect(CodingTaskEngine.parseTip(check) == nil)
+        #expect(CodingTaskEngine.tipObservation(check) == .stale)
+        // A poll while it's dirty forgets a tip kept from before, too.
+        let poll = sh(CodingTaskEngine.landingVerifyCommand(root: dir.path, branch: "wt/y", target: "main",
+                                                            sourceDir: wt, tip: base))
+        #expect(LandingVerification.parse(poll) == .pending)
+        #expect(CodingTaskEngine.tipObservation(poll) == .stale)
+        // The agent commits the work, then deletes checkout and branch
+        // without the commit reaching main: with no tip, pending.
+        _ = sh("git -C \(wt) add w && git -C \(wt) commit -qm work && git worktree remove --force \(wt) && git branch -q -D wt/y")
+        let after = sh(CodingTaskEngine.landingVerifyCommand(root: dir.path, branch: "wt/y", target: "main", sourceDir: wt))
+        #expect(LandingVerification.parse(after) == .pending)
+        // (By the base commit it would have read as landed -- the hole.)
+        let byBase = sh(CodingTaskEngine.landingVerifyCommand(root: dir.path, branch: "wt/y", target: "main",
+                                                              sourceDir: wt, tip: base))
+        #expect(LandingVerification.parse(byBase) == .landed)
+    }
+
+    @Test("a clean checkout still records the tip, from the check and the verify")
+    func cleanCheckoutRecordsTip() throws {
+        let (dir, sh) = try repo()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let wt = dir.appendingPathComponent("wt").path
+        _ = sh("git worktree add -q \(wt) wt/x")
+        let tip = sh("git rev-parse wt/x").trimmingCharacters(in: .whitespacesAndNewlines)
+        let verify = sh(CodingTaskEngine.landingVerifyCommand(root: dir.path, branch: "wt/x", target: "main", sourceDir: wt))
+        #expect(CodingTaskEngine.tipObservation(verify) == .commit(tip))
+        #expect(LandingVerification.parse(verify) == .pending)
+        let check = sh(CodingTaskEngine.landingCheckCommand(root: dir.path, branch: "wt/x", target: "main",
+                                                            sourceDir: wt, mode: .merge))
+        #expect(CodingTaskEngine.tipObservation(check) == .commit(tip))
+        #expect(CodingTaskEngine.parseLandingCheck(check) == .mergedNow)
+    }
 }
