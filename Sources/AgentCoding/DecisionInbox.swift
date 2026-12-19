@@ -185,7 +185,7 @@ struct DecisionConsent: Equatable {
     let id: UUID
     let profileID: UUID?
     let title: String
-    let message: String
+    var message: String
     let choices: [String]
     let denyIndex: Int?
     let deadline: Date?

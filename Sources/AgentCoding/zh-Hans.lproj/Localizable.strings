@@ -4616,3 +4616,6 @@
 
 /* picker answer too long */
 "An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again." = "文字回答最多 %@ 个字符；此回答有 %@ 个。请缩短后再发送。";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "你的回答未送达 %@。请重新选择。";

@@ -4616,3 +4616,6 @@
 
 /* picker answer too long */
 "An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again." = "文章での回答は最大 %@ 文字です。この回答は %@ 文字あります。短くしてから再送信してください。";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "回答が %@ に届きませんでした。もう一度選んでください。";

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   DecisionInboxModel, answerKeys, memoryStore, sender, type DecisionConsent, type DecisionInboxHost, type SessionBucket,
 } from '../src/features/inbox/model';
@@ -470,6 +470,42 @@ describe('session send follow-up', () => {
     expect(lost.t).toBe('unknown');
     const never = await followSessionSend('hi', async () => null);
     expect(never.t).toBe('unknown');
+  });
+});
+
+describe('remote inbox host: a consent answer that did not arrive', () => {
+  // Finding CWE-252, "Failed consent POST permanently hides a pending prompt
+  // on the mirror": answered from the inbox, the prompt was kept out until
+  // the host dropped it, whether or not the answer got there.
+  const prompt = { id: 'p1', title: 'Compromise', message: 'm', buttons: ['Shut down', 'Allow'] };
+  const fake = (request: () => Promise<any>) => {
+    const host: any = {
+      state: { agentSessions: [], workspaces: [], pendingPrompts: [prompt] }, target: { name: 'ark' },
+      onState: () => () => {}, request: vi.fn(request), refreshSoon: vi.fn(),
+    };
+    return { h: new RemoteInboxHost(host, { openChat() {}, openTask() {} }), host };
+  };
+  it('the finding: a failed POST brings it back to answer again', async () => {
+    const { h, host } = fake(async () => { throw Object.assign(new Error('bad gateway'), { status: 502 }); });
+    expect(h.answerConsent('p1', 0)).toBe(true);
+    expect(h.consents().map(c => c.id)).toEqual([]);
+    await flush();
+    expect(host.request).toHaveBeenCalledTimes(1);
+    expect(h.consents().map(c => c.id)).toEqual(['p1']);
+  });
+  it('taken, or gone from the server (404): it stays out', async () => {
+    for (const request of [async () => ({ ok: true }), async () => { throw Object.assign(new Error('gone'), { status: 404 }); }]) {
+      const { h } = fake(request);
+      expect(h.answerConsent('p1', 1)).toBe(true);
+      await flush();
+      expect(h.consents()).toEqual([]);
+    }
+  });
+  it('answered from the inbox right as the cards move: sent, not held off', async () => {
+    const { h, host } = fake(async () => ({ ok: true }));
+    expect(h.answerConsent('p1', 1)).toBe(true);
+    await flush();
+    expect(host.request).toHaveBeenCalledWith('POST', '/prompts/p1/answer', { choice: 1 });
   });
 });
 

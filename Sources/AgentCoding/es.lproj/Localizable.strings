@@ -4618,3 +4618,6 @@
 
 /* picker answer too long */
 "An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again." = "Una respuesta escrita puede tener como máximo %@ caracteres; esta tiene %@. Acórtala y vuelve a enviarla.";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "Tu respuesta no llegó a %@. Vuelve a elegir.";
