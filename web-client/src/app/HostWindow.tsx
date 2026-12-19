@@ -20,6 +20,7 @@ import { NewSessionHost } from '../features/newsession';
 import { BoardsEventBridge } from '../features/boards';
 import { IntegrationBridge } from './IntegrationBridge';
 import { FilePane, MachinesEventBridge } from '../features/machines';
+import { GuestLinksHost } from '../features/guestlinks/GuestLinks';
 import './hostWindow.css';
 
 export function HostWindow({ host }: { host: RemoteHost }) {
@@ -70,6 +71,7 @@ function HostWindowBody() {
       <BoardsEventBridge />
       <IntegrationBridge />
       <MachinesEventBridge />
+      <GuestLinksHost host={host} />
       <GlobalShortcuts /><PaletteHost /><NewSessionHost />
       {(host.status === 'reconnecting' || host.status === 'connecting' || host.status === 'failed') && <ReconnectingVeil />}
     </div>

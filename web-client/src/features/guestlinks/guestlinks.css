@@ -1,0 +1,9 @@
+/* "Open a Page from the Workspace?" — NSAlert (warning) as a sheet, the
+   same compact layout as the sidebar's alerts. */
+.gl-backdrop { z-index: 7000; }
+.gl-alert { padding: 20px 16px 16px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; }
+.gl-alert-icon { margin-bottom: 4px; }
+.gl-alert-title { font-size: 13px; line-height: 16px; font-weight: 700; color: var(--label); }
+.gl-alert-msg { font-size: 11px; color: var(--label); line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gl-alert-buttons { display: flex; flex-direction: column; gap: 6px; align-self: stretch; margin-top: 8px; }
+.gl-alert-buttons .btn { width: 100%; justify-content: center; }
