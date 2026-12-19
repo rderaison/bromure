@@ -1,0 +1,132 @@
+// Offscreen fixtures for the boards (`?shot=<name>`, builds with
+// VITE_BOARD_SHOTS=1 only): the same demo data as the macOS
+// AutomationHubPreview.swift, mounted with no host, so a web render can be
+// set beside `bromure-ac __shot-ui <name>`. Never in a release bundle.
+
+import React from 'react';
+import type { RemoteHost } from '../../core/remote/host';
+import type { RemoteState } from '../../core/remote/types';
+import { MenuHost } from '../../ui/kit';
+import { HostCtxProvider } from '../../app/hostContext';
+import { WindowHost } from '../../app/windows';
+import { AutomationHubView } from './AutomationHub';
+import { TaskBoardView } from './TaskBoard';
+import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet } from './TaskSheets';
+import type { CodingTask, Choices } from './model';
+
+const iso = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3600_000).toISOString().replace(/\.\d+Z$/, 'Z');
+let n = 0;
+const id = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
+
+function fakeHost(state: RemoteState): RemoteHost {
+  const base: any = { state, target: { id: 'shot', name: 'Shot' }, onState: () => () => {}, send: () => {}, refreshSoon: () => {},
+    // No attachments unless /state says so (the macOS preview's editor has none).
+    request: async (_m: string, p: string) => { if (/\/attachments/.test(p) && !(state as any).taskAttachments) throw new Error('unknown action'); return { ok: true }; } };
+  return new Proxy(base, { get: (o, k) => (k in o ? o[k] : () => {}) }) as RemoteHost;
+}
+
+function fixture(): RemoteState {
+  const ws1 = id(), ws2 = id();
+  const store = { id: id(), repo: 'acme/storefront', profileID: ws1, enabled: true, scans: ['fullScan', 'commits', 'pullRequests'], automationIDs: {} as Record<string, string> };
+  const pay = { id: id(), repo: 'acme/payments-api', profileID: ws2, enabled: true, scans: ['fullScan', 'pullRequests'], automationIDs: {} as Record<string, string> };
+  const autos: any[] = [];
+  const scanName: Record<string, string> = { fullScan: 'Full scan', commits: 'Commits', pullRequests: 'Pull requests' };
+  for (const scan of ['fullScan', 'commits', 'pullRequests']) for (const w of [store, pay]) {
+    if (!w.scans.includes(scan)) continue;
+    const a = { id: id(), name: `${w.repo.split('/')[1]} · ${scanName[scan]}`, profileID: w.profileID, enabled: true,
+      trigger: scan === 'fullScan' ? 'schedule' : scan === 'commits' ? 'githubCommit' : 'githubPullRequest', githubRepo: w.repo,
+      frequency: 'weekly', weekday: 2, hour: 3, minute: 0, intervalMinutes: 60, prompt: '', repoPath: '~', tool: 'claude', createdAt: iso(200) };
+    autos.push(a); w.automationIDs[scan] = a.id;
+  }
+  const nightly = { id: id(), name: 'Dependency digest', profileID: ws1, enabled: true, trigger: 'schedule', frequency: 'weekdays', hour: 8, minute: 0, intervalMinutes: 60, prompt: 'Summarize outdated deps', repoPath: '~', tool: 'claude', createdAt: iso(400) };
+  const review = { id: id(), name: 'Review new pull requests', profileID: ws1, enabled: true, trigger: 'githubPullRequest', githubRepo: 'acme/storefront', frequency: 'daily', hour: 0, minute: 0, intervalMinutes: 60, prompt: 'Review {{pr.title}} and leave notes', repoPath: '~/storefront', tool: 'claude', createdAt: iso(300) };
+  autos.push(nightly, review);
+  const run = (automationID: string, h: number, outcome: string, detail: string, extra: any = {}) => ({ id: id(), automationID, firedAt: iso(h), outcome, detail, ...extra });
+  const fullRun = run(store.automationIDs.fullScan, 26, 'launched', 'storefront-full-scan-260929-0300', { completedAt: iso(25) });
+  const commitRun = run(store.automationIDs.commits, 3, 'launched', 'Commit 9f2c1ab: Add CSV export to orders', { itemKey: 'commit:9f2c1ab', completedAt: iso(2.6) });
+  const prRun = run(pay.automationIDs.pullRequests, 1, 'launched', 'PR #412: Refund webhooks', { itemKey: 'pr:412', completedAt: iso(0.7) });
+  // The macOS preview's blocked run has no screenedDigest; this one has, so Run Anyway shows.
+  const blocked = run(pay.automationIDs.pullRequests, 5, 'blocked', 'PR #409 — PromptGuard flagged the text as prompt injection', { itemKey: 'pr:409', screenedDigest: 'abc' });
+  const digest = run(nightly.id, 10, 'launched', 'dependency-digest-260930-0800', { completedAt: iso(9.8) });
+  const runs = [digest, fullRun, blocked, commitRun, prRun];
+  const findings: any[] = [];
+  const add = (title: string, severity: string, category: string, cwe: string | null, file: string, line: number, w: typeof store, r: any, o: { seen?: number; age: number; status?: string; summary?: string; taskID?: string }) => {
+    const f = { id: id(), title, severity, category, cwe, file, line, repo: w.repo, profileID: w.profileID, watchID: w.id, runIDs: [r.id], commit: '9f2c1ab4e0',
+      summary: o.summary ?? 'The value flows from the request into the sink without validation.', seenCount: o.seen ?? 1, status: o.status ?? 'new',
+      firstSeenAt: iso(o.age + (o.seen ?? 1) * 30), lastSeenAt: iso(o.age), taskID: o.taskID };
+    findings.push(f); return f;
+  };
+  add('SQL injection in order search', 'critical', 'security', 'CWE-89', 'src/orders/search.ts', 48, store, commitRun, { seen: 3, age: 2.6,
+    summary: "`GET /api/orders?q=` builds its `WHERE` clause by concatenating `q` into the query string. Any authenticated customer can read **every** order, including other customers' addresses, and the same injection point allows `UNION` reads of the `users` table." });
+  const task = { id: id(), title: 'Fix: Stripe webhook signature not verified', details: '', stage: 'testing', profileID: ws2, repoPath: '~', tool: 'claude', comments: [], createdAt: iso(1) };
+  add('Stripe webhook signature not verified', 'high', 'security', 'CWE-345', 'src/payments/webhook.ts', 12, pay, prRun, { age: 0.7, status: 'inReview', taskID: task.id });
+  add('Open redirect after login', 'high', 'security', 'CWE-601', 'src/auth/callback.ts', 77, store, fullRun, { seen: 2, age: 25 });
+  add('Session cookie missing Secure flag', 'medium', 'security', 'CWE-614', 'src/server/session.ts', 20, store, fullRun, { age: 25, status: 'triaged' });
+  add('Race on inventory decrement allows overselling', 'medium', 'bug', null, 'src/inventory/reserve.ts', 131, store, fullRun, { age: 25, status: 'inProgress' });
+  add('Unbounded retry loop on refund failures', 'low', 'bug', null, 'src/payments/refund.ts', 64, pay, prRun, { age: 0.7 });
+  add('Hardcoded test API key in fixtures', 'low', 'security', 'CWE-798', 'test/fixtures/stripe.ts', 3, pay, prRun, { age: 30, status: 'dismissed' });
+  ['Path traversal in invoice download', 'XSS in product review body', 'JWT accepted with alg=none', 'Missing rate limit on password reset'].forEach((t, i) =>
+    add(t, i === 2 ? 'critical' : 'high', 'security', null, `src/legacy/${i}.ts`, 10 + i, store, fullRun, { age: 200 + i * 20, status: 'fixed' }));
+  add('Debug endpoint exposed in production', 'medium', 'security', 'CWE-489', 'src/routes/debug.ts', 5, store, fullRun, { age: 25, status: 'duplicate' });
+  const sess = (nickname: string, title: string, profileID: string) => ({ id: id(), nickname, title, profileID, tool: 'claude' });
+  return {
+    workspaces: [{ id: ws1, name: 'Platform', accentHex: '#3B82F6', tool: 'claude' }, { id: ws2, name: 'Payments', accentHex: '#10B981', tool: 'claude' }],
+    agentSessions: [sess('hotfixes', 'Checkout hotfixes', ws1), sess('refunds', 'Refund flow', ws2)],
+    agentRooms: [{ id: id(), name: 'payments' }],
+    automations: { automations: autos, runs, findings, watches: [store, pay], nextFires: {} },
+    tasks: { tasks: [task] },
+  } as any;
+}
+
+/** The coding board with every card state the catalogue's Task board
+ *  entries touch (web-only: no macOS offscreen render of the board). */
+function taskFixture(st: any): any {
+  const ws = st.workspaces[0].id, s0 = st.agentSessions[0];
+  const t = (title: string, stage: string, extra: any = {}) => ({ id: id(), title, details: '', stage, profileID: ws, repoPath: '~/storefront', tool: 'claude', comments: [], createdAt: iso(5), ...extra });
+  const tasks = [
+    t('Checkout button misaligned on Safari', 'backlog', { details: 'On Safari 19 the **Pay** button drops below the total.', attachments: [{ id: id(), name: 'safari.png', size: 120_000, isImage: true }, { id: id(), name: 'repro.md', size: 900, isImage: false }] }),
+    t('Rename the refund webhook', 'backlog', { interruptedAt: iso(1), interruptedFrom: '@refunds' }),
+    t('Fix the CSV export encoding', 'inProgress', { assignment: { kind: 'session', id: s0.id, label: '@hotfixes' }, delegationID: id(), startedAt: iso(2) }),
+    t('Add retries to the mailer', 'inProgress', { startedAt: iso(3), turnEndedAt: iso(0.5), branch: 'wt/mailer-retries', branchSlug: 'mailer-retries' }),
+    t('Bump the payment SDK', 'testing', { assignment: { kind: 'session', id: s0.id, label: '@hotfixes' }, delegationID: id(), branch: 'wt/sdk', worktreeDir: '/x', codeChanges: 3,
+      landing: { mode: 'merge', target: 'main', phase: 'needsYou', detail: '@hotfixes asks: the lockfile conflicts with main. Keep ours or regenerate it?' }, pendingQuestion: 'The lockfile conflicts with main. Keep ours or regenerate it?', pendingAskID: id() }),
+    t('Drop the legacy cart', 'done', { completion: { merged: { target: 'main', verified: true } }, checkoutRemoved: true, completedAt: iso(1) }),
+  ];
+  return { ...st, tasks: { tasks }, taskAttachments: true };
+}
+
+const CHOICES: Choices = {
+  sessions: [{ id: id(), label: '@api-refactor', workspace: 'Platform', busy: true }, { id: id(), label: '@hotfixes', workspace: 'Platform', busy: false }, { id: id(), label: '@refunds', workspace: 'Payments', busy: false }],
+  rooms: [{ id: id(), name: 'payments' }],
+};
+
+export function BoardShot({ name }: { name: string }) {
+  const st = fixture() as any;
+  const findings = st.automations.findings as any[];
+  const wrap = (host: RemoteHost, child: React.ReactNode) => (
+    <MenuHost><HostCtxProvider host={host}><WindowHost><div style={{ position: 'fixed', inset: 0, display: 'flex' }}>{child}</div></WindowHost></HostCtxProvider></MenuHost>
+  );
+  if (name === 'hub-task-editor' || name === 'hub-assign' || name === 'task-answer' || name === 'task-editor-files') {
+    const host = fakeHost(st);
+    const task: CodingTask = { id: id(), title: 'Checkout button misaligned on Safari', details: 'On Safari 19 the **Pay** button drops below the total.\n\n- Repro: iPhone width\n- Expected: inline',
+      stage: 'backlog', profileID: st.workspaces[0].id, repoPath: '~/storefront', tool: 'claude', comments: [], createdAt: iso(0), assignment: { kind: 'session', id: CHOICES.sessions[1].id, label: '@hotfixes' } } as any;
+    if (name === 'task-editor-files') (task as any).attachments = [{ id: id(), name: 'safari-19-checkout.png', size: 482_133, isImage: true }, { id: id(), name: 'repro-steps.md', size: 1_204, isImage: false }];
+    const sheet = name === 'hub-assign'
+      ? <AssignTaskSheet task={{ ...task, assignment: undefined }} choices={CHOICES} finishWithPR={false} setFinishWithPR={() => {}} onPick={() => {}} onCancel={() => {}} />
+      : name === 'task-answer'
+        ? <TaskAnswerSheet host={host} task={{ ...task, pendingQuestion: 'Keep the **old** layout on iPad, or apply the fix there too?', pendingAskID: 'a' }} onClose={() => {}} />
+        : <TaskEditorSheet host={host} st={{ ...st, taskAttachments: name === 'task-editor-files' }} task={task} isNew={name === 'hub-task-editor'} siblings={[]} choices={CHOICES}
+                           onSave={() => {}} onPlan={() => {}} onDelete={() => {}} onCancel={() => {}} />;
+    return wrap(host, sheet);
+  }
+  if (name === 'tasks') { const host = fakeHost(taskFixture(st)); return wrap(host, <TaskBoardView host={host} />); }
+  const host = fakeHost(st);
+  const sqli = findings.find(f => f.title.startsWith('SQL injection'))?.id;
+  // hub-findings-bulk: the macOS preview ticks three open findings.
+  const ticked = ['Race on inventory', 'Session cookie', 'Unbounded retry'].map(p => findings.find(f => f.title.startsWith(p))!.id);
+  return wrap(host, (
+    <AutomationHubView host={host} initialTab={name === 'hub-board' || name === 'hub-runs' ? 'runs' : 'security'}
+                       initialSecTab="findings" initialQuery={name === 'hub-findings' ? { selected: sqli } : undefined}
+                       initialChecked={name === 'hub-findings-bulk' ? ticked : undefined} />
+  ));
+}

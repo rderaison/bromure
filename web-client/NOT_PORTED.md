@@ -310,6 +310,15 @@ could not be carried over, or that works differently, and why.
   In Progress to start, Review → Done); no spring-loaded animation.
 - **Answer sheet attachments**: files dropped on the sheet go as base64 (11 MB
   cap, like the fat client); folders can't be packed from a browser drop.
+- **Task attachments** (task editor's Attached Files): "Attach Files…" opens the
+  browser's file picker (no NSOpenPanel "Attach" prompt); a dropped folder is
+  refused, as on the Mac. Images are recognised by MIME type or extension.
+- **Findings menus**: the kit menu has no submenus, so "Ask a Session to Fix
+  It ▸" and "Ask a Room's Switchboard ▸" are flattened into headed sections of
+  the same menu (same order of sessions: by name, Finder-style). The bulk bar's
+  material is a blurred translucent fill, not NSVisualEffectView.
+- **"Stopped without handing in"** uses Lucide's hand for SF `hand.raised.slash`
+  (no slashed hand in Lucide).
 - **Live run window**: the native run window embeds the run's live terminal;
   the web one offers "Open Session" (the tab on the main stage) while the run
   is live, then the transcript / outcome view.

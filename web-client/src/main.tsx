@@ -16,6 +16,9 @@ if (shot?.startsWith('inbox')) {
   import('./features/stage/chat/ChatShots').then(({ ChatShot }) => root.render(<ChatShot which={shot} />));
 } else if (shot === 'editor') {
   import('./features/editor/ShotFixture').then(({ ShotFixture }) => root.render(<ShotFixture />));
+} else if (shot && import.meta.env.VITE_BOARD_SHOTS) {
+  // Board fixtures, only in a VITE_BOARD_SHOTS=1 build.
+  import('./features/boards/shots').then(m => root.render(<m.BoardShot name={shot} />));
 } else {
   root.render(<App />);
 }

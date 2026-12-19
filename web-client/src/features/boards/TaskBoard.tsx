@@ -19,6 +19,7 @@ import {
   relShort, relNamed, dateTimeLong, workspaceOf, accentOf, backlogRank, NEW_AGENT, SWITCHBOARD, taskSession,
 } from './model';
 import { BoardBackdrop, KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
+import { attachmentsOf, handOverSteps } from './attachments';
 import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, assigneeChoices } from './TaskSheets';
 import { openTaskReview, openTaskTranscript } from './TaskReview';
 import './boards.css';
@@ -117,6 +118,13 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
     rank: (id: string, rank: number) => post(host, id, 'rank', { rank }),
     merge: (id: string) => openTaskReview(wm, host, id, 'merge'),
   };
+  const handOver = (t: CodingTask, how: 'save' | 'plan', saved?: boolean) => {
+    for (const step of handOverSteps(t, how, saved)) {
+      if (step === 'post') A.save(t);
+      else if (step === 'assign' && t.assignment) A.assign(t.id, t.assignment);
+      else if (step === 'plan') A.plan(t.id);
+    }
+  };
   const requestMarkDone = (t: CodingTask) => {
     if (t.stage === 'testing' && isNoCode(t)) { A.markDone(t.id); return; }
     const br = t.branch ?? (t.branchSlug ? 'wt/' + t.branchSlug : '');
@@ -130,8 +138,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
   };
   // Assigned by mistake, or to the wrong one: taken back, to give to someone else.
   const confirmCancel = (t: CodingTask) => confirm({
-    title: `Take “${t.title}” back from ${t.assignment?.label ?? 'its assignee'}?`,
-    message: `${t.assignment?.label ?? 'The assignee'} is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else.`,
+    title: `Take “${t.title}” back from ${t.assignment?.label ?? ''}?`,
+    message: `${t.assignment?.label ?? ''} is told to stop and to disregard the work it did. The card goes back to the Backlog, marked Interrupted, to assign to someone else.`,
     buttons: [{ label: 'Cancel Task', role: 'destructive', action: () => A.recall(t.id) }, { label: 'Keep Working', role: 'cancel' }],
   });
   const confirmDiscard = (t: CodingTask) => confirm({
@@ -288,7 +296,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                 <Removable key={t.id} onRemove={() => confirmRemove(t, () => A.destroy(t.id))}>
                   <InProgressCard t={t} st={st} ws={wsName(t.profileID)} accent={accent(t.profileID)}
                                   onOpen={() => A.jumpToRun(t)} onResume={() => A.resume(t.id)} onStartOver={() => A.startOver(t.id)}
-                                  onMarkDone={() => requestMarkDone(t)}
+                                  onMarkDone={() => requestMarkDone(t)} onMoveToReview={() => A.toTesting(t.id)}
                                   menu={() => [
                                     { label: 'Open Session', action: () => A.jumpToRun(t) },
                                     t.restartNeeded ? { label: 'Start Over', action: () => A.startOver(t.id) } : { label: 'Restart Session', action: () => A.resume(t.id) },
@@ -331,7 +339,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                 <Removable key={t.id} onRemove={() => confirmRemove(t, () => confirmDiscard(t))}>
                   <TestingCard t={t} ws={wsName(t.profileID)} accent={accent(t.profileID)}
                                onOpen={() => A.openReview(t.id)} onOpenSession={() => t.delegationID ? A.openAssignee(t) : A.jumpToRun(t)}
-                               onMarkDone={() => requestMarkDone(t)} onRetry={() => A.retryLanding(t.id)}
+                               onMarkDone={() => requestMarkDone(t)} onRetry={() => A.retryLanding(t.id)} onAnswer={() => setAnswering(t)}
                                selected={batchable(t) ? selReview.has(t.id) : undefined} onToggle={() => toggle(selReview, t.id, setSelReview)}
                                menu={menu} />
                 </Removable>
@@ -361,12 +369,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
       {editing && (
         <TaskEditorSheet host={host} st={st} task={editing.task} isNew={editing.isNew} choices={choices}
                          siblings={editing.task.parentTaskID ? tasks.filter(x => x.parentTaskID === editing.task.parentTaskID && x.id !== editing.task.id).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)) : []}
-                         onSave={t => {
-                           remember(t); A.save(t);
-                           if (t.stage === 'backlog' && t.assignment) A.assign(t.id, t.assignment);
-                           setEditing(null);
-                         }}
-                         onPlan={t => { A.save(t); A.plan(t.id); setEditing(null); }}
+                         onSave={(t, saved) => { remember(t); handOver(t, 'save', saved); setEditing(null); }}
+                         onPlan={(t, saved) => { handOver(t, 'plan', saved); setEditing(null); }}
                          onDelete={id => { A.delete(id); setEditing(null); }}
                          onCancel={() => setEditing(null)} />
       )}
@@ -423,6 +427,13 @@ function DateSlot({ t }: { t: CodingTask }) {
   return <span ref={ref} className="bd-date-slot" style={{ visibility: fits ? 'visible' : 'hidden' }}><TaskDate t={t} /></span>;
 }
 
+/** The paperclip and file count of a task with attachments. */
+function Clip({ t }: { t: CodingTask }) {
+  const files = attachmentsOf(t);
+  if (!files.length) return null;
+  return <span className="bd-clip" title={files.map(f => f.name).join('\n')} aria-label={`${files.length} attached files`}><SF name="paperclip" size={10.5} />{files.length}</span>;
+}
+
 function ErrorLine({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -462,6 +473,7 @@ function BacklogCard({ t, st, all, ws, accent, parentTitle, onEdit, onOpenSessio
           <WorkspaceChip name={ws} accent={accent} />
           <DateSlot t={t} />
           <span className="spacer" />
+          <Clip t={t} />
           {!planningLive && (
             <button className={cx('bd-assign', t.assignment && 'on')} onClick={onAssign}
                     title={t.assignment ? `Assigned to ${t.assignment.label} — click to change` : 'Who picks this task up'}>
@@ -475,7 +487,7 @@ function BacklogCard({ t, st, all, ws, accent, parentTitle, onEdit, onOpenSessio
         <div className="bd-card-title">{untitled ? 'Untitled task' : t.title}</div>
         {excerpt && <div className="bd-excerpt l3">{excerpt}</div>}
         {t.interruptedAt && (
-          <div className="bd-meta-line" style={{ color: 'var(--orange)' }} title="Assign it to someone else, or start it">
+          <div className="bd-meta-line" style={{ color: 'var(--orange)', fontWeight: 500 }} title="Assign it to someone else, or start it">
             <SF name="pause.circle" size={10.5} />
             <span className="truncate">{t.interruptedFrom ? `Interrupted — taken back from ${t.interruptedFrom}` : 'Interrupted'}</span>
           </div>
@@ -538,14 +550,18 @@ function PlanCard({ t, n, accent, parentTitle, deps, depsMet, selected, onToggle
   );
 }
 
-function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, menu }: {
-  t: CodingTask; st: RemoteState; ws: string; accent: string; onOpen: () => void; onResume: () => void; onStartOver: () => void; onMarkDone: () => void; menu: () => MenuItem[];
+function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, onMoveToReview, menu }: {
+  t: CodingTask; st: RemoteState; ws: string; accent: string; onOpen: () => void; onResume: () => void; onStartOver: () => void; onMarkDone: () => void;
+  onMoveToReview: () => void; menu: () => MenuItem[];
 }) {
   const [hover, setHover] = useState(false);
   const status: Bucket | null = taskBucket(t, st);
   const cant = couldntStart(t, st);
   const started = t.startedAt ? Date.parse(t.startedAt) : NaN;
   const fresh = !isNaN(started) && Date.now() - started < 300_000;
+  // The agent's turn ended without handing the task in, and it isn't back
+  // at work or asking something: the card says so and offers Move to Review.
+  const stoppedWithoutHandIn = !!t.turnEndedAt && !cant && status !== 'working' && status !== 'needsYou';
   const lost = status === 'asleep' || status === 'ended' || (status == null && (!!t.lastError || !fresh));
   let pill: React.ReactNode = null;
   if (cant) pill = <StatusPill text="Couldn't start" tint="var(--red)" icon="exclamationmark.triangle.fill" />;
@@ -564,6 +580,16 @@ function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMa
         <div className="bd-card-title">{t.title}</div>
         {t.startedAt && <div className="bd-meta-line"><SF name="clock" size={10.5} /><span className="truncate">started {relNamed(t.startedAt)}</span></div>}
         {t.lastError && <ErrorLine text={t.lastError} />}
+        {stoppedWithoutHandIn && (
+          <div className="bd-hrow" style={{ gap: 6, alignItems: 'baseline' }}>
+            <span className="bd-meta-line" style={{ color: 'var(--orange)', minWidth: 0 }}
+                  title="The agent's turn ended but it didn't hand the task in. If the work is finished, move it to review.">
+              <SF name="hand.raised.slash" size={10.5} /><span className="truncate">Stopped without handing in</span>
+            </span>
+            <span className="spacer" />
+            <Button size="small" onClick={e => { e.stopPropagation(); onMoveToReview(); }}>Move to Review</Button>
+          </div>
+        )}
         <div className="bd-hrow" style={{ gap: 6 }}>
           {t.restartNeeded ? <Button size="small" icon="arrow.counterclockwise" style={{ flex: 1 }} onClick={onStartOver} title="Runs the task again from scratch on a new branch.">Start Over</Button>
             : lost ? <Button size="small" icon="arrow.clockwise" style={{ flex: 1 }} onClick={onResume} title="The session is gone — boot the workspace if needed and relaunch the agent on this task's worktree.">Restart Session</Button>
@@ -579,14 +605,16 @@ function QuickDone({ onClick }: { onClick: () => void }) {
   return <button className="bd-quickdone" title="Mark Done" onClick={onClick}><SF name="checkmark" size={10.5} weight={700} /></button>;
 }
 
-function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry, selected, onToggle, menu }: {
+function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry, onAnswer, selected, onToggle, menu }: {
   t: CodingTask; ws: string; accent: string; onOpen: () => void; onOpenSession: () => void; onMarkDone: () => void; onRetry: () => void;
-  selected?: boolean; onToggle: () => void; menu: () => MenuItem[];
+  onAnswer: () => void; selected?: boolean; onToggle: () => void; menu: () => MenuItem[];
 }) {
   const [hover, setHover] = useState(false);
   const unsent = unsentComments(t);
   const needsYou = t.landing?.phase === 'needsYou';
   const noCode = isNoCode(t);
+  // Its assignee asked while landing: answered here, as on In Progress.
+  const asks = needsYou && !!t.pendingQuestion && !!t.pendingAskID;
   const quick = hover && (!t.landing || needsYou) ? <QuickDone onClick={onMarkDone} /> : null;
   let state: React.ReactNode;
   if (t.landing && !needsYou) {
@@ -599,9 +627,10 @@ function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry
   } else if (needsYou) {
     state = (
       <div className="bd-stack" style={{ gap: 6 }}>
-        <div className="bd-state med l2" style={{ color: 'var(--red)' }} title={t.landing?.detail ?? landingLine(t) ?? ''}>{landingLine(t)}</div>
+        <div className={cx('bd-state med', asks ? 'l5' : 'l2')} style={{ color: 'var(--red)' }} title={t.landing?.detail ?? landingLine(t) ?? ''}>{landingLine(t)}</div>
         <div className="bd-hrow" style={{ gap: 6 }}>
-          <Button size="small" onClick={onRetry} title="Land it again with the same choices">Retry</Button>
+          {asks ? <Button size="small" variant="prominent" destructive icon="arrowshape.turn.up.left.fill" onClick={e => { e.stopPropagation(); onAnswer(); }}>Answer…</Button>
+            : <Button size="small" onClick={onRetry} title="Land it again with the same choices">Retry</Button>}
           <Button size="small" onClick={onOpenSession}>Open Session</Button>
           <span className="spacer" />{quick}
         </div>
@@ -621,7 +650,8 @@ function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry
     );
   }
   return (
-    <Card tint={needsYou ? 'var(--red)' : selected ? 'var(--accent)' : 'var(--purple)'} onClick={onOpen} menu={menu} draggableID={t.id}
+    <Card tint={needsYou ? 'var(--red)' : selected ? 'var(--accent)' : 'var(--purple)'} onClick={onOpen} draggableID={t.id}
+          menu={asks ? () => [{ label: 'Answer…', action: onAnswer }, { separator: true }, ...menu()] : menu}
           onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <div className="bd-stack" style={{ gap: 8 }}>
         <div className="bd-hrow">
@@ -700,8 +730,8 @@ function AssignedCard({ t, ws, onOpen, onAnswer, onRecall }: { t: CodingTask; ws
         {t.lastError && <div className="bd-state l2" style={{ color: 'var(--red)' }} title={t.lastError}>{t.lastError}</div>}
         <div className="bd-hrow">
           <span className="spacer" />
-          <button className="bd-link-btn" style={{ color: 'var(--red)' }} title="Take the task back from its assignee, to assign it to someone else"
-                  onClick={e => { e.stopPropagation(); onRecall(); }}>Cancel…</button>
+          <button className="bd-cancel-btn" title="Take the task back from its assignee, to assign it to someone else"
+                  onClick={e => { e.stopPropagation(); onRecall(); }}><SF name="xmark.circle" size={10.5} weight={600} />Cancel…</button>
         </div>
       </div>
     </Card>
