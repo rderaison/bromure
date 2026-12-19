@@ -170,8 +170,11 @@ struct PadHostMirror: View {
     /// The inbox's "Open session" and a task's message: the detail column.
     private func routeInbox() {
         let inbox = MobileInbox.of(controller)
-        inbox.openSession = { selection = .session($0) }
-        inbox.openTasks = { selection = .coding }
+        // The binding alone: `selection = ...` is self, this view and its
+        // controller, kept by the inbox (Finding CWE-401).
+        let selection = $selection
+        inbox.openSession = { selection.wrappedValue = .session($0) }
+        inbox.openTasks = { selection.wrappedValue = .coding }
     }
 
     @ViewBuilder private var boardRows: some View {

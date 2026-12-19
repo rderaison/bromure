@@ -8,7 +8,9 @@ import Foundation
 @MainActor
 final class RemoteInboxHost: DecisionInboxHost {
     weak var controller: RemoteHostController?
-    private var c: RemoteHostController? { controller }
+    /// The mirror, while it runs: a stopped one (its host left) is read no
+    /// more -- an inbox outliving it kept fetching whole transcripts.
+    private var c: RemoteHostController? { controller.flatMap { $0.isStopped ? nil : $0 } }
     /// Where "Open session" and a task's message go on this client.
     private let openChat: (UUID) -> Void
     private let openTask: (UUID) -> Void
