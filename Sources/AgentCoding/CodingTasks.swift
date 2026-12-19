@@ -4028,17 +4028,37 @@ final class CodingTaskEngine {
     /// fewest commits ahead of, other task branches aside, the checked-out
     /// one on a tie. The folder's HEAD alone named whatever that checkout
     /// happened to be on, not where the work came from.
+    ///
+    /// Not found from `repoPath` (the session's folder: an agent's session
+    /// often starts outside the repository it works in -- its home), the
+    /// folder a board brief names is looked at: `~/.bromure/worktrees/<any
+    /// repo>/<branch without wt/>`, taken only when it's checked out on the
+    /// branch, its repository read from it. A delivery made just as the brief
+    /// said read as "no worktree found" when the session's folder wasn't the
+    /// repository.
     nonisolated static func worktreeMetadataCommand(repoPath: String, branch: String) -> String {
         func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         // The branch is a name git accepts — `'`, `;`, `$(` and all: quoted
         // like every other value, never spliced into a quoted string.
         let q = quoted(repoPath)
-        return "root=$(git -C \(q) rev-parse --show-toplevel 2>/dev/null); tb=\(quoted(branch)); "
+        let ref = quoted("refs/heads/" + branch)
+        var cmd = "root=$(git -C \(q) rev-parse --show-toplevel 2>/dev/null); tb=\(quoted(branch)); dir=; "
+            + "if [ -n \"$root\" ]; then dir=$(git -C \"$root\" worktree list --porcelain 2>/dev/null "
+            + "| awk -v b=\(ref) "
+            + "'/^worktree /{d=substr($0,10)} $0==\"branch \" b {print d; exit}'); fi; "
+        if branch.hasPrefix("wt/"), case let folder = String(branch.dropFirst(3)),
+           !folder.isEmpty, !folder.contains("/"), folder != ".", folder != ".." {
+            cmd += "if [ -z \"$dir\" ]; then for c in \"$HOME\"/.bromure/worktrees/*/\(quoted(folder)); do "
+                + "[ -d \"$c\" ] || continue; "
+                + "[ \"$(git -C \"$c\" symbolic-ref -q HEAD 2>/dev/null)\" = \(ref) ] || continue; "
+                + "r=$(git -C \"$c\" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}'); "
+                + "[ -n \"$r\" ] || continue; "
+                + "dir=$(git -C \"$c\" rev-parse --show-toplevel 2>/dev/null); root=$r; break; done; fi; "
+        }
+        return cmd
             + "[ -n \"$root\" ] || exit 0; "
-            + "dir=$(git -C \"$root\" worktree list --porcelain 2>/dev/null "
-            + "| awk -v b=\(quoted("refs/heads/" + branch)) "
-            + "'/^worktree /{d=substr($0,10)} $0==\"branch \" b {print d; exit}'); "
             + "reg=\"$HOME/.bromure/worktrees/$(basename \"$root\")/.registry\"; "
+            + "[ -f \"$reg\" ] || reg=\"$(dirname \"$dir\")/.registry\"; "
             + "parent=$(awk -F'\\x1f' -v b=\(quoted(branch)) '$1==b {print $2; exit}' "
             + "\"$reg\" 2>/dev/null); "
             + "if [ -z \"$parent\" ]; then "
