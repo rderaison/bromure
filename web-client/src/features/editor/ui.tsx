@@ -29,6 +29,25 @@ export const Spacer = () => <div style={{ flex: 1 }} />;
 /** Divider() */
 export const Divider = ({ style }: { style?: React.CSSProperties }) => <div className="ed-divider" style={style} />;
 
+/** SF Mono advances 0.618 em; a page can't load it, so the platform's
+ *  monospace is tracked to the same advance (as the inbox does) and inline
+ *  `code` keeps the Mac's width. Measured once, in em; '0em' until a face
+ *  has laid out. */
+let monoTrack: string | undefined;
+export function monoTracking(el: HTMLElement): string {
+  if (monoTrack === undefined) {
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font:100px var(--font-mono)';
+    probe.textContent = '0'.repeat(10);
+    el.appendChild(probe);
+    const advance = probe.getBoundingClientRect().width / 1000;
+    probe.remove();
+    if (!(advance > 0.4 && advance < 0.8)) return '0em';
+    monoTrack = `${(0.618 - advance).toFixed(4)}em`;
+  }
+  return monoTrack;
+}
+
 /** Inline markdown as SwiftUI renders it in a Text literal: **bold**, *italic*, `code`. */
 export function MD({ children }: { children: string }) {
   const parts: React.ReactNode[] = [];
@@ -65,6 +84,16 @@ export const Subheadline = txt('ed-subheadline');
 /** Body text (13pt). */
 export const Body = txt('ed-body');
 
+/** info.circle at body size as SF draws it: a 13pt ring, hairline-thin,
+ *  1pt inside a 16×14 frame (the symbol's advance and bearings). */
+const InfoGlyph = () => (
+  <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden fill="none" stroke="currentColor" strokeWidth=".7" strokeLinecap="round">
+    <circle cx="6.5" cy="6.5" r="6.02" />
+    <circle cx="6.5" cy="3.55" r=".62" fill="currentColor" stroke="none" />
+    <path d="M5.55 5.55h.95v4.05M5.4 9.6h2.3" />
+  </svg>
+);
+
 /** An ⓘ that shows a setting's full explanation in a popover (InfoTip). */
 export function InfoTip({ text, children }: { text?: string; children?: React.ReactNode }) {
   const [at, setAt] = useState<DOMRect | null>(null);
@@ -72,7 +101,7 @@ export function InfoTip({ text, children }: { text?: string; children?: React.Re
     <>
       <button className="ed-infotip" title="More about this setting" aria-label="More about this setting"
               onClick={e => setAt(at ? null : (e.currentTarget as HTMLElement).getBoundingClientRect())}>
-        <SF name="info.circle" size={14} />
+        <InfoGlyph />
       </button>
       {at && (
         <Popover anchor={at} onClose={() => setAt(null)} edge="right" width={368}>

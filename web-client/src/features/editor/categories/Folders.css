@@ -11,22 +11,30 @@
 .edm-check-box svg { fill: none; stroke: transparent; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
 .edm-check input:checked + .edm-check-box { background: var(--accent); }
 .edm-check input:checked + .edm-check-box svg { stroke: #fff; }
-.win:not(.key) .edm-check input:checked + .edm-check-box, .ed-shot.inactive .edm-check input:checked + .edm-check-box { background: #E6E6E6; }
+.win:not(.key) .edm-check input:checked + .edm-check-box, .ed-shot.inactive .edm-check input:checked + .edm-check-box { background: #DBDBDB; }
+:root[data-theme="dark"] .win:not(.key) .edm-check input:checked + .edm-check-box, :root[data-theme="dark"] .ed-shot.inactive .edm-check input:checked + .edm-check-box { background: #3E3E3E; }
 .win:not(.key) .edm-check input:checked + .edm-check-box svg, .ed-shot.inactive .edm-check input:checked + .edm-check-box svg { stroke: rgba(0,0,0,.85); }
-:root[data-theme="dark"] .edm-check-box { background: rgba(255,255,255,.12); }
+:root[data-theme="dark"] .edm-check-box { background: rgba(255,255,255,.098); }
 :root[data-theme="dark"] .win:not(.key) .edm-check input:checked + .edm-check-box svg,
 :root[data-theme="dark"] .ed-shot.inactive .edm-check input:checked + .edm-check-box svg { stroke: rgba(255,255,255,.85); }
 .edm-check input:focus-visible + .edm-check-box { outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent); }
-.edm-check.disabled { opacity: 0.45; }
+.edm-check.disabled { opacity: 0.5; }
 /* A disabled, checked box loses its accent (NSButton's disabled look). */
-.edm-check.disabled input:checked + .edm-check-box { background: #E6E6E6; }
+.edm-check.disabled input:checked + .edm-check-box { background: #DBDBDB; }
 .edm-check.disabled input:checked + .edm-check-box svg { stroke: rgba(0,0,0,.85); }
-:root[data-theme="dark"] .edm-check.disabled input:checked + .edm-check-box { background: rgba(255,255,255,.12); }
+:root[data-theme="dark"] .edm-check.disabled input:checked + .edm-check-box { background: #3E3E3E; }
 :root[data-theme="dark"] .edm-check.disabled input:checked + .edm-check-box svg { stroke: rgba(255,255,255,.85); }
 .edm-check-label { display: inline-flex; align-items: center; }
 .edm-symlabel { display: inline-flex; align-items: center; gap: 8px; }
 .edm-symlabel > span { font-size: 11.5px; font-weight: 600; letter-spacing: 0.1px; }
 .edm-symlabel svg { width: 14px; }
+/* Drawn glyphs: the label starts 6pt after the box (the Mac's checkbox title
+ * inset), the icon column is the symbol's advance, the title follows it. */
+.edm-check .edm-symlabel.drawn { margin-left: -2px; }
+.edm-symlabel.drawn { gap: 0; align-self: stretch; align-items: flex-start; }
+.edm-symlabel-icon { position: relative; height: 16px; flex-shrink: 0; }
+.edm-symlabel.drawn .edm-symlabel-icon svg { position: absolute; width: auto; display: block; }
+.edm-symlabel.drawn > span:last-child { font-size: 11px; line-height: 16px; letter-spacing: 0.02px; }
 
 /* ── row cards, borderless buttons ─────────────────────────────────────── */
 .edm-card { padding: 8px; border-radius: 6px; background: var(--text-bg); }
@@ -41,14 +49,25 @@
 .edm-trailing { display: flex; justify-content: flex-end; align-self: stretch; }
 
 /* ── stepper ────────────────────────────────────────────────────────────── */
+/* NSStepper as macOS 26 draws it: a 20×26 rounded capsule, a hairline between
+ * the halves (inset 3pt), a half that can't step is lighter. */
 .edm-stepper {
-  display: inline-flex; flex-direction: column; width: 20px; height: 24px; border-radius: 6px; flex-shrink: 0;
-  background: var(--fill-secondary); overflow: hidden;
+  display: inline-flex; flex-direction: column; width: 20px; height: 26px; border-radius: 7px; flex-shrink: 0;
+  overflow: hidden; --edm-step-fill: rgba(0,0,0,.075); --edm-step-off: rgba(0,0,0,.04);
 }
-.edm-stepper button { flex: 1; border: none; background: transparent; padding: 0; display: grid; place-items: center; color: var(--label); }
-.edm-stepper button:disabled { color: var(--label-tertiary); }
+:root[data-theme="dark"] .edm-stepper { --edm-step-fill: rgba(255,255,255,.075); --edm-step-off: rgba(255,255,255,.035); }
+.edm-stepper button {
+  height: 13px; flex: none; border: none; background: var(--edm-step-fill); padding: 0; display: block; position: relative;
+  color: rgba(0,0,0,.5);
+}
+:root[data-theme="dark"] .edm-stepper button { color: rgba(255,255,255,.55); }
+.edm-stepper button + button::before {
+  content: ''; position: absolute; left: 3px; right: 3px; top: 0; height: 1px; background: rgba(0,0,0,.1);
+}
+:root[data-theme="dark"] .edm-stepper button + button::before { background: rgba(255,255,255,.06); }
+.edm-stepper button:disabled { background: var(--edm-step-off); }
 .edm-stepper button:active:not(:disabled) { background: var(--fill); }
-.edm-stepper svg { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; width: 11px; }
+.edm-stepper svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .edm-stepper.disabled { opacity: .5; }
 
 /* ── slider ─────────────────────────────────────────────────────────────── */
@@ -66,14 +85,16 @@
 }
 
 /* ── radio group ───────────────────────────────────────────────────────── */
-.edm-radios { display: flex; flex-direction: column; gap: 6px; }
-.edm-radio { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; line-height: 16px; position: relative; }
+.edm-radios { display: flex; flex-direction: column; gap: 6px; padding-top: 1px; }
+.edm-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; line-height: 16px; position: relative; }
 .edm-radio input { position: absolute; opacity: 0; margin: 0; width: 16px; height: 16px; }
 .edm-radio-dot { width: 16px; height: 16px; border-radius: 50%; background: #E6E6E6; display: grid; place-items: center; flex-shrink: 0; }
-:root[data-theme="dark"] .edm-radio-dot { background: rgba(255,255,255,.12); }
+:root[data-theme="dark"] .edm-radio-dot { background: rgba(255,255,255,.098); }
 .edm-radio input:checked + .edm-radio-dot { background: var(--accent); }
 .edm-radio input:checked + .edm-radio-dot::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
-.win:not(.key) .edm-radio input:checked + .edm-radio-dot, .ed-shot.inactive .edm-radio input:checked + .edm-radio-dot { background: #E6E6E6; }
+.win:not(.key) .edm-radio input:checked + .edm-radio-dot, .ed-shot.inactive .edm-radio input:checked + .edm-radio-dot { background: #DBDBDB; }
+:root[data-theme="dark"] .win:not(.key) .edm-radio input:checked + .edm-radio-dot, :root[data-theme="dark"] .ed-shot.inactive .edm-radio input:checked + .edm-radio-dot { background: #3E3E3E; }
+:root[data-theme="dark"] .win:not(.key) .edm-radio input:checked + .edm-radio-dot::after, :root[data-theme="dark"] .ed-shot.inactive .edm-radio input:checked + .edm-radio-dot::after { background: rgba(255,255,255,.85); }
 .win:not(.key) .edm-radio input:checked + .edm-radio-dot::after, .ed-shot.inactive .edm-radio input:checked + .edm-radio-dot::after { background: rgba(0,0,0,.85); }
 
 /* ── color well ─────────────────────────────────────────────────────────── */
@@ -110,7 +131,7 @@
 .edm-folder-path { font-size: 10px; line-height: 13px; color: var(--label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .edm-mono12 { font-family: var(--font-mono); font-size: 12px; }
 .edm-caption2 { font-size: 10px; line-height: 13px; }
-.edm-section-caps { font-size: 10px; font-weight: 600; color: var(--label-secondary); letter-spacing: 0.3px; }
+.edm-section-caps { font-size: 10px; line-height: 13px; font-weight: 600; color: var(--label-secondary); letter-spacing: 0.3px; }
 .edm-texteditor {
   width: 100%; min-height: 120px; max-height: 220px; resize: vertical; font-family: var(--font-mono); font-size: 12px; line-height: 15px;
   padding: 6px 11px; border-radius: 8px; border: 1px solid var(--fill); background: var(--text-bg); color: var(--label); outline: none;
@@ -141,3 +162,9 @@
 .edm-app-label { width: 110px; text-align: right; flex-shrink: 0; font-size: 13px; }
 .edm-app-slot { width: 240px; display: flex; justify-content: center; flex-shrink: 0; }
 .edm-numfield { width: 72px; text-align: right; height: 24px; }
+/* TextField(.roundedBorder) on macOS 26: a borderless rounded field whose
+ * faint bezel sits 1pt outside its frame. */
+.field.edm-numfield {
+  border: none; border-radius: 6px; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.04);
+}
+:root[data-theme="dark"] .field.edm-numfield { background: rgba(255,255,255,.07); box-shadow: 0 0 0 1px rgba(255,255,255,.04); }

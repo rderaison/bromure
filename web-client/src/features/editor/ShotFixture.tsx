@@ -35,7 +35,7 @@ function fakeHost(scene: string): RemoteHost {
   const answer = (method: string, path: string): any => {
     if (path === '/models/settings') return {};
     if (path === '/preferences') return template;
-    if (path === '/storage/defaults') return { homeImageGB: 16 };
+    if (path === '/storage/defaults') return { homeImageGB: 8 };
     if (path.endsWith('?storage=1')) return {
       baseBytes: 6.1e9, baseVersion: '512', hasDisk: true, diskBytes: 1.3e9, hasHome: true, homeBytes: 2.4e9,
       homeCapacity: 32 * 2 ** 30, homeIsImage: true, isRunning: false, defaultHomeGB: 16,

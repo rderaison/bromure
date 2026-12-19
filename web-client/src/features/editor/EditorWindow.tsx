@@ -10,7 +10,7 @@
 //                → POST /profiles (what differs from the template + name)
 //   preferences  GET /preferences + /models/settings → PUT both
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
 import { seg } from '../../core/remote/host';
 import { Button, Sheet, Spinner, cx } from '../../ui/kit';
@@ -26,6 +26,7 @@ import { EditorCtx, type EditorCtxValue, type EditorMode, type StorageInfo } fro
 import { existingHomeGB, homeSetting } from './homeSize';
 import { CategoryIcon } from './glyphs';
 import { PANES } from './panes';
+import { monoTracking } from './ui';
 import './editor.css';
 
 export interface EditorTarget {
@@ -285,6 +286,13 @@ function EditorBody({ host, target, loaded, close, setTitle, registerCloseGuard,
 
   // Keyboard: Return = Save (defaultAction), Escape = Cancel (cancelAction).
   const rootRef = useRef<HTMLDivElement>(null);
+  // Inline code is tracked to SF Mono's advance (ui.tsx monoTracking); a face
+  // still loading measures as its fallback, so measure again once fonts settle.
+  useLayoutEffect(() => {
+    const apply = () => { if (rootRef.current) rootRef.current.style.setProperty('--ed-mono-track', monoTracking(rootRef.current)); };
+    apply();
+    void document.fonts?.ready.then(apply);
+  }, []);
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (alert) return;
     const t = e.target as HTMLElement;

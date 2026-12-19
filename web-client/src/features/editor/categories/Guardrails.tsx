@@ -21,12 +21,31 @@ import { AlertSheet } from '../EditorWindow';
 import { applyShipReclaim, applyShipSwitch, newReclaimToken } from './shipSwitch';
 import './Credentials.css';
 
-function Setting({ caption, info, children }: { caption: string; info: string; children: React.ReactNode }) {
+function Setting({ caption, info, children, className }: { caption: string; info: string; children: React.ReactNode; className?: string }) {
   return (
-    <div className="edg-setting">
+    <div className={'edg-setting' + (className ? ' ' + className : '')}>
       <div className="edc-hrow" style={{ gap: 4 }}>{children}<InfoTip text={info} /></div>
       <Caption md>{caption}</Caption>
     </div>
+  );
+}
+
+/** shield.slash at .title2 as SF draws it (17pt of ink in a 23pt line):
+ *  the slash knocks a gap out of the shield's outline. */
+let shieldMask = 0;
+function ShieldSlash() {
+  const id = React.useMemo(() => `edg-shield-${++shieldMask}`, []);
+  return (
+    <span className="edg-emptyglyph" aria-hidden>
+      <svg width="17" height="17" viewBox="0 0 17 17" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+        <mask id={id} maskUnits="userSpaceOnUse" x="0" y="0" width="17" height="17">
+          <rect width="17" height="17" fill="#fff" stroke="none" />
+          <path d="M.6.5 16.6 16.6" stroke="#000" strokeWidth="3.4" />
+        </mask>
+        <path mask={`url(#${id})`} d="M8.3 1.2C6.6 2.3 4.6 3.1 2.5 3.5v6.1c0 3.1 2.2 5.4 5.8 6.8 3.6-1.4 7.2-3.7 7.2-6.8V3.5c-2.4-.4-4.9-1.2-7.2-2.3z" />
+        <path d="M.6.5 16.6 16.6" />
+      </svg>
+    </span>
   );
 }
 
@@ -88,7 +107,7 @@ export function GuardrailsPane() {
 
       {refs.length === 0 ? (
         <div className="edc-empty" style={{ padding: '22px 0' }}>
-          <SF name="shield.slash" size={22} color="var(--label-secondary)" />
+          <ShieldSlash />
           <div className="edc-empty-title">No credentials to guard</div>
           <Caption style={{ textAlign: 'center' }}>Add credentials in the Credentials pane.</Caption>
         </div>
@@ -107,7 +126,7 @@ export function GuardrailsPane() {
 
       <div className="ed-divider" style={{ margin: '4px 0' }} />
       <div className="ed-headline">Protections</div>
-      <div className="edc-vstack" style={{ gap: 10 }}>
+      <div className="edc-vstack edg-protections" style={{ gap: 10 }}>
         <Setting caption="The agent asks you instead of retrying or finding a way round."
                  info="When the firewall or the sandbox blocks something an agent tried, the agent is told what was blocked and why, and to ask you rather than retry or find another way round. Without it, an agent sees only a failed connection or “permission denied” and may keep trying. Claude Code reads it right after the command that hit the block; other agents get it when their turn ends. Until you choose, it's on while the workspace uses an OpenShell policy.">
           <Toggle checked={(doc.tellAgentOnDeny as boolean | undefined) ?? tellDefault} onChange={v => set('tellAgentOnDeny', v)}>Tell the agent when policy blocks it</Toggle>
@@ -116,7 +135,7 @@ export function GuardrailsPane() {
                  info="Claude Code's /ship commits your work, pushes it, opens a pull request on GitHub and reviews it, then watches it: it fixes failing checks, conflicts and review comments and pushes again until you merge. /steward starts the watch on a pull request already open. It pushes with this workspace's GitHub token, under your name. While a watch runs, the session says “Watching PR #…” and your Mac stays awake; right-click the session to stop it. Turn this off and both commands are gone from Claude Code here. Takes effect the next time this workspace starts.">
           <Toggle checked={!shipOff} onChange={setShip}>Allow /ship and /steward</Toggle>
         </Setting>
-        <Setting caption="Flags a session that behaves suspiciously; Quarantine also cuts its network and pauses it."
+        <Setting className="edg-lowered" caption="Flags a session that behaves suspiciously; Quarantine also cuts its network and pauses it."
                  info="Watches the session as a whole from outside the VM — bursts of blocked requests, credentials that don't belong, tampering, new destinations once the session has settled, and outbound volume far above its own baseline (counted at the network switch, independently of the proxy). Past a threshold within a minute it records a detection finding; in Quarantine it also cuts the VM's network and pauses it in milliseconds, then asks you. Applies live.">
           <span className="ed-body">Agent watchdog</span>
           <span className="edg-seg"><Segmented value={val<string>(doc, 'watchdogMode')} onChange={v => set('watchdogMode', v)}
@@ -130,7 +149,7 @@ export function GuardrailsPane() {
           <div className="edg-warn"><SF name="exclamationmark.triangle.fill" size={10} />
             <span>Give these credentials a host filter before saving (strict mode doesn't allow credentials usable on any host): {unbound.join(', ')}</span></div>
         )}
-        <Setting caption="For clients that break when Bromure intercepts them; proxy-aware tools still go through Bromure."
+        <Setting className="edg-lowered" caption="For clients that break when Bromure intercepts them; proxy-aware tools still go through Bromure."
                  info="Transparent interception (on by default) diverts the VM's HTTP/HTTPS into Bromure at the network layer, so the proxy sees the traffic even when a client doesn't use the proxy env vars. Turn it off and that forced divert stops: raw sockets and cert-pinned clients (Signal and similar) reach the real network — and the real upstream cert — directly. This does NOT disable the proxy itself: HTTP(S)_PROXY stays set, so proxy-aware tools (apt/git/pip/curl/node…) and the agent's own API calls still go through Bromure and keep credential/token swap, tracing, and guardrails. Applies live, no restart. Use for a workspace with a client that breaks under transparent interception.">
           <Toggle checked={val(doc, 'disableTransparentProxy')} disabled={strict} onChange={v => set('disableTransparentProxy', v)}>Disable transparent interception</Toggle>
         </Setting>
