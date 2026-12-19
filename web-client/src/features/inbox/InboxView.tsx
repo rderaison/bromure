@@ -194,7 +194,9 @@ function monoTracking(el: HTMLElement) {
     el.appendChild(probe);
     const advance = probe.getBoundingClientRect().width / 1000;
     probe.remove();
-    monoTrack = advance > 0.4 && advance < 0.8 ? `${(0.618 - advance).toFixed(4)}em` : '0em';
+    // No layout yet (a hidden root) or no face: leave it uncached to try again.
+    if (!(advance > 0.4 && advance < 0.8)) return '0em';
+    monoTrack = `${(0.618 - advance).toFixed(4)}em`;
   }
   return monoTrack;
 }
@@ -203,7 +205,12 @@ export function DecisionInboxView({ model }: { model: DecisionInboxModel }) {
   const snap = useInbox(model);
   const d = snap.openID ? model.decision(snap.openID) : undefined;
   const root = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { if (root.current) root.current.style.setProperty('--ib-mono-track', monoTracking(root.current)); }, []);
+  useLayoutEffect(() => {
+    const set = () => { if (root.current) root.current.style.setProperty('--ib-mono-track', monoTracking(root.current)); };
+    set();
+    // A face still loading measures as its fallback: measure again once fonts settle.
+    if (monoTrack === undefined) void document.fonts?.ready.then(set);
+  }, []);
   return (
     <div className="ib" ref={root}>
       {d ? <DecisionReader key={d.id} model={model} snap={snap} decision={d} /> : <DecisionList model={model} snap={snap} />}
@@ -374,6 +381,7 @@ function JustFinishedHeader({ afterAsks }: { afterAsks: boolean }) {
 }
 
 function InboxEmpty({ model, snap }: { model: DecisionInboxModel; snap: InboxSnapshot }) {
+  const [gid] = useState(() => 'ib-zero-g' + maskSeq++);
   const [symbol, title, subtitle] = {
     needsYou: ['checkmark.circle', 'Inbox zero', 'Nothing needs you right now. Questions, approvals and finished work will land here.'],
     inProgress: ['moon.zzz', 'All quiet', 'No agent is working. Start one with ⌘N.'.replace('⌘', modKey === '⌘' ? '⌘' : 'Ctrl+')],
@@ -386,9 +394,9 @@ function InboxEmpty({ model, snap }: { model: DecisionInboxModel; snap: InboxSna
         {symbol === 'checkmark.circle'
           // 44 pt light, hierarchical, accent fading to 0.6 downwards: as measured off the Mac.
           ? <svg className="ib-empty-symbol" width="48" height="48" viewBox="-24 -24 48 48" style={{ transform: 'translate(0.3px, -1.2px)', opacity: 1 }} aria-hidden>
-              <defs><linearGradient id="ib-zero-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--accent)" /><stop offset="1" stopColor="var(--accent)" stopOpacity="0.6" /></linearGradient></defs>
-              <circle r="20.4" fill="none" stroke="url(#ib-zero-g)" strokeOpacity="0.5" strokeWidth="2" />
-              <path d="M-9.35 1.55-2.5 9.7 8.8-7.8" fill="none" stroke="url(#ib-zero-g)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+              <defs><linearGradient id={gid} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--accent)" /><stop offset="1" stopColor="var(--accent)" stopOpacity="0.6" /></linearGradient></defs>
+              <circle r="20.4" fill="none" stroke={`url(#${gid})`} strokeOpacity="0.5" strokeWidth="2" />
+              <path d="M-9.35 1.55-2.5 9.7 8.8-7.8" fill="none" stroke={`url(#${gid})`} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           : <SF name={symbol} size={44} weight={300} className="ib-empty-symbol" />}
       </div>
