@@ -22,6 +22,10 @@ export function opensInRealBrowser(raw: string): boolean {
   let u: URL;
   try { u = new URL(raw); } catch { return false; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  // No user name or password: a long, trusted-looking one pushes the real
+  // host out of the ask (Finding CWE-451, "Guest link confirmation can hide
+  // the destination host").
+  if (u.username || u.password) return false;
   if (!u.hostname) return false;
   return !hostIsLocalOrPrivate(u.hostname);
 }
@@ -87,9 +91,24 @@ export function hostIsLocalOrPrivate(hostname: string): boolean {
   return false;                       // a public DNS name
 }
 
-/** The alert's text (guestURLOpenAlert): URLs over 400 characters cut with "…". */
+/** The URL as the ask shows it (GuestURLGate.shownInAsk): scheme and host
+ *  (with port) always in full, only the path, query and fragment cut past
+ *  `limit` characters with "…", so the destination can't be pushed out of
+ *  view (Finding CWE-451). */
+export function shownInAsk(url: string, limit = 400): string {
+  const cut = (s: string) => [...s].length > limit ? [...s].slice(0, limit).join('') + '…' : s;
+  const scheme = url.indexOf('://');
+  if (scheme < 0) return cut(url);
+  const end = url.slice(scheme + 3).search(/[/?#]/);
+  if (end < 0) return url;
+  const at = scheme + 3 + end;
+  return url.slice(0, at) + cut(url.slice(at));
+}
+
+/** The alert's text (guestURLOpenAlert): the host in full, the rest cut past
+ *  400 characters with "…". */
 export function guestLinkMessage(url: string, workspace?: string | null): string {
-  const shown = [...url].length > 400 ? [...url].slice(0, 400).join('') + '…' : url;
+  const shown = shownInAsk(url);
   return workspace
     ? `Something in “${workspace}” wants to open this page in your browser:\n\n${shown}\n\nOpen it only if you expect it: a page can lead your browser to services on this Mac or your network.`
     : `Something in a workspace wants to open this page in your browser:\n\n${shown}\n\nOpen it only if you expect it: a page can lead your browser to services on this Mac or your network.`;

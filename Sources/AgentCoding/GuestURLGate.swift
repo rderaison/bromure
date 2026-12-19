@@ -184,8 +184,29 @@ enum GuestURLGate {
     /// `disposition(for:)`.
     static func opensInRealBrowser(_ url: URL) -> Bool {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+        // No user name or password: a long, trusted-looking one
+        // ("https://accounts.google.com…@evil.example") pushes the real host
+        // out of the ask (Finding CWE-451, "Guest link confirmation can hide
+        // the destination host").
+        guard url.user == nil, url.password == nil else { return false }
         guard let host = url.host, !host.isEmpty else { return false }
         return !hostIsLocalOrPrivate(host)
+    }
+
+    /// The URL as an ask shows it: scheme and host (with port) always in
+    /// full, only what follows them cut past `limit` characters with "…", so
+    /// the destination can't be pushed out of view (Finding CWE-451).
+    static func shownInAsk(_ s: String, limit: Int = 400) -> String {
+        var head = s, rest = ""
+        if let scheme = s.range(of: "://") {
+            let tail = s[scheme.upperBound...]
+            if let cut = tail.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+                head = String(s[..<cut]); rest = String(s[cut...])
+            }
+        } else if s.count > limit {
+            return String(s.prefix(limit)) + "…"
+        }
+        return rest.count > limit ? head + String(rest.prefix(limit)) + "…" : head + rest
     }
 
     /// Classify a URL host as local/private (loopback, RFC1918, CGNAT,

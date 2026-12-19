@@ -104,6 +104,27 @@ struct GuestURLDispositionTests {
         }
     }
 
+    /// Finding (CWE-451): "Guest link confirmation can hide the destination
+    /// host". A long, trusted-looking user name pushed the real host past
+    /// the 400 characters the ask showed; "Open in Browser" opened it.
+    @Test("a page carrying a user name or password never opens; the ask shows the host in full")
+    @MainActor func credentialsRefusedHostShown() {
+        for s in ["https://accounts.google.com" + String(repeating: "x", count: 500) + "@evil.example/",
+                  "https://user@example.com/", "https://user:pw@example.com/", "https://:pw@example.com/"] {
+            #expect(Self.d(s) == .refuse, "\(s.prefix(40))")
+            #expect(GuestURLGate.relayedDisposition(for: URL(string: s)!) == .refuse)
+        }
+        let host = "https://" + (0..<7).map { String(repeating: String($0), count: 60) }.joined(separator: ".") + ".evil.example:8443"
+        #expect(host.count > 400)
+        let shown = GuestURLGate.shownInAsk(host + "/" + String(repeating: "p", count: 600) + "?q=1")
+        #expect(shown == host + "/" + String(repeating: "p", count: 399) + "…")
+        #expect(GuestURLGate.shownInAsk(host) == host)
+        #expect(GuestURLGate.shownInAsk("https://e.com/short") == "https://e.com/short")
+        #expect(GuestURLGate.shownInAsk("https://e.com?" + String(repeating: "q", count: 500)) == "https://e.com?" + String(repeating: "q", count: 399) + "…")
+        let alert = ACAppDelegate.guestURLOpenAlert(URL(string: host + "/x")!, workspace: "W")
+        #expect(alert.informativeText.contains(host + "/x"))
+    }
+
     @Test("a page that isn't a web page never opens, even on a public host")
     func otherSchemesRefused() {
         for s in ["smb://public.example/share", "ftp://public.example/f", "slack://public.example/open",

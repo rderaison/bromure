@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { GuestLinkQueue, guestLinkMessage, hostIsLocalOrPrivate, parseIPv6, relayedDisposition } from '../src/features/guestlinks/gate';
+import { GuestLinkQueue, guestLinkMessage, hostIsLocalOrPrivate, parseIPv6, relayedDisposition, shownInAsk } from '../src/features/guestlinks/gate';
 
 describe('GuestURLGate.relayedDisposition (a Linux server\'s guestLinks)', () => {
   it('asks about every public http(s) page, sign-in pages included', () => {
@@ -19,6 +19,13 @@ describe('GuestURLGate.relayedDisposition (a Linux server\'s guestLinks)', () =>
       'http://[::ffff:127.0.0.1]/', 'http://[::ffff:192.168.0.1]/', 'http://127%E3%80%820%E3%80%820%E3%80%821/',
     ]) expect(relayedDisposition(u), u).toBe('refuse');
   });
+  it('refuses a page carrying a user name or password, which can push the real host out of the ask (CWE-451)', () => {
+    for (const u of [
+      'https://accounts.google.com' + 'x'.repeat(500) + '@evil.example/',
+      'https://user@example.com/', 'https://user:pw@example.com/', 'https://:pw@example.com/',
+      'HTTP://a%40b@example.com/',
+    ]) expect(relayedDisposition(u), u.slice(0, 40)).toBe('refuse');
+  });
   it('keeps public neighbours of private ranges', () => {
     expect(hostIsLocalOrPrivate('172.32.0.1')).toBe(false);
     expect(hostIsLocalOrPrivate('100.128.0.1')).toBe(false);
@@ -36,9 +43,20 @@ describe('guestURLOpenAlert text', () => {
     expect(guestLinkMessage('https://e.com', 'Alpha')).toBe('Something in “Alpha” wants to open this page in your browser:\n\nhttps://e.com\n\nOpen it only if you expect it: a page can lead your browser to services on this Mac or your network.');
     expect(guestLinkMessage('https://e.com')).toMatch(/^Something in a workspace wants to open this page in your browser:\n\nhttps:\/\/e\.com\n\n/);
   });
-  it('cuts URLs over 400 characters', () => {
+  it('cuts what follows the host past 400 characters', () => {
     const long = 'https://e.com/' + 'a'.repeat(500);
-    expect(guestLinkMessage(long)).toContain(long.slice(0, 400) + '…\n\n');
+    expect(guestLinkMessage(long)).toContain('https://e.com/' + 'a'.repeat(399) + '…\n\n');
+  });
+  it('always shows the host in full; only the path, query and fragment are cut (CWE-451)', () => {
+    const host = 'https://' + 'a'.repeat(60) + '.' + 'b'.repeat(60) + '.' + 'c'.repeat(60) + '.' + 'd'.repeat(60) + '.' + 'e'.repeat(60) + '.' + 'f'.repeat(60) + '.' + 'g'.repeat(60) + '.evil.example:8443';
+    expect(host.length).toBeGreaterThan(400);
+    const shown = shownInAsk(host + '/' + 'p'.repeat(600) + '?q=1#f');
+    expect(shown.startsWith(host + '/')).toBe(true);
+    expect(shown).toBe(host + '/' + 'p'.repeat(399) + '…');
+    expect(shownInAsk(host)).toBe(host);
+    expect(shownInAsk('https://e.com?' + 'q'.repeat(500))).toBe('https://e.com?' + 'q'.repeat(399) + '…');
+    expect(shownInAsk('https://e.com/short')).toBe('https://e.com/short');
+    expect(guestLinkMessage(host + '/x')).toContain('\n\n' + host + '/x\n\n');
   });
 });
 
