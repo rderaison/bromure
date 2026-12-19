@@ -190,6 +190,9 @@ struct AutomationHubView: View {
         /// how it came back — a refusal over a flag the user hasn't OK'd
         /// (one this copy of the finding didn't show) asks, then retries.
         var fix: (UUID, _ confirmed: Bool, @escaping @MainActor (HandOverReply) -> Void) -> Void = { _, _, _ in }
+        /// `fix` without the hub's own report of each one (the bulk bar
+        /// reports its batch once); nil = `fix` reports nothing itself.
+        var fixUnreported: ((UUID, _ confirmed: Bool, @escaping @MainActor (HandOverReply) -> Void) -> Void)?
         /// Ask a Switchboard (room nil = the global one) who should fix it.
         var routeToSwitchboard: ((UUID, UUID?, _ confirmed: Bool,
                                   @escaping @MainActor (HandOverReply) -> Void) -> Void)?
@@ -248,6 +251,7 @@ struct AutomationHubView: View {
                 ? NSLocalizedString("Now watching %@ — the first review is starting.", comment: "hub flash")
                 : NSLocalizedString("Now watching %@.", comment: "hub flash"), w.repo))
         }
+        a.fixUnreported = actions.fix
         a.fix = { id, confirmed, done in
             func go(_ confirmed: Bool) {
                 actions.fix(id, confirmed) { reply in
@@ -2101,7 +2105,7 @@ struct FindingsBulkBar: View {
             Button {
                 gated { confirmed, ids in
                     hub.handOverMany(ids, confirmed: confirmed,
-                                     send: { id, ok, done in actions.fix(id, ok, done) },
+                                     send: { id, ok, done in (actions.fixUnreported ?? actions.fix)(id, ok, done) },
                                      success: { String(format: NSLocalizedString("Started %d fixes.", comment: "hub flash"), $0) },
                                      partial: Self.partial)
                 }
@@ -2231,7 +2235,12 @@ struct FindingsBulkBar: View {
         let flagged = Set(handable.filter { $0.screenWarning != nil }.map(\.id))
         let run: (Bool) -> Void = { include in
             let send = include ? ids : ids.filter { !flagged.contains($0) }
-            go(include ? flagged : [], send)
+            if send.isEmpty {
+                hub.showFlash(NSLocalizedString("Nothing was sent: every one of them was flagged.",
+                                                comment: "findings bulk bar"), isError: true)
+            } else {
+                go(include ? flagged : [], send)
+            }
             hub.checkedFindings = []
         }
         if flagged.isEmpty { run(false) } else { pending = PendingSend(flagged: flagged.count, go: run) }

@@ -4598,3 +4598,4 @@
 "Sent %1$d findings to %2$@." = "已將 %1$d 個發現傳送給 %2$@。";
 "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK." = "已就 %d 個發現詢問 Switchboard——它會推薦工作階段並等待你確認。";
 "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too." = "提示注入檢查標記了它們的文字。這些文字來自讀取儲存庫內容的代理，你交給的代理也會讀到。";
+"Nothing was sent: every one of them was flagged." = "未傳送任何內容：它們全部被標記。";

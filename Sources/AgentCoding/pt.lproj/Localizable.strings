@@ -4595,3 +4595,4 @@
 "Sent %1$d findings to %2$@." = "%1$d descobertas enviadas para %2$@.";
 "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK." = "Switchboard consultado sobre %d descobertas — ele vai propor sessões e esperar seu OK.";
 "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too." = "O filtro de injeção de prompt sinalizou o texto delas. Ele veio de um agente que lia o conteúdo do repositório, e o agente para quem você as entregar também o leria.";
+"Nothing was sent: every one of them was flagged." = "Nada foi enviado: todas estavam sinalizadas.";

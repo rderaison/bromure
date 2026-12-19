@@ -64,6 +64,14 @@ struct FindingsBulkTests {
         #expect(hub.flash == "1/2: the session is gone" && hub.flashIsError)
     }
 
+    @Test("bulk Start Fixes goes through the hub's unreported fix: one report for the batch")
+    func unreportedFix() throws {
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let src = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/AutomationHubView.swift"), encoding: .utf8)
+        #expect(src.contains("a.fixUnreported = actions.fix"))
+        #expect(src.contains("(actions.fixUnreported ?? actions.fix)(id, ok, done)"))
+    }
+
     @Test("a reply that something was flagged counts as not sent")
     func flaggedTally() {
         var t = FindingBulk.Tally(total: 2)

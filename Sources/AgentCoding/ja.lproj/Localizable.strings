@@ -4595,3 +4595,4 @@
 "Sent %1$d findings to %2$@." = "%1$d件の検出結果を%2$@に送りました。";
 "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK." = "%d件の検出結果についてSwitchboardに尋ねました。セッションを提案し、承認を待ちます。";
 "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too." = "プロンプトインジェクション検査がその本文にフラグを付けました。リポジトリの内容を読んだエージェントによるもので、渡す先のエージェントもそれを読むことになります。";
+"Nothing was sent: every one of them was flagged." = "何も送信されませんでした。すべてにフラグが付いていました。";

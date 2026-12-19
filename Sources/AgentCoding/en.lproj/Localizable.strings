@@ -4629,3 +4629,4 @@
 "Sent %1$d findings to %2$@." = "Sent %1$d findings to %2$@.";
 "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK." = "Asked the Switchboard about %d findings — it will propose sessions and wait for your OK.";
 "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too." = "The prompt-injection screen flagged their text. It came from an agent reading repository content, and the agent you hand them to would read it too.";
+"Nothing was sent: every one of them was flagged." = "Nothing was sent: every one of them was flagged.";
