@@ -90,6 +90,15 @@ struct SysopsTests {
         #expect(try SysopsLink.endpoint(for: " https://lab.invalid:8443/ ").absoluteString == "https://lab.invalid:8443/mcp")
     }
 
+    @Test func grantSelection() throws {
+        let groups = ["lab", "staging"].map { SysopsLink.Group(name: $0, hosts: 50, operations: ["check"]) }
+        #expect(try SysopsLink.scoped([:], groups: groups)["group"] == nil)
+        #expect(try SysopsLink.scoped(["group": "lab"], groups: groups)["group"] as? String == "lab")
+        #expect(throws: SysopsLink.Failure.self) { try SysopsLink.scoped([:], groups: []) }
+        #expect(throws: SysopsLink.Failure.self) { try SysopsLink.scoped(["group": NSNull()], groups: groups) }
+        #expect(throws: SysopsLink.Failure.self) { try SysopsLink.scoped(["group": "unselected"], groups: groups) }
+    }
+
     @Test func browserAndVM() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SysopsFixture.self]

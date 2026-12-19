@@ -35,7 +35,7 @@ In Claude Code's configuration the first four appear as `browser`, `automations`
 
 Choose **Workspaces → Connect to Sysops…**. Select a **dedicated local VM** with Claude Code configured, enter the HTTPS console URL and sign in through your browser. The Mac must trust the console certificate. Use the lab's own CA for a private deployment. The console needs the Sysops direct operations feature and an administrator must enable the groups and operations you need.
 
-If more than one group is available, choose one for inventory and new jobs. With a single group AC selects it automatically. Sysops controls access to job history and cancellation.
+Select the groups to grant in the browser. Sysops enforces this selection and your current permissions. With multiple groups, specify a group when you want to narrow the target. Otherwise the selector runs across all granted groups that allow that operation.
 
 The Mac connects through the built-in `infrastructure` server. Leave that server name free. The login belongs to the selected VM. **Every process with access to its infrastructure socket can use the grant**, including other agent sessions in that VM. The OAuth tokens stay in the Mac app's memory. A VM restart or Memory Saver shutdown does not disconnect the Mac app.
 

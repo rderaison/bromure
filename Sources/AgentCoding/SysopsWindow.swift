@@ -38,7 +38,6 @@ extension ACAppDelegate {
 private struct SysopsView: View {
     let machines: [(id: UUID, name: String)]
     let start: (UUID) -> Void
-    @State private var pending: SysopsLink?
     @State private var selected: UUID?
     @State private var address = ""
     @State private var problem: String?
@@ -52,28 +51,10 @@ private struct SysopsView: View {
             if let id = machine {
                 Picker("Local VM", selection: Binding(get: { id }, set: { selected = $0; problem = nil })) {
                     ForEach(machines, id: \.id) { m in Text(m.name).tag(m.id) }
-                }.disabled(login != nil || pending != nil)
-                if let link = pending {
-                    Text("Choose one group for inventory and new jobs in this VM.")
-                    ScrollView {
-                        VStack(alignment: .leading) {
-                            ForEach(link.groups, id: \.name) { group in
-                                Button {
-                                    link.choose(group.name)
-                                    activate(link, id)
-                                } label: {
-                                    VStack(alignment: .leading) {
-                                        Text("\(group.name) · \(group.hosts) hosts").bold()
-                                        Text(group.operations.joined(separator: ", ")).font(.caption)
-                                    }.frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                        }
-                    }.frame(height: 165)
-                    Button("Cancel") { cancel() }
-                } else if let link = SysopsLink.connections[id] {
+                }.disabled(login != nil)
+                if let link = SysopsLink.connections[id] {
                     Text(link.endpoint.absoluteString).textSelection(.enabled)
-                    Text("Group: \(link.selectedGroup ?? "")")
+                    Text("Groups at login: \(link.groups.map(\.name).joined(separator: ", "))").lineLimit(3)
                     Text("Connected until you disconnect or quit AC. Disconnecting does not cancel jobs already submitted.")
                     HStack {
                         Button("Disconnect", role: .destructive) {
@@ -109,15 +90,7 @@ private struct SysopsView: View {
         }.padding(24).frame(width: 490).onDisappear { cancel() }
     }
 
-    private func activate(_ link: SysopsLink, _ id: UUID) {
-        pending = nil
-        SysopsLink.connections[id] = link
-        start(id)
-    }
-
     private func cancel() {
-        pending?.disconnect()
-        pending = nil
         attempt = nil
         login?.cancel()
         login = nil
@@ -132,8 +105,8 @@ private struct SysopsView: View {
             do {
                 let link = try await SysopsLink.connect(address)
                 guard !Task.isCancelled, attempt == nonce else { link.disconnect(); return }
-                if link.selectedGroup != nil { activate(link, id) }
-                else { pending = link }
+                SysopsLink.connections[id] = link
+                start(id)
             } catch {
                 if attempt == nonce { problem = error.localizedDescription }
             }
