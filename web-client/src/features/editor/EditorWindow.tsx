@@ -10,7 +10,7 @@
 //                → POST /profiles (what differs from the template + name)
 //   preferences  GET /preferences + /models/settings → PUT both
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
 import { seg } from '../../core/remote/host';
 import { Button, Sheet, Spinner, cx } from '../../ui/kit';

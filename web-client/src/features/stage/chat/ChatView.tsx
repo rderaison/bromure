@@ -24,8 +24,6 @@ import { isMod } from '../../../platform';
 import { ScratchTerminalDrawer } from '../../terminal/ScratchTerminalDrawer';
 import { pastedFiles } from './pasteFiles';
 import { applyMonoTrack } from '../../../ui/monoTrack';
-
-const chatMonoTrack = (el: HTMLElement | null) => applyMonoTrack(el, '--chat-mono-track');
 import { shownQueued, offersEdit, offersDelete, queuedIcon, queuedStatus, type QueuedRow } from './queue';
 import {
   timeMarkers, firstNewRow, scrubDate, scrubLabel, ChatSeenStore, ChatArrivalTracker, sameSummary, SCRUB_HIDE_MS,
@@ -33,6 +31,9 @@ import {
 } from './indicators';
 import { TimeMarkerRow, NewDivider, WhileAwayPanel, ScrubLabel, JumpToLatest, UnresponsiveBanner, usePresence, NEW_DIVIDER_ID } from './IndicatorViews';
 import './chat.css';
+
+/** The chat root's ref: code keeps SF Mono's columns. */
+const chatMonoTrack = (el: HTMLElement | null) => applyMonoTrack(el, '--chat-mono-track');
 
 // ── Model hook ──────────────────────────────────────────────────────────
 
