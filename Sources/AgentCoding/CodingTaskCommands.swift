@@ -275,18 +275,31 @@ extension CodingTaskEngine {
     /// own text delivered without ever typing it (Finding CWE-362, "Bulk
     /// Switchboard routing can mark a finding delivered without sending
     /// its brief").
+    ///
+    /// `patience` runs from the call, the wait for the lane included: a
+    /// typing still waiting at its deadline leaves the line, and one let in
+    /// late gets only what's left (Finding: "Bulk Switchboard sends can
+    /// outlive their timeout by hours in the pane queue" -- each waiter got
+    /// a fresh 600 s once in, so twelve behind a draft took two hours, and
+    /// clearing the draft an hour on sent requests long since given up).
     static func typeWhenFreeResult(exec: @escaping (String) async throws -> String,
                                    type: ((PaneTarget, String) async -> RemoteTypeResult)? = nil,
                                    target: PaneTarget,
                                    text: String, patience: TimeInterval = 600,
                                    lane: String? = nil) async -> TypeResult {
+        let deadline = Date().addingTimeInterval(patience)
         guard let lane else {
             return await typeWhenFreeUnqueued(exec: exec, type: type, target: target,
-                                              text: text, patience: patience)
+                                              text: text, deadline: deadline)
         }
-        await PaneTypingLanes.shared.acquire(lane)
+        guard await PaneTypingLanes.shared.acquire(lane, until: deadline) else {
+            // Never let in: the pane stayed taken, for what holds the
+            // typing ahead (a draft, a menu).
+            return await PaneTypingLanes.shared.lastOutcome(lane) ?? .menuOpen
+        }
         let r = await typeWhenFreeUnqueued(exec: exec, type: type, target: target,
-                                           text: text, patience: patience)
+                                           text: text, deadline: deadline,
+                                           onHold: { await PaneTypingLanes.shared.note(lane, $0) })
         await PaneTypingLanes.shared.release(lane)
         return r
     }
@@ -294,8 +307,8 @@ extension CodingTaskEngine {
     private static func typeWhenFreeUnqueued(exec: @escaping (String) async throws -> String,
                                              type: ((PaneTarget, String) async -> RemoteTypeResult)?,
                                              target: PaneTarget,
-                                             text: String, patience: TimeInterval) async -> TypeResult {
-        let deadline = Date().addingTimeInterval(patience)
+                                             text: String, deadline: Date,
+                                             onHold: ((TypeResult) async -> Void)? = nil) async -> TypeResult {
         var last: TypeResult = .menuOpen
         let label = "\(target.ref)"
         // Our text went in last round but its Enter never took: what the box
@@ -346,6 +359,7 @@ extension CodingTaskEngine {
                     // The guest couldn't be asked: nothing is known typed.
                     last = .refused(.gone)
                     guard Date() < deadline else { return last }
+                    await onHold?(last)
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
                     continue
                 }
@@ -362,6 +376,7 @@ extension CodingTaskEngine {
                     // Never Enter after Enter for long: twice more, then the
                     // caller says it wasn't delivered.
                     guard Date() < deadline, unconfirmedRounds < 3 else { return last }
+                    await onHold?(last)
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     continue
                 }
@@ -376,6 +391,7 @@ extension CodingTaskEngine {
                 }
             }
             guard Date() < deadline else { return last }
+            await onHold?(last)
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
     }
@@ -411,7 +427,10 @@ extension CodingTaskEngine {
 actor PaneTypingLanes {
     static let shared = PaneTypingLanes()
     private var busy: Set<String> = []
-    private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var waiting: [String: [(id: UUID, turn: CheckedContinuation<Bool, Never>)]] = [:]
+    /// What holds each pane's typing now (a draft, a menu): what a waiter
+    /// that gave up reports -- the same keeps the pane taken.
+    private var outcomes: [String: CodingTaskEngine.TypeResult] = [:]
 
     /// A pane on one machine: the workspace (or attached machine) and the
     /// pane as the caller names it.
@@ -419,19 +438,44 @@ actor PaneTypingLanes {
         "\(profileID.uuidString)|\(target.ref)"
     }
 
-    func acquire(_ key: String) async {
-        guard busy.contains(key) else { busy.insert(key); return }
-        await withCheckedContinuation { waiting[key, default: []].append($0) }
+    /// The lane, or false when `deadline` came first: out of the line then,
+    /// never let in after.
+    @discardableResult
+    func acquire(_ key: String, until deadline: Date = .distantFuture) async -> Bool {
+        guard busy.contains(key) else { busy.insert(key); return true }
+        guard deadline > Date() else { return false }
+        let id = UUID()
+        if deadline != .distantFuture {
+            let wait = deadline.timeIntervalSinceNow
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, wait) * 1_000_000_000))
+                await self.expire(key, id)
+            }
+        }
+        return await withCheckedContinuation { waiting[key, default: []].append((id, $0)) }
+    }
+
+    private func expire(_ key: String, _ id: UUID) {
+        guard var queue = waiting[key], let i = queue.firstIndex(where: { $0.id == id }) else { return }
+        let gone = queue.remove(at: i)
+        waiting[key] = queue.isEmpty ? nil : queue
+        gone.turn.resume(returning: false)
     }
 
     /// The lane passes to the next in line, or is free.
     func release(_ key: String) {
+        outcomes[key] = nil
         if var queue = waiting[key], !queue.isEmpty {
             let next = queue.removeFirst()
             waiting[key] = queue.isEmpty ? nil : queue
-            next.resume()
+            next.turn.resume(returning: true)
         } else {
             busy.remove(key)
         }
     }
+
+    /// The lane's holder is held, and why.
+    func note(_ key: String, _ why: CodingTaskEngine.TypeResult) { outcomes[key] = why }
+
+    func lastOutcome(_ key: String) -> CodingTaskEngine.TypeResult? { outcomes[key] }
 }
