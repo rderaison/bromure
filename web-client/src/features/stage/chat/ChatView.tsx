@@ -23,7 +23,9 @@ import { isArchived, isQuiet } from '../../sidebar/model';
 import { isMod } from '../../../platform';
 import { ScratchTerminalDrawer } from '../../terminal/ScratchTerminalDrawer';
 import { pastedFiles } from './pasteFiles';
-import { applyMonoTrack } from './monoTrack';
+import { applyMonoTrack } from '../../../ui/monoTrack';
+
+const chatMonoTrack = (el: HTMLElement | null) => applyMonoTrack(el, '--chat-mono-track');
 import { shownQueued, offersEdit, offersDelete, queuedIcon, queuedStatus, type QueuedRow } from './queue';
 import {
   timeMarkers, firstNewRow, scrubDate, scrubLabel, ChatSeenStore, ChatArrivalTracker, sameSummary, SCRUB_HIDE_MS,
@@ -581,7 +583,7 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
   );
   if (parts === 'composer') return <div className="chat chat-composer-only">{composer}</div>;
   return (
-    <div className={cx('chat', dropping && 'dropping')} ref={applyMonoTrack}
+    <div className={cx('chat', dropping && 'dropping')} ref={chatMonoTrack}
          onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
          onDragLeave={e => { if (e.currentTarget === e.target) setDropping(false); }}
          onDrop={e => { e.preventDefault(); setDropping(false); const f = [...e.dataTransfer.files]; if (f.length) window.dispatchEvent(new CustomEvent('bromure:chat-drop', { detail: { session: session.id, files: f } })); }}>

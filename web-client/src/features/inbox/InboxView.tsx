@@ -8,6 +8,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { SF } from '../../ui/icons';
 import { AgentAvatar } from '../sidebar/AgentAvatar';
 import { MarkdownBlocks } from './MarkdownBlocks';
+import { useMonoTrack } from '../../ui/monoTrack';
 import { toolDisplayName } from '../stage/sessionState';
 import { modKey } from '../../platform';
 import type { TranscriptItem, TranscriptQuestion } from '../stage/transcript/types';
@@ -181,36 +182,11 @@ function Countdown({ deadline, className }: { deadline: number; className?: stri
 
 // ── the page ──
 
-/** SF Mono advances 0.618 em; a page can't reach it (Chromium hides the
- *  system's dot-prefixed fonts, and it can't be shipped), so whatever
- *  monospace the platform gives is tracked out or in to the same advance
- *  and command text keeps the Mac's columns. Measured once, in em. */
-let monoTrack: string | undefined;
-function monoTracking(el: HTMLElement) {
-  if (monoTrack === undefined) {
-    const probe = document.createElement('span');
-    probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font:100px var(--font-mono)';
-    probe.textContent = '0'.repeat(10);
-    el.appendChild(probe);
-    const advance = probe.getBoundingClientRect().width / 1000;
-    probe.remove();
-    // No layout yet (a hidden root) or no face: leave it uncached to try again.
-    if (!(advance > 0.4 && advance < 0.8)) return '0em';
-    monoTrack = `${(0.618 - advance).toFixed(4)}em`;
-  }
-  return monoTrack;
-}
-
 export function DecisionInboxView({ model }: { model: DecisionInboxModel }) {
   const snap = useInbox(model);
   const d = snap.openID ? model.decision(snap.openID) : undefined;
   const root = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const set = () => { if (root.current) root.current.style.setProperty('--ib-mono-track', monoTracking(root.current)); };
-    set();
-    // A face still loading measures as its fallback: measure again once fonts settle.
-    if (monoTrack === undefined) void document.fonts?.ready.then(set);
-  }, []);
+  useMonoTrack(root, '--ib-mono-track');
   return (
     <div className="ib" ref={root}>
       {d ? <DecisionReader key={d.id} model={model} snap={snap} decision={d} /> : <DecisionList model={model} snap={snap} />}

@@ -29,24 +29,6 @@ export const Spacer = () => <div style={{ flex: 1 }} />;
 /** Divider() */
 export const Divider = ({ style }: { style?: React.CSSProperties }) => <div className="ed-divider" style={style} />;
 
-/** SF Mono advances 0.618 em; a page can't load it, so the platform's
- *  monospace is tracked to the same advance (as the inbox does) and inline
- *  `code` keeps the Mac's width. Measured once, in em; '0em' until a face
- *  has laid out. */
-let monoTrack: string | undefined;
-export function monoTracking(el: HTMLElement): string {
-  if (monoTrack === undefined) {
-    const probe = document.createElement('span');
-    probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font:100px var(--font-mono)';
-    probe.textContent = '0'.repeat(10);
-    el.appendChild(probe);
-    const advance = probe.getBoundingClientRect().width / 1000;
-    probe.remove();
-    if (!(advance > 0.4 && advance < 0.8)) return '0em';
-    monoTrack = `${(0.618 - advance).toFixed(4)}em`;
-  }
-  return monoTrack;
-}
 
 /** Inline markdown as SwiftUI renders it in a Text literal: **bold**, *italic*, `code`. */
 export function MD({ children }: { children: string }) {

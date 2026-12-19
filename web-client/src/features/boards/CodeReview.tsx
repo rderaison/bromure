@@ -3,7 +3,7 @@
 // PipelineBand, HubFindingsTab + HubFindingsFlow, FindingsList,
 // FindingDetailPanel). Same sections, same charts, same verbs.
 
-import { useMonoTrack } from './mono';
+import { useMonoTrack } from '../../ui/monoTrack';
 import { WrenchScrewdriverGlyph, ChevronDownGlyph, RingGlyph, PaperplaneFillGlyph } from './glyphs';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
@@ -581,7 +581,7 @@ export function CodeReviewFindings({ st, fa, q, setQ, repoFilter, setRepoFilter,
   const allState = tickAllState(checked, ids);
   const tickedRows = rows.filter(r => checked.has(r.id));
   const rootRef = useRef<HTMLDivElement>(null);
-  useMonoTrack(rootRef);
+  useMonoTrack(rootRef, '--bx-mono-track');
   return (
     <div className="bx-cr-findings" ref={rootRef}>
       <FindingsFlow findings={repo ? all.filter(f => f.repo === repo) : all} />
