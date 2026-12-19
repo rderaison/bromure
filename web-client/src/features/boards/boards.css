@@ -382,11 +382,34 @@
 .bx-cr-flabel { font-size: 12px; white-space: nowrap; }
 .bx-cr-split-pane { flex: 1; min-height: 0; display: flex; }
 .bx-cr-table { flex: 1; min-width: 0; display: flex; flex-direction: column; outline: none; }
-.bx-cr-thead { display: flex; gap: 12px; padding: 7px 20px; font-size: 11px; font-weight: 500; color: var(--label-secondary); border-bottom: 0.5px solid var(--separator); }
-.bx-cr-tbody { flex: 1; overflow: auto; padding: 4px 8px; }
-.bx-cr-trow { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 8px; cursor: default; }
-.bx-cr-trow:hover { background: color-mix(in srgb, var(--label) 4.5%, transparent); }
-.bx-cr-trow.on { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.bx-cr-thead { display: flex; align-items: center; gap: 12px; padding: 8px 22px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; color: var(--label-secondary); border-bottom: 0.5px solid var(--separator); }
+.bx-cr-tbody { flex: 1; overflow: auto; padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; }
+/* FindingListRow: a card with the severity stripe down its leading edge. */
+.bx-cr-trow { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 10px 9px 14px; border-radius: 10px; cursor: default; flex-shrink: 0;
+  background: color-mix(in srgb, var(--label) 2.5%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 6%, transparent); }
+.bx-cr-trow::before { content: ''; position: absolute; left: 4px; top: 12px; bottom: 12px; width: 3px; border-radius: 2px; background: color-mix(in srgb, var(--sev) var(--sev-a, 90%), transparent); }
+.bx-cr-trow:hover { background: color-mix(in srgb, var(--label) 6%, transparent); }
+.bx-cr-trow.ticked { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.bx-cr-trow.on { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.bx-cr-trow.ticked, .bx-cr-trow.on { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.bx-cr-tick { width: 18px; flex-shrink: 0; border: none; background: transparent; padding: 0; display: grid; place-items: center; text-transform: none; }
+.bx-cr-tick.row { color: color-mix(in srgb, var(--label-secondary) 50%, transparent); }
+.bx-cr-trow:hover .bx-cr-tick.row { color: color-mix(in srgb, var(--label-secondary) 90%, transparent); }
+.bx-cr-tick.row.on, .bx-cr-trow:hover .bx-cr-tick.row.on { color: var(--accent); }
+.bx-cr-disc { width: 14px; height: 14px; border-radius: 50%; background: currentColor; display: grid; place-items: center; }
+.bx-cr-disc > svg { color: #fff; }
+.bx-cr-table { position: relative; }
+/* FindingsBulkBar: a capsule floating over the bottom of the table. */
+.bx-cr-bulk-wrap { position: absolute; left: 0; right: 0; bottom: 14px; display: flex; justify-content: center; pointer-events: none; animation: bx-cr-bulk-in .25s cubic-bezier(.2,.9,.3,1.1); }
+@keyframes bx-cr-bulk-in { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+.bx-cr-bulk { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 16px; border-radius: 999px;
+  background: color-mix(in srgb, var(--window-bg, var(--ac-canvas)) 72%, transparent); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 10%, transparent), 0 5px 14px rgba(0,0,0,.18); white-space: nowrap; }
+.bx-cr-bulk .btn { gap: 4px; }
+.bx-cr-bulk-n { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.bx-cr-bulk-div { width: 1px; height: 16px; background: var(--separator); }
+.bx-cr-bulk-chev { margin-left: 3px; opacity: .8; }
+.bx-cr-bulk-close { border: none; background: transparent; padding: 0; color: var(--label-secondary); display: grid; place-items: center; }
 .bx-cr-detail { width: 420px; flex-shrink: 0; display: flex; flex-direction: column; border-left: 0.5px solid var(--separator); background: var(--window-bg, var(--ac-canvas)); }
 .bx-cr-detail-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 0.5px solid var(--separator); }
 .bx-cr-detail-body { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; }

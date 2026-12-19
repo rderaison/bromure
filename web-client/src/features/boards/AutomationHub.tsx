@@ -27,20 +27,26 @@ import { CodeReviewOverview, CodeReviewFindings, useFindingActions, SEVERITIES, 
 import './boards.css';
 
 export type HubTab = 'automations' | 'runs' | 'security';
-type SecTab = 'overview' | 'findings' | 'repositories';
+export type SecTab = 'overview' | 'findings' | 'repositories';
 
-export function AutomationHubView({ host, initialTab }: { host: RemoteHost; initialTab?: HubTab }) {
+export function AutomationHubView({ host, initialTab, initialSecTab, initialQuery, initialChecked }: {
+  host: RemoteHost; initialTab?: HubTab;
+  /** For the offscreen shots (`?shot=hub-…`): where the Code Review tab opens. */
+  initialSecTab?: SecTab; initialQuery?: Partial<FindingsQuery>; initialChecked?: string[];
+}) {
   useTick();
   const st = useRemote(host, s => s) as RemoteState | undefined;
   const wm = useWindows();
   const [tab, setTab] = usePersisted<HubTab>('bromure.automations.tab', initialTab ?? 'runs');
-  const [secTab, setSecTab] = useState<SecTab>('overview');
+  const [secTab, setSecTab] = useState<SecTab>(initialSecTab ?? 'overview');
   const [flash, setFlash] = useState<{ text: string; error?: boolean } | null>(null);
   const [chooser, setChooser] = useState(false);
   const [watchEdit, setWatchEdit] = useState<{ draft: any; isNew: boolean } | null>(null);
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const [pipelineRepo, setPipelineRepo] = useState<string | null>(null);
-  const [fq, setFq] = useState<FindingsQuery>({ status: 'open', severity: '', search: '', selected: null });
+  const [fq, setFq] = useState<FindingsQuery>({ status: 'open', severity: '', search: '', selected: null, ...initialQuery });
+  // Findings ticked in the Findings table, for the bulk bar.
+  const [checkedFindings, setCheckedFindings] = useState<Set<string>>(() => new Set(initialChecked ?? []));
   const setQ = (p: Partial<FindingsQuery>) => setFq(q => ({ ...q, ...p }));
   useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab]); // eslint-disable-line
   useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 8000); return () => clearTimeout(t); }, [flash]);
@@ -125,7 +131,8 @@ export function AutomationHubView({ host, initialTab }: { host: RemoteHost; init
                                                        showFindings={showFindings} showRepositories={() => setSecTab('repositories')} showRuns={() => setTab('runs')}
                                                        openRun={actions.openRun} acknowledge={actions.acknowledge} runAnyway={actions.runAnyway} />
           : secTab === 'findings' ? <CodeReviewFindings st={st} fa={fa} q={fq} setQ={setQ} repoFilter={repoFilter} setRepoFilter={setRepoFilter}
-                                                       onOpenTask={id => openTaskReview(wm, host, id)} openRun={actions.openRun} />
+                                                       onOpenTask={id => openTaskReview(wm, host, id)} openRun={actions.openRun}
+                                                       checked={checkedFindings} setChecked={setCheckedFindings} />
           : <Repositories st={st} watches={watches} actions={actions} onNew={newWatch} />}
       </div>
       {chooser && (
