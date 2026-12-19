@@ -106,6 +106,14 @@ struct ReadOnlyFoldersTests {
         // And the other way round.
         p.readOnlyFolderPaths = [lower]
         #expect(!p.isFolderReadOnly(upper) && p.isFolderReadOnly(lower))
+
+        // An entry that can't be looked up (here: no such folder) still
+        // marks a folder spelled like it read-only: doubt errs toward it.
+        let entryOnly = mount + "/Notes"
+        try fm.createDirectory(atPath: mount + "/notes", withIntermediateDirectories: false)
+        p.folderPaths = [mount + "/notes"]
+        p.readOnlyFolderPaths = [entryOnly]
+        #expect(p.isFolderReadOnly(mount + "/notes"))
     }
 
     @Test("on a case-insensitive volume an entry in another case is still the same folder")
