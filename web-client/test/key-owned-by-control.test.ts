@@ -5,7 +5,8 @@ import { keyOwnedByControl } from '../src/ui/keys';
 /** A minimal element: `closest` walks up `parent`, matching on `tag` (or
  *  `role`) the way the real selector list would. */
 class El {
-  constructor(public tag: string, public parent: El | null = null, public role?: string) {}
+  constructor(public tag: string, public parent: El | null = null, public role?: string, public type?: string) {}
+  get tagName() { return this.tag.toUpperCase(); }
   closest(_sel: string): El | null {
     for (let e: El | null = this; e; e = e.parent) {
       if (['button', 'input', 'textarea', 'select', 'a'].includes(e.tag) || e.role === 'button') return e;
@@ -39,6 +40,18 @@ describe('Enter on a focused control belongs to that control (CWE-451)', () => {
     for (const key of ['j', 'k', 'e', '1', 'ArrowDown', 'Escape']) {
       expect(keyOwnedByControl({ key, target: decline }, reader)).toBe(false);
     }
+  });
+
+  it('Return in a one-line text field still means the default; Space and Tab stay the field\'s', () => {
+    const form = new El('div');
+    const address = new El('input', form, undefined, 'text');
+    const check = new El('input', form, undefined, 'checkbox');
+    const notes = new El('textarea', form);
+    expect(keyOwnedByControl({ key: 'Enter', target: address }, form)).toBe(false);
+    expect(keyOwnedByControl({ key: ' ', target: address }, form)).toBe(true);
+    expect(keyOwnedByControl({ key: 'Tab', target: address }, form)).toBe(true);
+    expect(keyOwnedByControl({ key: 'Enter', target: check }, form)).toBe(true);
+    expect(keyOwnedByControl({ key: 'Enter', target: notes }, form)).toBe(true);
   });
 
   it('a sheet\'s window listener only yields to the sheet\'s own buttons', () => {

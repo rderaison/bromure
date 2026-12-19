@@ -11,18 +11,24 @@ const CONTROL = [
   '[contenteditable]:not([contenteditable="false"])',
 ].join(', ');
 
-interface ElementLike { closest?(sel: string): ElementLike | null; contains?(other: unknown): boolean }
+interface ElementLike { closest?(sel: string): ElementLike | null; contains?(other: unknown): boolean; tagName?: string; type?: string }
+
+/** Single-line fields: Enter does nothing there by itself (no <form>), so a
+ *  sheet's Return still means its default (Connect from the add-server form). */
+const LINE_FIELD = new Set(['text', 'search', 'url', 'email', 'tel', 'password', 'number', '']);
 
 /** The focused control `key` belongs to, if it is one that handles the key
  *  itself (Enter, Space, Tab): a button, link, field or the like inside
  *  `container` (anywhere, when `container` is left out), never the container
- *  itself. Shortcuts should leave such a key alone. */
+ *  itself. Shortcuts should leave such a key alone. Enter in a single-line
+ *  text field is not the field's: Return there still means the default. */
 export function keyOwnedByControl(e: { key: string; target: unknown }, container?: unknown): boolean {
   if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Tab') return false;
   const t = e.target as ElementLike | null;
   if (!t || typeof t.closest !== 'function' || t === container) return false;
   const hit = t.closest(CONTROL);
   if (!hit || hit === container) return false;
+  if (e.key === 'Enter' && hit.tagName?.toUpperCase() === 'INPUT' && LINE_FIELD.has((hit.type ?? '').toLowerCase())) return false;
   const box = container as ElementLike | null | undefined;
   if (box && typeof box.contains === 'function' && !box.contains(hit)) return false;
   return true;
