@@ -36,6 +36,7 @@ import * as M from './model';
 import { AgentAvatar, AgentGlyph, AgentStatusDot, UnreadMark, STATUS_COLOR } from './AgentAvatar';
 import { DialogHost, showSheet, confirmAlert, RoomNameSheet } from './Dialogs';
 import { NicknameSheet } from './NicknameSheet';
+import { SidebarInboxRow, useHasInbox } from '../inbox';
 import { sessionActions, workspaceActions, openSurface, sessionCommand, type SessionActions } from './actions';
 import './sidebar.css';
 
@@ -65,6 +66,7 @@ export function Sidebar() {
   const sessions = useRemote(host, s => s.agentSessions) ?? EMPTY;
   const rooms = useRemote(host, s => s.agentRooms) ?? EMPTY_ROOMS;
   const m = useListModel();
+  const hasInbox = useHasInbox(host);
   const sessRef = useRef(sessions); sessRef.current = sessions;
   const mRef = useRef(m); mRef.current = m;
   const actions = useMemo(() => sessionActions({
@@ -115,7 +117,7 @@ export function Sidebar() {
       {sidebarCollapsed
         ? <CompactRail m={m} sessions={sessions} selection={selection} select={select} onSession={selectSession}
                        onNew={newSession} onSwitchboard={actions.openSwitchboard} />
-        : <FullSidebar m={m} sessions={sessions} rooms={rooms} selection={selection} select={select}
+        : <FullSidebar hasInbox={hasInbox} m={m} sessions={sessions} rooms={rooms} selection={selection} select={select}
                        onSession={selectSession} onNew={newSession} actions={actions} modHeld={modHeld} />}
       <DialogHost />
     </div>
@@ -131,6 +133,8 @@ interface FullProps {
   m: M.ListModel; sessions: AgentSession[]; rooms: AgentRoom[];
   selection: StageSelection; select: (s: StageSelection) => void;
   onSession: (id: string) => void; onNew: () => void; actions: SessionActions; modHeld: boolean;
+  /** The server keeps sessions: the Inbox row leads, and Sessions folds under its header. */
+  hasInbox?: boolean;
 }
 
 function FullSidebar(p: FullProps) {
@@ -152,6 +156,7 @@ function FullSidebar(p: FullProps) {
       </div>
       <div className="sb-scroll">
         <div className="sb-list">
+          {p.hasInbox && <SidebarInboxRow />}
           <CodingTasksSection {...p} />
           <AutomationsSection {...p} />
           <SessionSections {...p} filter={filter} />
@@ -231,7 +236,10 @@ function AutomationsSection(p: FullProps) {
 function SessionSections(p: FullProps & { filter: string }) {
   const { m, sessions, rooms, selection, actions, filter } = p;
   const menu = useMenu();
-  const [expanded, setExpanded] = usePersisted('sessions.listExpanded', true);
+  // With an inbox the list starts folded (sidebar.chatsExpanded); without, it keeps its own fold.
+  const [listExpanded, setListExpanded] = usePersisted('sessions.listExpanded', true);
+  const [chatsExpanded, setChatsExpanded] = usePersisted('sidebar.chatsExpanded', false);
+  const [expanded, setExpanded] = p.hasInbox ? [chatsExpanded, setChatsExpanded] : [listExpanded, setListExpanded];
   const [foldedRooms, setFoldedRooms] = usePersisted<string[]>('sessions.foldedRooms', []);
   const [archivedExpanded, setArchivedExpanded] = usePersisted('sessions.archivedExpanded', false);
   const [endedExpanded, setEndedExpanded] = usePersisted('sessions.endedExpanded', false);

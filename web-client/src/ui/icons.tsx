@@ -77,7 +77,7 @@ const MAP: Record<string, L> = {
   // trace inspector
   'arrow.up.doc': 'FileUp', 'tray.and.arrow.down': 'Inbox', 'xmark.octagon.fill': 'OctagonX',
   // session stage / chat
-  'questionmark.bubble.fill': 'MessageCircleQuestionMark', 'line.3.horizontal.decrease.circle.fill': 'ListFilter',
+  'questionmark.bubble.fill': 'MessageCircleQuestionMark', 'questionmark.bubble': 'MessageCircleQuestionMark', 'exclamationmark.octagon': 'OctagonExclamationPoint', 'bubble.left.and.text.bubble.right': 'MessagesSquare', 'line.3.horizontal.decrease.circle.fill': 'ListFilter',
   'arrow.up.circle': 'CircleArrowUp', 'questionmark.folder': 'FolderSearch', 'gauge.with.dots.needle.33percent': 'Gauge',
   // editor: machine panes
   'person.badge.key.fill': 'UserKey', 'arrow.up.doc.fill': 'FileUp', 'arrow.down.doc.fill': 'FileDown', 'video.fill': 'Video', 'mic.fill': 'Mic', 'house.fill': 'House', 'internaldrive.fill': 'HardDrive',

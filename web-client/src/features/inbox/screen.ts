@@ -5,7 +5,7 @@
 // the Mac would press. Keep it in step with the Swift; the tests pin the
 // shapes the Mac's own tests pin.
 
-import { bromureBlockOf, type BromureBlock } from '../stage/transcript/parse';
+import { bromureBlockHeadline, bromureBlockOf, type BromureBlock } from '../stage/transcript/parse';
 
 /** One selectable row of a dialog the agent put up ("1. Yes, proceed"). */
 export interface LoginOption { index: number; label: string; detail?: string }
@@ -840,6 +840,16 @@ export function detectPrompt(tail: string[], agent?: string | null): TerminalPro
 
 export type FailureKind = 'auth' | 'quota' | 'generic' | 'blocked';
 export interface SessionFailure { kind: FailureKind; detail: string; blockedBy?: BromureBlock }
+
+/** SessionFailure.headline. */
+export function failureHeadline(f: SessionFailure): string {
+  switch (f.kind) {
+    case 'auth': return "The agent couldn't authenticate";
+    case 'quota': return 'The agent hit a usage limit';
+    case 'generic': return 'The agent stopped with an error';
+    case 'blocked': return bromureBlockHeadline(f.blockedBy ?? 'unknown');
+  }
+}
 
 export function cleanLine(line: string): string {
   const gutter = '│┃|>•*✗✘⎿⏺●─╮╯╭╰ ';

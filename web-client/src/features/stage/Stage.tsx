@@ -1,8 +1,8 @@
 // The stage (RemoteHostWindow's presentation): a session — its header over
 // the chat (or its terminal, View › Terminal) —, a room, a machine's
 // dashboard / terminal, or the placeholder.
-
 import React, { useEffect, useMemo } from 'react';
+import { InboxStage } from '../inbox';
 import { useHostCtx } from '../../app/hostContext';
 import { useRemote } from '../../app/store';
 import type { AgentSession, RemoteState } from '../../core/remote/types';
@@ -76,6 +76,7 @@ export function Stage() {
     case 'workspace': case 'machines': case 'cluster': case 'registry': case 'docker': case 'grid':
       return <MachineStage selection={selection} />;
     // The boards live on the stage, as in the Mac window (their sidebar row selected).
+    case 'inbox': return <InboxStage />;
     case 'task-board': return <TaskBoardView host={host} newTaskToken={selection.newTaskToken} />;
     case 'automation-board': return <AutomationHubView key={selection.tab ?? ''} host={host} initialTab={selection.tab as any} />;
     default: return <StagePlaceholder />;

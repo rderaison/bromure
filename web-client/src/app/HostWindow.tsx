@@ -19,6 +19,7 @@ import { GlobalShortcuts, PaletteHost } from '../features/palette';
 import { NewSessionHost } from '../features/newsession';
 import { BoardsEventBridge } from '../features/boards';
 import { IntegrationBridge } from './IntegrationBridge';
+import { InboxBridge } from '../features/inbox';
 import { FilePane, MachinesEventBridge } from '../features/machines';
 import './hostWindow.css';
 
@@ -69,6 +70,7 @@ function HostWindowBody() {
       <SecurityEventBridge />
       <BoardsEventBridge />
       <IntegrationBridge />
+      <InboxBridge />
       <MachinesEventBridge />
       <GlobalShortcuts /><PaletteHost /><NewSessionHost />
       {(host.status === 'reconnecting' || host.status === 'connecting' || host.status === 'failed') && <ReconnectingVeil />}
