@@ -698,12 +698,17 @@ final class AttachedMachine {
     /// host's; what the machine says is ignored).
     var roomOf: (UUID) -> UUID? = { _ in nil }
     private var tabs: [Int: AgentStatus] = [:]
+    /// Replies counted here, for the sessions the machine lists with no
+    /// count of its own (a Sidecar from before it kept one), and what the
+    /// user has read of them. Kept across launches.
+    private var tallies: [UUID: MachineReplyTally] = [:]
     private var poller: Task<Void, Never>?
     private var relay: DelegationRelayClient?
 
     init(id: UUID, name: String, makeServer: @escaping @MainActor (AttachedMachine) -> DelegationMCPServer?) {
         self.id = id
         self.name = name
+        self.tallies = Self.loadTallies(id)
         let relay = DelegationRelayClient(
             dial: { MachineLinkHub.shared.open(id, verb: "delegation-mcp", timeout: 30) },
             label: name,
@@ -757,7 +762,7 @@ final class AttachedMachine {
         var vm = (r.json["vms"] as? [[String: Any]])?.first ?? [:]
         ws["id"] = id.uuidString; ws["hostKind"] = "agent-host"
         vm["id"] = id.uuidString; vm["hostKind"] = "agent-host"
-        let sessions = Self.ownSessions((r.json["agentSessions"] as? [[String: Any]]) ?? [],
+        var sessions = Self.ownSessions((r.json["agentSessions"] as? [[String: Any]]) ?? [],
                                         machine: id, foreign: foreignSessionIDs(), roomOf: roomOf)
         var map: [Int: AgentStatus] = [:]
         for t in (vm["tabs"] as? [[String: Any]]) ?? [] {
@@ -776,6 +781,13 @@ final class AttachedMachine {
         machineSessions = sessions.compactMap { d in
             (try? JSONSerialization.data(withJSONObject: d)).flatMap { try? dec.decode(AgentSession.self, from: $0) }
         }
+        // A machine that keeps no reply count: counted here, so its finished
+        // turns read unread -- in the inbox's For you, as dots -- and so on
+        // every client this host serves (the fragment carries the counts).
+        let tallied = tallies
+        machineSessions = Self.tallyReplies(machineSessions, listed: sessions, tabs: map, tallies: &tallies)
+        if tallies != tallied { saveTallies() }
+        sessions = Self.withCounts(sessions, tallies)
         sessionStore.applyMirror(Self.holdingReads(machineSessions, &pendingReads))
         MachineLinkHub.shared.setFragment(id, .init(
             workspace: ws, vm: vm, sessions: sessions,
@@ -878,6 +890,15 @@ extension AttachedMachine: AgentHostLink {
         // Never backward, and nothing to do for what's already shown read
         // (a refocus during the hold) -- as `AgentSessionStore.markRead`.
         guard seen > (sessionStore.session(sid)?.readReplies ?? 0) else { return }
+        // Counted here: read here (the machine has nowhere to keep it).
+        if var t = tallies[sid] {
+            t.read = max(t.read, min(seen, t.replies))
+            tallies[sid] = t
+            saveTallies()
+            if let i = machineSessions.firstIndex(where: { $0.id == sid }) { machineSessions[i].readReplies = t.read }
+            reapplyReads()
+            return
+        }
         let sent = Date()
         pendingReads[sid] = (seen, sent)
         showReads()
@@ -921,6 +942,87 @@ extension AttachedMachine: AgentHostLink {
         var cursor: [UUID: Int?] = [:]
         for s in Self.holdingReads(machineSessions, &pendingReads) { cursor[s.id] = s.readReplies }
         sessionStore.applyMirror(Self.withReads(sessionStore.sessions, cursor))
+    }
+
+    /// One session's replies as this host counts them (`tallyReplies`).
+    struct MachineReplyTally: Codable, Equatable {
+        var replies = 0
+        var read = 0
+        /// Its tab's agent status, and the turn stamp, at the last poll.
+        var status: String?
+        var activeAt: Date?
+    }
+
+    /// The sessions as listed, with a reply count for each one the machine
+    /// keeps none for (its listing has no `replies`): one more when its
+    /// tab's agent finishes a turn or stops to ask (the app's own rule,
+    /// `ACAppDelegate.isReply`), or when its turn stamp moves on while it
+    /// isn't working (a turn too short for a poll to see it working). None
+    /// on first sight. A machine that counts drops the tally; a session no
+    /// longer listed drops its own.
+    nonisolated static func tallyReplies(_ sessions: [AgentSession], listed: [[String: Any]],
+                                         tabs: [Int: AgentStatus],
+                                         tallies: inout [UUID: MachineReplyTally]) -> [AgentSession] {
+        let counts = Set(listed.compactMap { d -> UUID? in
+            d["replies"] == nil ? nil : (d["id"] as? String).flatMap(UUID.init(uuidString:))
+        })
+        var out = sessions
+        var here = Set<UUID>()
+        for i in out.indices {
+            let s = out[i]
+            guard !counts.contains(s.id) else { continue }
+            here.insert(s.id)
+            let now = s.windowIndex.flatMap { tabs[$0] }
+            if var t = tallies[s.id] {
+                let before = t.status.flatMap(AgentStatus.init(rawValue:))
+                let edge = now.map { isReply(from: before, to: $0) } ?? false
+                let stamped = s.activeAt.map { $0 > (t.activeAt ?? .distantPast) } ?? false
+                // The stamp also moves when an agent starts: only a turn of
+                // an agent already there counts.
+                if edge || (stamped && before != nil && now != .working) { t.replies += 1 }
+                t.status = now?.rawValue
+                if let a = s.activeAt { t.activeAt = a }
+                tallies[s.id] = t
+            } else {
+                tallies[s.id] = MachineReplyTally(status: now?.rawValue, activeAt: s.activeAt)
+            }
+            out[i].replies = tallies[s.id]?.replies
+            out[i].readReplies = tallies[s.id]?.read
+        }
+        for k in Array(tallies.keys) where !here.contains(k) { tallies[k] = nil }
+        return out
+    }
+
+    /// `ACAppDelegate.isReply`: a turn that ended, or a question.
+    nonisolated static func isReply(from before: AgentStatus?, to now: AgentStatus) -> Bool {
+        switch now {
+        case .done:       return before == .working
+        case .needsInput: return before != .needsInput
+        case .working:    return false
+        }
+    }
+
+    /// The listing with the counts kept here laid in.
+    nonisolated static func withCounts(_ listed: [[String: Any]], _ tallies: [UUID: MachineReplyTally]) -> [[String: Any]] {
+        listed.map { d in
+            guard let sid = (d["id"] as? String).flatMap(UUID.init(uuidString:)), let t = tallies[sid] else { return d }
+            var d = d
+            d["replies"] = t.replies
+            d["readReplies"] = t.read
+            return d
+        }
+    }
+
+    private static func talliesKey(_ id: UUID) -> String { "attachedMachineReplies." + id.uuidString }
+
+    private static func loadTallies(_ id: UUID) -> [UUID: MachineReplyTally] {
+        guard let data = UserDefaults.standard.data(forKey: talliesKey(id)),
+              let m = try? JSONDecoder().decode([UUID: MachineReplyTally].self, from: data) else { return [:] }
+        return m
+    }
+
+    private func saveTallies() {
+        if let data = try? JSONEncoder().encode(tallies) { UserDefaults.standard.set(data, forKey: Self.talliesKey(id)) }
     }
 
     /// `shown` with each session's read cursor replaced by `cursor`'s.

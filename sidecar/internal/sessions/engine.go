@@ -94,6 +94,10 @@ type Engine struct {
 	panesUp      bool
 	onChange     []func()
 	saveDisabled bool
+	// Each session's agent status at the last refresh ("" = no agent):
+	// what CountsReply compares against. In memory only: a session seen
+	// for the first time since launch is a baseline, never a reply.
+	replyBaseline map[string]string
 }
 
 // New loads sessions.json and the host id.
@@ -278,6 +282,48 @@ func (e *Engine) refresh() {
 	}
 }
 
+// AgentStatus is the status a client is told for window w (the tab's
+// agentStatus): needsInput on a picker, else the hook's last word — done
+// for an agent that just started and has none yet. "" when no agent runs.
+func AgentStatus(w Window, agentsIn map[int]AgentProc, prompting map[int]bool) string {
+	if _, ok := agentsIn[w.Index]; !ok {
+		return ""
+	}
+	switch {
+	case prompting[w.Index]:
+		return "needsInput"
+	case w.Status == "working" || w.Status == "done" || w.Status == "needsInput":
+		return w.Status
+	}
+	return "done"
+}
+
+// IsReply is Bromure AC's isReply(from:to:) on status strings ("" = no
+// agent): a turn that ended, or a question that is new.
+func IsReply(before, now string) bool {
+	switch now {
+	case "done":
+		return before == "working"
+	case "needsInput":
+		return before != "needsInput"
+	}
+	return false
+}
+
+// CountsReply is whether a refresh counts a reply for a session — at most
+// one. seen is false the first time the session is looked at (since
+// launch, or a new session): a baseline, never a reply. (No activity stamp
+// here, unlike the Mac's: a whole turn between two polls goes uncounted.)
+func CountsReply(previous string, seen bool, now string) bool {
+	return seen && IsReply(previous, now)
+}
+
+// ReadUpTo is how far a session is read after `POST …/read {seen}`: never
+// back, never past what it has.
+func ReadUpTo(read, seen, replies int) int {
+	return max(read, min(seen, replies))
+}
+
 // reconcileLocked binds sessions to windows; true when anything changed.
 func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) bool {
 	before, _ := json.Marshal(e.sessions)
@@ -290,10 +336,17 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 			}
 		}
 	}
+	baseline := map[string]string{}
 	for i := range e.sessions {
 		s := &e.sessions[i]
+		status := ""
 		if w, ok := byID[s.ID]; ok {
 			_, hasAgent := agentsIn[w.Index]
+			status = AgentStatus(w, agentsIn, e.lastPrompt)
+			previous, seen := e.replyBaseline[s.ID]
+			if CountsReply(previous, seen, status) {
+				s.Replies++
+			}
 			s.WindowIndex = ptr(w.Index)
 			s.EndedAt = nil
 			s.LastSeenAt = now
@@ -325,7 +378,9 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 				s.EndedAt = now
 			}
 		}
+		baseline[s.ID] = status
 	}
+	e.replyBaseline = baseline
 	// A deleted session goes once its tab is gone.
 	kept := e.sessions[:0]
 	for _, s := range e.sessions {
@@ -553,11 +608,43 @@ func (e *Engine) update(id string, change func(*Session)) {
 	}
 }
 
+// MarkRead is a client having read session id up to seen replies
+// (`POST /agent-sessions/:id/read`).
+func (e *Engine) MarkRead(id string, seen int) (map[string]any, error) {
+	id = ParseUUID(id)
+	e.mu.Lock()
+	found, changed := false, false
+	for i := range e.sessions {
+		if e.sessions[i].ID == id {
+			found = true
+			s := &e.sessions[i]
+			if upTo := ReadUpTo(s.ReadReplies, seen, s.Replies); upTo != s.ReadReplies {
+				s.ReadReplies = upTo
+				e.saveLocked()
+				changed = true
+			}
+			break
+		}
+	}
+	e.mu.Unlock()
+	if !found {
+		return nil, notFound("unknown session")
+	}
+	if changed {
+		e.notify()
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+// put stores s. Over a stored record, that record's reply counts stay: s
+// was copied before the lock was taken, and a refresh may have counted a
+// reply (or a client read one) since.
 func (e *Engine) put(s Session) {
 	e.mu.Lock()
 	found := false
 	for i := range e.sessions {
 		if e.sessions[i].ID == s.ID {
+			s.Replies, s.ReadReplies = e.sessions[i].Replies, e.sessions[i].ReadReplies
 			e.sessions[i] = s
 			found = true
 		}

@@ -117,6 +117,13 @@ type Session struct {
 	ReviewViewed      map[string]string `json:"reviewViewed,omitempty"`
 	// The transcript the agent's hook last reported (host-only, virtual).
 	TranscriptPath *string `json:"transcriptPath,omitempty"`
+	// How many times the agent finished a turn or asked (CountsReply), and
+	// how many of those someone has read (`POST …/read`): a client shows
+	// the session unread while replies > readReplies. Always in the JSON,
+	// 0 included — a client tells a host that counts by the key. A file
+	// saved before they existed reads as 0.
+	Replies     int `json:"replies"`
+	ReadReplies int `json:"readReplies"`
 }
 
 type BranchInfo struct {
