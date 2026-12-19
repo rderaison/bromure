@@ -190,6 +190,18 @@ struct DecisionConsent: Equatable {
     let denyIndex: Int?
     let deadline: Date?
     var askedAt: Date
+    /// What the question is about, shown in full before its choices: a
+    /// prompt-injection consent's flagged text ("review it below"). An
+    /// inbox that showed only the message offered Allow on content it never
+    /// showed (Finding CWE-451, "Local inbox allows prompt-injection
+    /// approval without showing flagged content").
+    var detail: String? = nil
+
+    /// The detail, if it says anything.
+    static func shownDetail(_ text: String?) -> String? {
+        guard let t = text, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return t
+    }
 }
 
 enum InboxError: LocalizedError {
