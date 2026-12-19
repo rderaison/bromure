@@ -5713,7 +5713,8 @@ extension CodingTaskEngine {
                                    patience: TimeInterval = 600) async -> TypeResult {
         await typeWhenFreeResult(exec: { cmd in try await delegate.guestExec(profileID: profileID, command: cmd, timeout: 20) },
                                  type: { t, line in await delegate.typeOnMachine(profileID: profileID, target: t, text: line) },
-                                 target: target, text: text, patience: patience)
+                                 target: target, text: text, patience: patience,
+                                 lane: PaneTypingLanes.key(profileID: profileID, target: target))
     }
 }
 

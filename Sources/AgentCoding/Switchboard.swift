@@ -968,7 +968,9 @@ final class SwitchboardEngine {
                 return try await self.exec(s, cmd, timeout: 20)
             }, type: { [weak delegate] t, text in
                 await delegate?.typeOnMachine(profileID: s.profileID, target: t, text: text) ?? .unsupported
-            }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line) }
+            }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line,
+               lane: PaneTypingLanes.key(profileID: s.profileID,
+                                         target: AgentSessionEngine.paneTarget(s) ?? .index(w))) }
             switch await Self.result(of: typing, within: settle) {
             case .typed?:
                 return .typed
