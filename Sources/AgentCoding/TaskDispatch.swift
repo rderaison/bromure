@@ -173,7 +173,13 @@ final class TaskDispatcher {
             $0.deliverySummary = nil
             $0.queuedAt = nil
         }
+        // This hand-over's run: Stop & Return to Backlog while the files are
+        // copied ends it (Finding CWE-362's sibling).
+        guard let run = store.task(taskID).map(CodingTaskEngine.runMark) else { return }
+        let engine = delegate.codingTaskEngine
         func revert(_ why: String) {
+            // Taken back meanwhile: the stop said what happens to it.
+            guard engine.stillRun(taskID, run) else { return }
             store.mutate(taskID) {
                 $0.stage = prior
                 $0.startedAt = nil
@@ -237,7 +243,8 @@ final class TaskDispatcher {
             do {
                 let d = try await delegate.delegationEngine.requestFromBoard(
                     to: target, title: task.title, text: brief([]),
-                    attachments: files, withFiles: brief)
+                    attachments: files, withFiles: brief,
+                    stillWanted: { engine.stillRun(taskID, run) })
                 store.mutate(taskID) { $0.delegationID = d.id }
                 BACDebug.log("tasks", "“\(task.title)” handed to \(assignment.label)")
             } catch {

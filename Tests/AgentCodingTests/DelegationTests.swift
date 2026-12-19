@@ -1139,6 +1139,25 @@ struct DelegationTests {
         #expect(!TaskDispatcher.closesNow(card, inLandingGrace: false))
     }
 
+    @Test("a board task taken back while its hand-over ran opens nothing and tells nobody")
+    func boardRequestTakenBack() async throws {
+        let f = fixture()
+        let hot = peer(in: f, workspace: f.profileID, nick: "hotfixes", window: 9)
+        var got: [DelegationMessage] = []
+        f.engine.onBoardMessage = { _, m in got.append(m) }
+        let before = f.store.delegations.count
+        await #expect(throws: DelegationRefusal.self) {
+            _ = try await f.engine.requestFromBoard(to: hot.id, title: "Fix it", text: "Fix it.",
+                                                    stillWanted: { false })
+        }
+        #expect(f.store.delegations.count == before)
+        #expect(got.isEmpty)
+        // Still wanted: handed over as before.
+        let d = try await f.engine.requestFromBoard(to: hot.id, title: "Fix it", text: "Fix it.",
+                                                    stillWanted: { true })
+        #expect(f.store.delegation(d.id) != nil)
+    }
+
     @Test("the board hands a task to a session: asks come back to it, it answers, the delivery reaches it")
     func boardRequest() async throws {
         let f = fixture()
@@ -1216,6 +1235,31 @@ struct DelegationTests {
         func hostSessionCommand(_ id: UUID, _ action: String, _ body: [String: Any]) {}
         func hostControl(_ method: String, _ path: String, _ body: [String: Any]?) async -> (status: Int, json: [String: Any])? { nil }
         func hostStartSession(tool: Profile.Tool, cwd: String, message: String) async -> UUID? { nil }
+    }
+
+    @Test("a board task taken back while its files were copied: the copies leave the inbox, nothing is opened")
+    func boardRequestTakenBackCleansUp() async throws {
+        let f = fixture()
+        let machine = RecordingMachine()
+        let mid = try #require(machine.agentHostID)
+        f.engine.agentHostLinks = { [machine] }
+        var agent = AgentSession(profileID: mid, tool: .claude, title: "Agent", cwd: "/home/ubuntu/w", windowIndex: 2)
+        agent.agentAlive = true
+        machine.hostSessions.upsert(agent)
+        let notes = DroppedFile(name: "notes.txt", data: Data("hi\n".utf8), isImage: false)
+        var wanted = true
+        machine.onFirstWrite = { wanted = false }   // the stop, during the copy
+        let before = f.store.delegations.count
+        await #expect(throws: DelegationRefusal.self) {
+            _ = try await f.engine.requestFromBoard(to: agent.id, title: "Fix it", text: "Fix it.",
+                                                    attachments: [notes], stillWanted: { wanted })
+        }
+        let written = try #require(machine.writes.first)
+        let folder = (written as NSString).deletingLastPathComponent
+        #expect(folder.hasPrefix(DelegationEngine.inboxBase + "/"))
+        #expect(machine.commands.contains { $0.hasPrefix("rm -rf -- ") && $0.contains(folder) },
+                "the hand-over's folder is removed: \(machine.commands)")
+        #expect(f.store.delegations.count == before)
     }
 
     /// Finding (CWE-772): an answer's attachments were copied into the asker's
