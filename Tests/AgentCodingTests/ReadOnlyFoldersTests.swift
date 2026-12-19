@@ -28,7 +28,7 @@ struct ReadOnlyFoldersTests {
 
     @Test("each share carries its read-only flag; names are unchanged")
     func shares() {
-        let shares = SessionDisk.sharedFolders(["/a/src", "/b/src", "/c/docs"], readOnly: ["/b/src"])
+        let shares = SessionDisk.sharedFolders(["/a/src", "/b/src", "/c/docs"], readOnly: [Profile.folderKey("/b/src")])
         #expect(shares.map(\.mountName) == ["src", "src-2", "docs"])
         #expect(shares.map(\.readOnly) == [false, true, false])
         #expect(SessionDisk.sharedFolders(["/a/src"]).map(\.readOnly) == [false])
@@ -62,6 +62,65 @@ struct ReadOnlyFoldersTests {
         var p = Profile(name: "w", tool: .claude, authMode: .token)
         p.folderPaths = [real.path]
         p.readOnlyFolderPaths = [link.path]
+        #expect(p.isFolderReadOnly(real.path))
+    }
+
+    /// Finding: "Case-sensitive volumes cannot set independent modes for
+    /// case-distinct folders". `folderKey` lowercased every path, so on a
+    /// case-sensitive volume marking `Repo` read-only marked `repo` too.
+    @Test("the finding: on a case-sensitive volume, Repo and repo each keep their own mode")
+    func caseDistinctFolders() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("ro-case-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+        // A small case-sensitive APFS volume of our own.
+        let image = tmp.appendingPathComponent("cs.sparseimage").path
+        let mount = tmp.appendingPathComponent("mnt").path
+        func hdiutil(_ args: [String]) -> Int32 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            p.arguments = args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return -1 }
+            p.waitUntilExit()
+            return p.terminationStatus
+        }
+        try #require(hdiutil(["create", "-size", "8m", "-fs", "Case-sensitive APFS", "-volname", "ro-case",
+                              "-type", "SPARSE", image]) == 0)
+        try #require(hdiutil(["attach", "-nobrowse", "-noverify", "-mountpoint", mount, image]) == 0)
+        defer { _ = hdiutil(["detach", "-force", mount]) }
+
+        let upper = mount + "/Repo", lower = mount + "/repo"
+        try fm.createDirectory(atPath: upper, withIntermediateDirectories: false)
+        try fm.createDirectory(atPath: lower, withIntermediateDirectories: false)
+        var p = Profile(name: "w", tool: .claude, authMode: .token)
+        p.folderPaths = [upper, lower]
+        p.readOnlyFolderPaths = [upper]
+        #expect(p.isFolderReadOnly(upper))
+        #expect(!p.isFolderReadOnly(lower), "the working directory stays writable")
+        #expect(p.folderShareSignature == ["ro:" + upper, lower])
+        let disk = SessionDisk.sharedFolders(p.folderPaths, readOnly: Set(p.readOnlyFolderPaths.map(Profile.folderKey)))
+        #expect(disk.map(\.readOnly) == [true, false])
+        // And the other way round.
+        p.readOnlyFolderPaths = [lower]
+        #expect(!p.isFolderReadOnly(upper) && p.isFolderReadOnly(lower))
+    }
+
+    @Test("on a case-insensitive volume an entry in another case is still the same folder")
+    func caseInsensitiveSameFolder() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("ro-ci-\(UUID().uuidString)")
+        let real = dir.appendingPathComponent("Docs")
+        try fm.createDirectory(at: real, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let other = dir.appendingPathComponent("docs").path
+        // Only meaningful where the temporary folder's volume ignores case.
+        guard fm.fileExists(atPath: other) else { return }
+        var p = Profile(name: "w", tool: .claude, authMode: .token)
+        p.folderPaths = [real.path]
+        p.readOnlyFolderPaths = [other]
         #expect(p.isFolderReadOnly(real.path))
     }
 

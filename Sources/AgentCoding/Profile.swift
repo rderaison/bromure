@@ -1604,17 +1604,28 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
 
     /// `path` (one of `folderPaths`) is shared read-only. Compared as the
     /// same folder, not the same string (`/x/` is `/x`, a symlink is its
-    /// target, `/X` is `/x` as on the Mac's case-insensitive disks): an
-    /// entry spelled differently by the API must not quietly mount
-    /// read-write. Any doubt errs toward read-only.
+    /// target, `/X` is `/x` on a case-insensitive disk): an entry spelled
+    /// differently by the API must not quietly mount read-write. Any doubt
+    /// errs toward read-only.
     public func isFolderReadOnly(_ path: String) -> Bool {
         let key = Self.folderKey(path)
         return readOnlyFolderPaths.contains { Self.folderKey($0) == key }
     }
 
+    /// The folder `path` names: a folder that exists is its volume and file
+    /// number, which tells `Repo` from `repo` on a case-sensitive volume
+    /// and makes them one folder on a case-insensitive one. A path that
+    /// doesn't exist here (not created yet, another machine's) falls back
+    /// to its spelling, with case ignored: errs toward read-only.
     static func folderKey(_ path: String) -> String {
-        URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-            .standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+        let resolved = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        if let a = try? FileManager.default.attributesOfItem(atPath: resolved),
+           let volume = (a[.systemNumber] as? NSNumber)?.uint64Value,
+           let file = (a[.systemFileNumber] as? NSNumber)?.uint64Value {
+            return "file:\(volume):\(file)"
+        }
+        return "path:" + resolved.lowercased()
     }
 
     /// Public half of the SSH key generated for this profile, for the user
