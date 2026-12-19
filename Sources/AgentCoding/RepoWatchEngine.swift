@@ -401,8 +401,8 @@ final class RepoWatchEngine {
         let assignee = TaskAssignment(kind: .session, id: session.id,
                                       label: delegate.delegationEngine.label(session))
         if let tid = f.taskID, let existing = delegate.codingTaskStore.task(tid), existing.stage != .done {
-            guard existing.stage == .backlog || existing.stage == .planning else { return tid }
-            delegate.taskDispatcher.assign(tid, to: assignee)
+            // Already under way (or a start being checked): left to it.
+            guard delegate.taskDispatcher.assign(tid, to: assignee) else { return tid }
             store.mutate(findingID) { $0.status = .inProgress }
             return tid
         }

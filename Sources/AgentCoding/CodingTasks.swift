@@ -211,10 +211,18 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     /// the host, under task-attachments/<task>/<attachment>. nil: none.
     var attachments: [TaskAttachment]? = nil
 
-    /// Attachments can be added or removed: not started yet.
-    var attachmentsEditable: Bool {
+    /// Waiting to start: in the Backlog (or Planning), and no start being
+    /// checked. A start captures the card's workspace while it is still in
+    /// the Backlog; queuing it elsewhere then (an assignment, a hand-over)
+    /// redirected a card whose worktree was already starting in the old one
+    /// (Finding CWE-362, "Final attachment assignment can redirect a card
+    /// while its original worktree is starting").
+    var isWaitingToStart: Bool {
         (stage == .backlog || stage == .planning) && !isStarting
     }
+
+    /// Attachments can be added or removed: not started yet.
+    var attachmentsEditable: Bool { isWaitingToStart }
 
     /// The brief's list of the files attached to the task, where they are on
     /// the machine the work happens on (and, when some couldn't be copied,
@@ -943,10 +951,35 @@ final class CodingTaskStore {
     /// `addAttachment` / `removeAttachment` (whose bytes are on disk) — an
     /// editor's copy saved later, or a client's doc, never drops or forges
     /// them.
+    /// A card whose start is being checked keeps the workspace the start
+    /// captured (and the rest of what it launches with), its assignee and
+    /// its start mark: a save then (an editor's
+    /// snapshot, a client's document) moved it to another session's
+    /// workspace while its worktree went on starting in the first (Finding
+    /// CWE-362, "Final attachment assignment can redirect a card while its
+    /// original worktree is starting" -- the same as through `/assign`).
+    nonisolated static func keepStart(of old: CodingTask, in new: inout CodingTask) {
+        guard old.isStarting else { return }
+        new.profileID = old.profileID
+        new.assignment = old.assignment
+        new.startingAt = old.startingAt
+        // What the start captured and launches with: its column (another
+        // one dropped the start, or faked an In Progress card with no
+        // run), the repo, the agent, how the repo is made, the branch it
+        // resumes.
+        new.stage = old.stage
+        new.repoPath = old.repoPath
+        new.tool = old.tool
+        new.initRepo = old.initRepo
+        new.cloneURL = old.cloneURL
+        new.resumeBranch = old.resumeBranch
+    }
+
     func upsert(_ task: CodingTask) {
         if let i = tasks.firstIndex(where: { $0.id == task.id }) {
             var t = task
             t.attachments = tasks[i].attachments
+            Self.keepStart(of: tasks[i], in: &t)
             Self.settleComments(before: tasks[i], after: &t)
             if !Self.sameContent(tasks[i], t) { t.updatedAt = Date() }
             tasks[i] = t

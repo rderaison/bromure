@@ -69,12 +69,12 @@ final class TaskDispatcher {
     /// Queue a backlog task for a session or a room — or, with nil, take it
     /// off any queue. The assignee picks it up by itself: whenever it has no
     /// board task in progress, the oldest task queued for it is handed over.
-    /// false: no such task, or it isn't waiting any more (started, done) --
-    /// nothing changed.
+    /// false: no such task, or it isn't waiting any more (started, a start
+    /// being checked, done) -- nothing changed.
     @discardableResult
     func assign(_ taskID: UUID, to assignment: TaskAssignment?) -> Bool {
         guard let delegate, let task = delegate.codingTaskStore.task(taskID),
-              task.stage == .backlog || task.stage == .planning else { return false }
+              task.isWaitingToStart else { return false }
         // Queued for a session: the work happens in its workspace, so that's
         // the card's — not whichever workspace the editor defaulted to.
         let worker = assignment.flatMap { $0.kind == .session ? delegate.sessionRecord($0.id) : nil }
@@ -156,7 +156,7 @@ final class TaskDispatcher {
     /// skips it until the user retries).
     private func dispatch(_ taskID: UUID, to assignment: TaskAssignment) {
         guard let delegate, let task = delegate.codingTaskStore.task(taskID),
-              task.stage == .backlog || task.stage == .planning else { return }
+              task.isWaitingToStart else { return }
         let store = delegate.codingTaskStore
         let slug = ScheduledAutomationEngine.branchSlug(for: task.title, at: Date())
         let prior = task.stage
