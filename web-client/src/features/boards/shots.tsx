@@ -27,37 +27,42 @@ function fakeHost(state: RemoteState): RemoteHost {
 
 function fixture(): RemoteState {
   const ws1 = id(), ws2 = id();
-  const store = { id: id(), repo: 'acme/storefront', profileID: ws1, enabled: true, scans: ['fullScan', 'commits', 'pullRequests'], automationIDs: {} as Record<string, string> };
-  const pay = { id: id(), repo: 'acme/payments-api', profileID: ws2, enabled: true, scans: ['fullScan', 'pullRequests'], automationIDs: {} as Record<string, string> };
+  const store = { id: id(), repo: 'acme/storefront', profileID: ws1, enabled: true, scans: ['fullScan', 'commits', 'pullRequests'], scheduledScope: 'newCommits', automationIDs: {} as Record<string, string> };
+  const pay = { id: id(), repo: 'acme/payments-api', profileID: ws2, enabled: true, scans: ['fullScan', 'pullRequests'], scheduledScope: 'baseline', automationIDs: {} as Record<string, string> };
   const autos: any[] = [];
   const scanName: Record<string, string> = { fullScan: 'Full scan', commits: 'Commits', pullRequests: 'Pull requests' };
   for (const scan of ['fullScan', 'commits', 'pullRequests']) for (const w of [store, pay]) {
     if (!w.scans.includes(scan)) continue;
-    const a = { id: id(), name: `${w.repo.split('/')[1]} · ${scanName[scan]}`, profileID: w.profileID, enabled: true,
+    // RepoWatchEngine.automation(for:): a scheduled scan of new commits only is "New commits".
+    const a = { id: id(), name: `${w.repo.split('/')[1]} · ${scan === 'fullScan' && w.scheduledScope === 'newCommits' ? 'New commits' : scanName[scan]}`, profileID: w.profileID, enabled: true,
       trigger: scan === 'fullScan' ? 'schedule' : scan === 'commits' ? 'githubCommit' : 'githubPullRequest', githubRepo: w.repo,
       frequency: 'weekly', weekday: 2, hour: 3, minute: 0, intervalMinutes: 60, prompt: '', repoPath: '~', tool: 'claude', createdAt: iso(200) };
     autos.push(a); w.automationIDs[scan] = a.id;
   }
   const nightly = { id: id(), name: 'Dependency digest', profileID: ws1, enabled: true, trigger: 'schedule', frequency: 'weekdays', hour: 8, minute: 0, intervalMinutes: 60, prompt: 'Summarize outdated deps', repoPath: '~', tool: 'claude', createdAt: iso(400) };
   const review = { id: id(), name: 'Review new pull requests', profileID: ws1, enabled: true, trigger: 'githubPullRequest', githubRepo: 'acme/storefront', frequency: 'daily', hour: 0, minute: 0, intervalMinutes: 60, prompt: 'Review {{pr.title}} and leave notes', repoPath: '~/storefront', tool: 'claude', createdAt: iso(300) };
-  autos.push(nightly, review);
+  const triage = { id: id(), name: 'Triage Linear bugs', profileID: ws2, enabled: false, trigger: 'linearIssue', linearTeam: 'pay', frequency: 'daily', hour: 0, minute: 0, intervalMinutes: 60, prompt: 'Reproduce and label', repoPath: '~', tool: 'claude', createdAt: iso(350) };
+  autos.push(nightly, review, triage);
   const run = (automationID: string, h: number, outcome: string, detail: string, extra: any = {}) => ({ id: id(), automationID, firedAt: iso(h), outcome, detail, ...extra });
-  const fullRun = run(store.automationIDs.fullScan, 26, 'launched', 'storefront-full-scan-260929-0300', { completedAt: iso(25) });
-  const commitRun = run(store.automationIDs.commits, 3, 'launched', 'Commit 9f2c1ab: Add CSV export to orders', { itemKey: 'commit:9f2c1ab', completedAt: iso(2.6) });
-  const prRun = run(pay.automationIDs.pullRequests, 1, 'launched', 'PR #412: Refund webhooks', { itemKey: 'pr:412', completedAt: iso(0.7) });
-  // The macOS preview's blocked run has no screenedDigest; this one has, so Run Anyway shows.
-  const blocked = run(pay.automationIDs.pullRequests, 5, 'blocked', 'PR #409 — PromptGuard flagged the text as prompt injection', { itemKey: 'pr:409', screenedDigest: 'abc' });
+  const prReview = run(review.id, 4, 'launched', 'PR #88: Checkout redesign', { branchSlug: 'review-pr88', itemKey: 'pr:88', completedAt: iso(3.8) });
+  const fullRun = run(store.automationIDs.fullScan, 26, 'launched', 'storefront-full-scan-260929-0300', { branchSlug: 'storefront-full-scan-260929-0300', completedAt: iso(25) });
+  const commitRun = run(store.automationIDs.commits, 3, 'launched', 'Commit 9f2c1ab: Add CSV export to orders', { branchSlug: 'storefront-commits-260930-0612-commit-9f2c1ab', itemKey: 'commit:9f2c1ab', completedAt: iso(2.6) });
+  const prRun = run(pay.automationIDs.pullRequests, 1, 'launched', 'PR #412: Refund webhooks', { branchSlug: 'payments-pr412', itemKey: 'pr:412', completedAt: iso(0.7) });
+  // As the macOS preview's: no screenedDigest, so no Run Anyway.
+  const blocked = run(pay.automationIDs.pullRequests, 5, 'blocked', 'PR #409 — PromptGuard flagged the text as prompt injection', { itemKey: 'pr:409' });
   const digest = run(nightly.id, 10, 'launched', 'dependency-digest-260930-0800', { completedAt: iso(9.8) });
-  const runs = [digest, fullRun, blocked, commitRun, prRun];
+  const runs = [prReview, digest, fullRun, blocked, commitRun, prRun];
   const findings: any[] = [];
-  const add = (title: string, severity: string, category: string, cwe: string | null, file: string, line: number, w: typeof store, r: any, o: { seen?: number; age: number; status?: string; summary?: string; taskID?: string }) => {
+  const add = (title: string, severity: string, category: string, cwe: string | null, file: string, line: number, w: typeof store, r: any, o: { seen?: number; age: number; status?: string; summary?: string; taskID?: string; evidence?: string; recommendation?: string }) => {
     const f = { id: id(), title, severity, category, cwe, file, line, repo: w.repo, profileID: w.profileID, watchID: w.id, runIDs: [r.id], commit: '9f2c1ab4e0',
       summary: o.summary ?? 'The value flows from the request into the sink without validation.', seenCount: o.seen ?? 1, status: o.status ?? 'new',
-      firstSeenAt: iso(o.age + (o.seen ?? 1) * 30), lastSeenAt: iso(o.age), taskID: o.taskID };
+      firstSeenAt: iso(o.age + (o.seen ?? 1) * 30), lastSeenAt: iso(o.age), taskID: o.taskID, evidence: o.evidence, recommendation: o.recommendation };
     findings.unshift(f); return f; // FindingStore.ingest inserts at the front
   };
   add('SQL injection in order search', 'critical', 'security', 'CWE-89', 'src/orders/search.ts', 48, store, commitRun, { seen: 3, age: 2.6,
-    summary: "`GET /api/orders?q=` builds its `WHERE` clause by concatenating `q` into the query string. Any authenticated customer can read **every** order, including other customers' addresses, and the same injection point allows `UNION` reads of the `users` table." });
+    summary: "`GET /api/orders?q=` builds its `WHERE` clause by concatenating `q` into the query string. Any authenticated customer can read **every** order, including other customers' addresses, and the same injection point allows `UNION` reads of the `users` table.",
+    evidence: "const rows = await db.query(\n  `SELECT * FROM orders WHERE customer_id = ${user.id} AND note LIKE '%${q}%'`\n);",
+    recommendation: "Use a parameterized query (`db.query(sql, [user.id, `%${q}%`])`) and add a test that a `'` in `q` returns no extra rows." });
   const task = { id: id(), title: 'Fix: Stripe webhook signature not verified', details: '', stage: 'testing', profileID: ws2, repoPath: '~', tool: 'claude', comments: [], createdAt: iso(1) };
   add('Stripe webhook signature not verified', 'high', 'security', 'CWE-345', 'src/payments/webhook.ts', 12, pay, prRun, { age: 0.7, status: 'inReview', taskID: task.id });
   add('Open redirect after login', 'high', 'security', 'CWE-601', 'src/auth/callback.ts', 77, store, fullRun, { seen: 2, age: 25 });
@@ -73,7 +78,8 @@ function fixture(): RemoteState {
     workspaces: [{ id: ws1, name: 'Platform', accentHex: '#3B82F6', tool: 'claude' }, { id: ws2, name: 'Payments', accentHex: '#10B981', tool: 'claude' }],
     agentSessions: [sess('hotfixes', 'Checkout hotfixes', ws1), sess('refunds', 'Refund flow', ws2)],
     agentRooms: [{ id: id(), name: 'payments' }],
-    automations: { automations: autos, runs, findings, watches: [store, pay], nextFires: {} },
+    automations: { automations: autos, runs, findings, watches: [store, pay],
+      nextFires: { [nightly.id]: iso(-16), [store.automationIDs.fullScan]: iso(-96), [pay.automationIDs.fullScan]: iso(-48) } },
     tasks: { tasks: [task] },
   } as any;
 }

@@ -449,13 +449,14 @@ function FindingDetail({ f, st, fa, others, onClose, onOpenTask, openRun }: {
         <SeverityBadge severity={f.severity} />
         <span className="secondary" style={{ fontSize: 11 }}>{categoryName(f.category)}{f.cwe ? ' · ' + f.cwe : ''}</span>
         <span className="spacer" />
-        <button className="bx-cr-more" onClick={onClose} title="Close"><SF name="xmark" size={12} /></button>
+        <button className="bx-cr-more bx-cr-close" onClick={onClose} title="Close"><SF name="xmark" size={18} weight={300} /></button>
       </div>
       <div className="bx-cr-detail-body selectable">
         <div style={{ fontSize: 15, fontWeight: 600 }}>{f.title}</div>
         <div className="bd-hrow" style={{ gap: 8 }}>
           <button className="btn small bx-cr-statusbtn" onClick={statusMenu} title="Change the status">
-            <span className="dot" style={{ background: statusTint(f.status) }} />{statusName(f.status)}<SF name="chevron.down" size={9} weight={600} />
+            {/* A pull-down's title is its text: NSMenu drops the label's dot. */}
+            <span className="bx-cr-statusbtn-label">{statusName(f.status)}</span><ChevronDownGlyph size={6} weight={1.4} />
           </button>
           <span className="spacer" />
           {f.status === 'new' && <Button size="small" onClick={() => fa.setStatus(f.id, 'triaged')}>Move to Backlog</Button>}
@@ -482,8 +483,11 @@ function FindingDetail({ f, st, fa, others, onClose, onOpenTask, openRun }: {
           </div>
         ) : canFix ? (
           <div className="bd-stack" style={{ gap: 6 }}>
-            <Button size="large" variant="prominent" icon="wrench.and.screwdriver" className="bx-cr-wide" onClick={() => fa.fix(f.id)}>Start a Fix</Button>
-            <Button size="large" icon="person.2.wave.2" className="bx-cr-wide" onClick={e => fa.openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), fa.routeItems(f))}>Ask a Session or the Switchboard…</Button>
+            <Button size="large" variant="prominent" className="bx-cr-wide bx-cr-startfix" onClick={() => fa.fix(f.id)}><WrenchScrewdriverGlyph size={16} />Start a Fix</Button>
+            {/* Menu(.button).controlSize(.large): sized to its label, the indicator after it. */}
+            <button className="btn large bx-cr-askbtn" onClick={e => fa.openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), fa.routeItems(f))}>
+              <SF name="person.2.wave.2" size={18} />Ask a Session or the Switchboard…<ChevronDownGlyph size={9.5} weight={1.6} />
+            </button>
             <div className="secondary" style={{ fontSize: 11 }}>An agent fixes it on a branch of its own — or the Switchboard proposes which of your running sessions should. You review the change before anything merges.</div>
           </div>
         ) : null}
@@ -494,9 +498,9 @@ function FindingDetail({ f, st, fa, others, onClose, onOpenTask, openRun }: {
           <span>First seen</span><span>{dateTime(f.firstSeenAt)}</span>
           <span>Last seen</span><span>{dateTime(f.lastSeenAt)}{f.seenCount > 1 ? ` · reported ${f.seenCount} times` : ''}</span>
         </div>
-        <div className="bx-cr-section"><div className="bx-cr-section-title">What's wrong</div><Markdown text={f.summary ?? ''} /></div>
+        <div className="bx-cr-section"><div className="bx-cr-section-title">What's wrong</div><Markdown inlineOnly text={f.summary ?? ''} /></div>
         {f.evidence && <div className="bx-cr-section"><div className="bx-cr-section-title">Evidence</div><pre className="bx-cr-evidence">{f.evidence}</pre></div>}
-        {f.recommendation && <div className="bx-cr-section"><div className="bx-cr-section-title">Recommendation</div><Markdown text={f.recommendation} /></div>}
+        {f.recommendation && <div className="bx-cr-section"><div className="bx-cr-section-title">Recommendation</div><Markdown inlineOnly text={f.recommendation} /></div>}
         {runs.length > 0 && (
           <div className="bx-cr-section"><div className="bx-cr-section-title">Reported by</div>
             {runs.map(r => <button key={r.id} className="bx-cr-runlink" onClick={() => openRun(r)}><span className="truncate">{autos.find(a => a.id === r.automationID)?.name ?? ''}</span><span className="spacer" /><span className="secondary">{dateTime(r.firedAt)}</span></button>)}

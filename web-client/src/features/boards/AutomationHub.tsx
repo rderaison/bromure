@@ -255,7 +255,7 @@ function RunsBoard({ st, actions, onNew }: { st: RemoteState; actions: Actions; 
                     {running > 0 && <span className="bx-ah-running" title="Runs in progress">{running}</span>}
                   </div>
                   <div className="bd-state truncate">{scheduleSummary(a, tz)}</div>
-                  <div className="bd-hrow" style={{ gap: 4 }}>
+                  <div className="bd-hrow bx-ah-nextrow" style={{ gap: 4 }}>
                     {!a.enabled ? <span className="bx-ah-paused">Paused</span>
                       : next ? <><SF name="clock" size={9} color="var(--label-tertiary)" /><span className="bd-date truncate">next {moment(next, tz)}</span></> : null}
                     <span className="spacer" />
