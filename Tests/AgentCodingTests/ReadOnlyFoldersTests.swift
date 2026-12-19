@@ -26,6 +26,36 @@ struct ReadOnlyFoldersTests {
         #expect(try JSONDecoder().decode(Profile.self, from: Data(json.utf8)).readOnlyFolderPaths.isEmpty)
     }
 
+    /// Finding: "Remote menu keeps a removed folder's read-only setting when
+    /// it is added again". The remote menu saves the whole document with only
+    /// `folderPaths` changed; the removed folder's read-only mark stayed, and
+    /// re-adding the folder mounted it read-only again, unasked.
+    @Test("the finding: a removed folder's read-only mark goes; re-added, it's read-write")
+    func removedFolderForgetsReadOnly() throws {
+        var p = Profile(name: "w", tool: .claude, authMode: .token)
+        p.folderPaths = ["/Users/me/src", "/Users/me/docs"]
+        p.readOnlyFolderPaths = ["/Users/me/docs/"]
+        // The remote menu: remove docs, save (the doc carries the old
+        // read-only list back), then add it again and save.
+        let removed = try ProfileDocument.merge(["folderPaths": ["/Users/me/src"],
+                                                 "readOnlyFolderPaths": ["/Users/me/docs/"]], over: p).get()
+        #expect(removed.readOnlyFolderPaths.isEmpty)
+        let json = try #require(String(data: JSONEncoder().encode(removed), encoding: .utf8))
+        #expect(!json.contains("readOnlyFolderPaths"))
+        let readded = try ProfileDocument.merge(["folderPaths": ["/Users/me/src", "/Users/me/docs"]], over: removed).get()
+        #expect(!readded.isFolderReadOnly("/Users/me/docs"))
+        // A folder still shared keeps its mark, however it's spelled.
+        let kept = try ProfileDocument.merge(["folderPaths": ["/Users/me/docs"]], over: p).get()
+        #expect(kept.readOnlyFolderPaths == ["/Users/me/docs/"])
+        #expect(kept.isFolderReadOnly("/Users/me/docs"))
+        // A profile already saved with a stale mark sheds it on load.
+        var old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as? [String: Any])
+        old["readOnlyFolderPaths"] = ["/Users/me/docs", "/Users/me/gone"]
+        let d = try JSONDecoder().decode(Profile.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(d.readOnlyFolderPaths == ["/Users/me/docs"])
+        #expect(Profile.readOnly(["/x", "/Y/"], of: ["/y"]) == ["/Y/"])
+    }
+
     @Test("each share carries its read-only flag; names are unchanged")
     func shares() {
         let shares = SessionDisk.sharedFolders(["/a/src", "/b/src", "/c/docs"], readOnly: ["/b/src"])
