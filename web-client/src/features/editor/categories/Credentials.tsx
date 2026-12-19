@@ -106,7 +106,18 @@ export function CredentialsPane() {
 
       {groups.length === 0 ? (
         <div className="edc-empty">
-          <SF name="key.slash" size={22} color="var(--label-secondary)" />
+          {/* key.slash at .title2, drawn to the 1x render */}
+          <svg className="edc-keyslash" viewBox="0 3 30 23" width="30" height="23" aria-hidden>
+            <defs><mask id="edc-keyslash-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="30" height="26">
+              <rect width="30" height="26" fill="#fff" /><path d="M8 6.5 24 22.2" stroke="#000" strokeWidth="3.2" />
+            </mask></defs>
+            <g mask="url(#edc-keyslash-cut)" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round">
+              <circle cx="16.5" cy="8.2" r="3.6" />
+              <path d="M15.4 11.8v11.4h2M15.4 19.4l1.9 1.6" />
+              <circle cx="15.6" cy="7.6" r=".9" fill="currentColor" stroke="none" />
+            </g>
+            <path d="M8 6.5 24 22.2" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+          </svg>
           <div className="edc-empty-title">No credentials yet</div>
           <Caption style={{ textAlign: 'center' }}>Add an API key, token, or SSH key — or import an env file. Real values stay on the server; the VM only ever holds a fake.</Caption>
         </div>
@@ -137,8 +148,13 @@ export function CredentialsPane() {
       ))}
 
       <div className="edc-hrow" style={{ paddingTop: 2, gap: 8 }}>
-        <Button size="small" className="edc-bordered" icon="plus" onClick={() => setSheet({ kind: 'picker' })}>Add credential</Button>
-        <Button size="small" className="edc-bordered" icon="square.and.arrow.down" onClick={pickEnvFile}>Import env file…</Button>
+        {/* .buttonStyle(.bordered).controlSize(.small); the symbols drawn to the 1x render */}
+        <button className="btn small edc-bordered" onClick={() => setSheet({ kind: 'picker' })}>
+          <svg viewBox="0 0 9 9" width="9" height="9" aria-hidden><path d="M4.5.2v8.4M.2 4.5h8.4" /></svg>Add credential
+        </button>
+        <button className="btn small edc-bordered" onClick={pickEnvFile}>
+          <svg viewBox="0 0 10 12" width="10" height="12" aria-hidden><path d="M2.7 3.5h-.9C1 3.5.5 4 .5 4.8v5.4c0 .8.5 1.3 1.3 1.3h6.3c.8 0 1.3-.5 1.3-1.3V4.8c0-.8-.5-1.3-1.3-1.3h-.9M4.7.4v7M2.8 5.6l1.9 1.9 1.9-1.9" /></svg>Import env file…
+        </button>
       </div>
       {importError && <div className="ed-caption" style={{ color: 'var(--red)' }}>{importError}</div>}
 

@@ -101,7 +101,7 @@ export class TunnelController {
     console.warn('tunnel start failed:', r.error);
     if (interactive) {
       showAlert('Couldn\'t start the network tunnel',
-        `${r.error ?? 'Unknown error.'}\n\nBromure keeps working without it — the tunnel only adds direct access to the remote's VMs from other local apps.`,
+        `${r.error ?? 'Unknown error.'}\n\nBromure keeps working over its built-in per-app tunnel — this helper only adds direct access to the remote's VMs from other local apps.`,
         [{ label: 'OK', value: 'ok', default: true }]);
     }
   }

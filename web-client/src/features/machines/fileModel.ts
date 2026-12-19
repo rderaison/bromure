@@ -69,10 +69,12 @@ export type Detail =
   | { kind: 'none' } | { kind: 'loading' }
   | { kind: 'diff'; doc: ReturnType<typeof parseUnifiedDiff> }
   | { kind: 'markdown'; text: string } | { kind: 'code'; text: string; language?: string }
-  | { kind: 'image'; url: string } | { kind: 'binary' } | { kind: 'tooLarge' } | { kind: 'error'; message: string };
+  | { kind: 'image'; url: string } | { kind: 'video'; url: string | null; loading: boolean } | { kind: 'binary' } | { kind: 'tooLarge' } | { kind: 'error'; message: string };
 
 const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
-const MAX_PREVIEW = 512 * 1024, MAX_DIFF = 1024 * 1024, CHUNK = 6 * 1024 * 1024, MAX_IMAGE = 24 * 1024 * 1024;
+/** Videos the preview plays (the Mac's mp4 m4v mov), fetched only on "Play video". */
+export const VIDEO = /\.(mp4|m4v|mov)$/i;
+const MAX_PREVIEW = 512 * 1024, MAX_DIFF = 1024 * 1024, CHUNK = 6 * 1024 * 1024, MAX_IMAGE = 25 * 1024 * 1024, MAX_VIDEO = 500 * 1024 * 1024;
 
 export class FileExplorerModel {
   profileID: string | null = null;
@@ -250,7 +252,7 @@ export class FileExplorerModel {
   }
   setDetailMode(m: 'diff' | 'preview') { if (m !== this.detailMode) { this.detailMode = m; this.emit(); void this.loadDetail(); } }
   private setDetail(d: Detail) {
-    if (this.imageURL && !(d.kind === 'image' && d.url === this.imageURL)) { URL.revokeObjectURL(this.imageURL); this.imageURL = null; }
+    if (this.imageURL && !((d.kind === 'image' || d.kind === 'video') && d.url === this.imageURL)) { URL.revokeObjectURL(this.imageURL); this.imageURL = null; }
     this.detail = d;
   }
 
@@ -270,6 +272,10 @@ export class FileExplorerModel {
       } else if (this.statuses.get(path) === 'deleted') {
         if (gen !== this.detailGen) return;
         this.setDetail({ kind: 'error', message: 'File was deleted — switch to Diff to see what was removed.' });
+      } else if (VIDEO.test(path)) {
+        // Shown as a "Play video" button; nothing is read until it's pressed.
+        if (this.detail.kind === 'video' && this.shownDetailKey === key) return;
+        this.setDetail({ kind: 'video', url: null, loading: false });
       } else if (IMG.test(path)) {
         if (this.detail.kind === 'image' && this.shownDetailKey === key) return;   // a poll: keep the shown picture
         if (!this.profileID) throw new Error('The machine isn\'t running.');
@@ -293,6 +299,29 @@ export class FileExplorerModel {
           const ext = (path.split('.').pop() ?? '').toLowerCase();
           this.setDetail(ext === 'md' || ext === 'markdown' ? { kind: 'markdown', text } : { kind: 'code', text, language: ext });
         }
+      }
+    } catch (e: any) {
+      if (gen !== this.detailGen) return;
+      this.setDetail({ kind: 'error', message: e?.message ?? String(e) });
+    }
+    this.emit();
+  }
+
+  /** "Play video": fetch the selected video (≤ 500 MB) and show it. */
+  async playVideo() {
+    const root = this.root, path = this.selectedPath, d = this.detail;
+    if (!root || !path || d.kind !== 'video' || d.url || d.loading) return;
+    const gen = this.detailGen;
+    this.setDetail({ kind: 'video', url: null, loading: true }); this.emit();
+    try {
+      if (!this.profileID) throw new Error('The machine isn\'t running.');
+      const bytes = await this.readAll(this.transferOps(this.profileID), joinPath(root, path), MAX_VIDEO);
+      if (gen !== this.detailGen) return;
+      if (!bytes) this.setDetail({ kind: 'tooLarge' });
+      else {
+        const ext = path.split('.').pop()!.toLowerCase();
+        const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: ext === 'mov' ? 'video/quicktime' : 'video/mp4' }));
+        this.setDetail({ kind: 'video', url, loading: false }); this.imageURL = url;
       }
     } catch (e: any) {
       if (gen !== this.detailGen) return;

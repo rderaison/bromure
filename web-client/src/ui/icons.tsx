@@ -24,7 +24,7 @@ const MAP: Record<string, L> = {
   'bolt.fill': 'Zap', 'bolt': 'Zap', 'shield': 'Shield', 'shield.fill': 'Shield', 'shield.lefthalf.filled': 'ShieldHalf',
   'exclamationmark.shield.fill': 'ShieldExclamationPoint', 'checkmark.shield.fill': 'ShieldCheck', 'lock.shield': 'ShieldCheck', 'lock.shield.fill': 'ShieldCheck',
   'key': 'Key', 'key.fill': 'Key', 'key.horizontal.fill': 'KeyRound', 'flame': 'Flame', 'flame.fill': 'Flame', 'lock': 'Lock', 'lock.fill': 'Lock', 'lock.open': 'LockOpen',
-  'person': 'User', 'person.fill': 'User', 'person.crop.circle': 'CircleUser', 'person.2': 'Users', 'person.text.rectangle': 'IdCard',
+  'person': 'User', 'person.fill': 'User', 'person.crop.circle': 'CircleUser', 'person.2': 'Users', 'person.2.wave.2': 'Users', 'person.text.rectangle': 'IdCard',
   'person.crop.rectangle': 'IdCard', 'cpu': 'Cpu', 'memorychip': 'MemoryStick', 'shippingbox': 'Package', 'shippingbox.fill': 'Package', 'cube': 'Box', 'cube.fill': 'Box',
   'arrow.triangle.branch': 'GitBranch', 'arrow.triangle.merge': 'GitMerge', 'arrow.triangle.pull': 'GitPullRequest', 'point.3.connected.trianglepath.dotted': 'Network',
   'play.fill': 'Play', 'play': 'Play', 'play.circle': 'CirclePlay', 'pause.fill': 'Pause', 'pause': 'Pause', 'pause.circle': 'CirclePause', 'stop.fill': 'Square', 'stop.circle': 'CircleStop',
@@ -77,7 +77,7 @@ const MAP: Record<string, L> = {
   // trace inspector
   'arrow.up.doc': 'FileUp', 'tray.and.arrow.down': 'Inbox', 'xmark.octagon.fill': 'OctagonX',
   // session stage / chat
-  'questionmark.bubble.fill': 'MessageCircleQuestionMark', 'line.3.horizontal.decrease.circle.fill': 'ListFilter',
+  'questionmark.bubble.fill': 'MessageCircleQuestionMark', 'questionmark.bubble': 'MessageCircleQuestionMark', 'exclamationmark.octagon': 'OctagonExclamationPoint', 'bubble.left.and.text.bubble.right': 'MessagesSquare', 'line.3.horizontal.decrease.circle.fill': 'ListFilter',
   'arrow.up.circle': 'CircleArrowUp', 'questionmark.folder': 'FolderSearch', 'gauge.with.dots.needle.33percent': 'Gauge',
   // editor: machine panes
   'person.badge.key.fill': 'UserKey', 'arrow.up.doc.fill': 'FileUp', 'arrow.down.doc.fill': 'FileDown', 'video.fill': 'Video', 'mic.fill': 'Mic', 'house.fill': 'House', 'internaldrive.fill': 'HardDrive',
@@ -99,6 +99,9 @@ const MAP: Record<string, L> = {
   'plus.bubble.fill': 'MessageSquarePlus', 'plus.square.dashed': 'SquareDashed', 'point.topleft.down.curvedto.point.bottomright.up': 'GitCommitHorizontal',
   'shippingbox.and.arrow.backward': 'PackageOpen', 'square.stack.3d.up.fill': 'Layers',
   'cube.transparent.fill': 'Box', 'building.columns.fill': 'Landmark', 'doc.text.fill': 'FileText', 'scroll': 'Scroll', 'arrow.up.forward.square': 'SquareArrowUpRight', 'person.crop.circle.badge.questionmark': 'UserRoundSearch',
+  'text.line.last.and.arrowtriangle.forward': 'ListEnd', 'film': 'Film',
+  // Task board (Stopped without handing in): no slashed hand in Lucide.
+  'hand.raised.slash': 'Hand',
 };
 
 const FILLED = /\.fill$/;

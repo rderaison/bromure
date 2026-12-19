@@ -5,7 +5,7 @@ import React from 'react';
 import { PopUp, Switch } from '../../../ui/kit';
 import { useEditor } from '../ctx';
 import { PROFILE_COLORS, capitalize, val } from '../model';
-import { Caption, CaptionTertiary } from '../ui';
+import { Caption, CaptionTertiary, InfoTip } from '../ui';
 
 const CLOSE_ACTIONS = [
   { value: 'background', label: 'Run in the background' },
@@ -14,6 +14,8 @@ const CLOSE_ACTIONS = [
   { value: 'ask', label: 'Ask' },
 ];
 const TASK_FINISH: Record<string, string> = { merge: 'Merge into the branch', pullRequest: 'Open a pull request' };
+/** Profile.memorySaver: shut the VM down when idle (memorySaverToggle). */
+const MEMORY_SAVER_HELP = 'When nothing has run in this workspace for 30 seconds — every agent idle, no other program, no container, no window showing it — its VM shuts down to give its memory back. Its sessions stay ready: your next message starts it again, and each agent picks its conversation up where it left off.';
 const KIMI: Record<string, string> = { neverAsk: 'Never ask', askWhenNeeded: 'Ask before sensitive actions' };
 
 /** The grouped Form a few panes use (General, Appearance…): rounded cards of
@@ -52,6 +54,9 @@ export function GeneralPane() {
         </GRow>
         <GRow label="When closing the window">
           <PopUp value={val<string>(doc, 'closeAction')} onChange={v => set('closeAction', v)} options={CLOSE_ACTIONS} />
+        </GRow>
+        <GRow label={<span className="ed-grow-labelrow">Memory saver<InfoTip text={MEMORY_SAVER_HELP} /></span>}>
+          <Switch checked={val<boolean>(doc, 'memorySaver')} onChange={v => set('memorySaver', v)} />
         </GRow>
         {isTemplate ? (
           <GRow label="When a task is approved"

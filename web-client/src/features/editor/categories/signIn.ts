@@ -102,3 +102,27 @@ export async function deliverCallback(open: () => Promise<ForwardChannel>, port:
     ch.write(new TextEncoder().encode(req));
   });
 }
+
+// ── how a host sign-in run ends (RemoteHostController.awaitRegistration) ──
+
+/** What a run that ended without a word says ("missedRegistrationEnd"). */
+export const MISSED_REGISTRATION_END = "The sign-in didn't complete. You can try again.";
+/** Every wait has a deadline (`registrationWaitBudget`): a link down, or a
+ *  computer asleep past the host's memory of the end, must not leave the
+ *  sign-in waiting for ever. */
+export const REGISTRATION_WAIT_MS = 10 * 60 * 1000;
+
+export interface RegistrationEnd { success: boolean; message?: string }
+
+/** How run `id` ended, as one /state snapshot tells it: its end in
+ *  `registrationsEnded` (or an older host's single `registrationEnded`), or —
+ *  a run seen in flight (`seenPending`) that is now neither in flight nor
+ *  listed — over, its end missed. null: still going. */
+export function registrationEnd(id: string, snap: { pendingRegistration?: any; registrationsEnded?: any; registrationEnded?: any },
+                                seenPending: boolean): RegistrationEnd | null {
+  const list = [...(Array.isArray(snap.registrationsEnded) ? snap.registrationsEnded : []), snap.registrationEnded];
+  const e = list.find(x => x && typeof x === 'object' && x.id === id);
+  if (e) return { success: e.success === true, message: typeof e.message === 'string' && e.message ? e.message : undefined };
+  if (seenPending && snap.pendingRegistration?.id !== id) return { success: false, message: MISSED_REGISTRATION_END };
+  return null;
+}
