@@ -151,7 +151,7 @@ struct DecisionInboxTests {
         #expect(m.details[id]?.message == "One thing first.")
         #expect(m.details[id]?.earlier.count == 1)
         #expect(await m.answer(id, picks: [[1]]))
-        #expect(h.answered.first?.1 == ["Down", "Enter"])
+        #expect(h.answered.first?.1 == ["2"])
         #expect(m.needsYou.isEmpty)
     }
 
@@ -292,15 +292,22 @@ struct DecisionInboxTests {
                                         options: [.init(label: "x", description: ""), .init(label: "y", description: "")])
         let multi = TranscriptQuestion(question: "b", header: "", multiSelect: true,
                                        options: [.init(label: "x", description: ""), .init(label: "y", description: "")])
-        // Claude Code 2.1 takes a digit at once and moves on: "2", "Enter"
-        // answered y, then the next question's first option. Arrows read the
-        // same to every version.
+        // Claude Code 2.1 takes a digit at once, whatever row the cursor is
+        // on, and moves on: the digit alone (an Enter after it answered the
+        // next question too).
         #expect(TranscriptQuestion.answerKeys([single, multi], picks: [[1], [1, 0]])
-                == ["Down", "Enter", "1", "2", "Right", "Enter"])
-        #expect(TranscriptQuestion.answerKeys([multi, single], picks: [[], [0]]) == ["Right", "Enter", "Enter"])
+                == ["2", "1", "2", "Right", "Enter"])
+        #expect(TranscriptQuestion.answerKeys([multi, single], picks: [[], [0]]) == ["Right", "1", "Enter"])
         // One single-select: no Submit tab.
-        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]]) == ["Enter"])
-        #expect(TranscriptQuestion.answerKeys([single, single], picks: [[1], [0]]) == ["Down", "Enter", "Enter", "Enter"])
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]]) == ["1"])
+        #expect(TranscriptQuestion.answerKeys([single, single], picks: [[1], [0]]) == ["2", "1", "Enter"])
+        // Finding: "Inbox can submit the wrong option after the terminal
+        // cursor moves". No arrow in a single-select's answer: Down counted
+        // from the first row took the row the user had moved the cursor to.
+        for s in 0..<2 {
+            let keys = TranscriptQuestion.answerKeys([single], picks: [[s]])
+            #expect(!keys.contains("Down") && !keys.contains("Up") && !keys.contains("Enter"), "\(keys)")
+        }
     }
 
     @Test("question keys: an answer in words goes into the row after the options")
@@ -310,14 +317,15 @@ struct DecisionInboxTests {
         let multi = TranscriptQuestion(question: "b", header: "", multiSelect: true,
                                        options: [.init(label: "x", description: ""), .init(label: "y", description: "")])
         let green = try #require(SwitchboardKeys.text("Green please"))
-        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]], texts: ["Green please"]) == ["Down", "Down", green, "Enter"])
+        // Its row focused by its number, wherever the cursor was.
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]], texts: ["Green please"]) == ["3", green, "Enter"])
         // Multi: picks, the free row (toggled and focused), its text, Enter to
         // confirm, Enter on Next -- then the Submit tab.
         let mango = try #require(SwitchboardKeys.text("Mango"))
         #expect(TranscriptQuestion.answerKeys([multi], picks: [[0]], texts: [" Mango "])
                 == ["1", "3", mango, "Enter", "Enter", "Enter"])
         // Blank words are no answer.
-        #expect(TranscriptQuestion.answerKeys([single], picks: [[1]], texts: ["  \n "]) == ["Down", "Enter"])
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[1]], texts: ["  \n "]) == ["2"])
         #expect(TranscriptQuestion.takesWords(agent: "claude"))
         #expect(!TranscriptQuestion.takesWords(agent: "codex"))
     }
@@ -565,7 +573,7 @@ struct DecisionInboxTests {
         // Its own picker back: answered.
         h.screens[s.id] = picker
         #expect(await m.answer(id, picks: [[0]]))
-        #expect(h.answered.first?.1 == ["Enter"])
+        #expect(h.answered.first?.1 == ["1"])
     }
 
     @Test("put away before it was read: the first reading keeps it away, the next question doesn't")

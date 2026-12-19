@@ -145,7 +145,7 @@ describe('Decisions inbox', () => {
     expect(m.details[id]?.message).toBe('One thing first.');
     expect(m.details[id]?.earlier.length).toBe(1);
     expect(await m.answer(id, [[1]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['Down', 'Enter']);
+    expect(h.answered[0]?.[1]).toEqual(['2']);
     expect(m.needsYou).toEqual([]);
   });
 
@@ -206,13 +206,17 @@ describe('Decisions inbox', () => {
     expect(d.earlier.flatMap(i => i.kind.t === 'userText' ? [i.kind.text] : [])).toEqual(['first', 'second']);
   });
 
-  it('question keys: single-select digit+Enter; multi-select toggles then Right (and Enter last)', () => {
+  it('question keys: single-select its digit alone; multi-select toggles then Right (and Enter last)', () => {
     const single = { question: 'a', header: '', multiSelect: false, options: [{ label: 'x', description: '' }, { label: 'y', description: '' }] };
     const multi = { ...single, question: 'b', multiSelect: true };
-    expect(answerKeys([single, multi], [[1], [1, 0]])).toEqual(['Down', 'Enter', '1', '2', 'Right', 'Enter']);
-    expect(answerKeys([multi, single], [[], [0]])).toEqual(['Right', 'Enter', 'Enter']);
-    expect(answerKeys([single], [[0]])).toEqual(['Enter']);
-    expect(answerKeys([single, single], [[1], [0]])).toEqual(['Down', 'Enter', 'Enter', 'Enter']);
+    expect(answerKeys([single, multi], [[1], [1, 0]])).toEqual(['2', '1', '2', 'Right', 'Enter']);
+    expect(answerKeys([multi, single], [[], [0]])).toEqual(['Right', '1', 'Enter']);
+    expect(answerKeys([single], [[0]])).toEqual(['1']);
+    expect(answerKeys([single, single], [[1], [0]])).toEqual(['2', '1', 'Enter']);
+    // Finding: "Inbox can submit the wrong option after the terminal cursor
+    // moves": no arrows counted from the first row; the digit picks its row
+    // wherever the cursor is.
+    for (const s of [0, 1]) expect(answerKeys([single], [[s]])).toEqual([String(s + 1)]);
   });
 
   it("one line: markdown's marks and newlines go", () => {
@@ -326,7 +330,7 @@ describe('Decisions inbox', () => {
     expect(h.answered).toEqual([]);
     h.screens.set(s.id, picker);
     expect(await m.answer(id, [[0]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['Enter']);
+    expect(h.answered[0]?.[1]).toEqual(['1']);
   });
 
   // Finding CWE-362, "Old option selections carry over to replacement

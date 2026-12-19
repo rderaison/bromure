@@ -2632,16 +2632,18 @@ final class TranscriptHighlightCache {
 // MARK: - Question keys (the card's, and the decisions inbox's)
 
 extension TranscriptQuestion {
-    /// The picker's keys for a round, front to back. A single-select
-    /// moves down to its pick and takes it with Enter: Claude Code 2.1
-    /// commits a digit at once and moves on (the Enter after it picked the
-    /// next question's first option), an older one only moves to it -- the
-    /// arrows read the same to both. A multi-select toggles digits and
-    /// moves on with Right. `texts[i]`, when set, is question i's answer in
-    /// words: typed into the row after the options ("Type something else"),
-    /// confirmed with Enter (a multi-select's focus is then on Next: Enter
-    /// again). A round of several questions, or a multi-select, ends on a
-    /// Submit tab: Enter.
+    /// The picker's keys for a round, front to back. A single-select takes
+    /// its pick by its number: Claude Code 2.1 commits a digit at once,
+    /// whatever row the cursor is on, and moves on (a lone question is
+    /// answered) -- arrows counted from the first row picked the wrong
+    /// option once somebody had moved the cursor in the terminal, and an
+    /// Enter after the digit answered the next question too. A
+    /// multi-select toggles digits and moves on with Right. `texts[i]`,
+    /// when set, is question i's answer in words: its row after the
+    /// options ("Type something else") is focused by its number, the words
+    /// typed and confirmed with Enter (a multi-select's focus is then on
+    /// Next: Enter again). A round of several questions, or a
+    /// multi-select, ends on a Submit tab: Enter.
     /// Whether `agent`'s question picker has a row for an answer in words
     /// that these keys can type into: Claude Code's ("Type something else",
     /// after the options). Others' pickers are answered by their options.
@@ -2663,9 +2665,9 @@ extension TranscriptQuestion {
                     keys.append("Right")
                 }
             } else if let text {
-                keys += Array(repeating: "Down", count: q.options.count) + [text, "Enter"]
+                keys += ["\(q.options.count + 1)", text, "Enter"]
             } else if let s = sel.first {
-                keys += Array(repeating: "Down", count: s) + ["Enter"]
+                keys.append("\(s + 1)")
             }
         }
         if !keys.isEmpty, questions.count > 1 || questions.first?.multiSelect == true { keys.append("Enter") }
