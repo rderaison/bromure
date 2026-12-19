@@ -255,6 +255,11 @@ function Detail({ model }: { model: FileExplorerModel }) {
         : d.kind === 'markdown' ? <div style={{ padding: 12 }}><Markdown text={d.text} /></div>
         : d.kind === 'code' ? <pre className="fp-code">{d.text}</pre>
         : d.kind === 'image' ? <div style={{ padding: 10 }}><img src={d.url} alt={name} style={{ maxWidth: '100%', display: 'block' }} /></div>
+        : d.kind === 'video' ? <div style={{ padding: 10 }}>
+            {d.url ? <video src={d.url} controls autoPlay style={{ width: '100%', minHeight: 300, display: 'block', background: '#000' }} />
+              : d.loading ? <div className="fp-placeholder" style={{ minHeight: 120 }}><Spinner /></div>
+              : <button className="fp-play" onClick={() => model.playVideo()}><SF name="play.circle.fill" size={13} />Play video</button>}
+          </div>
         : d.kind === 'binary' ? <Centered text="Binary file" />
         : d.kind === 'tooLarge' ? <Centered text="File is too large to preview" />
         : d.kind === 'error' ? <Centered text={d.message} /> : null}

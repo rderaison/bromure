@@ -228,3 +228,7 @@
 :root[data-theme="dark"] .mc-rewind { background: #2C2C2C; }
 .mc-rewind .mc-cp-list { padding: 2px 9px; }
 .mc-rewind .mc-cp { padding: 6px 10px; }
+
+/* Files pane: a video's "Play video" (MediaView: 13 semibold, min height 120, secondary) */
+.fp-play { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; min-height: 120px;
+  border: 0; background: none; color: var(--label-secondary); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }

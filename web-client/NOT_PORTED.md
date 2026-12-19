@@ -124,7 +124,11 @@ could not be carried over, or that works differently, and why.
   connector row is not shown. Fleet admission rows (pending/blocked native
   machines) are not shown. Grid drag-and-drop of terminals onto the Grid node
   is not supported (rows can be removed from the Grid by right-click).
-- **Unread orb** is a CSS conic gradient turning every 6 s (no glow shader).
+- **Unread orb** is a CSS conic gradient turning every 6 s under a fixed
+  highlight (no glow shader); it springs in with a CSS overshoot curve.
+- **"Delete All Checkpoints"** (the machine menu's ⌥ alternate of Delete
+  Checkpoint…) is not offered: the Mac's fat client doesn't wire it either and
+  the server has no route for it.
 - **Agent glyphs** are the app's own SVGs (Resources/icons), so they match;
   the Switchboard's "wand.and.rays" and the Automations "bolt.badge.clock"
   are Lucide stand-ins.
@@ -226,7 +230,15 @@ could not be carried over, or that works differently, and why.
   budgets) isn't needed in the DOM: replies render whole, a huge reply (>40k
   chars) or long message of yours collapses with Show all.
 - **Dropped folders** can't be read by a browser as a tree: files and pasted
-  images attach and upload (guest file ops); folders don't.
+  images attach and upload (guest file ops); folders don't. The Mac's
+  "still reading the drop" wait (Send disabled while a big drop loads) has no
+  counterpart: a browser's dropped File is readable at once.
+- **Restart Browser** (the session's browser pane menu, when the agent's
+  browser wedges) isn't offered: the web client has no browser pane VM (the
+  desktop app's globe opens a native window, which is just closed and reopened).
+- **While you were away / New divider** remember what was read per browser
+  (localStorage, like the Mac's per-Mac UserDefaults) — not synced with the
+  server's unread mark.
 - **Demo fixtures:** fixture sessions (no VM) read the server's copy of their
   conversation (`GET /agent-sessions/<id>/transcript`); dev runs can instead
   serve the fixture dir and pass `?fixtures=<base-url>`.
@@ -327,9 +339,9 @@ could not be carried over, or that works differently, and why.
 - **Cloudflare quick tunnels** (the ports card's globe — expose a guest web service at a trycloudflare.com URL) run `cloudflared` as a local subprocess on the Mac; not available in the web client. The globe is omitted.
 - **Local browser pane VM** (the fat client's per-workspace Chromium VM next to the stage, and its browser-MCP relay) needs Virtualization.framework on the client; not ported. The desktop app's globe (⌃⌘B / Ctrl+Alt+B) opens a **built-in browser window** instead (`electron/browser.ts`): an in-memory session whose PAC sends only the workspace subnet to a loopback HTTP proxy that answers only this session's random credential, each connection carried over the window's SSH forward lane (`forward <ip> <port>`), the rest direct — the reach of the Mac's pane, without its VM isolation or agent control. Agents' browser-MCP calls are handled by the server itself, as when no Mac client is attached. The hosted app has no globe (the user's own browser is the browser).
 - **Remote Access settings** (the server's SSH front door) are changed on the server itself (Bromure › Remote Access… there, or `bromure-ac remote`); the client has no menu or palette entry for them.
-- **Files pane drag-out** (dragging a guest file to the Finder/desktop as a lazily-downloaded file promise) has no web equivalent; use the row's context menu › Save to Downloads (browser download / Electron save dialog). Drag-in of files **and folders** works (folders travel as one gzipped tar the guest unpacks, built in the browser).
+- **Files pane drag-out** works in the desktop app (the file is downloaded first, then dragged); the hosted app has no equivalent — use the row's context menu › Save to Downloads. Drag-in of files **and folders** works (folders travel as one gzipped tar the guest unpacks, built in the browser).
 - **Pop-out file viewer window** (full-screen-capable) is not ported; the preview stays in the pane's split.
-- **Syntax highlighting** in the file preview (Highlightr / highlight.js) is not bundled (no new dependencies): source previews are plain monospaced text. Video previews aren't shown (images are).
+- **Syntax highlighting** in the file preview (Highlightr / highlight.js) is not bundled (no new dependencies): source previews are plain monospaced text. Images and videos (mp4/m4v/mov, "Play video") preview as on the Mac, except HEIC/HEIF/TIFF, which browsers can't decode: those read "Binary file".
 - **Diff line comments to the agent from the Files pane** (typed into the agent's tab through the pane-type guard) are not ported; the Review window's comments (stored on the server's session record and sent with "Send to Agent") are.
 - **Reboot ⌥-force**: hold Alt (Option) while clicking Reboot for a forced reboot — same as macOS, but Alt-click may be captured by some Linux window managers.
 - **New Machine** opens the workspace editor's new-workspace flow (editor surface); the credential-scan wizard variant is not offered here.

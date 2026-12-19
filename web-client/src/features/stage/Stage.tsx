@@ -11,7 +11,7 @@ import { RoomStage } from '../terminal/RoomStage';
 import { MachineStage } from '../machines/MachineStage';
 import { StagePlaceholder } from '../sidebar/StagePlaceholder';
 import { TaskBoardView, AutomationHubView } from '../boards';
-import { buildListModel, bucket, liveTab, hasEnded, isLaunching, statusLine, type ListModel } from '../sidebar/model';
+import { buildListModel, bucket, isQuiet, liveTab, hasEnded, isLaunching, statusLine, type ListModel } from '../sidebar/model';
 import { SessionHeader } from './SessionHeader';
 import { ChatView } from './chat/ChatView';
 import './stage.css';
@@ -27,6 +27,9 @@ export function chatModeFor(s: AgentSession, m: ListModel): ChatMode {
 
 /** The rest footer's line for a session on its way back (else null: "Paused"). */
 export function restStatusFor(s: AgentSession, m: ListModel): string | null {
+  // Memory saver's rest and wake: nothing to say — it reads as any session
+  // waiting for its next message.
+  if (isQuiet(s)) return null;
   const b = bucket(s, m);
   return isLaunching(s) || b === 'needsYou' || b === 'working' || b === 'idle' ? statusLine(s, m) : null;
 }
