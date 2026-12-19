@@ -98,6 +98,12 @@ type Engine struct {
 	// what CountsReply compares against. In memory only: a session seen
 	// for the first time since launch is a baseline, never a reply.
 	replyBaseline map[string]string
+	// Replies a hook reported per window since the last refresh (a turn
+	// that ended, a question), and the status it moved to: a turn whose
+	// working and done hooks both land between two refreshes reads
+	// done → done to them, and was lost.
+	hookReplies map[int]int
+	hookStatus  map[int]string
 }
 
 // New loads sessions.json and the host id.
@@ -344,7 +350,15 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 			_, hasAgent := agentsIn[w.Index]
 			status = AgentStatus(w, agentsIn, e.lastPrompt)
 			previous, seen := e.replyBaseline[s.ID]
-			if CountsReply(previous, seen, status) {
+			if n := e.hookReplies[w.Index]; n > 0 {
+				// Counted when the hook came; the status it left is the
+				// baseline, so the same move isn't counted again when a
+				// refresh listed before the hook sees it next time.
+				if seen {
+					s.Replies += n
+				}
+				status = e.hookStatus[w.Index]
+			} else if CountsReply(previous, seen, status) {
 				s.Replies++
 			}
 			s.WindowIndex = ptr(w.Index)
@@ -381,6 +395,7 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 		baseline[s.ID] = status
 	}
 	e.replyBaseline = baseline
+	e.hookReplies, e.hookStatus = nil, nil
 	// A deleted session goes once its tab is gone.
 	kept := e.sessions[:0]
 	for _, s := range e.sessions {
