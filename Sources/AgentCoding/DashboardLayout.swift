@@ -5,7 +5,6 @@ import SwiftUI
 struct DashboardLayout: View {
     let mod: AgentMod
     let compact: Bool
-    @State private var query = ""
     @Environment(\.colorScheme) private var scheme
 
     private var hasRail: Bool { !mod.rows.isEmpty || !mod.media.isEmpty || !mod.files.isEmpty }
@@ -16,18 +15,10 @@ struct DashboardLayout: View {
             let width = proxy.size.width - inset * 2
             let split = width >= 900 && hasRail && !mod.charts.isEmpty
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if !compact { heading }
-                    if split {
-                        HStack(alignment: .top, spacing: 20) {
-                            plots(height: max(240, proxy.size.height - (compact ? 142 : 330)))
-                            details(columns: 1).frame(width: min(520, width * 0.34))
-                        }
-                    } else {
-                        plots(height: max(230, compact && !hasRail ? proxy.size.height - 142 : proxy.size.height * (hasRail ? 0.39 : 0.60)))
-                        details(columns: min(mod.rows.count, max(1, Int(width / 300))))
-                    }
-                }
+                DashboardContent(mod: mod, compact: compact,
+                                 height: split ? max(240, proxy.size.height - (compact ? 142 : 330))
+                                    : max(230, compact && !hasRail ? proxy.size.height - 142 : proxy.size.height * (hasRail ? 0.39 : 0.60)),
+                                 width: max(1, width))
                 .frame(width: width, alignment: .leading)
                 .padding(.vertical, compact ? 10 : 24)
                 .frame(maxWidth: .infinity)
@@ -37,17 +28,44 @@ struct DashboardLayout: View {
                                     : Color(red: 0.952, green: 0.96, blue: 0.973))
     }
 
+}
+
+struct DashboardContent: View {
+    let mod: AgentMod
+    let compact: Bool
+    let height: CGFloat
+    let width: CGFloat
+    var embedded = false
+    @State private var query = ""
+    private var hasRail: Bool { !mod.rows.isEmpty || !mod.media.isEmpty || !mod.files.isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: embedded ? 12 : 20) {
+            if !compact { heading }
+            if width >= 900 && hasRail && !mod.charts.isEmpty {
+                HStack(alignment: .top, spacing: 20) {
+                    plots(height: height)
+                    details(columns: 1).frame(width: min(520, width * 0.34))
+                }
+            } else {
+                plots(height: height)
+                details(columns: min(mod.rows.count, max(1, Int(width / 300))))
+            }
+        }
+    }
+
     private var heading: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 18) {
                 Text(verbatim: mod.title)
-                    .font(.system(size: 32, weight: .semibold)).tracking(-0.8)
+                    .font(.system(size: embedded ? 19 : 32, weight: .semibold)).tracking(-0.8)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                if mod.actions?.isEmpty == false {
+                if mod.actions?.isEmpty == false && (!embedded || width > 600) {
                     ModActions(mod: mod, dashboard: true).frame(maxWidth: 320)
                 }
             }
+            if embedded && width <= 600 && mod.actions?.isEmpty == false { ModActions(mod: mod) }
             if let note = mod.note {
                 Text(verbatim: note).font(.system(size: 14)).foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -61,7 +79,7 @@ struct DashboardLayout: View {
                 ForEach(mod.charts.indices, id: \.self) { i in
                     ModPlot(dashboard: true, plot: mod.charts[i],
                             plotHeight: mod.charts.count == 1 ? height : min(height, 290))
-                        .environment(\.compactDashboard, compact)
+                        .environment(\.compactDashboard, compact || embedded)
                 }
             }
         }

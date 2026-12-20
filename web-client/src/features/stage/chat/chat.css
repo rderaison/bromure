@@ -397,47 +397,47 @@
   padding: 16px clamp(20px, 3vw, 44px) 28px;
   background: color-mix(in srgb, var(--ac-canvas) 95%, #6079b4);
 }
-.mod-dashboard .ac-mod {
+.mod-surface.ac-mod {
   display: grid; grid-template-columns: minmax(0,1fr); gap: 14px;
   padding: 0; margin-top: 22px; background: transparent;
 }
-.mod-dashboard .ac-mod > :is(header,p,.mod-actions,.mod-actions + div:not(.mod-plots,.mod-details)) { grid-column: 1/-1; }
-.mod-dashboard .ac-mod header { font-size: 32px; letter-spacing: -.8px; line-height: 1.2; padding: 0; }
-.mod-dashboard .ac-mod p { font-size: 14px; color: var(--label-secondary); margin: 0 0 4px; }
-.mod-dashboard .mod-actions { display:flex; gap:8px; flex-wrap:wrap; }
-.mod-dashboard .mod-actions:empty { display:none; }
-.mod-dashboard .mod-actions button { padding: 8px 14px; border-radius: 10px; }
-.mod-dashboard .mod-plots, .mod-dashboard .mod-details { display:flex; flex-direction:column; gap:14px; min-width:0; }
-.mod-dashboard .mod-chart {
+.mod-surface.ac-mod > :is(header,p,.mod-actions,.mod-actions + div:not(.mod-plots,.mod-details)) { grid-column: 1/-1; }
+.mod-surface.ac-mod header { font-size: 32px; letter-spacing: -.8px; line-height: 1.2; padding: 0; }
+.mod-surface.ac-mod p { font-size: 14px; color: var(--label-secondary); margin: 0 0 4px; }
+.mod-surface .mod-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.mod-surface .mod-actions:empty { display:none; }
+.mod-surface .mod-actions button { padding: 8px 14px; border-radius: 10px; }
+.mod-surface .mod-plots, .mod-surface .mod-details { display:flex; flex-direction:column; gap:14px; min-width:0; }
+.mod-surface .mod-chart {
   display:flex; flex-direction:column; gap:16px; margin:0; padding:26px;
   background:linear-gradient(135deg,#1b2433,#0e131f); color:#f4f7fe; border-radius:22px;
   --label-secondary:#a7b4ca;
 }
-.mod-dashboard .mod-chart figcaption strong { font-size:17px; }
-.mod-dashboard .mod-chart figcaption span { font:13px ui-monospace,monospace; }
-.mod-dashboard .mod-chart-grid { order:3; margin:6px 0; }
-.mod-dashboard .mod-legend { gap:22px; color:#c3cfe1; font-size:13px; }
-.mod-dashboard .mod-legend b { display:block; margin-top:5px; font-size:clamp(24px,3.2vw,44px); font-weight:500; color:white; }
-.mod-dashboard .mod-metric {
+.mod-surface .mod-chart figcaption strong { font-size:17px; }
+.mod-surface .mod-chart figcaption span { font:13px ui-monospace,monospace; }
+.mod-surface .mod-chart-grid { order:3; margin:6px 0; }
+.mod-surface .mod-legend { gap:22px; color:#c3cfe1; font-size:13px; }
+.mod-surface .mod-legend b { display:block; margin-top:5px; font-size:clamp(24px,3.2vw,44px); font-weight:500; color:white; }
+.mod-surface .mod-metric {
   background:var(--ac-canvas); padding:18px; border-radius:16px;
   border:1px solid var(--chat-card-stroke);
 }
-.mod-dashboard .ac-mod-row { flex-direction:column; border:none; padding:0; }
-.mod-dashboard .ac-mod-row span:first-child { font-size:13px; color:var(--label-secondary); }
-.mod-dashboard .ac-mod-row span:nth-child(2) { font-size:20px; font-weight:600; }
-.mod-dashboard .ac-mod-row span[data-tone="good"] { color:inherit; }
-.mod-dashboard .mod-metric progress { display:block; width:100%; accent-color:#24b598; margin-top:10px; height:8px; }
-.mod-dashboard .mod-media { margin:0; }
+.mod-surface.ac-mod-row { flex-direction:column; border:none; padding:0; }
+.mod-surface.ac-mod-row span:first-child { font-size:13px; color:var(--label-secondary); }
+.mod-surface.ac-mod-row span:nth-child(2) { font-size:20px; font-weight:600; }
+.mod-surface.ac-mod-row span[data-tone="good"] { color:inherit; }
+.mod-surface .mod-metric progress { display:block; width:100%; accent-color:#24b598; margin-top:10px; height:8px; }
+.mod-surface .mod-media { margin:0; }
 @container (min-width:900px) {
-  .mod-dashboard .ac-mod.split-mod { grid-template-columns:minmax(0,1fr) min(34%,520px); column-gap:20px; }
-  .mod-dashboard .split-mod .mod-canvas { height:clamp(230px,calc(100vh - 480px),640px); }
-  .mod-dashboard .split-mod .mod-chart:only-child { flex:1; }
-  .mod-dashboard .split-mod header { grid-area:1 / 1; }
-  .mod-dashboard .split-mod .mod-actions { grid-area:1 / 2; justify-content:flex-end; }
+  .mod-surface.ac-mod.split-mod { grid-template-columns:minmax(0,1fr) min(34%,520px); column-gap:20px; }
+  .mod-surface.split-mod .mod-canvas { height:clamp(230px,calc(100vh - 480px),640px); }
+  .mod-surface.split-mod .mod-chart:only-child { flex:1; }
+  .mod-surface.split-mod header { grid-area:1 / 1; }
+  .mod-surface.split-mod .mod-actions { grid-area:1 / 2; justify-content:flex-end; }
 }
-.mod-dashboard .mod-metric progress::-webkit-progress-bar { background:color-mix(in srgb,currentColor 12%,transparent); border-radius:5px; }
-.mod-dashboard .mod-metric progress::-webkit-progress-value { background:linear-gradient(90deg,#26aa92,#4bd7ba); border-radius:5px; }
-.mod-dashboard .mod-canvas:focus-visible { outline:2px solid #63edcc; outline-offset:5px; }
+.mod-surface .mod-metric progress::-webkit-progress-bar { background:color-mix(in srgb,currentColor 12%,transparent); border-radius:5px; }
+.mod-surface .mod-metric progress::-webkit-progress-value { background:linear-gradient(90deg,#26aa92,#4bd7ba); border-radius:5px; }
+.mod-surface .mod-canvas:focus-visible { outline:2px solid #63edcc; outline-offset:5px; }
 
 /* A single toolbar for browser full screen and Electron's native full screen. */
 .mod-dashboard .mod-info { display:none; }
@@ -463,3 +463,17 @@
     & .split-mod .mod-details { clear:right; margin-left:auto; width:min(34%,520px); }
   }
 }
+
+.mod-surface .mod-canvas { height:clamp(160px,24vh,300px); }
+.mod-dashboard .mod-surface .mod-canvas { height:clamp(210px,38vh,610px); }
+.ac-mod-shelf,.chat-column { container-type:inline-size; }
+.ac-mod-shelf .mod-surface,.chat-column .mod-surface { margin-top:8px; gap:10px; }
+.ac-mod-shelf .mod-surface header,.chat-column .mod-surface header { font-size:19px; }
+.mod-surface .mod-diagram { padding:18px; border-radius:18px; background:linear-gradient(135deg,#1b2433,#0e131f); color:#f4f7fe; }
+.mod-diagram > div { overflow-x:auto; }
+.mod-diagram svg { width:100%; display:block; font:12px system-ui; }
+.mod-diagram summary { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.mod-diagram select { max-width:50%; color:white; background:#283446; border:0; border-radius:6px; padding:6px; }
+.mod-diagram [role=button] { cursor:pointer; }
+.mod-diagram [role=button]:hover { opacity:1; }
+.mod-diagram output { display:block; font-size:13px; padding:6px 0; }

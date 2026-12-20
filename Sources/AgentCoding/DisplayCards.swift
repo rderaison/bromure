@@ -1136,7 +1136,7 @@ struct ModPlot: View {
         let y = PlottableValue.value("Value", line.values[i])
         let series = PlottableValue.value("Series", line.name)
         switch plot.kind {
-        case .bar:
+        case .sankey, .gantt, .bar:
             BarMark(x: x, y: y).position(by: series).foregroundStyle(by: series)
         case .area, .line:
             if plot.kind == .area {
@@ -1184,6 +1184,14 @@ struct ModPlot: View {
     }
 
     var body: some View {
+        if plot.kind == .gantt || plot.kind == .sankey {
+            ModDiagram(plot: plot, preferredHeight: plotHeight, dashboard: dashboard)
+        } else {
+            cartesian
+        }
+    }
+
+    @ViewBuilder private var cartesian: some View {
         #if os(macOS)
         if dashboard {
             DashboardGraphStyle(plot: plot, index: index, selection: $selected, graph: graph)
@@ -1272,6 +1280,20 @@ struct ModActions: View {
 struct ModPanel: View {
     let mod: AgentMod
     var plotHeight: CGFloat = 150
+    #if os(macOS)
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        DashboardContent(mod: mod, compact: false, height: plotHeight, width: width, embedded: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(GeometryReader { proxy in
+                Color.clear.onAppear { width = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, new in width = new }
+            })
+            .padding(12)
+            .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+    }
+    #else
     @State private var query = ""
 
     private func color(_ tone: String?) -> Color {
@@ -1326,6 +1348,7 @@ struct ModPanel: View {
         .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
         .onChange(of: mod.id) { _, _ in query = "" }
     }
+    #endif
 }
 
 /// Only the user's pin is saved locally. Data stays with the conversation.
@@ -1390,6 +1413,220 @@ struct ModShelf: View {
                 }
             }.padding(.horizontal, 12).padding(.vertical, 4)
             Divider()
+        }
+    }
+}
+
+// Native geometry is shared by the transcript, pinned shelf, and dashboard.
+private struct ModDiagram: View {
+    let plot: AgentMod.Plot
+    let preferredHeight: CGFloat
+    let dashboard: Bool
+    @State private var selected: Int?
+    private static let colors: [Color] = [
+        Color(red: 0.39, green: 0.93, blue: 0.80), Color(red: 0.66, green: 0.64, blue: 1),
+        .orange, .cyan, .pink, .yellow
+    ]
+    private var sankey: Bool { plot.kind == .sankey }
+    private var levels: [String:Int] { plot.flowLevels ?? [:] }
+    private var columns: Int { (levels.values.max() ?? 0) + 1 }
+    private var rows: Int { Dictionary(grouping: levels.values, by: { $0 }).values.map(\.count).max() ?? 1 }
+    private var height: CGFloat {
+        sankey ? max(CGFloat(rows) * 68, min(preferredHeight, 520), 190)
+               : CGFloat(plot.tasks.count) * 44 + 38
+    }
+
+    private func description(_ i: Int) -> String {
+        if sankey, plot.links.indices.contains(i) {
+            let link = plot.links[i]
+            return "\(link.source) → \(link.target)   \(link.value.formatted()) \(plot.unit ?? "")"
+        }
+        if !sankey, plot.tasks.indices.contains(i) {
+            let task = plot.tasks[i]
+            let deps = task.dependsOn ?? []
+            return "\(task.name)   \(task.start) – \(task.end)" + (task.progress.map { "   \($0)%" } ?? "")
+                + (deps.isEmpty ? "" : "   ·   After " + deps.joined(separator: ", "))
+        }
+        return ""
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(verbatim: plot.title).font(.headline)
+                Spacer()
+                Menu {
+                    Button("Show all") { selected = nil }
+                    ForEach(0..<(sankey ? plot.links.count : plot.tasks.count), id: \.self) { i in
+                        Button(description(i)) { selected = i }
+                    }
+                } label: {
+                    Text(sankey ? "\(plot.links.count) flows" : "\(plot.tasks.count) tasks")
+                }.fixedSize()
+            }
+            if let selected { Text(verbatim: description(selected)).font(.callout).monospacedDigit() }
+            GeometryReader { geo in
+                ScrollView(.horizontal, showsIndicators: true) {
+                    let width = max(geo.size.width, sankey ? CGFloat(columns - 1) * 224 + 122 : 580)
+                    if sankey {
+                        flows(width: width).frame(width: width, height: height)
+                    } else {
+                        timeline(width: width).frame(width: width, height: height)
+                    }
+                }
+            }.frame(height: height + 6)
+        }
+        .padding(dashboard ? 18 : 12)
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .background(LinearGradient(colors: [Color(red: 0.105, green: 0.14, blue: 0.20),
+                                              Color(red: 0.055, green: 0.075, blue: 0.12)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 18))
+        .onChange(of: plot) { _, _ in selected = nil }
+    }
+
+    private struct Node {
+        let name: String
+        let rect: CGRect
+        let total: Double
+        let color: Color
+    }
+    private struct Ribbon {
+        let index: Int
+        let path: Path
+        let start, end: Color
+    }
+
+    private func geometry(width: CGFloat) -> ([Node],[Ribbon]) {
+        let depth = levels
+        var names = [String](), incoming = [String:Double](), outgoing = [String:Double]()
+        for link in plot.links {
+            for name in [link.source,link.target] where !names.contains(name) { names.append(name) }
+            incoming[link.target,default:0] += link.value
+            outgoing[link.source,default:0] += link.value
+        }
+        let groups = Dictionary(grouping: names) { depth[$0] ?? 0 }
+        func total(_ name: String) -> Double { max(incoming[name] ?? 0, outgoing[name] ?? 0) }
+        // Same pixels per unit across every column, including uneven splits.
+        let scale: CGFloat = groups.values.map { group -> CGFloat in
+            let units = CGFloat(group.map(total).reduce(0.0, +))
+            return (height - CGFloat(group.count)*48) / units
+        }.min() ?? 0
+        var nodes = [Node](), positions = [String:Node]()
+        let stride = (width-122)/CGFloat(max(1,columns-1))
+        for column in 0..<columns {
+            let group = groups[column] ?? []
+            let units = CGFloat(group.map(total).reduce(0.0, +))
+            let gap = (height - units * scale) / CGFloat(max(1,group.count))
+            var y = gap/2
+            for name in group {
+                let h = CGFloat(total(name))*scale
+                let rect = CGRect(x: CGFloat(column)*stride, y: y, width: 122, height: h)
+                let node = Node(name: name, rect: rect, total: total(name), color: Self.colors[nodes.count % Self.colors.count])
+                nodes.append(node)
+                positions[name] = node
+                y += h+gap
+            }
+        }
+        var ribbons = [Ribbon](), left = [String:CGFloat](), right = [String:CGFloat]()
+        for (i,link) in plot.links.enumerated() {
+            guard let a = positions[link.source], let b = positions[link.target] else { continue }
+            let x = a.rect.maxX, x2 = b.rect.minX, middle = (x+x2)/2
+            let y = a.rect.minY + right[a.name,default:0], y2 = b.rect.minY + left[b.name,default:0]
+            let delta = CGFloat(link.value)*scale
+            right[a.name,default:0] += delta
+            left[b.name,default:0] += delta
+            let thickness = max(1,delta)
+            var path = Path()
+            path.move(to: CGPoint(x:x,y:y))
+            path.addCurve(to: CGPoint(x:x2,y:y2), control1: CGPoint(x:middle,y:y), control2: CGPoint(x:middle,y:y2))
+            path.addLine(to: CGPoint(x:x2,y:y2+thickness))
+            path.addCurve(to: CGPoint(x:x,y:y+thickness), control1: CGPoint(x:middle,y:y2+thickness), control2: CGPoint(x:middle,y:y+thickness))
+            path.closeSubpath()
+            ribbons.append(Ribbon(index: i, path: path, start: a.color, end: b.color))
+        }
+        return (nodes,ribbons)
+    }
+
+    private func flows(width: CGFloat) -> some View {
+        let (nodes, ribbons) = geometry(width: width)
+        return ZStack(alignment: .topLeading) {
+            Color.clear
+            ForEach(ribbons, id: \.index) { ribbon in
+                ribbon.path.fill(LinearGradient(colors:[ribbon.start,ribbon.end], startPoint:.leading, endPoint:.trailing))
+                    .opacity(selected == nil ? 0.58 : (selected == ribbon.index ? 1 : 0.13))
+                    .contentShape(ribbon.path)
+                    .onTapGesture { selected = selected == ribbon.index ? nil : ribbon.index }
+                    .accessibilityLabel(description(ribbon.index))
+            }
+            ForEach(nodes, id: \.name) { node in
+                VStack(spacing: 3) {
+                    Text(verbatim: node.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Text(verbatim: node.total.formatted() + (plot.unit.map { " " + $0 } ?? ""))
+                        .font(.caption.monospacedDigit()).foregroundStyle(node.color).lineLimit(1)
+                }
+                .frame(width: node.rect.width, height: max(node.rect.height,42))
+                .background(node.color.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(node.color.opacity(0.6)))
+                .position(x: node.rect.midX, y: node.rect.midY)
+            }
+        }
+    }
+
+    private func timeline(width: CGFloat) -> some View {
+        let tasks = plot.tasks
+        let starts = tasks.map { AgentMod.Plot.day($0.start) ?? 0 }
+        let ends = tasks.map { (AgentMod.Plot.day($0.end) ?? 0) + 1 }
+        let first = starts.min() ?? 0, last = ends.max() ?? 1
+        let step = (width - 228) / CGFloat(max(1,last-first))
+        func x(_ day: Int) -> CGFloat { 162 + CGFloat(day-first)*step }
+        func y(_ row: Int) -> CGFloat { 54 + CGFloat(row)*44 }
+        let divisions = max(1,min(last-first,Int((width-228)/110)))
+        return ZStack(alignment: .topLeading) {
+            Color.clear
+            ForEach(0...divisions, id: \.self) { i in
+                let day = first + i * (last-first) / divisions
+                let date = Date(timeIntervalSince1970: Double(day)*86400)
+                Text(verbatim: String(date.ISO8601Format().prefix(10)))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .position(x:x(day), y:12)
+                Rectangle().fill(.white.opacity(0.09)).frame(width:1,height:height-28)
+                    .position(x:x(day), y:height/2+14)
+            }
+            ForEach(tasks.indices, id: \.self) { i in
+                let task = tasks[i]
+                let start = x(starts[i]), end = x(ends[i])
+                let color = Self.colors[i % Self.colors.count]
+                Path { path in
+                    for name in task.dependsOn ?? [] {
+                        guard let previous = tasks.firstIndex(where: { $0.name == name }) else { continue }
+                        let from = x(ends[previous])
+                        let mid = y(i) + (previous < i ? -21 : 21)
+                        path.move(to: CGPoint(x:from,y:y(previous)))
+                        path.addLine(to: CGPoint(x:from+5,y:mid))
+                        path.addLine(to: CGPoint(x:start-8,y:mid))
+                        path.addLine(to: CGPoint(x:start-8,y:y(i)))
+                        path.addLine(to: CGPoint(x:start,y:y(i)))
+                        path.addLines([CGPoint(x:start-4,y:y(i)-4), CGPoint(x:start,y:y(i)), CGPoint(x:start-4,y:y(i)+4)])
+                    }
+                }.stroke(.white.opacity(0.6),lineWidth:1.3)
+                Text(verbatim: task.name).font(.system(size:13,weight:.medium)).lineLimit(1)
+                    .frame(width:138,alignment:.leading).position(x:69,y:y(i))
+                RoundedRectangle(cornerRadius:6).fill(color.opacity(0.28))
+                    .overlay(alignment:.leading) {
+                        RoundedRectangle(cornerRadius:6).fill(color)
+                            .frame(width:max(1,end-start)*CGFloat(task.progress ?? 100)/100)
+                    }
+                    .frame(width:max(1,end-start),height:22)
+                    .position(x:(start+end)/2,y:y(i))
+                if let percent = task.progress {
+                    Text("\(percent)%").font(.caption.monospacedDigit()).position(x:width-24,y:y(i))
+                }
+                Color.clear.frame(width:width,height:40).contentShape(Rectangle())
+                    .onTapGesture { selected = selected == i ? nil : i }
+                    .accessibilityLabel(description(i)).position(x:width/2,y:y(i))
+            }
         }
     }
 }

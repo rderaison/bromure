@@ -8,12 +8,18 @@ export interface Plot {
   series: {name:string; values:number[]}[];
 }
 
+export interface FlowLink {source:string; target:string; value:number}
+export interface TimelineTask {name:string; start:string; end:string; progress?:number; dependsOn?:string[]}
+export interface Sankey {title:string; unit?:string; kind:'sankey'; links:FlowLink[]}
+export interface Gantt {title:string; unit?:string; kind:'gantt'; tasks:TimelineTask[]}
+export type ModPlot = Plot | Gantt | Sankey;
+
 export interface ModMedia {path:string; title?:string; caption?:string}
 export interface ModFile {path:string; note?:string}
 
 export interface AgentMod {
   note?: string;
-  charts?: Plot[];
+  charts?: ModPlot[];
   media?: ModMedia[];
   files?: ModFile[];
   id: string;
@@ -29,7 +35,54 @@ const path = (s: string) => text(s,4096) && s.startsWith('/') && !s.startsWith('
 const section = (items: unknown, valid: (item:any)=>boolean) =>
   items === undefined || (Array.isArray(items) && items.length <= 4 && items.every(valid));
 
-function validPlot(p: Plot) {
+function levels(inputs:Map<string,Set<string>>) {
+  const result = new Map<string,number>();
+  while(result.size < inputs.size) {
+    const before = result.size;
+    for (const [name, deps] of inputs) {
+      if(result.has(name) || ![...deps].every(n=>result.has(n))) continue;
+      result.set(name,1+Math.max(-1,...[...deps].map(n=>result.get(n)!)));
+    }
+    if (result.size === before) return null;
+  }
+  return result;
+}
+export function flowLevels(links:FlowLink[]) {
+  const inputs = new Map<string,Set<string>>();
+  for (const {source,target} of links) {
+    if(!inputs.has(source)) inputs.set(source,new Set());
+    if(!inputs.has(target)) inputs.set(target,new Set());
+    inputs.get(target)!.add(source);
+  }
+  if (inputs.size > 40) return null;
+  const depth = levels(inputs);
+  return depth && Math.max(...depth.values()) < 8 ? depth : null;
+}
+function date(value:string) {
+  return typeof value==='string' && /^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value;
+}
+function validPlot(p: ModPlot) {
+  if (!text(p.title,100) || !optional(p.unit,24)) return false;
+  if (p.kind==='sankey' || p.kind==='gantt') {
+    if ('labels' in p || 'series' in p) return false;
+    if(p.kind==='sankey') {
+      return !('tasks' in p) && Array.isArray(p.links) && p.links.length>0 && p.links.length<=64
+        && p.links.every(l=>text(l.source,64) && text(l.target,64) && Number.isFinite(l.value) && l.value>=1e-12 && l.value<=1e15)
+        && !!flowLevels(p.links);
+    }
+    if ('links' in p || !Array.isArray(p.tasks) || !p.tasks.length || p.tasks.length>64) return false;
+    const inputs = new Map<string,Set<string>>();
+    for(const t of p.tasks) {
+      const deps = t.dependsOn ?? [];
+      if(!text(t.name,64) || inputs.has(t.name) || !date(t.start) || !date(t.end) || t.end<t.start
+        || !Array.isArray(deps) || deps.length>8 || new Set(deps).size!==deps.length
+        || (t.progress!==undefined && (!Number.isInteger(t.progress)||t.progress<0||t.progress>100))) return false;
+      inputs.set(t.name,new Set(deps));
+    }
+    return !!levels(inputs);
+  }
+  if ('links' in p || 'tasks' in p) return false;
   return text(p.title,100) && optional(p.unit,24) && ['line','bar','point','area'].includes(p.kind)
     && Array.isArray(p.labels) && p.labels.length > 0 && p.labels.length <= 128
     && p.labels.every(l=>text(l,64)) && new Set(p.labels).size === p.labels.length

@@ -40,3 +40,19 @@ it('replaces rich revisions, validates series shapes and supports graph-only pan
   const item=(title:string):TranscriptItem=>({id:title,kind:{t:'toolUse',name:'show_mod',summary:'',detail:JSON.stringify({...raw,title})}});
   expect(latestMods([item('old'),item('new')]).map(m=>m.title)).toEqual(['new']);
 });
+
+it('accepts weighted acyclic flows and rejects invalid graphs',()=>{
+  const flow=(links:unknown[])=>parseMod('show_mod',JSON.stringify({...panel,charts:[{title:'Flow',kind:'sankey',links}]}));
+  const link={source:'Design',target:'Build',value:2};
+  expect(flow([link])).toBeTruthy();
+  for(const links of [[],[link,{...link,source:'Build',target:'Design'}],[{...link,value:0}],
+    Array.from({length:8},(_,i)=>({source:String(i),target:String(i+1),value:3}))]) expect(flow(links)).toBeNull();
+});
+it('checks Gantt dates, progress and dependencies',()=>{
+  const schedule=(tasks:unknown[])=>parseMod('show_mod',JSON.stringify({...panel,charts:[{title:'Plan',kind:'gantt',tasks}]}));
+  const task={name:'A',start:'2028-02-29',end:'2028-03-02',progress:50};
+  const next={...task,name:'B',dependsOn:['A']};
+  expect(schedule([task,next])).toBeTruthy();
+  for(const tasks of [[task,task],[next],[{...task,dependsOn:['B']},next],[{...task,start:'2027-02-29'}],
+    [{...task,progress:101}],[{...task,end:'2028-02-01'}]])expect(schedule(tasks)).toBeNull();
+});

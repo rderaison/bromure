@@ -236,6 +236,41 @@ Choose `line`, `area`, `bar` or `point`. Labels appear in the supplied order.
 Each series needs a unique name and one finite number per label. Select a
 point to inspect its values. The web client also supports arrow keys.
 
+For a **Sankey** diagram, give each flow a source, target and positive
+weight. Use up to 64 links, 40 distinct nodes and eight stages. A repeated
+name refers to the same node. Cycles are rejected. Select a ribbon to
+inspect its weight, or pick it from the flows menu.
+
+For a **Gantt** chart, give each task a unique name and inclusive start
+and end dates in `YYYY-MM-DD` format. A one-day task uses the same date
+twice. `progress` is an optional whole percentage. `dependsOn` names up to
+eight tasks in the chart. References must exist and cannot form a cycle.
+The dates are supplied by the agent. Dependencies draw arrows without
+rescheduling tasks. Select a task to inspect its dates and prerequisites.
+
+```json
+{
+  "id": "release-map",
+  "title": "Release map",
+  "charts": [
+    {
+      "kind": "sankey", "title": "Review outcomes", "unit": "changes",
+      "links": [
+        {"source":"Review","target":"Shipped","value":92},
+        {"source":"Review","target":"Rework","value":15}
+      ]
+    },
+    {
+      "kind": "gantt", "title": "Schedule",
+      "tasks": [
+        {"name":"Build","start":"2027-01-04","end":"2027-01-06","progress":75},
+        {"name":"Test","start":"2027-01-07","end":"2027-01-09","dependsOn":["Build"]}
+      ]
+    }
+  ]
+}
+```
+
 To attach files, ask the agent to include fields like these in the same call.
 
 ```json
