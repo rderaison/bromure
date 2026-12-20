@@ -62,11 +62,25 @@ private struct TurnHistory: View {
                 }
             }
             HStack {
-                List(history?.entries ?? [], selection: $selected) { row in
-                    VStack(alignment: .leading) {
-                        Text(verbatim: row.label).font(.headline)
-                        Text(row.date.formatted(date: .abbreviated, time: .standard)).font(.caption)
-                    }.tag(row)
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(history?.entries ?? []) { row in
+                            Button {
+                                if selected == row { perform("diff") }
+                                else { selected = row }
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: row.label).font(.headline)
+                                    Text(row.date.formatted(date: .abbreviated, time: .standard)).font(.caption)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                                .background(selected == row ? Color.accentColor.opacity(0.18) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
                 }.frame(width: 215)
                 .onChange(of: selected) { _, item in
                     diff = nil
