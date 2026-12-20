@@ -194,6 +194,43 @@ struct PaneTypingLaneTests {
         await lanes.release(key)
     }
 
+    /// Finding: "Pane handoff can grant an expired Switchboard send before
+    /// its timer runs". The holder let go after a waiter's deadline, before
+    /// its expiry timer ran: the lane went to the expired waiter.
+    @Test("the finding: a release past a waiter's deadline, its timer not run yet, doesn't hand it the lane")
+    func releasePastDeadline() async {
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock(); private var t = Date()
+            var now: Date { lock.lock(); defer { lock.unlock() }; return t }
+            func advance(_ s: TimeInterval) { lock.lock(); t += s; lock.unlock() }
+        }
+        let clock = Clock()
+        let lanes = PaneTypingLanes(now: { clock.now })
+        let key = "test-\(UUID().uuidString)"
+        await lanes.acquire(key)
+        // Its timer is a minute away (real time); its deadline passes first.
+        let expired = Task { await lanes.acquire(key, until: clock.now.addingTimeInterval(60)) }
+        let live = Task { () -> Bool in
+            let ok = await lanes.acquire(key, until: clock.now.addingTimeInterval(125))
+            if ok { await lanes.release(key) }
+            return ok
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        clock.advance(120)
+        await lanes.release(key)
+        #expect(await expired.value == false)
+        #expect(await live.value == true)
+        // Only expired waiters: let go, and the lane is free.
+        await lanes.acquire(key)
+        let late = Task { await lanes.acquire(key, until: clock.now.addingTimeInterval(60)) }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        clock.advance(120)
+        await lanes.release(key)
+        #expect(await late.value == false)
+        #expect(await lanes.acquire(key, until: clock.now.addingTimeInterval(1)))
+        await lanes.release(key)
+    }
+
     @Test("a pane's key names the machine and the pane")
     func keys() {
         let id = UUID()
