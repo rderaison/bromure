@@ -234,7 +234,9 @@ describe('Decisions inbox', () => {
     const cmd = answerKeysCommand(paneTargetChat({ window: 2 }), ['2', 'Confirm:QmV0YSBvcHRpb24=']);
     const still = "{ tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle' "
       + "&& tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qF -- \"$(printf %s 'QmV0YSBvcHRpb24=' | base64 -d)\"; }";
-    expect(cmd).toContain("; sleep 1; { _bg || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; if "
+    // Only after the digit went in (Finding: "A late picker can submit the
+    // default option after the selected digit was skipped").
+    expect(cmd).toContain("; sleep 1; { _bg || exit 1; [ -n \"$_dg\" ] || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; if "
       + still + "; then exit 1; fi; fi; }");
     expect(answerKeysCommand(paneTargetChat({ window: 2 }), ["Confirm:'; rm -rf /"])).toBe('');
   });

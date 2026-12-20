@@ -209,6 +209,44 @@ struct GuardedTypeTests {
         #expect(Self.sh("tmux capture-pane -p -t bromure:1", env: env).contains("answered 2"))
     }
 
+    /// Finding: "A late picker can submit the default option after the
+    /// selected digit was skipped". The digit found no picker on screen; one
+    /// that showed up during the beat had its default row highlighted, and
+    /// the confirm's Enter answered it: option 2 picked, option 1 sent.
+    @Test("a picker that shows up after its digit was skipped gets no Enter: the answer fails, nothing chosen")
+    func latePicker() throws {
+        guard let tmux = Self.tmuxPath() else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gl-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bin = (tmux as NSString).deletingLastPathComponent
+        let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
+        defer { Self.sh("tmux kill-server", env: env) }
+
+        // Nothing on screen at the digit's capture (about 1 s in); the
+        // picker, on its default row, before the confirm's (a beat after the
+        // digit's, so 2 s or later however slow the captures).
+        let script = "sleep 1.85; printf 'Which one?\\n\\n❯ 1. Alpha option\\n  2. Beta option\\n\\n"
+            + "Enter to select · Esc to cancel\\n'; IFS= read -rs x; clear; printf 'answered default\\n'; exec -a claude cat"
+        let file = dir.appendingPathComponent("late.sh")
+        try script.write(to: file, atomically: true, encoding: .utf8)
+        Self.sh("tmux new-session -d -s bromure -x 100 -y 20 \"exec -a claude bash \(file.path)\"", env: env)
+        Thread.sleep(forTimeInterval: 1.0)
+
+        let keys = ["2", SwitchboardKeys.confirm(label: "Beta option")!]
+        #expect(!Self.sh("tmux capture-pane -p -t bromure:0", env: env).contains("Beta"))
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(0), keys: keys), env: env) != 0)
+        // The picker did come up, and is still waiting: nothing was chosen.
+        Thread.sleep(forTimeInterval: 1.5)
+        let screen = Self.sh("tmux capture-pane -p -t bromure:0", env: env)
+        #expect(screen.contains("Beta option") && !screen.contains("answered"), "\(screen)")
+        // The same with a named key after the digit (a round's Submit).
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(0), keys: ["2", "Enter"])
+                    .replacingOccurrences(of: "if \(PaneTypeGuard.pickerVisibleInTarget)", with: "if false"), env: env) != 0)
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(!Self.sh("tmux capture-pane -p -t bromure:0", env: env).contains("answered"))
+    }
+
     // MARK: J1 — the composer never types into an approval picker
 
     static let kimiApproval = """
