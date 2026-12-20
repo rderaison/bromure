@@ -111,4 +111,55 @@ struct WorktreeParentTests {
         // No such folder anywhere: nothing.
         #expect(try sh(CodingTaskEngine.worktreeMetadataCommand(repoPath: home, branch: "wt/none"), in: dir).isEmpty)
     }
+
+    /// Two repositories, each with a board worktree in the folder `same`
+    /// on its own branch `wt/same`; `a`'s optionally gone.
+    static func twoRepos(_ dir: URL, aGone: Bool, run: (String) throws -> String) throws {
+        let c = "-c user.name=t -c user.email=t@t commit -q --allow-empty -m"
+        _ = try run("""
+            set -e
+            for r in a b; do
+              mkdir -p work && git init -q -b main work/$r && git -C work/$r \(c) root
+              git -C work/$r worktree add -q -b wt/same "$HOME/.bromure/worktrees/$r/same" main
+            done
+            \(aGone ? "git -C work/a worktree remove --force \"$HOME/.bromure/worktrees/a/same\"" : "true")
+            """)
+    }
+
+    /// Finding: "Destroying a board task can force-remove another
+    /// repository's matching worktree". Branch names are each repository's
+    /// own: a folder of the task's name on the same branch in another
+    /// repository isn't the task's.
+    @Test("the finding: the brief's folder in another repository is never the task's repository's")
+    func otherRepositoryNotTaken() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Self.twoRepos(dir, aGone: true) { try sh($0, in: dir) }
+        let a = dir.appendingPathComponent("work/a").path
+        func lines(_ repo: String, others: Bool = true) throws -> [String] {
+            try sh(CodingTaskEngine.worktreeMetadataCommand(repoPath: repo, branch: "wt/same", searchOthers: others), in: dir)
+                .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        }
+        // The session in `a`, whose checkout is gone: `a`, never `b`.
+        let fromA = try lines(a)
+        #expect(fromA.count >= 3 && fromA[0].isEmpty, "\(fromA)")
+        #expect(fromA.count >= 3 && fromA[2].hasSuffix("/work/a"), "\(fromA)")
+        #expect(!fromA.joined().contains("/work/b") && !fromA.joined().contains("worktrees/b"))
+        // From the home folder only `b` has it: found (a delivery), unless
+        // the caller asks for the session's repository alone.
+        let fromHome = try lines(dir.path)
+        #expect(fromHome.first?.hasSuffix("/.bromure/worktrees/b/same") == true, "\(fromHome)")
+        #expect(try lines(dir.path, others: false).joined().isEmpty)
+    }
+
+    @Test("the same folder and branch in two repositories, the session outside both: neither")
+    func ambiguousNeither() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Self.twoRepos(dir, aGone: false) { try sh($0, in: dir) }
+        #expect(try sh(CodingTaskEngine.worktreeMetadataCommand(repoPath: dir.path, branch: "wt/same"), in: dir).isEmpty)
+    }
 }
+

@@ -3737,8 +3737,15 @@ final class CodingTaskEngine {
             self.closeSessionTab(profileID: profileID, branch: branch, afterSeconds: 0)
             var root = knownRoot
             if (root ?? "").isEmpty {
+                // Only the task's own repository's worktree of the branch:
+                // never one found by its folder in another repository --
+                // branch names are each repository's own, and the remove
+                // forces the checkout away and deletes the branch (Finding:
+                // "Destroying a board task can force-remove another
+                // repository's matching worktree").
                 root = await self.resolveWorktreeMetadata(
-                    profileID: profileID, branch: branch, repoPath: task.repoPath).root
+                    profileID: profileID, branch: branch, repoPath: task.repoPath,
+                    searchOthers: false).root
             }
             if let root, !root.isEmpty {
                 // Give the tab kill a beat, then drop the checkout.
@@ -4023,9 +4030,10 @@ final class CodingTaskEngine {
     /// guest agent's worktree registry (falling back to the repo's current
     /// branch — worktrees are cut from HEAD).
     func resolveWorktreeMetadata(profileID: UUID, branch: String,
-                                 repoPath: String) async
+                                 repoPath: String, searchOthers: Bool = true) async
         -> (dir: String?, parent: String?, root: String?) {
-            await lookUpWorktree(profileID: profileID, branch: branch, repoPath: repoPath).metadata
+            await lookUpWorktree(profileID: profileID, branch: branch, repoPath: repoPath,
+                                 searchOthers: searchOthers).metadata
     }
 
     /// What a worktree lookup came to: the machine's answer, or no answer.
@@ -4043,12 +4051,14 @@ final class CodingTaskEngine {
 
     /// `resolveWorktreeMetadata`, telling a machine that said "no such
     /// worktree" from one that didn't answer.
-    func lookUpWorktree(profileID: UUID, branch: String, repoPath: String) async -> WorktreeLookup {
+    func lookUpWorktree(profileID: UUID, branch: String, repoPath: String,
+                        searchOthers: Bool = true) async -> WorktreeLookup {
             guard let delegate, Self.isSafeBranch(branch) else {
                 return .answered(dir: nil, parent: nil, root: nil)
             }
             let cmd = Self.worktreeMetadataCommand(
-                repoPath: ScheduledAutomationEngine.guestPath(repoPath), branch: branch)
+                repoPath: ScheduledAutomationEngine.guestPath(repoPath), branch: branch,
+                searchOthers: searchOthers)
             guard let out = try? await delegate.guestExec(
                 profileID: profileID, command: cmd, timeout: 15) else {
                 return .unreachable
@@ -4080,8 +4090,12 @@ final class CodingTaskEngine {
     /// repo>/<branch without wt/>`, taken only when it's checked out on the
     /// branch, its repository read from it. A delivery made just as the brief
     /// said read as "no worktree found" when the session's folder wasn't the
-    /// repository.
-    nonisolated static func worktreeMetadataCommand(repoPath: String, branch: String) -> String {
+    /// repository. Branch names are each repository's own: when `repoPath`
+    /// is a repository, only its own checkouts are taken there; when it
+    /// isn't, one found in two repositories is neither's. `searchOthers`
+    /// false: not looked at at all (what a destructive caller asks).
+    nonisolated static func worktreeMetadataCommand(repoPath: String, branch: String,
+                                                    searchOthers: Bool = true) -> String {
         func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         // The branch is a name git accepts — `'`, `;`, `$(` and all: quoted
         // like every other value, never spliced into a quoted string.
@@ -4091,14 +4105,19 @@ final class CodingTaskEngine {
             + "if [ -n \"$root\" ]; then dir=$(git -C \"$root\" worktree list --porcelain 2>/dev/null "
             + "| awk -v b=\(ref) "
             + "'/^worktree /{d=substr($0,10)} $0==\"branch \" b {print d; exit}'); fi; "
-        if branch.hasPrefix("wt/"), case let folder = String(branch.dropFirst(3)),
+        if searchOthers, branch.hasPrefix("wt/"), case let folder = String(branch.dropFirst(3)),
            !folder.isEmpty, !folder.contains("/"), folder != ".", folder != ".." {
-            cmd += "if [ -z \"$dir\" ]; then for c in \"$HOME\"/.bromure/worktrees/*/\(quoted(folder)); do "
+            cmd += "if [ -z \"$dir\" ]; then fd=; fr=; for c in \"$HOME\"/.bromure/worktrees/*/\(quoted(folder)); do "
                 + "[ -d \"$c\" ] || continue; "
                 + "[ \"$(git -C \"$c\" symbolic-ref -q HEAD 2>/dev/null)\" = \(ref) ] || continue; "
                 + "r=$(git -C \"$c\" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}'); "
                 + "[ -n \"$r\" ] || continue; "
-                + "dir=$(git -C \"$c\" rev-parse --show-toplevel 2>/dev/null); root=$r; break; done; fi; "
+                // The session's own repository: its checkouts only.
+                + "if [ -n \"$root\" ] && [ \"$r\" != \"$root\" ]; then continue; fi; "
+                // A second match: ambiguous, neither is taken.
+                + "if [ -n \"$fd\" ]; then fd=; fr=; break; fi; "
+                + "fd=$(git -C \"$c\" rev-parse --show-toplevel 2>/dev/null); fr=$r; done; "
+                + "if [ -n \"$fd\" ]; then dir=$fd; root=$fr; fi; fi; "
         }
         return cmd
             + "[ -n \"$root\" ] || exit 0; "
