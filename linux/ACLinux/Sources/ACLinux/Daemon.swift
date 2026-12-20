@@ -1469,7 +1469,7 @@ public actor Daemon {
     }
 
     /// The shared folders a snapshot was taken with (part of macOS's
-    /// configuration fingerprint), beside it: `{"v": 2, "shares": [{"path",
+    /// configuration fingerprint), beside it: `{"v": 3, "shares": [{"path",
     /// "readOnly"}…]}`, one per share slot -- a folder's name is never read
     /// as a mark, whatever it ends or starts with.
     // @port-skip linux-only: the folders half of the snapshot fingerprint (see snapshotUsable's claims)
@@ -1490,11 +1490,14 @@ public actor Daemon {
     /// strings -- a plain path is writable, "ro:<path>" read-only (5d1dec6d0;
     /// recorded paths are absolute, so that mark is the only reading); and
     /// 9fb85a7a2 wrote a read-only one as "<path> (read-only)", read here as
-    /// the writable folder of that name it might also be.
+    /// the writable folder of that name it might also be. `unreadable`: a
+    /// record there that this build can't read (damaged, or a newer
+    /// build's) -- never taken for no record at all.
     struct SavedShares: Equatable {
-        static let version = 2
+        static let version = 3
         var shares: [ShareSlot]
         var legacy: Bool
+        var unreadable = false
     }
 
     /// Why a snapshot can't resume (`keep`: it might still be right -- kept,
@@ -1511,20 +1514,32 @@ public actor Daemon {
         config.shares.filter { $0.tag.hasPrefix("share-") }.map { ShareSlot(path: $0.hostPath, readOnly: $0.readOnly) }
     }
 
+    /// nil only when there's no record (a snapshot from before folders were
+    /// recorded). The forms written so far:
+    /// - a bare list (`legacy`): plain paths, "ro:<path>" (5d1dec6d0), or
+    ///   9fb85a7a2's "<path> (read-only)";
+    /// - `{"v": 2, "shares": ["ro:<path>"|"<path>"…]}` (b4d07c5bd);
+    /// - `{"v": 2 or 3, "shares": [{"path", "readOnly"}…]}` (v2 by
+    ///   adeeb29d1, which kept b4d07c5bd's number; v3 since).
+    /// Anything else is `unreadable`, not "no record": a resume would
+    /// otherwise skip the folders check (Finding: "Linux resumes snapshots
+    /// from the previous build without checking changed folders").
     // @port-skip linux-only: see writeSnapshotShares
     static func readSnapshotShares(dir: String) -> SavedShares? {
-        guard let data = FileManager.default.contents(atPath: dir + "/shares.json"),
-              let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
-        if let list = json as? [String] {
-            return SavedShares(shares: list.map {
-                $0.hasPrefix("ro:") ? ShareSlot(path: String($0.dropFirst(3)), readOnly: true) : ShareSlot(path: $0)
-            }, legacy: true)
+        guard let data = FileManager.default.contents(atPath: dir + "/shares.json") else { return nil }
+        let unreadable = SavedShares(shares: [], legacy: false, unreadable: true)
+        guard let json = try? JSONSerialization.jsonObject(with: data) else { return unreadable }
+        func marked(_ list: [String]) -> [ShareSlot] {
+            list.map { $0.hasPrefix("ro:") ? ShareSlot(path: String($0.dropFirst(3)), readOnly: true) : ShareSlot(path: $0) }
         }
-        guard let doc = json as? [String: Any], let list = doc["shares"] as? [[String: Any]] else { return nil }
+        if let list = json as? [String] { return SavedShares(shares: marked(list), legacy: true) }
+        guard let doc = json as? [String: Any], let v = doc["v"] as? Int, (2...SavedShares.version).contains(v) else { return unreadable }
+        if v == 2, let list = doc["shares"] as? [String] { return SavedShares(shares: marked(list), legacy: false) }
+        guard let list = doc["shares"] as? [[String: Any]] else { return unreadable }
         var slots: [ShareSlot] = []
         for d in list {
-            guard let path = d["path"] as? String else { return nil }
-            slots.append(ShareSlot(path: path, readOnly: d["readOnly"] as? Bool ?? false))
+            guard let path = d["path"] as? String, let ro = d["readOnly"] as? Bool else { return unreadable }
+            slots.append(ShareSlot(path: path, readOnly: ro))
         }
         return SavedShares(shares: slots, legacy: false)
     }
@@ -1538,7 +1553,11 @@ public actor Daemon {
     // @port-skip linux-only: see writeSnapshotShares
     static func snapshotSharesDrift(saved: SavedShares?, now: [ShareSlot],
                                     exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> SnapshotRefusal? {
-        guard let saved, saved.shares != now else { return nil }
+        guard let saved else { return nil }
+        if saved.unreadable {
+            return SnapshotRefusal(reason: "its record of the shared folders it was suspended with can't be read (damaged, or written by a newer build)", keep: true)
+        }
+        guard saved.shares != now else { return nil }
         let changed = SnapshotRefusal(reason: "its shared folders changed since it was suspended", keep: false)
         guard saved.legacy else { return changed }
         let oldForm = now.map { $0.readOnly ? ShareSlot(path: $0.path + " (read-only)") : $0 }

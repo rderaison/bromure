@@ -197,6 +197,46 @@ struct LookupTests {
         }
     }
 
+    /// The finding: b4d07c5bd wrote `{"v":2,"shares":["/srv/a"]}` (its
+    /// read-only ones "ro:"), read as no record at all -- an upgrade then
+    /// resumed with /srv/b behind the slot. Both v2 forms are read, a
+    /// changed folder refuses, and a record that can't be read is kept,
+    /// never let through.
+    @Test func previousBuildsRecordsStillGuardTheFolders() throws {
+        typealias S = Daemon.ShareSlot
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        func saved(_ json: String) throws -> Daemon.SavedShares? {
+            try Data(json.utf8).write(to: URL(fileURLWithPath: dir + "/shares.json"))
+            return Daemon.readSnapshotShares(dir: dir)
+        }
+        let a = [S(path: "/srv/a")], b = [S(path: "/srv/b")]
+        // b4d07c5bd's.
+        let strings = try #require(try saved(#"{"v":2,"shares":["/srv/a","ro:/srv/c"]}"#))
+        #expect(strings == Daemon.SavedShares(shares: [S(path: "/srv/a"), S(path: "/srv/c", readOnly: true)], legacy: false))
+        #expect(Daemon.snapshotSharesDrift(saved: strings, now: [S(path: "/srv/a"), S(path: "/srv/c", readOnly: true)]) == nil)
+        let one = try #require(try saved(#"{"v":2,"shares":["/srv/a"]}"#))
+        #expect(Daemon.snapshotSharesDrift(saved: one, now: a) == nil, "unchanged: resumes")
+        #expect(Daemon.snapshotSharesDrift(saved: one, now: b)?.keep == false, "replaced: refused")
+        // adeeb29d1's (objects, still numbered 2), and this build's.
+        for v in [2, 3] {
+            let objects = try #require(try saved(#"{"v":\#(v),"shares":[{"path":"/srv/a","readOnly":false}]}"#))
+            #expect(Daemon.snapshotSharesDrift(saved: objects, now: a) == nil)
+            #expect(Daemon.snapshotSharesDrift(saved: objects, now: b)?.keep == false)
+        }
+        try Daemon.writeSnapshotShares(a, dir: dir)
+        #expect(Daemon.readSnapshotShares(dir: dir) == Daemon.SavedShares(shares: a, legacy: false))
+        // Can't be read: kept for an explicit choice, whatever the folders.
+        for bad in ["not json", #"{"v":4,"shares":[]}"#, #"{"shares":["/srv/a"]}"#, #"{"v":3,"shares":["/srv/a"]}"#,
+                    #"{"v":3,"shares":[{"path":"/srv/a"}]}"#, "42"] {
+            let r = try #require(try saved(bad))
+            #expect(r.unreadable, "\(bad)")
+            #expect(Daemon.snapshotSharesDrift(saved: r, now: a)?.keep == true, "\(bad)")
+        }
+        // No record at all (before folders were recorded): let through.
+        try FileManager.default.removeItem(atPath: dir + "/shares.json")
+        #expect(Daemon.readSnapshotShares(dir: dir) == nil)
+    }
+
     /// Older builds' bare lists still resume with the same folders: plain
     /// paths writable, "ro:" read-only (5d1dec6d0), and 9fb85a7a2's
     /// "<path> (read-only)" -- unless a folder by that name exists too, when
