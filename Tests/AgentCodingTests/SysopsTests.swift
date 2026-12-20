@@ -34,6 +34,8 @@ private final class SysopsFixture: URLProtocol, @unchecked Sendable {
                    "registration_endpoint": base + "/oauth/register",
                    "token_endpoint": base + "/oauth/token"]
         case "/oauth/register":
+            let registration = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+            #expect(registration?["client_name"] as? String == "Bromure Agentic Coding")
             obj = ["client_id": "lab-client"]
         case "/oauth/token":
             obj = ["access_token": "fixture-access", "refresh_token": "rotated", "expires_in": 3600]
@@ -44,6 +46,11 @@ private final class SysopsFixture: URLProtocol, @unchecked Sendable {
                   let method = msg["method"] as? String else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
                 return
+            }
+            if method == "initialize" {
+                let params = msg["params"] as? [String: Any]
+                let info = params?["clientInfo"] as? [String: Any]
+                #expect(info?["name"] as? String == "Bromure Agentic Coding")
             }
             if url.host == "replay.invalid" {
                 let entry = Self.lock.withLock { Self.replay.isEmpty ? nil : Self.replay.removeFirst() }
