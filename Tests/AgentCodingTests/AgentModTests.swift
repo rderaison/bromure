@@ -5,6 +5,14 @@ import Testing
 struct AgentModTests {
     let panel = #"{"id":"ci","title":"CI","rows":[{"label":"task","value":"green","percent":90}],"actions":[{"label":"Check","prompt":"Refresh"}]}"#
 
+    @Test func transcript() throws {
+        let line = #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"mcp__display__show_mod","id":"mod1","input":\#(panel)}]}}"#
+        let items = AgentTranscript.parse(Data(line.utf8), agent: "claude")
+        #expect(AgentMod.latest(items).first?.title == "CI")
+        let item = try #require(items.first)
+        #expect(!TranscriptRow.isActivity(item))
+    }
+
     @Test func revisions() {
         func item(_ id: Int, _ data: String) -> TranscriptItem {
             TranscriptItem(id: id, kind: .toolUse(name: "mcp__display__show_mod", summary: "", detail: data), timestamp: nil)

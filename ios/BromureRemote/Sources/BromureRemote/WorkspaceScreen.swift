@@ -927,6 +927,8 @@ private struct TranscriptReaderView: View {
         // .ignoresSafeArea(.keyboard) lives on the GeometryReader at the call site
         // (it must wrap the geo, or on iOS 26 the measured overlap collapses to 0).
         VStack(spacing: 0) {
+            ModShelf(items: items, scope: "\(profileID).\(window)")
+                .environment(\.modDraft, { draft += (draft.isEmpty ? "" : "\n\n") + $0 })
             transcript
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             composerBar
@@ -1052,8 +1054,6 @@ private struct TranscriptReaderView: View {
             unavailable("No transcript",
                         "No agent session was found for this terminal yet — send a message to get started.")
         } else {
-            ModShelf(items: items, scope: "\(profileID).\(window)")
-                .environment(\.modDraft, { draft += (draft.isEmpty ? "" : "\n\n") + $0 })
             let all = answeredItems
             let shown = TranscriptWindow.visible(all, limit: renderLimit, chars: renderChars)
             TailFollowingScroll(

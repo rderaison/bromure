@@ -1227,7 +1227,7 @@ struct RoomTranscriptView: View {
     private var working: Bool { SessionHome.bucket(for: session, in: controller.listModel) == .working }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if !loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.isEmpty {

@@ -33,7 +33,7 @@ INSTRUCTIONS = (
     "rendered result, a plot of numbers you computed. send_file hands the user a file "
     "to download to their own computer (a build, a report, an archive, a dataset) — "
     "the way to give them something they asked for, since they can't reach this "
-    "machine's disk."
+    "machine's disk. Use show_mod for pinnable, updatable panels with prompt actions."
 )
 
 def string(limit):
@@ -252,6 +252,9 @@ def human(n):
         n /= 1024.0
 
 
+MOD_SCHEMA = next(t["inputSchema"] for t in TOOLS if t["name"] == "show_mod")
+
+
 def check_mod(obj, schema):
     kind = schema["type"]
     if kind == "object":
@@ -270,7 +273,7 @@ def check_mod(obj, schema):
 
 def call(name, args):
     if name == "show_mod":
-        if len(json.dumps(args)) > 65536 or not check_mod(args, TOOLS[0]["inputSchema"]):
+        if len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > 65536 or not check_mod(args, MOD_SCHEMA):
             return "Invalid panel. Check id, title, rows, actions and size limits.", True
         return "Panel published. Use the same id to update the pinned version.", False
     if name == "send_file":
