@@ -1238,6 +1238,9 @@ struct RoomTranscriptView: View {
                 // Stays on the latest message through row measuring, until
                 // you scroll up to read (see TailFollowingScroll).
                 ModShelf(items: items, scope: session.id.uuidString)
+                    .environment(\.displayFileReader, DisplayFileReader.chunked(scope: "\(controller.host.id).\(session.profileID)") { op in
+                        try? await controller.guestFileOp(session.profileID, op: op)
+                    })
                 let shown = TranscriptWindow.visible(items, limit: renderLimit, chars: renderChars)
                 TailFollowingScroll(
                     changeKey: items.count,
@@ -1250,7 +1253,7 @@ struct RoomTranscriptView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         TranscriptRowsView(items: shown, working: working)
                             // A picture the agent shows (display MCP) is read off its machine.
-                            .environment(\.displayFileReader, DisplayFileReader.chunked { op in
+                            .environment(\.displayFileReader, DisplayFileReader.chunked(scope: "\(controller.host.id).\(session.profileID)") { op in
                                 try? await controller.guestFileOp(session.profileID, op: op)
                             })
                     }

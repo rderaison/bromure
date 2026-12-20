@@ -928,6 +928,9 @@ private struct TranscriptReaderView: View {
         // (it must wrap the geo, or on iOS 26 the measured overlap collapses to 0).
         VStack(spacing: 0) {
             ModShelf(items: items, scope: "\(profileID).\(window)")
+                .environment(\.displayFileReader, DisplayFileReader.chunked(scope: "\(controller.host.id).\(profileID)") { op in
+                    try? await controller.guestFileOp(profileID, op: op)
+                })
                 .environment(\.modDraft, { draft += (draft.isEmpty ? "" : "\n\n") + $0 })
             transcript
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1067,7 +1070,7 @@ private struct TranscriptReaderView: View {
                     TranscriptRowsView(items: shown, working: working && openQuestions.isEmpty)
                         .environment(\.modDraft, { draft += (draft.isEmpty ? "" : "\n\n") + $0 })
                         // A picture the agent shows (display MCP) is read off its machine.
-                        .environment(\.displayFileReader, DisplayFileReader.chunked { op in
+                        .environment(\.displayFileReader, DisplayFileReader.chunked(scope: "\(controller.host.id).\(profileID)") { op in
                             try? await controller.guestFileOp(profileID, op: op)
                         })
                     // The question the agent is asking RIGHT NOW gets the

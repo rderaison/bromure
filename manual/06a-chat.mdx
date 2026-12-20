@@ -160,6 +160,10 @@ There is no search field inside the chat. Use the sidebar's **Search sessions** 
 
 ## Mods
 
+On Mac, open **Workspaces → Mod Gallery…** to explore a sample. Switch chart types,
+inspect a point, or click **Next run** to see the same panel update. The sample
+uses local data and never contacts an agent.
+
 Ask your agent to publish a CI dashboard with the display MCP's `show_mod` tool.
 For example, the tool accepts this JSON.
 
@@ -174,5 +178,55 @@ session and shows it when that panel is in the latest 24 distinct Mods in the
 loaded history. Load older messages if necessary.
 
 Actions preview a prompt you can add to your draft, edit and send yourself.
-In read-only views you can copy the prompt. Panels display agent-provided text
-and progress data. They cannot poll services or execute scripts.
+In read-only views you can copy the prompt. A Mod only changes when the agent
+publishes a new version. It cannot poll services or execute scripts.
+
+### Charts, media and downloads
+
+You can combine metrics, a plain-text note, graphs, images, videos and file
+downloads. The following example works without any files.
+
+```json
+{
+  "id": "builds",
+  "title": "Build performance",
+  "note": "Last four builds",
+  "charts": [{
+    "title": "Build time",
+    "kind": "line",
+    "unit": "s",
+    "labels": ["#41", "#42", "#43", "#44"],
+    "series": [
+      {"name": "macOS", "values": [56, 48, 47, 32]},
+      {"name": "Linux", "values": [35, 33, 29, 20]}
+    ]
+  }],
+  "actions": [{"label": "Compare", "prompt": "Explain the change in the last two build times."}]
+}
+```
+
+Choose `line`, `area`, `bar` or `point`. Labels appear in the supplied order.
+Each series needs a unique name and one finite number per label. Select a
+point to inspect its values. The web client also supports arrow keys.
+
+To attach files, ask the agent to include fields like these in the same call.
+
+```json
+{
+  "media": [
+    {"path": "/tmp/build-44.png", "title": "Screenshot", "caption": "After the fix"},
+    {"path": "/tmp/demo-44.mp4", "title": "Walkthrough"}
+  ],
+  "files": [{"path": "/tmp/results-44.csv", "note": "Raw measurements"}]
+}
+```
+
+Paths must be absolute and on the agent's machine. Use a new filename for
+each revision to keep cached previews distinct. Choose PNG or JPEG and
+H.264 MP4 for broad compatibility. Videos load on demand, and file downloads
+require a click. A running workspace may be needed to fetch the bytes.
+
+A panel can include up to four charts, four media items, four downloads,
+64 rows and eight actions. A chart supports up to six series and 128 unique
+labels. The call is limited to 64 KiB, excluding the referenced files.
+Existing workspaces may need a fresh boot to pick up the updated display MCP.

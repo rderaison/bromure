@@ -501,7 +501,7 @@ app.whenReady().then(() => {
   });
   session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
     cb({ responseHeaders: { ...details.responseHeaders,
-      'Content-Security-Policy': ["default-src 'self'; script-src 'self'" + (process.env.BROMURE_DEV_URL ? " 'unsafe-inline'" : '') + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://bromure.io wss://bromure.io" + (DEV_ORIGINS ? ' ' + DEV_ORIGINS : '')] } });
+      'Content-Security-Policy': ["default-src 'self'; script-src 'self'" + (process.env.BROMURE_DEV_URL ? " 'unsafe-inline'" : '') + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://bromure.io wss://bromure.io" + (DEV_ORIGINS ? ' ' + DEV_ORIGINS : '')] } });
   });
   const argLink = process.argv.find(a => a.startsWith(SCHEME + '://'));
   if (argLink) pendingDeepLink = argLink;

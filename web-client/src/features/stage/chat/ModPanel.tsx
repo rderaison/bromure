@@ -1,3 +1,5 @@
+import {ModChart} from './ModChart';
+import {ModDownload,ModPreview} from './ModAssets';
 import {createContext, useContext, useMemo, useState} from 'react';
 import {latestMods, type AgentMod} from './mods';
 import type {TranscriptItem} from '../transcript/types';
@@ -15,6 +17,10 @@ export function ModPanel({mod}: {mod: AgentMod}) {
         window.dispatchEvent(new CustomEvent('bromure:mod-draft', {detail: {session,prompt}}));
         setPrompt('');
       }}>Add to draft</button>}</div>}
+    {mod.note && <p>{mod.note}</p>}
+    {mod.charts?.map((plot,i)=><ModChart key={i} plot={plot}/>)}
+    {mod.media?.map((item,i)=><ModPreview key={i+item.path} item={item}/>)}
+    {mod.files?.map((item,i)=><ModDownload key={i+item.path} item={item}/>)}
     {mod.rows.length > 4 && <input placeholder="Filter rows" value={filter} onChange={e => setFilter(e.target.value)} />}
     {mod.rows.map((r,i) => (r.label+' '+r.value).toLowerCase().includes(filter.toLowerCase()) &&
       <div key={i}><div className="ac-mod-row"><span>{r.label}</span><span data-tone={r.tone}>{r.value}</span></div>

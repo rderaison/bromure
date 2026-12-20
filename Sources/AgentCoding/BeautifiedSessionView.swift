@@ -3528,6 +3528,7 @@ struct BeautifiedSessionView: View {
             }
             if parts != .composer {
                 ModShelf(items: model.items, scope: model.queueKey).id(model.queueKey)
+                    .environment(\.displayFileReader, model.displayFileReader)
                 transcriptParts
                     .environment(\.changesSessionID, model.currentSession?()?.id)
             }
