@@ -4030,10 +4030,21 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Type a message into a session's pane, guarded: by the machine itself
     /// when it can (`typeOnMachine`), else step by step over guestExec.
     func typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int = 20) async -> String? {
-        if case .output(let out) = await typeOnMachine(profileID: profileID, target: target, text: text) { return out }
-        return await PaneTypeGuard.runType(target: target, text: text) { [weak self] cmd in
-            try? await self?.guestExec(profileID: profileID, command: cmd, timeout: timeout)
+        let trace = SendTrace("type into \(target.ref)", target: target, chars: text.count), t = Date()
+        if case .output(let out) = await typeOnMachine(profileID: profileID, target: target, text: text) {
+            trace.routeAnswered("the Sidecar's /type route", out, since: t)
+            trace.finish(.of(out))
+            return out
         }
+        let out = await PaneTypeGuard.runType(target: target, text: text) { [weak self] cmd in
+            await trace.step(cmd) {
+                guard let self else { return .failure(NoAnswer()) }
+                do { return .success(try await self.guestExec(profileID: profileID, command: cmd, timeout: timeout)) }
+                catch { return .failure(error) }
+            }
+        }
+        trace.finish(.of(out))
+        return out
     }
 
     func guestExec(profileID: Profile.ID, command: String, timeout: Int = 30) async throws -> String {

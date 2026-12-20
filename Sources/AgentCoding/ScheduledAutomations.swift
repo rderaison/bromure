@@ -2882,12 +2882,29 @@ final class ScheduledAutomationEngine {
     /// Codex run started at `startedAt` is looked for among the rollouts of
     /// its own days: the shared lookup reads only the 48 newest, and a run
     /// stopped hours ago in a busy workspace is older than those.
+    ///
+    /// Only the run's own transcript: the one its tab's agent recorded for
+    /// itself (agent-status.sh's pin, `pinnedTranscriptBlock`) while the tab
+    /// is up -- nothing while that file isn't written yet -- else only a
+    /// store named after the worktree. Never the newest file of the tab's
+    /// folder: a plain tab's folder can be shared with an interactive
+    /// session, whose error failed a healthy run (Finding: "A different
+    /// Claude session's error can fail a healthy automation in a shared
+    /// folder"). With neither, nothing is read and the run is left alone.
     nonisolated static func stopProbeCommand(branch: String, tool: Profile.Tool, startedAt: Date?) -> String? {
-        guard let shared = CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: tool) else { return nil }
+        guard let shared = CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: tool, byFolder: false)
+        else { return nil }
         var locate = shared
         if tool == .codex, let startedAt {
             locate = codexRolloutLocate(slug: String(branch.dropFirst(3)), around: startedAt)
         }
+        // `branch` passed taskTranscriptLocate: lowercase, digits, dashes.
+        let pin: String = AgentSessionLocator.pinnedTranscriptBlock(window: "$w", into: "c")
+        let window: String = "w=$(tmux list-windows -t bromure -F '#{@worktree}\t#{window_index}' 2>/dev/null "
+            + "| awk -F'\t' -v b='\(branch)' '$1==b {print $2; exit}'); c=\"\"; "
+        let pinned: String = "case \"$w\" in ''|*[!0-9]*) ;; *) " + pin + ";; esac; "
+        let pick: String = "if [ -n \"$c\" ]; then f=\"\"; [ -f \"$c\" ] && f=\"$c\"; else " + locate + "fi; "
+        locate = window + pinned + pick
         return locate + "if [ -n \"$f\" ]; then "
             + "m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null); "
             + "echo \"AGE $(( $(date +%s) - ${m:-0} ))\"; "
@@ -2899,6 +2916,15 @@ final class ScheduledAutomationEngine {
     /// "-N"), among those started the day before, of, or after `around`
     /// (the folders are the guest's local days). `slug` is one
     /// `taskTranscriptLocate` accepted: lowercase letters, digits, dashes.
+    ///
+    /// A run outside a git repository has no worktree: its tab opens in the
+    /// automation's folder, and the slug is only on the tab (`@worktree`).
+    /// While the tab is up, its folder matches too -- the rollout's cwd as
+    /// is or resolved -- and only a rollout begun once the run fired
+    /// (`codexRunSlack` before it, for the launch and a clock), the earliest
+    /// of those: the folder can be an interactive session's too, started
+    /// before the run or after it (Finding: "Codex stop checks miss
+    /// automations outside Git repositories").
     nonisolated static func codexRolloutLocate(slug: String, around: Date) -> String {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
@@ -2907,10 +2933,30 @@ final class ScheduledAutomationEngine {
         let globs = [-86_400.0, 0, 86_400].map {
             "\"$HOME\"/.codex/sessions/*/*/*/rollout-\(fmt.string(from: around.addingTimeInterval($0)))T*.jsonl"
         }.joined(separator: " ")
-        return "f=\"\"; for c in $(ls -t \(globs) 2>/dev/null); do "
-            + "head -c 8192 \"$c\" 2>/dev/null | grep -qE '\"cwd\":\"[^\"]*/\(slug)(-[0-9]+)?\"' "
-            + "&& { f=\"$c\"; break; }; done; "
+        let iso = ISO8601DateFormatter()
+        // Fractional, as Codex writes them: `.` sorts before `Z`.
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let floor = iso.string(from: around.addingTimeInterval(-codexRunSlack))
+        // The tab's folder, while the run's tab is up.
+        let tab: String = "tc=$(tmux -u list-windows -t bromure -F '#{@worktree}\t#{pane_current_path}' 2>/dev/null "
+            + "| awk -F'\t' -v b='wt/\(slug)' '$1==b {print $2; exit}'); "
+            + "tr=; [ -n \"$tc\" ] && tr=$(readlink -f \"$tc\" 2>/dev/null || printf %s \"$tc\"); "
+        let bySlug: String = "head -c 8192 \"$c\" 2>/dev/null | grep -qE '\"cwd\":\"[^\"]*/\(slug)(-[0-9]+)?\"' "
+            + "&& { f=\"$c\"; break; }; "
+        // The rollout's start: its first line's timestamp (UTC, ISO 8601,
+        // so byte order -- LC_ALL=C -- puts the earliest first).
+        let byTab: String = "if [ -n \"$tc\" ] && head -c 8192 \"$c\" 2>/dev/null "
+            + "| grep -qF -e \"\\\"cwd\\\":\\\"$tc\\\"\" -e \"\\\"cwd\\\":\\\"$tr\\\"\"; then "
+            + "ts=$(head -1 \"$c\" 2>/dev/null | grep -o '\"timestamp\":\"[^\"]*\"' | head -1 | cut -d'\"' -f4); "
+            + "if [ -n \"$ts\" ] && [ \"$(printf '%s\\n%s\\n' '\(floor)' \"$ts\" | LC_ALL=C sort | head -1)\" = '\(floor)' ] "
+            + "&& { [ -z \"$ft\" ] || [ \"$(printf '%s\\n%s\\n' \"$ts\" \"$ft\" | LC_ALL=C sort | head -1)\" = \"$ts\" ]; }; "
+            + "then fc=\"$c\"; ft=\"$ts\"; fi; fi; "
+        return tab + "f=\"\"; fc=\"\"; ft=\"\"; for c in $(ls -t \(globs) 2>/dev/null); do "
+            + byTab + bySlug + "done; [ -z \"$f\" ] && f=\"$fc\"; "
     }
+    /// How long before the run fired its rollout may have begun: the
+    /// guest's clock against the host's.
+    nonisolated static let codexRunSlack: TimeInterval = 120
 
     /// `stopProbeCommand`'s answer: the age, and the transcript's tail.
     nonisolated static func parseStopProbe(_ out: String) -> (age: Int, transcript: Data)? {

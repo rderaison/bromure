@@ -998,7 +998,7 @@ extension AttachedMachine: AgentHostLink {
                 // one stamped before, in the same tab (a resume opens a new
                 // one), still listed, not working.
                 let sameAgent = t.activeAt != nil && (t.window == nil || t.window == s.windowIndex)
-                let replied = lastReply[s.id].map { $0 > Self.replyFloor(s, t) } ?? false
+                let replied = lastReply[s.id].map { Self.replyIsStamps($0, stamp: s.activeAt, floor: Self.replyFloor(s, t)) } ?? false
                 if edge || (stamped && (sameAgent || replied) && before != nil && now != nil && now != .working) {
                     t.replies += 1
                 }
@@ -1022,6 +1022,20 @@ extension AttachedMachine: AgentHostLink {
             d["replies"] == nil ? nil : (d["id"] as? String).flatMap(UUID.init(uuidString:))
         })
     }
+
+    /// Whether a reply in the transcript is the one `stamp` marks: after
+    /// `floor` (`replyFloor`), and not after the stamp itself. The
+    /// transcript is read after the listing was: an answer written in
+    /// between, after a SessionStart stamp, is the next Stop's, which counts
+    /// it -- credited to the start too, it counted twice (Finding: "A reply
+    /// arriving during transcript confirmation can count twice"). A stamp
+    /// comes in whole seconds, a reply's time to the millisecond, and the
+    /// Stop hook runs once the reply is written: `replyStampSlack` past it.
+    nonisolated static func replyIsStamps(_ reply: Date, stamp: Date?, floor: Date) -> Bool {
+        guard let stamp else { return false }
+        return reply > floor && reply <= stamp.addingTimeInterval(replyStampSlack)
+    }
+    nonisolated static let replyStampSlack: TimeInterval = 2
 
     /// A reply in the transcript counts for a stamp only after this: the
     /// tally's last stamp and the session's (re)start -- a resumed

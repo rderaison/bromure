@@ -988,7 +988,10 @@ export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
     if (b64 != null) {
       const still = "{ " + PICKER_VISIBLE_IN_TARGET + " && tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
         + "| grep -qF -- \"$(printf %s '" + b64 + "' | base64 -d)\"; }";
-      steps.push("{ _bg || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
+      // Only after the digit went in: a picker that showed up after it was
+      // skipped has its default row highlighted (Finding: "A late picker can
+      // submit the default option after the selected digit was skipped").
+      steps.push("{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
         + "if " + still + "; then exit 1; fi; fi; }");
       continue;
     }
@@ -997,8 +1000,11 @@ export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
     const send = "tmux send-keys -t \"$_bt\" " + (isDigit ? '-l ' : '') + k;
     // Every key that's sent must go in: one tmux refuses fails the answer
     // (Finding: "Inbox reports a submitted answer when the final Enter fails").
+    // A digit is let go only once an earlier one went in; the first one with
+    // no picker on screen ends the answer, nothing typed.
     steps.push(isDigit
-      ? "{ _bg || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + send + " || exit 1; _dg=1; fi; }"
+      ? "{ _bg || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + send + " || exit 1; _dg=1; "
+        + "elif [ -z \"$_dg\" ]; then exit 1; fi; }"
       : "{ _bg || exit 1; " + send + " || exit 1; }");
   }
   if (steps.length === 0) return '';

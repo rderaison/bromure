@@ -2895,11 +2895,15 @@ enum PaneTypeGuard {
             // A lone single-select's confirm (SwitchboardKeys.confirm): an
             // Enter only while the picker still shows the picked option (an
             // older Claude Code moved to it, 2.1 took it and closed); and
-            // still there after it, the answer didn't go in: fail.
+            // still there after it, the answer didn't go in: fail. Only
+            // after the digit went in: a picker that showed up after it was
+            // skipped has its default row highlighted, which the Enter would
+            // answer (Finding: "A late picker can submit the default option
+            // after the selected digit was skipped").
             if let b64 = SwitchboardKeys.confirmPayload(k) {
                 let still = "{ \(pickerVisibleInTarget) && tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
                     + "| grep -qF -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
-                return "{ _bg || exit 1; if \(still); then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
+                return "{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; if \(still); then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
                     + "if \(still); then exit 1; fi; fi; }"
             }
             let isDigit = k.count == 1 && k.first!.isNumber
@@ -2908,7 +2912,12 @@ enum PaneTypeGuard {
             // Every key that's sent must go in: one tmux refuses fails the
             // answer, never reads as sent (Finding: "Inbox reports a
             // submitted answer when the final Enter fails").
-            return isDigit ? "{ _bg || exit 1; if \(pickerVisibleInTarget); then \(send) || exit 1; _dg=1; fi; }"
+            // A digit is let go only once an earlier one went in (the picker
+            // took it and closed). The first one with no picker on screen
+            // ends the answer, nothing typed: the keys after it would land
+            // in a picker that shows up late, on its default row.
+            return isDigit ? "{ _bg || exit 1; if \(pickerVisibleInTarget); then \(send) || exit 1; _dg=1; "
+                    + "elif [ -z \"$_dg\" ]; then exit 1; fi; }"
                            : "{ _bg || exit 1; \(send) || exit 1; }"
         }
         guard !steps.isEmpty else { return "" }
@@ -4066,13 +4075,13 @@ final class CodingTaskEngine {
     /// `resolveWorktreeMetadata`, telling a machine that said "no such
     /// worktree" from one that didn't answer.
     func lookUpWorktree(profileID: UUID, branch: String, repoPath: String,
-                        searchOthers: Bool = true) async -> WorktreeLookup {
+                        searchOthers: Bool = true, sessionFolder: Bool = false) async -> WorktreeLookup {
             guard let delegate, Self.isSafeBranch(branch) else {
                 return .answered(dir: nil, parent: nil, root: nil)
             }
             let cmd = Self.worktreeMetadataCommand(
                 repoPath: ScheduledAutomationEngine.guestPath(repoPath), branch: branch,
-                searchOthers: searchOthers)
+                searchOthers: searchOthers, sessionFolder: sessionFolder)
             guard let out = try? await delegate.guestExec(
                 profileID: profileID, command: cmd, timeout: 15) else {
                 return .unreachable
@@ -4108,8 +4117,16 @@ final class CodingTaskEngine {
     /// is a repository, only its own checkouts are taken there; when it
     /// isn't, one found in two repositories is neither's. `searchOthers`
     /// false: not looked at at all (what a destructive caller asks).
+    ///
+    /// `sessionFolder`: `repoPath` is only where a session started, not the
+    /// task's repository -- an assigned session can start in one repository
+    /// and make the brief's worktree in another. Then any repository's
+    /// checkout is taken, the only one found; two are still neither's
+    /// (Finding: "Board misses a delivered worktree when the session starts
+    /// in a different Git repository").
     nonisolated static func worktreeMetadataCommand(repoPath: String, branch: String,
-                                                    searchOthers: Bool = true) -> String {
+                                                    searchOthers: Bool = true,
+                                                    sessionFolder: Bool = false) -> String {
         func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         // The branch is a name git accepts — `'`, `;`, `$(` and all: quoted
         // like every other value, never spliced into a quoted string.
@@ -4132,8 +4149,8 @@ final class CodingTaskEngine {
                 + "[ \"$(git -C \"$c\" symbolic-ref -q HEAD 2>/dev/null)\" = \(ref) ] || continue; "
                 + "r=$(git -C \"$c\" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}'); "
                 + "[ -n \"$r\" ] || continue; "
-                // The session's own repository: its checkouts only.
-                + "if [ -n \"$root\" ] && [ \"$r\" != \"$root\" ]; then continue; fi; "
+                // The task's own repository: its checkouts only.
+                + (sessionFolder ? "" : "if [ -n \"$root\" ] && [ \"$r\" != \"$root\" ]; then continue; fi; ")
                 // A second match: ambiguous, neither is taken.
                 + "if [ -n \"$fd\" ]; then fd=; fr=; break; fi; "
                 + "fd=$(git -C \"$c\" rev-parse --show-toplevel 2>/dev/null); fr=$r; done; "
@@ -4919,14 +4936,18 @@ final class CodingTaskEngine {
 
     /// `taskTranscriptCommand`'s lookup alone: sets `$f`, prints nothing --
     /// for a caller that reads the file its own way (the archive's chunks).
-    nonisolated static func taskTranscriptLocate(branch: String, agent: Profile.Tool = .claude) -> String? {
-        transcriptCommand(branch: branch, agent: agent, emit: "")
+    /// `byFolder: false` skips the plain-tab fallback through the tab's
+    /// folder, where the newest file can be another session's: only stores
+    /// named after the worktree.
+    nonisolated static func taskTranscriptLocate(branch: String, agent: Profile.Tool = .claude,
+                                                 byFolder: Bool = true) -> String? {
+        transcriptCommand(branch: branch, agent: agent, emit: "", byFolder: byFolder)
     }
 
     /// Locates the session's transcript as `taskTranscriptCommand` does (into
     /// `$f`), then runs `emit` on it.
     private nonisolated static func transcriptCommand(
-        branch: String, agent: Profile.Tool, emit: String) -> String? {
+        branch: String, agent: Profile.Tool, emit: String, byFolder: Bool = true) -> String? {
         guard branch.hasPrefix("wt/") else { return nil }
         let slug = String(branch.dropFirst(3))
         guard !slug.isEmpty,
@@ -4936,7 +4957,7 @@ final class CodingTaskEngine {
         // with a NON-REPO run (plain tab at the automation's own path,
         // where nothing is named after the slug). Only works while the
         // tab still exists.
-        let markerCwd =
+        let markerCwd = !byFolder ? "cwd=; " :
             "cwd=$(tmux -u list-windows -t bromure -F '#{@worktree}\t#{pane_current_path}' "
             + "2>/dev/null | awk -F'\t' -v b='wt/\(slug)' '$1==b {print $2; exit}'); "
         switch agent {
