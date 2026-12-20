@@ -3,6 +3,7 @@
 """
 
 import os
+import subprocess
 import sys
 import unittest
 
@@ -28,12 +29,66 @@ class FakeWorkspace(e2e.Workspace):
 class BootBreakerTests(unittest.TestCase):
     def setUp(self):
         e2e._BOOT_FAILED.clear()
-        self.limit = e2e.BOOT_FAILURE_LIMIT
+        e2e._CLI_HUNG = ""
+        self.limit, self.cli = e2e.BOOT_FAILURE_LIMIT, e2e.cli
         e2e.BOOT_FAILURE_LIMIT = 3
 
     def tearDown(self):
         e2e._BOOT_FAILED.clear()
-        e2e.BOOT_FAILURE_LIMIT = self.limit
+        e2e._CLI_HUNG = ""
+        e2e.BOOT_FAILURE_LIMIT, e2e.cli = self.limit, self.cli
+
+    def test_hung_vm_ls_with_the_breaker_open_is_asked_once(self):
+        """Finding: "Open boot breaker repeats 120-second vm ls timeouts for
+        every later scenario". Past the limit, each case asked `vm ls` before
+        the failure was kept: a CLI that hangs was waited out every time."""
+        calls = []
+
+        def cli(*args, timeout=120):
+            calls.append((args, timeout))
+            raise subprocess.TimeoutExpired(["bromure-ac", *args], timeout)
+        e2e.cli = cli
+        for name in ("A", "B", "C"):
+            with self.assertRaises(RuntimeError):
+                FakeWorkspace(name, boots=False).start()
+
+        class Real(e2e.Workspace):   # its own running(): the CLI's `vm ls`
+            def _start(self):
+                raise AssertionError("nothing is booted past the limit")
+        for name in ("D", "D", "D", "E"):
+            with self.assertRaises(RuntimeError) as cm:
+                Real(name).start()
+            self.assertIn("A", str(cm.exception))
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0], (("vm", "ls"), e2e.LS_TIMEOUT))
+        self.assertIn("D", e2e._BOOT_FAILED)
+        # Nor a restart's or a teardown's `vm ls` / `vm kill`.
+        for start in (lambda w: w.start(stop_first=True), lambda w: w.start(stop_if_running=True)):
+            with self.assertRaises(RuntimeError):
+                start(Real("F"))
+        Real("G").stop()
+        self.assertEqual(len(calls), 1)
+
+    def test_a_hang_before_the_limit_is_kept_whichever_call_hung(self):
+        """The credential workspaces' `vm ls` before a restart, and a
+        restart's `vm kill`, ran outside start's handler: a hang there was
+        neither kept nor counted."""
+        calls = []
+
+        def cli(*args, timeout=120):
+            calls.append(args)
+            raise subprocess.TimeoutExpired(["bromure-ac", *args], timeout)
+        e2e.cli = cli
+        with self.assertRaises(RuntimeError):
+            e2e.Workspace("Creds").start(stop_if_running=True)   # its vm ls
+        with self.assertRaises(RuntimeError):
+            e2e.Workspace("Restart").start(stop_first=True)      # its vm kill
+        self.assertEqual(list(e2e._BOOT_FAILED), ["Creds", "Restart"])
+        self.assertTrue(e2e._CLI_HUNG)
+        self.assertEqual(calls, [("vm", "ls"), ("vm", "kill", "Restart")])
+        with self.assertRaises(RuntimeError):                    # kept: not asked again
+            e2e.Workspace("Creds").start(stop_if_running=True)
+        self.assertEqual(len(calls), 2)
 
     def test_one_profile_failing_three_times_doesnt_stop_others(self):
         """The finding: three scenarios on one profile that can't boot."""
