@@ -6,6 +6,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 // the one before it held (a reload keeps the window). Sent before any page
 // script runs, so it precedes this document's own tcp calls.
 ipcRenderer.send('tcp:reset');
+ipcRenderer.on('win:fullscreen', (_e, active:boolean) => {
+  document.documentElement?.toggleAttribute('data-bromure-fullscreen',active);
+});
 
 // Baked in by electron/build.mjs (electron/buildInfo.mjs).
 declare const __BROMURE_VERSION__: string;

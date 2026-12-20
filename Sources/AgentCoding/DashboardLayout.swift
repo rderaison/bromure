@@ -4,6 +4,7 @@ import SwiftUI
 /// A dashboard adapts to the published content. Only mixed panels need a rail.
 struct DashboardLayout: View {
     let mod: AgentMod
+    let compact: Bool
     @State private var query = ""
     @Environment(\.colorScheme) private var scheme
 
@@ -11,24 +12,24 @@ struct DashboardLayout: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let inset: CGFloat = proxy.size.width > 1350 ? 44 : 24
+            let inset: CGFloat = compact ? 16 : (proxy.size.width > 1350 ? 44 : 24)
             let width = proxy.size.width - inset * 2
             let split = width >= 900 && hasRail && !mod.charts.isEmpty
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    heading
+                    if !compact { heading }
                     if split {
                         HStack(alignment: .top, spacing: 20) {
-                            plots(height: max(240, proxy.size.height - 330))
+                            plots(height: max(240, proxy.size.height - (compact ? 142 : 330)))
                             details(columns: 1).frame(width: min(520, width * 0.34))
                         }
                     } else {
-                        plots(height: max(230, proxy.size.height * (hasRail ? 0.39 : 0.60)))
+                        plots(height: max(230, compact && !hasRail ? proxy.size.height - 142 : proxy.size.height * (hasRail ? 0.39 : 0.60)))
                         details(columns: min(mod.rows.count, max(1, Int(width / 300))))
                     }
                 }
                 .frame(width: width, alignment: .leading)
-                .padding(.vertical, 24)
+                .padding(.vertical, compact ? 10 : 24)
                 .frame(maxWidth: .infinity)
             }
         }
@@ -60,6 +61,7 @@ struct DashboardLayout: View {
                 ForEach(mod.charts.indices, id: \.self) { i in
                     ModPlot(dashboard: true, plot: mod.charts[i],
                             plotHeight: mod.charts.count == 1 ? height : min(height, 290))
+                        .environment(\.compactDashboard, compact)
                 }
             }
         }
@@ -139,6 +141,16 @@ private struct DashboardMetric: View {
     }
 }
 
+private struct CompactDashboardKey: EnvironmentKey {
+    static let defaultValue = false
+}
+private extension EnvironmentValues {
+    var compactDashboard: Bool {
+        get { self[CompactDashboardKey.self] }
+        set { self[CompactDashboardKey.self] = newValue }
+    }
+}
+
 enum DashboardPalette {
     static let colors: [Color] = [Color(red: 0.39, green: 0.93, blue: 0.80),
                                  Color(red: 0.66, green: 0.64, blue: 1), .orange, .cyan, .pink, .yellow]
@@ -149,35 +161,57 @@ struct DashboardGraphStyle<Graph: View>: View {
     let index: Int
     @Binding var selection: String?
     let graph: Graph
+    @Environment(\.compactDashboard) private var compact
 
     private var ticks: [String] {
         let step = max(1, Int(ceil(Double(plot.labels.count) / 6)))
-        return stride(from: 0, to: plot.labels.count, by: step).map { plot.labels[$0] }
+        return stride(from: step / 2, to: plot.labels.count, by: step).map { plot.labels[$0] }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                Text(verbatim: plot.title).font(.system(size: 17, weight: .semibold))
-                Spacer()
-                Text(verbatim: plot.labels[index]).font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 26) {
-                    ForEach(plot.series.indices, id: \.self) { i in
-                        let line = plot.series[i]
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 7) {
-                                Circle().fill(DashboardPalette.colors[i]).frame(width: 8, height: 8)
-                                Text(verbatim: line.name).font(.system(size: 13)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: compact ? 12 : 20) {
+            if compact {
+                HStack(spacing: 18) {
+                    Text(verbatim: plot.title).font(.headline).lineLimit(1)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 18) {
+                            ForEach(plot.series.indices, id: \.self) { i in
+                                let line = plot.series[i]
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(verbatim: line.name).font(.callout).foregroundStyle(.secondary)
+                                    Text(verbatim: line.values[index].formatted() + (plot.unit.map { " " + $0 } ?? ""))
+                                        .font(.system(size: 23, weight: .semibold)).monospacedDigit()
+                                        .foregroundStyle(DashboardPalette.colors[i])
+                                }
                             }
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(verbatim: line.values[index].formatted())
-                                    .font(.system(size: plot.series.count > 2 ? 28 : 44, weight: .medium))
-                                    .monospacedDigit().contentTransition(.numericText())
-                                if let unit = plot.unit {
-                                    Text(verbatim: unit).font(.title2).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(verbatim: plot.labels[index]).font(.body.monospacedDigit())
+                        .foregroundStyle(.secondary).lineLimit(1)
+                }
+            } else {
+                HStack {
+                    Text(verbatim: plot.title).font(.system(size: 17, weight: .semibold))
+                    Spacer()
+                    Text(verbatim: plot.labels[index]).font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 26) {
+                        ForEach(plot.series.indices, id: \.self) { i in
+                            let line = plot.series[i]
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 7) {
+                                    Circle().fill(DashboardPalette.colors[i]).frame(width: 8, height: 8)
+                                    Text(verbatim: line.name).font(.system(size: 13)).foregroundStyle(.secondary)
+                                }
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(verbatim: line.values[index].formatted())
+                                        .font(.system(size: plot.series.count > 2 ? 28 : 44, weight: .medium))
+                                        .monospacedDigit().contentTransition(.numericText())
+                                    if let unit = plot.unit {
+                                        Text(verbatim: unit).font(.title2).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
@@ -202,7 +236,7 @@ struct DashboardGraphStyle<Graph: View>: View {
                     }
                 }
         }
-        .padding(26)
+        .padding(compact ? 18 : 26)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .background(LinearGradient(colors: [Color(red: 0.105, green: 0.14, blue: 0.20),

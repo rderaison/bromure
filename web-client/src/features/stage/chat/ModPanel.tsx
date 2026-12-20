@@ -11,18 +11,21 @@ export const ModSession = createContext('');
 export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolean}) {
   const session = useContext(ModSession);
   const [filter, setFilter] = useState('');
+  const [detailsOpen,setDetailsOpen] = useState(false);
   const [prompt, setPrompt] = useState('');
   const charts = !!mod.charts?.length;
   const details = !!(mod.rows.length || mod.media?.length || mod.files?.length);
   return <section className={'ac-mod'+(dashboard && charts && details?' split-mod':'')}>
-    <header><strong>{mod.title}</strong>{!dashboard && <small>Agent mod</small>}</header>
+    <header><strong title={mod.title}>{mod.title}</strong>
+      {dashboard && mod.note && <button className="btn small mod-info" title={mod.note} aria-expanded={detailsOpen}
+        onClick={()=>setDetailsOpen(!detailsOpen)}>Details</button>}{!dashboard && <small>Agent mod</small>}</header>
     <div className="mod-actions">{mod.actions?.map((a,i) => <button className="btn small" key={i} onClick={() => setPrompt(a.prompt)}>{a.label}</button>)}</div>
     {prompt && <div><p>{prompt}</p><button className="btn small" onClick={() => setPrompt('')}>Cancel</button>
       {session && <button className="btn small" onClick={() => {
         window.dispatchEvent(new CustomEvent('bromure:mod-draft', {detail: {session,prompt}}));
         setPrompt('');
       }}>Add to draft</button>}</div>}
-    {mod.note && <p>{mod.note}</p>}
+    {mod.note && <p className={detailsOpen?'mod-note visible':'mod-note'}>{mod.note}</p>}
     {charts && <div className="mod-plots">
     {mod.charts?.map((plot,i)=><ModChart key={i} plot={plot} dashboard={dashboard}/>)}
     </div>}

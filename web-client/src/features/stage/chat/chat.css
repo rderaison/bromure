@@ -438,3 +438,28 @@
 .mod-dashboard .mod-metric progress::-webkit-progress-bar { background:color-mix(in srgb,currentColor 12%,transparent); border-radius:5px; }
 .mod-dashboard .mod-metric progress::-webkit-progress-value { background:linear-gradient(90deg,#26aa92,#4bd7ba); border-radius:5px; }
 .mod-dashboard .mod-canvas:focus-visible { outline:2px solid #63edcc; outline-offset:5px; }
+
+/* A single toolbar for browser full screen and Electron's native full screen. */
+.mod-dashboard .mod-info { display:none; }
+:root:is(:fullscreen,[data-bromure-fullscreen]) .hw:has(.mod-dashboard) > .tb { display:none; }
+:root:is(:fullscreen,[data-bromure-fullscreen]) .mod-dashboard {
+  padding:6px 16px 12px;
+  & > .mod-controls:first-child { float:right; margin-left:12px; }
+  & .ac-mod { display:block; margin:0; }
+  & .ac-mod > header { display:inline-flex; vertical-align:middle; align-items:center; font-size:17px; letter-spacing:0; min-height:38px; }
+  & .ac-mod > header strong { max-width:24vw; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  & .mod-info { display:inline-flex; }
+  & .mod-note:not(.visible) { display:none; }
+  & .mod-actions:not(:empty) { display:inline-flex; vertical-align:middle; margin-left:12px; }
+  & .mod-actions button { padding:4px 10px; }
+  & .mod-plots, & .mod-details { clear:both; padding-top:6px; }
+  & .mod-chart { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px 18px; align-items:center; padding:18px; }
+  & .mod-chart figcaption { gap:12px; }
+  & .mod-chart-grid { grid-column:1/-1; }
+  & .mod-legend b { display:inline; font-size:20px; color:#63edcc; }
+  & .mod-chart:only-child .mod-canvas { height:max(210px,calc(100vh - 300px)); }
+  @container (min-width:900px) {
+    & .split-mod .mod-plots { float:left; width:calc(100% - min(34%,520px) - 16px); }
+    & .split-mod .mod-details { clear:right; margin-left:auto; width:min(34%,520px); }
+  }
+}
