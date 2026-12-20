@@ -23,7 +23,7 @@ struct ModLink {
     var path: String { "/tmp/bromure-mod-\(session.uuidString.lowercased())-\(id).json" }
     var setup: String {
         """
-        Set up auto-refresh for Mod \(id) in this workspace. Create and run a small, bounded guest-side script that samples its real data every 5 seconds for 30 minutes. Write a complete show_mod JSON object with the same id and title, rows, charts and a timestamp in note, no actions/media/files. Atomically replace \(path) after each successful sample. Keep the JSON below 64 KiB. Do not change system settings or install packages. Tell me how to restart or stop it.
+        Set up auto-refresh for the existing “\(id)” dashboard. This is a simple file producer, no MCP calls or integration research needed. Create and run a small, bounded guest-side script that samples its real data every 5 seconds for 30 minutes. Write a complete show_mod JSON object with id "\(id)", a title, rows, charts and a timestamp in note, no actions/media/files. Atomically replace \(path) after each successful sample. Keep the JSON below 64 KiB. Do not change system settings or install packages. Tell me how to restart or stop it.
         """
     }
 
@@ -114,6 +114,9 @@ private struct ModDashboard: View {
     @State private var seconds = 5
     @State private var lastRead: Date?
     @State private var problem: String?
+    @State private var showSetup = false
+    @State private var showChat = false
+    @State private var unread = false
     @State private var feed: Data?
     @State private var connected = true
 
@@ -156,6 +159,9 @@ private struct ModDashboard: View {
             if model.working { ProgressView().controlSize(.small) }
             Spacer()
             if source != .published {
+                if lastRead == nil && problem == nil {
+                    ProgressView("Connecting…").progressViewStyle(.circular).controlSize(.small)
+                }
                 if let lastRead {
                     HStack(spacing: 6) {
                         Circle().fill(connected && problem == nil ? Color.mint : Color.orange)
@@ -170,13 +176,18 @@ private struct ModDashboard: View {
                     ForEach([2, 5, 15, 30, 60], id: \.self) { Text("\($0)s").tag($0) }
                 }.labelsHidden().fixedSize()
             }
+            if source == .file, problem != nil {
+                Button(lastRead == nil ? "Set up refresh…" : "Check feed…") { showSetup.toggle() }
+                    .foregroundStyle(Color.accentColor)
+                    .popover(isPresented: $showSetup) { setup }
+            }
             Menu {
                 Picker("Auto-refresh", selection: $source) {
                     Text("Off · Published Mod").tag(Source.published)
-                    Text("Read guest JSON").tag(Source.file)
+                    Text("Use a workspace feed").tag(Source.file)
                 }.pickerStyle(.inline)
             } label: {
-                Label(source == .published ? "Auto-refresh" : "Auto-refresh on",
+                Label(source == .published || problem != nil ? "Auto-refresh" : "Auto-refresh on",
                       systemImage: source == .published ? "arrow.clockwise" : "waveform.path.ecg")
             }.fixedSize()
             if model.canSaveLocalMod {
@@ -196,41 +207,120 @@ private struct ModDashboard: View {
         .background(.bar)
     }
 
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(lastRead == nil ? "Connect a data feed" : "Check your data feed").font(.headline)
+                Spacer()
+                ProgressView().controlSize(.small)
+                Text("Checking every \(seconds)s").font(.callout).foregroundStyle(.secondary)
+            }
+            Text(problem ?? "").fixedSize(horizontal: false, vertical: true)
+            Text("A script in your workspace can write updates here. Ask the agent to set one up, or use your own script.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: path).font(.caption.monospaced()).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(9).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            Text("The setup request opens as a draft. Refreshing the data doesn’t send agent messages.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Turn off") { showSetup = false; source = .published }
+                Spacer()
+                Button("Draft setup request") {
+                    showSetup = false
+                    model.composerText += (model.composerText.isEmpty ? "" : "\n\n") + link.setup
+                }.buttonStyle(.borderedProminent)
+            }
+        }.padding(18).frame(width: 380)
+    }
+
+    private func toggleChat(_ visible: Bool) {
+        if visible { unread = false }
+        showChat = visible
+    }
+
+    private var chatPanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(Color.accentColor)
+                Text(model.agentDisplayName).font(.headline)
+                if model.working { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Close chat", systemImage: "xmark.circle.fill") { toggleChat(false) }
+                    .labelStyle(.iconOnly).buttonStyle(.plain).font(.title3)
+                    .foregroundStyle(.secondary).help("Close chat").keyboardShortcut(.cancelAction)
+            }.padding(.horizontal, 16).frame(height: 42)
+            Divider()
+            BeautifiedSessionView(model: model, parts: .transcript, delegations: false, showModShelf: false)
+        }
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.12)))
+        .shadow(color: .black.opacity(0.20), radius: 18, y: 6)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             controls.disabled(!connected)
             Divider()
             if !connected {
                 Text("Session disconnected. Reopen the dashboard from the active chat.").padding()
-            } else if model.dialogOpen {
-                Text("The agent needs your attention in chat.").padding()
             }
-            if source == .file && (feed == nil || problem != nil) {
-                HStack {
-                    Text(verbatim: path).font(.caption.monospaced()).textSelection(.enabled)
-                    Button("Draft setup request") {
-                        model.composerText += (model.composerText.isEmpty ? "" : "\n\n") + link.setup
-                    }.disabled(!connected)
-                }.padding(.top, 6).padding(.horizontal)
-            }
-            if let problem { Text(problem).foregroundStyle(.orange).padding(.top, 6) }
             DashboardLayout(mod: panel, compact: compact)
-            BeautifiedSessionView(model: model, parts: .composer, delegations: false)
-                .disabled(!connected)
+                .overlay(alignment: .bottomTrailing) {
+                    if showChat {
+                        GeometryReader { geo in
+                            chatPanel
+                                .frame(width: min(510, max(1, geo.size.width - 32)),
+                                       height: min(540, max(1, geo.size.height - 28)))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                                .padding(.trailing, 14).padding(.bottom, 8)
+                        }
+                    }
+                }
+            HStack(spacing: 0) {
+                BeautifiedSessionView(model: model, parts: .composer, delegations: false,
+                                      composerSubmitted: { toggleChat(true) })
+                    .disabled(!connected)
+                Button { toggleChat(!showChat) } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: showChat ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+                            .font(.system(size: 18))
+                            .overlay(alignment: .topTrailing) {
+                                if unread || (!showChat && model.dialogOpen) {
+                                    Circle().fill(Color.orange).frame(width: 9, height: 9).offset(x: 4, y: -3)
+                                }
+                            }
+                        Text("Chat").font(.caption)
+                    }
+                    .foregroundStyle(showChat ? Color.accentColor : .secondary)
+                    .frame(width: 52, height: 54)
+                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain).padding(.trailing, 12)
+                .accessibilityLabel(showChat ? "Hide chat" : "Show chat")
+                .help(unread ? "New reply" : "Toggle session chat")
+            }
         }
+        .onChange(of: model.working) { wasBusy, isBusy in
+            if wasBusy && !isBusy && !showChat { unread = true }
+        }
+        .onChange(of: model.dialogOpen) { _, open in if open { toggleChat(true) } }
         .frame(minWidth: 720, minHeight: 440)
         .environment(\.displayFileReader, model.displayFileReader)
         .environment(\.modDraft, { text in
             model.composerText += (model.composerText.isEmpty ? "" : "\n\n") + text
         })
         .task(id: source) {
-            feed = nil; problem = nil; lastRead = nil
+            feed = nil; problem = nil; lastRead = nil; showSetup = false
             while !Task.isCancelled {
                 connected = model.dashboardConnected(session)
                 if connected { await refresh() }
                 else { problem = nil }
-                for _ in 0..<(source == .published ? 2 : seconds) {
+                var elapsed = 0
+                while elapsed < (source == .published ? 2 : seconds) {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    elapsed += 1
                     connected = model.dashboardConnected(session)
                 }
             }
@@ -244,9 +334,18 @@ private struct ModDashboard: View {
             let data = await model.displayFileReader.read(path, 65536)
             guard !Task.isCancelled else { return }
             guard let data, published.updating(from: data) != nil else {
-                problem = "Waiting for a valid show_mod JSON file with this Mod’s ID."
+                let first = problem == nil && lastRead == nil
+                if data != nil {
+                    problem = "This file needs a valid show_mod object with the ID “\(original.id)”. Use rows, charts or a note, without media or downloads."
+                } else {
+                    problem = lastRead == nil
+                        ? "No readable feed yet. You’re seeing the dashboard the agent published."
+                        : "The feed is unavailable. The last successful update stays visible while Bromure retries."
+                }
+                if first { showSetup = true }
                 return
             }
+            showSetup = false
             lastRead = Date()
             feed = data
             problem = nil

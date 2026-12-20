@@ -1,5 +1,6 @@
 import {ModDiagram} from './ModDiagram';
 import {ModChart} from './ModChart';
+import {Spinner} from '../../../ui/kit';
 import {electron,saveFile} from '../../../platform';
 import {externalMod,modHash,shortcut} from '../../../app/modLink';
 import {parseMod} from './mods';
@@ -102,24 +103,34 @@ export function ModDashboard({id,items,loading,working,earlier}: {
   const [seconds,setSeconds] = useState(0);
   const [feed,setFeed] = useState<AgentMod>();
   const [status,setStatus] = useState('');
+  const [issue,setIssue] = useState('');
+  const [setup,setSetup] = useState(false);
   const path = '/tmp/bromure-mod-'+session.toLowerCase()+'-'+id+'.json';
   const available = !!published;
   useEffect(()=>{
     setFeed(undefined);
-    setStatus('');
+    setStatus(''); setIssue(''); setSetup(false);
     if (!reader || !seconds || !available) return;
-    let cancelled = false, timer:number;
+    let cancelled = false, timer:number, first=true;
     async function tick() {
+      let received=false;
       try {
         const r = await reader!({op:'read',path,offset:0,length:65537});
         if (cancelled) return;
+        received = !r?.error && typeof r?.data==='string';
         if (r?.error || r?.size>65536 || r?.eof===false || r?.eof===0 || typeof r?.data!=='string') throw Error();
         const text = new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(r.data),c=>c.charCodeAt(0)));
         const next = parseMod('show_mod',text);
         if (!next || next.id!==id || next.media?.length || next.files?.length) throw Error();
-        setFeed(next);
+        setFeed(next); setIssue(''); setSetup(false);
         setStatus('Read '+new Date().toLocaleTimeString());
-      } catch { if(!cancelled) setStatus('Waiting for valid Mod JSON'); }
+      } catch {
+        if(cancelled) return;
+        setIssue(received ? 'Check the feed format. Use a show_mod object with ID “'+id+'”, rows, charts or a note, and no media or downloads.'
+                          : 'No readable feed yet. The dashboard will keep showing the last available data.');
+        if (first) setSetup(true);
+      }
+      first=false;
       if (!cancelled) timer=window.setTimeout(tick,seconds*1000);
     }
     void tick();
@@ -134,6 +145,8 @@ export function ModDashboard({id,items,loading,working,earlier}: {
         {[2,5,15,30,60].map(n=><option key={n} value={n}>Every {n}s</option>)}
       </select>}
       {working && <small>Working…</small>}
+      {seconds>0 && reader && !feed && !issue && <Spinner size={14}/>}
+      {issue && <button className="btn small" onClick={()=>setSetup(!setup)}>{feed?'Check feed…':'Set up refresh…'}</button>}
       <small>{status}</small>
       <button className="btn small" onClick={()=>{
         if(electron) electron.windowControl('fullscreen');
@@ -141,13 +154,23 @@ export function ModDashboard({id,items,loading,working,earlier}: {
         else void document.documentElement.requestFullscreen();
       }}>Full screen</button>
     </div>
-    {seconds>0 && reader && (!feed || status.startsWith('Waiting')) && <div className="mod-controls">
+    {seconds>0 && reader && setup && <aside className="dashboard-setup">
+      <div className="mod-controls"><strong>{feed?'Check the feed':'Connect a data feed'}</strong>
+        <Spinner size={14}/> Checking every {seconds}s
+        <button className="btn small" aria-label="Close setup" onClick={()=>setSetup(false)}>✕</button>
+      </div>
+      <p>{issue}</p>
+      <p>A workspace script can write updates here. Ask the agent to set it up, or use your own script.</p>
       <code style={{userSelect:'text'}}>{path}</code>
+      <div className="mod-controls">
+      <button className="btn small" onClick={()=>setSeconds(0)}>Turn off</button>
       <button className="btn small" onClick={()=>{
+        setSetup(false);
         const prompt = 'Set up auto-refresh for Mod '+id+'. Run a bounded script in this workspace for 30 minutes. Every 5 seconds atomically replace '+path+' with complete show_mod JSON under 64 KiB, same id and title, rows, charts and a timestamp in note, no actions/media/files. Use real data and no new packages. Explain how to stop or restart it.';
         window.dispatchEvent(new CustomEvent('bromure:mod-draft',{detail:{session,prompt}}));
       }}>Draft setup request</button>
-    </div>}
+      </div>
+    </aside>}
     {active ? <ModPanel mod={active} dashboard/> : <p>{loading?'Loading conversation…':'Mod unavailable in the recent conversation.'}
       {earlier && <button className="btn small" onClick={earlier}>Load earlier conversation</button>}</p>}
   </div>;
