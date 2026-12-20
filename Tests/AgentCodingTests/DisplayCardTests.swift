@@ -89,6 +89,17 @@ struct DisplayCardTests {
             for change in [{}, {"id":"../"}, {"script":"x"}, {"rows":[]}, {"actions":[{}]}]:
                 response = rpc("tools/call", dict(name="show_mod", arguments={**panel, **change}))
                 assert bool(response.get("isError")) == bool(change)
+            chart = dict(kind="line", title="Latency", labels=["A","B"], series=[dict(name="p95",values=[3,1.5])])
+            def publish(**fields):
+                return not rpc("tools/call", dict(name="show_mod", arguments=dict(id="ci",title="CI",**fields))).get("isError")
+            assert publish(charts=[chart])
+            assert not publish(charts=[dict(chart, labels=["a"])])
+            assert not publish(charts=[dict(chart, labels=["a", "a"])])
+            assert not publish(charts=[dict(chart, series=[dict(name="bad", values=[True, 2])])])
+            assert not publish(media=[dict(path="https://example.org/image.png")])
+            import tempfile
+            with tempfile.NamedTemporaryFile(suffix=".png") as image:
+                assert publish(media=[dict(path=image.name)], files=[dict(path=image.name)], charts=[chart])
             proc.stdin.close()
             assert proc.wait() == 0
             print("ok")

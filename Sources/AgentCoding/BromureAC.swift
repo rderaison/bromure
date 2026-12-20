@@ -131,6 +131,10 @@ struct BromureAC: ParsableCommand {
         //   bromure-ac __pii-scan <file>… [--min 0.6] [--quiet] [--plan]
         // Hidden verification hook: the app log's _exit hook names the caller.
         //   bromure-ac __exit-hook-test   → logs "_exit(3) … called from:" + a backtrace, exits 3
+        if filtered == ["--mod-gallery"] {
+            MainActor.assumeIsolated { ModGalleryApp.run() }
+            return
+        }
         if filtered.first == "__exit-hook-test" {
             AppLog.install()
             exitHookTestBailOut()
@@ -1077,6 +1081,9 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
                                     keyEquivalent: "n")
     newSessionItem.target = delegate
     wsMenu.addItem(newSessionItem)
+    let galleryItem = NSMenuItem(title: L("Mod Gallery…"), action: #selector(ACAppDelegate.showModGallery), keyEquivalent: "")
+    galleryItem.target = delegate
+    wsMenu.addItem(galleryItem)
     // Rooms: sessions grouped, side by side, with their own Switchboard.
     let newRoomItem = NSMenuItem(title: L("New Room…"),
                                  action: #selector(ACAppDelegate.newRoomAction(_:)),

@@ -525,8 +525,63 @@ struct AgentMod: Decodable, Equatable, Identifiable {
     }
     let id: String
     let title: String
+    struct Plot: Decodable, Equatable {
+        enum Kind: String, Decodable { case line, area, bar, point }
+        struct Series: Decodable, Equatable {
+            let name: String
+            let values: [Double]
+        }
+        let title: String
+        let kind: Kind
+        let unit: String?
+        let labels: [String]
+        let series: [Series]
+
+        var isValid: Bool {
+            AgentMod.valid(title, 100) && (unit.map { AgentMod.valid($0, 24) } ?? true)
+                && (1...128).contains(labels.count) && Set(labels).count == labels.count
+                && labels.allSatisfy { AgentMod.valid($0, 64) }
+                && (1...6).contains(series.count) && Set(series.map(\.name)).count == series.count
+                && series.allSatisfy { line in
+                    AgentMod.valid(line.name, 64) && line.values.count == labels.count
+                        && line.values.allSatisfy { $0.isFinite && abs($0) <= 1e15 }
+                }
+        }
+    }
+    struct Media: Decodable, Equatable {
+        let path: String
+        let title: String?
+        let caption: String?
+    }
+    struct File: Decodable, Equatable {
+        let path: String
+        let note: String?
+    }
+    let note: String?
     let rows: [Row]
+    let charts: [Plot]
+    let media: [Media]
+    let files: [File]
     let actions: [Action]?
+
+    enum CodingKeys: CodingKey { case id, title, note, rows, charts, media, files, actions }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        rows = try c.decodeIfPresent([Row].self, forKey: .rows) ?? []
+        charts = try c.decodeIfPresent([Plot].self, forKey: .charts) ?? []
+        media = try c.decodeIfPresent([Media].self, forKey: .media) ?? []
+        files = try c.decodeIfPresent([File].self, forKey: .files) ?? []
+        actions = try c.decodeIfPresent([Action].self, forKey: .actions)
+    }
+
+    private static func absolute(_ path: String) -> Bool {
+        valid(path, 4096) && path.hasPrefix("/") && !path.hasPrefix("//")
+            && !path.contains("\0") && !path.split(separator: "/").contains("..")
+    }
 
     static func parse(_ name: String, _ detail: String) -> Self? {
         guard name.lowercased().hasSuffix("show_mod"),
@@ -537,7 +592,18 @@ struct AgentMod: Decodable, Equatable, Identifiable {
               !mod.id.isEmpty, mod.id.utf8.count <= 48,
               mod.id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
                   || (97...122).contains($0) || [45, 95].contains($0) }),
-              valid(mod.title, 100), (1...64).contains(mod.rows.count),
+              valid(mod.title, 100), mod.rows.count <= 64,
+              mod.note != nil || !mod.rows.isEmpty || !mod.charts.isEmpty || !mod.media.isEmpty || !mod.files.isEmpty,
+              mod.note.map({ valid($0, 2000) }) ?? true,
+              mod.charts.count <= 4, mod.charts.allSatisfy(\.isValid),
+              mod.media.count <= 4, mod.media.allSatisfy({ item in
+                  absolute(item.path) && DisplayMediaKind(path: item.path) != nil
+                      && (item.title.map { valid($0, 100) } ?? true)
+                      && (item.caption.map { valid($0, 500) } ?? true)
+              }),
+              mod.files.count <= 4, mod.files.allSatisfy({ item in
+                  absolute(item.path) && (item.note.map { valid($0, 500) } ?? true)
+              }),
               mod.rows.allSatisfy({ valid($0.label, 100) && valid($0.value, 500)
                   && (0...100).contains($0.percent ?? 0)
                   && ["normal", "good", "warning", "bad"].contains($0.tone ?? "normal") }),

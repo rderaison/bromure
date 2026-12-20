@@ -24,3 +24,19 @@ it('renders OMP display writes with their actions',()=>{
   expect(latestMods(parseTranscript(line,'omp').items)).toEqual([mod]);
   expect(parseMod('mcp__other_show_mod',JSON.stringify(mod))).toBeNull();
 });
+
+it('replaces rich revisions, validates series shapes and supports graph-only panels',()=>{
+  const chart={kind:'area',title:'Latency',unit:'ms',labels:['9','10'],series:[{name:'p95',values:[17,12]}]};
+  const raw={id:'latency',title:'Live',charts:[chart]};
+  const parse=(fields:object)=>parseMod('mcp__display_show_mod',JSON.stringify({...raw,...fields}));
+  expect(parse({})?.rows).toEqual([]);
+  expect(parse({note:'Ready',media:[{path:'/tmp/shot.png'},{path:'/tmp/demo.mp4'}],files:[{path:'/tmp/x.csv'}]})?.media).toHaveLength(2);
+  for(const patch of [{labels:['9']},{labels:['9','9']},{kind:'html'}, {series:[{name:'x',values:[true,1]}]}])
+    expect(parse({charts:[{...chart,...patch}]})).toBeNull();
+  for(const path of ['../photo.png','/tmp/../a.jpg','https://host/a.jpg','//host/a.jpg','/tmp/page.html'])
+    expect(parse({media:[{path}]})).toBeNull();
+  expect(parse({files:[{path:'../x.zip'}]})).toBeNull();
+  expect(parse({charts:[]})).toBeNull();
+  const item=(title:string):TranscriptItem=>({id:title,kind:{t:'toolUse',name:'show_mod',summary:'',detail:JSON.stringify({...raw,title})}});
+  expect(latestMods([item('old'),item('new')]).map(m=>m.title)).toEqual(['new']);
+});

@@ -1,3 +1,4 @@
+import Charts
 import CryptoKit
 import SwiftUI
 import WebKit
@@ -149,7 +150,7 @@ struct DisplayFileReader {
 
     /// Over a guest file op (`read {path, offset, length}` → base64 `data`,
     /// `eof`), 6 MB a call — the size the Files pane downloads with.
-    static func chunked(_ op: @escaping ([String: Any]) async -> [String: Any]?) -> DisplayFileReader {
+    static func chunked(scope: String = "", _ op: @escaping ([String: Any]) async -> [String: Any]?) -> DisplayFileReader {
         DisplayFileReader(read: { path, maxBytes in
             var out = Data()
             let chunk = 6 * 1024 * 1024
@@ -161,7 +162,7 @@ struct DisplayFileReader {
                 let eof = (r["eof"] as? Bool) ?? true
                 if eof || (r["data"] as? String ?? "").isEmpty { return out }
             }
-        }, op: op)
+        }, op: op, scope: scope)
     }
 }
 
@@ -1118,6 +1119,81 @@ extension EnvironmentValues {
     }
 }
 
+/// A bounded, ordered categorical plot. No agent-supplied scripts or URLs.
+private struct ModPlot: View {
+    let plot: AgentMod.Plot
+    @State private var selected: String?
+
+    private var index: Int {
+        selected.flatMap { plot.labels.firstIndex(of: $0) } ?? (plot.labels.count - 1)
+    }
+
+    @ChartContentBuilder
+    private func marks(_ line: AgentMod.Plot.Series, _ i: Int) -> some ChartContent {
+        let x = PlottableValue.value("Label", plot.labels[i])
+        let y = PlottableValue.value("Value", line.values[i])
+        let series = PlottableValue.value("Series", line.name)
+        switch plot.kind {
+        case .bar:
+            BarMark(x: x, y: y).position(by: series).foregroundStyle(by: series)
+        case .area, .line:
+            if plot.kind == .area {
+                AreaMark(x: x, y: y, stacking: .unstacked).foregroundStyle(by: series).opacity(0.14)
+            }
+            LineMark(x: x, y: y, series: series).foregroundStyle(by: series)
+            if i == index {
+                PointMark(x: x, y: y).foregroundStyle(by: series)
+            }
+        case .point:
+            PointMark(x: x, y: y).foregroundStyle(by: series)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(verbatim: plot.title).fontWeight(.semibold)
+                Spacer()
+                Text(verbatim: plot.labels[index]).foregroundStyle(.secondary)
+            }
+            Chart {
+                ForEach(plot.series, id: \.name) { line in
+                    ForEach(plot.labels.indices, id: \.self) { i in
+                        marks(line, i)
+                    }
+                }
+                if let selected {
+                    RuleMark(x: .value("Selection", selected)).foregroundStyle(.secondary.opacity(0.5))
+                }
+            }
+            .chartXScale(domain: plot.labels)
+            .chartXSelection(value: $selected)
+            .chartLegend(.hidden)
+            .chartForegroundStyleScale(domain: plot.series.map(\.name), range: Self.colors)
+            .frame(height: 150)
+            ScrollView(.horizontal) {
+                HStack(spacing: 14) {
+                    ForEach(plot.series.indices, id: \.self) { i in
+                        let s = plot.series[i]
+                        HStack(spacing: 4) {
+                            Circle().fill(Self.colors[i]).frame(width: 8, height: 8)
+                            Text(verbatim: s.name)
+                            Text(verbatim: s.values[index].formatted() + (plot.unit.map { " " + $0 } ?? ""))
+                                .monospacedDigit().fontWeight(.medium)
+                        }
+                    }
+                }
+            }
+            .font(.caption)
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9))
+        .onChange(of: plot) { _, _ in selected = nil }
+    }
+
+    private static let colors: [Color] = [.blue, .orange, .teal, .pink, .purple, .green]
+}
+
 struct ModPanel: View {
     let mod: AgentMod
     @Environment(\.modDraft) private var draft
@@ -1172,6 +1248,20 @@ struct ModPanel: View {
                     }
                 }.buttonStyle(.bordered)
             }
+            if let note = mod.note { Text(verbatim: note).textSelection(.enabled) }
+            ForEach(mod.charts.indices, id: \.self) { i in
+                ModPlot(plot: mod.charts[i])
+            }
+            ForEach(mod.media.indices, id: \.self) { i in
+                let item = mod.media[i]
+                DisplayCard(request: .media(path: item.path, title: item.title, caption: item.caption))
+                    .id(item.path)
+            }
+            ForEach(mod.files.indices, id: \.self) { i in
+                let file = mod.files[i]
+                DisplayCard(request: .file(path: file.path, note: file.note), sendID: mod.id)
+                    .id(file.path)
+            }
             if mod.rows.count > 4 {
                 TextField("Filter rows", text: $query).textFieldStyle(.roundedBorder)
             }
@@ -1218,7 +1308,9 @@ struct ModShelf: View {
                     if !pin.isEmpty { Button("Unpin") { pin = "" } }
                 }
                 if let active = mods.first(where: { $0.id == pin }) {
-                    ScrollView { ModPanel(mod: active) }.frame(maxHeight: 230)
+                    ScrollView { ModPanel(mod: active) }
+                        .id(active.id)
+                        .frame(maxHeight: active.charts.isEmpty && active.media.isEmpty ? 230 : 340)
                 }
             }.padding(.horizontal, 12).padding(.vertical, 4)
             Divider()

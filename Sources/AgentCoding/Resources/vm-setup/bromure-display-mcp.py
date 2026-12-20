@@ -11,6 +11,7 @@ a broken card.
 import hashlib
 import json
 import mimetypes
+import math
 import os
 import re
 import shutil
@@ -33,7 +34,7 @@ INSTRUCTIONS = (
     "rendered result, a plot of numbers you computed. send_file hands the user a file "
     "to download to their own computer (a build, a report, an archive, a dataset) — "
     "the way to give them something they asked for, since they can't reach this "
-    "machine's disk. Use show_mod for pinnable, updatable panels with prompt actions."
+    "machine's disk. Use show_mod for pinnable dashboards with charts, images, videos, files, metrics and prompt actions."
 )
 
 def string(limit):
@@ -51,7 +52,10 @@ TOOLS = [
         "description": (
             "Create or update a pinnable native panel in this conversation. Publish the whole panel "
             "again with the same id to refresh. Rows are filterable metrics, optionally with a progress "
-            "percentage. Action buttons preview a prompt the user may put in their draft. Nothing runs "
+            "percentage. Include at least one of rows, charts, media, files or note. Charts use "
+            "unique ordered labels and one number per label in every named series. Media and files "
+            "use absolute paths on this machine. Use a new path for each new image or video. "
+            "Action buttons preview a prompt the user may put in their draft. Nothing runs "
             "automatically. Use plain text. Limit 64 KiB."
         ),
         "inputSchema": {
@@ -59,13 +63,33 @@ TOOLS = [
             "properties": {
                 "id": dict(string(48), pattern="^[a-zA-Z0-9_-]+$"),
                 "title": string(100),
+                "note": string(2000),
+                "charts": objects(4, {
+                    "title": string(100), "unit": string(24),
+                    "kind": {"type": "string", "enum": ["line", "area", "bar", "point"]},
+                    "labels": {"type": "array", "items": string(64), "uniqueItems": True,
+                               "minItems": 1, "maxItems": 128},
+                    "series": dict(objects(6, {
+                        "name": string(64),
+                        "values": {"type": "array", "minItems": 1, "maxItems": 128,
+                                   "items": {"type": "number", "minimum": -1e15, "maximum": 1e15}},
+                    }, ["name", "values"]), minItems=1),
+                }, ["title", "kind", "labels", "series"]),
+                "media": objects(4, {
+                    "path": dict(string(4096), description="Absolute path to an image or video."),
+                    "title": string(100), "caption": string(500),
+                }, ["path"]),
+                "files": objects(4, {
+                    "path": dict(string(4096), description="Absolute path to a file for download."),
+                    "note": string(500),
+                }, ["path"]),
                 "rows": dict(objects(64, {"label": string(100), "value": string(500),
                     "percent": {"type": "integer", "minimum": 0, "maximum": 100},
                     "tone": {"type": "string", "enum": ["normal", "good", "warning", "bad"]}},
-                    ["label", "value"]), minItems=1),
+                    ["label", "value"]), minItems=0),
                 "actions": objects(8, {"label": string(60), "prompt": string(2000)}, ["label", "prompt"]),
             },
-            "required": ["id", "title", "rows"],
+            "required": ["id", "title"],
         },
     },
     {
@@ -264,6 +288,8 @@ def check_mod(obj, schema):
     if kind == "array":
         return (isinstance(obj, list) and schema.get("minItems", 0) <= len(obj) <= schema["maxItems"]
                 and all(check_mod(v, schema["items"]) for v in obj))
+    if kind == "number":
+        return type(obj) in (int, float) and schema["minimum"] <= obj <= schema["maximum"] and math.isfinite(obj)
     if kind == "integer":
         return type(obj) is int and schema["minimum"] <= obj <= schema["maximum"]
     return (isinstance(obj, str) and obj.strip() and len(obj) <= schema.get("maxLength", 500)
@@ -274,7 +300,28 @@ def check_mod(obj, schema):
 def call(name, args):
     if name == "show_mod":
         if len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > 65536 or not check_mod(args, MOD_SCHEMA):
-            return "Invalid panel. Check id, title, rows, actions and size limits.", True
+            return "Invalid panel. Check show_mod field types, chart values and size limits.", True
+        if not any(args.get(k) for k in ("rows", "note", "charts", "media", "files")):
+            return "Provide at least one row, note, chart, media item or file.", True
+        for chart in args.get("charts", []):
+            labels = chart["labels"]
+            series = chart["series"]
+            if len(set(labels)) != len(labels) or len({s["name"] for s in series}) != len(series):
+                return "Use unique chart labels and unique series names.", True
+            if any(len(s["values"]) != len(labels) for s in series):
+                return "Every series needs one number per label.", True
+        paths = []
+        for key, check in (("media", check_media), ("files", check_send)):
+            for entry in args.get(key, []):
+                path = entry["path"]
+                if "\0" in path or path.startswith("//") or ".." in path.split("/"):
+                    return "Use a normalized absolute workspace path.", True
+                result = check(entry)
+                if isinstance(result, str):
+                    return result, True
+                paths.append(path)
+        for path in set(paths):
+            keep(path)
         return "Panel published. Use the same id to update the pinned version.", False
     if name == "send_file":
         r = check_send(args)

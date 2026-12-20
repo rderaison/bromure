@@ -1,3 +1,4 @@
+import {ModReader} from './ModAssets';
 import {ModSession, ModShelf} from './ModPanel';
 // BeautifiedSessionView (the live chat) and SessionRestView (a paused /
 // archived session's read-back + "your next message picks it up"), with the
@@ -512,6 +513,8 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
   const model = useChatModel(session.id, mode === 'live' ? 'live' : 'copy');
   const snap = useSyncExternalStore(model.subscribe, model.get);
   const { host } = useHostCtx();
+  const readAsset = useMemo(() => (op: Record<string,unknown>) =>
+    host.guestFileOp(session.profileID,op,60), [host,session.profileID]);
   const [dropping, setDropping] = useState(false);
   const tail = useTailFollow(snap.items.length + ':' + snap.working + ':' + (snap.items[snap.items.length - 1]?.id ?? ''));
   const scroller = tail.ref;
@@ -586,6 +589,7 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
         <ThreadBar c={sb.c} filter={threadFilter} setFilter={setThreadFilter} waiting={sb.waiting} dark={dark} />
       )}
       <ModSession.Provider value={session.id}>
+      <ModReader.Provider value={mode === 'fixture' ? null : readAsset}>
       <ModShelf key={session.id} items={shownItems}/>
       <div className="chat-scroll-wrap">
       <div className="chat-scroll" ref={scroller}>
@@ -639,6 +643,7 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
         <div className={cx('chat-jump-wrap', jumpShown.on && 'on')}><JumpToLatest onClick={() => tail.toTail()} /></div>
       )}
       </div>
+      </ModReader.Provider>
       </ModSession.Provider>
       {todo && todo.kind.t === 'todo' && composerMode === 'live' && (
         <div className="chat-todo-pin"><TodoListView title={todo.kind.title} rows={todo.kind.rows} /></div>

@@ -26,6 +26,19 @@ struct AgentModTests {
         #expect(AgentMod.parse("mcp__other_show_mod", panel) == nil)
     }
 
+    @Test func richPanel() throws {
+        let json = #"{"id":"metrics","title":"Load","charts":[{"title":"Throughput","kind":"area","unit":"req/s","labels":["a","b"],"series":[{"name":"Linux","values":[-1,2.5]}]}],"media":[{"path":"/tmp/frame.png"},{"path":"/tmp/demo.mp4"}],"files":[{"path":"/tmp/log.csv"}]}"#
+        let mod = try #require(AgentMod.parse("mcp__display_show_mod", json))
+        #expect(mod.rows.isEmpty)
+        #expect(mod.charts.first?.series.first?.values == [-1, 2.5])
+        #expect(mod.media.count == 2 && mod.files.count == 1)
+        for (key, replacement) in [("2.5", "true"), ("-1,2.5", "1"), ("area", "html"),
+                                   (#""a","b""#, #""a","a""#), ("/tmp/frame.png", "https://example.org/img.png"),
+                                   ("demo.mp4", "page.html"), ("/tmp/log.csv", "../log.csv")] {
+            #expect(AgentMod.parse("show_mod", json.replacingOccurrences(of: key, with: replacement)) == nil)
+        }
+    }
+
     @Test func revisions() {
         func item(_ id: Int, _ data: String) -> TranscriptItem {
             TranscriptItem(id: id, kind: .toolUse(name: "mcp__display__show_mod", summary: "", detail: data), timestamp: nil)
