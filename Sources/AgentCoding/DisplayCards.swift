@@ -1431,9 +1431,13 @@ private struct ModDiagram: View {
     private var levels: [String:Int] { plot.flowLevels ?? [:] }
     private var columns: Int { (levels.values.max() ?? 0) + 1 }
     private var rows: Int { Dictionary(grouping: levels.values, by: { $0 }).values.map(\.count).max() ?? 1 }
+    private var taskSpacing: CGFloat {
+        let count = CGFloat(max(1, plot.tasks.count))
+        return min(72, max(44, (preferredHeight - 38) / count))
+    }
     private var height: CGFloat {
         sankey ? max(CGFloat(rows) * 68, min(preferredHeight, 520), 190)
-               : CGFloat(plot.tasks.count) * 44 + 38
+               : CGFloat(plot.tasks.count) * taskSpacing + 38
     }
 
     private func description(_ i: Int) -> String {
@@ -1581,7 +1585,7 @@ private struct ModDiagram: View {
         let first = starts.min() ?? 0, last = ends.max() ?? 1
         let step = (width - 228) / CGFloat(max(1,last-first))
         func x(_ day: Int) -> CGFloat { 162 + CGFloat(day-first)*step }
-        func y(_ row: Int) -> CGFloat { 54 + CGFloat(row)*44 }
+        func y(_ row: Int) -> CGFloat { 32 + (CGFloat(row) + 0.5) * taskSpacing }
         let divisions = max(1,min(last-first,Int((width-228)/110)))
         return ZStack(alignment: .topLeading) {
             Color.clear
