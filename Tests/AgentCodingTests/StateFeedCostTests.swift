@@ -37,12 +37,12 @@ struct StateFeedCostTests {
             let rest = s[r.upperBound...]
             return rest[..<(rest.range(of: "\n    }\n")?.lowerBound ?? rest.endIndex)]
         }
-        let loop = try body("private func handleStateSubscribe(fd: Int32, delta: Bool = false) {")
+        let loop = try body("private func handleStateSubscribe(fd: Int32, delta: Bool = false, compact: Bool = false) {")
         for build in ["buildStateSnapshot()", "stampedStateSnapshot()", "JSONSerialization.data", "compressed(using:"] {
             #expect(!loop.contains(build), Comment(rawValue: build))
         }
-        #expect(loop.contains("feedSubscribe()") && loop.contains("defer { feedUnsubscribe() }"))
-        #expect(loop.contains("waitForFeed(after:") && loop.contains("feedDeltas(after: seen)"))
+        #expect(loop.contains("feedSubscribe(compact: compact)") && loop.contains("defer { feedUnsubscribe(compact: compact) }"))
+        #expect(loop.contains("waitForFeed(after:") && loop.contains("feedDeltas(after: seen, through: now, compact: compact)"))
         let producer = try body("private func feedLoop() {")
         #expect(producer.contains("buildStateSnapshot()") && producer.contains("feedCondition.broadcast()"))
         #expect(producer.contains("if feedSubscribers <= 0 {"))

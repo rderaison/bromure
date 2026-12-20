@@ -3,6 +3,7 @@
 // ControlClient: one request per channel, `Connection: close`, an optional
 // raw-DEFLATE body (`X-Bromure-Gzip: 1`, Apple's NSData `.zlib`).
 
+import { ReceiveBuffer } from './receive';
 import { EXEC_TIMEOUT_MS, type SSHChannel, type SSHConnection } from '../ssh/client';
 import { concat, utf8, fromUtf8 } from '../ssh/wire';
 
@@ -68,11 +69,17 @@ async function openControl(conn: SSHConnection, budgetMs: number, what: string):
   return { ch, leftMs: Math.max(1, budgetMs - (Date.now() - t0)) };
 }
 
+const canInflate = (() => {
+  try { new DecompressionStream('deflate-raw' as CompressionFormat); return true; }
+  catch { return false; }
+})();
+
 /** One HTTP request over a fresh exec channel. */
 export async function controlRequest(conn: SSHConnection, method: string, path: string, opts: RequestOptions = {}): Promise<ControlResponse> {
   const { ch, leftMs } = await openControl(conn, opts.timeoutMs ?? 30000, `${method} ${path}`);
   const body = opts.body === undefined ? new Uint8Array(0) : utf8(JSON.stringify(opts.body));
   return new Promise<ControlResponse>((resolve, reject) => {
+    const incoming = new ReceiveBuffer();
     let buf: Uint8Array = new Uint8Array(0);
     let expected = -2; // -2 = header not parsed; -1 = to EOF
     let done = false;
@@ -83,20 +90,22 @@ export async function controlRequest(conn: SSHConnection, method: string, path: 
       clearTimeout(timeout);
       try { ch.close(); } catch {}
       if (err) { reject(err); return; }
+      if (expected >= 0 && buf.length < expected) { reject(new ControlError('Truncated response')); return; }
       const he = findHeaderEnd(buf);
       if (he < 0) { reject(new ControlError('Invalid HTTP response from agent')); return; }
       const { status, headers } = parseHead(fromUtf8(buf.subarray(0, he - 4)));
       let raw: Uint8Array = buf.subarray(he);
       if (expected >= 0) raw = raw.subarray(0, expected - he);
       if (headers['x-bromure-gzip'] === '1') {
-        try { raw = await inflateRaw(raw); } catch { /* not compressed after all */ }
+        try { raw = await inflateRaw(raw); } catch { reject(new ControlError('Invalid compressed response')); return; }
       }
       let json: any = {};
       if (!opts.rawBody && raw.length) { try { json = JSON.parse(fromUtf8(raw)); } catch { json = {}; } }
       resolve({ status, json, raw, headers });
     };
     ch.onData = d => {
-      buf = buf.length ? concat(buf, d) : d;
+      if (done) return;
+      buf = incoming.append(d);
       if (expected === -2) {
         const he = findHeaderEnd(buf);
         if (he >= 0) {
@@ -110,7 +119,11 @@ export async function controlRequest(conn: SSHConnection, method: string, path: 
     ch.onEOF = () => finish();
     ch.onClose = () => finish();
     ch.resume();
-    ch.write(buildRequest(method, path, body, opts.headers ?? {}));
+    const headers = { ...opts.headers };
+    if (canInflate && !Object.keys(headers).some(k => k.toLowerCase() === 'x-bromure-gzip')) {
+      headers['X-Bromure-Gzip'] = '1';
+    }
+    ch.write(buildRequest(method, path, body, headers));
   });
 }
 

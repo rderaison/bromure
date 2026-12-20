@@ -751,6 +751,7 @@ public actor Daemon {
             if let viewing = req.headers["x-bromure-viewing"] {
                 RemoteViewers.shared.note(header: viewing)
             }
+            if req.headers["x-bromure-sync"] == "presence" { return ControlResponse(200, ["presence": true]) }
             return await state()
         case ("POST", let p) where p.hasPrefix("/guest-links/") && p.hasSuffix("/done"):
             // A client handled a guest link (GuestLinkRelay).
@@ -761,7 +762,9 @@ public actor Daemon {
             return found ? ControlResponse(200, ["ok": true]) : .error(404, "no such link")
         case ("POST", let p) where p.hasPrefix("/prompts/") && p.hasSuffix("/answer"):
             return await answerPrompt(String(p.dropFirst("/prompts/".count).dropLast("/answer".count)), req.body)
-        case ("GET", "/state/subscribe"): return stateSubscribe(delta: req.headers["x-bromure-state-delta"] == "1")
+        case ("GET", "/state/subscribe"):
+            let delta = req.headers["x-bromure-state-delta"] == "1"
+            return stateSubscribe(delta: delta, compact: delta && req.headers["x-bromure-sync"] == "2")
         case ("POST", let p) where p.hasPrefix("/sessions/") && p.hasSuffix("/tab"):
             return tabCommand(String(p.dropFirst("/sessions/".count).dropLast("/tab".count)), req.body)
         case ("POST", let p) where p.hasPrefix("/sessions/") && p.hasSuffix("/worktree"):
@@ -893,12 +896,12 @@ public actor Daemon {
     /// EOF) doesn't end it.
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", "/state/subscribe"): h=1f85f15c8df15ffd @f127f8ab
     // @port ACAutomationServer.handleStateSubscribe(fd: Int32, delta: Bool) h=44de718c89922303 @30634ab2
-    func stateSubscribe(delta: Bool = false) -> ControlResponse {
+    func stateSubscribe(delta: Bool = false, compact: Bool = false) -> ControlResponse {
         let me = WeakDaemon(self)
         let feed = stateFeed
         return .streaming { client in
-            feed.subscribe { await me.daemon?.cachedStateBody() }
-            defer { feed.unsubscribe() }
+            feed.subscribe(compact: compact) { await me.daemon?.cachedStateBody() }
+            defer { feed.unsubscribe(compact: compact) }
             var seen = -1
             var lastSent = ContinuousClock.now - .seconds(60)
             func sendWhole() async -> Bool {
@@ -913,11 +916,15 @@ public actor Daemon {
                 // A held push stream is a connected fat client.
                 PendingPromptBroker.recordFatClientContact()
                 let now = await feed.wait(after: max(seen, 0), timeout: .milliseconds(500))
-                if seen < 0 || ContinuousClock.now - lastSent > .seconds(15) {
+                if compact, seen >= 0, now == seen, ContinuousClock.now - lastSent > .seconds(15),
+                   let tick = feed.heartbeat(at: seen) {
+                    do { try await client.write(ByteBuffer(bytes: tick)) } catch { return }
+                    lastSent = .now
+                } else if seen < 0 || ((!compact || seen == now) && ContinuousClock.now - lastSent > .seconds(15)) {
                     // The start, and a keepalive (a VM's uptime moves on in it).
                     guard await sendWhole() else { return }
                 } else if now > seen {
-                    if delta, let frames = feed.deltas(after: seen) {
+                    if delta, let frames = feed.deltas(after: seen, through: now, compact: compact) {
                         for f in frames {
                             do { try await client.write(ByteBuffer(bytes: f)) } catch { return }
                         }

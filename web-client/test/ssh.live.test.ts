@@ -8,7 +8,7 @@ import { describe, it, expect } from 'vitest';
 import { SSHConnection } from '../src/core/ssh/client';
 import { importJWKKey } from '../src/core/ssh/keys';
 import { controlRequest, controlOpenStream } from '../src/core/control/http';
-import { ptyFrame, PTY } from '../src/core/remote/host';
+import { ptyFrame, PTY, RemoteHost } from '../src/core/remote/host';
 import { concat, fromUtf8, utf8 } from '../src/core/ssh/wire';
 import { nodeTcp } from './node-stream';
 
@@ -53,6 +53,24 @@ describe.skipIf(!KEY)('live SSH + control protocol', () => {
     expect(first.length).toBeGreaterThan(5);
     ch.close(); c.close();
   });
+
+  it('keeps the web mirror current across multiple pushes over SSH', async () => {
+    const host = new RemoteHost({ name: 'live' } as any, {} as any);
+    Object.assign(host, { conn: await connect() });
+    try {
+      await host.start();
+      // An idle host will send a keepalive after 15 seconds.
+      for (let i = 0; i < 220 && (host as any).pushes < 2; i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      expect(host.pushActive).toBe(true);
+      expect((host as any).pushes).toBeGreaterThanOrEqual(2);
+      expect(Array.isArray(host.state?.vms)).toBe(true);
+      expect(Array.isArray(host.state?.workspaces)).toBe(true);
+    } finally {
+      host.stop();
+    }
+  }, 30000);
 
   it('runs an interactive PTY in a running workspace', async () => {
     const c = await connect();

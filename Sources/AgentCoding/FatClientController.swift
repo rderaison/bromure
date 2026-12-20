@@ -854,6 +854,7 @@ final class RemoteHostController {
     private let pollTimerBox = PollTimerBox()
     private let pollQueue = DispatchQueue(label: "io.bromure.fatclient.poll")
     private var polling = false
+    private var hasLivePush = false
     /// Push subscription (GET /state/subscribe), held in pollTimerBox so it's torn
     /// down on dealloc. Started when a snapshot advertises `supportsPush`; while
     /// it's live the poll drops to a slow heartbeat. nil on an older server.
@@ -1011,6 +1012,7 @@ final class RemoteHostController {
 #endif
         stateStream?.stop()
         stateStream = nil
+        hasLivePush = false
         pollTimerBox.timer?.invalidate()
         pollTimerBox.timer = nil
 #if os(macOS)
@@ -1060,6 +1062,7 @@ final class RemoteHostController {
     func setPushActive(_ active: Bool) {
         guard pollTimerBox.timer != nil else { return }   // only after start()
         FatClientLog.log("push: \(active ? "connected — poll → 5s heartbeat" : "dropped — poll → 0.75s")")
+        hasLivePush = active
         setPollInterval(active ? 5.0 : 0.75)
         if !active { pollOnce() }
     }
@@ -1178,6 +1181,7 @@ final class RemoteHostController {
         polling = true
         let host = self.host
         let viewing = viewingHeader
+        let presenceOnly = hasLivePush && !force
         pollQueue.async { [weak self] in
             let client = RemoteTransport.client(for: host)
             // Console-presence: report how recently THIS client's user was
@@ -1186,6 +1190,7 @@ final class RemoteHostController {
             // workspaces are on screen here (its Memory saver keeps those up).
             var headers = [("X-Bromure-Console-Idle-Ms", String(ConsolePresence.shared.idleMillis()))]
             if let viewing { headers.append(("X-Bromure-Viewing", viewing)) }
+            if presenceOnly { headers.append(("X-Bromure-Sync", "presence")) }
             let resp = try? client.request("GET", "/state", extraHeaders: headers)
             // No answer at all: what SSH said about the dial (auth rejected,
             // host key changed, or plain unreachable).
@@ -1196,7 +1201,7 @@ final class RemoteHostController {
                 if let resp, resp.status == 200 {
                     if !self.connected { FatClientLog.log("poll: connected, status 200") }
                     self.noteLinkSuccess()
-                    self.apply(resp.json)
+                    if !(presenceOnly && resp.json["presence"] as? Bool == true) { self.apply(resp.json) }
                 } else {
                     self.health.recordFailure()
                     FatClientLog.log("poll: FAILED status=\(resp?.status ?? -1) "
@@ -9961,7 +9966,7 @@ final class StateStream: @unchecked Sendable {
         let fd: Int32
         // Sections that changed, merged here; a server that doesn't know the
         // header sends the whole state, which reads the same.
-        do { fd = try client.openStream("GET", "/state/subscribe", body: [:], headers: ["X-Bromure-State-Delta": "1"]) }
+        do { fd = try client.openStream("GET", "/state/subscribe", body: [:], headers: ["X-Bromure-State-Delta": "1", "X-Bromure-Sync": "2"]) }
         catch { return false }
         lock.lock(); currentFD = fd; lock.unlock()
         // The server re-pushes at least every 15 s even when nothing changed,
@@ -9976,7 +9981,10 @@ final class StateStream: @unchecked Sendable {
             lock.lock(); let f = currentFD; currentFD = -1; lock.unlock()
             if f >= 0 { Darwin.shutdown(f, SHUT_RDWR); Darwin.close(f) }
         }
-        deliverActive(true)
+        // A successful HTTP handshake alone does not guarantee a usable
+        // mirror. Keep the poll fallback until the first valid snapshot.
+        var active = false
+        defer { if active { deliverActive(false) } }
 
         var buf = [UInt8](); buf.reserveCapacity(1 << 17)
         var rbuf = [UInt8](repeating: 0, count: 1 << 16)
@@ -10000,24 +10008,33 @@ final class StateStream: @unchecked Sendable {
                 var changed = false
                 for frame in SnapshotFrames.fromLastWhole(frames.frames) {
                     var data = frame.payload
-                    if frame.compressed, let inflated = try? (data as NSData).decompressed(using: .zlib) {
+                    if frame.compressed {
+                        guard let inflated = try? (data as NSData).decompressed(using: .zlib) else { bogus = true; break }
                         data = inflated as Data
                     }
-                    guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+                    guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { bogus = true; break }
                     if frame.delta {
                         // A delta with nothing to apply to: the stream is out of step.
                         guard let base = state else { bogus = true; break }
-                        state = SnapshotFrames.merge(base, delta: obj)
+                        if obj["v"] != nil {
+                            guard let updated = StatePatch.apply(obj, to: base) else { bogus = true; break }
+                            state = updated
+                        } else {
+                            guard obj["set"] is [String: Any], obj["unset"] is [String] else { bogus = true; break }
+                            state = SnapshotFrames.merge(base, delta: obj)
+                        }
                     } else {
                         state = obj
                     }
                     changed = true
                 }
-                if changed, let state { deliverSnapshot(state) }
+                if !bogus, changed, let state {
+                    if !active { active = true; deliverActive(true) }
+                    deliverSnapshot(state)
+                }
             }
             if bogus { return true }
         }
-        deliverActive(false)
         return true
     }
 

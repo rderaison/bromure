@@ -234,3 +234,33 @@ runs `ProfileSecrets.extract` (now also covering MCP server `environment`
 values, MCP `rawJSON` blobs, and profile-level environment-variable values);
 writes blank-keep. The AppleScript `get profile json` bridge is scrubbed the
 same way unless `BROMURE_DEBUG_CLAUDE` is set (the e2e suite's round-trip).
+
+## Sync 2 remote state stream
+
+The SSH control verb, authentication, local socket permissions and HTTP routes stay the same. Only the trusted control socket serves `GET /state/subscribe`. Each connection starts with a complete JSON snapshot.
+
+| Client headers on subscribe | Frames the server may send |
+|---|---|
+| Neither header, or only `X-Bromure-Sync` | Full snapshots |
+| `X-Bromure-State-Delta: 1` | Full snapshots and section deltas |
+| Both `X-Bromure-State-Delta: 1` and `X-Bromure-Sync: 2` | All of the above and Sync 2 patches |
+
+A new client can talk to an older server on the first request. Servers that ignore the sync header continue sending their existing frames. Clients fall back to polling when the stream is unavailable.
+
+Each frame has a four-byte big-endian length covering the flags byte and payload. Bit 0 means raw DEFLATE. Bit 1 means a delta. The payload is UTF-8 JSON. An unversioned delta replaces keys in `set` and removes keys in `unset`. A Sync 2 delta looks like this.
+
+```json
+{"v":2,"generation":18,"epoch":"run-id","ops":[[["vms",44,"cpu"],77],[["tasks","rows"],3,1,1,[{"id":"new"}]],[["removedKey"]]]}
+```
+
+Apply operations in order to the previous snapshot **on this stream**. String path components address object members and nonnegative integers address array elements.
+
+* `[path,value]` sets a member or replaces an existing array element. JSON null is a value.
+* `[path,expectedLength,start,deleteCount,items]` replaces a range of an array after checking its length and bounds.
+* `[path]` removes an existing object member.
+
+Apply any generation and epoch stamps after the edits. A patch allows up to 256 operations and 12 components per path. Invalid data discards the pending update and forces a new subscription. Never merge a poll result into the stream base. A full frame resets that base. A subscriber that falls behind the 16 retained updates receives a fresh snapshot.
+
+The producer coalesces control writes for about 50 ms and checks for guest changes about every 500 ms. Idle subscribers receive a keepalive after about 15 seconds. Sync 2 can refresh uptimes and stamps alone. A Swift client with a live stream can send `X-Bromure-Sync: presence` on a regular `GET /state` to report viewing and idle information. It accepts either `{"presence":true}` or a regular state response from an older server. Foreground refreshes still request full state.
+
+The native socket benchmark in `StateFeedLiveTests.livePatch` reports framed bytes for a CPU change among 500 VM records and local mutation-to-decode time. The web tests in `syncTransport.test.ts` cover fragmented and compressed frames. These timings exclude network and display latency.

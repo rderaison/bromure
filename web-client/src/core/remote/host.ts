@@ -6,9 +6,11 @@
 
 import { SSHConnection, type SSHChannel, type ConnectOptions, type HostKeyInfo, type ClientKey } from '../ssh/client';
 export type { HostKeyInfo } from '../ssh/client';
+import { mergeState } from './statePatch';
 import type { ByteStream } from '../net/stream';
 import { controlRequest, controlOpenStream, inflateRaw, ControlError, type RequestOptions } from '../control/http';
-import { concat, fromUtf8, utf8 } from '../ssh/wire';
+import { ReceiveBuffer } from '../control/receive';
+import { fromUtf8, utf8 } from '../ssh/wire';
 import type { RemoteState } from './types';
 
 export type LinkStatus = 'connecting' | 'connected' | 'reconnecting' | 'failed' | 'closed';
@@ -98,6 +100,7 @@ export class RemoteHost {
 
   stop() {
     this.stopped = true;
+    this.pushActive = false;
     this.cb.cancelPrompts?.();
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.streamGen++;
@@ -296,13 +299,15 @@ export class RemoteHost {
 
   private startStateFeed() {
     const gen = ++this.streamGen;
-    this.pollOnce();
+    // The stream starts with a full snapshot. Give it a head start so
+    // a responsive host only sends this large document once.
+    this.pushActive = false;
     const loop = async () => {
       if (this.stopped || gen !== this.streamGen) return;
       if (!this.pushActive) await this.pollOnce();
       this.pollTimer = setTimeout(loop, this.pushActive ? 5000 : 750);
     };
-    this.pollTimer = setTimeout(loop, 750);
+    this.pollTimer = setTimeout(loop, 200);
     this.runPushStream(gen);
   }
 
@@ -311,58 +316,61 @@ export class RemoteHost {
     while (!this.stopped && gen === this.streamGen) {
       let connected = false;
       try {
-        const ch = await this.openStream('GET', '/state/subscribe', {}, { 'X-Bromure-State-Delta': '1' });
+        const ch = await this.openStream('GET', '/state/subscribe', {}, { 'X-Bromure-State-Delta': '1', 'X-Bromure-Sync': '2' });
+        if (this.stopped || gen !== this.streamGen) { ch.close(); return; }
         connected = true;
-        this.pushActive = true; this.emit();
         await new Promise<void>(resolve => {
-          let buf: Uint8Array = new Uint8Array(0);
+          const incoming = new ReceiveBuffer();
           let base: any = null;
           let idle: ReturnType<typeof setTimeout>;
           const arm = () => { clearTimeout(idle); idle = setTimeout(() => { ch.close(); }, 45000); };
           arm();
           let chain = Promise.resolve();
+          let closed = false;
+          const drop = () => { closed = true; clearTimeout(idle); ch.close(); resolve(); };
           ch.onData = d => {
             arm();
-            buf = buf.length ? concat(buf, d) : d;
+            const buf = incoming.append(d);
             const frames: { compressed: boolean; delta: boolean; payload: Uint8Array }[] = [];
             let at = 0;
             while (buf.length - at >= 4) {
               const len = ((buf[at] << 24) | (buf[at + 1] << 16) | (buf[at + 2] << 8) | buf[at + 3]) >>> 0;
-              if (len < 1 || len > 32 * 1024 * 1024) { ch.close(); return; }
+              if (len < 1 || len > 32 * 1024 * 1024) return drop();
               if (buf.length - at < 4 + len) break;
               const flag = buf[at + 4];
               frames.push({ compressed: !!(flag & 1), delta: !!(flag & 2), payload: buf.slice(at + 5, at + 4 + len) });
               at += 4 + len;
             }
-            if (at) buf = buf.slice(at);
+            incoming.consume(at);
             if (!frames.length) return;
             const lastWhole = frames.map(f => f.delta).lastIndexOf(false);
             const use = lastWhole >= 0 ? frames.slice(lastWhole) : frames;
             chain = chain.then(async () => {
+              if (closed) return;
               let changed = false;
               for (const f of use) {
-                let data: Uint8Array = f.payload;
-                if (f.compressed) { try { data = await inflateRaw(data); } catch { continue; } }
-                let obj: any;
-                try { obj = JSON.parse(fromUtf8(data)); } catch { continue; }
-                if (f.delta) {
-                  if (!base) { ch.close(); return; }
-                  base = { ...base };
-                  for (const [k, v] of Object.entries(obj.set ?? {})) base[k] = v;
-                  for (const k of obj.unset ?? []) delete base[k];
-                } else base = obj;
+                const data = f.compressed ? await inflateRaw(f.payload) : f.payload;
+                const obj = JSON.parse(fromUtf8(data));
+                if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return drop();
+                base = f.delta ? mergeState(base, obj) : obj;
                 changed = true;
               }
-              if (changed && gen === this.streamGen) { this.pushes++; this.applyState(base, 'subscribe'); }
-            });
+              if (!closed && changed && gen === this.streamGen) {
+                this.pushActive = true;
+                this.pushes++;
+                this.applyState(base, 'subscribe');
+              }
+            }).catch(drop);
           };
-          ch.onClose = () => { clearTimeout(idle); resolve(); };
-          ch.onEOF = () => { clearTimeout(idle); ch.close(); };
+          ch.onClose = () => { closed = true; clearTimeout(idle); resolve(); };
+          ch.onEOF = drop;
           ch.resume();
         });
       } catch { /* older server or link down */ }
+      if (gen !== this.streamGen) return;
+      if (this.pushActive && !this.stopped) void this.pollOnce();
       this.pushActive = false; this.emit();
-      if (this.stopped || gen !== this.streamGen) return;
+      if (this.stopped) return;
       backoff = connected ? 1000 : Math.min(backoff * 2, 30000);
       await new Promise(r => setTimeout(r, backoff));
     }
@@ -401,9 +409,9 @@ export class TerminalAttach {
     });
     if (this.closed) { ch.close(); return; }
     this.ch = ch;
-    let buf: Uint8Array = new Uint8Array(0);
+    const incoming = new ReceiveBuffer();
     ch.onData = d => {
-      buf = buf.length ? concat(buf, d) : d;
+      const buf = incoming.append(d);
       let at = 0;
       while (buf.length - at >= 5) {
         const type = buf[at];
@@ -418,7 +426,7 @@ export class TerminalAttach {
         }
         at += 5 + len;
       }
-      if (at) buf = buf.slice(at);
+      incoming.consume(at);
     };
     ch.onClose = () => { this.ch = null; if (!this.closed) sink.disconnected(); };
     ch.resume();

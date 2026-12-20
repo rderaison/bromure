@@ -39,6 +39,7 @@ final class StateFeed: @unchecked Sendable {
     private struct State {
         var seq = 0
         var subscribers = 0
+        var compactSubscribers = 0
         var running = false
         /// The latest build, the change it's at, and its whole frame once built.
         var snapshot: JSONValue?
@@ -47,16 +48,17 @@ final class StateFeed: @unchecked Sendable {
         /// Each section's comparable bytes in the latest build.
         var sections: [String: Data] = [:]
         /// The last deltas, by the change they make.
-        var deltas: [(seq: Int, frame: Data)] = []
+        var deltas: [(seq: Int, frame: Data?, compact: Data?)] = []
     }
     private let state = NIOLockedValueBox(State())
 
     /// One more subscriber; the first starts the producer, which builds
     /// with `build` (nil: the daemon is gone, and it stops).
     // @port ACAutomationServer.feedSubscribe() h=97d02b6599f5601b @61818379
-    func subscribe(build: @escaping @Sendable () async -> JSONValue?) {
+    func subscribe(compact: Bool = false, build: @escaping @Sendable () async -> JSONValue?) {
         let start = state.withLockedValue { s -> Bool in
             s.subscribers += 1
+            if compact { s.compactSubscribers += 1 }
             defer { s.running = true }
             return !s.running
         }
@@ -64,7 +66,12 @@ final class StateFeed: @unchecked Sendable {
     }
 
     // @port ACAutomationServer.feedUnsubscribe() h=0c3fb88f71eb4b87 @61818379
-    func unsubscribe() { state.withLockedValue { $0.subscribers -= 1 } }
+    func unsubscribe(compact: Bool = false) {
+        state.withLockedValue { s in
+            s.subscribers -= 1
+            if compact { s.compactSubscribers -= 1 }
+        }
+    }
 
     // @port ACAutomationServer.feedLoop() h=003e1c58b4116ab2 @61818379
     private func produce(_ build: @Sendable () async -> JSONValue?, pause: Duration = .milliseconds(500)) async {
@@ -79,15 +86,32 @@ final class StateFeed: @unchecked Sendable {
                 return s.sections
             }
             guard let previous else { return }
+            let generation = StateGeneration.current
             guard let snapshot = await build() else {
-                state.withLockedValue { s in s = State(seq: s.seq, subscribers: s.subscribers) }
+                state.withLockedValue { s in s = State(seq: s.seq, subscribers: s.subscribers, compactSubscribers: s.compactSubscribers) }
                 return
             }
             let sections = Daemon.comparableSections(snapshot, enc)
             let (set, unset) = Daemon.changedSections(from: previous, to: sections)
-            let first = state.withLockedValue { $0.snapshotSeq == 0 }
-            let delta = !set.isEmpty || !unset.isEmpty || first
-                ? Daemon.deltaFrame(snapshot: snapshot, set: set, unset: unset, enc) : nil
+            let (first, onlyCompact) = state.withLockedValue { ($0.snapshotSeq == 0, $0.compactSubscribers == $0.subscribers) }
+            let changed = !set.isEmpty || !unset.isEmpty || first
+            var compact: Data?
+            if changed, let old = state.withLockedValue({ $0.compactSubscribers > 0 ? $0.snapshot : nil }),
+               case .object(let a) = old, case .object(let b) = snapshot {
+                // Bridge only changed sections. Histories can be large.
+                let keys = Set(set + ["generation", "epoch"])
+                if let patch = StatePatch.encode(
+                    previous: a.filter { keys.contains($0.key) }.mapValues(\.foundationObject),
+                    current: b.filter { keys.contains($0.key) }.mapValues(\.foundationObject),
+                    set: set, unset: unset) {
+                    compact = Daemon.frame(patch, delta: true)
+                }
+            }
+            var delta: Data?
+            if changed && (!onlyCompact || (compact?.count ?? .max) > 256) {
+                delta = Daemon.deltaFrame(snapshot: snapshot, set: set, unset: unset, enc)
+                if let delta, (compact?.count ?? 0) >= delta.count { compact = nil }
+            }
             state.withLockedValue { s in
                 s.snapshot = snapshot
                 s.sections = sections
@@ -95,14 +119,18 @@ final class StateFeed: @unchecked Sendable {
                 s.seq += 1
                 s.snapshotSeq = s.seq
                 s.whole = nil
-                if let delta {
-                    s.deltas.append((s.seq, delta))
+                if delta != nil || compact != nil {
+                    s.deltas.append((s.seq, delta, compact))
                     if s.deltas.count > Self.deltasKept { s.deltas.removeFirst(s.deltas.count - Self.deltasKept) }
                 } else {
                     s.deltas = []                  // a gap: whoever is behind gets a whole frame
                 }
             }
-            try? await Task.sleep(for: pause)
+            // Wake promptly after a mutation without rebuilding idle state.
+            let deadline = ContinuousClock.now + pause
+            repeat {
+                try? await Task.sleep(for: .milliseconds(50))
+            } while ContinuousClock.now < deadline && generation == StateGeneration.current && !Task.isCancelled
         }
     }
 
@@ -111,7 +139,7 @@ final class StateFeed: @unchecked Sendable {
     func wait(after seq: Int, timeout: Duration) async -> Int {
         let deadline = ContinuousClock.now + timeout
         while true {
-            let now = state.withLockedValue { $0.seq }
+            let now = state.withLockedValue { $0.snapshotSeq }
             if now > seq || ContinuousClock.now >= deadline || Task.isCancelled { return now }
             try? await Task.sleep(for: .milliseconds(25))
         }
@@ -120,12 +148,22 @@ final class StateFeed: @unchecked Sendable {
     /// The deltas that take a client from `seq` to now, in order; nil when
     /// some are no longer kept (it needs a whole frame).
     // @port ACAutomationServer.feedDeltas(after: Int) h=9b91d8c7722cca35 @61818379
-    func deltas(after seq: Int) -> [Data]? {
+    func deltas(after seq: Int, through: Int? = nil, compact: Bool = false) -> [Data]? {
         state.withLockedValue { s in
-            let wanted = s.deltas.filter { $0.seq > seq }
-            guard let first = wanted.first, first.seq == seq + 1, wanted.last?.seq == s.seq else { return nil }
-            return wanted.map(\.frame)
+            let end = through ?? s.seq
+            let wanted = s.deltas.filter { $0.seq > seq && $0.seq <= end }
+            guard let first = wanted.first, first.seq == seq + 1, wanted.last?.seq == end else { return nil }
+            let frames = wanted.compactMap { compact ? ($0.compact ?? $0.frame) : $0.frame }
+            return frames.count == wanted.count ? frames : nil
         }
+    }
+
+    func heartbeat(at seq: Int) -> Data? {
+        guard let value = state.withLockedValue({ $0.snapshotSeq == seq ? $0.snapshot : nil }),
+              case .object(let snapshot) = value else { return nil }
+        let current = snapshot.filter { ["vms", "generation", "epoch"].contains($0.key) }
+        guard let tick = StatePatch.heartbeat(current.mapValues(\.foundationObject)) else { return nil }
+        return Daemon.frame(tick, delta: true)
     }
 
     /// The whole frame of the latest build, and the change it's at: built

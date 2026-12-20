@@ -32,6 +32,27 @@ struct StateFeedTests {
         return (b[4] & 2 != 0, try JSONDecoder().decode(JSONValue.self, from: payload))
     }
 
+    @Test func mixedSubscribersReceiveEquivalentChanges() async throws {
+        let feed = StateFeed(), src = Source()
+        var rows: [JSONValue] = (0..<500).map { ["id": .number(Double($0)), "cpu": 0] }
+        src.set("vms", .array(rows))
+        feed.subscribe { src.build() }
+        feed.subscribe(compact: true) { src.build() }
+        defer { feed.unsubscribe(); feed.unsubscribe(compact: true) }
+        let first = await feed.wait(after: 0, timeout: .seconds(5))
+        let base = try #require(src.build().foundationObject as? [String: Any])
+        rows[44] = ["id": 44, "cpu": 77]
+        src.set("vms", .array(rows))
+        let end = await feed.wait(after: first, timeout: .seconds(5))
+        let legacy = try #require(feed.deltas(after: first, through: end)?.first)
+        let compact = try #require(feed.deltas(after: first, through: end, compact: true)?.first)
+        #expect(try Self.decode(legacy).json["set"]?["vms"] == .array(rows))
+        let packet = try #require(try Self.decode(compact).json.foundationObject as? [String: Any])
+        let state = try #require(StatePatch.apply(packet, to: base))
+        #expect(JSONValue(foundation: state) == src.build())
+        #expect(compact.count * 5 < legacy.count)
+    }
+
     @Test func aChangeIsOneDeltaOfWhatChanged() async throws {
         let feed = StateFeed(), src = Source()
         feed.subscribe { src.build() }

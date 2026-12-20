@@ -54,12 +54,15 @@ final class ACAutomationServer {
     // (the TCP API and the control socket each have their own cache but one
     // app behind them). A client that acts then polls at once (the fat client
     // does) otherwise got the pre-change state for up to the TTL.
-    private static let mutationLock = NSLock()
+    private static let mutationLock = NSCondition()
     nonisolated(unsafe) private static var mutationGeneration = 0
     /// This app run, for `generation` ordering across restarts.
     static let epoch = UUID().uuidString
     static func noteMutation() {
-        mutationLock.lock(); mutationGeneration &+= 1; mutationLock.unlock()
+        mutationLock.lock()
+        mutationGeneration &+= 1
+        mutationLock.broadcast()
+        mutationLock.unlock()
     }
     static var currentMutationGeneration: Int {
         mutationLock.lock(); defer { mutationLock.unlock() }
@@ -701,7 +704,7 @@ final class ACAutomationServer {
         // flag here: the route's owner-only guard decides who gets a feed.
         let stateDelta = fields["x-bromure-state-delta"] == "1"
         route(fd: fd, method: method, path: path, bodyJSON: bodyJSON, acceptGzip: acceptGzip, stateDelta: stateDelta,
-              testLoginUser: testLoginUser)
+              syncMode: fields["x-bromure-sync"], testLoginUser: testLoginUser)
     }
 
     /// A request head's fields, by lowercased name (the first of a repeated
@@ -723,7 +726,7 @@ final class ACAutomationServer {
     // MARK: - Routing
 
     private func route(fd: Int32, method: String, path: String, bodyJSON: [String: Any], acceptGzip: Bool,
-                       stateDelta: Bool = false, testLoginUser: String? = nil) {
+                       stateDelta: Bool = false, syncMode: String? = nil, testLoginUser: String? = nil) {
         // Local shadow so every `sendResponse` in this switch honors the client's
         // gzip capability without threading a flag through ~50 call sites. The
         // real 4-arg method is reached via `self.sendResponse`.
@@ -932,7 +935,7 @@ final class ACAutomationServer {
         // to a slow heartbeat; older clients keep polling /state.
         case ("GET", "/state/subscribe"):
             guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
-            handleStateSubscribe(fd: fd, delta: stateDelta)
+            handleStateSubscribe(fd: fd, delta: stateDelta, compact: stateDelta && syncMode == "2")
 
         case ("GET", "/squelch"):
             guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
@@ -940,7 +943,13 @@ final class ACAutomationServer {
             return
         case ("GET", "/state"):
             guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
-            sendResponse(fd: fd, status: 200, body: buildStateSnapshot())
+            // The presence headers above still keep the visible VMs awake.
+            // Only a live mirror asks for this lightweight acknowledgement.
+            if syncMode == "presence" {
+                sendResponse(fd: fd, status: 200, body: ["presence": true])
+            } else {
+                sendResponse(fd: fd, status: 200, body: buildStateSnapshot())
+            }
 
         // The fat client's Security window counts what this host's does:
         // the live mirror in /state carries only the most recent rows.
@@ -2797,14 +2806,16 @@ final class ACAutomationServer {
     /// rebuilt (a VM's uptime moves on in it).
     private var feedWholeAt = Date.distantPast
     /// The last deltas, by the change they make.
-    private var feedDeltas: [(seq: Int, frame: Data)] = []
+    private var feedDeltas: [(seq: Int, frame: Data?, compact: Data?)] = []
+    private var compactSubscribers = 0
     private var feedSubscribers = 0
     private var feedRunning = false
     nonisolated static let feedDeltasKept = 16
 
-    private func feedSubscribe() {
+    private func feedSubscribe(compact: Bool) {
         feedCondition.lock()
         feedSubscribers += 1
+        if compact { compactSubscribers += 1 }
         let start = !feedRunning
         feedRunning = true
         feedCondition.unlock()
@@ -2815,9 +2826,10 @@ final class ACAutomationServer {
         }
     }
 
-    private func feedUnsubscribe() {
+    private func feedUnsubscribe(compact: Bool) {
         feedCondition.lock()
         feedSubscribers -= 1
+        if compact { compactSubscribers -= 1 }
         feedCondition.unlock()
     }
 
@@ -2827,6 +2839,7 @@ final class ACAutomationServer {
             if feedSubscribers <= 0 {
                 feedRunning = false
                 feedSnapshot = nil
+                feedSnapshotSeq = 0
                 feedWhole = nil
                 feedSections = [:]
                 feedDeltas = []
@@ -2834,28 +2847,52 @@ final class ACAutomationServer {
                 return
             }
             let previous = feedSections
+            let old = compactSubscribers > 0 ? feedSnapshot : nil
+            let first = feedSnapshotSeq == 0
+            let onlyCompact = compactSubscribers == feedSubscribers
             feedCondition.unlock()
+            let generation = Self.currentMutationGeneration
             autoreleasepool {
                 let snapshot = buildStateSnapshot()
                 let sections = Self.comparableSections(snapshot)
                 let (set, unset) = Self.changedSections(from: previous, to: sections)
+                let changed = !set.isEmpty || !unset.isEmpty || first
+                var frame: Data?
+                var compact: Data?
+                if changed {
+                    if let old, let patch = StatePatch.encode(previous: old, current: snapshot, set: set, unset: unset) {
+                        compact = Self.frame(patch, delta: true)
+                    }
+                    // Avoid encoding a whole list for a small edit when nobody
+                    // needs v1. A legacy subscriber joining mid-build can
+                    // always recover with a whole frame.
+                    if !onlyCompact || (compact?.count ?? .max) > 256 {
+                        frame = Self.deltaFrame(snapshot: snapshot, set: set, unset: unset)
+                        if let frame, (compact?.count ?? 0) >= frame.count { compact = nil }
+                    }
+                }
+                // Publish snapshot and both representations in one critical section.
                 feedCondition.lock()
                 feedSnapshot = snapshot
                 feedSections = sections
-                if !set.isEmpty || !unset.isEmpty || feedSnapshotSeq == 0 {
+                if changed {
                     feedSeq += 1
                     feedSnapshotSeq = feedSeq
                     feedWhole = nil
-                    feedCondition.unlock()
-                    let frame = Self.deltaFrame(snapshot: snapshot, set: set, unset: unset)
-                    feedCondition.lock()
-                    feedDeltas.append((feedSnapshotSeq, frame))
+                    feedDeltas.append((feedSnapshotSeq, frame, compact))
                     if feedDeltas.count > Self.feedDeltasKept { feedDeltas.removeFirst(feedDeltas.count - Self.feedDeltasKept) }
                     feedCondition.broadcast()
                 }
                 feedCondition.unlock()
             }
-            Thread.sleep(forTimeInterval: 0.5)
+            // React promptly to writes, coalescing bursts and keeping the
+            // idle cadence for changes originating inside a VM.
+            Self.mutationLock.lock()
+            if Self.mutationGeneration == generation {
+                _ = Self.mutationLock.wait(until: Date().addingTimeInterval(0.45))
+            }
+            Self.mutationLock.unlock()
+            Thread.sleep(forTimeInterval: 0.05)
         }
     }
 
@@ -2864,7 +2901,7 @@ final class ACAutomationServer {
         feedCondition.lock()
         defer { feedCondition.unlock() }
         let deadline = Date().addingTimeInterval(timeout)
-        while feedSeq <= seq {
+        while feedSnapshot == nil || feedSeq <= seq {
             if !feedCondition.wait(until: deadline) { break }
         }
         return feedSeq
@@ -2872,12 +2909,13 @@ final class ACAutomationServer {
 
     /// The deltas that take a client from `seq` to now, in order; nil when
     /// some are no longer kept (it needs a whole frame).
-    private func feedDeltas(after seq: Int) -> [Data]? {
+    private func feedDeltas(after seq: Int, through end: Int, compact: Bool) -> [Data]? {
         feedCondition.lock()
         defer { feedCondition.unlock() }
-        let wanted = feedDeltas.filter { $0.seq > seq }
-        guard let first = wanted.first, first.seq == seq + 1, wanted.last?.seq == feedSeq else { return nil }
-        return wanted.map(\.frame)
+        let wanted = feedDeltas.filter { $0.seq > seq && $0.seq <= end }
+        guard let first = wanted.first, first.seq == seq + 1, wanted.last?.seq == end else { return nil }
+        let frames = wanted.compactMap { compact ? ($0.compact ?? $0.frame) : $0.frame }
+        return frames.count == wanted.count ? frames : nil
     }
 
     /// The whole frame of the latest build, and the change it's at.
@@ -2908,7 +2946,7 @@ final class ACAutomationServer {
     }
 
     nonisolated static func changedSections(from old: [String: NSObject], to new: [String: NSObject]) -> (set: [String], unset: [String]) {
-        let set = new.compactMap { k, v in old[k].map { $0.isEqual(v) } == true ? nil : k }.sorted()
+        let set = new.compactMap { k, v in old[k].map { StatePatch.equal($0, v) } == true ? nil : k }.sorted()
         let unset = old.keys.filter { new[$0] == nil }.sorted()
         return (set, unset)
     }
@@ -2950,11 +2988,11 @@ final class ACAutomationServer {
     /// so an idle workspace sends nothing — plus a ~15s keepalive re-push for
     /// liveness/self-heal. Runs on the caller's global-queue worker until the
     /// client disconnects. Idle clients that never subscribe still poll /state.
-    private func handleStateSubscribe(fd: Int32, delta: Bool = false) {
+    private func handleStateSubscribe(fd: Int32, delta: Bool = false, compact: Bool = false) {
         let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
         guard Self.writeAllStreaming(fd, Data(header.utf8)) else { Darwin.close(fd); return }
-        feedSubscribe()
-        defer { feedUnsubscribe() }
+        feedSubscribe(compact: compact)
+        defer { feedUnsubscribe(compact: compact) }
         var seen = -1
         var lastSentAt = Date.distantPast
         func sendWhole() -> Bool {
@@ -2978,11 +3016,19 @@ final class ACAutomationServer {
             let now = waitForFeed(after: max(seen, 0), timeout: 0.5)
             var ok = true
             autoreleasepool {
-                if seen < 0 || Date().timeIntervalSince(lastSentAt) > 15 {
+                if compact, seen >= 0, now == seen, Date().timeIntervalSince(lastSentAt) > 15 {
+                    feedCondition.lock()
+                    let snapshot = feedSnapshotSeq == seen ? feedSnapshot : nil
+                    feedCondition.unlock()
+                    if let snapshot, let tick = StatePatch.heartbeat(snapshot) {
+                        ok = Self.writeAllStreaming(fd, Self.frame(tick, delta: true))
+                        lastSentAt = Date()
+                    } else { ok = sendWhole() }
+                } else if seen < 0 || (!compact && Date().timeIntervalSince(lastSentAt) > 15) {
                     // The start, and a keepalive (a VM's uptime moves on in it).
                     ok = sendWhole()
                 } else if now > seen {
-                    if delta, let frames = feedDeltas(after: seen) {
+                    if delta, let frames = feedDeltas(after: seen, through: now, compact: compact) {
                         for f in frames where ok { ok = Self.writeAllStreaming(fd, f) }
                         if ok { seen = now; lastSentAt = Date() }
                     } else {

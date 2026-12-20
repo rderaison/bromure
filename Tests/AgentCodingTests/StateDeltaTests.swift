@@ -92,17 +92,17 @@ struct StateDeltaTests {
     func negotiated() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fc = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/FatClientController.swift"), encoding: .utf8)
-        #expect(fc.contains(#"openStream("GET", "/state/subscribe", body: [:], headers: ["X-Bromure-State-Delta": "1"])"#))
+        #expect(fc.contains(#"openStream("GET", "/state/subscribe", body: [:], headers: ["X-Bromure-State-Delta": "1", "X-Bromure-Sync": "2"])"#))
         let srv = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/AutomationServer.swift"), encoding: .utf8)
         #expect(srv.contains(#"let stateDelta = fields["x-bromure-state-delta"] == "1""#))
         #expect(ACAutomationServer.headerFields("GET /state/subscribe HTTP/1.1\r\nX-Bromure-State-Delta: 1\r\n\r\n")["x-bromure-state-delta"] == "1")
         // Negotiated inside the owner-only route, never dispatched before it.
         #expect(srv.contains("""
                     guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
-                    handleStateSubscribe(fd: fd, delta: stateDelta)
+                    handleStateSubscribe(fd: fd, delta: stateDelta, compact: stateDelta && syncMode == "2")
         """))
         #expect(srv.components(separatedBy: "handleStateSubscribe(fd: fd").count - 1 == 1)
-        #expect(srv.contains("if delta, let frames = feedDeltas(after: seen) {"))
+        #expect(srv.contains("if delta, let frames = feedDeltas(after: seen, through: now, compact: compact) {"))
     }
 }
 
@@ -116,7 +116,7 @@ struct StateFeedLiveTests {
     /// `done` says it has what it waits for. Bounded, so a feed that never
     /// sends fails the test instead of hanging it; not timed, so a loaded
     /// machine only makes it slower.
-    private static func subscribe(_ path: String, delta: Bool, then: (() -> Void)? = nil,
+    private static func subscribe(_ path: String, delta: Bool, compact: Bool = false, then: (() -> Void)? = nil,
                                   done: ([SnapshotFrames.Frame]) -> Bool) throws -> [SnapshotFrames.Frame] {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         defer { close(fd) }
@@ -125,7 +125,7 @@ struct StateFeedLiveTests {
         let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
         guard ok == 0 else { throw POSIXError(.ECONNREFUSED) }
         let req = "GET /state/subscribe HTTP/1.1\r\nHost: localhost\r\n" + (delta ? "X-Bromure-State-Delta: 1\r\n" : "")
-            + "Content-Length: 0\r\nConnection: close\r\n\r\n"
+            + (compact ? "X-Bromure-Sync: 2\r\n" : "") + "Content-Length: 0\r\nConnection: close\r\n\r\n"
         _ = req.withCString { write(fd, $0, strlen($0)) }
         var tv = timeval(tv_sec: 0, tv_usec: 200_000)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -150,6 +150,40 @@ struct StateFeedLiveTests {
         var data = f.payload
         if f.compressed, let inflated = try? (data as NSData).decompressed(using: .zlib) { data = inflated as Data }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
+    @Test("Sync 2 sends a sparse change over a live control socket")
+    func livePatch() async throws {
+        let path = NSTemporaryDirectory() + "sp-\(UUID().uuidString.prefix(6)).sock"
+        let server = ACAutomationServer(unixSocketPath: path)
+        let box = Box()
+        server.onListVMs = {
+            (0..<500).map { ["id": "vm\($0)", "cpu": $0 == 44 ? box.get() : 0.0, "uptimeSeconds": 5] }
+        }
+        server.start()
+        defer { server.stop(); unlink(path) }
+        try await Task.sleep(for: .milliseconds(200))
+        let (frames, latency) = try await Task.detached {
+            var start = ContinuousClock.now
+            let received = try Self.subscribe(path, delta: true, compact: true, then: {
+                start = .now
+                box.set(77)
+                ACAutomationServer.noteMutation()
+            }, done: { $0.contains { Self.decode($0)["v"] as? Int == 2 } })
+            return (received, ContinuousClock.now - start)
+        }.value
+        print("Mutation to local socket read and decode: \(latency)")
+        let initial = try #require(frames.first)
+        let patch = try #require(frames.last)
+        #expect(!initial.delta && patch.delta)
+        let state = try #require(StatePatch.apply(Self.decode(patch), to: Self.decode(initial)))
+        #expect((state["vms"] as? [[String: Any]])?[44]["cpu"] as? Double == 77)
+        let legacy = ACAutomationServer.deltaFrame(snapshot: state, set: ["vms"], unset: [])
+        print("500 VM update (bytes): full \(initial.payload.count + 5), section \(legacy.count), patch \(patch.payload.count + 5)")
+        #expect(patch.payload.count * 5 < legacy.count)
+        let presence = try ControlClient(socketPath: path).request("GET", "/state", extraHeaders: [("X-Bromure-Sync","presence")])
+        #expect(presence.json["presence"] as? Bool == true)
+        #expect(presence.json["vms"] == nil)
     }
 
     @Test("a delta subscriber starts whole, then gets only the VMs when a CPU figure moves; an older one gets it all")

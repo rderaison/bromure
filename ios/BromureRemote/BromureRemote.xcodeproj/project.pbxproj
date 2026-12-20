@@ -54,6 +54,7 @@
 		269D8003F7F7851DBCFBBF57 /* CodingTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 395F3E2F9ED24B7E615C2DC2 /* CodingTasks.swift */; };
 		9812CE45C9409E65735954A9 /* ConsolePresence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5174CD6006782AF31EFAF494 /* ConsolePresence.swift */; };
 		F38E2E91AC4B5EE138219F87 /* ControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6C007D30FAFCF0D0BC92F95 /* ControlClient.swift */; };
+		BAF5210C34363AA7FF020212 /* StatePatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58C0DA3CC60489B24675BE34 /* StatePatch.swift */; };
 		8E457A83AB41E210BF09C3C6 /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6B5B14E7A18F5F6E0EC08A4 /* Conversation.swift */; };
 		B878DE1A106F71E141BE1166 /* ConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDCC7578E83999395F752CAF /* ConversationView.swift */; };
 		FF91CCCDBDE37A7A99A3C876 /* DecisionInbox+Remote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 182CEF10197809284718D392 /* DecisionInbox+Remote.swift */; };
@@ -241,6 +242,7 @@
 		395F3E2F9ED24B7E615C2DC2 /* CodingTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CodingTasks.swift"; path = "Sources/BromureRemote/_shared/CodingTasks.swift"; sourceTree = "<group>"; };
 		5174CD6006782AF31EFAF494 /* ConsolePresence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ConsolePresence.swift"; path = "Sources/BromureRemote/_shared/ConsolePresence.swift"; sourceTree = "<group>"; };
 		A6C007D30FAFCF0D0BC92F95 /* ControlClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ControlClient.swift"; path = "Sources/BromureRemote/_shared/ControlClient.swift"; sourceTree = "<group>"; };
+		58C0DA3CC60489B24675BE34 /* StatePatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StatePatch.swift"; path = "Sources/BromureRemote/_shared/StatePatch.swift"; sourceTree = "<group>"; };
 		F6B5B14E7A18F5F6E0EC08A4 /* Conversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Conversation.swift"; path = "Sources/BromureRemote/_shared/Conversation.swift"; sourceTree = "<group>"; };
 		EDCC7578E83999395F752CAF /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ConversationView.swift"; path = "Sources/BromureRemote/_shared/ConversationView.swift"; sourceTree = "<group>"; };
 		182CEF10197809284718D392 /* DecisionInbox+Remote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionInbox+Remote.swift"; path = "Sources/BromureRemote/_shared/DecisionInbox+Remote.swift"; sourceTree = "<group>"; };
@@ -452,6 +454,7 @@
 				395F3E2F9ED24B7E615C2DC2 /* CodingTasks.swift */,
 				5174CD6006782AF31EFAF494 /* ConsolePresence.swift */,
 				A6C007D30FAFCF0D0BC92F95 /* ControlClient.swift */,
+				58C0DA3CC60489B24675BE34 /* StatePatch.swift */,
 				F6B5B14E7A18F5F6E0EC08A4 /* Conversation.swift */,
 				EDCC7578E83999395F752CAF /* ConversationView.swift */,
 				182CEF10197809284718D392 /* DecisionInbox+Remote.swift */,
@@ -717,6 +720,7 @@
 				269D8003F7F7851DBCFBBF57 /* CodingTasks.swift in Sources */,
 				9812CE45C9409E65735954A9 /* ConsolePresence.swift in Sources */,
 				F38E2E91AC4B5EE138219F87 /* ControlClient.swift in Sources */,
+				BAF5210C34363AA7FF020212 /* StatePatch.swift in Sources */,
 				8E457A83AB41E210BF09C3C6 /* Conversation.swift in Sources */,
 				B878DE1A106F71E141BE1166 /* ConversationView.swift in Sources */,
 				FF91CCCDBDE37A7A99A3C876 /* DecisionInbox+Remote.swift in Sources */,

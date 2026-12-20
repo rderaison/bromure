@@ -32,6 +32,7 @@ SHARED = [
     "FatClientFleet.swift",
     "FatClientPAC.swift",
     "ControlClient.swift",
+    "StatePatch.swift",
     "RequestLedger.swift",
     # Models + stores (the mirror reconciles /state into these)
     "SessionModels.swift",
