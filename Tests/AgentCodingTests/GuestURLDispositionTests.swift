@@ -118,6 +118,15 @@ struct GuestURLDispositionTests {
         #expect(Self.d(host + "/") == .ask)
         // A name longer than DNS allows isn't asked about at all.
         #expect(Self.d("https://" + String(repeating: "a.", count: 130) + "evil.example/") == .refuse)
+        // Finding CWE-193, "Guest links silently discard maximum-length DNS
+        // names with a trailing dot": the optional root dot isn't part of the 253.
+        let longest = ["a", "b", "c"].map { String(repeating: $0, count: 63) }.joined(separator: ".")
+            + "." + String(repeating: "d", count: 57) + ".com"
+        #expect(longest.count == 253)
+        #expect(Self.d("https://" + longest + "/") == .ask)
+        #expect(Self.d("https://" + longest + "./") == .ask)
+        #expect(Self.d("https://" + longest + "s/") == .refuse)
+        #expect(Self.d("https://" + longest + "s./") == .refuse)
         #expect(GuestURLGate.shownInAsk("https://e.com\\" + String(repeating: "q", count: 500)) == "https://e.com\\" + String(repeating: "q", count: 399) + "…")
         let shown = GuestURLGate.shownInAsk(host + "/" + String(repeating: "p", count: 600) + "?q=1")
         #expect(shown == host + "/" + String(repeating: "p", count: 399) + "…")

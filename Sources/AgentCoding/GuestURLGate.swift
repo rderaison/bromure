@@ -190,8 +190,10 @@ enum GuestURLGate {
         // the destination host").
         guard url.user == nil, url.password == nil else { return false }
         // No longer than a DNS name can be: a huge one, shown in full, could
-        // still bury its real domain below the alert's fold.
-        guard (url.host?.count ?? 0) <= 253 else { return false }
+        // still bury its real domain below the alert's fold. 253 characters,
+        // not counting the optional root dot ("example.com.").
+        let name = url.host ?? ""
+        guard (name.hasSuffix(".") ? name.count - 1 : name.count) <= 253 else { return false }
         guard let host = url.host, !host.isEmpty else { return false }
         return !hostIsLocalOrPrivate(host)
     }
