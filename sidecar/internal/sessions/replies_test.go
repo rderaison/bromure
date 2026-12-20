@@ -3,7 +3,12 @@ package sessions
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/rderaison/bromure/sidecar/internal/hooks"
+	"github.com/rderaison/bromure/sidecar/internal/panes"
 )
 
 // The app tells a host that counts replies by the key: both are on the
@@ -154,5 +159,100 @@ func TestPutKeepsReplyCounts(t *testing.T) {
 	e.put(stale)
 	if s := e.sessions[0]; s.Title != "renamed" || s.Replies != 2 || s.ReadReplies != 1 {
 		t.Errorf("%+v", s)
+	}
+}
+
+// pollPanes is a panes.Client with one agent window. List reads the
+// window's options when called; while gate is set, it then waits on it.
+type pollPanes struct {
+	panes.Client
+	mu      sync.Mutex
+	opts    map[string]string
+	gate    chan struct{}
+	listing chan struct{}
+}
+
+func (p *pollPanes) List(bool) ([]panes.Window, error) {
+	p.mu.Lock()
+	o := map[string]string{}
+	for k, v := range p.opts {
+		o[k] = v
+	}
+	gate := p.gate
+	p.mu.Unlock()
+	if gate != nil {
+		p.listing <- struct{}{}
+		<-gate
+	}
+	return []panes.Window{{Index: 1, Alive: true, Options: o}}, nil
+}
+
+func (p *pollPanes) ProcTable() ([]panes.Proc, error) {
+	return []panes.Proc{{PID: 10, Window: 1, Args: "/home/u/.local/share/claude/versions/2.0.0/claude"}}, nil
+}
+
+func (p *pollPanes) Capture(int, panes.CaptureOptions) (string, error) { return "", nil }
+
+func (p *pollPanes) Get(int) (panes.Window, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	o := map[string]string{}
+	for k, v := range p.opts {
+		o[k] = v
+	}
+	return panes.Window{Index: 1, Alive: true, Options: o}, nil
+}
+
+func (p *pollPanes) SetOption(_ int, k, v string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.opts[k] = v
+	return nil
+}
+
+// Finding: "Overlapping sidecar refreshes can count one completed turn
+// twice". Two polls both listed `working`; a Stop hook came; the first
+// reconcile counted it and left `done` as the baseline, the second put
+// its `working` back, and the next refresh counted the turn again.
+func TestOverlappingPollsCountOneTurn(t *testing.T) {
+	id := NewUUID()
+	p := &pollPanes{opts: map[string]string{OptSession: id, OptStatus: "working"}, listing: make(chan struct{}, 2)}
+	e := &Engine{saveDisabled: true, sessions: []Session{{ID: id, Tool: "claude", Title: "t"}},
+		connect: func() (panes.Client, error) { return p, nil }}
+	e.Snapshot() // first sight: a working baseline
+	if got := e.sessions[0].Replies; got != 0 {
+		t.Fatalf("baseline: replies = %d", got)
+	}
+
+	gate := make(chan struct{})
+	p.mu.Lock()
+	p.gate = gate
+	p.mu.Unlock()
+	e.mu.Lock()
+	e.lastRefresh = time.Time{}
+	e.mu.Unlock()
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.Snapshot() }()
+	}
+	<-p.listing // a poll has listed `working`; give the other time to try
+	time.Sleep(50 * time.Millisecond)
+	e.Hook(hooks.Report{Window: 1, State: "done"})
+	p.mu.Lock()
+	p.gate = nil
+	p.mu.Unlock()
+	close(gate)
+	wg.Wait()
+
+	e.mu.Lock()
+	e.lastRefresh = time.Time{}
+	e.mu.Unlock()
+	e.Snapshot() // lists `done`
+	e.mu.Lock()
+	got := e.sessions[0].Replies
+	e.mu.Unlock()
+	if got != 1 {
+		t.Fatalf("one turn counted %d times", got)
 	}
 }
