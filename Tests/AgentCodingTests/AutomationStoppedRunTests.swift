@@ -306,7 +306,7 @@ struct AutomationStoppedRunTests {
         #expect(try run(shared + "printf %s \"$f\"").hasSuffix("/other.jsonl"))
 
         func probe() throws -> String {
-            try run(try #require(ScheduledAutomationEngine.stopProbeCommand(branch: branch, tool: .claude, startedAt: Date())))
+            try run(try #require(ScheduledAutomationEngine.stopProbeCommand(branch: branch, tool: .claude, startedAt: Date().addingTimeInterval(-900))))
         }
         // No pin for the tab: ambiguous, nothing read, the run left alone.
         #expect(try probe().isEmpty)
@@ -324,6 +324,73 @@ struct AutomationStoppedRunTests {
         // A pin whose file isn't written yet: nothing, never the folder's newest.
         try "\(proj.path)/fresh.jsonl\n\(pane) \(boot)\n".write(to: home.appendingPathComponent(".bromure/transcript-0.path"), atomically: true, encoding: .utf8)
         #expect(try probe().isEmpty)
+    }
+
+    /// Finding: "Stop probe can pair a previous tab's transcript with the
+    /// current pane's identity". The pin was opened twice (path, then
+    /// pane): a SessionStart replacing it in between paired the old path
+    /// with the new pane. And a file the run's agent never wrote -- older
+    /// than its launch -- was read, quiet and failed, for a working run.
+    @Test("the pin is read in one go, whole records only, for the branch's own pane; never a file older than the run")
+    func pinWholeAndFresh() throws {
+        let block = AgentSessionLocator.pinnedTranscriptBlock(window: "$w", into: "c")
+        #expect(!block.contains("sed -n") && block.components(separatedBy: "< \"$pp\"").count == 2)
+        guard let tmux = Self.tmuxPath() else { return }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("stopped-\(UUID().uuidString.prefix(8))")
+        let folder = home.appendingPathComponent("inbox")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        func run(_ cmd: String) throws -> String {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = ["-c", cmd]
+            var e = ProcessInfo.processInfo.environment
+            e.removeValue(forKey: "TMUX")
+            e["HOME"] = home.path; e["TMUX_TMPDIR"] = home.path
+            e["PATH"] = "\((tmux as NSString).deletingLastPathComponent):/usr/bin:/bin"
+            p.environment = e
+            let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
+            try p.run(); p.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        defer { _ = try? run("tmux kill-server") }
+        // Another tab first, then the run's, marked with its branch.
+        let branch = "wt/inbox-digest-261220-1000-wxyz"
+        _ = try run("tmux new-session -d -s bromure -c '\(folder.path)' && tmux new-window -t bromure:1 -c '\(folder.path)' "
+                    + "&& tmux set-option -w -t bromure:1 @worktree \(branch)")
+        let pane = { (w: Int) in try run("tmux display-message -p -t bromure:\(w) '#{pane_id}'").trimmingCharacters(in: .whitespacesAndNewlines) }
+        let boot = try run("cat /proc/sys/kernel/random/boot_id 2>/dev/null").trimmingCharacters(in: .whitespacesAndNewlines)
+        let file = home.appendingPathComponent("run.jsonl")
+        try Self.codex(refused: true).write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: file.path)
+        let pin = home.appendingPathComponent(".bromure/transcript-1.path")
+        func probe(_ started: Date) throws -> String {
+            try run(try #require(ScheduledAutomationEngine.stopProbeCommand(branch: branch, tool: .claude, startedAt: started)))
+        }
+        // The branch's own pane: read (a run launched before it was written).
+        try "\(file.path)\n\(try pane(1)) \(boot)\n".write(to: pin.creatingDir(), atomically: true, encoding: .utf8)
+        // Its age is the file's (not 1970: a Sidecar's `stat` shim prints
+        // nothing for GNU's `%Y`).
+        let own = try #require(ScheduledAutomationEngine.parseStopProbe(try probe(Date().addingTimeInterval(-7200))))
+        #expect(own.age >= 3590 && own.age < 3700)
+        // Through a `stat` that, like the shim, answers `-c` with nothing.
+        let shim = home.appendingPathComponent("shim")
+        try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: true)
+        try "#!/bin/bash\ncase \"$1\" in -c) exit 0;; esac\nexec /usr/bin/stat \"$@\"\n"
+            .write(to: shim.appendingPathComponent("stat"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shim.appendingPathComponent("stat").path)
+        let viaShim = try run("PATH='\(shim.path)':$PATH; " + (try #require(ScheduledAutomationEngine.stopProbeCommand(
+            branch: branch, tool: .claude, startedAt: Date().addingTimeInterval(-7200)))))
+        #expect(try #require(ScheduledAutomationEngine.parseStopProbe(viaShim)).age >= 3590)
+        // Launched after the file was last written: it isn't this run's.
+        #expect(try probe(Date().addingTimeInterval(-60)).isEmpty)
+        // A record naming another tab's pane, or cut short: nothing read.
+        try "\(file.path)\n\(try pane(0)) \(boot)\n".write(to: pin, atomically: true, encoding: .utf8)
+        #expect(try probe(Date().addingTimeInterval(-7200)).isEmpty)
+        try "\(file.path)\n".write(to: pin, atomically: true, encoding: .utf8)
+        #expect(try probe(Date().addingTimeInterval(-7200)).isEmpty)
+        try "\n\(try pane(1)) \(boot)\n".write(to: pin, atomically: true, encoding: .utf8)
+        #expect(try probe(Date().addingTimeInterval(-7200)).isEmpty)
     }
 }
 

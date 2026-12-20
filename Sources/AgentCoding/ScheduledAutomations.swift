@@ -2899,16 +2899,27 @@ final class ScheduledAutomationEngine {
             locate = codexRolloutLocate(slug: String(branch.dropFirst(3)), around: startedAt)
         }
         // `branch` passed taskTranscriptLocate: lowercase, digits, dashes.
-        let pin: String = AgentSessionLocator.pinnedTranscriptBlock(window: "$w", into: "c")
-        let window: String = "w=$(tmux list-windows -t bromure -F '#{@worktree}\t#{window_index}' 2>/dev/null "
-            + "| awk -F'\t' -v b='\(branch)' '$1==b {print $2; exit}'); c=\"\"; "
-        let pinned: String = "case \"$w\" in ''|*[!0-9]*) ;; *) " + pin + ";; esac; "
+        // The tab's pane comes from the same line as its index: the pin
+        // must name the pane of the branch's own tab, not whichever tab
+        // holds that index by the time it's read.
+        let pin: String = AgentSessionLocator.pinnedTranscriptBlock(window: "$w", into: "c", pane: "$wp")
+        let window: String = "wl=$(tmux list-windows -t bromure -F '#{@worktree}\t#{window_index}\t#{pane_id}' 2>/dev/null "
+            + "| awk -F'\t' -v b='\(branch)' '$1==b {print $2 \" \" $3; exit}'); "
+            + "w=\"${wl%% *}\"; wp=\"${wl#* }\"; [ \"$wp\" = \"$wl\" ] && wp=\"\"; c=\"\"; "
+        let pinned: String = "case \"$w\" in ''|*[!0-9]*) ;; *) [ -n \"$wp\" ] && { " + pin + "};; esac; "
         let pick: String = "if [ -n \"$c\" ]; then f=\"\"; [ -f \"$c\" ] && f=\"$c\"; else " + locate + "fi; "
         locate = window + pinned + pick
+        // Only a file written since the run launched (`codexRunSlack` for
+        // the guest's clock): an older one is another run's, however
+        // quiet and however it ended.
+        let since: String = startedAt.map { "[ \"${m:-0}\" -ge \(Int($0.timeIntervalSince1970 - codexRunSlack)) ] && " } ?? ""
+        // GNU stat, else BSD's: by what it prints, not its exit -- a
+        // Sidecar's `stat` shim maps `-c %Y` to BSD `-f %Y` (a link's
+        // target), empty and successful, and every file read as 1970.
         return locate + "if [ -n \"$f\" ]; then "
-            + "m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null); "
-            + "echo \"AGE $(( $(date +%s) - ${m:-0} ))\"; "
-            + "tail -c \(stopTailBytes) \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi"
+            + "m=$(stat -c %Y \"$f\" 2>/dev/null); case \"$m\" in ''|*[!0-9]*) m=$(stat -f %m \"$f\" 2>/dev/null);; esac; "
+            + since + "{ echo \"AGE $(( $(date +%s) - ${m:-0} ))\"; "
+            + "tail -c \(stopTailBytes) \"$f\" | iconv -f UTF-8 -t UTF-8 -c; }; fi"
     }
     nonisolated static let stopTailBytes = 262_144
 
