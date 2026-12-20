@@ -33,6 +33,7 @@ final class MachineTranscriptProvider: BeautifiedTranscriptProvider {
     /// as the fat client; the continuity backfill and "load earlier" bring
     /// the rest.
     var historyBytesHint: Int? { 1_500_000 }
+    var firstReadBytesHint: Int? { BeautifiedSessionModel.firstPageBytes }
 
     /// The bound window while the machine still lists it.
     func activeTabIndex() -> Int? {

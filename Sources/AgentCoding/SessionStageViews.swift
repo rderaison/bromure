@@ -1344,13 +1344,18 @@ struct SessionRestView: View {
     /// Ask `fetchTranscript` for asleep sessions too (a fat client: the
     /// server answers from its own copy).
     var fetchWhenAsleep = false
+    /// The conversation's last page (and whether that is all of it), when
+    /// a full `fetchTranscript` is slow to come (a fat client over a slow
+    /// link): shown first when nothing else is, the full read replaces it.
+    var fetchTranscriptTail: ((AgentSession) async -> (text: String, whole: Bool)?)?
 
     private enum Load { case idle, loading, loaded([TranscriptItem]), unavailable }
     @State private var load: Load
 
     init(store: AgentSessionStore, model: SessionListModel, sessionID: UUID, accent: Color,
          actions: SessionStageActions, fetchTranscript: @escaping (AgentSession) async -> String?,
-         cachedTranscript: @escaping (AgentSession) -> Data?, fetchWhenAsleep: Bool = false) {
+         cachedTranscript: @escaping (AgentSession) -> Data?, fetchWhenAsleep: Bool = false,
+         fetchTranscriptTail: ((AgentSession) async -> (text: String, whole: Bool)?)? = nil) {
         self.store = store
         self.model = model
         self.sessionID = sessionID
@@ -1359,6 +1364,7 @@ struct SessionRestView: View {
         self.fetchTranscript = fetchTranscript
         self.cachedTranscript = cachedTranscript
         self.fetchWhenAsleep = fetchWhenAsleep
+        self.fetchTranscriptTail = fetchTranscriptTail
         // Shown a moment ago (the launch page, the live chat's last read):
         // on screen from the first frame.
         _load = State(initialValue: StageTranscriptMemo.get(sessionID).map { .loaded($0) } ?? .idle)
@@ -1615,7 +1621,28 @@ struct SessionRestView: View {
                 load = .unavailable
             }
         }
-        guard bucket == .ended || fetchWhenAsleep, let raw = await fetchTranscript(s), !raw.isEmpty else {
+        guard bucket == .ended || fetchWhenAsleep else {
+            if case .loading = load { load = .unavailable }
+            return
+        }
+        // Nothing on screen yet (no copy here: a client just started): the
+        // last page first, then the whole conversation behind it.
+        var whole: String?
+        var showingTail = false
+        if case .loading = load, let fetchTranscriptTail, let tail = await fetchTranscriptTail(s), !tail.text.isEmpty {
+            if tail.whole {
+                whole = tail.text
+            } else {
+                let text = tail.text
+                let items = await Task.detached(priority: .userInitiated) {
+                    GuestSharePaths.rewrite(AgentTranscript.parse(Data(text.utf8), agent: agent), names: names)
+                }.value
+                // Not memoized: the memo is a whole conversation.
+                if case .loading = load, !items.isEmpty { load = .loaded(items); showingTail = true }
+            }
+        }
+        if whole == nil { whole = await fetchTranscript(s) }
+        guard let raw = whole, !raw.isEmpty else {
             if case .loading = load { load = .unavailable }
             return
         }
@@ -1636,7 +1663,9 @@ struct SessionRestView: View {
         }.value
         // Nothing new in the live read: the copy on screen stands.
         guard let items = parsed else { return }
-        if !items.isEmpty, items.count >= loadedCount {
+        // Over the last page: the whole conversation, even when it folds
+        // into fewer rows than the page parsed into (a turn's chunks).
+        if !items.isEmpty, items.count >= loadedCount || showingTail {
             load = .loaded(items)
             StageTranscriptMemo.put(id, items)
         } else if case .loading = load {
