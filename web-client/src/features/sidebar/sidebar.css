@@ -165,12 +165,17 @@
 .agent-dot.pulse { animation: agent-dot-pulse 0.98s ease-in-out infinite alternate; }
 @keyframes agent-dot-pulse { from { opacity: 0.5; scale: 0.82; } to { opacity: 1; scale: 1.12; } }
 @keyframes sb-blink { 50% { opacity: 0.4; } }
-.unread-mark { display: inline-block; flex-shrink: 0; border-radius: 50%;
-  background: radial-gradient(circle at 32% 28%, rgba(255,255,255,0.55), transparent 55%),
-              conic-gradient(rgb(77,140,255), rgb(158,102,255), rgb(51,204,242), rgb(77,140,255));
-  box-shadow: 0 0 4px rgba(77,140,255,0.55); animation: unread-turn 6s linear infinite; }
+/* UnreadMark: the colours turn (6 s a turn), the highlight and glow stay put;
+   it springs in (scale 0.2 + fade, spring 0.35 / 0.7). */
+.unread-mark { --orb: 9px; position: relative; display: inline-block; flex-shrink: 0; border-radius: 50%;
+  box-shadow: 0 0 calc(var(--orb) * 0.9) rgba(77,140,255,0.55); animation: unread-in .35s cubic-bezier(.34,1.45,.64,1) both; }
+.unread-mark::before, .unread-mark::after { content: ''; position: absolute; inset: 0; border-radius: 50%; }
+.unread-mark::before { background: conic-gradient(rgb(77,140,255), rgb(158,102,255), rgb(51,204,242), rgb(77,140,255));
+  animation: unread-turn 6s linear infinite; }
+.unread-mark::after { background: radial-gradient(circle calc(var(--orb) * 0.55) at 32% 30%, rgba(255,255,255,0.55), rgba(255,255,255,0)); }
 @keyframes unread-turn { to { rotate: 360deg; } }
-@media (prefers-reduced-motion: reduce) { .unread-mark, .agent-dot.pulse { animation: none; } }
+@keyframes unread-in { from { scale: 0.2; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .unread-mark, .unread-mark::before, .agent-dot.pulse { animation: none; } }
 
 /* ── dialogs ── */
 .sb-alert { padding: 20px 16px 16px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; }

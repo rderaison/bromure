@@ -35,9 +35,15 @@ struct IOSReaderTranscriptPinTests {
     @Test("The fat client's locator, the iOS reader, its presence poll and room cells all pass the pins")
     func iosPassesPins() throws {
         let tasks = try Self.src("Sources/AgentCoding/CodingTasks.swift")
-        let iosShim = try #require(tasks.range(of: "#else"))
+        let iosShim = try #require(tasks.range(of: "/// iOS shim: the coding-board engine runs on the HOST"))
         let shim = tasks[iosShim.upperBound...]
-        #expect(shim.components(separatedBy: "AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,\n                                                   pinnedWindow: pinnedWindow, pin: pin)").count == 3)
+        // The iOS shim builds no transcript command of its own: it uses the
+        // shared builders, both of which locate through the pin.
+        #expect(!shim.contains("static func transcriptChunkCommand("))
+        #expect(!shim.contains("static func planTranscriptCommand("))
+        let shared = try Self.src("Sources/AgentCoding/CodingTaskCommands.swift")
+        #expect(shared.components(separatedBy: "transcriptLocatePrefix(path: path, since: since, agent: agent,\n                                         pinnedWindow: pinnedWindow, pin: pin)").count == 3)
+        #expect(shared.contains("AgentSessionLocator.locatePrefix(path: path, since: since, agent: agent,\n                                         pinnedWindow: pinnedWindow, pin: pin)"))
         let ws = try Self.src("ios/BromureRemote/Sources/BromureRemote/WorkspaceScreen.swift")
         #expect(ws.contains("controller.sessionStore.chatTranscriptPin(for: s, profileID: profileID)"))
         #expect(ws.contains("pin: transcriptPin(for: win),"))

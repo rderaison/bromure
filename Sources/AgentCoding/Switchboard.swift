@@ -557,7 +557,8 @@ final class SwitchboardEngine {
                       delivered: @escaping @MainActor () -> Void = {},
                       failed: @escaping @MainActor (String) -> Void = { _ in }) -> UUID? {
         guard let sid = ensureSwitchboard(preferred: preferredWorkspace, room: room) else { return nil }
-        let folder = "finding-\(findingID.uuidString.prefix(8).lowercased())"
+        // The whole id: two findings sharing a prefix shared finding.md.
+        let folder = "finding-\(findingID.uuidString.lowercased())"
         let safeRepo = String(repo.filter { $0.isLetter || $0.isNumber || "._-/".contains($0) }.prefix(100))
         let sev = RepoFinding.Severity(rawValue: severity)?.rawValue ?? "medium"
         func line(_ file: String) -> String {
@@ -801,10 +802,8 @@ final class SwitchboardEngine {
 
     // MARK: Acting on sessions
 
-    enum ActError: LocalizedError {
-        case refused(String)
-        var errorDescription: String? { if case .refused(let s) = self { return s }; return nil }
-    }
+    /// A refusal to act on a session (SessionScreenOps shares it).
+    typealias ActError = SessionActError
 
     /// Who acts on a session: the Switchboard (its events then say what
     /// came of it), or the user from the decisions inbox (it doesn't wake
@@ -812,6 +811,16 @@ final class SwitchboardEngine {
     enum Relay: Equatable {
         case switchboard, inbox
         var folder: String { self == .switchboard ? "switchboard" : "reply" }
+    }
+
+    /// A long message's own folder in the machine's inbox. One per send: a
+    /// folder by the second was shared by two sessions of one workspace
+    /// answered in the same second, the second message overwriting the
+    /// first's file -- the first agent then read and acted on the other's
+    /// (Finding CWE-362, "Concurrent long inbox replies overwrite each other
+    /// in the same workspace").
+    nonisolated static func messageFolder(_ via: Relay) -> String {
+        "\(via.folder)-\(UUID().uuidString.lowercased())"
     }
 
     /// What became of a `send`.
@@ -948,7 +957,7 @@ final class SwitchboardEngine {
     @discardableResult
     func send(_ s: AgentSession, _ text: String,
               settle: TimeInterval = SwitchboardEngine.sendSettle,
-              via: Relay = .switchboard) async throws -> SendOutcome {
+              via: Relay = .switchboard, follow: Bool = false) async throws -> SendOutcome {
         guard let delegate else { throw ActError.refused("No host.") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ActError.refused("Nothing to send.") }
@@ -956,7 +965,7 @@ final class SwitchboardEngine {
         var line = trimmed
         if trimmed.contains("\n") || trimmed.count > 400 {
             let b64 = Data(trimmed.utf8).base64EncodedString()
-            let file = try await writeToInbox(s, folder: "\(via.folder)-\(Int(Date().timeIntervalSince1970))",
+            let file = try await writeToInbox(s, folder: Self.messageFolder(via),
                                               name: "message.md", base64: b64)
             line = via == .switchboard
                 ? "A message from the user (relayed by the Switchboard) is in \(file) — read it and act on it."
@@ -980,21 +989,20 @@ final class SwitchboardEngine {
                 return try await self.exec(s, cmd, timeout: 20)
             }, type: { [weak delegate] t, text in
                 await delegate?.typeOnMachine(profileID: s.profileID, target: t, text: text) ?? .unsupported
-            }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line) }
-            switch await Self.result(of: typing, within: settle) {
-            case .typed?:
-                return .typed
-            case .refused(let why)?:
-                throw ActError.refused(Self.refusalText(why, label(s)))
-            case .menuOpen?, .draftInBox?, nil:
-                Task { [weak self] in
-                    let final = await typing.value
-                    guard let self, final != .typed else { return }
-                    self.append(.sendFailed, s, "A message for \(self.label(s)) was never typed: \(Self.typeFailureText(final))",
-                                notable: true)
-                }
-                return .queued
+            }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line,
+               lane: PaneTypingLanes.key(profileID: s.profileID,
+                                         target: AgentSessionEngine.paneTarget(s) ?? .index(w))) }
+            // `follow`: to its end (the inbox's reply, whose draft goes
+            // only once it's in).
+            let r = follow ? await typing.value : await Self.result(of: typing, within: settle)
+            if let done = try Self.settled(r, label(s)) { return done }
+            Task { [weak self] in
+                let final = await typing.value
+                guard let self, final != .typed else { return }
+                self.append(.sendFailed, s, "A message for \(self.label(s)) was never typed: \(Self.typeFailureText(final))",
+                            notable: true)
             }
+            return .queued
         } else {
             resume(s, message: line)
             return .resumed
@@ -1040,6 +1048,20 @@ final class SwitchboardEngine {
         }
     }
 
+    /// A typing's result, once it's known: typed, or an error saying why
+    /// nothing went in. nil: still going (queued for a busy prompt). A
+    /// typing that already gave up (a menu or someone's text stayed) is not
+    /// "queued" -- nothing is still trying (Finding CWE-252, "Local inbox
+    /// clears replies that were never typed").
+    nonisolated static func settled(_ r: CodingTaskEngine.TypeResult?, _ label: String) throws -> SendOutcome? {
+        switch r {
+        case nil: return nil
+        case .typed?: return .typed
+        case .refused(let why)?: throw ActError.refused(refusalText(why, label))
+        case let r?: throw ActError.refused("The message for \(label) was never typed: \(typeFailureText(r)).")
+        }
+    }
+
     nonisolated static func typeFailureText(_ r: CodingTaskEngine.TypeResult) -> String {
         switch r {
         case .typed: return "typed"
@@ -1061,8 +1083,10 @@ final class SwitchboardEngine {
             throw ActError.refused("Keys must be 1–12 of: " + Self.allowedKeys.sorted().joined(separator: " "))
         }
         if via == .switchboard { markTouched(s.id) }
-        try await SessionScreenOps.press(s, keys, target: AgentSessionEngine.paneTarget(s) ?? .index(w)) {
-            try await self.exec(s, $0, timeout: $1)
+        try await AnswerHolds.holding(s.id) {
+            try await SessionScreenOps.press(s, keys, target: AgentSessionEngine.paneTarget(s) ?? .index(w)) {
+                try await self.exec(s, $0, timeout: $1)
+            }
         }
     }
 
@@ -1109,98 +1133,5 @@ final class SwitchboardEngine {
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
-    }
-}
-
-/// A session's transcript parsed off the main thread, and not parsed again
-/// while its bytes end the same. A long Grok or Claude session is tens of
-/// MB of JSON: parsed on the main thread, the inbox's read-ahead froze the
-/// app for seconds, every time it looked again.
-@MainActor
-final class ParsedTranscriptMemo {
-    private var memo: [UUID: (key: Int, items: [TranscriptItem])] = [:]
-    /// The inbox reads at most 8 ahead; a few more are what the user opens.
-    private let limit: Int
-    /// How many parses ran (tests).
-    private(set) var parses = 0
-
-    init(limit: Int = 12) { self.limit = limit }
-
-    func items(_ id: UUID, _ data: Data, agent: String?) async -> [TranscriptItem] {
-        let key = Self.key(data)
-        if let m = memo[id], m.key == key { return m.items }
-        parses += 1
-        let items = await Task.detached(priority: .utility) {
-            AgentTranscript.parse(data, agent: agent)
-        }.value
-        if memo[id] == nil, memo.count >= limit { memo.removeAll() }
-        memo[id] = (key, items)
-        return items
-    }
-
-    /// Its size and its last 4 KB: a transcript grows at its end, and a
-    /// rewrite (a compaction, a clear) changes its size.
-    nonisolated static func key(_ data: Data) -> Int {
-        var h = Hasher()
-        h.combine(data.count)
-        data.suffix(4096).withUnsafeBytes { h.combine(bytes: $0) }
-        return h.finalize()
-    }
-}
-
-/// A session's screen, read and answered with a command run where its
-/// agent runs: the local engine's exec, or a rich client's guest exec on
-/// its server — the same guarded tmux either way.
-enum SessionScreenOps {
-    typealias Exec = (_ command: String, _ timeout: Int) async throws -> String
-
-    /// The last lines on its screen (nil: no live tab, or unreadable).
-    static func screen(_ s: AgentSession, lines: Int = 40, exec: Exec) async -> String? {
-        guard let w = s.windowIndex, !s.hasEnded else { return nil }
-        let out = try? await exec(
-            // awk drops the blank rows under the last line of output.
-            "tmux capture-pane -p -J -t bromure:\(w) 2>/dev/null "
-                + "| awk 'NF{n=NR} {l[NR]=$0} END{for(i=1;i<=n;i++)print l[i]}' | tail -n \(lines)",
-            10)
-        return out?.trimmingCharacters(in: .newlines)
-    }
-
-    /// Press `keys` (1–12 named keys) in its own window — resolved once to
-    /// its id and checked to still be its agent's, never whatever took its
-    /// index.
-    static func press(_ s: AgentSession, _ keys: [String], target: PaneTarget, exec: Exec) async throws {
-        guard s.windowIndex != nil, !s.hasEnded else {
-            throw SwitchboardEngine.ActError.refused("That session has no live tab to type into.")
-        }
-        guard !keys.isEmpty, keys.count <= 12, keys.allSatisfy(SwitchboardKeys.allowed.contains) else {
-            throw SwitchboardEngine.ActError.refused("Keys must be 1–12 of: " + SwitchboardKeys.allowed.sorted().joined(separator: " "))
-        }
-        let cmd = PaneTypeGuard.prelude(target) + "if _bg; then "
-            + keys.map { "tmux send-keys -t \"$_bt\" \($0)" }.joined(separator: " && sleep 0.15 && ")
-            + "; fi"
-        let out = try await exec(cmd, 15)
-        if PaneTypeGuard.refusal(in: out) != nil {
-            throw SwitchboardEngine.ActError.refused("That session's tab no longer shows its agent — nothing was pressed.")
-        }
-    }
-
-    /// Answer the AskUserQuestion picker on its screen — only while it's
-    /// there: keys sent after it closed land in the agent's input and
-    /// interrupt it, which reads as declining.
-    static func answerQuestions(_ s: AgentSession, keys: [String], target: PaneTarget?, exec: Exec) async throws {
-        guard let w = s.windowIndex, !s.hasEnded else {
-            throw SwitchboardEngine.ActError.refused(NSLocalizedString("That session has no live tab to answer in.", comment: "inbox error"))
-        }
-        guard !keys.isEmpty, keys.count <= 64, keys.allSatisfy(SwitchboardKeys.allowed.contains) else {
-            throw SwitchboardEngine.ActError.refused("Not an answer.")
-        }
-        let shown = try? await exec(CodingTaskEngine.pickerVisibleCommand(tabIndex: w) + " && echo BROMURE_PICKER", 8)
-        guard shown?.contains("BROMURE_PICKER") == true else {
-            throw SwitchboardEngine.ActError.refused(NSLocalizedString("The question isn't on the agent's screen anymore.", comment: "inbox error"))
-        }
-        let out = try await exec(PaneTypeGuard.answerKeysCommand(target: target ?? .index(w), keys: keys), 60)
-        if PaneTypeGuard.refusal(in: out) != nil {
-            throw SwitchboardEngine.ActError.refused(NSLocalizedString("That session's tab no longer shows its agent — nothing was answered.", comment: "inbox error"))
-        }
     }
 }

@@ -232,10 +232,12 @@ export class RemoteHost {
   /** One control request. Resolves with the parsed JSON; rejects on a
    *  transport failure or (unless `allowError`) a non-2xx status. */
   async request<T = any>(method: string, path: string, body?: unknown,
-                         opts: Omit<RequestOptions, 'body'> & { allowError?: boolean } = {}): Promise<T> {
+                         opts: Omit<RequestOptions, 'body'> & { allowError?: boolean; statusInto?: { status?: number } } = {}): Promise<T> {
     const conn = await this.ensureConnection();
     const t0 = performance.now();
-    const r = await controlRequest(conn, method, path, { ...opts, body });
+    const { statusInto, ...ropts } = opts;
+    const r = await controlRequest(conn, method, path, { ...ropts, body });
+    if (statusInto) statusInto.status = r.status;
     if (method === 'GET' && (path === '/state' || path === '/health')) {
       const ms = performance.now() - t0;
       this.rttMs = this.rttMs ? this.rttMs * 0.8 + ms * 0.2 : ms;

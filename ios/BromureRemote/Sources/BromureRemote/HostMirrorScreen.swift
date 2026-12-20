@@ -41,7 +41,7 @@ struct HostMirrorScreen: View {
     /// fold focus -- an inline NavigationLink left the focus on whatever was
     /// opened before, and an unfold lost the screen.
     @State private var openBoard: PhoneBoard?
-    enum PhoneBoard: Hashable { case coding, automations, grid }
+    enum PhoneBoard: Hashable { case inbox, coding, automations, grid }
     /// The room a new session is being started in (nil = none).
     @State private var newSessionRoom: UUID?
     @State private var newSession = false
@@ -82,6 +82,7 @@ struct HostMirrorScreen: View {
         case .session(let id): openSessionID = id
         case .room(let id): openRoomID = id
         case .workspace(let pid): deepWorkspace = WorkspaceDeepLink(profileID: pid, window: nil)
+        case .inbox: openBoard = .inbox
         case .coding: openBoard = .coding
         case .automations: openBoard = .automations
         case .grid: openBoard = .grid
@@ -123,7 +124,7 @@ struct HostMirrorScreen: View {
     /// `BROMURE_DEBUG_OPEN_SESSION=<id>` pushes that session once the mirror
     /// reports it; `BROMURE_DEBUG_OPEN_ROOM=<id>` a room;
     /// `BROMURE_DEBUG_NEW_SESSION=1` presents the composer;
-    /// `BROMURE_DEBUG_OPEN_BOARD=coding|automations` opens that board.
+    /// `BROMURE_DEBUG_OPEN_BOARD=coding|automations|inbox` opens that board.
     private func debugRoute() {
         guard !didDebugRoute, controller.supportsSessions else { return }
         let env = ProcessInfo.processInfo.environment
@@ -140,7 +141,7 @@ struct HostMirrorScreen: View {
             newSession = true
         } else if let board = env["BROMURE_DEBUG_OPEN_BOARD"] {
             didDebugRoute = true
-            openBoard = board == "automations" ? .automations : .coding
+            openBoard = board == "automations" ? .automations : board == "inbox" ? .inbox : .coding
         }
     }
     #endif
@@ -152,7 +153,11 @@ struct HostMirrorScreen: View {
 
                 // Sessions-first, as on the desktop: New session, then the
                 // boards, then the sessions — the machines below them.
-                if controller.supportsSessions { newSessionButton }
+                if controller.supportsSessions {
+                    newSessionButton
+                    Button { openBoard = .inbox } label: { MobileInboxCard(controller: controller) }
+                        .buttonStyle(.plain)
+                }
 
                 boardsRow
 
@@ -188,6 +193,19 @@ struct HostMirrorScreen: View {
             // when the mirror is finally popped.
             controller.start()
             AppBadge.set(waitingAgents.count)
+            // The inbox's "Open session" and a task's message: off the
+            // inbox, onto the session or the board (Back comes home).
+            let inbox = MobileInbox.of(controller)
+            // Pop, then push on the next turn: one stack change at a time,
+            // or the push can be dropped.
+            // The bindings alone, not self -- this view and its controller,
+            // kept by the inbox (Finding CWE-401).
+            let board = $openBoard, session = $openSessionID
+            inbox.openSession = { id in
+                board.wrappedValue = nil
+                DispatchQueue.main.async { session.wrappedValue = id }
+            }
+            inbox.openTasks = { board.wrappedValue = .coding }
             restoreFocus()
             tryDeepLink()
         }
@@ -214,6 +232,7 @@ struct HostMirrorScreen: View {
         }
         .onChange(of: openBoard) { _, board in
             switch board {
+            case .inbox: publishFocus(.inbox)
             case .coding: publishFocus(.coding)
             case .automations: publishFocus(.automations)
             case .grid: publishFocus(.grid)
@@ -236,6 +255,7 @@ struct HostMirrorScreen: View {
         }
         .navigationDestination(item: $openBoard) { board in
             switch board {
+            case .inbox: MobileInboxScreen(controller: controller)
             case .coding: CodingBoardScreen(controller: controller)
             case .automations: AutomationsBoardScreen(controller: controller)
             case .grid: GridScreen(controller: controller)
@@ -717,6 +737,8 @@ struct CodingBoardScreen: View {
                 destroy: { controller.taskCommand($0, "destroy") },
                 resume: { controller.taskCommand($0, "resume") },
                 openTranscript: { openedTask = TranscriptTarget(id: $0) },
+                // Cancel… on an assigned card: from the run it confirmed.
+                recall: { controller.taskCommand($0, "recall", body: $1.map { ["run": $0] }) },
                 retryLanding: { controller.taskCommand($0, "retry-landing") }),
             sessionStore: controller.sessionStore)
         // Title, icon and "New Task" come from the board itself, straight into

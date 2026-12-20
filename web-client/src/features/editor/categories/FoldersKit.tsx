@@ -21,9 +21,47 @@ export function MacCheck({ checked, onChange, disabled, children, help, classNam
   );
 }
 
-/** Label(title, systemImage:) — glyph + title. */
+/** Label(title, systemImage:) — glyph + title, at .subheadline.weight(.semibold).
+ *  The glyphs the Browser pane uses are drawn to SF's measured ink (box,
+ *  offset in the 16pt checkbox row) and the title starts where the Mac's
+ *  does: a Label's icon column is as wide as the symbol's own advance. */
+const LABEL_GLYPHS: Record<string, { adv: number; x: number; y: number; w: number; h: number; d: React.ReactNode }> = {
+  globe: { adv: 21, x: 0, y: 3, w: 11, h: 11, d: (
+    <g fill="none" stroke="currentColor" strokeWidth="1.1">
+      <circle cx="5.5" cy="5.5" r="4.95" /><ellipse cx="5.5" cy="5.5" rx="2.2" ry="4.95" />
+      <path d="M5.5.6v9.8M.6 5.5h9.8M1.4 3.1h8.2M1.4 7.9h8.2" />
+    </g>) },
+  'person.badge.key.fill': { adv: 19, x: 0, y: 3, w: 12, h: 11, d: (
+    <g fill="currentColor">
+      <circle cx="4.6" cy="2.6" r="2.4" />
+      <path d="M0 10.2c0-2.6 2-4.2 4.6-4.2 1.4 0 2.6.4 3.5 1.2V11H.8c-.5 0-.8-.3-.8-.8z" />
+      <circle cx="10.2" cy="6.3" r="1.8" /><rect x="9.55" y="7.4" width="1.3" height="3.6" rx=".4" />
+    </g>) },
+  'arrow.up.doc.fill': { adv: 19, x: 0, y: 2, w: 10, h: 12, d: (
+    <g><path fill="currentColor" d="M1.6 0h4.3L10 4.1v6.3c0 .9-.7 1.6-1.6 1.6H1.6C.7 12 0 11.3 0 10.4V1.6C0 .7.7 0 1.6 0z" />
+      <path fill="var(--ed-window-bg, #fff)" opacity=".45" d="M5.6.4v3.1c0 .5.4.9.9.9h3.1z" />
+      <path fill="none" stroke="var(--ed-window-bg, #fff)" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" d="M5 10V6.4M3.4 7.9 5 6.3l1.6 1.6" /></g>) },
+  'arrow.down.doc.fill': { adv: 19, x: 0, y: 2, w: 10, h: 12, d: (
+    <g><path fill="currentColor" d="M1.6 0h4.3L10 4.1v6.3c0 .9-.7 1.6-1.6 1.6H1.6C.7 12 0 11.3 0 10.4V1.6C0 .7.7 0 1.6 0z" />
+      <path fill="var(--ed-window-bg, #fff)" opacity=".45" d="M5.6.4v3.1c0 .5.4.9.9.9h3.1z" />
+      <path fill="none" stroke="var(--ed-window-bg, #fff)" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" d="M5 6.2v3.6M3.4 8.3 5 9.9l1.6-1.6" /></g>) },
+  'video.fill': { adv: 24, x: 1, y: 4, w: 14, h: 9, d: (
+    <g fill="currentColor"><rect width="9.6" height="9" rx="2" /><path d="M10.6 3.3 13.2.9c.3-.3.8-.1.8.3v6.6c0 .4-.5.6-.8.3l-2.6-2.4z" /></g>) },
+  'mic.fill': { adv: 20, x: 1, y: 2, w: 9, h: 12, d: (
+    <g><rect x="2.6" y="0" width="3.8" height="8" rx="1.9" fill="currentColor" />
+      <path fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" d="M.7 5.3c0 2.2 1.7 3.9 3.8 3.9s3.8-1.7 3.8-3.9M4.5 9.2v2.3M2.4 11.45h4.2" /></g>) },
+};
 export function SymLabel({ symbol, children, className }: { symbol: string; children: React.ReactNode; className?: string }) {
-  return <span className={cx('edm-symlabel', className)}><SF name={symbol} size={14} weight={500} /><span>{children}</span></span>;
+  const g = LABEL_GLYPHS[symbol];
+  if (!g) return <span className={cx('edm-symlabel', className)}><SF name={symbol} size={14} weight={500} /><span>{children}</span></span>;
+  return (
+    <span className={cx('edm-symlabel drawn', className)}>
+      <span className="edm-symlabel-icon" style={{ width: g.adv }}>
+        <svg width={g.w} height={g.h} viewBox={`0 0 ${g.w} ${g.h}`} style={{ left: g.x, top: g.y }} aria-hidden>{g.d}</svg>
+      </span>
+      <span>{children}</span>
+    </span>
+  );
 }
 
 /** A list row on `platformTextBackground`, 8pt padding, radius 6. */
@@ -58,16 +96,16 @@ export function Stepper({ value, onChange, min, max, step = 1, disabled }: {
             if (e.key === 'ArrowDown') { e.preventDefault(); onChange(clamp(value - step)); }
           }}>
       <button tabIndex={-1} disabled={disabled || value >= max} onClick={() => onChange(clamp(value + step))} aria-label="Increment">
-        <svg viewBox="0 0 12 8" width="12" height="8"><path d="M1.5 6.2 6 1.8l4.5 4.4" /></svg>
+        <svg viewBox="0 0 20 13" width="20" height="13"><path d="M4.5 8.9 10 3.7l5.5 5.2" /></svg>
       </button>
       <button tabIndex={-1} disabled={disabled || value <= min} onClick={() => onChange(clamp(value - step))} aria-label="Decrement">
-        <svg viewBox="0 0 12 8" width="12" height="8"><path d="M1.5 1.8 6 6.2l4.5-4.4" /></svg>
+        <svg viewBox="0 0 20 13" width="20" height="13"><path d="M4.5 4.1 10 9.3l5.5-5.2" /></svg>
       </button>
     </span>
   );
 }
 
-/** Slider(value:in:) — the macOS 26 track + round knob. */
+/** Slider(value:in:) — the macOS 26 track and its 20×16 capsule knob. */
 export function Slider({ value, onChange, min, max, step = 0.01, style }: {
   value: number; onChange: (v: number) => void; min: number; max: number; step?: number; style?: React.CSSProperties;
 }) {

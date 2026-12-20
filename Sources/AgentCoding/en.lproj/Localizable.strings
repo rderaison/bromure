@@ -4639,3 +4639,17 @@
 "Interrupted — taken back from %@" = "Interrupted — taken back from %@";
 "Assign it to someone else, or start it" = "Assign it to someone else, or start it";
 "The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "The task isn't assigned to a session or a room: use Stop & Return to Backlog.";
+"The task was handed to someone else since you confirmed: look at its card again before cancelling it." = "The task was handed to someone else since you confirmed: look at its card again before cancelling it.";
+
+/* question batch, inbox: a question answered in words */
+"Type something else…" = "Type something else…";
+
+/* Shared folders: read-only */
+"%@ (read-only)" = "%@ (read-only)";
+"The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start.";
+
+/* picker answer too long */
+"An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again." = "An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again.";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "Your answer didn't reach %@. Choose again.";

@@ -11,6 +11,7 @@ import { useRemote } from '../../app/store';
 import { useHostCtx, usePersisted } from '../../app/hostContext';
 import { useWindows } from '../../app/windows';
 import { SF } from '../../ui/icons';
+import { PlusGlyph, PlayFillGlyph, ChevronDownGlyph } from './glyphs';
 import { Button, Checkbox, PopUp, Segmented, Sheet, Switch, TextField, cx, useMenu, type MenuItem } from '../../ui/kit';
 import {
   type Automation, type Run, type Kind, automationsOf, runsOf, classify, liveRunTab, outcomeGlyph, outcomeTint, scheduleSummary, moment,
@@ -27,20 +28,26 @@ import { CodeReviewOverview, CodeReviewFindings, useFindingActions, SEVERITIES, 
 import './boards.css';
 
 export type HubTab = 'automations' | 'runs' | 'security';
-type SecTab = 'overview' | 'findings' | 'repositories';
+export type SecTab = 'overview' | 'findings' | 'repositories';
 
-export function AutomationHubView({ host, initialTab }: { host: RemoteHost; initialTab?: HubTab }) {
+export function AutomationHubView({ host, initialTab, initialSecTab, initialQuery, initialChecked }: {
+  host: RemoteHost; initialTab?: HubTab;
+  /** For the offscreen shots (`?shot=hub-…`): where the Code Review tab opens. */
+  initialSecTab?: SecTab; initialQuery?: Partial<FindingsQuery>; initialChecked?: string[];
+}) {
   useTick();
   const st = useRemote(host, s => s) as RemoteState | undefined;
   const wm = useWindows();
   const [tab, setTab] = usePersisted<HubTab>('bromure.automations.tab', initialTab ?? 'runs');
-  const [secTab, setSecTab] = useState<SecTab>('overview');
+  const [secTab, setSecTab] = useState<SecTab>(initialSecTab ?? 'overview');
   const [flash, setFlash] = useState<{ text: string; error?: boolean } | null>(null);
   const [chooser, setChooser] = useState(false);
   const [watchEdit, setWatchEdit] = useState<{ draft: any; isNew: boolean } | null>(null);
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const [pipelineRepo, setPipelineRepo] = useState<string | null>(null);
-  const [fq, setFq] = useState<FindingsQuery>({ status: 'open', severity: '', search: '', selected: null });
+  const [fq, setFq] = useState<FindingsQuery>({ status: 'open', severity: '', search: '', selected: null, ...initialQuery });
+  // Findings ticked in the Findings table, for the bulk bar.
+  const [checkedFindings, setCheckedFindings] = useState<Set<string>>(() => new Set(initialChecked ?? []));
   const setQ = (p: Partial<FindingsQuery>) => setFq(q => ({ ...q, ...p }));
   useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab]); // eslint-disable-line
   useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 8000); return () => clearTimeout(t); }, [flash]);
@@ -103,7 +110,7 @@ export function AutomationHubView({ host, initialTab }: { host: RemoteHost; init
               <Segmented value={secTab} onChange={setSecTab} options={[{ value: 'overview', label: 'Overview' }, { value: 'findings', label: 'Findings' }, { value: 'repositories', label: 'Repositories' }]} />
               <span className="spacer" />
               <ScanNowButton watches={watches} onScan={actions.scanNow} />
-              <Button size="small" icon="plus" onClick={newWatch}>Watch a Repository…</Button>
+              <button className="bx-ah-sbtn bordered" onClick={newWatch}><PlusGlyph size={8.6} weight={1.3} />Watch a Repository…</button>
             </div>
           )}
         </div>
@@ -125,7 +132,8 @@ export function AutomationHubView({ host, initialTab }: { host: RemoteHost; init
                                                        showFindings={showFindings} showRepositories={() => setSecTab('repositories')} showRuns={() => setTab('runs')}
                                                        openRun={actions.openRun} acknowledge={actions.acknowledge} runAnyway={actions.runAnyway} />
           : secTab === 'findings' ? <CodeReviewFindings st={st} fa={fa} q={fq} setQ={setQ} repoFilter={repoFilter} setRepoFilter={setRepoFilter}
-                                                       onOpenTask={id => openTaskReview(wm, host, id)} openRun={actions.openRun} />
+                                                       onOpenTask={id => openTaskReview(wm, host, id)} openRun={actions.openRun}
+                                                       checked={checkedFindings} setChecked={setCheckedFindings} />
           : <Repositories st={st} watches={watches} actions={actions} onNew={newWatch} />}
       </div>
       {chooser && (
@@ -176,9 +184,11 @@ function HubTabBar<T extends string>({ value, onChange, tabs }: { value: T; onCh
 
 function ScanNowButton({ watches, onScan }: { watches: any[]; onScan: (w: any) => void }) {
   const openMenu = useMenu();
-  if (watches.length === 1) return <Button size="small" icon="play.fill" onClick={() => onScan(watches[0])}
-    title={watches[0].scheduledScope === 'newCommits' ? `Review the new commits on ${watches[0].repo} now` : `Run a full scan of ${watches[0].repo} now`}>Scan Now</Button>;
-  return <Button size="small" icon="play.fill" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), watches.map(w => ({ label: w.repo, action: () => onScan(w) })))}>Scan Now</Button>;
+  // One watch: a small button. More: a Menu, its indicator on the right.
+  if (watches.length === 1) return <button className="bx-ah-sbtn bordered" onClick={() => onScan(watches[0])}
+    title={watches[0].scheduledScope === 'newCommits' ? `Review the new commits on ${watches[0].repo} now` : `Run a full scan of ${watches[0].repo} now`}><PlayFillGlyph />Scan Now</button>;
+  return <button className="bx-ah-sbtn pulldown" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), watches.map(w => ({ label: w.repo, action: () => onScan(w) })))}>
+    <PlayFillGlyph /><span className="bx-ah-sbtn-label">Scan Now</span><ChevronDownGlyph size={6} weight={1.4} /></button>;
 }
 
 // ── Runs board ────────────────────────────────────────────────────────────
@@ -245,7 +255,7 @@ function RunsBoard({ st, actions, onNew }: { st: RemoteState; actions: Actions; 
                     {running > 0 && <span className="bx-ah-running" title="Runs in progress">{running}</span>}
                   </div>
                   <div className="bd-state truncate">{scheduleSummary(a, tz)}</div>
-                  <div className="bd-hrow" style={{ gap: 4 }}>
+                  <div className="bd-hrow bx-ah-nextrow" style={{ gap: 4 }}>
                     {!a.enabled ? <span className="bx-ah-paused">Paused</span>
                       : next ? <><SF name="clock" size={9} color="var(--label-tertiary)" /><span className="bd-date truncate">next {moment(next, tz)}</span></> : null}
                     <span className="spacer" />

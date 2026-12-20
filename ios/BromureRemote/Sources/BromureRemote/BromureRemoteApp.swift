@@ -91,6 +91,11 @@ struct RootView: View {
     /// dummy host at launch — screenshot/smoke the ProfileEditorView port
     /// without a live server (the "new" flavour never dials until Save).
     @State private var debugEditorController: RemoteHostController?
+    #if DEBUG
+    /// BROMURE_DEBUG_INBOX_DEMO: made once (a body pass mustn't remake it).
+    @State private var debugInbox: DecisionInboxModel? =
+        ProcessInfo.processInfo.environment["BROMURE_DEBUG_INBOX_DEMO"].map { DecisionInboxPreview.model($0) }
+    #endif
     #endif
     /// A notification tap's target window, opened once its server connects.
     @State private var pendingWorkspace: WorkspaceDeepLink?
@@ -122,7 +127,17 @@ struct RootView: View {
 
     var body: some View {
         Group {
+            #if DEBUG
+            // Screenshots: the inbox over the desktop's demo fixture (the
+            // `__shot-ui inbox*` names), no server.
+            if let demo = debugInbox {
+                NavigationStack { MobileInboxScreen(model: demo) }
+            } else {
+                mainUI
+            }
+            #else
             mainUI
+            #endif
         }
         .onAppear {
             directory.refreshAccount()
@@ -747,8 +762,8 @@ final class HostControllerStore {
             return
         }
         claims[hostID] = nil
-        if leftWhileClaimed.remove(hostID) != nil {
-            map.removeValue(forKey: hostID)?.stop()
+        if leftWhileClaimed.remove(hostID) != nil, let c = map.removeValue(forKey: hostID) {
+            retire(c)
         }
     }
 
@@ -757,7 +772,13 @@ final class HostControllerStore {
             leftWhileClaimed.insert(host.id)
             return
         }
-        map.removeValue(forKey: host.id)?.stop()
+        if let c = map.removeValue(forKey: host.id) { retire(c) }
+    }
+
+    /// A controller done with: stopped, its inbox with it.
+    private func retire(_ c: RemoteHostController) {
+        c.stop()
+        MobileInbox.retire(c)
     }
 }
 

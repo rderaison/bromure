@@ -1619,18 +1619,23 @@ struct SessionRestView: View {
             if case .loading = load { load = .unavailable }
             return
         }
-        let liveData = Data(raw.utf8)
-        let data: Data
-        if let cached, !cached.isEmpty {
-            guard let merged = SessionTranscriptCache.merge(history: cached, incoming: liveData, mode: .overlapOnly),
-                  merged.count != cached.count else { return }
-            data = merged
-        } else {
-            data = liveData
-        }
-        let items = await Task.detached(priority: .userInitiated) {
-            GuestSharePaths.rewrite(AgentTranscript.parse(data, agent: agent), names: names)
+        // The merge splits and re-reads the whole copy (seconds for a long
+        // conversation): off the main thread with the parse, or the window
+        // froze each time a resting session came on stage.
+        let parsed = await Task.detached(priority: .userInitiated) { () -> [TranscriptItem]? in
+            let liveData = Data(raw.utf8)
+            let data: Data
+            if let cached, !cached.isEmpty {
+                guard let merged = SessionTranscriptCache.merge(history: cached, incoming: liveData, mode: .overlapOnly),
+                      merged.count != cached.count else { return nil }
+                data = merged
+            } else {
+                data = liveData
+            }
+            return GuestSharePaths.rewrite(AgentTranscript.parse(data, agent: agent), names: names)
         }.value
+        // Nothing new in the live read: the copy on screen stands.
+        guard let items = parsed else { return }
         if !items.isEmpty, items.count >= loadedCount {
             load = .loaded(items)
             StageTranscriptMemo.put(id, items)

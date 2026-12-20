@@ -8,13 +8,14 @@
 // Port of RemoteHostController.applyPendingPrompts (FatClientController.swift)
 // and RemoteHostWindow.confirmCompromiseRemedy.
 
-import React, { useEffect, useSyncExternalStore } from 'react';
+import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { RemoteHost } from '../../../core/remote/host';
 import { seg } from '../../../core/remote/host';
 import { useOpenListener } from '../../palette/events';
 import { cx } from '../../../ui/kit';
 import { SF } from '../../../ui/icons';
+import { keyOwnedByControl } from '../../../ui/keys';
 import { promptInbox } from './inbox';
 import { PromptCards } from './PromptCards';
 import '../security.css';
@@ -108,8 +109,11 @@ export function PromptsOverlay({ host }: { host: RemoteHost }) {
 /** NSAlert as a sheet: the app icon (badged for a warning), the message in
  *  bold, the informative text, and the buttons right to left. */
 export function AlertSheet({ spec, onChoose, onDismiss }: { spec: AlertSpec; onChoose: (i: number) => void; onDismiss?: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A focused button of this alert answers its own Enter (Block stays Block).
+      if (keyOwnedByControl(e, box.current)) return;
       if (e.key === 'Enter' && !spec.noReturn) { e.preventDefault(); e.stopPropagation(); onChoose(0); }
       else if (e.key === 'Escape') {
         // Escape = the Cancel button (if any), else dismiss.
@@ -124,7 +128,7 @@ export function AlertSheet({ spec, onChoose, onDismiss }: { spec: AlertSpec; onC
   const many = spec.buttons.length > 3;
   return createPortal(
     <div className="sheet-backdrop sec-alert-backdrop">
-      <div className="sheet sec-alert" role="alertdialog" aria-label={spec.title}>
+      <div ref={box} className="sheet sec-alert" role="alertdialog" aria-label={spec.title}>
         <div className="sec-alert-icon">
           <SF name="lock.shield" size={40} color="var(--accent)" />
           {spec.style === 'warning' && <span className="sec-alert-badge"><SF name="exclamationmark.triangle.fill" size={18} color="var(--orange)" /></span>}

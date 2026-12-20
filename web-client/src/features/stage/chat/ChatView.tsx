@@ -4,6 +4,7 @@
 // and the strip of messages that couldn't be typed.
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { resumeWithFiles as resumeFiles } from './resumeFiles';
 import { SF } from '../../../ui/icons';
 import { cx, Spinner } from '../../../ui/kit';
 import { useHostCtx } from '../../../app/hostContext';
@@ -17,13 +18,24 @@ import { appearance } from '../../../app/appearance';
 import {
   TranscriptItemView, ActivityGroupView, TurnChangesView, QuestionBatchCard, ThinkingRow, StreamingCaret, LongMessageBar, TodoListView,
 } from './ItemViews';
+import { roundKey } from '../../inbox/model';
 import { matchCommands, peerCandidates, mentionQuery, matchMentions, completeMention, type SlashCommand } from './slash';
-import { sessionCommand, openSurface } from '../../sidebar/actions';
-import { isArchived } from '../../sidebar/model';
+import { sessionCommand, openSurface, workspaceActions } from '../../sidebar/actions';
+import { isArchived, isQuiet } from '../../sidebar/model';
 import { isMod } from '../../../platform';
 import { ScratchTerminalDrawer } from '../../terminal/ScratchTerminalDrawer';
 import { pastedFiles } from './pasteFiles';
+import { applyMonoTrack } from '../../../ui/monoTrack';
+import { shownQueued, offersEdit, offersDelete, queuedIcon, queuedStatus, type QueuedRow } from './queue';
+import {
+  timeMarkers, firstNewRow, scrubDate, scrubLabel, ChatSeenStore, ChatArrivalTracker, sameSummary, SCRUB_HIDE_MS,
+  type TimeMarker, type UnseenSummary,
+} from './indicators';
+import { TimeMarkerRow, NewDivider, WhileAwayPanel, ScrubLabel, JumpToLatest, UnresponsiveBanner, usePresence, NEW_DIVIDER_ID } from './IndicatorViews';
 import './chat.css';
+
+/** The chat root's ref: code keeps SF Mono's columns. */
+const chatMonoTrack = (el: HTMLElement | null) => applyMonoTrack(el, '--chat-mono-track');
 
 // ── Model hook ──────────────────────────────────────────────────────────
 
@@ -56,6 +68,13 @@ function useChatModel(sessionID: string, mode: 'live' | 'copy'): ChatModel {
 function useTailFollow(dep: unknown) {
   const ref = useRef<HTMLDivElement>(null);
   const sticky = useRef(true);
+  // At the tail, within a slack (a third of a small pane): no "Jump to latest".
+  const [pinned, setPinned] = useState(true);
+  const auto = useRef(false);
+  const judge = (el: HTMLDivElement) => {
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setPinned(el.clientHeight <= 0 || below <= Math.min(160, el.clientHeight / 3));
+  };
   useLayoutEffect(() => {
     const el = ref.current;
     if (el && sticky.current) el.scrollTop = el.scrollHeight;
@@ -63,20 +82,74 @@ function useTailFollow(dep: unknown) {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const onScroll = () => { sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; };
-    const ro = new ResizeObserver(() => { if (sticky.current) el.scrollTop = el.scrollHeight; });
+    const onScroll = () => {
+      // A smooth scroll to the end runs through the slack: it stays following.
+      if (!auto.current) sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      judge(el);
+    };
+    const end = () => { auto.current = false; };
+    const ro = new ResizeObserver(() => { if (sticky.current) el.scrollTop = el.scrollHeight; judge(el); });
     el.addEventListener('scroll', onScroll);
+    el.addEventListener('scrollend', end);
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
-    return () => { el.removeEventListener('scroll', onScroll); ro.disconnect(); };
+    return () => { el.removeEventListener('scroll', onScroll); el.removeEventListener('scrollend', end); ro.disconnect(); };
   }, []);
-  return ref;
+  const toTail = () => {
+    const el = ref.current;
+    if (!el) return;
+    sticky.current = true;
+    auto.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
+  const release = () => { sticky.current = false; };
+  return { ref, sticky, pinned, toTail, release };
+}
+
+const seenStore = new ChatSeenStore();
+/** What was just sent to a quiet session, shown at the end of its
+ *  conversation until the live chat takes over (SessionHome.quietEcho). */
+const quietEcho = new Map<string, string>();
+
+/** The floating day · time label while scrolling back (ScrubLabelState). */
+function useScrubLabel(scroller: React.RefObject<HTMLDivElement | null>, sticky: React.MutableRefObject<boolean>, enabled: boolean) {
+  const [label, setLabel] = useState<string | null>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !enabled) return;
+    let hide: ReturnType<typeof setTimeout> | undefined;
+    let lastTop = el.scrollTop;
+    const on = () => {
+      const moved = Math.abs(el.scrollTop - lastTop) > 0.5;
+      lastTop = el.scrollTop;
+      if (sticky.current) { setLabel(null); return; }
+      if (!moved) return;
+      const top = el.getBoundingClientRect().top;
+      let at: number | undefined, first: number | undefined;
+      for (const r of el.querySelectorAll<HTMLElement>('[data-ts]')) {
+        const box = r.getBoundingClientRect();
+        if (box.bottom < top) { at = +r.dataset.ts!; continue; }
+        const y = box.top - top;
+        if (first == null) first = +r.dataset.ts!;
+        if (y <= 12) at = +r.dataset.ts!; else break;
+      }
+      const d = at ?? first;
+      if (d != null) setLabel(scrubLabel(d));
+      clearTimeout(hide);
+      hide = setTimeout(() => setLabel(null), SCRUB_HIDE_MS);
+    };
+    el.addEventListener('scroll', on);
+    return () => { el.removeEventListener('scroll', on); clearTimeout(hide); };
+  }, [scroller, sticky, enabled]);
+  return label;
 }
 
 // ── Transcript rows ─────────────────────────────────────────────────────
 
-function Rows({ items, working, model, conv, onPick }: {
+function Rows({ items, working, model, conv, onPick, indicators, newSince }: {
   items: TranscriptItem[]; working: boolean; model: ChatModel; conv?: { c: ThreadedConversation; filtered: boolean } | null; onPick?: (id: string) => void;
+  /** The day / pause markers and the "New" divider (the live chat, not a read-back). */
+  indicators?: boolean; newSince?: number | null;
 }) {
   const dark = useSyncExternalStore(appearance.subscribe, appearance.effective) === 'dark';
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -92,6 +165,8 @@ function Rows({ items, working, model, conv, onPick }: {
   const toggle = (id: string) => setExpanded(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   void select; void setViewMode; void lastUser;
   const headers = useMemo(() => conv && !conv.filtered ? threadHeaders(conv.c, layout.rows) : null, [conv, layout]);
+  const markers = useMemo(() => indicators ? timeMarkers(layout.rows) : new Map<string, TimeMarker>(), [indicators, layout]);
+  const newRow = indicators && newSince != null ? firstNewRow(layout.rows, newSince) : undefined;
   const rowView = (r: Row): React.ReactNode => {
     if (r.t === 'activity') return <ActivityGroupView key={r.id} items={r.items} live={r.id === liveRun} />;
     if (r.t === 'changes') return <TurnChangesView key={r.id} changes={r.changes} onOpen={() => openSurface('review', { sessionID: model['sessionID'], files: r.changes.files, since: r.changes.since })} />;
@@ -117,11 +192,20 @@ function Rows({ items, working, model, conv, onPick }: {
       {layout.rows.map(r => {
         const hdr = headers?.get(r.id);
         const threads = hdr && conv ? hdr.map(k => conv.c.threads.find(t => t.id === k)).filter((t): t is SwitchboardThread => !!t) : [];
-        if (!threads.length) return rowView(r);
-        return <React.Fragment key={r.id}><ThreadHeader threads={threads} dark={dark} onPick={onPick} />{rowView(r)}</React.Fragment>;
+        const marker = markers.get(r.id);
+        const isNew = r.id === newRow && newSince != null;
+        if (!threads.length && !marker && !isNew) return rowView(r);
+        return (
+          <React.Fragment key={r.id}>
+            {marker && <TimeMarkerRow marker={marker} />}
+            {isNew && <NewDivider since={newSince!} />}
+            {threads.length > 0 && <ThreadHeader threads={threads} dark={dark} onPick={onPick} />}
+            {rowView(r)}
+          </React.Fragment>
+        );
       })}
       {live.length > 0 && (
-        <QuestionBatchCard key={'q:' + live.map(i => (i.kind as any).q.question).join('\u001f')}
+        <QuestionBatchCard key={'q:' + roundKey(live.map(i => (i.kind as any).q))}
           questions={live.map(i => (i.kind as any).q)} onSubmit={keys => model.answerQuestions(keys)} />
       )}
     </>
@@ -135,7 +219,7 @@ function MessageChrome({ item, copy, children }: { item: TranscriptItem; copy?: 
   const text = copy ?? (k.t === 'userText' || k.t === 'assistantText' ? k.text : '');
   if (!(k.t === 'userText' || k.t === 'assistantText') || (k.t === 'userText' && isHostAside(k.text))) return <>{children}</>;
   return (
-    <div className="chat-msg">
+    <div className="chat-msg" data-ts={scrubDate(item)}>
       {children}
       <div className="chat-msg-tools">
         {item.timestamp != null && <span className="chat-msg-time">{new Date(item.timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>}
@@ -163,7 +247,7 @@ export function ChatComposer({ placeholder, text, setText, onSend, disabled, bus
     const el = ta.current; if (!el) return;
     el.style.height = '0px';
     const line = 13.5 * 1.2 + 3;
-    el.style.height = Math.min(Math.max(24, el.scrollHeight), Math.round(line * 12)) + 'px';
+    el.style.height = Math.min(Math.max(23, el.scrollHeight), Math.round(line * 12)) + 'px';
   }, [text]);
   useEffect(() => {
     if (autofocus && !document.activeElement?.closest('input, textarea, [contenteditable]')) ta.current?.focus();
@@ -250,11 +334,40 @@ function AttachmentChips({ files, onRemove }: { files: File[]; onRemove: (i: num
   );
 }
 
+/** QueuedMessagesStrip: messages waiting for the agent, above the composer. */
+function QueuedStrip({ rows, agent, accent, alwaysEditable, onEdit, onDelete }: {
+  rows: QueuedRow[]; agent: string; accent: string; alwaysEditable: boolean; onEdit: (q: QueuedRow) => void; onDelete: (q: QueuedRow) => void;
+}) {
+  if (!rows.length) return null;
+  return (
+    <div className="chat-queue" style={{ ['--queue-accent' as any]: accent }}>
+      {rows.map(q => {
+        const st = queuedStatus(q, agent);
+        return (
+          <div key={q.id} className="chat-queue-row">
+            <SF name={queuedIcon(q)} size={11} weight={600} color={q.failure ? 'var(--red)' : accent} className="chat-queue-icon" />
+            <div className="chat-queue-words">
+              <span className="chat-queue-text">{q.text}</span>
+              <span className={cx('chat-queue-status', st.tone)}>{st.text}</span>
+            </div>
+            {offersEdit(q, alwaysEditable) && <button className="chat-queue-edit" onClick={() => onEdit(q)}>Edit</button>}
+            {offersDelete(q, alwaysEditable) && (
+              <button className="chat-queue-x" title="Don't send it" onClick={() => onDelete(q)}><SF name="xmark" size={12} weight={600} /></button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** The composer with its palettes, attachments and held-messages strip. */
 const TERM_COMMAND: SlashCommand = { name: 'term', description: "Open a terminal here, in this session's folder", source: 'bromure', tag: 'Bromure' };
 
-function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: ph, restStatus }: {
+function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: ph, restStatus, onSent }: {
   model: ChatModel; session: AgentSession; accent: string; mode: 'live' | 'rest'; onRestSend?: (text: string) => void; placeholder?: string; restStatus?: string | null;
+  /** You said something: the "While you were away" panel has done its job. */
+  onSent?: () => void;
 }) {
   const snap = useSyncExternalStore(model.subscribe, model.get);
   const { host } = useHostCtx();
@@ -281,7 +394,7 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     : [];
   useEffect(() => setHi(0), [palQuery, menQuery]);
   useEffect(() => {
-    const on = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.session === session.id && mode === 'live') setFiles(x => [...x, ...d.files]); };
+    const on = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.session === session.id) setFiles(x => [...x, ...d.files]); };
     window.addEventListener('bromure:chat-drop', on);
     return () => window.removeEventListener('bromure:chat-drop', on);
   }, [session.id, mode]);
@@ -298,10 +411,14 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     if (!c.takesArgument) { send(t); }
   };
   const send = async (raw = text) => {
+    onSent?.();
+    if (mode === 'rest' && files.length) { await resumeWithFiles(raw.trim(), files); return; }
     if (mode === 'rest') {
       const t = raw.trim();
       if (!t) return;
       setText('');
+      // Memory saver's wake: the message shows as sent, the boot stays out of sight.
+      if (isQuiet(session)) { quietEcho.set(session.id, t); window.dispatchEvent(new CustomEvent('bromure:quiet-echo')); }
       onRestSend?.(t);
       return;
     }
@@ -310,6 +427,13 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     setText(''); setFiles([]);
     await model.send(raw, f);
   };
+  // A paused session's composer takes files too: they go with the resume.
+  const [notice, setNotice] = useState<string | null>(null);
+  const [resuming, setResuming] = useState(false);
+  const resumeWithFiles = (words: string, f: File[]) => resumeFiles(words, f, {
+    request: body => host.request<any>('POST', `/agent-sessions/${encodeURIComponent(session.id)}/resume`, body, { timeoutMs: 150_000, allowError: true }),
+    setText, setFiles, setNotice, setResuming, refreshSoon: () => host.refreshSoon(),
+  });
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!rows.length) return false;
     if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => (h + 1) % rows.length); return true; }
@@ -319,6 +443,14 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     return false;
   };
   const live = mode === 'live';
+  // A delivered row leaves the strip after 30 s, checked every 5 s.
+  const [now, setNow] = useState(Date.now());
+  const hasDelivered = snap.held.some(q => q.deliveredAt != null);
+  useEffect(() => {
+    if (!hasDelivered) return;
+    const t = setInterval(() => { setNow(Date.now()); model.reconcileQueued(); }, 5000);
+    return () => clearInterval(t);
+  }, [hasDelivered, model]);
   const placeholder = ph ?? (live ? `Message ${snap.agentName}… (or drop files)` : `Message ${snap.agentName}…`);
   return (
     <>
@@ -335,37 +467,28 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
                                onHide={() => setTermShown(false)} onClose={() => setTermShown(false)} />
       )}
       <div className="chat-divider" />
+      <QueuedStrip rows={shownQueued(snap.held, now)} agent={snap.agentName} accent={accent} alwaysEditable={!live}
+                   onEdit={h => { setText(text ? h.text + '\n\n' + text : h.text); model.dropHeld(h.id); }}
+                   onDelete={h => model.dropHeld(h.id)} />
       <div className="chat-bottom">
         {!live && restStatus && (
           <div className="chat-rest-line"><Spinner size={10} /><span>{restStatus}</span></div>
         )}
-        {!live && !restStatus && (
+        {!live && !restStatus && !isQuiet(session) && (
           <div className="chat-rest-line">
             <SF name={isArchived(session) ? 'archivebox' : 'pause.circle'} size={11} color="var(--label-secondary)" />
             <span>{isArchived(session) ? 'Archived. Your next message brings it back and carries on from here.'
               : 'Paused. Your next message picks it up from here.'}</span>
           </div>
         )}
-        {snap.held.length > 0 && (
-          <div className="chat-held">
-            {snap.held.map(h => (
-              <div key={h.id} className="chat-held-row">
-                <SF name={h.failure ? 'exclamationmark.triangle.fill' : 'clock'} size={11} color={h.failure ? 'var(--orange)' : 'var(--label-secondary)'} />
-                <div className="chat-vstack" style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <span className="chat-held-text">{h.text}</span>
-                  <span className="chat-held-why">{h.failure ?? (h.awaitingAnswer ? 'Waiting — the agent is asking you something. Answer it, then this goes in.' : 'Queued')}</span>
-                </div>
-                <button className="chat-linkbtn" onClick={() => { setText(text ? h.text + '\n\n' + text : h.text); model.dropHeld(h.id); }}>Edit</button>
-                <button className="chat-iconbtn" title="Delete" onClick={() => model.dropHeld(h.id)}><SF name="xmark" size={10} /></button>
-              </div>
-            ))}
-          </div>
+        {notice && (
+          <div className="chat-composer-notice"><SF name="exclamationmark.triangle.fill" size={11} color="var(--orange)" /><span>{notice}</span></div>
         )}
         {files.length > 0 && <AttachmentChips files={files} onRemove={i => setFiles(fs => fs.filter((_, k) => k !== i))} />}
         <ChatComposer placeholder={placeholder} text={text} setText={setText} onSend={() => send()} accent={accent}
-                      autofocus={live} busy={snap.sending} working={live && snap.working} onStop={() => model.interrupt()}
+                      autofocus={live} busy={snap.sending || resuming} disabled={resuming} working={live && snap.working} onStop={() => model.interrupt()}
                       canSendEmpty={files.length > 0} onKey={onKey}
-                      onFiles={live ? fs => setFiles(x => [...x, ...fs]) : undefined} />
+                      onFiles={fs => setFiles(x => [...x, ...fs])} />
       </div>
     </>
   );
@@ -384,30 +507,79 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
   const snap = useSyncExternalStore(model.subscribe, model.get);
   const { host } = useHostCtx();
   const [dropping, setDropping] = useState(false);
-  const scroller = useTailFollow(snap.items.length + ':' + snap.working + ':' + (snap.items[snap.items.length - 1]?.id ?? ''));
+  const tail = useTailFollow(snap.items.length + ':' + snap.working + ':' + (snap.items[snap.items.length - 1]?.id ?? ''));
+  const scroller = tail.ref;
   const composerMode = mode === 'rest' ? 'rest' : 'live';
   const lastIsReply = snap.items[snap.items.length - 1]?.kind.t === 'assistantText';
   const lastIsActivity = snap.items.length > 0 && isActivity(snap.items[snap.items.length - 1]);
   const todo = [...snap.items].reverse().find(i => i.kind.t === 'todo');
   const empty = snap.items.length === 0;
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const on = () => bump(n => n + 1);
+    window.addEventListener('bromure:quiet-echo', on);
+    return () => window.removeEventListener('bromure:quiet-echo', on);
+  }, []);
+  const echo = mode === 'rest' && isQuiet(session) ? quietEcho.get(session.id) : undefined;
   const sb = useSwitchboard(session, snap.items);
   const [threadFilter, setThreadFilter] = useState<string | null>(null);
   const dark = useSyncExternalStore(appearance.subscribe, appearance.effective) === 'dark';
   const shownItems = sb.c ? itemsIn(sb.c, threadFilter) : snap.items;
   const conv = sb.c ? { c: sb.c, filtered: effectiveFilter(sb.c, threadFilter) != null } : null;
+  // What's new on arriving (the panel), and where it begins (the divider,
+  // which stays after the panel is put away). The live chat only.
+  const indicators = mode !== 'rest' && parts !== 'composer';
+  const [whileAway, setWhileAway] = useState<UnseenSummary | null>(null);
+  const [newSince, setNewSince] = useState<number | null>(null);
+  const arrival = useRef<ChatArrivalTracker | null>(null);
+  const pinnedRef = useRef(tail.pinned);
+  pinnedRef.current = tail.pinned;
+  const itemsRef = useRef(snap.items);
+  itemsRef.current = snap.items;
+  const readyRef = useRef(false);
+  readyRef.current = !snap.loading;
+  useEffect(() => {
+    if (!indicators || parts !== 'all') return;
+    const tracker = arrival.current = new ChatArrivalTracker();
+    const tick = () => {
+      const found = tracker.tick(session.id, itemsRef.current, readyRef.current,
+        document.visibilityState === 'visible' && document.hasFocus(), pinnedRef.current, seenStore);
+      if (found) { setNewSince(found.since); setWhileAway(w => sameSummary(w, found) ? w : found); }
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [indicators, parts, session.id]);
+  const scrub = useScrubLabel(scroller, tail.sticky, indicators);
+  const away = usePresence(!!whileAway, 150);
+  const lastAway = useRef<UnseenSummary | null>(null);
+  if (whileAway) lastAway.current = whileAway;
+  const jumpShown = usePresence(indicators && !tail.pinned && !empty, 180);
+  const jumpToNew = (s: UnseenSummary) => {
+    setWhileAway(null);
+    // What's new may be outside the Switchboard thread on show.
+    setThreadFilter(null);
+    if (s.firstItemIndex == null) { tail.toTail(); return; }
+    tail.release();
+    requestAnimationFrame(() => scroller.current?.querySelector(`[data-anchor="${NEW_DIVIDER_ID}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  };
+  // The guest's liveness beat stopped: what's shown may be old.
+  const frozen = useRemote(host, s => s.vms?.find(v => v.id === session.profileID)?.guestUnresponsive === true) ?? false;
+  const wsName = useRemote(host, s => s.workspaces?.find(w => w.id === session.profileID)?.name) ?? 'workspace';
   const composer = (
     <ComposerArea model={model} session={session} accent={accent} mode={composerMode} placeholder={placeholder} restStatus={restStatus}
-                  onRestSend={t => sessionCommand(host, session.id, 'resume', { message: t })} />
+                  onRestSend={t => sessionCommand(host, session.id, 'resume', { message: t })} onSent={() => setWhileAway(null)} />
   );
   if (parts === 'composer') return <div className="chat chat-composer-only">{composer}</div>;
   return (
-    <div className={cx('chat', dropping && 'dropping')}
-         onDragOver={e => { if (composerMode === 'live' && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
+    <div className={cx('chat', dropping && 'dropping')} ref={chatMonoTrack}
+         onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
          onDragLeave={e => { if (e.currentTarget === e.target) setDropping(false); }}
          onDrop={e => { e.preventDefault(); setDropping(false); const f = [...e.dataTransfer.files]; if (f.length) window.dispatchEvent(new CustomEvent('bromure:chat-drop', { detail: { session: session.id, files: f } })); }}>
       {sb.c && sb.c.threads.length > 0 && (
         <ThreadBar c={sb.c} filter={threadFilter} setFilter={setThreadFilter} waiting={sb.waiting} dark={dark} />
       )}
+      <div className="chat-scroll-wrap">
       <div className="chat-scroll" ref={scroller}>
         <div className="chat-column">
           {(snap.canLoadEarlier) && (
@@ -434,11 +606,30 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
             </div>
           ) : (
             <>
-              <Rows items={shownItems} working={snap.working} model={model} conv={conv} onPick={setThreadFilter} />
+              <Rows items={shownItems} working={snap.working} model={model} conv={conv} onPick={setThreadFilter}
+                    indicators={indicators} newSince={newSince} />
+              {echo && <TranscriptItemView item={{ id: 'quiet-echo', kind: { t: 'userText', text: echo } }} />}
               {snap.working && !lastIsActivity && (lastIsReply ? <StreamingCaret /> : <ThinkingRow since={snap.workingSince} />)}
             </>
           )}
         </div>
+      </div>
+      {indicators && (
+        <div className={cx('chat-overlay-top', !away.mounted && 'no-away')}>
+          {away.mounted && lastAway.current && (
+            <div className={cx('chat-away-wrap', away.on && 'on')}>
+              <WhileAwayPanel summary={lastAway.current} onJump={() => jumpToNew(lastAway.current!)} onDismiss={() => setWhileAway(null)} />
+            </div>
+          )}
+          <ScrubLabel label={scrub} />
+        </div>
+      )}
+      {frozen && mode !== 'rest' && (
+        <div className="chat-frozen-wrap"><UnresponsiveBanner onForceReboot={() => workspaceActions(host).reboot(session.profileID, wsName, true)} /></div>
+      )}
+      {jumpShown.mounted && (
+        <div className={cx('chat-jump-wrap', jumpShown.on && 'on')}><JumpToLatest onClick={() => tail.toTail()} /></div>
+      )}
       </div>
       {todo && todo.kind.t === 'todo' && composerMode === 'live' && (
         <div className="chat-todo-pin"><TodoListView title={todo.kind.title} rows={todo.kind.rows} /></div>
@@ -477,7 +668,7 @@ function SwitchboardNoticeLine({ text, thread, time, dark, onPick }: {
   let rest = text;
   if (thread) for (const f of [`“${thread.name}” `, `${thread.name} `]) if (rest.startsWith(f)) { rest = rest.slice(f.length); break; }
   return (
-    <div className="sb-notice">
+    <div className="sb-notice" data-ts={time}>
       {thread && (
         <button className="sb-thead-name" title="Show only this thread" onClick={() => onPick?.(thread.id)}>
           <Swatch t={thread} dark={dark} /><span style={{ color: threadInk(thread.hue, dark) }}>{thread.name}</span>
@@ -491,6 +682,15 @@ function SwitchboardNoticeLine({ text, thread, time, dark, onPick }: {
 }
 
 /** SwitchboardThreadBar: every chain, one click to read only it. */
+/** SwiftUI gives a Text a whole number of points across: a chip's words
+ *  take as much room here (keyed by their text, so a new one measures again). */
+function wholePoints(el: HTMLElement | null) {
+  if (!el) return;
+  el.style.width = '';
+  const w = el.getBoundingClientRect().width;
+  if (w > 0) el.style.width = Math.ceil(w - 0.01) + 'px';
+}
+
 function ThreadBar({ c, filter, setFilter, waiting, dark }: {
   c: ThreadedConversation; filter: string | null; setFilter: (f: string | null) => void; waiting: Set<string>; dark: boolean;
 }) {
@@ -499,10 +699,10 @@ function ThreadBar({ c, filter, setFilter, waiting, dark }: {
     const ink = t ? threadInk(t.hue, dark) : 'var(--label)';
     return (
       <button key={key} className={cx('sb-chip', selected && 'on')} onClick={onClick}
-              style={selected ? { background: `color-mix(in srgb, ${ink} 14%, transparent)`, borderColor: `color-mix(in srgb, ${ink} 60%, transparent)` } : undefined}>
+              style={selected ? { background: `color-mix(in srgb, ${ink} 14%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${ink} 60%, transparent)` } : undefined}>
         {t && <Swatch t={t} dark={dark} />}
-        <span>{label}</span>
-        {t && <span className="sb-chip-count">{t.count}</span>}
+        <span key={'l' + label} ref={wholePoints}>{label}</span>
+        {t && <span key={'c' + t.count} ref={wholePoints} className="sb-chip-count">{t.count}</span>}
         {t?.sessionID && waiting.has(t.sessionID) && <span style={{ color: 'var(--red)' }}>Needs you</span>}
       </button>
     );

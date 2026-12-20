@@ -23,6 +23,9 @@ Protocol: newline-delimited JSON on vsock port 5703.
 
 Commands from host:
   {"type":"refresh"}
+  {"type":"clock","time":<host Unix time>}  — sent on host wake: the VM's
+      wall clock stood still while the Mac slept, and the guest runs no NTP.
+      Stepped forward only (never back), so a late or stale message is a no-op.
 
 Responses to host (best-effort, host does not block on them):
   {"type":"refresh","ok":true|false,"error":"..."}
@@ -101,6 +104,27 @@ def do_refresh():
     return True, None
 
 
+# Smaller gaps aren't worth a step (the message itself takes time to land).
+CLOCK_STEP_THRESHOLD = 2.0
+
+
+def do_clock(host_time):
+    """Step the wall clock forward to the host's time after a host sleep."""
+    try:
+        target = float(host_time)
+    except (TypeError, ValueError):
+        return False, "bad time"
+    behind = target - time.time()
+    if behind < CLOCK_STEP_THRESHOLD:
+        return True, None
+    try:
+        time.clock_settime(time.CLOCK_REALTIME, target)
+    except OSError as e:
+        return False, f"clock_settime failed: {e}"
+    log(f"clock: stepped forward {behind:.1f}s after host wake")
+    return True, None
+
+
 def send_json(conn, obj):
     try:
         conn.sendall((json.dumps(obj) + "\n").encode())
@@ -112,6 +136,12 @@ def handle_message(msg, conn):
     if msg.get("type") == "refresh":
         ok, err = do_refresh()
         resp = {"type": "refresh", "ok": ok}
+        if err:
+            resp["error"] = err
+        send_json(conn, resp)
+    elif msg.get("type") == "clock":
+        ok, err = do_clock(msg.get("time"))
+        resp = {"type": "clock", "ok": ok}
         if err:
             resp["error"] = err
         send_json(conn, resp)

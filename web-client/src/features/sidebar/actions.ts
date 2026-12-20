@@ -65,6 +65,8 @@ export function sessionActions(c: ActionCtx) {
   const find = (id: string) => c.sessions().find(s => s.id === id);
   return {
     resume: (id: string) => sessionCommand(c.host, id, 'resume'),
+    /** Resume with a message (or type it in, live): the session menu's /ship stop. */
+    resumeWith: (id: string, message: string) => sessionCommand(c.host, id, 'resume', { message }),
     close: (id: string) => sessionCommand(c.host, id, 'close'),
     archive: (id: string) => {
       const s = find(id);

@@ -624,26 +624,7 @@ final class AgentSessionEngine {
     /// ask the machine hub).
     static func paneTarget(_ s: AgentSession, foreground: PaneTarget.Foreground = .agent,
                            onMachine: Bool? = nil) -> PaneTarget? {
-        guard let w = s.windowIndex else { return nil }
-        var t = PaneTarget(ref: s.windowID.map { .windowID($0) } ?? .index(w), foreground: foreground)
-        t.expectDisplay = s.launchDisplay
-        // A renamed Bromure Sidecar session's tab shows its current title,
-        // not the launch one: without it every typed notice, Switchboard
-        // message and finding hand-over was refused as another's tab.
-        // Only there, and only pinned to the window the probe stamped: on a
-        // VM the tab keeps its launch name, and the title is whatever the
-        // agent's terminal title says — not unique, the agent's to choose.
-        // Accepted by index (a rebind clears the id), it let another tab
-        // wearing that title take the notice, the resume text or the
-        // relaunch line (finding: typing guard accepts the session title
-        // as tab identity on VMs).
-        let machine = onMachine ?? (MachineLinkHub.shared.name(s.profileID) != nil)
-        if machine, let id = s.windowID, PaneTypeGuard.isWindowID(id),
-           let d = s.launchDisplay, !d.isEmpty, !s.title.isEmpty, s.title != d {
-            t.expectDisplayAlt = s.title
-            t.expectWindowID = id
-        }
-        return t
+        .session(s, foreground: foreground, onMachine: onMachine ?? (MachineLinkHub.shared.name(s.profileID) != nil))
     }
 
     /// End the session: close its tab (the agent with it). The record stays
@@ -999,34 +980,9 @@ final class AgentSessionEngine {
         }
     }
 
-    /// What a launcher's tab says when its agent died: the line the agent
-    /// printed before the launcher's "<tool> exited with status N" (or that
-    /// line itself when the agent said nothing). nil while it hasn't died.
-    /// `tool` nil: whichever agent the tab ran.
+    /// What a launcher's tab says when its agent died (TerminalScan's).
     nonisolated static func earlyExitReason(_ screen: String, tool: String? = nil) -> String? {
-        // The launcher colors its line; a captured screen can keep the
-        // codes, or what's left of them ("33[31m").
-        let lines = screen.components(separatedBy: "\n").map {
-            $0.replacingOccurrences(of: #"(\x{1b}|\\?0?33)?\[[0-9;]*m"#, with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespaces)
-        }
-        let marker = tool.map { "[bromure-ac] \($0) exited with status" }
-        guard let i = lines.lastIndex(where: { l in
-            if let marker { return l.contains(marker) }
-            return l.range(of: #"\[bromure-ac\] \S+ exited with status"#, options: .regularExpression) != nil
-        }) else { return nil }
-        // What the agent printed since the launcher started it; an error
-        // line wins over what follows it ("See log: …").
-        let start = lines[..<i].lastIndex(where: { $0.contains("[bromure-ac] starting") }).map { $0 + 1 } ?? 0
-        // Box art the TUI left behind ("╰────╯") says nothing.
-        let printed = lines[start..<i].filter {
-            !$0.isEmpty && !$0.contains("[bromure-ac]") && $0.contains(where: { $0.isLetter || $0.isNumber })
-        }
-        let errorish = #"(?i)\b(error|failed|fatal|not found|no such|cannot|can't|invalid|no conversation|no model)\b"#
-        let said = printed.last(where: { $0.range(of: errorish, options: .regularExpression) != nil }) ?? printed.last
-        let exitLine = lines[i]
-        let reason = said ?? exitLine.replacingOccurrences(of: "[bromure-ac] ", with: "")
-        return reason.count > 200 ? String(reason.prefix(200)) + "…" : reason
+        TerminalScan.earlyExitReason(screen, tool: tool)
     }
 
     /// A delegate's tab opens behind the current one: another agent

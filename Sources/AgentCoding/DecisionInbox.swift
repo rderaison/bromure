@@ -185,11 +185,23 @@ struct DecisionConsent: Equatable {
     let id: UUID
     let profileID: UUID?
     let title: String
-    let message: String
+    var message: String
     let choices: [String]
     let denyIndex: Int?
     let deadline: Date?
     var askedAt: Date
+    /// What the question is about, shown in full before its choices: a
+    /// prompt-injection consent's flagged text ("review it below"). An
+    /// inbox that showed only the message offered Allow on content it never
+    /// showed (Finding CWE-451, "Local inbox allows prompt-injection
+    /// approval without showing flagged content").
+    var detail: String? = nil
+
+    /// The detail, if it says anything.
+    static func shownDetail(_ text: String?) -> String? {
+        guard let t = text, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return t
+    }
 }
 
 enum InboxError: LocalizedError {
@@ -292,6 +304,13 @@ final class DecisionInboxModel {
     /// Put away before they were read, so in no list — but still to read
     /// (what they ask decides whether they stay away).
     private var heldUnread: [String: Decision] = [:]
+    /// Put away, read, and still waiting on the user: read again every
+    /// little while like what's on show (`prefetch`). A second question or
+    /// a dialog in the same turn changes no reply count: only a new reading
+    /// tells it from the one put away, and nothing else read these.
+    private var putAway: [String: Decision] = [:]
+    /// How old a reading of what waits gets before it's read again.
+    @ObservationIgnored var rereadInterval: TimeInterval = DecisionInboxModel.rereadAfter
 
     func start() {
         refresh()
@@ -384,6 +403,7 @@ final class DecisionInboxModel {
             defaults.set(dismissed, forKey: Self.dismissedKey)
         }
         heldUnread = [:]
+        putAway = [:]
         needs.removeAll { d in
             guard let mark = dismissed[d.id] else { return false }
             if mark.hasPrefix(Self.unreadMark + d.readKey + "@") {
@@ -396,7 +416,9 @@ final class DecisionInboxModel {
                 }
                 return true
             }
-            return mark == d.signature
+            guard mark == d.signature else { return false }
+            if d.sessionID != nil, d.kind != .turnDone, d.kind != .taskAsk { putAway[d.id] = d }
+            return true
         }
         needs.sort(by: Self.ranked)
         working.sort { $0.at > $1.at }
@@ -447,7 +469,7 @@ final class DecisionInboxModel {
     /// A line the host typed at the agent's prompt, not the user's words.
     static func isHostLine(_ text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return [DelegationNotice.prefix, DelegationNotice.switchboardPrefix, PolicySteering.notePrefix]
+        return [DelegationNotice.prefix, DelegationNotice.switchboardPrefix, DelegationNotice.policyPrefix]
             .contains { t.hasPrefix($0) }
     }
     static let rereadAfter: TimeInterval = 15
@@ -570,7 +592,7 @@ final class DecisionInboxModel {
     /// Read a decision's detail (the transcript, the screen) — on open, and
     /// ahead of time for the top of the list so its preview is the question.
     func load(_ id: String, force: Bool = false) async {
-        guard let host, let d = decision(id), let sid = d.sessionID,
+        guard let host, let d = decision(id) ?? putAway[id], let sid = d.sessionID,
               let s = host.inboxSessions.first(where: { $0.id == sid }) else { return }
         if !force, details[id]?.signature == d.readKey { return }
         guard loading.insert(id).inserted else { return }
@@ -654,11 +676,13 @@ final class DecisionInboxModel {
         guard !prefetching else { return }
         // A question or a dialog can change without a reply (another round
         // in the same turn): what waits is read again every little while.
+        // Put away is read again too: the next ask in its turn is new.
         let now = Date()
-        let todo = needsYou.prefix(8).filter { d in
+        let away = putAway.values.sorted { $0.at > $1.at }
+        let todo = (Array(needsYou.prefix(8)) + away).filter { d in
             guard d.sessionID != nil, d.kind != .taskAsk, !loading.contains(d.id) else { return false }
             guard let read = details[d.id], read.signature == d.readKey else { return true }
-            return d.kind != .turnDone && now.timeIntervalSince(read.readAt) > Self.rereadAfter
+            return d.kind != .turnDone && now.timeIntervalSince(read.readAt) > rereadInterval
         }
         guard let first = todo.first else { return }
         prefetching = true
@@ -701,6 +725,12 @@ final class DecisionInboxModel {
         return i > 0 ? l[i - 1].id : nil
     }
 
+    /// Whether decision `id`'s questions can be answered in words.
+    func takesWords(_ id: String) -> Bool {
+        guard let sid = decision(id)?.sessionID, let s = host?.inboxSessions.first(where: { $0.id == sid }) else { return false }
+        return TranscriptQuestion.takesWords(agent: s.tool.rawValue)
+    }
+
     /// Reply in words (a finished turn, an error's "try again", a task's question).
     func reply(_ id: String, _ text: String) async -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -721,11 +751,25 @@ final class DecisionInboxModel {
     }
 
     /// Answer a question round: `picks[i]` the options chosen for question i.
-    func answer(_ id: String, picks: [[Int]]) async -> Bool {
+    /// `texts[i]`: question i answered in words instead (`takesWords`).
+    /// `round`: the questions the picks were made on. A reading since that
+    /// brought another round (as many questions) refuses them: an option's
+    /// number means another answer there.
+    func answer(_ id: String, picks: [[Int]], texts: [String?] = [], round: [TranscriptQuestion]? = nil) async -> Bool {
         guard let host, let d = decision(id), let sid = d.sessionID,
               let s = host.inboxSessions.first(where: { $0.id == sid }),
               let qs = details[id]?.questions, !qs.isEmpty else { return false }
-        let keys = TranscriptQuestion.answerKeys(qs, picks: picks)
+        if let round, !Self.sameRound(round, qs) {
+            errors[id] = NSLocalizedString("The agent asked something else since — here is what it asks now.", comment: "inbox error")
+            return false
+        }
+        let words = TranscriptQuestion.takesWords(agent: s.tool.rawValue) ? texts : []
+        // Too long to type: said, nothing sent, the words kept to shorten.
+        if let why = words.lazy.compactMap({ $0.flatMap(SwitchboardKeys.overLimit) }).first {
+            errors[id] = why
+            return false
+        }
+        let keys = TranscriptQuestion.answerKeys(qs, picks: picks, texts: words)
         guard !keys.isEmpty else { return false }
         return await act(d) {
             // The keys are the round the user read: only while that round
@@ -741,7 +785,7 @@ final class DecisionInboxModel {
                 Task { await self.load(id, force: true) }
                 throw changed
             }
-            try await host.inboxAnswerQuestions(s, keys)
+            try await AnswerHolds.holding(sid) { try await host.inboxAnswerQuestions(s, keys) }
             host.inboxMarkRead(sid)
         }
     }
@@ -805,7 +849,7 @@ final class DecisionInboxModel {
                 throw InboxError.refused(NSLocalizedString("The agent's screen changed — here is what it shows now.", comment: "inbox error"))
             }
             let keys = now.kind == .trust ? now.trustKeys : now.keys(picking: index)
-            try await host.inboxPressKeys(s, keys)
+            try await AnswerHolds.holding(sid) { try await host.inboxPressKeys(s, keys) }
             host.inboxMarkRead(sid)
         }
     }

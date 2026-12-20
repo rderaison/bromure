@@ -130,7 +130,7 @@ export const DEFAULTS: Doc = {
   squelch: {}, digitalOceanToken: '', linearToken: '', twilioCredential: {}, awsCredentials: {},
   bedrockEnabled: false, bedrockModelID: '', claudeGatewayModels: {}, dockerRegistries: [], httpDatabases: [],
   apiKeyRequiresApproval: false, digitalOceanTokenRequiresApproval: false, linearTokenRequiresApproval: false,
-  sshKeyRequiresApproval: false, closeAction: 'ask', bootAtStartup: false, kimiApprovals: 'neverAsk',
+  sshKeyRequiresApproval: false, closeAction: 'ask', bootAtStartup: false, memorySaver: true, kimiApprovals: 'neverAsk',
   mcpServers: [], homeModel: 'virtiofs',
 };
 

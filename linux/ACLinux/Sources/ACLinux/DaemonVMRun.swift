@@ -197,11 +197,30 @@ extension Daemon {
     /// The host folders `rec`'s VM shares, in their share-<N> slots: a
     /// managed machine's own, else its workspace's shared folders
     /// (SessionDisk.sharedFolders: up to 8, as macOS attaches them).
-    // @port SessionDisk.var sharedFolders h=94fe8b974ac172e5 @e81ff085
+    // @port SessionDisk.var sharedFolders h=29e2521c159adc1f @cdbf1d3f0
     func shareFolders(_ rec: VMRecord) -> [String] {
         if let folders = rec.folders { return Array(folders.prefix(8)) }
         guard !rec.managed, rec.registration != true, rec.kube == nil, let p = existingProfile(for: rec) else { return [] }
         return SessionDisk.sharedFolders(p.folderPaths).map(\.url.path)
+    }
+
+    /// The host folders of `shareFolders(rec)` the workspace shares
+    /// read-only (virtiofsd --readonly: the guest, root included, can't
+    /// write them). A managed machine's folders are always writable.
+    // @port-skip linux-only: the read-only half of SessionDisk.sharedFolders, for virtiofsd
+    func readOnlyShares(_ rec: VMRecord) -> Set<String> {
+        guard rec.folders == nil, !rec.managed, rec.registration != true, rec.kube == nil,
+              let p = existingProfile(for: rec) else { return [] }
+        let ro = Set(p.readOnlyFolderPaths.map(Profile.folderKey))
+        return Set(SessionDisk.sharedFolders(p.folderPaths, readOnly: ro).filter(\.readOnly).map(\.url.path))
+    }
+
+    /// The shares as a snapshot records them: each folder with its
+    /// read-only flag, so a switch to or from read-only cold-boots like a
+    /// folder change (macOS: folderShareSignature).
+    // @port-skip linux-only: see readOnlyShares
+    static func shareSlots(_ folders: [String], readOnly: Set<String>) -> [Daemon.ShareSlot] {
+        folders.map { Daemon.ShareSlot(path: $0, readOnly: readOnly.contains($0)) }
     }
 
     /// The workspace's shares.txt in its meta share ("<slot> <basename>"

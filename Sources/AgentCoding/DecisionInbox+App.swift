@@ -22,7 +22,8 @@ extension ACAppDelegate: DecisionInboxHost {
         ConsentPanelPresenter.shared.openQuestions.map {
             DecisionConsent(id: $0.id, profileID: $0.profileID, title: $0.title, message: $0.message,
                             choices: $0.choices, denyIndex: $0.denyIndex,
-                            deadline: $0.deadline, askedAt: $0.askedAt)
+                            deadline: $0.deadline, askedAt: $0.askedAt,
+                            detail: DecisionConsent.shownDetail($0.detailText))
         }
     }
 
@@ -33,7 +34,11 @@ extension ACAppDelegate: DecisionInboxHost {
     func inboxScreen(_ s: AgentSession) async -> String? { await switchboardEngine.screen(s, lines: 40) }
 
     func inboxSend(_ s: AgentSession, _ text: String) async throws {
-        _ = try await switchboardEngine.send(s, text, via: .inbox)
+        // Followed to its end: a reply held by a menu or someone's text
+        // and never typed must fail here -- answered, the inbox clears the
+        // draft and files the decision as done (Finding CWE-252, "Local
+        // inbox clears replies that were never typed").
+        _ = try await switchboardEngine.send(s, text, via: .inbox, follow: true)
     }
 
     func inboxPressKeys(_ s: AgentSession, _ keys: [String]) async throws {

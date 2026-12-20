@@ -13,7 +13,7 @@ import { useRemote } from '../../app/store';
 import { modKey } from '../../platform';
 import { openSurface, useOpenListener } from './events';
 import {
-  buildListModel, orderedAll, archivedSessions, bucket, bucketTitle, bucketTint, distinctTitle, roomSummary,
+  buildListModel, orderedAll, archivedSessions, bucket, shownBucket, bucketTitle, bucketTint, distinctTitle, roomSummary,
   hasFolder, isBranch, isSwitchboard, isDeleted,
 } from '../sidebar/model';
 import type { RemoteState } from '../../core/remote/types';
@@ -118,7 +118,7 @@ export function buildPaletteItems(st: RemoteState, selection: StageSelection, se
   }
   const wsName = (pid: string) => st.workspaces.find(w => w.id === pid)?.name ?? '';
   for (const s of [...orderedAll(sessions, m), ...archivedSessions(sessions)]) {
-    const b = bucket(s, m);
+    const b = shownBucket(s, m);
     items.push({
       id: 's.' + s.id, section: 'sessions', title: distinctTitle(s, sessions, m),
       subtitle: [wsName(s.profileID), s.archivedAt ? 'Archived' : bucketTitle[b]].filter(Boolean).join(' · '),

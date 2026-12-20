@@ -1,16 +1,26 @@
-import AppKit
 import Foundation
 
-// A rich client's mirror window as the decisions inbox's source: the
-// server's sessions, tasks and pending prompts as this client mirrors
-// them, answered over the tunnel — the screen read and keys pressed with
-// the same guarded tmux the server's own inbox uses, run in the guest.
+// A rich client as the decisions inbox's source — the Mac's mirror window
+// and the iPhone/iPad app alike: the server's sessions, tasks and pending
+// prompts as this client mirrors them, answered over the tunnel — the
+// screen read and keys pressed with the same guarded tmux the server's own
+// inbox uses, run in the guest.
 @MainActor
 final class RemoteInboxHost: DecisionInboxHost {
-    weak var window: RemoteHostWindow?
-    private var c: RemoteHostController? { window?.controller }
+    weak var controller: RemoteHostController?
+    /// The mirror, while it runs: a stopped one (its host left) is read no
+    /// more -- an inbox outliving it kept fetching whole transcripts.
+    private var c: RemoteHostController? { controller.flatMap { $0.isStopped ? nil : $0 } }
+    /// Where "Open session" and a task's message go on this client.
+    private let openChat: (UUID) -> Void
+    private let openTask: (UUID) -> Void
 
-    init(window: RemoteHostWindow) { self.window = window }
+    init(controller: RemoteHostController, openChat: @escaping (UUID) -> Void,
+         openTask: @escaping (UUID) -> Void) {
+        self.controller = controller
+        self.openChat = openChat
+        self.openTask = openTask
+    }
 
     var inboxSessions: [AgentSession] { c?.sessionStore.sessions ?? [] }
 
@@ -70,9 +80,9 @@ final class RemoteInboxHost: DecisionInboxHost {
 
     func inboxAnswerConsent(_ id: UUID, choice: Int) -> Bool { c?.answerInboxPrompt(id, choice: choice) ?? false }
 
-    func inboxOpenChat(_ sessionID: UUID) { window?.selectSession(sessionID) }
+    func inboxOpenChat(_ sessionID: UUID) { openChat(sessionID) }
 
-    func inboxOpenTask(_ taskID: UUID) { window?.showTaskBoard() }
+    func inboxOpenTask(_ taskID: UUID) { openTask(taskID) }
 
     // MARK: -
 
@@ -87,6 +97,6 @@ final class RemoteInboxHost: DecisionInboxHost {
     /// Its window by the id the server's probe stamped — an attached
     /// machine's sessions as the server would address them.
     private func target(_ c: RemoteHostController, _ s: AgentSession) -> PaneTarget? {
-        AgentSessionEngine.paneTarget(s, onMachine: c.listModel.machineIDs.contains(s.profileID))
+        .session(s, onMachine: c.listModel.machineIDs.contains(s.profileID))
     }
 }

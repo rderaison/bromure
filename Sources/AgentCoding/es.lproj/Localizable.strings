@@ -4607,3 +4607,17 @@
 "Interrupted — taken back from %@" = "Interrumpida — retirada a %@";
 "Assign it to someone else, or start it" = "Asígnala a otra persona o iníciala";
 "The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "La tarea no está asignada a una sesión ni a una sala: usa «Detener y volver al backlog».";
+"The task was handed to someone else since you confirmed: look at its card again before cancelling it." = "La tarea se entregó a otra persona después de que confirmaras: vuelve a mirar su tarjeta antes de cancelarla.";
+
+/* question batch, inbox: a question answered in words */
+"Type something else…" = "Escribe otra cosa…";
+
+/* Shared folders: read-only */
+"%@ (read-only)" = "%@ (solo lectura)";
+"The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "El espacio de trabajo puede leer esta carpeta pero no modificarla; lo impone el hipervisor, así que nada en la VM puede escribir en ella. Se aplica en el próximo inicio.";
+
+/* picker answer too long */
+"An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again." = "Una respuesta escrita puede tener como máximo %@ caracteres; esta tiene %@. Acórtala y vuelve a enviarla.";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "Tu respuesta no llegó a %@. Vuelve a elegir.";

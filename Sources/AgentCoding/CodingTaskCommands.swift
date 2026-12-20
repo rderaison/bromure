@@ -77,8 +77,7 @@ extension CodingTaskEngine {
             let enc2 = path.replacingOccurrences(of: ".", with: "-")
                 .replacingOccurrences(of: "/", with: "-")
             let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "if [ -n \"$(find \(pq) -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then tr -d '\\n' < \(pq); fi; "
+            cmd += pendingQuestionDump(pq, since: since, framed: false) + "; "
         }
         cmd += "echo; "
         let py = transcriptReaderPython
@@ -177,7 +176,7 @@ extension CodingTaskEngine {
     nonisolated static func planTranscriptCommand(guestCwd: String, since: Int,
                                                   agent: String? = nil,
                                                   pinnedWindow: Int? = nil,
-                                                  pin: TranscriptPin) -> String? {
+                                                  pin: TranscriptPin = TranscriptPin()) -> String? {
         guard let path = AgentSessionLocator.sanitized(guestCwd: guestCwd)
         else { return nil }
         var cmd = transcriptLocatePrefix(path: path, since: since, agent: agent,
@@ -198,10 +197,28 @@ extension CodingTaskEngine {
             let enc2 = path.replacingOccurrences(of: ".", with: "-")
                 .replacingOccurrences(of: "/", with: "-")
             let pq = "\"$HOME/.bromure/pq-\(enc2).json\""
-            cmd += "if [ -n \"$(find \(pq) -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
-                + "then echo; tr -d '\\n' < \(pq); echo; fi"
+            cmd += pendingQuestionDump(pq, since: since, framed: true)
         }
         return cmd
+    }
+
+    /// Prints the pending-question dump `pq` (a shell-quoted path) when it's
+    /// newer than `since`; `framed` puts it on lines of its own. On iOS, a
+    /// missing dump falls back to the newest one of the last 5 minutes: the
+    /// phone may only know the session's folder by a different spelling
+    /// than the hook's $(pwd), which names the dump.
+    nonisolated static func pendingQuestionDump(_ pq: String, since: Int, framed: Bool) -> String {
+        let print = framed ? "echo; tr -d '\\n' < \"$q\"; echo" : "tr -d '\\n' < \"$q\""
+        #if os(iOS)
+        let fallback = "if [ ! -f \"$q\" ]; then n=$(date +%s); "
+            + "q=$(find \"$HOME/.bromure\" -maxdepth 1 -name 'pq-*.json' "
+            + "-newermt @$((n-300)) 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); fi; "
+        #else
+        let fallback = ""
+        #endif
+        return "q=\(pq); " + fallback
+            + "if [ -n \"$q\" ] && [ -n \"$(find \"$q\" -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null)\" ]; "
+            + "then \(print); fi"
     }
 }
 
@@ -250,11 +267,48 @@ extension CodingTaskEngine {
     /// `type`: the machine's own guarded type (an attached Sidecar's
     /// `/type`), tried before the step-by-step one over `exec` -- on Windows
     /// that takes longer than an exec may (`ACAppDelegate.typeOnMachine`).
+    ///
+    /// `lane`: the pane's key (`PaneTypingLanes.key`). Typings into one pane
+    /// take turns, each to its end: two at once read each other's text in
+    /// the box -- a second message opening with the same words took the
+    /// first one's paste for its own, pressed its Enter, and reported its
+    /// own text delivered without ever typing it (Finding CWE-362, "Bulk
+    /// Switchboard routing can mark a finding delivered without sending
+    /// its brief").
+    ///
+    /// `patience` runs from the call, the wait for the lane included: a
+    /// typing still waiting at its deadline leaves the line, and one let in
+    /// late gets only what's left (Finding: "Bulk Switchboard sends can
+    /// outlive their timeout by hours in the pane queue" -- each waiter got
+    /// a fresh 600 s once in, so twelve behind a draft took two hours, and
+    /// clearing the draft an hour on sent requests long since given up).
     static func typeWhenFreeResult(exec: @escaping (String) async throws -> String,
                                    type: ((PaneTarget, String) async -> RemoteTypeResult)? = nil,
                                    target: PaneTarget,
-                                   text: String, patience: TimeInterval = 600) async -> TypeResult {
+                                   text: String, patience: TimeInterval = 600,
+                                   lane: String? = nil) async -> TypeResult {
         let deadline = Date().addingTimeInterval(patience)
+        guard let lane else {
+            return await typeWhenFreeUnqueued(exec: exec, type: type, target: target,
+                                              text: text, deadline: deadline)
+        }
+        guard await PaneTypingLanes.shared.acquire(lane, until: deadline) else {
+            // Never let in: the pane stayed taken, for what holds the
+            // typing ahead (a draft, a menu).
+            return await PaneTypingLanes.shared.lastOutcome(lane) ?? .menuOpen
+        }
+        let r = await typeWhenFreeUnqueued(exec: exec, type: type, target: target,
+                                           text: text, deadline: deadline,
+                                           onHold: { await PaneTypingLanes.shared.note(lane, $0) })
+        await PaneTypingLanes.shared.release(lane)
+        return r
+    }
+
+    private static func typeWhenFreeUnqueued(exec: @escaping (String) async throws -> String,
+                                             type: ((PaneTarget, String) async -> RemoteTypeResult)?,
+                                             target: PaneTarget,
+                                             text: String, deadline: Date,
+                                             onHold: ((TypeResult) async -> Void)? = nil) async -> TypeResult {
         var last: TypeResult = .menuOpen
         let label = "\(target.ref)"
         // Our text went in last round but its Enter never took: what the box
@@ -305,6 +359,7 @@ extension CodingTaskEngine {
                     // The guest couldn't be asked: nothing is known typed.
                     last = .refused(.gone)
                     guard Date() < deadline else { return last }
+                    await onHold?(last)
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
                     continue
                 }
@@ -321,6 +376,7 @@ extension CodingTaskEngine {
                     // Never Enter after Enter for long: twice more, then the
                     // caller says it wasn't delivered.
                     guard Date() < deadline, unconfirmedRounds < 3 else { return last }
+                    await onHold?(last)
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     continue
                 }
@@ -335,6 +391,7 @@ extension CodingTaskEngine {
                 }
             }
             guard Date() < deadline else { return last }
+            await onHold?(last)
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
     }
@@ -363,4 +420,62 @@ extension CodingTaskEngine {
                 comment: "task send refused"), worker)
         }
     }
+}
+
+/// One typing at a time per agent pane (see `typeWhenFreeResult`'s `lane`):
+/// the next waits for the one before it to end -- typed, held or given up.
+actor PaneTypingLanes {
+    static let shared = PaneTypingLanes()
+    private var busy: Set<String> = []
+    private var waiting: [String: [(id: UUID, turn: CheckedContinuation<Bool, Never>)]] = [:]
+    /// What holds each pane's typing now (a draft, a menu): what a waiter
+    /// that gave up reports -- the same keeps the pane taken.
+    private var outcomes: [String: CodingTaskEngine.TypeResult] = [:]
+
+    /// A pane on one machine: the workspace (or attached machine) and the
+    /// pane as the caller names it.
+    nonisolated static func key(profileID: UUID, target: PaneTarget) -> String {
+        "\(profileID.uuidString)|\(target.ref)"
+    }
+
+    /// The lane, or false when `deadline` came first: out of the line then,
+    /// never let in after.
+    @discardableResult
+    func acquire(_ key: String, until deadline: Date = .distantFuture) async -> Bool {
+        guard busy.contains(key) else { busy.insert(key); return true }
+        guard deadline > Date() else { return false }
+        let id = UUID()
+        if deadline != .distantFuture {
+            let wait = deadline.timeIntervalSinceNow
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, wait) * 1_000_000_000))
+                await self.expire(key, id)
+            }
+        }
+        return await withCheckedContinuation { waiting[key, default: []].append((id, $0)) }
+    }
+
+    private func expire(_ key: String, _ id: UUID) {
+        guard var queue = waiting[key], let i = queue.firstIndex(where: { $0.id == id }) else { return }
+        let gone = queue.remove(at: i)
+        waiting[key] = queue.isEmpty ? nil : queue
+        gone.turn.resume(returning: false)
+    }
+
+    /// The lane passes to the next in line, or is free.
+    func release(_ key: String) {
+        outcomes[key] = nil
+        if var queue = waiting[key], !queue.isEmpty {
+            let next = queue.removeFirst()
+            waiting[key] = queue.isEmpty ? nil : queue
+            next.turn.resume(returning: true)
+        } else {
+            busy.remove(key)
+        }
+    }
+
+    /// The lane's holder is held, and why.
+    func note(_ key: String, _ why: CodingTaskEngine.TypeResult) { outcomes[key] = why }
+
+    func lastOutcome(_ key: String) -> CodingTaskEngine.TypeResult? { outcomes[key] }
 }

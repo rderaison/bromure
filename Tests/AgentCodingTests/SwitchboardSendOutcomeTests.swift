@@ -44,7 +44,7 @@ struct SwitchboardSendOutcomeTests {
     func wired() throws {
         let sb = try src("Sources/AgentCoding/Switchboard.swift")
         #expect(!sb.contains("Task { _ = await CodingTaskEngine.typeWhenFreeResult"))
-        #expect(sb.contains("switch await Self.result(of: typing, within: settle) {"))
+        #expect(sb.contains("await Self.result(of: typing, within: settle)"))
         // The endpoint answers well inside its clients' 12 s receive timeout.
         #expect(SwitchboardEngine.endpointSendSettle < 12)
         let app = try src("Sources/AgentCoding/BromureAC.swift")
@@ -53,5 +53,31 @@ struct SwitchboardSendOutcomeTests {
         let mcp = try src("Sources/AgentCoding/SwitchboardMCPServer.swift")
         #expect(mcp.contains("switch try await engine.send(s, text) {"))
         #expect(mcp.contains("case .queued:"))
+    }
+
+    /// Finding CWE-252, "Local inbox clears replies that were never typed":
+    /// a held typing was "queued" -- even one that had already given up --
+    /// and the inbox took any outcome for sent: draft cleared, decision
+    /// done, the failure only ever said on the Switchboard.
+    @Test("the finding: a typing that gave up is an error, not queued; only one still going is queued")
+    func settledOutcome() throws {
+        #expect(try SwitchboardEngine.settled(nil, "@x") == nil)
+        #expect(try SwitchboardEngine.settled(.typed, "@x") == .typed)
+        for r in [CodingTaskEngine.TypeResult.menuOpen, .draftInBox, .refused(.shell)] {
+            #expect(throws: (any Error).self, "\(r)") { try SwitchboardEngine.settled(r, "@x") }
+        }
+        do { _ = try SwitchboardEngine.settled(.draftInBox, "@x") } catch SessionActError.refused(let why) {
+            #expect(why.contains("never typed") && why.contains("input box"))
+        } catch { Issue.record("\(error)") }
+    }
+
+    @Test("the inbox's reply is followed to its end, and send settles every result the same way")
+    func inboxFollows() throws {
+        let app = try src("Sources/AgentCoding/DecisionInbox+App.swift")
+        #expect(app.contains("try await switchboardEngine.send(s, text, via: .inbox, follow: true)"))
+        let sb = try src("Sources/AgentCoding/Switchboard.swift")
+        #expect(sb.contains("let r = follow ? await typing.value : await Self.result(of: typing, within: settle)"))
+        #expect(sb.contains("if let done = try Self.settled(r, label(s)) { return done }"))
+        #expect(!sb.contains("case .menuOpen?, .draftInBox?, nil:"))
     }
 }

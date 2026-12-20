@@ -23,7 +23,10 @@ function inline(s: string, key = 0): React.ReactNode[] {
   return out;
 }
 
-export function Markdown({ text, compact, className }: { text: string; compact?: boolean; className?: string }) {
+export function Markdown({ text, compact, className, inlineOnly }: { text: string; compact?: boolean; className?: string;
+  /** AttributedString(markdown:, .inlineOnlyPreservingWhitespace): spans only, line breaks kept. */
+  inlineOnly?: boolean }) {
+  if (inlineOnly) return <div className={'bx-md inline' + (className ? ' ' + className : '')}>{inline(text ?? '')}</div>;
   const lines = (text ?? '').split(/\r?\n/);
   const blocks: React.ReactNode[] = [];
   let para: string[] = [], list: { ordered: boolean; items: string[] } | null = null, i = 0, k = 0;

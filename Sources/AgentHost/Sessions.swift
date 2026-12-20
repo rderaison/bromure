@@ -51,6 +51,31 @@ struct HostSession: Codable, Equatable {
     var reviewViewed: [String: String]?
     /// The transcript the agent's hook last reported (host-only).
     var transcriptPath: String?
+    /// How many times the agent finished a turn or asked (`countsReply`),
+    /// and how many of those someone has read (`POST …/read`): a client
+    /// shows the session unread while `replies > readReplies`. Always in
+    /// the JSON, 0 included — a client tells a host that counts by the key.
+    @ZeroDefault var replies: Int = 0
+    @ZeroDefault var readReplies: Int = 0
+}
+
+/// An Int that is always encoded, and reads as 0 from a record saved
+/// before it existed (synthesized Codable would refuse the missing key).
+@propertyWrapper
+struct ZeroDefault: Codable, Equatable {
+    var wrappedValue: Int
+    init(wrappedValue: Int = 0) { self.wrappedValue = wrappedValue }
+    init(from decoder: Decoder) throws { wrappedValue = try decoder.singleValueContainer().decode(Int.self) }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(wrappedValue)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode(_ type: ZeroDefault.Type, forKey key: Key) throws -> ZeroDefault {
+        try decodeIfPresent(type, forKey: key) ?? ZeroDefault()
+    }
 }
 
 struct BranchInfo: Codable, Equatable {
@@ -99,6 +124,10 @@ final class SessionEngine: @unchecked Sendable {
     private var lastPrompting: Set<Int> = []
     private var lastRefresh = Date.distantPast
     private var tmuxUp = false
+    /// Each session's agent status at the last refresh ("" = no agent) —
+    /// what `countsReply` compares against. In memory only: a session seen
+    /// for the first time since launch is a baseline, never a reply.
+    private var replyBaseline: [UUID: String] = [:]
 
     /// Posted on the main queue when the session list changes.
     static let didChange = Notification.Name("AgentHostSessionsDidChange")
@@ -168,14 +197,59 @@ final class SessionEngine: @unchecked Sendable {
         return stamp < since || now.timeIntervalSince(stamp) >= seenStride
     }
 
+    /// The agent status a client is told for window `w` (the tab's
+    /// `agentStatus`): needsInput on a picker, else the hook's last word —
+    /// done for an agent that just started and has none yet. Nil: no agent.
+    static func agentStatus(_ w: Tmux.Window, agents: [Int: String], prompting: Set<Int>) -> String? {
+        guard agents[w.index] != nil else { return nil }
+        if prompting.contains(w.index) { return "needsInput" }
+        return ["working", "done", "needsInput"].contains(w.status) ? w.status : "done"
+    }
+
+    /// Bromure AC's `isReply(from:to:)` on status strings ("" = no agent):
+    /// a turn that ended, or a question that is new.
+    static func isReply(from before: String, to now: String) -> Bool {
+        switch now {
+        case "done": return before == "working"
+        case "needsInput": return before != "needsInput"
+        default: return false
+        }
+    }
+
+    /// Whether this refresh counts a reply for a session — at most one.
+    /// `previous`: its status at the last refresh, nil when first seen
+    /// (since launch, or a new session): a baseline. Counts on a status
+    /// move the `isReply` way, or when the hook's activity stamp moved
+    /// while it isn't working — a whole turn between two polls looks
+    /// done → done. Not out of "no agent": the hook stamps an agent's
+    /// start too.
+    static func countsReply(previous: String?, now: String, activeAdvanced: Bool) -> Bool {
+        guard let previous else { return false }
+        if isReply(from: previous, to: now) { return true }
+        return activeAdvanced && !previous.isEmpty && now != "working"
+    }
+
+    /// How far a session is read after `POST …/read {seen}`: never back,
+    /// never past what it has.
+    static func readUpTo(read: Int, seen: Int, replies: Int) -> Int {
+        max(read, min(seen, replies))
+    }
+
     private func reconcileLocked(windows: [Tmux.Window], agents: [Int: String]) {
         let before = sessions
         let now = Date()
         let byID = Dictionary(windows.map { ($0.sessionID, $0) }, uniquingKeysWith: { a, _ in a })
+        var baseline: [UUID: String] = [:]
         for i in sessions.indices {
             var s = sessions[i]
+            var status = ""
             if let w = byID[s.id.uuidString] {
                 let tool = agents[w.index]
+                status = Self.agentStatus(w, agents: agents, prompting: lastPrompting) ?? ""
+                let advanced = w.activeAt.map { $0 > (s.activeAt ?? .distantPast) } ?? false
+                if Self.countsReply(previous: replyBaseline[s.id], now: status, activeAdvanced: advanced) {
+                    s.replies += 1
+                }
                 s.windowIndex = w.index
                 s.endedAt = nil
                 // Restamped every 30 s, not every pass: a store that changed
@@ -208,8 +282,10 @@ final class SessionEngine: @unchecked Sendable {
                 s.agentAlive = false
                 if s.endedAt == nil { s.endedAt = now }
             }
+            baseline[s.id] = status
             sessions[i] = s
         }
+        replyBaseline = baseline
         // A deleted session goes once its tab is gone.
         sessions.removeAll { $0.deletedAt != nil && $0.windowIndex == nil }
 
@@ -529,7 +605,7 @@ final class SessionEngine: @unchecked Sendable {
                 let message = Self.reviewMessage(drafts)
                 let saved = s
                 queue.sync {
-                    if let i = sessions.firstIndex(where: { $0.id == id }) { sessions[i] = saved }
+                    storeLocked(saved)
                     saveLocked()
                 }
                 notify()
@@ -576,11 +652,37 @@ final class SessionEngine: @unchecked Sendable {
         }
         let updated = s
         queue.sync {
-            if let i = sessions.firstIndex(where: { $0.id == id }) { sessions[i] = updated }
+            storeLocked(updated)
             saveLocked()
             lastRefresh = .distantPast
         }
         notify()
+        return .success(["ok": true])
+    }
+
+    /// `s` back in the list, over the stored record — but with that record's
+    /// reply counts: `s` was copied before the queue was taken, and a
+    /// refresh may have counted a reply (or a client read one) since.
+    private func storeLocked(_ s: HostSession) {
+        guard let i = sessions.firstIndex(where: { $0.id == s.id }) else { return }
+        var s = s
+        s.replies = sessions[i].replies
+        s.readReplies = sessions[i].readReplies
+        sessions[i] = s
+    }
+
+    /// A client read the session up to `seen` replies (`POST …/read`).
+    func markRead(_ id: UUID, seen: Int) -> Result<[String: Any], HostError> {
+        let changed: Bool? = queue.sync {
+            guard let i = sessions.firstIndex(where: { $0.id == id }) else { return nil }
+            let upTo = Self.readUpTo(read: sessions[i].readReplies, seen: seen, replies: sessions[i].replies)
+            guard upTo != sessions[i].readReplies else { return false }
+            sessions[i].readReplies = upTo
+            saveLocked()
+            return true
+        }
+        guard let changed else { return .failure(.notFound("unknown session")) }
+        if changed { notify() }
         return .success(["ok": true])
     }
 

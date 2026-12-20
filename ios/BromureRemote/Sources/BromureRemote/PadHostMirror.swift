@@ -10,6 +10,8 @@ import SwiftUI
 
 /// What the detail column is showing.
 enum PadSelection: Hashable {
+    /// The decisions inbox: the desktop window's home.
+    case inbox
     case coding
     case automations
     case grid
@@ -70,6 +72,7 @@ struct PadHostMirror: View {
         .onAppear {
             controller.start()   // idempotent, same as the iPhone mirror
             AppBadge.set(waitingCount)
+            routeInbox()
             tryDeepLink()
         }
         .onChange(of: waitingCount) { _, count in AppBadge.set(count) }
@@ -106,6 +109,7 @@ struct PadHostMirror: View {
             // Sessions-first, as on the desktop: New session, then the
             // boards, then the sessions — the machines below them.
             if controller.supportsSessions {
+                Section { inboxRow }
                 PadSessionSections(controller: controller,
                                    onOpen: { selection = .session($0) },
                                    onOpenRoom: { selection = .room($0) },
@@ -138,6 +142,39 @@ struct PadHostMirror: View {
                 .accessibilityLabel("New workspace")
             }
         }
+    }
+
+    /// One row, as the desktop sidebar's: its badge counts what waits on
+    /// the user, else what just finished.
+    private var inboxRow: some View {
+        let model = MobileInbox.of(controller).model
+        let asks = model.askCount, n = asks > 0 ? asks : model.freshCount
+        return Label {
+            HStack {
+                Text("Inbox")
+                Spacer()
+                if n > 0 {
+                    Text("\(n)")
+                        .font(.footnote.weight(.bold)).monospacedDigit()
+                        .padding(.horizontal, 7).padding(.vertical, 1)
+                        .background(Capsule().fill(asks > 0 ? Color.accentColor : Color.secondary.opacity(0.18)))
+                        .foregroundStyle(asks > 0 ? Color.white : Color.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: "tray.full")
+        }
+        .tag(PadSelection.inbox)
+    }
+
+    /// The inbox's "Open session" and a task's message: the detail column.
+    private func routeInbox() {
+        let inbox = MobileInbox.of(controller)
+        // The binding alone: `selection = ...` is self, this view and its
+        // controller, kept by the inbox (Finding CWE-401).
+        let selection = $selection
+        inbox.openSession = { selection.wrappedValue = .session($0) }
+        inbox.openTasks = { selection.wrappedValue = .coding }
     }
 
     @ViewBuilder private var boardRows: some View {
@@ -314,6 +351,8 @@ struct PadHostMirror: View {
 
     @ViewBuilder private var detail: some View {
         switch selection {
+        case .inbox:
+            MobileInboxScreen(controller: controller)
         case .coding:
             CodingBoardScreen(controller: controller)
         case .automations:
@@ -389,10 +428,14 @@ struct PadHostMirror: View {
         }
         if env["BROMURE_DEBUG_NEW_SESSION"] == "1" { selection = .newSession; return }
         if let board = env["BROMURE_DEBUG_OPEN_BOARD"] {
-            selection = board == "automations" ? .automations : .coding; return
+            selection = board == "automations" ? .automations : board == "inbox" ? .inbox : .coding; return
         }
         #endif
-        if let s = SessionHome.initialSession(in: controller.sessionStore,
+        // The desktop's home: the inbox, once there's a workspace for an
+        // agent to work in.
+        if !controller.profiles.isEmpty {
+            selection = .inbox
+        } else if let s = SessionHome.initialSession(in: controller.sessionStore,
                                               model: controller.listModel, remembered: nil) {
             selection = .session(s.id)
         } else {

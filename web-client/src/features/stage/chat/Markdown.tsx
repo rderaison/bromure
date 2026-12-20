@@ -231,8 +231,21 @@ export function CopyButton({ text, size = 11 }: { text: string; size?: number })
       navigator.clipboard?.writeText(text).catch(() => {});
       setCopied(true); setTimeout(() => setCopied(false), 1200);
     }}>
-      <SF name={copied ? 'checkmark' : 'doc.on.doc'} size={size} color={copied ? 'var(--green)' : undefined} />
+      {copied ? <SF name="checkmark" size={size} color="var(--green)" /> : <DocOnDoc size={size} />}
     </button>
+  );
+}
+
+/** SF doc.on.doc as it draws at `size` pt: two folded sheets, 10 × 13 at
+ *  10 pt, in a frame a point and a bit wider on the right. */
+function DocOnDoc({ size }: { size: number }) {
+  const k = size / 10.08;
+  return (
+    <svg width={12 * k} height={13 * k} viewBox="0 0 12 13" fill="none" stroke="currentColor" strokeWidth="0.95"
+         strokeLinejoin="round" aria-hidden style={{ flexShrink: 0 }}>
+      <path d="M3.2 3.2V0.75H7.3L9.4 2.85V9.4H7.3M7.3 0.75V2.85H9.4" />
+      <path d="M0.75 3.75H4.85L6.95 5.85V12.25H0.75ZM4.85 3.75V5.85H6.95" />
+    </svg>
   );
 }
 
@@ -244,7 +257,7 @@ function CodeFence({ lang, text }: { lang: string; text: string }) {
       <div className="md-fence-head">
         {label && <span className="md-fence-lang">{label}</span>}
         <span style={{ flex: 1 }} />
-        <CopyButton text={text} size={10} />
+        <CopyButton text={text} size={10.08} />
       </div>
       <pre className="md-fence-body selectable"><code>{highlight(text, l)}</code></pre>
     </div>
@@ -259,6 +272,7 @@ const KEYWORDS = new Set(('abstract and as async await break case catch class co
   'var void where while with yield None True False').split(' '));
 function highlight(code: string, lang: string): React.ReactNode {
   if (!lang || code.length > 12_000) return code;
+  const swift = lang === 'swift';
   const hash = ['python', 'py', 'sh', 'bash', 'shell', 'zsh', 'ruby', 'rb', 'yaml', 'yml', 'toml', 'perl', 'r', 'dockerfile', 'make', 'makefile'].includes(lang);
   const re = hash
     ? /(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)\b/g
@@ -266,9 +280,11 @@ function highlight(code: string, lang: string): React.ReactNode {
   const out: React.ReactNode[] = [];
   let last = 0, m: RegExpExecArray | null, k = 0;
   while ((m = re.exec(code))) {
-    if (m[4] && !KEYWORDS.has(m[4])) continue;
+    // highlight.js's Swift grammar marks a capitalized name as a type.
+    const type = !!m[4] && !KEYWORDS.has(m[4]) && swift && /^[A-Z]/.test(m[4]);
+    if (m[4] && !KEYWORDS.has(m[4]) && !type) continue;
     if (m.index > last) out.push(code.slice(last, m.index));
-    const cls = m[1] ? 'hl-c' : m[2] ? 'hl-s' : m[3] ? 'hl-n' : 'hl-k';
+    const cls = m[1] ? 'hl-c' : m[2] ? 'hl-s' : m[3] ? 'hl-n' : type ? 'hl-t' : 'hl-k';
     out.push(<span key={k++} className={cls}>{m[0]}</span>);
     last = m.index + m[0].length;
   }
@@ -289,7 +305,8 @@ function BlockView({ b }: { b: Block }) {
     case 'list': {
       const L = b.ordered ? 'ol' : 'ul';
       return (
-        <L className={'md-list' + (b.loose ? ' loose' : '')} start={b.ordered && b.start !== 1 ? b.start : undefined}>
+        <L className={'md-list' + (b.loose ? ' loose' : '')} start={b.ordered && b.start !== 1 ? b.start : undefined}
+           style={b.ordered && b.start !== 1 ? { counterReset: `md-ol ${b.start - 1}` } : undefined}>
           {b.items.map((it, i) => (
             <li key={i} className={it.task ? 'md-task' : undefined}>
               {it.task && <input type="checkbox" checked={!!it.checked} readOnly />}

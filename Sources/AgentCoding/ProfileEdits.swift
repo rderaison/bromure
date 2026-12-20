@@ -179,7 +179,7 @@ extension ProfileEditHost {
             // Shared-folder edits are incompatible with a suspended VM (same
             // reasoning as the GUI's discard alert). Headless can't prompt, so
             // refuse rather than silently discard the snapshot.
-            if existing.folderPaths != incoming.folderPaths {
+            if existing.folderShareSignature != incoming.folderShareSignature {
                 if hasSuspendedState(existing) {
                     return ["ok": false, "error":
                         "Shared folders changed but this workspace has a suspended VM. "

@@ -161,18 +161,69 @@ struct LookupTests {
     /// A snapshot taken with other shared folders isn't resumed (macOS: its
     /// configuration fingerprint).
     @Test func aSnapshotsFoldersMustStillMatch() throws {
+        typealias S = Daemon.ShareSlot
         let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
-        try Daemon.writeSnapshotShares(["/srv/a", "/srv/b"], dir: dir)
+        try Daemon.writeSnapshotShares([S(path: "/srv/a"), S(path: "/srv/b", readOnly: true)], dir: dir)
         let saved = Daemon.readSnapshotShares(dir: dir)
-        #expect(saved == ["/srv/a", "/srv/b"])
-        #expect(Daemon.snapshotSharesDrift(saved: saved, now: ["/srv/a", "/srv/b"]) == nil)
-        #expect(Daemon.snapshotSharesDrift(saved: saved, now: ["/srv/a"]) != nil)
-        #expect(Daemon.snapshotSharesDrift(saved: nil, now: ["/srv/a"]) == nil, "an older snapshot: let through")
+        #expect(saved == .init(shares: [S(path: "/srv/a"), S(path: "/srv/b", readOnly: true)], legacy: false))
+        #expect(Daemon.snapshotSharesDrift(saved: saved, now: [S(path: "/srv/a"), S(path: "/srv/b", readOnly: true)]) == nil)
+        #expect(Daemon.snapshotSharesDrift(saved: saved, now: [S(path: "/srv/a")]) != nil)
+        #expect(Daemon.snapshotSharesDrift(saved: saved, now: [S(path: "/srv/a"), S(path: "/srv/b")]) != nil, "read-only switched off")
+        #expect(Daemon.snapshotSharesDrift(saved: nil, now: [S(path: "/srv/a")]) == nil, "an older snapshot: let through")
         // What's recorded is what the VM was launched with, not the stored list.
         var c = MachineConfig(name: "m", kernel: "/k", initrd: "/i", cmdline: "console=ttyS0", baseImage: "/b", overlay: "/o.raw", vsockCID: 7, runDirectory: "/r")
         c.shares = [.init(tag: "bromure-meta", hostPath: "/m", readOnly: true), .init(tag: "share-1", hostPath: "/srv/a"),
-                    .init(tag: "bromure-outbox", hostPath: "/o"), .init(tag: "share-2", hostPath: "/srv/b")]
-        #expect(Daemon.launchedShares(c) == ["/srv/a", "/srv/b"])
+                    .init(tag: "bromure-outbox", hostPath: "/o"), .init(tag: "share-2", hostPath: "/srv/b", readOnly: true)]
+        #expect(Daemon.launchedShares(c) == [S(path: "/srv/a"), S(path: "/srv/b", readOnly: true)])
+    }
+
+    /// A folder's name is never read as the read-only mark: a writable
+    /// "/work/data (read-only)" and a read-only "/work/data" are two
+    /// configurations, and switching between them while suspended
+    /// cold-boots (it resumed with another folder behind the slot).
+    @Test func aFolderNamedLikeTheMarkIsJustAName() throws {
+        typealias S = Daemon.ShareSlot
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let roData = Daemon.shareSlots(["/work/data"], readOnly: ["/work/data"])
+        let rwNamed = Daemon.shareSlots(["/work/data (read-only)"], readOnly: [])
+        let rwRo = Daemon.shareSlots(["ro:x"], readOnly: [])   // a relative name, as written
+        #expect(roData == [S(path: "/work/data", readOnly: true)])
+        for (a, b) in [(roData, rwNamed), (rwNamed, roData), (rwRo, Daemon.shareSlots(["x"], readOnly: ["x"]))] {
+            try Daemon.writeSnapshotShares(a, dir: dir)
+            let saved = try #require(Daemon.readSnapshotShares(dir: dir))
+            #expect(saved.shares == a)
+            #expect(Daemon.snapshotSharesDrift(saved: saved, now: a) == nil)
+            #expect(Daemon.snapshotSharesDrift(saved: saved, now: b, exists: { _ in true })?.keep == false)
+        }
+    }
+
+    /// Older builds' bare lists still resume with the same folders: plain
+    /// paths writable, "ro:" read-only (5d1dec6d0), and 9fb85a7a2's
+    /// "<path> (read-only)" -- unless a folder by that name exists too, when
+    /// it can't tell and keeps the snapshot for an explicit discard.
+    @Test func anOlderBuildsReadOnlySharesStillResume() throws {
+        typealias S = Daemon.ShareSlot
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let now = Daemon.shareSlots(["/work", "/src"], readOnly: ["/work"])
+        func legacy(_ list: [String]) throws -> Daemon.SavedShares {
+            try JSONSerialization.data(withJSONObject: list).write(to: URL(fileURLWithPath: dir + "/shares.json"))
+            return try #require(Daemon.readSnapshotShares(dir: dir))
+        }
+        // 5d1dec6d0's.
+        let marked = try legacy(["ro:/work", "/src"])
+        #expect(marked.legacy && marked.shares == now)
+        #expect(Daemon.snapshotSharesDrift(saved: marked, now: now) == nil)
+        // From before read-only shares: plain paths, writable.
+        #expect(Daemon.snapshotSharesDrift(saved: try legacy(["/src"]), now: [S(path: "/src")]) == nil)
+        // 9fb85a7a2's.
+        let old = try legacy(["/work (read-only)", "/src"])
+        #expect(old.shares == [S(path: "/work (read-only)"), S(path: "/src")], "read as the name it might be")
+        #expect(Daemon.snapshotSharesDrift(saved: old, now: now, exists: { _ in false }) == nil)
+        let unclear = try #require(Daemon.snapshotSharesDrift(saved: old, now: now, exists: { $0 == "/work (read-only)" }))
+        #expect(unclear.keep)
+        // Really other folders, or writable now: changed, as before.
+        #expect(Daemon.snapshotSharesDrift(saved: old, now: [S(path: "/work"), S(path: "/src")], exists: { _ in false })?.keep == false)
+        #expect(Daemon.snapshotSharesDrift(saved: old, now: [S(path: "/work", readOnly: true)], exists: { _ in false })?.keep == false)
     }
 }
 

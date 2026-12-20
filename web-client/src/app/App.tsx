@@ -13,6 +13,7 @@ import { connectionFor, savedHosts, targetForSaved, publicKeyLine } from './stor
 import type { RemoteHost } from '../core/remote/host';
 import { devRelay } from '../platform';
 import { appearance } from './appearance';
+import { RemoteShots, shotFixtureName } from '../features/shots/RemoteShots';   // ?shot=<name> fixtures
 
 function useRoute() {
   const [hash, setHash] = useState(location.hash);
@@ -89,6 +90,7 @@ export function App() {
     <MenuHost>
       {host ? <HostWindow key={host.target.id} host={host} /> : <ConnectScreen />}
       <TrustPrompts />
+      {shotFixtureName() && <RemoteShots name={shotFixtureName()!} />}
     </MenuHost>
   );
 }

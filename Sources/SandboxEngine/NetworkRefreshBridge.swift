@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Virtualization
 
@@ -23,6 +24,7 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
     private var connection: VZVirtioSocketConnection?
     private var readSource: DispatchSourceRead?
     private var connectionGeneration: UInt64 = 0
+    private var wakeObserver: NSObjectProtocol?
 
     public var isAgentConnected: Bool { connection != nil }
 
@@ -39,6 +41,16 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
         listener.delegate = delegate
         self.listenerDelegate = delegate
         socketDevice.setSocketListener(listener, forPort: Self.port)
+
+        // Virtualization.framework stops the guest's wall clock while the
+        // Mac sleeps, and the guest runs no NTP: after a lid-close it is
+        // behind by the length of the sleep (TLS "not yet valid", TOTP,
+        // signed-URL expiry…). Push the host's time on wake (issue #64).
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncClock() }
+        }
     }
 
     public func stop() {
@@ -47,6 +59,17 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
         readSource = nil
         socketDevice?.removeSocketListener(forPort: Self.port)
         connection = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+    }
+
+    /// Send the host's Unix time; the guest steps its clock forward to it
+    /// (never back). Older images log the unknown command and ignore it.
+    public func syncClock() {
+        if nrDebug { print("[NetworkRefresh] syncClock") }
+        sendCommand(["type": "clock", "time": Date().timeIntervalSince1970])
     }
 
     /// Ask the guest to refresh its network configuration. Fire-and-forget —
@@ -70,15 +93,24 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
 
             let fd = conn.fileDescriptor
             let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+            var replies = NetworkRefreshReplies()
 
-            source.setEventHandler {
+            source.setEventHandler { [weak self] in
                 var buf = [UInt8](repeating: 0, count: 4096)
                 let n = Darwin.read(fd, &buf, buf.count)
                 if n <= 0 {
                     if nrDebug { print("[NetworkRefresh] connection closed (read returned \(n))") }
                     source.cancel()
+                    return
                 }
-                // Responses are best-effort log lines; we don't parse them.
+                // The guest runs its commands one at a time, and a refresh's
+                // DHCP can take seconds: a clock push queued behind it (a
+                // network change while paused, then the resume) lands that
+                // much late, the guest behind by the refresh. Once a refresh
+                // is answered -- done or failed -- the time again.
+                if replies.take(buf[0..<n]) {
+                    MainActor.assumeIsolated { self?.syncClock() }
+                }
             }
 
             source.setCancelHandler { [weak self] in
@@ -90,6 +122,10 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
 
             source.resume()
             self.readSource = source
+            // The guest (re)connected — after a sleep the vsock may have
+            // dropped, losing the wake push. Forward-only on the guest side,
+            // so this is harmless right after boot.
+            self.syncClock()
         }
 
         if Thread.isMainThread {
@@ -122,6 +158,36 @@ public final class NetworkRefreshBridge: NSObject, @unchecked Sendable {
                 offset += written
             }
         }
+    }
+}
+
+// MARK: - Replies
+
+/// The guest's newline-delimited replies, read as they come: says when one
+/// answers a `refresh` (Finding: "Queued DHCP refresh leaves the browser
+/// guest clock behind after resume"). Anything else -- a clock reply, a
+/// line that isn't JSON -- is passed over.
+public struct NetworkRefreshReplies {
+    private var pending = Data()
+    /// A line longer than this is dropped, not kept growing.
+    static let maxLine = 65_536
+
+    public init() {}
+
+    /// Feed bytes read; true when they complete a reply to a refresh.
+    public mutating func take<C: Collection>(_ bytes: C) -> Bool where C.Element == UInt8 {
+        pending.append(contentsOf: bytes)
+        var refreshed = false
+        while let nl = pending.firstIndex(of: 0x0A) {
+            let line = pending[pending.startIndex..<nl]
+            pending = Data(pending[pending.index(after: nl)...])
+            if let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+               obj["type"] as? String == "refresh" {
+                refreshed = true
+            }
+        }
+        if pending.count > Self.maxLine { pending = Data() }
+        return refreshed
     }
 }
 

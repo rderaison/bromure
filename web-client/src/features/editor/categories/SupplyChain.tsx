@@ -95,12 +95,12 @@ export function SupplyChainPane() {
       <GBox icon="ladybug" title="OSV vulnerability check">
         <div style={col(6)}>
           <Check checked={p.osvEnabled} onChange={v => put({ osvEnabled: v })}>Look up packages on api.osv.dev (free, no key required)</Check>
-          <div className="sp-row" style={{ maxWidth: 280, paddingLeft: 3 }}>
+          <div className="sp-row sp-menurow" style={{ maxWidth: 280, paddingLeft: 3 }}>
             <span className="sp-body" style={{ whiteSpace: 'nowrap' }}>Block at severity:</span>
             <MenuPicker value={p.osvSeverity} options={SEVERITIES} disabled={!p.osvEnabled} onChange={v => put({ osvSeverity: v })}
                         className="sp-flexmenu" ariaLabel="Block at severity:" />
           </div>
-          <div className="sp-caption">Aggregates GitHub Advisory Database + PyPI advisories + Go&rsquo;s database + RubySec etc. Off by default — a low-severity CVE in a transitive subpackage shouldn&rsquo;t interrupt a workflow.</div>
+          <div className="sp-caption">Aggregates GitHub Advisory Database + PyPI advisories + Go's database + RubySec etc. Off by default — a low-severity CVE in a transitive subpackage shouldn't interrupt a workflow.</div>
         </div>
       </GBox>
 
@@ -113,12 +113,12 @@ export function SupplyChainPane() {
             <>
               <div className="sp-hdivider" style={{ margin: '4px 0' }} />
               <KeyRow value={p.socketAPIKey} stored={socketKey && !p.socketAPIKey} onChange={v => put({ socketAPIKey: v })} href="https://socket.dev/dashboard/settings/api-tokens" />
-              <div className="sp-caption">The key is stored host-side only — Bromure never exports it into the VM. Calls go directly to api.socket.dev from the host&rsquo;s MITM proxy.</div>
+              <div className="sp-caption">The key is stored host-side only — Bromure never exports it into the VM. Calls go directly to api.socket.dev from the host's MITM proxy.</div>
               <Check checked={p.socketBlockCompromised} disabled={!socketKey} onChange={v => put({ socketBlockCompromised: v })}>
                 Block compromised packages (rogue install scripts, malware-flagged, typosquats, suspicious telemetry)
               </Check>
               <Check checked={p.socketBlockCVE} disabled={!socketKey} onChange={v => put({ socketBlockCVE: v })}>Block packages with known CVEs</Check>
-              <div className="sp-row" style={{ maxWidth: 280 }}>
+              <div className="sp-row sp-menurow" style={{ maxWidth: 280 }}>
                 <span className="sp-body" style={{ whiteSpace: 'nowrap' }}>CVE block threshold:</span>
                 <MenuPicker value={p.socketCVESeverity} options={SEVERITIES} onChange={v => put({ socketCVESeverity: v })}
                             disabled={!p.socketBlockCVE || !socketKey} className="sp-flexmenu" />
@@ -129,7 +129,7 @@ export function SupplyChainPane() {
             <>
               <div className="sp-hdivider" style={{ margin: '4px 0' }} />
               <KeyRow value={p.delpiAPIKey} stored={delpiKey && !p.delpiAPIKey} onChange={v => put({ delpiAPIKey: v })} href="https://www.landh.tech/" />
-              <div className="sp-caption">Every npm registry request from the VM is re-routed to Depi&rsquo;s secure registry (depi-npm-proxy.landh.tech), authenticated host-side with this key — Bromure never exports it into the VM. If Depi rejects the key, the install fails with a clear error and Bromure alerts you.</div>
+              <div className="sp-caption">Every npm registry request from the VM is re-routed to Depi's secure registry (depi-npm-proxy.landh.tech), authenticated host-side with this key — Bromure never exports it into the VM. If Depi rejects the key, the install fails with a clear error and Bromure alerts you.</div>
               {!delpiKey && <StatusLabel icon="exclamationmark.triangle.fill" color="var(--orange)" text="Enter an API key — Depi stays off without one." />}
             </>
           )}
@@ -139,7 +139,7 @@ export function SupplyChainPane() {
       <GBox icon="scroll" title="Install scripts">
         <div style={col(6)}>
           <Check checked={p.stripInstallScripts} onChange={v => put({ stripInstallScripts: v })}>Strip preinstall / install / postinstall / prepare from npm tarballs on the fly</Check>
-          <div className="sp-caption">{'Bromure rewrites the tarball, removes the script keys from `package.json`, and updates the registry metadata hash so npm’s verification still passes for unpinned installs. Some packages (binding compilers — better-sqlite3, node-canvas, …) legitimately need install scripts; add them to the allowlist below.'}</div>
+          <div className="sp-caption">{'Bromure rewrites the tarball, removes the script keys from `package.json`, and updates the registry metadata hash so npm\'s verification still passes for unpinned installs. Some packages (binding compilers — better-sqlite3, node-canvas, …) legitimately need install scripts; add them to the allowlist below.'}</div>
           <Allowlist title="Allow install scripts for (format: `npm:better-sqlite3`)" list={p.stripAllowlist} onChange={l => put({ stripAllowlist: l })} />
         </div>
       </GBox>
@@ -149,7 +149,7 @@ export function SupplyChainPane() {
           <Check checked={p.lockfilePrompt} onChange={v => put({ lockfilePrompt: v })}>
             {'Prompt before passing lockfile-pinned tarballs through unmodified (`npm ci`, `pip --require-hashes`)'}
           </Check>
-          <div className="sp-caption">These installs use cryptographic integrity hashes baked into a lockfile — Bromure can&rsquo;t rewrite them without breaking verification. When this is on, the first lockfile-pinned fetch in a batch pops a host dialog (Allow once / 15 min / for the session / Don&rsquo;t allow); the entire batch follows the decision.</div>
+          <div className="sp-caption">These installs use cryptographic integrity hashes baked into a lockfile — Bromure can't rewrite them without breaking verification. When this is on, the first lockfile-pinned fetch in a batch pops a host dialog (Allow once / 15 min / for the session / Don't allow); the entire batch follows the decision.</div>
         </div>
       </GBox>
 

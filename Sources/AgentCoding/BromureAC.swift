@@ -546,6 +546,14 @@ struct BromureAC: ParsableCommand {
                 FileHandle.standardError.write(Data("[shot] wrote \(data.count) bytes → \(path)\n".utf8))
                 Darwin.exit(0)
             }
+            // macOS 26's scroll-edge pocket is a backdrop: cacheDisplay draws it
+            // as black over a scrolled chat, hiding the transcript under it.
+            func hidePockets(_ v: NSView) {
+                let kind = "\(type(of: v))"
+                if ["BackdropView", "PocketMask", "LuminanceAdjustment"].contains(kind) { v.isHidden = true }
+                v.subviews.forEach(hidePockets)
+            }
+            hidePockets(host)
             if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2),
                                           pixelsHigh: Int(bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4,
                                           hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -3857,7 +3865,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// default), "Open in Browser" second. A fat client asks with the same
     /// one for a page a remote workspace opened (FatClientController).
     static func guestURLOpenAlert(_ url: URL, workspace: String?) -> NSAlert {
-        let shown = url.absoluteString.count > 400 ? String(url.absoluteString.prefix(400)) + "…" : url.absoluteString
+        // The host in full, only the path and query cut (Finding CWE-451).
+        let shown = GuestURLGate.shownInAsk(url.absoluteString)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = NSLocalizedString("Open a Page from the Workspace?", comment: "guest URL open prompt")
@@ -6925,7 +6934,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     Task { @MainActor in _ = await self.taskDispatcher.answer(id, askID: ask, text: text, attachments: files) }
                 case "recall":
                     // Only a task handed out: anything else says why.
-                    if let why = self.taskDispatcher.recall(id) { return ["ok": false, "error": why] }
+                    if let why = self.taskDispatcher.recall(id, run: body["run"] as? String) { return ["ok": false, "error": why] }
                 case "plan", "plan-start":   // plan-start: legacy alias
                     self.codingTaskEngine.plan(id)
                 case "send-back":
@@ -7442,6 +7451,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             "closeAction": p.closeAction.rawValue,
             "bootAtStartup": p.bootAtStartup,
             "folderPaths": p.folderPaths,
+            "readOnlyFolderPaths": p.folderPaths.filter(p.isFolderReadOnly),
             "mcpServers": p.mcpServers.map { $0.name },
             "sshKeySet": (p.sshPublicKey?.isEmpty == false),
             "importedSSHKeys": p.importedSSHKeys.count,
@@ -11973,7 +11983,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // runs on cold boot, not on resume. So changing folderPaths while
         // a saved state exists either crashes the restore or silently
         // ignores the new config. Warn the user and invalidate.
-        if let original = editing, original.folderPaths != profile.folderPaths {
+        if let original = editing, original.folderShareSignature != profile.folderShareSignature {
             let stateURL = store.profileDirectory(for: profile)
                 .appendingPathComponent("vm.state")
             if FileManager.default.fileExists(atPath: stateURL.path) {
@@ -12593,7 +12603,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             || old.bridgedInterfaceID != new.bridgedInterfaceID {
             changes.append(.networking)
         }
-        if old.folderPaths != new.folderPaths { changes.append(.sharedFolders) }
+        if old.folderShareSignature != new.folderShareSignature { changes.append(.sharedFolders) }
         if old.effectiveStrictSandbox != new.effectiveStrictSandbox { changes.append(.strictSandbox) }
         if old.effectiveKernelSentry != new.effectiveKernelSentry
             || OpenShellSandboxSpec.sectionsFingerprint(yaml: old.networkPolicy)

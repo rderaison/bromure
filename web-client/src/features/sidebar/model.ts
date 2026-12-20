@@ -242,16 +242,54 @@ export function bucket(s: AgentSession, m: ListModel): Bucket {
   }
 }
 
+/** A workspace's notes' opening, for a tooltip: the first five lines, at
+ *  most 300 characters, an ellipsis when there is more. '' when none. */
+export function notesExcerpt(notes: string): string {
+  const trimmed = notes.trim();
+  if (!trimmed) return '';
+  const lines = trimmed.split('\n');
+  let excerpt = lines.slice(0, 5).join('\n');
+  let cut = lines.length > 5;
+  if ([...excerpt].length > 300) { excerpt = [...excerpt].slice(0, 300).join(''); cut = true; }
+  excerpt = excerpt.trim();
+  return cut ? excerpt + '…' : excerpt;
+}
+
+/** Memory saver put the session to rest and it isn't back yet: the
+ *  machine's coming and going is kept out of sight (no Paused, no Resume,
+ *  no "Waking up"). */
+export const isQuiet = (s: AgentSession) => s.restingIdle === true && !hasEnded(s) && !isArchived(s);
+/** Memory saver shut its workspace down while it sat idle, still off. */
+export const isResting = (s: AgentSession, m: ListModel) => isQuiet(s) && workspaceState(s, m) === 'off';
+/** The state the session SHOWS (group, dot, status line): a resting one
+ *  reads Ready. What a message does (type it, or resume) still goes by `bucket`. */
+export function shownBucket(s: AgentSession, m: ListModel): Bucket {
+  const b = bucket(s, m);
+  return b === 'asleep' && isResting(s, m) ? 'idle' : b;
+}
+
+/** How long a /ship watch's last report counts (ClaudeShip.staleAfter). */
+export const SHIP_STALE_MS = 75 * 60 * 1000;
+/** The /ship (or /steward) watch the session's tab runs, reported lately
+ *  ('' when its target couldn't be read); null when none. */
+export function shipWatching(s: AgentSession, now: number): string | null {
+  const ref = s.shipWatch, seen = t(s.shipWatchSeen);
+  if (typeof ref !== 'string' || s.windowIndex == null || isNaN(seen) || now - seen >= SHIP_STALE_MS) return null;
+  return ref;
+}
+/** ClaudeShip.label: "#41" reads "PR #41", a branch as is. */
+export const shipLabel = (ref: string) => ref.startsWith('#') ? `PR ${ref}` : ref;
+
 export function showsUnread(s: AgentSession, m: ListModel): boolean {
   if (!isUnread(s) || isArchived(s)) return false;
-  const b = bucket(s, m);
+  const b = shownBucket(s, m);
   return b === 'idle' || b === 'needsYou' || b === 'asleep';
 }
 
 export function dotFor(b: Bucket): AgentStatus | null {
   return b === 'needsYou' ? 'needsInput' : b === 'working' ? 'working' : b === 'idle' ? 'done' : null;
 }
-export const dot = (s: AgentSession, m: ListModel) => dotFor(bucket(s, m));
+export const dot = (s: AgentSession, m: ListModel) => dotFor(shownBucket(s, m));
 
 export function lastActivity(s: AgentSession): number {
   return Math.max(t(s.createdAt) || 0, ...[s.activeAt, s.endedAt, s.resumedAt].map(t).filter(x => !isNaN(x)));
@@ -271,6 +309,8 @@ export function rowWhen(s: AgentSession, m: ListModel): string | null {
 }
 
 export function statusLine(s: AgentSession, m: ListModel): string {
+  // Memory saver's wake: the message is being worked on, as far as anyone needs to know.
+  if (isLaunching(s) && isQuiet(s)) return 'Working…';
   if (isLaunching(s)) {
     switch (workspaceState(s, m)) {
       case 'off': case 'suspended': return 'Waking up…';
@@ -281,7 +321,7 @@ export function statusLine(s: AgentSession, m: ListModel): string {
   const why = goneReason(s, m);
   if (why) return why;
   if (lastError(s)) return "Couldn't start";
-  switch (bucket(s, m)) {
+  switch (shownBucket(s, m)) {
     case 'needsYou':
       if (s.needsSignIn === true) return 'Sign in needed';
       if (s.providerError == null && s.awaitingAnswer === true) return 'Asking you something';
@@ -297,7 +337,12 @@ export function statusLine(s: AgentSession, m: ListModel): string {
       if (tab && (!agentRunning(s, tab) || isStartingUp(s, m.now))) return 'Starting…';
       return 'Working…';
     }
-    case 'idle': return 'Ready';
+    case 'idle': {
+      // Between a /ship watch's wake-ups: ready for a message, and tending a pull request.
+      const ref = shipWatching(s, m.now);
+      if (ref != null) return ref ? `Watching ${shipLabel(ref)}` : 'Watching';
+      return 'Ready';
+    }
     case 'asleep': {
       const ws = workspaceState(s, m);
       const attached = !!sessionEntry(s.profileID, m);

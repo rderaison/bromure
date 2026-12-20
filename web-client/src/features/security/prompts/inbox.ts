@@ -79,13 +79,18 @@ export class PromptInbox {
 
   /** Answer a prompt with the button at `choice`. The card goes at once; it
    *  comes back, saying so, when the answer didn't reach the server. */
-  async answer(id: string, choice: number): Promise<void> {
+  /** True once the server has it, or says it's gone; false when it
+   *  wasn't sent or didn't arrive (the card is back to answer again).
+   *  `fromCard`: a click on a card, held off while the cards just moved
+   *  (another surface -- the inbox -- isn't under the pointer). */
+  async answer(id: string, choice: number, fromCard = true): Promise<boolean> {
     const card = this.cards.find(c => c.id === id);
-    if (!card || choice < 0 || choice >= card.buttons.length) return;
-    if (this.now() - (this.movedAt.get(id) ?? 0) < SETTLE_MS) return;
+    if (!card || choice < 0 || choice >= card.buttons.length) return false;
+    if (fromCard && this.now() - (this.movedAt.get(id) ?? 0) < SETTLE_MS) return false;
     this.answered.add(id);
     this.errors.delete(id);
     this.update();
+    let ok = true;
     try {
       await this.host.request('POST', `/prompts/${seg(id)}/answer`, { choice });
     } catch (e: any) {
@@ -93,12 +98,14 @@ export class PromptInbox {
       // the id is leaving /state.
       if (e?.status !== 404) {
         console.warn('prompt answer', e);
+        ok = false;
         this.answered.delete(id);
         this.errors.set(id, 'Your answer didn\'t reach the server. Try again.');
         this.update();
       }
     }
     this.host.refreshSoon();
+    return ok;
   }
 }
 

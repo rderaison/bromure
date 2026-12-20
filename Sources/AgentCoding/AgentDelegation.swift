@@ -368,11 +368,16 @@ final class DelegationStore {
 
     /// Whether the host owes the session a notice of `m` right now:
     /// delivered, unread, and either never noticed or due a repeat.
-    static func owesNotice(_ m: DelegationMessage, interrupts: Bool, now: Date = Date()) -> Bool {
+    /// `wakeRetry`: the recipient's workspace is off again after a wake that
+    /// didn't get the message through -- woken again now, not after
+    /// `renoticeAfter` (that wait is for an agent that's there and read past
+    /// a notice). Still at most `maxNotices` times.
+    static func owesNotice(_ m: DelegationMessage, interrupts: Bool, now: Date = Date(),
+                           wakeRetry: Bool = false) -> Bool {
         guard m.readAt == nil, m.isDelivered else { return false }
         guard interrupts || now.timeIntervalSince(m.at) >= quietGrace else { return false }
         guard let last = m.noticedAt else { return true }
-        return (m.noticeCount ?? 1) < maxNotices && now.timeIntervalSince(last) >= renoticeAfter
+        return (m.noticeCount ?? 1) < maxNotices && (wakeRetry || now.timeIntervalSince(last) >= renoticeAfter)
     }
 
     /// …and within its delegation: a repeat is only for a recipient that
@@ -381,8 +386,9 @@ final class DelegationStore {
     /// an agent that replied without a read_inbox was otherwise re-told an
     /// approval it had already carried out, up to `maxNotices` times, even
     /// after the board closed the task.
-    static func owesNotice(_ m: DelegationMessage, in d: Delegation, interrupts: Bool, now: Date = Date()) -> Bool {
-        guard owesNotice(m, interrupts: interrupts, now: now) else { return false }
+    static func owesNotice(_ m: DelegationMessage, in d: Delegation, interrupts: Bool, now: Date = Date(),
+                           wakeRetry: Bool = false) -> Bool {
+        guard owesNotice(m, interrupts: interrupts, now: now, wakeRetry: wakeRetry) else { return false }
         guard m.noticedAt != nil else { return true }
         return d.status.isOpen && !d.messages.contains { $0.from == m.to && $0.at > m.at }
     }
@@ -392,13 +398,15 @@ final class DelegationStore {
     /// repeat (see `owesNotice`). `interrupts` says which kinds a fresh
     /// message is typed for at once; the rest wait `quietGrace`.
     func unnoticed(for sessionID: UUID, now: Date = Date(),
-                   interrupts: (DelegationMessage.Kind, Bool) -> Bool = { _, _ in true })
+                   interrupts: (DelegationMessage.Kind, Bool) -> Bool = { _, _ in true },
+                   wakeRetry: Bool = false)
         -> [(Delegation, DelegationMessage)] {
         var out: [(Delegation, DelegationMessage)] = []
         for d in delegations(involving: sessionID) {
             guard let party = d.party(of: sessionID) else { continue }
             for m in d.messages
-            where m.to == party && Self.owesNotice(m, in: d, interrupts: interrupts(m.kind, d.isRequest), now: now) {
+            where m.to == party && Self.owesNotice(m, in: d, interrupts: interrupts(m.kind, d.isRequest), now: now,
+                                                   wakeRetry: wakeRetry) {
                 out.append((d, m))
             }
         }
@@ -668,6 +676,9 @@ enum DelegationNotice {
     /// What the Switchboard engine types at its agent ("[Switchboard] “wago”
     /// finished its turn — call next_events."): the host's aside as well.
     static let switchboardPrefix = "[Switchboard]"
+    /// How a Bromure policy note starts (PolicySteering): kept here, with
+    /// the other host asides, for the readers every platform has.
+    static let policyPrefix = "[Bromure policy]"
 
     /// A typed Switchboard notice, as the reader should see it: the prefix
     /// and the agent's instruction ("— call next_events.") left out.

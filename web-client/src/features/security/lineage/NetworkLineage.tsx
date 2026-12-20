@@ -4,9 +4,10 @@
 // the same tool call caused. Opened from the Security Timeline (double-click a
 // row with lineage).
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, Sheet, cx } from '../../../ui/kit';
 import { SF } from '../../../ui/icons';
+import { keyOwnedByControl } from '../../../ui/keys';
 import type { SecEvent } from '../model';
 import { flowLineage, layerName, lineageTint, decisionLabel, type FlowLineage, type Proc } from './lineage';
 import './lineage.css';
@@ -24,16 +25,18 @@ export function NetworkLineageView({ events, focus: initial, onClose }: { events
   const [focus, setFocus] = useState(initial);
   useEffect(() => setFocus(initial), [initial]);
   const l = flowLineage(focus, events);
-  // Return = Done (keyboardShortcut(.defaultAction)).
+  // Return = Done (keyboardShortcut(.defaultAction)), unless a field or a
+  // button of this sheet has focus: that control takes its own Enter.
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !(e.target as HTMLElement)?.closest?.('input, textarea')) { e.preventDefault(); onClose(); }
+      if (e.key === 'Enter' && !(e.target as HTMLElement)?.closest?.('input, textarea') && !keyOwnedByControl(e, box.current)) { e.preventDefault(); onClose(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
   return (
-    <div className="lin-sheet">
+    <div ref={box} className="lin-sheet">
       {l ? (
         <>
           <Header l={l} />

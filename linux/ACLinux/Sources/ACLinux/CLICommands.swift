@@ -298,7 +298,7 @@ struct ProfilesDescribe: ParsableCommand {
     @Argument(help: "Workspace id or name.")
     var workspace: String
 
-    // @port ProfilesDescribe.run() h=f95618e827425341 @dd6d27ed
+    // @port ProfilesDescribe.run() h=8514189c8ff0a824 @cdbf1d3f0
     func run() throws {
         let client = RemoteMenuClient()
         guard client.isAgentRunning() else { print("No bromure-ac agent running."); return }
@@ -329,7 +329,8 @@ struct ProfilesDescribe: ParsableCommand {
         row("last used", v["lastUsedAt"] as? String)
         if let folders = v["folderPaths"] as? [String], !folders.isEmpty {
             print("  shared folders:")
-            for f in folders { print("    - \(f)") }
+            let ro = Set(v["readOnlyFolderPaths"] as? [String] ?? [])
+            for f in folders { print("    - \(f)\(ro.contains(f) ? " (read-only)" : "")") }
         }
         if let mcp = v["mcpServers"] as? [String], !mcp.isEmpty {
             print("  mcp servers:")

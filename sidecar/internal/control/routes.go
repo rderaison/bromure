@@ -188,6 +188,22 @@ func (a *API) Route(req *Request) Response {
 		}
 		return JSON(200, map[string]any{"transcript": base64.StdEncoding.EncodeToString(data), "exact": true})
 
+	case req.Method == "POST" && strings.HasPrefix(p, "/agent-sessions/") && strings.HasSuffix(p, "/read"):
+		// A client read the session: {seen} = the replies it showed.
+		id := sessions.ParseUUID(idSegment(p, "/agent-sessions/", "/read"))
+		if id == "" {
+			return Errorf(400, "Bad session id")
+		}
+		seen, ok := b["seen"].(float64)
+		if !ok {
+			return Errorf(400, "seen required")
+		}
+		out, err := e.MarkRead(id, int(seen))
+		if err != nil {
+			return sessErr(err)
+		}
+		return JSON(200, out)
+
 	case req.Method == "POST" && p == "/agent-sessions/worktree-open":
 		dir, _ := b["dir"].(string)
 		branch, _ := b["branch"].(string)
@@ -409,15 +425,7 @@ func (a *API) vmEntry(snap sessions.Snapshot) map[string]any {
 			}
 		}
 		if ag, ok := snap.Agents[w.Index]; ok {
-			// A hook's last word; an agent that just started has none yet.
-			status := "done"
-			switch {
-			case snap.Prompting[w.Index]:
-				status = "needsInput"
-			case w.Status == "working" || w.Status == "done" || w.Status == "needsInput":
-				status = w.Status
-			}
-			t["agentStatus"] = status
+			t["agentStatus"] = sessions.AgentStatus(w, snap.Agents, snap.Prompting)
 			agent := map[string]any{"tool": ag.Tool, "pid": ag.PID, "startedAt": ag.StartedAt.Unix(), "alive": w.Alive}
 			if w.ExitCode != nil {
 				agent["exitCode"] = *w.ExitCode

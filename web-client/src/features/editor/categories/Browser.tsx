@@ -3,6 +3,8 @@
 // The "Browser image" block (BrowserImageInstaller) reports and downloads the
 // image on the Mac the app runs on; a remote client has no browser image of
 // its own to manage, so — like the iOS editor — it's left out.
+// `.disabled(browserDisabled)` greys the switches of the blocks under it, not
+// their captions (SwiftUI leaves secondary text as it is).
 
 import React from 'react';
 import { useEditor } from '../ctx';
@@ -42,18 +44,18 @@ export function BrowserPane() {
 
       <div className="edm-pane" style={{ gap: 4 }}>
         {check('browserPersistent', 'person.badge.key.fill', 'Stay signed in to websites')}
-        <Caption style={disabled ? { opacity: 0.45 } : undefined}>Off (default) → the browser starts from a clean profile every time and forgets everything when the window closes — fully ephemeral. On → cookies, logins, and history are kept on an encrypted per-workspace disk (~/Library/Application Support/BromureAC/browser-profiles/), so the agent stays signed in to sites between sessions.</Caption>
+        <Caption>Off (default) → the browser starts from a clean profile every time and forgets everything when the window closes — fully ephemeral. On → cookies, logins, and history are kept on an encrypted per-workspace disk (~/Library/Application Support/BromureAC/browser-profiles/), so the agent stays signed in to sites between sessions.</Caption>
       </div>
 
       <Divider />
 
       <div className="edm-pane" style={{ gap: 4 }}>
-        <div className="edm-section-caps" style={disabled ? { opacity: 0.45 } : undefined}>PERMISSIONS</div>
+        <div className="edm-section-caps">PERMISSIONS</div>
         {check('browserAllowUploads', 'arrow.up.doc.fill', 'Allow file uploads')}
         {check('browserAllowDownloads', 'arrow.down.doc.fill', 'Allow file downloads')}
         {check('browserWebcam', 'video.fill', 'Allow camera')}
         {check('browserMicrophone', 'mic.fill', 'Allow microphone')}
-        <Caption style={disabled ? { opacity: 0.45 } : undefined}>Uploads and downloads are on by default. The camera and microphone are off by default — turning one on exposes that host device to pages the browser (and the agent) opens, and keeps WebRTC enabled. Changes take effect the next time the browser opens; an open browser is restarted to apply them.</Caption>
+        <Caption>Uploads and downloads are on by default. The camera and microphone are off by default — turning one on exposes that host device to pages the browser (and the agent) opens, and keeps WebRTC enabled. Changes take effect the next time the browser opens; an open browser is restarted to apply them.</Caption>
       </div>
 
       <Divider />

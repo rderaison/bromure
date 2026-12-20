@@ -7,6 +7,7 @@ import { SF } from '../../../ui/icons';
 import { cx, Spinner } from '../../../ui/kit';
 import type { TodoRow, TranscriptItem, TranscriptQuestion } from '../transcript/types';
 import { questionResolved } from '../transcript/types';
+import { answerKeys } from '../../inbox/model';
 import { Markdown, CopyButton } from './Markdown';
 import {
   activityLine, currentStep, displayRequest, humanTool, isNarration, category, noticeStrip, switchboardStrip,
@@ -396,15 +397,7 @@ export function QuestionBatchCard({ questions, onSubmit }: { questions: Transcri
       if (nx >= 0) setTab(nx);
     }
   };
-  const keys = () => {
-    const out: string[] = [];
-    questions.forEach((qq, i) => {
-      const sel = [...(picks.get(i) ?? [])].sort((a, b) => a - b);
-      if (qq.multiSelect) { out.push(...sel.map(s => String(s + 1)), 'Right'); if (i === questions.length - 1) out.push('Enter'); }
-      else if (sel.length) out.push(String(sel[0] + 1), 'Enter');
-    });
-    return out;
-  };
+  const keys = () => answerKeys(questions, questions.map((_, i) => [...(picks.get(i) ?? [])]));
   return (
     <div className="chat-qcard live">
       <div className="chat-hstack" style={{ gap: 6 }}>
@@ -529,12 +522,16 @@ export function ActivityGroupView({ items, live }: { items: TranscriptItem[]; li
               title={open ? 'Hide the details' : 'Show what the agent did'}>
         {live ? <Spinner size={10} /> : (
           <span className="chat-activity-syms">
-            {(line.symbols.length ? line.symbols : ['sparkle']).map(s => <SF key={s} name={s} size={10} weight={600} />)}
+            {(line.symbols.length ? line.symbols : ['sparkle']).map(s => <ActivitySymbol key={s} name={s} />)}
           </span>
         )}
         <span className="chat-activity-text">{live ? currentStep(items) : line.text}</span>
         {line.failures > 0 && <span className="chat-activity-fail">{line.failures === 1 ? '1 failed' : `${line.failures} failed`}</span>}
-        <SF name="chevron.right" size={8.5} weight={700} color="var(--label-tertiary)" style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform .2s' }} />
+        {/* SF chevron.right at 8.5 pt bold: a 7 pt frame, its ink 4.5 × 7.5 two points in. */}
+        <svg width="7" height="11" viewBox="0 0 7 11" fill="none" stroke="var(--label-tertiary)" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round"
+             style={{ flexShrink: 0, transform: open ? 'rotate(90deg)' : undefined, transition: 'transform .2s' }} aria-hidden>
+          <path d="M2.7 2.75 5.8 5.75 2.7 8.75" />
+        </svg>
       </button>
       {open && (
         <div className="chat-activity-body">
@@ -543,6 +540,23 @@ export function ActivityGroupView({ items, live }: { items: TranscriptItem[]; li
         </div>
       )}
     </div>
+  );
+}
+
+/** An activity line's symbol at SF's 10 pt semibold: SF's frame (with its
+ *  side bearings) and ink size; the terminal drawn as SF draws it. */
+const SYMBOL_FRAME: Record<string, number> = { terminal: 14, 'wrench.and.screwdriver': 15 };
+function ActivitySymbol({ name }: { name: string }) {
+  const w = SYMBOL_FRAME[name] ?? 14;
+  return (
+    <span style={{ width: w, height: 12, display: 'inline-grid', placeItems: 'center', flexShrink: 0 }}>
+      {name === 'terminal' ? (
+        <svg width="14" height="12" viewBox="0 0 14 12" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <rect x="1.6" y="1.6" width="10.8" height="8.8" rx="1.8" />
+          <path d="M3.7 3.9 5.1 5 3.7 6.1M5.9 6.3h1.8" />
+        </svg>
+      ) : <SF name={name} size={12} weight={600} />}
+    </span>
   );
 }
 

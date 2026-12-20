@@ -2,10 +2,12 @@
 // container, card chrome, workspace chip, status pill, the board backdrop,
 // and a confirmation dialog in the macOS alert's shape.
 
-import React, { useEffect, useState } from 'react';
+import { PlusGlyph } from './glyphs';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SF } from '../../ui/icons';
 import { Button, cx, Spinner, useMenu, type MenuItem } from '../../ui/kit';
+import { keyOwnedByControl } from '../../ui/keys';
 
 export function BoardBackdrop({ tints, children, className }: { tints: string[]; children?: React.ReactNode; className?: string }) {
   const [a, b, c] = tints;
@@ -107,7 +109,7 @@ export function MiniSpinner({ size = 10 }: { size?: number }) {
 export function PrimaryButton({ icon, children, onClick, title, disabled }: { icon?: string; children?: React.ReactNode; onClick?: () => void; title?: string; disabled?: boolean }) {
   return (
     <button className="bd-primary" onClick={onClick} title={title} disabled={disabled}>
-      {icon && <SF name={icon} size={13} weight={500} />}{children}
+      {icon === 'plus' ? <PlusGlyph size={10.6} /> : icon && <SF name={icon} size={13} weight={500} />}{children}
     </button>
   );
 }
@@ -124,12 +126,14 @@ export function confirm(c: ConfirmSpec) { pushConfirm?.(c); }
 
 export function ConfirmHost() {
   const [c, setC] = useState<ConfirmSpec | null>(null);
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => { pushConfirm = setC; return () => { if (pushConfirm === setC) pushConfirm = null; }; }, []);
   useEffect(() => {
     if (!c) return;
     const on = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.stopPropagation(); setC(null); }
-      if (e.key === 'Enter') {
+      // Enter on a focused button of the alert is that button's, not the default's.
+      if (e.key === 'Enter' && !keyOwnedByControl(e, box.current)) {
         const def = c.buttons.find(b => b.role === 'default') ?? c.buttons.find(b => b.role !== 'cancel' && b.role !== 'destructive');
         if (def) { e.stopPropagation(); setC(null); def.action?.(); }
       }
@@ -142,7 +146,7 @@ export function ConfirmHost() {
   const buttons = hasCancel ? c.buttons : [...c.buttons, { label: 'Cancel', role: 'cancel' as const }];
   return createPortal(
     <div className="bd-alert-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setC(null); }}>
-      <div className="bd-alert" role="alertdialog">
+      <div ref={box} className="bd-alert" role="alertdialog">
         <div className="bd-alert-icon"><SF name="exclamationmark.triangle.fill" size={30} color="var(--orange)" /></div>
         <div className="bd-alert-title">{c.title}</div>
         {c.message && <div className="bd-alert-msg">{c.message}</div>}

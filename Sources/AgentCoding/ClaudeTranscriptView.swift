@@ -421,6 +421,10 @@ struct TranscriptQuestionBatchCard: View {
     /// instead of TUI keystrokes. When set, it's tried first; a false
     /// return falls back to the keystroke path (session not live).
     var onSubmitAnswers: (([(question: String, labels: [String], other: String?)]) async -> Bool)? = nil
+    /// The agent's picker takes an answer in words (Claude Code's "Type
+    /// something else" row, a streamed session's `other`): each question
+    /// offers a field for one.
+    var allowsOther = false
 
     /// The structured form of the current picks, question order preserved.
     private func structuredAnswers() -> [(question: String, labels: [String], other: String?)] {
@@ -428,12 +432,14 @@ struct TranscriptQuestionBatchCard: View {
             let labels = (picks[i] ?? []).sorted().compactMap {
                 q.options.indices.contains($0) ? q.options[$0].label : nil
             }
-            return (question: q.question, labels: labels, other: nil)
+            return (question: q.question, labels: labels, other: other(i))
         }
     }
 
     @State private var tab = 0
     @State private var picks: [Int: Set<Int>] = [:]
+    /// Answers in words, by question.
+    @State private var others: [Int: String] = [:]
     @State private var sending = false
     @State private var sent = false
     @State private var failed = false
@@ -443,7 +449,14 @@ struct TranscriptQuestionBatchCard: View {
         else { return false }
         // A multi-select may legitimately be submitted with nothing picked;
         // it counts as answered once visited or picked.
+        if let t = other(i) { return SwitchboardKeys.overLimit(t) == nil }
         return q.multiSelect ? (picks[i] != nil) : !(picks[i] ?? []).isEmpty
+    }
+
+    /// Question i's answer in words, if one is typed (and can be sent).
+    private func other(_ i: Int) -> String? {
+        guard allowsOther, let t = others[i]?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
     }
 
     private var allAnswered: Bool {
@@ -455,7 +468,8 @@ struct TranscriptQuestionBatchCard: View {
     /// multi-select toggles digits then moves on with Right — plus a final
     /// Enter when it's the last question, where Right lands on Submit.
     private func submitKeys() -> [String] {
-        TranscriptQuestion.answerKeys(questions, picks: questions.indices.map { Array(picks[$0] ?? []) })
+        TranscriptQuestion.answerKeys(questions, picks: questions.indices.map { Array(picks[$0] ?? []) },
+                                      texts: questions.indices.map { other($0) })
     }
 
     private func toggle(_ option: Int) {
@@ -465,6 +479,7 @@ struct TranscriptQuestionBatchCard: View {
             if sel.contains(option) { sel.remove(option) } else { sel.insert(option) }
         } else {
             sel = [option]
+            others[tab] = nil      // an option instead of words
         }
         picks[tab] = sel
         // Single-select: picking advances to the next unanswered tab, the
@@ -538,6 +553,26 @@ struct TranscriptQuestionBatchCard: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(sending || sent)
+            }
+            if allowsOther {
+                let i = min(tab, questions.count - 1)
+                TextField(NSLocalizedString("Type something else…", comment: "question batch"),
+                          text: Binding(get: { others[i] ?? "" }, set: { t in
+                              others[i] = t
+                              // Words instead of a pick (a multi-select keeps its picks).
+                              if !questions[i].multiSelect, !t.trimmingCharacters(in: .whitespaces).isEmpty { picks[i] = nil }
+                          }))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .disabled(sending || sent)
+                // Over the limit: said here, and Submit waits (the words
+                // are kept, to shorten).
+                if let why = other(i).flatMap(SwitchboardKeys.overLimit) {
+                    Text(why)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if q.multiSelect && picks[tab] == nil {
                 Button(NSLocalizedString("None of these", comment: "question batch")) {
@@ -2597,22 +2632,45 @@ final class TranscriptHighlightCache {
 // MARK: - Question keys (the card's, and the decisions inbox's)
 
 extension TranscriptQuestion {
-    /// The picker's real key semantics, front to back: a single-select
-    /// answers with digit+Enter (the picker advances itself); a
-    /// multi-select toggles digits then moves on with Right — plus a final
-    /// Enter when it's the last question, where Right lands on Submit.
-    static func answerKeys(_ questions: [TranscriptQuestion], picks: [[Int]]) -> [String] {
+    /// The picker's keys for a round, front to back. A single-select takes
+    /// its pick by its number: Claude Code 2.1 commits a digit at once,
+    /// whatever row the cursor is on, and moves on (a lone question is
+    /// answered) -- arrows counted from the first row picked the wrong
+    /// option once somebody had moved the cursor in the terminal, and an
+    /// Enter after the digit answered the next question too. A
+    /// multi-select toggles digits and moves on with Right. `texts[i]`,
+    /// when set, is question i's answer in words: its row after the
+    /// options ("Type something else") is focused by its number, the words
+    /// typed and confirmed with Enter (a multi-select's focus is then on
+    /// Next: Enter again). A round of several questions, or a
+    /// multi-select, ends on a Submit tab: Enter.
+    /// Whether `agent`'s question picker has a row for an answer in words
+    /// that these keys can type into: Claude Code's ("Type something else",
+    /// after the options). Others' pickers are answered by their options.
+    static func takesWords(agent: String?) -> Bool { agent == "claude" }
+
+    /// No keys when an answer in words is over the limit: nothing sent
+    /// rather than its beginning (callers say why, `SwitchboardKeys.overLimit`).
+    static func answerKeys(_ questions: [TranscriptQuestion], picks: [[Int]], texts: [String?] = []) -> [String] {
+        guard !texts.contains(where: { $0.map { SwitchboardKeys.overLimit($0) != nil } ?? false }) else { return [] }
         var keys: [String] = []
         for (i, q) in questions.enumerated() {
             let sel = (picks.indices.contains(i) ? picks[i] : []).sorted()
+            let text = texts.indices.contains(i) ? texts[i].flatMap(SwitchboardKeys.text) : nil
             if q.multiSelect {
                 keys += sel.map { "\($0 + 1)" }
-                keys.append("Right")
-                if i == questions.count - 1 { keys.append("Enter") }
+                if let text {
+                    keys += ["\(q.options.count + 1)", text, "Enter", "Enter"]
+                } else {
+                    keys.append("Right")
+                }
+            } else if let text {
+                keys += ["\(q.options.count + 1)", text, "Enter"]
             } else if let s = sel.first {
-                keys += ["\(s + 1)", "Enter"]
+                keys.append("\(s + 1)")
             }
         }
+        if !keys.isEmpty, questions.count > 1 || questions.first?.multiSelect == true { keys.append("Enter") }
         return keys
     }
 }

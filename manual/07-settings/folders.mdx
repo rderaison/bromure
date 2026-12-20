@@ -1,12 +1,12 @@
 ---
 title: "Folders"
-description: "Share Mac folders into a machine's VM, mounted read-write under the ubuntu home directory, and review config files imported at setup."
+description: "Share Mac folders into a machine's VM under the ubuntu home directory, read-write or read-only, and review config files imported at setup."
 order: 7.5
 ---
 
 # Folders
 
-The **Folders** pane lists the folders on your Mac that are shared into this machine's VM (a machine is a workspace, in the settings editor). A shared folder is where the agent reads the code it works on and writes its changes. Everything else the VM touches — its home, its system disk — is isolated; a shared folder is not. It is a live, read-write window into your Mac.
+The **Folders** pane lists the folders on your Mac that are shared into this machine's VM (a machine is a workspace, in the settings editor). A shared folder is where the agent reads the code it works on and writes its changes. Everything else the VM touches — its home, its system disk — is isolated; a shared folder is not. It is a live, read-write window into your Mac — unless you make it read-only.
 
 <p align="center">
   <img src="../images/editor-folders.en.jpg" width="600" alt="The Folders pane with the empty-state message No folders shared and an Add folder button" />
@@ -18,7 +18,17 @@ The pane's caption: "Add your personal projects and folders to mount in this wor
 
 Each folder is mounted at `/home/ubuntu/<name>`, where `<name>` is the folder's own name: `~/Documents` appears as `~/Documents` inside the VM, and `~/code/bromure` as `/home/ubuntu/bromure`. Only the last path component is used, so two folders with the same name from different places would collide — rename one if you need both.
 
-The share is **read-write**. The agent can create, change, and delete files in it, and those changes are immediate and permanent on your Mac. That is what makes the machine useful: the agent edits your working copy in place, and `git`, your editor and your other tools see the edits as they happen.
+By default the share is **read-write**. The agent can create, change, and delete files in it, and those changes are immediate and permanent on your Mac. That is what makes the machine useful: the agent edits your working copy in place, and `git`, your editor and your other tools see the edits as they happen.
+
+## Read-only folders
+
+Turn on **Read-only** in a folder's row to let the machine read it but never change it — reference material, a design system, another team's repository. The folder is still mounted at `/home/ubuntu/<name>`, and it shows a lock instead of a folder icon.
+
+Read-only is enforced by the hypervisor, not by the VM: the folder is attached to the VM as a read-only share, so nothing inside the machine can write to it — not the agent, not root, not a remount. A write fails with "Permission denied" or "Operation not permitted", and your Mac's copy stays as it was. An agent that tries to start a coding task in a read-only repository fails when it creates its branch.
+
+Like adding a folder, switching Read-only on or off takes effect when the machine next starts: a running machine asks to restart, a suspended one asks to discard its saved state. The machine's welcome message, its dashboard and `bromure-ac` list the folder as *(read-only)*.
+
+> **Note:** A Mac running an older Bromure ignores the setting and shares the folder read-write. When you edit a remote Mac's machine from the iPhone, iPad, Vision Pro or Mac client, make sure that Mac is up to date.
 
 Shares are attached when the VM boots. Adding or removing a folder on a running machine asks to restart it (**Restart “*name*” to apply these changes?**). On a suspended machine, saving a folder change first asks **Discard suspended VM for “*name*”?** — the saved state can't be resumed with a different set of shares, so the next start is a cold boot. Files in the machine's home and in the shared folders are unaffected.
 
@@ -28,7 +38,7 @@ Shares are attached when the VM boots. Adding or removing a folder on a running 
 
 Click **Add folder…** to open a folder picker; you can select several folders at once, and each becomes a row. The button is disabled once the machine has eight folders.
 
-Each row shows the folder's name and its full path. The minus button stops sharing it; the folder and its contents on the Mac are never touched.
+Each row shows the folder's name and its full path, a **Read-only** switch, and a minus button. The minus button stops sharing it; the folder and its contents on the Mac are never touched.
 
 In the iPhone, iPad and Vision Pro client, **Add folder…** asks for the path instead ("Enter the folder's absolute path on the server; it's mounted into the VM under its own name."), because the folder lives on the Mac that runs the machine.
 
@@ -42,7 +52,8 @@ If the machine was created by the first-run setup and the scan imported configur
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| **Folder list** | List of Mac paths | Empty | Each row shows the folder name and full path, with a minus button. Mounted read-write at `/home/ubuntu/<name>`. |
+| **Folder list** | List of Mac paths | Empty | Each row shows the folder name and full path, with a minus button. Mounted at `/home/ubuntu/<name>`. |
+| **Read-only** | Switch, per folder | Off | The machine can read the folder but not change it, enforced by the hypervisor. Needs a restart of a running machine. |
 | **Add folder…** | Folder picker (multi-select) | — | Adds folders; disabled at eight. Needs a restart of a running machine. |
 
 ## Related chapters
