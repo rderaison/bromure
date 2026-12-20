@@ -156,6 +156,11 @@ export class DecisionInboxModel {
   static readonly freshWindow = 24 * 3600_000;
   static readonly doneWindow = 7 * 24 * 3600_000;
   static readonly rereadAfter = 15_000;
+  /** The read key in a session decision's signature, "kind:replies:error:count:fingerprint". */
+  static signatureKey(sig: string): string | undefined {
+    const parts = sig.split(':');
+    return parts.length === 5 ? parts.slice(1, 4).join(':') : undefined;
+  }
   static readonly unreadMark = '~';
   static readonly dismissedKey = 'decisionInbox.dismissed';
   static readonly seenKey = 'decisionInbox.seen';
@@ -331,7 +336,12 @@ export class DecisionInboxModel {
         if (stale && !this.loading.has(d.id)) this.later(d.id);
         return false;
       }
-      if (mark !== d.signature) return true;
+      // A screen that couldn't be read (a relaunch: nothing kept) can't tell
+      // the dialog put away from none: held for this read key, and read
+      // again with the rest put away.
+      const read = this.details[d.id];
+      const blind = !!read?.screenMissed && read.signature === d.readKey && DecisionInboxModel.signatureKey(mark) === d.readKey;
+      if (mark !== d.signature && !blind) return true;
       if (d.sessionID && d.kind !== 'turnDone' && d.kind !== 'taskAsk') this.putAway[d.id] = d;
       return false;
     });
