@@ -108,12 +108,16 @@ def _sandbox_sections(policy: str) -> str:
 GUARDRAILS_OFF = {k: "off" for k in ("aws", "bitbucket", "digitalOcean", "docker", "github", "gitlab", "kubernetes")}
 
 
-# Consecutive workspaces that failed to come up. Past the limit the rest are
-# not booted (each would wait 240 s for the same cause): the stage ends in
-# minutes, with the first failure's reason on every case after it.
+# The workspaces that failed to come up since the last one that did, by name,
+# with why (in order). One that failed isn't booted again (each try waits
+# 240 s for the same cause); past the limit of distinct ones, no other is
+# booted either: the stage ends in minutes, each case after it naming its own
+# workspace's reason, or the first failure's. Counted per workspace: three scenarios of one profile
+# that can't boot are one failure, and used to stop every healthy workspace
+# after them (Finding: "Three retries of one failed workspace suppress all
+# later OpenShell workspaces"). A workspace that comes up clears it.
 BOOT_FAILURE_LIMIT = int(os.environ.get("E2E_BOOT_FAILURE_LIMIT", "3"))
-_BOOT_FAILURES = 0
-_FIRST_BOOT_FAILURE = ""
+_BOOT_FAILED: dict[str, str] = {}
 
 
 class Workspace:
@@ -178,18 +182,19 @@ class Workspace:
         to wait the full 240 s and report only "never became ready", so one
         workspace that couldn't boot ran the stage into its timeout with no
         cause on record."""
-        global _BOOT_FAILURES, _FIRST_BOOT_FAILURE
-        if _BOOT_FAILURES >= BOOT_FAILURE_LIMIT:
-            raise RuntimeError(f"{self.name} not started: {_BOOT_FAILURES} workspaces already failed to come up "
-                               f"(first: {_FIRST_BOOT_FAILURE})")
+        if self.name in _BOOT_FAILED:
+            raise RuntimeError(f"{self.name} not started: it already failed to come up ({_BOOT_FAILED[self.name]})")
+        # Past the limit, only one already up is tried (it boots nothing).
+        if len(_BOOT_FAILED) >= BOOT_FAILURE_LIMIT and not self.running():
+            first, why = next(iter(_BOOT_FAILED.items()))
+            raise RuntimeError(f"{self.name} not started: {len(_BOOT_FAILED)} workspaces in a row failed to come up "
+                               f"(first: {first}: {why})")
         try:
             self._start()
         except (RuntimeError, subprocess.TimeoutExpired) as e:
-            _BOOT_FAILURES += 1
-            if _BOOT_FAILURES == 1:
-                _FIRST_BOOT_FAILURE = (str(e).splitlines() or [""])[0][:300]
+            _BOOT_FAILED[self.name] = (str(e).splitlines() or [""])[0][:300]
             raise RuntimeError(str(e)) from e
-        _BOOT_FAILURES = 0
+        _BOOT_FAILED.clear()
 
     def _start(self) -> None:
         if not self.running():
