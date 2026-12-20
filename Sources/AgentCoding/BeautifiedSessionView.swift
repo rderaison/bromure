@@ -52,6 +52,11 @@ protocol BeautifiedTranscriptProvider: AnyObject {
     /// How much history a first read takes, when less than the default suits
     /// (a slow link); "load earlier" fetches the rest. nil: the default.
     var historyBytesHint: Int? { get }
+    /// How much the very first read of a chat takes, when even
+    /// `historyBytesHint` is slow to come (a slow link): the last page on
+    /// screen at once, the continuity backfill fetching the turns before it
+    /// (`historyBytesHint` at a time). nil: `historyBytesHint`.
+    var firstReadBytesHint: Int? { get }
     /// What ties the tab's transcript to its session's own conversation
     /// when the agent's store can't tell by tab (Kimi: the session id the
     /// engine pinned). Empty: the floor and the folder decide.
@@ -79,6 +84,7 @@ extension BeautifiedTranscriptProvider {
     var guestPathNames: [String: String] { [:] }
     var historyCacheKey: String? { nil }
     var historyBytesHint: Int? { nil }
+    var firstReadBytesHint: Int? { nil }
     func transcriptPin(window: Int) -> TranscriptPin { TranscriptPin() }
     func paneTarget(window: Int) -> PaneTarget { .index(window) }
     func isWorking(window: Int) -> Bool? { activeTabIndex() == window ? isWorking() : nil }
@@ -178,7 +184,10 @@ extension BeautifiedTranscriptProvider {
                   pin: pin,
                   knownPath: known?.path, knownOffset: known?.offset ?? -1,
                   bytes: mode == .earlier ? (historyBytesHint ?? BeautifiedSessionModel.earlierHistoryBytes)
-                                          : (historyBytesHint ?? BeautifiedSessionModel.initialHistoryBytes),
+                      // Only a read from nothing: a poll's window bounds how
+                      // far behind it may fall before starting over.
+                      : known == nil ? (firstReadBytesHint ?? historyBytesHint ?? BeautifiedSessionModel.initialHistoryBytes)
+                                     : (historyBytesHint ?? BeautifiedSessionModel.initialHistoryBytes),
                   earlier: mode == .earlier)
         else { return .none }
         guard let out = await execGuest(cmd, timeout: 30) else { return .failed }
@@ -746,6 +755,8 @@ final class BeautifiedSessionModel: ObservableObject {
         return max(4_096, env.flatMap(Int.init) ?? 24_000_000)
     }()
     nonisolated static let earlierHistoryBytes = max(4_096, initialHistoryBytes / 3)
+    /// A slow link's first read (`firstReadBytesHint`): the last page.
+    nonisolated static let firstPageBytes = 131_072
     nonisolated static let historyBudget = initialHistoryBytes + initialHistoryBytes * 2 / 3
     /// The history doesn't start at the file's beginning: earlier
     /// conversation can be fetched.
@@ -1706,11 +1717,16 @@ final class BeautifiedSessionModel: ObservableObject {
     /// everything before it behind "Load earlier conversation". Keep the
     /// last few prompts in view: fetch earlier history until it holds
     /// `continuityPrompts` of the user's, or `continuityBytes`.
+    ///
+    /// A chat that opened on just its last page (`firstReadBytesHint`) is
+    /// also brought up to the window it would have read
+    /// (`historyBytesHint`), the last page on screen meanwhile.
     private func backfillContinuity() async {
+        let window = provider.firstReadBytesHint == nil ? 0 : (provider.historyBytesHint ?? 0)
         for _ in 0..<8 {
             guard !Task.isCancelled, continuityBackfill, canLoadEarlier, !loadingEarlier, let path = currentPath, let held = buffers[path],
                   held.data.count < Self.continuityBytes,
-                  Self.userPrompts(in: parsedItems) < Self.continuityPrompts
+                  Self.userPrompts(in: parsedItems) < Self.continuityPrompts || held.data.count < window
             else { return }
             await loadEarlier()
             guard let now = buffers[path], now.base < held.base else { return }   // no progress

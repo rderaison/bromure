@@ -958,17 +958,48 @@ function swiftDouble(d: number): string {
 export const PICKER_VISIBLE_IN_TARGET =
   "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
 
+/** SwitchboardKeys.confirm: a lone single-select's confirmation, "Confirm:"
+ *  and the start of the option's label (24 characters, one line) in base64.
+ *  Enter goes in only while the picker still shows that option (an older
+ *  Claude Code's moved to it; 2.1's took the digit and closed); still there
+ *  after the Enter, the answer fails (Finding: "Digit-only answers leave
+ *  older Claude pickers waiting for confirmation"). null for an empty label. */
+export const CONFIRM_PREFIX = 'Confirm:';
+export function confirmKey(label: string): string | null {
+  const clean = label.split(/\r\n|\r|\n/).map(l => l.trim()).filter(l => l.length > 0).join(' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
+  if (!clean) return null;
+  return CONFIRM_PREFIX + base64UTF8(Array.from(clean).slice(0, 24).join(''));
+}
+
+/** The base64 of a confirm key's label, if `k` is a valid one. */
+export function confirmPayload(k: string): string | null {
+  if (!k.startsWith(CONFIRM_PREFIX)) return null;
+  const b64 = k.slice(CONFIRM_PREFIX.length);
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(b64) ? b64 : null;
+}
+
 /** An AskUserQuestion picker's key sequence into the target, each key re-guarded; "" when none valid. */
 export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
   const named = ['Enter', 'Right', 'Left', 'Down', 'Up', 'Tab', 'Space'];
   const steps: string[] = [];
   for (const k of keys) {
+    const b64 = confirmPayload(k);
+    if (b64 != null) {
+      const still = "{ " + PICKER_VISIBLE_IN_TARGET + " && tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
+        + "| grep -qF -- \"$(printf %s '" + b64 + "' | base64 -d)\"; }";
+      steps.push("{ _bg || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
+        + "if " + still + "; then exit 1; fi; fi; }");
+      continue;
+    }
     const isDigit = /^\p{N}$/u.test(k);
     if (!isDigit && !named.includes(k)) continue;
     const send = "tmux send-keys -t \"$_bt\" " + (isDigit ? '-l ' : '') + k;
+    // Every key that's sent must go in: one tmux refuses fails the answer
+    // (Finding: "Inbox reports a submitted answer when the final Enter fails").
     steps.push(isDigit
-      ? "{ _bg || exit 1; " + PICKER_VISIBLE_IN_TARGET + " && " + send + " && _dg=1; true; }"
-      : "{ _bg || exit 1; " + send + "; }");
+      ? "{ _bg || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + send + " || exit 1; _dg=1; fi; }"
+      : "{ _bg || exit 1; " + send + " || exit 1; }");
   }
   if (steps.length === 0) return '';
   // A late digit after an instant commit is let go; an answer none of whose

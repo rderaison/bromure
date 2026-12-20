@@ -11,7 +11,7 @@ import { buildListModel, bucket as sessionBucket, hasEnded } from '../sidebar/mo
 import { tasksOf, type CodingTask } from '../boards/model';
 import { fetchSessionTranscript } from '../stage/chat/model';
 import { parseTranscript, rewriteSharePaths } from '../stage/transcript/parse';
-import { answerKeysCommand, paneTargetChat, prelude, refusalIn, type PaneTarget } from '../stage/transcript/guestCommands';
+import { answerKeysCommand, confirmPayload, paneTargetChat, prelude, refusalIn, type PaneTarget } from '../stage/transcript/guestCommands';
 import type { TranscriptItem } from '../stage/transcript/types';
 import { promptInbox } from '../security/prompts/inbox';
 import { InboxError, type DecisionConsent, type DecisionInboxHost, type SessionBucket } from './model';
@@ -151,7 +151,7 @@ export class RemoteInboxHost implements DecisionInboxHost {
   async answerQuestions(s: AgentSession, keys: string[]): Promise<void> {
     const w = tabIndex(s);
     if (w == null || hasEnded(s)) throw new InboxError('That session has no live tab to answer in.');
-    if (!keys.length || keys.length > 64 || !keys.every(k => ALLOWED_KEYS.has(k))) throw new InboxError('Not an answer.');
+    if (!keys.length || keys.length > 64 || !keys.every(k => ALLOWED_KEYS.has(k) || confirmPayload(k) != null)) throw new InboxError('Not an answer.');
     let shown = '';
     try {
       shown = await this.exec(s)(`tmux capture-pane -p -t bromure:${w} 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle' && echo BROMURE_PICKER`, 8);

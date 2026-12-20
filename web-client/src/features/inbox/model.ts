@@ -10,6 +10,7 @@ import type { AgentSession } from '../../core/remote/types';
 import type { CodingTask } from '../boards/model';
 import type { TranscriptItem, TranscriptQuestion } from '../stage/transcript/types';
 import { questionResolved } from '../stage/transcript/types';
+import { confirmKey } from '../stage/transcript/guestCommands';
 import { classify, keysPicking, normalize, type TerminalPrompt, type SessionFailure, liveMenu, matches } from './screen';
 
 export type DecisionKind = 'question' | 'approval' | 'signIn' | 'failure' | 'turnDone' | 'taskAsk' | 'consent';
@@ -560,7 +561,15 @@ export class DecisionInboxModel {
       if (!read || read.signature !== d.readKey) return true;
       return d.kind !== 'turnDone' && now - read.readAt > DecisionInboxModel.rereadAfter;
     });
-    const first = todo[0];
+    // The one read longest ago (unread first): always the first in line came
+    // round again before the last had its turn, and an older put-away
+    // session's next question stayed hidden (Finding: "Fixed polling order
+    // can indefinitely hide follow-up questions in older dismissed sessions").
+    const lastRead = (d: Decision) => {
+      const read = this.details[d.id];
+      return !read || read.signature !== d.readKey ? -Infinity : read.readAt;
+    };
+    const first = todo.reduce<Decision | undefined>((a, d) => (a === undefined || lastRead(d) < lastRead(a) ? d : a), undefined);
     if (!first) return;
     this.prefetching = true;
     void Promise.resolve().then(() => this.load(first.id, true)).finally(() => { this.prefetching = false; });
@@ -794,7 +803,8 @@ function same(a: Decision[], b: Decision[]): boolean {
  *  digit at once, whatever row the cursor is on, and moves on: arrows from
  *  the first row picked the wrong option once the cursor had moved in the
  *  terminal); a multi-select toggles digits, then Right; a round of
- *  several, or a multi-select, ends on its Submit tab: Enter. */
+ *  several, or a multi-select, ends on its Submit tab: Enter. A lone
+ *  single-select's digit is followed by its confirm key (confirmKey). */
 /** Which round this is, for picks made on it: its questions, their
  *  options, single or multi. The same question asked again with other
  *  options is another round, and starts its picks over. */
@@ -811,6 +821,10 @@ export function answerKeys(questions: TranscriptQuestion[], picks: number[][]): 
       keys.push('Right');
     } else if (sel.length) {
       keys.push(String(sel[0] + 1));
+      // A lone question: 2.1 is answered by the digit; an older picker only
+      // moved to it and waits for Enter (confirmKey).
+      const confirm = questions.length === 1 && q.options[sel[0]] ? confirmKey(q.options[sel[0]].label) : null;
+      if (confirm) keys.push(confirm);
     }
   });
   if (keys.length && (questions.length > 1 || questions[0]?.multiSelect)) keys.push('Enter');

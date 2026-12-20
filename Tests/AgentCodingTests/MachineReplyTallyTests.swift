@@ -22,11 +22,15 @@ struct MachineReplyTallyTests {
     }
 
     private func poll(_ s: AgentSession, _ status: AgentStatus?, counts: Bool = false,
-                      _ tallies: inout [UUID: Tally]) -> AgentSession {
+                      lastReply: Date? = nil, _ tallies: inout [UUID: Tally]) -> AgentSession {
         var d: [String: Any] = ["id": s.id.uuidString]
         if counts { d["replies"] = 7 }
         let tabs: [Int: AgentStatus] = status.flatMap { st in s.windowIndex.map { [$0: st] } } ?? [:]
-        return AttachedMachine.tallyReplies([s], listed: [d], tabs: tabs, tallies: &tallies)[0]
+        // As the poll does: the transcript is read only for a stamp the
+        // tally would take for a start.
+        let ask = AttachedMachine.stampsToConfirm([s], listed: [d], tabs: tabs, tallies: tallies)
+        let replies = lastReply.flatMap { r in ask.isEmpty ? nil : [s.id: r] } ?? [:]
+        return AttachedMachine.tallyReplies([s], listed: [d], tabs: tabs, lastReply: replies, tallies: &tallies)[0]
     }
 
     @Test("the finding: a turn that ends on a Sidecar reads unread; first sight doesn't")
@@ -80,6 +84,58 @@ struct MachineReplyTallyTests {
         _ = poll(session(id2, activeAt: nil), .needsInput, &t2)
         s = poll(session(id2, activeAt: t0), .done, &t2)
         #expect(s.replies == 0)
+    }
+
+    /// Finding: "Attached machines can lose the first completed Claude
+    /// reply between polls". No poll saw the start: startup, the first
+    /// prompt and its Stop all came while the link was down, and the next
+    /// poll's only stamp is the Stop's.
+    @Test("the finding: a missed startup, then a first prompt answered: one reply, by the transcript")
+    func missedStartupFirstReply() {
+        let id = UUID(), created = Date()
+        var t: [UUID: Tally] = [:]
+        var fresh = session(id, activeAt: nil); fresh.createdAt = created
+        _ = poll(fresh, .done, &t)                                       // running, no hook yet
+        var stop = fresh; stop.activeAt = created.addingTimeInterval(40)  // the Stop's stamp
+        #expect(AttachedMachine.stampsToConfirm([stop], listed: [["id": id.uuidString]],
+                                                tabs: [1: .done], tallies: t).map(\.id) == [id])
+        let s = poll(stop, .done, lastReply: created.addingTimeInterval(38), &t)
+        #expect(s.replies == 1 && s.isUnread)
+        // Its next turn counts by its stamp, with no read.
+        var next = stop; next.activeAt = created.addingTimeInterval(90)
+        #expect(AttachedMachine.stampsToConfirm([next], listed: [["id": id.uuidString]],
+                                                tabs: [1: .done], tallies: t).isEmpty)
+        #expect(poll(next, .done, &t).replies == 2)
+    }
+
+    @Test("a start stamp with no reply in the transcript, or only a resumed conversation's old ones, isn't a reply")
+    func startStampNoNewReply() {
+        let id = UUID(), created = Date()
+        var t: [UUID: Tally] = [:]
+        var fresh = session(id, activeAt: nil); fresh.createdAt = created
+        _ = poll(fresh, .done, &t)
+        var start = fresh; start.activeAt = created.addingTimeInterval(5)
+        #expect(poll(start, .done, &t).replies == 0)
+        // Resumed in a new tab: the conversation's replies predate it.
+        var resumed = start
+        resumed.windowIndex = 4; resumed.resumedAt = created.addingTimeInterval(300)
+        resumed.activeAt = created.addingTimeInterval(302)
+        #expect(poll(resumed, .done, lastReply: created.addingTimeInterval(200), &t).replies == 0)
+        // ... and one after the resume does count.
+        var answered = resumed; answered.windowIndex = 6
+        answered.resumedAt = created.addingTimeInterval(400); answered.activeAt = created.addingTimeInterval(460)
+        #expect(poll(answered, .done, lastReply: created.addingTimeInterval(455), &t).replies == 1)
+    }
+
+    @Test("the transcript's last reply is its last timed assistant text")
+    func lastReplyInTranscript() {
+        let t0 = Date()
+        let items = [TranscriptItem(id: 0, kind: .userText("go"), timestamp: t0),
+                     TranscriptItem(id: 1, kind: .assistantText("done"), timestamp: t0.addingTimeInterval(5)),
+                     TranscriptItem(id: 2, kind: .userText("more"), timestamp: t0.addingTimeInterval(9)),
+                     TranscriptItem(id: 3, kind: .assistantText("untimed"), timestamp: nil)]
+        #expect(AttachedMachine.lastReply(items) == t0.addingTimeInterval(5))
+        #expect(AttachedMachine.lastReply(Array(items.prefix(1))) == nil)
     }
 
     @Test("a resumed agent's start in a new tab isn't a reply")

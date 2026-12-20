@@ -427,7 +427,11 @@ extension CodingTaskEngine {
 actor PaneTypingLanes {
     static let shared = PaneTypingLanes()
     private var busy: Set<String> = []
-    private var waiting: [String: [(id: UUID, turn: CheckedContinuation<Bool, Never>)]] = [:]
+    private var waiting: [String: [(id: UUID, deadline: Date, turn: CheckedContinuation<Bool, Never>)]] = [:]
+    /// The time a deadline is checked against (a test sets it ahead).
+    private let now: @Sendable () -> Date
+
+    init(now: @escaping @Sendable () -> Date = { Date() }) { self.now = now }
     /// What holds each pane's typing now (a draft, a menu): what a waiter
     /// that gave up reports -- the same keeps the pane taken.
     private var outcomes: [String: CodingTaskEngine.TypeResult] = [:]
@@ -443,16 +447,16 @@ actor PaneTypingLanes {
     @discardableResult
     func acquire(_ key: String, until deadline: Date = .distantFuture) async -> Bool {
         guard busy.contains(key) else { busy.insert(key); return true }
-        guard deadline > Date() else { return false }
+        guard deadline > now() else { return false }
         let id = UUID()
         if deadline != .distantFuture {
-            let wait = deadline.timeIntervalSinceNow
+            let wait = deadline.timeIntervalSince(now())
             Task {
                 try? await Task.sleep(nanoseconds: UInt64(max(0, wait) * 1_000_000_000))
                 await self.expire(key, id)
             }
         }
-        return await withCheckedContinuation { waiting[key, default: []].append((id, $0)) }
+        return await withCheckedContinuation { waiting[key, default: []].append((id, deadline, $0)) }
     }
 
     private func expire(_ key: String, _ id: UUID) {
@@ -462,16 +466,25 @@ actor PaneTypingLanes {
         gone.turn.resume(returning: false)
     }
 
-    /// The lane passes to the next in line, or is free.
+    /// The lane passes to the next in line whose deadline hasn't passed, or
+    /// is free. A waiter past its deadline is let go with false here, its
+    /// timer not run yet (a busy executor, a wake from sleep): handed the
+    /// lane, an expired Switchboard send went in after its wait budget
+    /// (Finding: "Pane handoff can grant an expired Switchboard send before
+    /// its timer runs").
     func release(_ key: String) {
         outcomes[key] = nil
-        if var queue = waiting[key], !queue.isEmpty {
+        var queue = waiting[key] ?? []
+        let t = now()
+        while !queue.isEmpty {
             let next = queue.removeFirst()
+            guard next.deadline > t else { next.turn.resume(returning: false); continue }
             waiting[key] = queue.isEmpty ? nil : queue
             next.turn.resume(returning: true)
-        } else {
-            busy.remove(key)
+            return
         }
+        waiting[key] = nil
+        busy.remove(key)
     }
 
     /// The lane's holder is held, and why.

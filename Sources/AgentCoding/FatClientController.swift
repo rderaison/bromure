@@ -2503,6 +2503,28 @@ final class RemoteHostController {
         return data
     }
 
+    /// GET /sessions/{id}/transcript-tail — the last page of the server's
+    /// copy (whole lines), shown while `fetchSessionTranscript` downloads
+    /// the whole conversation: tens of MB over a slow link, and nothing on
+    /// screen until then. nil from a server without the route.
+    /// Kept only when it is the whole conversation (then no full read is
+    /// needed): a copy is the whole conversation.
+    func fetchSessionTranscriptTail(_ id: UUID) async -> (data: Data, whole: Bool)? {
+        let host = self.host
+        let path = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/transcript-tail"
+        let r = await Task.detached(priority: .userInitiated) { () -> (data: Data, whole: Bool)? in
+            guard let resp = try? RemoteTransport.bulkClient(for: host).request("GET", path, recvTimeoutSeconds: 60),
+                  resp.status == 200,
+                  let b64 = resp.json["transcript"] as? String, !b64.isEmpty,
+                  let data = Data(base64Encoded: b64) else { return nil }
+            let size = (resp.json["size"] as? NSNumber)?.intValue ?? Int.max
+            return (data, data.count >= size)
+        }.value
+        // All of it: kept, as `fetchSessionTranscript` would have.
+        if let r, r.whole { rememberTranscript(id, r.data) }
+        return r
+    }
+
     /// The last few conversations downloaded from the server, by session:
     /// what a resuming session's launch page and a just-bound chat show
     /// before their own read comes back over the tunnel.
@@ -3921,6 +3943,8 @@ final class RemoteTranscriptProvider: BeautifiedTranscriptProvider {
             + (sessionID.map { ":\($0.uuidString)" } ?? "") }
     }
     var historyBytesHint: Int? { 1_500_000 }
+    /// The last page first: even 1.5 MB is many seconds over a slow link.
+    var firstReadBytesHint: Int? { BeautifiedSessionModel.firstPageBytes }
 
     /// The bound window while the roster still lists it (gone = nothing to
     /// read, not somebody else's tab), else the workspace's active tab.
@@ -7366,7 +7390,10 @@ final class RemoteHostWindow: NSWindow {
                     await c.fetchSessionTranscript(s.id).map { String(decoding: $0, as: UTF8.self) }
                 },
                 cachedTranscript: { [weak c] s in c?.cachedTranscript(s.id) },
-                fetchWhenAsleep: true))
+                fetchWhenAsleep: true,
+                fetchTranscriptTail: { s in
+                    await c.fetchSessionTranscriptTail(s.id).map { (String(decoding: $0.data, as: UTF8.self), $0.whole) }
+                }))
         }
     }
 

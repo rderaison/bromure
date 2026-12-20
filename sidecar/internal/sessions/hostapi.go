@@ -15,6 +15,11 @@ import (
 // conversation id (what the macOS hook set as tmux options).
 func (e *Engine) Hook(r hooks.Report) {
 	if r.State != "" {
+		// One report at a time from here to the option write, working ones
+		// too: another that read the same status would count the same move
+		// again (Finding: "Concurrent hook reports can both count the same
+		// window transition").
+		e.hookMu.Lock()
 		// A turn that ended or a question, counted now (IsReply from the
 		// status the window had): before the option changes, so a refresh
 		// never sees the move without the count.
@@ -28,6 +33,7 @@ func (e *Engine) Hook(r hooks.Report) {
 			e.noteHook(r.Window, before, r.State)
 		}
 		e.setOption(r.Window, OptStatus, r.State)
+		e.hookMu.Unlock()
 	}
 	if r.Transcript != "" {
 		e.setOption(r.Window, OptTranscript, r.Transcript)
