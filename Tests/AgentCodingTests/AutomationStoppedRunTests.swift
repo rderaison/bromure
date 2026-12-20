@@ -237,27 +237,40 @@ struct AutomationStoppedRunTests {
         let cwd = try run("cd '\(folder.path)' && pwd -P").trimmingCharacters(in: .whitespacesAndNewlines)
         let fired = ISO8601DateFormatter().date(from: "2026-12-20T15:00:00Z")!
         // Three Codex sessions in that folder: an interactive one from
-        // before the run, the run's own, and one begun after it.
+        // before the run, the run's own, and one begun well after it.
         func rollout(_ name: String, start: String, refused: Bool, age: TimeInterval) throws {
             let meta = #"{"timestamp":"\#(start)","type":"session_meta","payload":{"id":"x","timestamp":"\#(start)","cwd":"\#(cwd)"}}"#
             let file = day.appendingPathComponent("rollout-2026-12-20T\(name).jsonl")
             try (meta + "\n" + Self.codex(refused: refused)).write(to: file, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: file.path)
         }
+        func read() throws -> String {
+            try run(try #require(ScheduledAutomationEngine.stopProbeCommand(branch: "wt/" + slug, tool: .codex, startedAt: fired)))
+        }
         func probe() throws -> SessionFailure? {
-            let cmd = try #require(ScheduledAutomationEngine.stopProbeCommand(branch: "wt/" + slug, tool: .codex, startedAt: fired))
-            let p = try #require(ScheduledAutomationEngine.parseStopProbe(try run(cmd)), "no transcript found")
+            let p = try #require(ScheduledAutomationEngine.parseStopProbe(try read()), "no transcript found")
             return ScheduledAutomationEngine.stopFailure(transcript: p.transcript, tool: .codex)
         }
         try rollout("14-50-00-before", start: "2026-12-20T14:50:00.000Z", refused: false, age: 900)
         try rollout("15-00-04-mine", start: "2026-12-20T15:00:04.000Z", refused: true, age: 600)
-        try rollout("15-05-00-after", start: "2026-12-20T15:05:00.000Z", refused: false, age: 300)
+        try rollout("15-20-00-after", start: "2026-12-20T15:20:00.000Z", refused: false, age: 300)
         #expect(try probe()?.detail.contains("flagged for possible cybersecurity risk") == true)
         // The run answered; the sessions around it were refused: no failure.
         try rollout("14-50-00-before", start: "2026-12-20T14:50:00.000Z", refused: true, age: 900)
         try rollout("15-00-04-mine", start: "2026-12-20T15:00:04.000Z", refused: false, age: 600)
-        try rollout("15-05-00-after", start: "2026-12-20T15:05:00.000Z", refused: true, age: 300)
+        try rollout("15-20-00-after", start: "2026-12-20T15:20:00.000Z", refused: true, age: 300)
         #expect(try probe() == nil)
+        // Finding: "Codex stop checks can fail an active automation using
+        // another session's transcript". An interactive session begun a
+        // minute before the run fired, refused, beside the run still at
+        // work: the earliest was taken, and failed the run. Two begun as
+        // the run launched can't be told apart: nothing is read.
+        try rollout("14-59-00-close", start: "2026-12-20T14:59:00.000Z", refused: true, age: 400)
+        #expect(try read().isEmpty)
+        // ... nor with one begun just after it instead.
+        try FileManager.default.removeItem(at: day.appendingPathComponent("rollout-2026-12-20T14-59-00-close.jsonl"))
+        try rollout("15-03-00-close", start: "2026-12-20T15:03:00.000Z", refused: true, age: 400)
+        #expect(try read().isEmpty)
     }
 
     /// Finding: "A different Claude session's error can fail a healthy
