@@ -109,6 +109,11 @@ type Engine struct {
 	// reconcile counted a hook's reply would put the status it listed back
 	// as the baseline, and the next refresh counted the same turn again.
 	refreshMu sync.Mutex
+	// hookMu runs one hook's status report at a time: the status read, its
+	// reply count and the option write. The control server handles
+	// connections concurrently, and two reports that both read the old
+	// status counted one move twice. Not mu: withPanes takes it.
+	hookMu sync.Mutex
 }
 
 // New loads sessions.json and the host id.
