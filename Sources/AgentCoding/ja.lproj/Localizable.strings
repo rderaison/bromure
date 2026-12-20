@@ -4619,3 +4619,6 @@
 
 /* fat client prompt */
 "Your answer didn't reach %@. Choose again." = "回答が %@ に届きませんでした。もう一度選んでください。";
+
+/* session rest: only the last page came */
+"Earlier messages couldn't be loaded." = "以前のメッセージを読み込めませんでした。";

@@ -1351,6 +1351,21 @@ struct SessionRestView: View {
 
     private enum Load { case idle, loading, loaded([TranscriptItem]), unavailable }
     @State private var load: Load
+    /// On screen is only the conversation's last page: the whole read
+    /// hasn't replaced it yet.
+    @State private var partial = false
+    /// The whole read failed behind that last page: said so, with a retry
+    /// (Finding: "Failed full download leaves the resting chat showing only
+    /// its last page without warning").
+    @State private var earlierMissing = false
+
+    /// What a whole read that brought nothing leaves: nothing on screen
+    /// (`loading`) → unavailable; only the last page on screen → a note
+    /// that earlier messages are missing; a whole copy → as it is.
+    enum WholeReadMiss: Equatable { case unavailable, earlierMissing, stands }
+    nonisolated static func wholeReadMiss(loading: Bool, partial: Bool) -> WholeReadMiss {
+        loading ? .unavailable : partial ? .earlierMissing : .stands
+    }
 
     init(store: AgentSessionStore, model: SessionListModel, sessionID: UUID, accent: Color,
          actions: SessionStageActions, fetchTranscript: @escaping (AgentSession) async -> String?,
@@ -1604,9 +1619,15 @@ struct SessionRestView: View {
     /// live read is a 300 KB tail of the newest transcript in the folder,
     /// which used to replace the whole conversation with its last answer
     /// (or with another session's, sharing the folder).
-    private func loadTranscript(_ s: AgentSession, bucket: SessionBucket) async {
+    private func loadTranscript(_ s: AgentSession, bucket: SessionBucket, retry: Bool = false) async {
         let id = s.id
-        if let memo = StageTranscriptMemo.get(id) { load = .loaded(memo) } else { load = .loading }
+        earlierMissing = false
+        if !retry { partial = false }
+        if let memo = StageTranscriptMemo.get(id) {
+            load = .loaded(memo); partial = false
+        } else if !partial {
+            load = .loading
+        }   // A retry behind a last page: the page stays on screen.
         let agent = s.tool.rawValue
         let names = GuestSharePaths.names(profileID: s.profileID)
         let cached = cachedTranscript(s)
@@ -1628,7 +1649,6 @@ struct SessionRestView: View {
         // Nothing on screen yet (no copy here: a client just started): the
         // last page first, then the whole conversation behind it.
         var whole: String?
-        var showingTail = false
         if case .loading = load, let fetchTranscriptTail, let tail = await fetchTranscriptTail(s), !tail.text.isEmpty {
             if tail.whole {
                 whole = tail.text
@@ -1638,12 +1658,12 @@ struct SessionRestView: View {
                     GuestSharePaths.rewrite(AgentTranscript.parse(Data(text.utf8), agent: agent), names: names)
                 }.value
                 // Not memoized: the memo is a whole conversation.
-                if case .loading = load, !items.isEmpty { load = .loaded(items); showingTail = true }
+                if case .loading = load, !items.isEmpty { load = .loaded(items); partial = true }
             }
         }
         if whole == nil { whole = await fetchTranscript(s) }
         guard let raw = whole, !raw.isEmpty else {
-            if case .loading = load { load = .unavailable }
+            wholeMissed()
             return
         }
         // The merge splits and re-reads the whole copy (seconds for a long
@@ -1665,12 +1685,38 @@ struct SessionRestView: View {
         guard let items = parsed else { return }
         // Over the last page: the whole conversation, even when it folds
         // into fewer rows than the page parsed into (a turn's chunks).
-        if !items.isEmpty, items.count >= loadedCount || showingTail {
+        if !items.isEmpty, items.count >= loadedCount || partial {
             load = .loaded(items)
+            partial = false
             StageTranscriptMemo.put(id, items)
-        } else if case .loading = load {
-            load = .unavailable
+        } else {
+            wholeMissed()
         }
+    }
+
+    private func wholeMissed() {
+        var loading = false
+        if case .loading = load { loading = true }
+        switch Self.wholeReadMiss(loading: loading, partial: partial) {
+        case .unavailable: load = .unavailable
+        case .earlierMissing: earlierMissing = true
+        case .stands: break
+        }
+    }
+
+    /// Above a last page whose earlier messages didn't come: says so, and
+    /// reads the whole conversation again.
+    private func earlierMissingNote(_ s: AgentSession, bucket: SessionBucket) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text(NSLocalizedString("Earlier messages couldn't be loaded.", comment: "session rest: only the last page came"))
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+            Button(NSLocalizedString("Retry", comment: "")) {
+                Task { await loadTranscript(s, bucket: bucket, retry: true) }
+            }
+            .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     /// Whether the conversation on screen has a turn of the user's (the
@@ -1714,6 +1760,7 @@ struct SessionRestView: View {
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
         case .loaded(let items):
+            if earlierMissing { earlierMissingNote(s, bucket: bucket) }
             RestingTranscriptRows(items: items, sessionID: sessionID, limit: $limit)
         }
     }
