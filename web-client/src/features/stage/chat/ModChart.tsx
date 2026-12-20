@@ -1,11 +1,13 @@
-import {useState} from 'react';
+import {useState,useId} from 'react';
 import type {Plot} from './mods';
 
-const palette = ['#3989ed','#de8a23','#159e97','#e15980','#985acc','#47a246'];
+const standard = ['#3989ed','#de8a23','#159e97','#e15980','#985acc','#47a246'];
 const format = new Intl.NumberFormat(undefined,{maximumSignificantDigits:5});
 const axis = new Intl.NumberFormat(undefined,{notation:'compact',maximumSignificantDigits:3});
 
-export function ModChart({plot}: {plot:Plot}) {
+export function ModChart({plot,dashboard=false}: {plot:Plot;dashboard?:boolean}) {
+  const gradient = useId();
+  const palette = dashboard ? ['#63edcc','#aaa4ff','#ffa951','#71d9fa','#fa82a5','#f3dc59'] : standard;
   const [cursor,setCursor] = useState<number>();
   const n = plot.labels.length, active = Math.min(cursor ?? n-1,n-1);
   const values = plot.series.flatMap(s=>s.values);
@@ -16,7 +18,8 @@ export function ModChart({plot}: {plot:Plot}) {
     const pad = Math.max(1,Math.abs(min)*0.1);
     min -= pad; max += pad;
   }
-  const x = (i:number) => (i+.5)*100/n;
+  const x = (i:number) => dashboard && plot.kind !== 'bar' && n>1
+    ? i*100/(n-1) : (i+.5)*100/n;
   const y = (v:number) => 100*(max-v)/(max-min);
   const ticks = [max,min+(max-min)/2,min];
   const width = 78/n/plot.series.length;
@@ -37,13 +40,16 @@ export function ModChart({plot}: {plot:Plot}) {
           if (r.width) setCursor(Math.max(0,Math.min(n-1,Math.floor((e.clientX-r.left)*n/r.width))));
         }}>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
+          {dashboard && <defs><linearGradient id={gradient} x2="0" y2="1">
+            <stop stopColor={palette[0]} stopOpacity=".34"/><stop offset="1" stopColor={palette[0]} stopOpacity=".01"/>
+          </linearGradient></defs>}
           {ticks.map((v,i)=><line key={i} x1="0" x2="100" y1={y(v)} y2={y(v)} stroke="currentColor" opacity=".14" vectorEffect="non-scaling-stroke"/>)}
           {zero && <line x1="0" x2="100" y1={y(0)} y2={y(0)} stroke="currentColor" opacity=".3" vectorEffect="non-scaling-stroke"/>}
           {plot.series.map((s,j)=>{
             const points = s.values.map((v,i)=>x(i)+','+y(v)).join(' ');
             return <g key={j} fill={palette[j]}>
-              {plot.kind==='area' && <polygon points={x(0)+','+y(0)+' '+points+' '+x(n-1)+','+y(0)} opacity=".14"/>}
-              {(plot.kind==='line'||plot.kind==='area') && <polyline points={points} fill="none" stroke={palette[j]} strokeWidth="2" vectorEffect="non-scaling-stroke"/>}
+              {plot.kind==='area' && <polygon points={x(0)+','+y(0)+' '+points+' '+x(n-1)+','+y(0)} fill={dashboard && plot.series.length===1 ? "url(#"+gradient+")" : palette[j]} opacity={dashboard && plot.series.length===1 ? 1 : .14}/>}
+              {(plot.kind==='line'||plot.kind==='area') && <polyline points={points} fill="none" stroke={palette[j]} strokeWidth={dashboard?2.6:2} vectorEffect="non-scaling-stroke"/>}
               {plot.kind==='bar' && s.values.map((v,i)=><rect key={i} x={x(i)-39/n+j*width} y={Math.min(y(v),y(0))}
                 width={width*.93} height={Math.abs(y(v)-y(0))} opacity={active===i?1:.72}/>)}
             </g>;

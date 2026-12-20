@@ -119,13 +119,22 @@ private struct ModDashboard: View {
 
     private var controls: some View {
         HStack {
-            Image(systemName: "rectangle.3.group")
+            Image(systemName: "rectangle.3.group.fill")
+                .foregroundStyle(.white).padding(7)
+                .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 8))
             Text(model.agentDisplayName).fontWeight(.medium)
             if model.working { ProgressView().controlSize(.small) }
             Spacer()
             if source != .published {
                 if let lastRead {
-                    Text("Read \(lastRead.formatted(date: .omitted, time: .standard))").monospacedDigit().foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Circle().fill(connected && problem == nil ? Color.mint : Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text("Read \(lastRead.formatted(date: .omitted, time: .standard))")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(Color.secondary.opacity(0.08), in: Capsule())
                 }
                 Picker("Interval", selection: $seconds) {
                     ForEach([2, 5, 15, 30, 60], id: \.self) { Text("\($0)s").tag($0) }
@@ -146,7 +155,10 @@ private struct ModDashboard: View {
             Button("Full screen", systemImage: "arrow.up.left.and.arrow.down.right") {
                 NSApp.keyWindow?.toggleFullScreen(nil)
             }.labelStyle(.iconOnly).help("Toggle full screen")
-        }.padding(.horizontal, 16).padding(.vertical, 10)
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 24).padding(.vertical, 12)
+        .background(.bar)
     }
 
     var body: some View {
@@ -167,12 +179,7 @@ private struct ModDashboard: View {
                 }.padding(.top, 6).padding(.horizontal)
             }
             if let problem { Text(problem).foregroundStyle(.orange).padding(.top, 6) }
-            GeometryReader { geo in
-                ScrollView {
-                    ModPanel(mod: panel, plotHeight: min(540, max(180, geo.size.height * 0.40)))
-                        .padding(16)
-                }
-            }
+            DashboardLayout(mod: panel)
             BeautifiedSessionView(model: model, parts: .composer, delegations: false)
                 .disabled(!connected)
         }
