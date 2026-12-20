@@ -116,7 +116,23 @@ GUARDRAILS_OFF = {k: "off" for k in ("aws", "bitbucket", "digitalOcean", "docker
 # that can't boot are one failure, and used to stop every healthy workspace
 # after them (Finding: "Three retries of one failed workspace suppress all
 # later OpenShell workspaces"). A workspace that comes up clears it.
-BOOT_FAILURE_LIMIT = int(os.environ.get("E2E_BOOT_FAILURE_LIMIT", "3"))
+def _boot_failure_limit(raw: str) -> int:
+    """E2E_BOOT_FAILURE_LIMIT: a whole number, at least 1. Zero or less
+    passed the limit before any workspace had failed, and every stopped one
+    then read the first failure of none: a StopIteration on each case
+    instead of a reason (Finding: "Zero boot failure limit raises
+    StopIteration for stopped workspaces")."""
+    try:
+        n = int(raw)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise ValueError(f"E2E_BOOT_FAILURE_LIMIT={raw!r}: must be a whole number of at least 1 -- how many "
+                         f"workspaces in a row may fail to come up before the rest aren't booted")
+    return n
+
+
+BOOT_FAILURE_LIMIT = _boot_failure_limit(os.environ.get("E2E_BOOT_FAILURE_LIMIT", "3"))
 _BOOT_FAILED: dict[str, str] = {}
 
 

@@ -65,5 +65,23 @@ class BootBreakerTests(unittest.TestCase):
         self.assertEqual(log[-2:], ["Up", "W4"])
 
 
+    def test_limit_must_be_at_least_one(self):
+        """Finding: "Zero boot failure limit raises StopIteration for stopped
+        workspaces". A limit of 0 was past before any failure, and read the
+        first of none."""
+        for raw in ("0", "-2", "three", ""):
+            with self.assertRaises(ValueError) as cm:
+                e2e._boot_failure_limit(raw)
+            self.assertIn("E2E_BOOT_FAILURE_LIMIT", str(cm.exception))
+        self.assertEqual(e2e._boot_failure_limit("1"), 1)
+        self.assertEqual(e2e._boot_failure_limit("3"), 3)
+        # At the smallest limit, a stopped workspace's refusal names a reason.
+        e2e.BOOT_FAILURE_LIMIT = 1
+        with self.assertRaises(RuntimeError):
+            FakeWorkspace("A", boots=False).start()
+        with self.assertRaises(RuntimeError) as cm:
+            FakeWorkspace("B").start()
+        self.assertIn("first: A", str(cm.exception))
+
 if __name__ == "__main__":
     unittest.main()
