@@ -76,4 +76,39 @@ struct WorktreeParentTests {
         #expect(!FileManager.default.fileExists(atPath: marker))
         #expect(out.count >= 2 && out[0].hasSuffix("/task") && out[1] == "dev")
     }
+
+    /// "Coding tasks with a sub-worktree show up as errors": a delivery made
+    /// as the brief said -- its worktree in ~/.bromure/worktrees/<repo>/<folder>
+    /// on the task's branch, here stacked on another task's branch -- read
+    /// as "no worktree found": the lookup asked only the session's folder,
+    /// the agent's home, which is no repository.
+    @Test("found in the brief's folder when the session's own folder isn't the repository; stacked, its parent is still the trunk")
+    func foundOutsideSessionFolder() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m"
+        _ = try sh("""
+            set -e
+            mkdir -p work && git init -q -b main work/repo && cd work/repo
+            \(c) root
+            git worktree add -q -b wt/first-task "$HOME/.bromure/worktrees/repo-main/first-task" main
+            git -C "$HOME/.bromure/worktrees/repo-main/first-task" \(c.replacingOccurrences(of: "git ", with: "")) first
+            git worktree add -q -b wt/second-task "$HOME/.bromure/worktrees/repo-main/second-task" wt/first-task
+            git -C "$HOME/.bromure/worktrees/repo-main/second-task" \(c.replacingOccurrences(of: "git ", with: "")) second
+            git worktree add -q -b wt/elsewhere "$HOME/.bromure/worktrees/repo-main/third-task" main
+            """, in: dir)
+        let home = dir.path   // the session's folder: no repository
+        let out = try sh(CodingTaskEngine.worktreeMetadataCommand(repoPath: home, branch: "wt/second-task"), in: dir)
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(out.count >= 3, "\(out)")
+        #expect(out.first?.hasSuffix("/.bromure/worktrees/repo-main/second-task") == true, "\(out)")
+        #expect(out.count >= 3 && out[1] == "main")   // a task branch is never the parent
+        #expect(out.count >= 3 && out[2].hasSuffix("/work/repo"))
+        // A folder of that name on another branch isn't the task's.
+        let other = try sh(CodingTaskEngine.worktreeMetadataCommand(repoPath: home, branch: "wt/third-task"), in: dir)
+        #expect(other.isEmpty)
+        // No such folder anywhere: nothing.
+        #expect(try sh(CodingTaskEngine.worktreeMetadataCommand(repoPath: home, branch: "wt/none"), in: dir).isEmpty)
+    }
 }

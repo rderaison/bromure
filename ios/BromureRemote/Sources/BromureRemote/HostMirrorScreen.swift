@@ -198,11 +198,14 @@ struct HostMirrorScreen: View {
             let inbox = MobileInbox.of(controller)
             // Pop, then push on the next turn: one stack change at a time,
             // or the push can be dropped.
+            // The bindings alone, not self -- this view and its controller,
+            // kept by the inbox (Finding CWE-401).
+            let board = $openBoard, session = $openSessionID
             inbox.openSession = { id in
-                openBoard = nil
-                DispatchQueue.main.async { openSessionID = id }
+                board.wrappedValue = nil
+                DispatchQueue.main.async { session.wrappedValue = id }
             }
-            inbox.openTasks = { openBoard = .coding }
+            inbox.openTasks = { board.wrappedValue = .coding }
             restoreFocus()
             tryDeepLink()
         }

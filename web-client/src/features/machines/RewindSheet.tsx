@@ -4,9 +4,10 @@
 // undone from the same list.
 
 import { SF } from './parts';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
 import { Button, Spinner } from '../../ui/kit';
+import { keyOwnedByControl } from '../../ui/keys';
 import { actions } from './actions';
 import { abbreviatedDateTime, fileBytes, relativeAbbrev } from './util';
 
@@ -30,8 +31,10 @@ export function RewindSheet({ host, workspaceID, name, isRunning, onClose }: {
     return () => { live = false; clearInterval(t); };
   }, [host, workspaceID]); // eslint-disable-line
 
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if (keyOwnedByControl(e, box.current)) return;   // Enter on a focused Cancel is Cancel's
       if (e.key === 'Escape') onClose();
       else if (e.key === 'Enter') { if (done) onClose(); else void rewind(); }
     };
@@ -49,7 +52,7 @@ export function RewindSheet({ host, workspaceID, name, isRunning, onClose }: {
   };
 
   return (
-    <div className="mc-sheet mc-rewind">
+    <div ref={box} className="mc-sheet mc-rewind">
       <div className="mc-col" style={{ gap: 4 }}>
         <div style={{ fontSize: 15, fontWeight: 600 }}>Rewind “{name}”’s home</div>
         <div className="mc-secondary" style={{ fontSize: 12, lineHeight: '16px' }}>Each point is the home folder as it was when that boot started. The next start boots from the one you pick; the home as it is now is kept as a new point, so this can be undone here.</div>

@@ -1085,7 +1085,9 @@ private struct TranscriptReaderView: View {
                             // rounds land at the same item indices (both
                             // live only in the pq dump), and an index-based
                             // id would keep the previous round's picks.
-                            .id(openQuestions.map(\.question).joined(separator: "\u{1f}"))
+                            // Options too: the same question asked again with
+                            // others is another round.
+                            .id(TranscriptQuestion.roundKey(openQuestions))
                     }
                 }
                 .padding(14)

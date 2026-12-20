@@ -249,6 +249,14 @@ struct TranscriptQuestion: Equatable {
 
     var isResolved: Bool { answer != nil || declined }
 
+    /// Which round this is, for picks made on it: its questions, their
+    /// options, single or multi. Another round -- even the same question
+    /// with other options -- is another key, and starts its picks over.
+    static func roundKey(_ qs: [TranscriptQuestion]) -> String {
+        qs.map { q in ([q.multiSelect ? "m" : "s", q.question] + q.options.map(\.label)).joined(separator: "\u{1e}") }
+            .joined(separator: "\u{1f}")
+    }
+
     /// All questions in the tool call, in order (the tool allows several;
     /// each carries its own options).
     static func parse(_ input: [String: Any]) -> [TranscriptQuestion] {

@@ -791,6 +791,16 @@ final class RemoteMenuApp {
         }
     }
 
+    /// A folder leaving the share list takes its read-only mark with it, as
+    /// the settings window does: `doc` is the fetched document, saved whole,
+    /// so a mark left in it would come back with the folder re-added in the
+    /// same session -- read-only, unasked (Finding: "Remote menu keeps a
+    /// removed folder's read-only setting when it is added again").
+    static func dropReadOnly(of path: String, in doc: inout [String: Any]) {
+        guard let ro = doc["readOnlyFolderPaths"] as? [String] else { return }
+        doc["readOnlyFolderPaths"] = ro.filter { !Profile.isReadOnly(path, keys: [Profile.folderKey($0)]) }
+    }
+
     private func editFolders(_ doc: inout [String: Any]) -> Bool {
         var folders = (doc["folderPaths"] as? [String]) ?? []
         var changed = false
@@ -808,7 +818,10 @@ final class RemoteMenuApp {
                 folders.append((p.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath)
                 changed = true
             } else if sel >= 0, sel < folders.count {             // remove a row
-                if tui.confirm("Remove \(folders[sel])?") { folders.remove(at: sel); changed = true }
+                if tui.confirm("Remove \(folders[sel])?") {
+                    Self.dropReadOnly(of: folders.remove(at: sel), in: &doc)
+                    changed = true
+                }
             }
         }
         if changed { doc["folderPaths"] = folders }

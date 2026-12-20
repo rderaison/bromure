@@ -10,6 +10,7 @@ import { publicKeyLine } from '../../app/store';
 import type { HostKeyInfo } from '../../core/remote/host';
 import { Button, Sheet, TextField, cx } from '../../ui/kit';
 import { SF } from '../../ui/icons';
+import { keyOwnedByControl } from '../../ui/keys';
 import './connect.css';
 
 // ── inline claims ─────────────────────────────────────────────────────────
@@ -30,7 +31,10 @@ export function HostKeyStep({ info, changed, previous, displayName, onCancel, on
   onCancel: () => void; onTrust: () => void;
 }) {
   return (
-    <div className="cx-step" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); onTrust(); } }}>
+    <div className="cx-step" onKeyDown={e => {
+      // Return trusts only when no button has focus: Enter on a focused Cancel is Cancel's.
+      if (e.key === 'Enter' && !keyOwnedByControl(e, e.currentTarget)) { e.preventDefault(); onTrust(); }
+    }}>
       {changed ? (<>
         <div className="cx-headline cx-red"><SF name="exclamationmark.triangle.fill" size={14} /> The remote's SSH host key has CHANGED</div>
         <div className="cx-callout cx-secondary">This can mean the remote was reinstalled — or that someone is impersonating it (man-in-the-middle). Only continue if you expect this change.</div>

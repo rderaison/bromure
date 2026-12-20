@@ -228,6 +228,15 @@ final class ControlServer: @unchecked Sendable {
                 reply(404, ["error": "No transcript"])
             }
 
+        case ("POST", let p) where p.hasPrefix("/agent-sessions/") && p.hasSuffix("/read"):
+            // A client read the session: {seen} = the replies it showed.
+            let idStr = String(p.dropFirst("/agent-sessions/".count).dropLast("/read".count))
+            guard let id = UUID(uuidString: idStr.removingPercentEncoding ?? idStr) else {
+                reply(400, ["error": "Bad session id"]); return
+            }
+            guard let seen = req.body["seen"] as? Int else { reply(400, ["error": "seen required"]); return }
+            replyResult(engine.markRead(id, seen: seen))
+
         case ("POST", "/agent-sessions/worktree-open"):
             // The Branches window: {dir, branch, parent, root, display, tool}.
             guard let dir = req.body["dir"] as? String, let branch = req.body["branch"] as? String else {
@@ -392,10 +401,8 @@ final class ControlServer: @unchecked Sendable {
                 if !w.parentBranch.isEmpty { t["parentBranch"] = w.parentBranch }
                 if !w.rootRepo.isEmpty { t["rootRepo"] = w.rootRepo }
             }
-            if snap.agents[w.index] != nil {
-                // A hook's last word; an agent that just started has none yet.
-                t["agentStatus"] = snap.prompting.contains(w.index) ? "needsInput"
-                    : ["working", "done", "needsInput"].contains(w.status) ? w.status : "done"
+            if let status = SessionEngine.agentStatus(w, agents: snap.agents, prompting: snap.prompting) {
+                t["agentStatus"] = status
             }
             return t
         }

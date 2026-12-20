@@ -520,7 +520,7 @@ export class ChatModel {
   async answerQuestions(keys: string[]): Promise<boolean> {
     const w = this.window, t = this.target();
     if (w == null || !t || !keys.length || this.mode !== 'live') return false;
-    try { await this.exec(`tmux capture-pane -p -t bromure:${w} 2>/dev/null | grep -qE 'Enter to (select|confirm)'`, 8); }
+    try { await this.exec(`tmux capture-pane -p -t bromure:${w} 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'`, 8); }
     catch { return false; }
     this.setWorking(true);
     try { await this.exec(answerKeysCommand(t, keys), 60); } catch { return false; }

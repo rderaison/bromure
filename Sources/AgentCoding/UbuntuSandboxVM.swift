@@ -610,11 +610,14 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
             // through share-N matching the base image's fstab slots.
             // xinitrc reads /mnt/bromure-meta/shares.txt and symlinks
             // /mnt/bromure-share-N → ~/<basename> on first session boot.
+            // A read-only folder is read-only HERE, in the hypervisor: the
+            // guest (root included, any remount) gets EROFS, nothing reaches
+            // the Mac.
             for (i, share) in session.sharedFolders.enumerated() {
                 let tag = "share-\(i + 1)"
                 let fs = VZVirtioFileSystemDeviceConfiguration(tag: tag)
                 fs.share = VZSingleDirectoryShare(
-                    directory: VZSharedDirectory(url: share.url, readOnly: false)
+                    directory: VZSharedDirectory(url: share.url, readOnly: share.readOnly)
                 )
                 sharingDevices.append(fs)
             }

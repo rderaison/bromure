@@ -25,9 +25,12 @@ extension SessionDisk {
     public struct SharedFolder: Sendable {
         public let url: URL
         public let mountName: String  // basename used for ~ubuntu/<name>
+        /// Shared read-only: the hypervisor refuses the guest's writes.
+        public var readOnly = false
     }
 
-    public static func sharedFolders(_ folderPaths: [String]) -> [SharedFolder] {
+    /// `readOnly`: the read-only folders, as `Profile.folderKey`s.
+    public static func sharedFolders(_ folderPaths: [String], readOnly: Set<String> = []) -> [SharedFolder] {
         var seen: Set<String> = []
         var result: [SharedFolder] = []
         for path in folderPaths.prefix(8) {
@@ -43,7 +46,7 @@ extension SessionDisk {
                 n += 1
             }
             seen.insert(unique)
-            result.append(SharedFolder(url: url, mountName: unique))
+            result.append(SharedFolder(url: url, mountName: unique, readOnly: Profile.isReadOnly(path, keys: readOnly)))
         }
         return result
     }

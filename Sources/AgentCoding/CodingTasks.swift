@@ -587,6 +587,11 @@ struct TaskLanding: Codable, Equatable, Sendable {
     /// each of those, that card. Its report and its turn's end settle all.
     var batch: [UUID]?
     var batchLead: UUID?
+    /// The branch's last commit as Bromure last saw it (landing check, each
+    /// verify). An agent that deletes the branch once it's merged -- before
+    /// Bromure looked -- left nothing to find in the target: the card never
+    /// went Done. Verified by this commit when the branch is gone.
+    var branchTip: String?
 }
 
 /// How a Done card got there — what its card says.
@@ -1211,20 +1216,60 @@ final class CodingTaskStore {
     /// whose upload was cut off may never see another upload: started,
     /// left in the Backlog), in the task's own before a new upload.
     func sweepStrayUploads() {
-        let dirs = (try? FileManager.default.contentsOfDirectory(atPath: attachmentsDirectory.path)) ?? []
-        for d in dirs { sweepStrayUploads(in: attachmentsDirectory.appendingPathComponent(d, isDirectory: true)) }
+        let pending = Set(pendingUploads.keys)
+        Self.sweepUploads(root: attachmentsDirectory.path, task: nil) { pending.contains($0) }
     }
 
     func sweepStrayUploads(_ taskID: UUID) {
-        sweepStrayUploads(in: attachmentsFolder(taskID))
+        let pending = Set(pendingUploads.keys)
+        Self.sweepUploads(root: attachmentsDirectory.path, task: taskID) { pending.contains($0) }
     }
 
-    private func sweepStrayUploads(in folder: URL) {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        for n in names where n.hasPrefix(".upload-") {
-            if let id = UUID(uuidString: String(n.dropFirst(".upload-".count))), pendingUploads[id] != nil { continue }
-            try? FileManager.default.removeItem(at: folder.appendingPathComponent(n))
+    /// Delete the `.upload-<uuid>` regular files in the task folders under
+    /// `root` (one task's, or every one named by a task id) that `keep`
+    /// doesn't claim. Opened without following a link -- the root's last
+    /// component, each task folder -- and deleted relative to the folder
+    /// opened: a folder there that's a link to elsewhere is passed over,
+    /// never swept through, and nothing but a staging file is removed (a
+    /// directory, a link, an odd name stays). By path, a linked task folder
+    /// led the sweep into its target, deleting its `.upload-*` entries,
+    /// directories recursively (Finding CWE-59, "Startup cleanup follows
+    /// linked folders and deletes unrelated .upload-* entries").
+    nonisolated static func sweepUploads(root: String, task: UUID?, keep: (UUID) -> Bool) {
+        let rfd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard rfd >= 0 else { return }
+        defer { close(rfd) }
+        let tasks = task.map { [$0.uuidString] }
+            ?? entries(rfd).filter { UUID(uuidString: $0)?.uuidString == $0 }
+        for name in tasks {
+            let dfd = openat(rfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard dfd >= 0 else { continue }
+            defer { close(dfd) }
+            for n in entries(dfd) where n.hasPrefix(".upload-") {
+                guard let id = UUID(uuidString: String(n.dropFirst(".upload-".count))),
+                      ".upload-" + id.uuidString == n, !keep(id) else { continue }
+                var st = stat()
+                guard fstatat(dfd, n, &st, AT_SYMLINK_NOFOLLOW) == 0,
+                      (st.st_mode & S_IFMT) == S_IFREG else { continue }
+                unlinkat(dfd, n, 0)
+            }
         }
+    }
+
+    /// The names in the directory open on `fd` (its own descriptor read,
+    /// `fd` left open).
+    private nonisolated static func entries(_ fd: Int32) -> [String] {
+        let copy = dup(fd)
+        guard copy >= 0, let dir = fdopendir(copy) else { if copy >= 0 { close(copy) }; return [] }
+        defer { closedir(dir) }
+        var out: [String] = []
+        while let e = readdir(dir) {
+            let name = withUnsafeBytes(of: e.pointee.d_name) { raw in
+                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            if name != ".", name != ".." { out.append(name) }
+        }
+        return out
     }
 
     /// Uploads with no piece for `uploadExpiry` are dropped.
@@ -2820,8 +2865,16 @@ enum PaneTypeGuard {
     }
 
     /// True (exit 0) while an agent's option picker is on screen in "$_bt".
+    /// Also while its free-text row is being typed in ("enter to submit"),
+    /// the way a typed answer goes in.
     nonisolated static let pickerVisibleInTarget =
-        "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qE 'Enter to (select|confirm)'"
+        "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE '\(pickerFooter)|enter to submit'"
+
+    /// An agent's option picker's footer, any case (grep -iE): Claude Code
+    /// before 2.1 wrote "Enter to select" / "Enter to confirm"; 2.1 writes
+    /// them lower-case, and a multi-select's says only "space to toggle".
+    /// A case-sensitive probe refused every answer on 2.1.
+    nonisolated static let pickerFooter = "enter to (select|confirm)|space to toggle"
 
     /// An AskUserQuestion picker's key sequence into the target: digits
     /// literally and only while the picker is still on screen (it can
@@ -2832,14 +2885,26 @@ enum PaneTypeGuard {
     nonisolated static func answerKeysCommand(target: PaneTarget, keys: [String]) -> String {
         let named = ["Enter", "Right", "Left", "Down", "Up", "Tab", "Space"]
         let steps = keys.compactMap { k -> String? in
+            // A typed answer (the picker's free-text row is in focus): only
+            // while the picker is there -- else it would be a chat message --
+            // and the whole answer fails without it.
+            if let b64 = SwitchboardKeys.textPayload(k) {
+                return "{ _bg || exit 1; \(pickerVisibleInTarget) || exit 1; "
+                    + "tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
+            }
             let isDigit = k.count == 1 && k.first!.isNumber
             guard isDigit || named.contains(k) else { return nil }
             let send = "tmux send-keys -t \"$_bt\" \(isDigit ? "-l " : "")\(k)"
-            return isDigit ? "{ _bg || exit 1; \(pickerVisibleInTarget) && \(send); true; }"
+            return isDigit ? "{ _bg || exit 1; \(pickerVisibleInTarget) && \(send) && _dg=1; true; }"
                            : "{ _bg || exit 1; \(send); }"
         }
         guard !steps.isEmpty else { return "" }
-        return prelude(target) + steps.joined(separator: "; sleep 1; ")
+        // A late digit, after an instant commit closed the picker, is let go;
+        // but an answer none of whose digits went in (a lone single-select's
+        // only key, with no picker on screen) failed -- not answered.
+        let digits = keys.contains { $0.count == 1 && $0.first!.isNumber }
+        return prelude(target) + "_dg=; " + steps.joined(separator: "; sleep 1; ")
+            + (digits ? "; [ -n \"$_dg\" ]" : "")
     }
 }
 
@@ -4008,17 +4073,37 @@ final class CodingTaskEngine {
     /// fewest commits ahead of, other task branches aside, the checked-out
     /// one on a tie. The folder's HEAD alone named whatever that checkout
     /// happened to be on, not where the work came from.
+    ///
+    /// Not found from `repoPath` (the session's folder: an agent's session
+    /// often starts outside the repository it works in -- its home), the
+    /// folder a board brief names is looked at: `~/.bromure/worktrees/<any
+    /// repo>/<branch without wt/>`, taken only when it's checked out on the
+    /// branch, its repository read from it. A delivery made just as the brief
+    /// said read as "no worktree found" when the session's folder wasn't the
+    /// repository.
     nonisolated static func worktreeMetadataCommand(repoPath: String, branch: String) -> String {
         func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         // The branch is a name git accepts — `'`, `;`, `$(` and all: quoted
         // like every other value, never spliced into a quoted string.
         let q = quoted(repoPath)
-        return "root=$(git -C \(q) rev-parse --show-toplevel 2>/dev/null); tb=\(quoted(branch)); "
+        let ref = quoted("refs/heads/" + branch)
+        var cmd = "root=$(git -C \(q) rev-parse --show-toplevel 2>/dev/null); tb=\(quoted(branch)); dir=; "
+            + "if [ -n \"$root\" ]; then dir=$(git -C \"$root\" worktree list --porcelain 2>/dev/null "
+            + "| awk -v b=\(ref) "
+            + "'/^worktree /{d=substr($0,10)} $0==\"branch \" b {print d; exit}'); fi; "
+        if branch.hasPrefix("wt/"), case let folder = String(branch.dropFirst(3)),
+           !folder.isEmpty, !folder.contains("/"), folder != ".", folder != ".." {
+            cmd += "if [ -z \"$dir\" ]; then for c in \"$HOME\"/.bromure/worktrees/*/\(quoted(folder)); do "
+                + "[ -d \"$c\" ] || continue; "
+                + "[ \"$(git -C \"$c\" symbolic-ref -q HEAD 2>/dev/null)\" = \(ref) ] || continue; "
+                + "r=$(git -C \"$c\" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}'); "
+                + "[ -n \"$r\" ] || continue; "
+                + "dir=$(git -C \"$c\" rev-parse --show-toplevel 2>/dev/null); root=$r; break; done; fi; "
+        }
+        return cmd
             + "[ -n \"$root\" ] || exit 0; "
-            + "dir=$(git -C \"$root\" worktree list --porcelain 2>/dev/null "
-            + "| awk -v b=\(quoted("refs/heads/" + branch)) "
-            + "'/^worktree /{d=substr($0,10)} $0==\"branch \" b {print d; exit}'); "
             + "reg=\"$HOME/.bromure/worktrees/$(basename \"$root\")/.registry\"; "
+            + "[ -f \"$reg\" ] || reg=\"$(dirname \"$dir\")/.registry\"; "
             + "parent=$(awk -F'\\x1f' -v b=\(quoted(branch)) '$1==b {print $2; exit}' "
             + "\"$reg\" 2>/dev/null); "
             + "if [ -z \"$parent\" ]; then "
@@ -5076,7 +5161,7 @@ final class CodingTaskEngine {
     /// multiple-choice question, the exact shape a remote reader most needs.
     nonisolated static func pickerVisibleCommand(tabIndex: Int) -> String {
         "tmux capture-pane -p -t bromure:\(tabIndex) 2>/dev/null "
-            + "| grep -qE 'Enter to (select|confirm)'"
+            + "| grep -qiE '\(PaneTypeGuard.pickerFooter)'"
     }
 
     /// By index (the window is resolved to its id once, and re-checked —
@@ -5863,7 +5948,7 @@ enum CodingTaskEngine {
     /// multiple-choice question, the exact shape a remote reader most needs.
     nonisolated static func pickerVisibleCommand(tabIndex: Int) -> String {
         "tmux capture-pane -p -t bromure:\(tabIndex) 2>/dev/null "
-            + "| grep -qE 'Enter to (select|confirm)'"
+            + "| grep -qiE '\(PaneTypeGuard.pickerFooter)'"
     }
 
     /// By index (the window is resolved to its id once, and re-checked —

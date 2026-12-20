@@ -497,13 +497,16 @@ private struct PlanSessionView: View {
                             TranscriptQuestionBatchCard(
                                 questions: questions,
                                 onSubmit: onSendKeys,
-                                onSubmitAnswers: onSendAnswers)
+                                onSubmitAnswers: onSendAnswers,
+                                allowsOther: true)   // a plan session is Claude's, streamed or not
                                 // A new batch = fresh local answers. Keyed by
                                 // the question TEXTS: consecutive rounds can
                                 // land at the same item indices (both live
                                 // only in the pq dump mid-turn), so an
                                 // index-based id kept round 1's selections.
-                                .id(questions.map(\.question).joined(separator: "\u{1f}"))
+                                // (and options: the same question asked
+                                // again with others is another round).
+                                .id(TranscriptQuestion.roundKey(questions))
                         }
                         Color.clear.frame(height: 1).id("tail")
                     }

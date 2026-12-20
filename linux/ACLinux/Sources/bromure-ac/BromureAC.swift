@@ -446,10 +446,14 @@ extension VM {
         @Argument(help: "VM id or name.") var vm: String
         @Option(name: .customLong("home-gb"), help: "Grow the home image to this size in GiB first (it never shrinks).")
         var homeGB: Int?
+        @Flag(name: .customLong("discard-saved-state"),
+              help: "Boot fresh, dropping a suspended VM's saved state the daemon kept because it couldn't tell whether it still fits.")
+        var discardSavedState = false
         // @port-skip linux-only: start a stopped VM
         func run() async throws {
-            let body: JSONValue = .object(homeGB.map { ["homeGB": .number(Double($0))] } ?? [:])
-            let r = try client().request("POST", "/vms/\(ControlClient.encodeSegment(vm))/start", body: body)
+            var fields: [String: JSONValue] = homeGB.map { ["homeGB": .number(Double($0))] } ?? [:]
+            if discardSavedState { fields["discardSavedState"] = .bool(true) }
+            let r = try client().request("POST", "/vms/\(ControlClient.encodeSegment(vm))/start", body: .object(fields))
             try check(r, "start")
             print("Started \(vm).")
         }

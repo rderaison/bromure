@@ -604,6 +604,9 @@ enum MemorySaver {
         /// (`vm attach`, `vm exec -it`, the SSH menu).
         var terminalAttached = false
         var sessionLaunching = false
+        /// A delegation message is on its way to a session here (see
+        /// `DelegationEngine.holdsWorkspaceAwake`).
+        var messageOwed = false
         /// A Switchboard lives here: phone messages and findings are typed
         /// straight into it, with no wake on the way.
         var switchboardHere = false
@@ -617,6 +620,7 @@ enum MemorySaver {
         if s.remoteViewer { return "a remote console has it open" }
         if s.terminalAttached { return "a terminal is attached (SSH or vm attach)" }
         if s.sessionLaunching { return "a session is starting" }
+        if s.messageOwed { return "a message is on its way to a session here" }
         if s.switchboardHere { return "the Switchboard runs here" }
         if s.agentStatuses.contains(.working) { return "an agent is working" }
         if s.agentStatuses.contains(.needsInput) { return "an agent is waiting for an answer" }

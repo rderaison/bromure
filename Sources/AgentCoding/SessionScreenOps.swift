@@ -17,6 +17,55 @@ enum SwitchboardKeys {
         "Enter", "Escape", "Tab", "BTab", "Space", "BSpace", "Up", "Down", "Left", "Right",
         "C-c", "y", "n", "a", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
     ]
+
+    /// A question's own answer in words, typed into the picker's free-text
+    /// row: "Text:" and the text in base64 (one line, at most 2,000
+    /// characters), so nothing in it can reach the shell or name a key.
+    static let textPrefix = "Text:"
+    static let textLimit = 2000
+
+    /// `s` as a text key; nil when there's nothing to type, or more than
+    /// the limit -- never cut short: a picker answer losing its end while
+    /// it reads as sent (Finding: "Typed picker answers silently lose
+    /// everything after 2,000 characters"). Check `overLimit` first.
+    static func text(_ s: String) -> String? {
+        guard let clean = typed(s), clean.count <= textLimit else { return nil }
+        return textPrefix + Data(clean.utf8).base64EncodedString()
+    }
+
+    /// `s` as it'd be typed: one line, no control characters.
+    static func typed(_ s: String) -> String? {
+        let line = s.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        let clean = String(String.UnicodeScalarView(line.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0)
+        })).trimmingCharacters(in: .whitespaces)
+        return clean.isEmpty ? nil : clean
+    }
+
+    /// Why `s` can't be typed as an answer: longer than the limit. nil when
+    /// it fits.
+    static func overLimit(_ s: String) -> String? {
+        guard let n = typed(s)?.count, n > textLimit else { return nil }
+        let f = NumberFormatter(); f.numberStyle = .decimal
+        return String(format: NSLocalizedString("An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again.",
+                                                comment: "picker answer too long"),
+                      f.string(from: NSNumber(value: textLimit)) ?? "\(textLimit)", f.string(from: NSNumber(value: n)) ?? "\(n)")
+    }
+
+    /// The base64 of a text key, if `k` is a valid one.
+    static func textPayload(_ k: String) -> String? {
+        guard k.hasPrefix(textPrefix) else { return nil }
+        let b64 = String(k.dropFirst(textPrefix.count))
+        guard !b64.isEmpty, b64.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+/=".contains($0)) }),
+              let d = Data(base64Encoded: b64), let t = String(data: d, encoding: .utf8),
+              !t.isEmpty, t.count <= textLimit,
+              !t.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+        return b64
+    }
+
+    /// A key a question's answer may send: a named one, or a text key.
+    static func answerKeyAllowed(_ k: String) -> Bool { allowed.contains(k) || textPayload(k) != nil }
 }
 
 extension PaneTarget {
@@ -126,7 +175,7 @@ enum SessionScreenOps {
         guard let w = s.windowIndex, !s.hasEnded else {
             throw SessionActError.refused(NSLocalizedString("That session has no live tab to answer in.", comment: "inbox error"))
         }
-        guard !keys.isEmpty, keys.count <= 64, keys.allSatisfy(SwitchboardKeys.allowed.contains) else {
+        guard !keys.isEmpty, keys.count <= 64, keys.allSatisfy(SwitchboardKeys.answerKeyAllowed) else {
             throw SessionActError.refused("Not an answer.")
         }
         let shown = try? await exec(CodingTaskEngine.pickerVisibleCommand(tabIndex: w) + " && echo BROMURE_PICKER", 8)

@@ -225,17 +225,18 @@ struct CodingTasksTests {
         let probe = "tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
             // Both Claude footers: single-select "Enter to select",
             // multi-select "… Enter to confirm".
-            + "| grep -qE 'Enter to (select|confirm)'"
+            + "| grep -qiE '\(PaneTypeGuard.pickerFooter)|enter to submit'"
         let cmd = CodingTaskEngine.answerKeysCommand(
             tabIndex: 3, keys: ["1", "Right", "Enter"])
         // The window is resolved to its id once and every key re-checks it
         // (an agent in front). Digits fire only while the picker is on
         // screen (instant-commit can close it a key early — a late digit is
         // stray text in the chat); named keys aren't gated on the picker.
-        #expect(cmd == PaneTypeGuard.prelude(.index(3))
-            + "{ _bg || exit 1; \(probe) && tmux send-keys -t \"$_bt\" -l 1; true; }; sleep 1; "
+        // An answer none of whose digits went in fails.
+        #expect(cmd == PaneTypeGuard.prelude(.index(3)) + "_dg=; "
+            + "{ _bg || exit 1; \(probe) && tmux send-keys -t \"$_bt\" -l 1 && _dg=1; true; }; sleep 1; "
             + "{ _bg || exit 1; tmux send-keys -t \"$_bt\" Right; }; sleep 1; "
-            + "{ _bg || exit 1; tmux send-keys -t \"$_bt\" Enter; }")
+            + "{ _bg || exit 1; tmux send-keys -t \"$_bt\" Enter; }; [ -n \"$_dg\" ]")
         // Anything not a digit or known key name is dropped, not injected.
         #expect(CodingTaskEngine.answerKeysCommand(tabIndex: 0, keys: ["; rm -rf /"]).isEmpty)
     }

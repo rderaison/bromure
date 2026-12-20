@@ -7,6 +7,7 @@ import { SF } from '../../../ui/icons';
 import { cx, Spinner } from '../../../ui/kit';
 import type { TodoRow, TranscriptItem, TranscriptQuestion } from '../transcript/types';
 import { questionResolved } from '../transcript/types';
+import { answerKeys } from '../../inbox/model';
 import { Markdown, CopyButton } from './Markdown';
 import {
   activityLine, currentStep, displayRequest, humanTool, isNarration, category, noticeStrip, switchboardStrip,
@@ -396,15 +397,7 @@ export function QuestionBatchCard({ questions, onSubmit }: { questions: Transcri
       if (nx >= 0) setTab(nx);
     }
   };
-  const keys = () => {
-    const out: string[] = [];
-    questions.forEach((qq, i) => {
-      const sel = [...(picks.get(i) ?? [])].sort((a, b) => a - b);
-      if (qq.multiSelect) { out.push(...sel.map(s => String(s + 1)), 'Right'); if (i === questions.length - 1) out.push('Enter'); }
-      else if (sel.length) out.push(String(sel[0] + 1), 'Enter');
-    });
-    return out;
-  };
+  const keys = () => answerKeys(questions, questions.map((_, i) => [...(picks.get(i) ?? [])]));
   return (
     <div className="chat-qcard live">
       <div className="chat-hstack" style={{ gap: 6 }}>

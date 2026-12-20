@@ -11,6 +11,7 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Button, Spinner, TextField, cx, useMenu, useTooltip } from '../../ui/kit';
 import { SF } from '../../ui/icons';
+import { keyOwnedByControl } from '../../ui/keys';
 import { Lights } from '../../app/windows';
 import { hostTrust } from '../../app/trust';
 import { closeConnection, connectionFor, savedHosts, targetForSaved, useSavedHosts, type SavedHost } from '../../app/store';
@@ -302,7 +303,8 @@ export function ConnectScreen() {
   // Escape = Cancel, Return = the default button (picker / form / unreachable).
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') { e.preventDefault(); closeWindow(); }
-    else if (e.key === 'Enter' && !(e.target as HTMLElement).closest('.cx-step-inline')) {
+    // A focused button (Cancel, Back, +/−, …) takes its own Enter; Return is the default only off them.
+    else if (e.key === 'Enter' && !(e.target as HTMLElement).closest('.cx-step-inline') && !keyOwnedByControl(e, e.currentTarget)) {
       if (phase.k === 'unreachable') { e.preventDefault(); setPhase({ k: 'editing' }); }
       else if (phase.k === 'editing' && !ours && !showingForm && canConnectSelection) { e.preventDefault(); connectSelected(); }
       else if (phase.k === 'editing' && !ours && showingForm && address.trim() && user.trim()) { e.preventDefault(); beginFromForm(); }

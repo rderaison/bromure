@@ -168,4 +168,182 @@ struct DelegationWakeTests {
         #expect(owed(s))
         #expect(s.sessions.session(s.peer.id)?.isLaunching == false)
     }
+
+    // Memory saver shut a workspace woken for a request down before its
+    // agent took it (Ark, codereview, 2026-12-18: three wakes cut short),
+    // and the request then waited `renoticeAfter` -- or for some other boot
+    // -- before the next wake. A VM boots in well under a second.
+
+    private func noticeCount(_ s: Setup, _ d: Delegation) -> Int {
+        s.store.delegation(d.id)?.messages.first?.noticeCount ?? 0
+    }
+
+    /// What Memory saver's shutdown leaves: the workspace off, the session
+    /// resting, its launch over.
+    private func shutDownByMemorySaver(_ s: Setup) {
+        s.host.up[s.peer.profileID] = false
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil; $0.restingIdle = true; $0.agentAlive = nil }
+    }
+
+    @Test("the finding: a wake cut short by a shutdown is woken again at once, not three minutes later")
+    func shutDownWakeRetriesAtOnce() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        #expect(noticeCount(s, d) == 1)
+        shutDownByMemorySaver(s)
+        s.engine.tick()   // the wake reads as failed, and the request is woken for again
+        #expect(s.sessions.session(s.peer.id)?.isLaunching == true)
+        #expect(noticeCount(s, d) == 2)
+        #expect(unread(s, d) == 1)
+        // This one works: read.
+        s.host.up[s.peer.profileID] = true
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil; $0.restingIdle = nil; $0.agentAlive = true }
+        s.engine.tick()
+        #expect(unread(s, d) == 0)
+    }
+
+    @Test("retried wakes stop at maxNotices; the request stays unread for the inbox")
+    func wakeRetriesCapped() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        for _ in 0..<6 {
+            s.engine.tick()
+            shutDownByMemorySaver(s)
+        }
+        s.engine.tick()
+        #expect(noticeCount(s, d) == DelegationStore.maxNotices)
+        #expect(unread(s, d) == 1)
+    }
+
+    // Finding: "Temporary boot refusals exhaust delegation retries before a
+    // model finishes downloading". Every failed wake was retried at once:
+    // a boot refused while a required model downloads failed each try the
+    // same way, all three spent in about a minute, and once the download
+    // finished nothing woke the session for the message again.
+
+    /// What a refused boot leaves: its launch over, an error, the workspace off.
+    private func bootRefused(_ s: Setup) {
+        s.host.up[s.peer.profileID] = false
+        s.sessions.mutate(s.peer.id) {
+            $0.launchingSince = nil; $0.restingIdle = true; $0.agentAlive = nil
+            $0.lastError = "The workspace did not start in time"
+        }
+    }
+
+    @Test("the finding: a refused boot is retried after renoticeAfter, not at once; the retry then works")
+    func refusedBootKeepsBackoff() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        #expect(noticeCount(s, d) == 1)
+        // The model is still downloading: the boot is refused.
+        bootRefused(s)
+        for _ in 0..<5 { s.engine.tick() }
+        #expect(noticeCount(s, d) == 1, "no try spent while the boot can't work")
+        #expect(s.sessions.session(s.peer.id)?.isLaunching == false)
+        #expect(unread(s, d) == 1)
+        // The download finishes before the normal first retry comes due;
+        // at renoticeAfter the message wakes the session, and this works.
+        s.store.mutate(d.id) { dd in
+            for i in dd.messages.indices { dd.messages[i].noticedAt = Date().addingTimeInterval(-DelegationStore.renoticeAfter - 1) }
+        }
+        s.engine.tick()
+        #expect(noticeCount(s, d) == 2)
+        #expect(s.sessions.session(s.peer.id)?.isLaunching == true)
+        s.host.up[s.peer.profileID] = true
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil; $0.restingIdle = nil; $0.lastError = nil; $0.agentAlive = true }
+        s.engine.tick()
+        #expect(unread(s, d) == 0)
+    }
+
+    @Test("after a cut-short wake's retry is refused, the next waits renoticeAfter")
+    func interruptedThenRefused() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        shutDownByMemorySaver(s)
+        s.engine.tick()   // cut short: retried at once
+        #expect(noticeCount(s, d) == 2)
+        bootRefused(s)
+        for _ in 0..<5 { s.engine.tick() }
+        #expect(noticeCount(s, d) == 2)
+    }
+
+    @Test("a wake under way is not doubled while the workspace boots")
+    func wakeNotDoubled() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        // Booting: the launch mark already gone (relaunched in its tab), the
+        // host not yet saying it's up -- within the grace.
+        s.engine.wakeGrace = 60
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil }
+        s.engine.tick(); s.engine.tick()
+        #expect(noticeCount(s, d) == 1)
+    }
+
+    @Test("a wake whose workspace's state is unknown (an attached machine) isn't failed by a rest flag while it boots")
+    func unknownUpNotFailed() async throws {
+        let s = setup(rest: true, peerUp: nil)
+        s.engine.wakeGrace = 0
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        s.engine.tick()
+        // Booting on the machine: the mirror's launch mark gone, its rest
+        // flag still set, up unknown.
+        s.sessions.mutate(s.peer.id) { $0.launchingSince = nil }
+        s.engine.tick(); s.engine.tick()
+        #expect(noticeCount(s, d) == 1)
+    }
+
+    @Test("a running agent that read past a notice still gets its repeat after renoticeAfter, not at once")
+    func runningAgentWaitsForRepeat() async throws {
+        let s = setup(rest: false, peerUp: true)
+        s.sessions.mutate(s.peer.id) { $0.agentAlive = true }
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        // Typed (as if): noticed just now, unread.
+        s.store.markNoticed(s.store.delegation(d.id)!.messages.map(\.id))
+        #expect(s.store.unnoticed(for: s.peer.id, now: Date(), interrupts: DelegationNotice.interrupts).isEmpty)
+        s.engine.tick()
+        #expect(noticeCount(s, d) == 1)
+    }
+
+    @Test("Memory saver keeps a workspace up while a message is owed to a session there, or its wake is under way")
+    func holdsWorkspaceAwake() async throws {
+        let s = setup(rest: false, peerUp: true)
+        #expect(!s.engine.holdsWorkspaceAwake(s.peer.profileID))
+        let d = try await s.engine.request(from: s.asker.id, to: "@peer", text: "Can you check the build?")
+        // Owed, not typed yet (its agent not seen yet).
+        #expect(s.engine.holdsWorkspaceAwake(s.peer.profileID))
+        #expect(!s.engine.holdsWorkspaceAwake(s.asker.profileID))
+        #expect(!s.engine.holdsWorkspaceAwake(s.peer.profileID, now: Date().addingTimeInterval(DelegationEngine.wakeGiveUp + 1)))
+        // Read: nothing holds it.
+        s.store.markRead(s.store.delegation(d.id)!.messages.map(\.id))
+        #expect(!s.engine.holdsWorkspaceAwake(s.peer.profileID))
+
+        // A wake under way holds it until the agent is back.
+        let r = setup(rest: true, peerUp: nil)
+        let d2 = try await r.engine.request(from: r.asker.id, to: "@peer", text: "Can you check the build?")
+        r.engine.tick()
+        r.sessions.mutate(r.peer.id) { $0.launchingSince = nil }   // relaunched in its tab
+        #expect(r.engine.holdsWorkspaceAwake(r.peer.profileID))
+        r.host.up[r.peer.profileID] = true
+        r.sessions.mutate(r.peer.id) { $0.restingIdle = nil; $0.agentAlive = true }
+        r.engine.tick()
+        #expect(unread(r, d2) == 0)
+        #expect(!r.engine.holdsWorkspaceAwake(r.peer.profileID))
+    }
+
+    @Test("a message on its way keeps Memory saver from shutting the workspace down")
+    func memorySaverBusyReason() {
+        #expect(MemorySaver.busyReason(MemorySaver.Snapshot()) == nil)
+        var snap = MemorySaver.Snapshot()
+        snap.messageOwed = true
+        #expect(MemorySaver.busyReason(snap) == "a message is on its way to a session here")
+    }
 }

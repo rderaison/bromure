@@ -762,8 +762,8 @@ final class HostControllerStore {
             return
         }
         claims[hostID] = nil
-        if leftWhileClaimed.remove(hostID) != nil {
-            map.removeValue(forKey: hostID)?.stop()
+        if leftWhileClaimed.remove(hostID) != nil, let c = map.removeValue(forKey: hostID) {
+            retire(c)
         }
     }
 
@@ -772,7 +772,13 @@ final class HostControllerStore {
             leftWhileClaimed.insert(host.id)
             return
         }
-        map.removeValue(forKey: host.id)?.stop()
+        if let c = map.removeValue(forKey: host.id) { retire(c) }
+    }
+
+    /// A controller done with: stopped, its inbox with it.
+    private func retire(_ c: RemoteHostController) {
+        c.stop()
+        MobileInbox.retire(c)
     }
 }
 

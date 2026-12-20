@@ -173,6 +173,10 @@ export class DecisionInboxModel {
   private seen: Record<string, string>;
   private resolved: { decision: Decision; at: number }[] = [];
   private heldUnread: Record<string, Decision> = {};
+  /** Put away, read, still waiting on the user: read again like what's on
+   *  show (prefetch) -- the next ask in the same turn changes no reply
+   *  count, only a new reading tells it from the one put away. */
+  private putAway: Record<string, Decision> = {};
   private timer: ReturnType<typeof setInterval> | null = null;
   private prefetching = false;
   private listeners = new Set<() => void>();
@@ -313,6 +317,7 @@ export class DecisionInboxModel {
       this.persist();
     }
     this.heldUnread = {};
+    this.putAway = {};
     needs = needs.filter(d => {
       const mark = this.dismissed[d.id];
       if (!mark) return true;
@@ -321,7 +326,9 @@ export class DecisionInboxModel {
         if (this.details[d.id]?.signature !== d.readKey && !this.loading.has(d.id)) this.later(d.id);
         return false;
       }
-      return mark !== d.signature;
+      if (mark !== d.signature) return true;
+      if (d.sessionID && d.kind !== 'turnDone' && d.kind !== 'taskAsk') this.putAway[d.id] = d;
+      return false;
     });
     needs.sort(DecisionInboxModel.rankedCmp);
     working.sort((a, b) => b.at - a.at);
@@ -471,7 +478,7 @@ export class DecisionInboxModel {
 
   async load(id: string, force = false): Promise<void> {
     const host = this.host;
-    const d = this.decision(id);
+    const d = this.decision(id) ?? this.putAway[id];
     if (!host || !d || !d.sessionID) return;
     const s = host.sessions().find(x => x.id === d.sessionID);
     if (!s) return;
@@ -545,7 +552,9 @@ export class DecisionInboxModel {
   private prefetch() {
     if (this.prefetching) return;
     const now = this.clock();
-    const todo = this.needsYou.slice(0, 8).filter(d => {
+    // Put away is read again too: the next ask in its turn is new.
+    const away = Object.values(this.putAway).sort((a, b) => b.at - a.at);
+    const todo = [...this.needsYou.slice(0, 8), ...away].filter(d => {
       if (!d.sessionID || d.kind === 'taskAsk' || this.loading.has(d.id)) return false;
       const read = this.details[d.id];
       if (!read || read.signature !== d.readKey) return true;
@@ -603,11 +612,19 @@ export class DecisionInboxModel {
     });
   }
 
-  async answer(id: string, picks: number[][]): Promise<boolean> {
+  /** `round`: the questions the picks were made on. A reading since that
+   *  brought another round (as many questions) refuses them: an option's
+   *  number means another answer there. */
+  async answer(id: string, picks: number[][], round?: TranscriptQuestion[]): Promise<boolean> {
     const host = this.host, d = this.decision(id);
     const s = d?.sessionID ? host?.sessions().find(x => x.id === d.sessionID) : undefined;
     const qs = this.details[id]?.questions;
     if (!host || !d || !s || !qs?.length) return false;
+    if (round && !DecisionInboxModel.sameRound(round, qs)) {
+      this.errors = { ...this.errors, [id]: 'The agent asked something else since — here is what it asks now.' };
+      this.changed();
+      return false;
+    }
     const keys = answerKeys(qs, picks);
     if (!keys.length) return false;
     return this.act(d, async () => {
@@ -772,7 +789,19 @@ function same(a: Decision[], b: Decision[]): boolean {
   return true;
 }
 
-/** TranscriptQuestion.answerKeys (ClaudeTranscriptView.swift). */
+/** TranscriptQuestion.answerKeys (ClaudeTranscriptView.swift): a
+ *  single-select takes its pick by its number (Claude Code 2.1 commits a
+ *  digit at once, whatever row the cursor is on, and moves on: arrows from
+ *  the first row picked the wrong option once the cursor had moved in the
+ *  terminal); a multi-select toggles digits, then Right; a round of
+ *  several, or a multi-select, ends on its Submit tab: Enter. */
+/** Which round this is, for picks made on it: its questions, their
+ *  options, single or multi. The same question asked again with other
+ *  options is another round, and starts its picks over. */
+export function roundKey(qs: TranscriptQuestion[]): string {
+  return qs.map(q => [q.multiSelect ? 'm' : 's', q.question, ...q.options.map(o => o.label)].join('\u001e')).join('\u001f');
+}
+
 export function answerKeys(questions: TranscriptQuestion[], picks: number[][]): string[] {
   const keys: string[] = [];
   questions.forEach((q, i) => {
@@ -780,11 +809,11 @@ export function answerKeys(questions: TranscriptQuestion[], picks: number[][]): 
     if (q.multiSelect) {
       keys.push(...sel.map(s => String(s + 1)));
       keys.push('Right');
-      if (i === questions.length - 1) keys.push('Enter');
     } else if (sel.length) {
-      keys.push(String(sel[0] + 1), 'Enter');
+      keys.push(String(sel[0] + 1));
     }
   });
+  if (keys.length && (questions.length > 1 || questions[0]?.multiSelect)) keys.push('Enter');
   return keys;
 }
 

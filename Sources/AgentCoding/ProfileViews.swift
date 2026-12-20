@@ -2171,9 +2171,11 @@ struct ProfileEditorView: View {
                     .padding(.vertical, 16)
             } else {
                 ForEach(Array(draft.folderPaths.enumerated()), id: \.offset) { (idx, path) in
+                    let readOnly = draft.isFolderReadOnly(path)
                     HStack(spacing: 6) {
-                        Image(systemName: "folder")
+                        Image(systemName: readOnly ? "lock.fill" : "folder")
                             .foregroundStyle(.secondary)
+                            .frame(width: 16)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(URL(fileURLWithPath: path).lastPathComponent)
                                 .font(.callout)
@@ -2184,7 +2186,20 @@ struct ProfileEditorView: View {
                                 .truncationMode(.middle)
                         }
                         Spacer()
+                        Toggle(NSLocalizedString("Read-only", comment: "shared folder: the VM may only read it"),
+                               isOn: Binding(
+                                get: { draft.isFolderReadOnly(path) },
+                                set: { on in
+                                    draft.readOnlyFolderPaths.removeAll { Profile.isReadOnly(path, keys: [Profile.folderKey($0)]) }
+                                    if on { draft.readOnlyFolderPaths.append(path) }
+                                }))
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .font(.caption)
+                            .help(NSLocalizedString("The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start.",
+                                                    comment: "shared folder read-only switch tooltip"))
                         Button {
+                            draft.readOnlyFolderPaths.removeAll { Profile.isReadOnly(path, keys: [Profile.folderKey($0)]) }
                             draft.folderPaths.remove(at: idx)
                         } label: {
                             Image(systemName: "minus.circle")

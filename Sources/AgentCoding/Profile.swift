@@ -1590,6 +1590,73 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// mounted at /home/ubuntu/<basename>. Empty → no folder mounts.
     /// Capped at 8 by the base image's fstab pre-allocation.
     public var folderPaths: [String]
+    /// The folders of `folderPaths` the VM may only read. Their virtiofs
+    /// share is read-only in the hypervisor (`VZSharedDirectory(readOnly:)`):
+    /// no write reaches the Mac, whatever runs in the guest, root included.
+    public var readOnlyFolderPaths: [String] = []
+
+    /// What a boot attaches for the shared folders: each path, marked when
+    /// read-only. A change to it needs a cold boot (the shares are fixed in
+    /// the VM's configuration), like adding or removing a folder.
+    public var folderShareSignature: [String] {
+        folderPaths.map { isFolderReadOnly($0) ? "ro:" + $0 : $0 }
+    }
+
+    /// `path` (one of `folderPaths`) is shared read-only. Compared as the
+    /// same folder, not the same string (`/x/` is `/x`, a symlink is its
+    /// target, `/X` is `/x` on a case-insensitive disk): an entry spelled
+    /// differently by the API must not quietly mount read-write. Any doubt
+    /// errs toward read-only.
+    public func isFolderReadOnly(_ path: String) -> Bool {
+        Self.isReadOnly(path, keys: Set(readOnlyFolderPaths.map(Self.folderKey)))
+    }
+
+    /// The entries of `readOnly` that mark one of `folders` (compared as
+    /// `isFolderReadOnly` does, so what's read-only stays so). A mark left
+    /// for a folder no longer shared would come back with it: re-added by an
+    /// editor that only writes `folderPaths` (the remote menu, a document),
+    /// it'd silently mount read-only instead of a new share's read-write
+    /// (Finding: "Remote menu keeps a removed folder's read-only setting
+    /// when it is added again"). Every load and document merge decodes
+    /// through here.
+    static func readOnly(_ readOnly: [String], of folders: [String]) -> [String] {
+        guard !readOnly.isEmpty else { return [] }
+        // A mark stays when `isFolderReadOnly` would find one of `folders`
+        // read-only by it: the same folder, or the spelling of one that
+        // couldn't be looked up.
+        let keys = Set(folders.flatMap { [folderKey($0), spellingKey($0)] })
+        return readOnly.filter { keys.contains(folderKey($0)) }
+    }
+
+    /// `path` is one of the read-only folders `keys` (their `folderKey`s)
+    /// name: the same folder, or an entry that couldn't be looked up here
+    /// (missing, not readable) spelled like it, case ignored.
+    static func isReadOnly(_ path: String, keys: Set<String>) -> Bool {
+        keys.contains(folderKey(path)) || keys.contains(spellingKey(path))
+    }
+
+    /// The folder `path` names: a folder that exists is its volume and file
+    /// number, which tells `Repo` from `repo` on a case-sensitive volume
+    /// and makes them one folder on a case-insensitive one. A path that
+    /// doesn't exist here (not created yet, another machine's) falls back
+    /// to its spelling, with case ignored: errs toward read-only.
+    static func folderKey(_ path: String) -> String {
+        let resolved = resolvedFolderPath(path)
+        if let a = try? FileManager.default.attributesOfItem(atPath: resolved),
+           let volume = (a[.systemNumber] as? NSNumber)?.uint64Value,
+           let file = (a[.systemFileNumber] as? NSNumber)?.uint64Value {
+            return "file:\(volume):\(file)"
+        }
+        return spellingKey(path)
+    }
+
+    /// The key of a path that couldn't be looked up: its spelling, case ignored.
+    static func spellingKey(_ path: String) -> String { "path:" + resolvedFolderPath(path).lowercased() }
+
+    private static func resolvedFolderPath(_ path: String) -> String {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+    }
 
     /// Public half of the SSH key generated for this profile, for the user
     /// to paste into github.com/settings/keys. nil if the user opted out.
@@ -2654,6 +2721,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case ompProvider, ompBaseURL, ompModel
         case folderPath  // legacy: single folder, migrated to folderPaths
         case folderPaths
+        case readOnlyFolderPaths
         case createdAt, lastUsedAt, baseImageVersionAtClone, agentReach, color, comments
         case baseImageUpgradeDeclinedFor, baseImageUpgradeRemindAfter, baseImageUpgradeAcceptedFor
         case memoryGB, nativeTerminal, gitUserName, gitUserEmail, importedConfigFiles
@@ -2754,6 +2822,8 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         } else {
             folderPaths = []
         }
+        readOnlyFolderPaths = Self.readOnly(
+            try c.decodeIfPresent([String].self, forKey: .readOnlyFolderPaths) ?? [], of: folderPaths)
         sshPublicKey    = try c.decodeIfPresent(String.self, forKey: .sshPublicKey)
 
         createdAt       = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -2901,6 +2971,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         try c.encode(authMode, forKey: .authMode)
         try c.encodeIfPresent(apiKey, forKey: .apiKey)
         try c.encode(folderPaths, forKey: .folderPaths)
+        if !readOnlyFolderPaths.isEmpty { try c.encode(readOnlyFolderPaths, forKey: .readOnlyFolderPaths) }
         try c.encodeIfPresent(sshPublicKey, forKey: .sshPublicKey)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encodeIfPresent(lastUsedAt, forKey: .lastUsedAt)

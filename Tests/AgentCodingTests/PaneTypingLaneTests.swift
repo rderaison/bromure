@@ -132,6 +132,68 @@ struct PaneTypingLaneTests {
         await lanes.release(key)
     }
 
+    /// Finding: "Bulk Switchboard sends can outlive their timeout by hours
+    /// in the pane queue". A waiter got a fresh `patience` once let in:
+    /// behind a draft that stays, the second of two equal sends ended a
+    /// whole patience after the first, and twelve took two hours.
+    @Test("the finding: two sends behind a draft that stays both end by their deadline; the waiter types nothing")
+    func waitersKeepTheirDeadline() async {
+        actor DraftPane {
+            var probes = 0, typed = 0
+            func exec(_ cmd: String) -> String {
+                if cmd.contains("load-buffer") || cmd.contains("send-keys") { typed += 1; return PaneTypeGuard.typedMarker }
+                if cmd.contains("capture-pane") { probes += 1; return PaneTypingLaneTests.screen("my own half-written note") }
+                return ""
+            }
+        }
+        let pane = DraftPane()
+        let key = PaneTypingLanes.key(profileID: UUID(), target: .index(1))
+        let start = Date()
+        let sends = (0..<2).map { i in
+            Task { () -> (CodingTaskEngine.TypeResult, TimeInterval) in
+                let r = await CodingTaskEngine.typeWhenFreeResult(
+                    exec: { await pane.exec($0) }, target: .index(1),
+                    text: "brief \(i)", patience: 1, lane: key)
+                return (r, Date().timeIntervalSince(start))
+            }
+        }
+        var results: [(CodingTaskEngine.TypeResult, TimeInterval)] = []
+        for s in sends { results.append(await s.value) }
+        // The holder's round ends past the deadline (one 5 s wait); the
+        // waiter leaves the line at its deadline, never typing.
+        #expect(results.allSatisfy { $0.0 == .draftInBox }, "\(results)")
+        let waiter = results.min { $0.1 < $1.1 }!
+        #expect(waiter.1 < 3, "the waiter ended at \(waiter.1)s, not by its 1 s deadline")
+        #expect(results.allSatisfy { $0.1 < 8 }, "\(results.map(\.1))")
+        #expect(await pane.typed == 0)
+        #expect(await pane.probes <= 3, "only the holder read the pane")
+        // The lane is free after both.
+        #expect(await PaneTypingLanes.shared.acquire(key, until: Date().addingTimeInterval(0.5)))
+        await PaneTypingLanes.shared.release(key)
+    }
+
+    @Test("a waiter whose deadline passes leaves the line; the next waiter still gets its turn")
+    func expiredWaiterLeavesTheLine() async {
+        let key = "test-\(UUID().uuidString)"
+        let lanes = PaneTypingLanes.shared
+        await lanes.acquire(key)
+        let short = Task { await lanes.acquire(key, until: Date().addingTimeInterval(0.2)) }
+        let long = Task { () -> Bool in
+            let ok = await lanes.acquire(key, until: Date().addingTimeInterval(5))
+            if ok { await lanes.release(key) }
+            return ok
+        }
+        #expect(await short.value == false)
+        await lanes.release(key)
+        #expect(await long.value == true)
+        // Already past: refused at once when taken, granted when free.
+        await lanes.acquire(key)
+        #expect(await lanes.acquire(key, until: Date().addingTimeInterval(-1)) == false)
+        await lanes.release(key)
+        #expect(await lanes.acquire(key, until: Date().addingTimeInterval(-1)))
+        await lanes.release(key)
+    }
+
     @Test("a pane's key names the machine and the pane")
     func keys() {
         let id = UUID()

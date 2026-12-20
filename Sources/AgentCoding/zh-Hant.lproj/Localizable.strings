@@ -4609,3 +4609,16 @@
 "Assign it to someone else, or start it" = "指派給其他人，或直接開始";
 "The task isn't assigned to a session or a room: use Stop & Return to Backlog." = "該任務未指派給工作階段或房間：請使用「停止並退回待辦」。";
 "The task was handed to someone else since you confirmed: look at its card again before cancelling it." = "在你確認之後，該任務已交給其他人：取消之前請再看一下它的卡片。";
+
+/* question batch, inbox: a question answered in words */
+"Type something else…" = "輸入其他內容…";
+
+/* Shared folders: read-only */
+"%@ (read-only)" = "%@（唯讀）";
+"The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "工作區可以讀取此資料夾，但不能變更它——由虛擬機器監控程式強制執行，VM 中的任何程式都無法寫入。下次啟動時生效。";
+
+/* picker answer too long */
+"An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again." = "文字回答最多 %@ 個字元；此回答有 %@ 個。請縮短後再傳送。";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "你的回答未送達 %@。請重新選擇。";

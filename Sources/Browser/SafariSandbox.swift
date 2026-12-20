@@ -4304,6 +4304,14 @@ final class BrowserSession {
                 }
             )
         }
+        // A paused VM's wall clock stands still too (issue #64): catch the
+        // guest up when an idle suspend ends.
+        MainActor.assumeIsolated {
+            self.autoSuspend?.onStateChanged = { [weak self] suspended in
+                guard !suspended else { return }
+                MainActor.assumeIsolated { self?.networkRefreshBridge?.syncClock() }
+            }
+        }
 
         }
 
