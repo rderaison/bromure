@@ -526,7 +526,7 @@ struct AgentMod: Decodable, Equatable, Identifiable {
     let id: String
     let title: String
     struct Plot: Decodable, Equatable {
-        enum Kind: String, Decodable { case line, area, bar, point }
+        enum Kind: String, Decodable { case line, area, bar, point, sankey, gantt }
         struct Series: Decodable, Equatable {
             let name: String
             let values: [Double]
@@ -537,9 +537,85 @@ struct AgentMod: Decodable, Equatable, Identifiable {
         let labels: [String]
         let series: [Series]
 
+        struct Link: Decodable, Equatable {
+            let source, target: String
+            let value: Double
+        }
+        struct Task: Decodable, Equatable {
+            let name, start, end: String
+            let progress: Int?
+            let dependsOn: [String]?
+        }
+        let links: [Link]
+        let tasks: [Task]
+
+        private enum Keys: String, CodingKey { case title, kind, unit, labels, series, links, tasks }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            title = try c.decode(String.self, forKey: .title)
+            kind = try c.decode(Kind.self, forKey: .kind)
+            unit = try c.decodeIfPresent(String.self, forKey: .unit)
+            labels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
+            series = try c.decodeIfPresent([Series].self, forKey: .series) ?? []
+            links = try c.decodeIfPresent([Link].self, forKey: .links) ?? []
+            tasks = try c.decodeIfPresent([Task].self, forKey: .tasks) ?? []
+        }
+
+        /// Longest distance from any source. An empty frontier means a cycle.
+        static func levels(_ inputs: [String: Set<String>]) -> [String: Int]? {
+            var levels = [String: Int]()
+            while levels.count < inputs.count {
+                let ready = inputs.filter { name, deps in levels[name] == nil && deps.allSatisfy { levels[$0] != nil } }
+                if ready.isEmpty { return nil }
+                for (name, deps) in ready {
+                    levels[name] = (deps.compactMap { levels[$0] }.max() ?? -1) + 1
+                }
+            }
+            return levels
+        }
+
+        var flowLevels: [String: Int]? {
+            var inputs = [String: Set<String>]()
+            for link in links {
+                if inputs[link.source] == nil { inputs[link.source] = [] }
+                inputs[link.target, default: []].insert(link.source)
+            }
+            guard inputs.count <= 40, let result = Self.levels(inputs), (result.values.max() ?? 0) < 8 else { return nil }
+            return result
+        }
+
+        static func day(_ value: String) -> Int? {
+            let parts = value.split(separator: "-")
+            guard parts.map(\.count) == [4,2,2], value.utf8.count == 10,
+                  value.utf8.allSatisfy({ $0 == 45 || (48...57).contains($0) }),
+                  let year = Int(parts[0]), year >= 1000, let month = Int(parts[1]), let day = Int(parts[2]) else { return nil }
+            var calendar = Calendar(identifier: .iso8601)
+            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+            let fields = DateComponents(year: year, month: month, day: day)
+            guard fields.isValidDate(in: calendar), let date = calendar.date(from: fields) else { return nil }
+            return Int(date.timeIntervalSince1970 / 86400)
+        }
+
         var isValid: Bool {
-            AgentMod.valid(title, 100) && (unit.map { AgentMod.valid($0, 24) } ?? true)
-                && (1...128).contains(labels.count) && Set(labels).count == labels.count
+            guard AgentMod.valid(title, 100), unit.map({ AgentMod.valid($0, 24) }) ?? true else { return false }
+            if kind == .sankey {
+                return labels.isEmpty && series.isEmpty && tasks.isEmpty && (1...64).contains(links.count)
+                    && links.allSatisfy { AgentMod.valid($0.source, 64) && AgentMod.valid($0.target, 64)
+                        && $0.value >= 1e-12 && $0.value <= 1e15 } && flowLevels != nil
+            }
+            if kind == .gantt {
+                guard labels.isEmpty, series.isEmpty, links.isEmpty, (1...64).contains(tasks.count) else { return false }
+                var inputs = [String: Set<String>]()
+                for task in tasks {
+                    let deps = task.dependsOn ?? []
+                    guard AgentMod.valid(task.name, 64), inputs[task.name] == nil,
+                          let start = Self.day(task.start), let end = Self.day(task.end), start <= end,
+                          (0...100).contains(task.progress ?? 0), deps.count <= 8, Set(deps).count == deps.count else { return false }
+                    inputs[task.name] = Set(deps)
+                }
+                return Self.levels(inputs) != nil
+            }
+            return links.isEmpty && tasks.isEmpty && (1...128).contains(labels.count) && Set(labels).count == labels.count
                 && labels.allSatisfy { AgentMod.valid($0, 64) }
                 && (1...6).contains(series.count) && Set(series.map(\.name)).count == series.count
                 && series.allSatisfy { line in

@@ -8,6 +8,7 @@ cards the user can pop out into a window. This server only checks the
 arguments so a bad call fails loudly to the agent instead of showing the user
 a broken card.
 """
+import datetime
 import hashlib
 import json
 import mimetypes
@@ -53,7 +54,10 @@ TOOLS = [
             "Create or update a pinnable native panel in this conversation. Publish the whole panel "
             "again with the same id to refresh. Rows are filterable metrics, optionally with a progress "
             "percentage. Include at least one of rows, charts, media, files or note. Charts use "
-            "unique ordered labels and one number per label in every named series. Media and files "
+            "unique labels and equal-length series for line, area, bar and point. For sankey use links "
+            "(source,target,value), positive weights, no cycles. For gantt use tasks (unique name, "
+            "start and end as inclusive YYYY-MM-DD dates, optional integer progress 0–100 and "
+            "dependsOn list of task names). Omit labels and series for those two kinds. Media and files "
             "use absolute paths on this machine. Use a new path for each new image or video. "
             "Action buttons preview a prompt the user may put in their draft. Nothing runs "
             "automatically. Use plain text. Limit 64 KiB."
@@ -66,7 +70,7 @@ TOOLS = [
                 "note": string(2000),
                 "charts": objects(4, {
                     "title": string(100), "unit": string(24),
-                    "kind": {"type": "string", "enum": ["line", "area", "bar", "point"]},
+                    "kind": {"type": "string", "enum": ["line", "area", "bar", "point", "sankey", "gantt"]},
                     "labels": {"type": "array", "items": string(64), "uniqueItems": True,
                                "minItems": 1, "maxItems": 128},
                     "series": dict(objects(6, {
@@ -74,7 +78,16 @@ TOOLS = [
                         "values": {"type": "array", "minItems": 1, "maxItems": 128,
                                    "items": {"type": "number", "minimum": -1e15, "maximum": 1e15}},
                     }, ["name", "values"]), minItems=1),
-                }, ["title", "kind", "labels", "series"]),
+                    "links": dict(objects(64, {
+                        "source": string(64), "target": string(64),
+                        "value": {"type": "number", "minimum": 1e-12, "maximum": 1e15},
+                    }, ["source", "target", "value"]), minItems=1),
+                    "tasks": dict(objects(64, {
+                        "name": string(64), "start": string(10), "end": string(10),
+                        "progress": {"type": "integer", "minimum": 0, "maximum": 100},
+                        "dependsOn": {"type": "array", "items": string(64), "uniqueItems": True, "maxItems": 8},
+                    }, ["name", "start", "end"]), minItems=1),
+                }, ["title", "kind"]),
                 "media": objects(4, {
                     "path": dict(string(4096), description="Absolute path to an image or video."),
                     "title": string(100), "caption": string(500),
@@ -297,6 +310,47 @@ def check_mod(obj, schema):
             and ("pattern" not in schema or re.fullmatch(schema["pattern"], obj)))
 
 
+def valid_diagram(chart):
+    if "labels" in chart or "series" in chart:
+        return False
+    pending = {}
+    flow = chart["kind"] == "sankey"
+    if flow:
+        if "tasks" in chart or not chart.get("links"):
+            return False
+        for link in chart["links"]:
+            pending.setdefault(link["source"], set())
+            pending.setdefault(link["target"], set()).add(link["source"])
+        if len(pending) > 40:
+            return False
+    else:
+        if "links" in chart or not chart.get("tasks"):
+            return False
+        for task in chart["tasks"]:
+            deps = task.get("dependsOn", [])
+            if task["name"] in pending or len(set(deps)) != len(deps):
+                return False
+            pending[task["name"]] = set(deps)
+            for key in ["start", "end"]:
+                value = task[key]
+                if not re.fullmatch(r"[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}", value):
+                    return False
+                try:
+                    datetime.date.fromisoformat(value)
+                except ValueError:
+                    return False
+            if task["start"] > task["end"]:
+                return False
+    for _ in range(8 if flow else 64):
+        ready = {name for name, deps in pending.items() if not deps}
+        if not ready:
+            return False
+        pending = {name: deps - ready for name, deps in pending.items() if name not in ready}
+        if not pending:
+            return True
+    return False
+
+
 def call(name, args):
     if name == "show_mod":
         if len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > 65536 or not check_mod(args, MOD_SCHEMA):
@@ -304,6 +358,12 @@ def call(name, args):
         if not any(args.get(k) for k in ("rows", "note", "charts", "media", "files")):
             return "Provide at least one row, note, chart, media item or file.", True
         for chart in args.get("charts", []):
+            if chart["kind"] in ("sankey", "gantt"):
+                if not valid_diagram(chart):
+                    return "Check links or tasks, valid dates, referenced names and cycles. Use at most 40 nodes and 8 flow stages.", True
+                continue
+            if not chart.get("labels") or not chart.get("series") or "links" in chart or "tasks" in chart:
+                return "This chart needs labels and series only.", True
             labels = chart["labels"]
             series = chart["series"]
             if len(set(labels)) != len(labels) or len({s["name"] for s in series}) != len(series):

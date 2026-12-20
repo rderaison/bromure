@@ -76,3 +76,23 @@ extension AgentModTests {
         }
     }
 }
+
+extension AgentModTests {
+    @Test func diagrams() throws {
+        func panelWith(_ chart: String) -> AgentMod? {
+            AgentMod.parse("show_mod", #"{"id":"report","title":"Release","charts":["# + chart + "]}")
+        }
+        let flow = #"{"title":"Flow","kind":"sankey","links":[{"source":"A","target":"B","value":12},{"source":"B","target":"C","value":10}]}"#
+        let schedule = #"{"title":"Launch","kind":"gantt","tasks":[{"name":"A","start":"2028-02-29","end":"2028-02-29","progress":50},{"name":"B","start":"2028-03-01","end":"2028-03-03","dependsOn":["A"]}]}"#
+        let report = try #require(panelWith(flow + "," + schedule))
+        #expect(report.charts.first?.flowLevels == ["A":0, "B":1, "C":2])
+        #expect(report.charts.last?.tasks.first?.progress == 50)
+        #expect(report.charts.last?.tasks.last?.dependsOn == ["A"])
+        for (input, old, replacement) in [(flow,"12","0"),(flow,"C","A"),(flow,"links","tasks"),
+                                           (schedule,"2028","2027"),(schedule,"50","110"),
+                                           (schedule,"2028-03-03","2028-01-01"),
+                                           (schedule,#"["A"]"#,#"["B"]"#),(schedule,#"["A"]"#,#"["X"]"#)] {
+            #expect(panelWith(input.replacingOccurrences(of: old, with: replacement)) == nil)
+        }
+    }
+}

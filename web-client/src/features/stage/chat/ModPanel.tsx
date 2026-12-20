@@ -1,3 +1,4 @@
+import {ModDiagram} from './ModDiagram';
 import {ModChart} from './ModChart';
 import {electron,saveFile} from '../../../platform';
 import {externalMod,modHash,shortcut} from '../../../app/modLink';
@@ -15,7 +16,7 @@ export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolea
   const [prompt, setPrompt] = useState('');
   const charts = !!mod.charts?.length;
   const details = !!(mod.rows.length || mod.media?.length || mod.files?.length);
-  return <section className={'ac-mod'+(dashboard && charts && details?' split-mod':'')}>
+  return <section className={'ac-mod mod-surface'+(charts && details?' split-mod':'')}>
     <header><strong title={mod.title}>{mod.title}</strong>
       {dashboard && mod.note && <button className="btn small mod-info" title={mod.note} aria-expanded={detailsOpen}
         onClick={()=>setDetailsOpen(!detailsOpen)}>Details</button>}{!dashboard && <small>Agent mod</small>}</header>
@@ -27,7 +28,8 @@ export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolea
       }}>Add to draft</button>}</div>}
     {mod.note && <p className={detailsOpen?'mod-note visible':'mod-note'}>{mod.note}</p>}
     {charts && <div className="mod-plots">
-    {mod.charts?.map((plot,i)=><ModChart key={i} plot={plot} dashboard={dashboard}/>)}
+    {mod.charts?.map((plot,i)=>plot.kind==='gantt'||plot.kind==='sankey'
+      ? <ModDiagram key={i} plot={plot}/> : <ModChart key={i} plot={plot} dashboard/>)}
     </div>}
     {details && <div className="mod-details">
     {mod.rows.length > 4 && <input placeholder="Filter rows" value={filter} onChange={e => setFilter(e.target.value)} />}
