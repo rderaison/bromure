@@ -129,7 +129,24 @@ See [Troubleshooting](17-troubleshooting.mdx) if a machine fails to start repeat
 
 On the Mac host, right-click an idle local VM session at a Git project
 root in the sidebar and choose **Teleport…**. The source is already selected.
-Allow one or more destination VMs with the same agent configured. Use **Insert recent context**
+Check the destination list. Teleport uses the model settings the agent will
+launch with, including inherited models. Choose **Models…** to fix missing
+configuration. This check does not contact the model server.
+
+**Required credentials** lets you choose which services the new session needs.
+Teleport preselects saved Git credentials matching the project's HTTPS remotes.
+If the source is asleep, it starts with the recorded clone URL and checks again
+after the VM wakes. Deselect credentials you won't need, for example when using
+a public repository. Existing credentials for the same Git host count as configured.
+Teleport doesn't check repository permissions.
+
+For a missing entry, choose **Copy…** beside the destination and confirm the
+source and destination. The new workspace gets an independent copy with the
+same approval settings, even if you cancel the transfer. Use **Credentials…**
+to configure access separately or resolve a conflict. Provider logins, SSH
+keys, AWS SSO sessions and kubeconfigs aren't offered for copying.
+
+Allow one or more destination VMs. Use **Insert recent context**
 to review and edit the last few user and assistant messages, or write your
 own handoff. Choose **Review transfer…**, check the destination and click **Teleport**. The handoff becomes the opening prompt
 of a fresh session with the same agent there.

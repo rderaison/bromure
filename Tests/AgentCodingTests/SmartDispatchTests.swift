@@ -103,3 +103,151 @@ struct TeleportVMTests {
         #expect(copy == before)
     }
 }
+
+@MainActor
+struct TeleportReadinessTests {
+    private func workspace(_ name: String = "source") -> Profile {
+        Profile(name: name, tool: .claude, authMode: .token)
+    }
+
+    @Test func inheritedOmpWithoutSavedTool() {
+        let p = workspace()
+        var s = ModelSettings()
+        s.providers = [ProviderCredential(provider: .openai, apiKey: "fixture")]
+        s.agentTiers[.omp] = [.medium: ModelRef(source: .provider(.openai), modelID: "test-model")]
+        #expect(!p.allToolSpecs.contains { $0.tool == .omp })
+        #expect(TeleportReadiness.modelIssue(.omp, launch: p.overlaidWithGlobalModels(s), subscriptions: []) == nil)
+        #expect(TeleportReadiness.modelIssue(.omp, launch: p.overlaidWithGlobalModels(ModelSettings()), subscriptions: []) != nil)
+    }
+
+    @Test func customAndLocalModels() {
+        var p = Profile(name: "target", tool: .omp, authMode: .token)
+        p.ompProvider = .custom
+        p.ompBaseURL = "https://inference.example.test/v1"
+        #expect(TeleportReadiness.modelIssue(.omp, launch: p, subscriptions: []) != nil)
+        p.ompModel = "chosen"
+        #expect(TeleportReadiness.modelIssue(.omp, launch: p, subscriptions: []) == nil)
+        p.ompBaseURL = nil
+        #expect(TeleportReadiness.modelIssue(.omp, launch: p, subscriptions: []) != nil)
+        p.authMode = .local
+        p.ompModel = nil
+        #expect(TeleportReadiness.modelIssue(.omp, launch: p, subscriptions: []) != nil)
+        p.activeModelID = "engine-model"
+        #expect(TeleportReadiness.modelIssue(.omp, launch: p, subscriptions: []) == nil)
+    }
+
+    @Test func signInRequired() {
+        let p = Profile(name: "target", tool: .claude, authMode: .subscription)
+        #expect(TeleportReadiness.modelIssue(.claude, launch: p, subscriptions: []) != nil)
+        #expect(TeleportReadiness.modelIssue(.claude, launch: p, subscriptions: [.anthropic]) == nil)
+    }
+
+    @Test func onlyRequestedGitCredentialIsAdded() throws {
+        var a = workspace(), b = workspace("destination")
+        let git = GitHTTPSCredential(host: "GitHub.com", username: "user", token: "fixture", requireApproval: true)
+        a.gitHTTPSCredentials = [git, .init(host: "gitlab.com", token: "unrelated")]
+        a.apiKey = "unrelated"
+        let ref = CredentialRef.git(git.id)
+        #expect(TeleportReadiness.suggested(in: a, hosts: ["github.com"]) == [ref])
+        #expect(TeleportReadiness.suggested(in: a, hosts: ["github.com.invalid"]).isEmpty)
+        #expect(b.teleportStatus(ref, from: a) == .missing)
+        let added = b.addTeleportCredential(ref, from: a)
+        #expect(added)
+        let copy = try #require(b.gitHTTPSCredentials.first)
+        #expect(copy.id != git.id && copy.requireApproval && copy.username == git.username && copy.token == git.token)
+        #expect(b.apiKey == nil && b.gitHTTPSCredentials.count == 1)
+        #expect(b.teleportStatus(ref, from: a) == .present)
+        let duplicate = b.addTeleportCredential(ref, from: a)
+        #expect(!duplicate)
+        let agentKey = b.addTeleportCredential(.primaryToolKey, from: a)
+        #expect(!agentKey)
+        let sshKey = b.addTeleportCredential(.managedSSHKey, from: a)
+        #expect(!sshKey)
+    }
+
+    @Test func existingAndPartialCredentialsAreNeverReplaced() {
+        var a = workspace(), b = workspace("destination")
+        let git = GitHTTPSCredential(token: "fixture")
+        a.gitHTTPSCredentials = [git]
+        b.gitHTTPSCredentials = [.init(host: "GITHUB.COM", token: "existing")]
+        let existing = b.addTeleportCredential(.git(git.id), from: a)
+        #expect(!existing)
+        #expect(b.gitHTTPSCredentials.first?.token == "existing")
+        b.gitHTTPSCredentials[0].token = ""
+        #expect(b.teleportStatus(.git(git.id), from: a) == .conflict)
+        let partial = b.addTeleportCredential(.git(git.id), from: a)
+        #expect(!partial)
+    }
+
+    @Test func manualScopesAndAliases() throws {
+        var a = workspace(), b = workspace("destination")
+        let item = ManualToken(name: "sample", realValue: "fixture", envVarName: "SAMPLE_TOKEN",
+                               hostFilters: ["example.test"], requireApproval: true, pathFilters: ["/v1/**"],
+                               envVarAliases: ["SAMPLE_ALIAS"])
+        a.manualTokens = [item]
+        b.manualTokens = [.init(name: "different", realValue: "other", envVarName: "SAMPLE_ALIAS")]
+        let collision = b.addTeleportCredential(.manual(item.id), from: a)
+        #expect(!collision)
+        b.manualTokens = []
+        let added = b.addTeleportCredential(.manual(item.id), from: a)
+        #expect(added)
+        var copy = try #require(b.manualTokens.first)
+        #expect(copy.id != item.id)
+        copy.id = item.id
+        #expect(copy == item)
+    }
+
+    @Test func missingAccessAndModelAreHardConstraints() {
+        var target = DispatchTarget(id: UUID(), name: "test", tools: [.omp], memory: 8, running: true,
+                                    busy: 0, open: 0, familiar: false)
+        target.missing = [.git(UUID())]
+        #expect(DispatchTarget.rank([target], allowed: [target.id], tool: .omp, minimum: 1).isEmpty)
+        target.missing = []
+        target.modelIssue = "needs model"
+        #expect(DispatchTarget.rank([target], allowed: [target.id], tool: .omp, minimum: 1).isEmpty)
+    }
+}
+
+extension TeleportReadinessTests {
+    @Test func hostCheckOnlyReturnsHTTPSHosts() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("git's root " + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.currentDirectoryURL = dir
+        process.arguments = ["-ec", """
+            git init -q
+            git remote add origin https://sample:dummy@GitHub.com/org/project
+            git remote add backup git@forge.test:owner/project
+            git remote set-url --push origin https://push.test/org/project
+            \(TeleportReadiness.hostCommand(dir.path))
+            """]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        process.waitUntilExit()
+        let result = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(process.terminationStatus == 0)
+        #expect(Set(result.split(separator: "\n")) == ["github.com", "push.test"])
+    }
+
+    @Test func persistedCopyUsesWorkspaceVault() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(rootDir: dir)
+        var a = workspace(), b = workspace("test destination")
+        let git = GitHTTPSCredential(token: "fixture-" + UUID().uuidString, requireApproval: true)
+        a.gitHTTPSCredentials = [git]
+        let copied = b.addTeleportCredential(.git(git.id), from: a)
+        #expect(copied)
+        _ = try store.save(b)
+        let root = store.profileDirectory(for: b)
+        for file in ["profile.json", "secrets.enc"] {
+            let data = try Data(contentsOf: root.appendingPathComponent(file))
+            #expect(data.range(of: Data(git.token.utf8)) == nil)
+        }
+        let loaded = try #require(store.loadAll().first)
+        #expect(loaded.gitHTTPSCredentials == b.gitHTTPSCredentials)
+    }
+}

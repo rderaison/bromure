@@ -12,12 +12,15 @@ struct DispatchTarget: Identifiable {
     let open: Int
     let familiar: Bool
 
+    var modelIssue: String?
+    var missing: [CredentialRef] = []
+
     var score: Int {
         min(memory, 32) + (running ? 8 : 0) + (familiar ? 6 : 0) - busy * 16 - open
     }
 
     static func rank(_ inventory: [Self], allowed: Set<UUID>, tool: Profile.Tool, minimum: Int) -> [Self] {
-        inventory.filter { allowed.contains($0.id) && $0.tools.contains(tool) && $0.memory >= minimum }
+        inventory.filter { allowed.contains($0.id) && $0.modelIssue == nil && $0.missing.isEmpty && $0.tools.contains(tool) && $0.memory >= minimum }
             .sorted { $0.score == $1.score ? $0.id.uuidString < $1.id.uuidString : $0.score > $1.score }
     }
 }
@@ -38,17 +41,36 @@ extension ACAppDelegate {
         return status == .working || status == .needsInput
     }
 
-    func dispatchInventory(repo: String) -> [DispatchTarget] {
+    func teleportModelIssue(_ p: Profile, tool: Profile.Tool) -> String? {
+        let subscriptions = subscribedProviders(for: p)
+        let launch = p.overlaidWithGlobalModels(ModelSettingsStore.shared.effective(for: p), subscribed: subscriptions)
+        return TeleportReadiness.modelIssue(tool, launch: launch, subscriptions: subscriptions)
+    }
+
+    func dispatchInventory(source: Profile, tool: Profile.Tool, required: Set<CredentialRef>) -> [DispatchTarget] {
         profiles.compactMap { p in
+            guard p.id != source.id else { return nil }
             guard let running = workspaceUp(p.id), !workspaceStopping(p.id) else { return nil }
             let sessions = agentSessionEngine.store.sessions.filter { $0.profileID == p.id && !$0.isDeleted }
             let live = sessions.filter { !$0.isArchived && $0.endedAt == nil }
-            return DispatchTarget(id: p.id, name: p.name, tools: Set(p.allToolSpecs.map(\.tool)),
+            return DispatchTarget(id: p.id, name: p.name, tools: Set(Profile.Tool.allCases),
                                   memory: p.memoryMB.map { $0 / 1024 } ?? p.memoryGB, running: running,
                                   busy: live.filter { activeAgent($0) }.count,
-                                  open: live.count, familiar: !repo.isEmpty && sessions.contains { $0.cloneURL == repo })
+                                  open: live.count, familiar: false,
+                                  modelIssue: teleportModelIssue(p, tool: tool),
+                                  missing: required.filter { p.teleportStatus($0, from: source) != .present }
+                                    .sorted { $0.id < $1.id })
         }
     }
+}
+
+private struct CredentialCopy {
+    let source: UUID
+    let destination: UUID
+    let item: CredentialRef
+    let title: String
+    let from: String
+    let to: String
 }
 
 private struct DispatchView: View {
@@ -73,9 +95,105 @@ private struct DispatchView: View {
             host.workspaceUp($0.profileID) != nil }
     }
     private var source: AgentSession? { sources.first { $0.id == sourceID } }
-    private var inventory: [DispatchTarget] {
-        host.dispatchInventory(repo: "").filter { $0.id != source?.profileID }
+    @State private var required = Set<CredentialRef>()
+    @State private var copyRequest: CredentialCopy?
+    @State private var scanning = false
+    @State private var checkedRepository = false
+    @State private var inventory: [DispatchTarget] = []
+    private var origin: Profile? {
+        guard let id = source?.profileID else { return nil }
+        return host.profiles.first { $0.id == id }
     }
+
+    private func refresh() {
+        guard let origin else { inventory = []; return }
+        inventory = host.dispatchInventory(source: origin, tool: requested, required: required)
+    }
+
+    private func repositoryRequirements(_ session: AgentSession, origin: Profile) async -> Set<CredentialRef>? {
+        guard host.workspaceUp(origin.id) == true,
+              let output = try? await host.guestExec(profileID: origin.id,
+                  command: TeleportReadiness.hostCommand(session.cwd), timeout: 5) else { return nil }
+        let hosts = Set(output.split(whereSeparator: \.isNewline).map { TeleportReadiness.host(String($0)) })
+        return TeleportReadiness.suggested(in: origin, hosts: hosts)
+    }
+
+    private func detectRequirements() async {
+        guard let source, let origin else { scanning = false; return }
+        scanning = true
+        let inferred = await repositoryRequirements(source, origin: origin)
+        guard !Task.isCancelled else { return }
+        checkedRepository = inferred != nil
+        let fallback = Set([TeleportReadiness.gitHost(source.cloneURL)].compactMap { $0 })
+        required = inferred ?? TeleportReadiness.suggested(in: origin, hosts: fallback)
+        scanning = false
+        refresh()
+    }
+
+    private func copyCredential(_ request: CredentialCopy) {
+        let saved = host.store.loadAll()
+        guard source?.profileID == request.source, required.contains(request.item),
+              let from = saved.first(where: { $0.id == request.source }),
+              let old = saved.first(where: { $0.id == request.destination }),
+              from.name == request.from, old.name == request.to, from.teleportTitle(request.item) == request.title,
+              host.workspaceUp(old.id) != nil, !host.workspaceStopping(old.id) else {
+            message = "Workspace changed. Review the credentials again."
+            return
+        }
+        var updated = old
+        guard updated.addTeleportCredential(request.item, from: from) else {
+            message = "Credential changed. Check the workspace settings."
+            return
+        }
+        do {
+            try host.persistEditedProfile(&updated, editing: old, generateSSH: false)
+            host.applyLiveEditToRunningSession(updated)
+            message = "Copied " + request.title + " to " + old.name + "."
+        } catch {
+            message = "Couldn’t save the credential. " + error.localizedDescription
+        }
+        refresh()
+    }
+
+    @ViewBuilder private func destination(_ t: DispatchTarget, origin: Profile) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { allowed.contains(t.id) }, set: {
+                if $0 { allowed.insert(t.id) } else { allowed.remove(t.id) }
+            })) {
+                HStack {
+                    Text(t.name).fontWeight(.medium)
+                    Spacer()
+                    Text("\(t.memory) GB · \(t.busy) busy · \(t.open) open")
+                    Text(t.running ? "Awake" : "Will wake")
+                }
+            }.disabled(t.modelIssue != nil || !t.missing.isEmpty || t.memory < minimum || scanning)
+            if let target = host.profiles.first(where: { $0.id == t.id }) {
+                if let issue = t.modelIssue {
+                    HStack {
+                        Text(issue).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Models…") { host.openEditorWindow(editing: target, category: .localModels) }
+                    }.padding(.leading, 20)
+                }
+                ForEach(t.missing) { ref in
+                    let title = origin.teleportTitle(ref)
+                    let canCopy = target.teleportStatus(ref, from: origin) == .missing
+                    HStack {
+                        Text(canCopy ? "Missing " + title + " credentials" : "Check " + title + " credentials")
+                        Spacer()
+                        if canCopy {
+                            Button("Copy…") {
+                                copyRequest = CredentialCopy(source: origin.id, destination: t.id, item: ref,
+                                    title: title, from: origin.name, to: target.name)
+                            }.accessibilityLabel("Copy " + title + " to " + t.name)
+                        }
+                        Button("Credentials…") { host.openEditorWindow(editing: target, category: .credentials) }
+                    }.padding(.leading, 20)
+                }
+            }
+        }.font(.callout).controlSize(.small).padding(.vertical, 5)
+    }
+
     private var requested: Profile.Tool { source?.tool ?? tool }
     private var best: DispatchTarget? {
         DispatchTarget.rank(inventory, allowed: allowed, tool: requested, minimum: minimum).first
@@ -87,7 +205,7 @@ private struct DispatchView: View {
             Picker("From", selection: $sourceID) {
                 Text("Choose a Git session…").tag(nil as UUID?)
                 ForEach(sources) { s in Text(s.title + " · " + s.cwd).tag(Optional(s.id)) }
-            }.onChange(of: sourceID) { _, _ in handoff = ""; allowed.removeAll() }
+            }.onChange(of: sourceID) { _, _ in handoff = ""; message = ""; inventory = []; required.removeAll(); allowed.removeAll() }
             HStack {
                 Text("Handoff to a fresh agent")
                 Spacer()
@@ -97,38 +215,54 @@ private struct DispatchView: View {
             Text("Copies history and nonignored changes, which may contain secrets. The original stays in place.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {
-                Text("Allowed workspaces").font(.headline)
+                Text("Destination").font(.headline)
+                if scanning { ProgressView().controlSize(.small) }
+                if let origin, !origin.teleportOptions.isEmpty {
+                    Menu("Required credentials (\(required.count))") {
+                        ForEach(origin.teleportOptions) { ref in
+                            Toggle(origin.teleportTitle(ref), isOn: Binding(get: { required.contains(ref) }, set: {
+                                if $0 { required.insert(ref) } else { required.remove(ref) }
+                                refresh()
+                            }))
+                        }
+                    }.fixedSize().disabled(scanning)
+                }
                 Spacer()
                 Stepper("At least \(minimum) GB", value: $minimum, in: 1...32)
             }
             ScrollView {
-                VStack(alignment: .leading) {
-                    ForEach(inventory) { t in
-                        let eligible = t.tools.contains(requested) && t.memory >= minimum
-                        Toggle(isOn: Binding(get: { allowed.contains(t.id) }, set: {
-                            if $0 { allowed.insert(t.id) } else { allowed.remove(t.id) }
-                        })) {
-                            HStack {
-                                Text(t.name)
-                                Spacer()
-                                if !t.tools.contains(requested) { Text("Missing " + requested.displayName) }
-                                if t.familiar { Text("Recent repo") }
-                                Text("\(t.memory) GB · \(t.busy) busy · \(t.open) open")
-                                Text(t.running ? "Awake" : "Will wake")
-                            }.font(.callout)
-                        }.disabled(!eligible)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let origin {
+                        ForEach(inventory) { t in
+                            destination(t, origin: origin)
+                            Divider()
+                        }
                     }
                 }
-            }.frame(height: 136)
-            if !message.isEmpty { Text(message).font(.callout).textSelection(.enabled) }
+            }.frame(height: 218)
+            if !message.isEmpty {
+                Text(message).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else if !scanning && !checkedRepository {
+                Text("Review required credentials. Git remotes couldn’t be checked yet.").font(.callout).foregroundStyle(.secondary)
+            }
             HStack {
                 Text(displayed.map { "Selected · " + $0.name } ?? "Select eligible workspaces").bold()
                 Spacer()
                 Button("Review transfer…") {
                     review = displayed
-                }.buttonStyle(.borderedProminent).disabled(displayed == nil || source == nil)
+                }.buttonStyle(.borderedProminent).disabled(scanning || displayed == nil || source == nil)
             }
         }.padding(20).frame(width: 600).disabled(busy)
+        .task(id: sourceID) { await detectRequirements() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in refresh() }
+        .alert("Copy \(copyRequest?.title ?? "") credentials?",
+               isPresented: Binding(get: { copyRequest != nil }, set: { if !$0 { copyRequest = nil } }),
+               presenting: copyRequest) { request in
+            Button("Cancel", role: .cancel) {}
+            Button("Copy to " + request.to) { copyCredential(request) }
+        } message: { request in
+            Text("Agents in \(request.to) will be able to use this credential from \(request.from). The copy keeps its approval settings and stays in \(request.to) even if you cancel Teleport.")
+        }
         .alert("Copy this repository and send the handoff to \(review?.name ?? "")?",
                isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }),
                presenting: review) { target in
@@ -165,12 +299,23 @@ private struct DispatchView: View {
         Task {
             defer { busy = false }
             do {
-                let cwd = try await host.teleport(s, to: target) { message = "Copying · \($0)%" }
+                if !checkedRepository, let origin, !origin.gitHTTPSCredentials.isEmpty,
+                   await engine.ensureUp(s.profileID),
+                   let found = await repositoryRequirements(s, origin: origin) {
+                    checkedRepository = true
+                    if !found.isSubset(of: required) {
+                        required.formUnion(found)
+                        refresh()
+                        message = "Found Git credentials after waking the workspace. Review the destination again."
+                        return
+                    }
+                }
+                let cwd = try await host.teleport(s, to: target, required: required) { message = "Copying · \($0)%" }
                 let id = engine.start(.init(profileID: target, tool: s.tool, cwd: cwd, openingMessage: handoff,
                                             title: s.title + " · Teleport"))
                 host.ensureUnifiedWindow().selectSession(id)
                 dismiss()
-            } catch { message = error.localizedDescription }
+            } catch { refresh(); message = error.localizedDescription }
         }
     }
 }
@@ -178,17 +323,22 @@ private struct DispatchView: View {
 extension ACAppDelegate {
     /// Relay bounded blocks over the existing guest bridges. No host files,
     /// guest-to-guest connectivity or shared keys required.
-    func teleport(_ s: AgentSession, to target: UUID, progress: (Int) -> Void) async throws -> String {
+    func teleport(_ s: AgentSession, to target: UUID, required: Set<CredentialRef>, progress: (Int) -> Void) async throws -> String {
         func failure(_ message: String) -> NSError {
             NSError(domain: "Teleport", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         }
         func check() throws {
             guard s.profileID != target, workspaceUp(s.profileID) != nil, workspaceUp(target) != nil,
-                  profiles.first(where: { $0.id == target })?.allToolSpecs.contains(where: { $0.tool == s.tool }) == true,
+                  let from = profiles.first(where: { $0.id == s.profileID }),
+                  let to = profiles.first(where: { $0.id == target }), !workspaceStopping(target),
                   let live = agentSessionEngine.store.session(s.id), !live.isDeleted, !live.isArchived,
-                  live.cwd == s.cwd, live.profileID == s.profileID, !live.isLaunching,
+                  live.tool == s.tool, live.cwd == s.cwd, live.profileID == s.profileID, !live.isLaunching,
                   !activeAgent(live), live.awaitingAnswer != true else {
                 throw failure("Use an idle session and a different workspace configured for its agent.")
+            }
+            if let issue = teleportModelIssue(to, tool: s.tool) { throw failure(to.name + " · " + issue) }
+            for ref in required where !from.teleportOptions.contains(ref) || to.teleportStatus(ref, from: from) != .present {
+                throw failure(to.name + " needs " + from.teleportTitle(ref) + " credentials.")
             }
         }
         try check()
