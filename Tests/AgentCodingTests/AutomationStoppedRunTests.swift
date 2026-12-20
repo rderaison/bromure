@@ -188,4 +188,67 @@ struct AutomationStoppedRunTests {
         #expect(ScheduledAutomationEngine.stopFailure(transcript: probe.transcript, tool: .codex)?.detail
                     .contains("flagged for possible cybersecurity risk") == true)
     }
+
+    private static func tmuxPath() -> String? {
+        ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux",
+         NSHomeDirectory() + "/Library/Application Support/BromureSidecar/bin/tmux",
+         NSHomeDirectory() + "/Library/Application Support/BromureNative/bin/tmux"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Finding: "Codex stop checks miss automations outside Git
+    /// repositories". A run whose folder isn't a repository opens its tab
+    /// in that folder (`_automation_tab`); the slug is only on the tab's
+    /// marker. The dated lookup wanted a cwd ending in the slug, found
+    /// nothing, and a refused run sat In Progress.
+    @Test("a run in a plain folder: its own rollout is found by its tab's folder, not another session's there")
+    func codexPlainFolder() throws {
+        guard let tmux = Self.tmuxPath() else { return }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("stopped-\(UUID().uuidString.prefix(8))")
+        let folder = home.appendingPathComponent("notes")
+        let day = home.appendingPathComponent(".codex/sessions/2026/12/20")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        func run(_ cmd: String) throws -> String {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = ["-c", cmd]
+            var e = ProcessInfo.processInfo.environment
+            e.removeValue(forKey: "TMUX")   // never the tmux these tests run in
+            e["HOME"] = home.path; e["TMUX_TMPDIR"] = home.path
+            e["PATH"] = "\((tmux as NSString).deletingLastPathComponent):/usr/bin:/bin"
+            p.environment = e
+            let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
+            try p.run(); p.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        defer { _ = try? run("tmux kill-server") }
+        let slug = "notes-digest-261220-1000-abcd"
+        _ = try run("tmux new-session -d -s bromure -c '\(folder.path)' && tmux set-option -w -t bromure:0 @worktree wt/\(slug)")
+        let cwd = try run("cd '\(folder.path)' && pwd -P").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fired = ISO8601DateFormatter().date(from: "2026-12-20T15:00:00Z")!
+        // Three Codex sessions in that folder: an interactive one from
+        // before the run, the run's own, and one begun after it.
+        func rollout(_ name: String, start: String, refused: Bool, age: TimeInterval) throws {
+            let meta = #"{"timestamp":"\#(start)","type":"session_meta","payload":{"id":"x","timestamp":"\#(start)","cwd":"\#(cwd)"}}"#
+            let file = day.appendingPathComponent("rollout-2026-12-20T\(name).jsonl")
+            try (meta + "\n" + Self.codex(refused: refused)).write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: file.path)
+        }
+        func probe() throws -> SessionFailure? {
+            let cmd = try #require(ScheduledAutomationEngine.stopProbeCommand(branch: "wt/" + slug, tool: .codex, startedAt: fired))
+            let p = try #require(ScheduledAutomationEngine.parseStopProbe(try run(cmd)), "no transcript found")
+            return ScheduledAutomationEngine.stopFailure(transcript: p.transcript, tool: .codex)
+        }
+        try rollout("14-50-00-before", start: "2026-12-20T14:50:00.000Z", refused: false, age: 900)
+        try rollout("15-00-04-mine", start: "2026-12-20T15:00:04.000Z", refused: true, age: 600)
+        try rollout("15-05-00-after", start: "2026-12-20T15:05:00.000Z", refused: false, age: 300)
+        #expect(try probe()?.detail.contains("flagged for possible cybersecurity risk") == true)
+        // The run answered; the sessions around it were refused: no failure.
+        try rollout("14-50-00-before", start: "2026-12-20T14:50:00.000Z", refused: true, age: 900)
+        try rollout("15-00-04-mine", start: "2026-12-20T15:00:04.000Z", refused: false, age: 600)
+        try rollout("15-05-00-after", start: "2026-12-20T15:05:00.000Z", refused: true, age: 300)
+        #expect(try probe() == nil)
+    }
 }
