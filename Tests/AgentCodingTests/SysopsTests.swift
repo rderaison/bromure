@@ -211,3 +211,61 @@ struct SysopsTests {
         await #expect(throws: SysopsLink.Failure.self) { try await link.call("fleet_access", [:]) }
     }
 }
+
+extension SysopsTests {
+    @Test func codingAgentSettingsStayOnTheEnteredConsole() {
+        for suffix in ["", "/", "/mcp", "/mcp/"] {
+            let url = SysopsLink.settingsURL(for: " https://lab.invalid:28460" + suffix + " ")
+            #expect(url?.absoluteString == "https://lab.invalid:28460/settings/advanced/coding-agents")
+        }
+        for invalid in ["http://lab.invalid", "https://user@lab.invalid", "https://lab.invalid/mcp?redirect=other"] {
+            #expect(SysopsLink.settingsURL(for: invalid) == nil)
+        }
+    }
+
+    @Test func accessGuidanceUsesTheResponseShape() throws {
+        func access(_ text: String) -> [String: Any] {
+            ["content": [["type": "text", "text": text]], "isError": false]
+        }
+        #expect(throws: SysopsLink.AccessIssue.closed) {
+            try SysopsLink.accessGroups(access(#"{"enabled":false,"groups":[],"reason":"expired"}"#))
+        }
+        #expect(throws: SysopsLink.AccessIssue.noGroups) {
+            try SysopsLink.accessGroups(access(#"{"enabled":true,"groups":[]}"#))
+        }
+        for text in ["bad response", #"{"enabled":true}"#, #"{"enabled":true,"groups":[{"name":" ","hosts":1,"operations":[]}]}"#] {
+            #expect(throws: SysopsLink.AccessIssue.unreadable) { try SysopsLink.accessGroups(access(text)) }
+        }
+        var failed = access(#"{"enabled":true,"groups":[]}"#)
+        failed["isError"] = true
+        #expect(throws: SysopsLink.AccessIssue.unreadable) { try SysopsLink.accessGroups(failed) }
+        let viewer = try SysopsLink.accessGroups(access(#"{"enabled":true,"groups":[{"name":"lab","hosts":5,"operations":[]}]}"#))
+        #expect(viewer.first?.name == "lab")
+    }
+
+    @Test func consentDenialOnlyShowsGuidanceForTheCurrentRequest() async throws {
+        for matches in [true, false] {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [SysopsFixture.self]
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+            let endpoint = try SysopsLink.endpoint(for: "https://lab.invalid")
+            let broker = MCPOAuthBroker(session: session, fleetResource: endpoint) { url in
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+                func value(_ key: String) -> String { items.first { $0.name == key }?.value ?? "" }
+                let state = matches ? value("state") : "wrong"
+                let callback = URL(string: value("redirect_uri") + "?error=access_denied&state=" + state)!
+                URLSession.shared.dataTask(with: callback).resume()
+                return true
+            }
+            do {
+                _ = try await broker.authorizeServer(url: endpoint.absoluteString)
+                Issue.record("Denied login succeeded")
+            } catch MCPOAuthBroker.BrokerError.accessDenied {
+                #expect(matches)
+            } catch MCPOAuthBroker.BrokerError.tokenExchangeFailed {
+                #expect(!matches)
+            }
+        }
+    }
+}
