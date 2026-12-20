@@ -111,4 +111,32 @@ struct WorktreeParentTests {
         // No such folder anywhere: nothing.
         #expect(try sh(CodingTaskEngine.worktreeMetadataCommand(repoPath: home, branch: "wt/none"), in: dir).isEmpty)
     }
+
+    /// Finding: "Board delivery lookup skips repositories whose names start
+    /// with a dot". The brief names ~/.bromure/worktrees/<repo>/<folder>
+    /// with the repository's name as is; for `.dotfiles` the lookup's `*`
+    /// skipped it, and the delivery read as "no worktree found".
+    @Test("the finding: a .dotfiles repository's delivery is found with the session outside it, and listed")
+    func dotRepoFound() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m"
+        _ = try sh("""
+            set -e
+            mkdir -p work && git init -q -b main work/.dotfiles && cd work/.dotfiles
+            \(c) root
+            git worktree add -q -b wt/dot-task "$HOME/.bromure/worktrees/.dotfiles/dot-task" main
+            """, in: dir)
+        let out = try sh(CodingTaskEngine.worktreeMetadataCommand(repoPath: dir.path, branch: "wt/dot-task"), in: dir)
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(out.count >= 3, "\(out)")
+        #expect(out.first?.hasSuffix("/.bromure/worktrees/.dotfiles/dot-task") == true, "\(out)")
+        #expect(out.count >= 3 && out[1] == "main")
+        #expect(out.count >= 3 && out[2].hasSuffix("/work/.dotfiles"))
+        // The worktree list has it too.
+        #expect(try sh(WorktreeEntry.guestCommand, in: dir).contains("/.bromure/worktrees/.dotfiles/dot-task\t"))
+        // Nothing of that name: nothing, and no `.`/`..` walked into.
+        #expect(try sh(CodingTaskEngine.worktreeMetadataCommand(repoPath: dir.path, branch: "wt/none"), in: dir).isEmpty)
+    }
 }
