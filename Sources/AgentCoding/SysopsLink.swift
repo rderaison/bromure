@@ -100,6 +100,40 @@ final class SysopsLink {
         return result
     }
 
+    static func settingsURL(for input: String) -> URL? {
+        guard let endpoint = try? endpoint(for: input) else { return nil }
+        return endpoint.deletingLastPathComponent().appendingPathComponent("settings/advanced/coding-agents")
+    }
+
+    enum AccessIssue: LocalizedError, Equatable {
+        case closed, noGroups, denied, expired, unreadable
+
+        var errorDescription: String? {
+            switch self {
+            case .closed: "Coding agent access is closed"
+            case .noGroups: "No host groups are available to you"
+            case .denied: "Sysops didn’t grant access"
+            case .expired: "Your Sysops connection ended"
+            case .unreadable: "Couldn’t check your access"
+            }
+        }
+
+        var guidance: String {
+            switch self {
+            case .closed:
+                "A Sysops admin needs to open or renew access. In Coding agents, choose a host group and the actions Claude can run, then save."
+            case .noGroups:
+                "Sign in again and select a group that includes hosts you can manage. If none appear, ask a Sysops admin to check your group access."
+            case .denied:
+                "Try signing in again. If coding agents are switched off, a Sysops admin can enable them in settings."
+            case .expired:
+                "Sign in again to reconnect this workspace. If access was removed, check with your Sysops admin."
+            case .unreadable:
+                "Sysops didn’t return a valid list of host groups. Try again or ask your admin to check the server."
+            }
+        }
+    }
+
     static func connect(_ input: String, trusting certificate: SysopsCertificate? = nil) async throws -> SysopsLink {
         let url = try endpoint(for: input)
         let config = URLSessionConfiguration.ephemeral
@@ -211,17 +245,24 @@ final class SysopsLink {
             throw Failure("Missing Sysops fleet tools. Check the console version.")
         }
         tools = list
-        let access = try await call("fleet_access", [:])
+        groups = try Self.accessGroups(try await call("fleet_access", [:]))
+    }
+
+    static func accessGroups(_ access: [String: Any]) throws -> [Group] {
         struct Access: Decodable { let enabled: Bool; let groups: [Group]? }
         guard access["isError"] as? Bool != true,
               let content = access["content"] as? [[String: Any]],
               let text = content.first?["text"] as? String,
-              let grant = try? JSONDecoder().decode(Access.self, from: Data(text.utf8)),
-              grant.enabled, let available = grant.groups, !available.isEmpty,
-              available.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-            throw Failure("No direct groups are available. Check direct operations and your group grants in Sysops.")
+              let grant = try? JSONDecoder().decode(Access.self, from: Data(text.utf8)) else {
+            throw AccessIssue.unreadable
         }
-        groups = available
+        guard grant.enabled else { throw AccessIssue.closed }
+        guard let available = grant.groups,
+              available.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw AccessIssue.unreadable
+        }
+        guard !available.isEmpty else { throw AccessIssue.noGroups }
+        return available
     }
 
     func call(_ name: String, _ arguments: [String: Any]) async throws -> [String: Any] {
@@ -268,6 +309,7 @@ final class SysopsLink {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 401 { throw AccessIssue.expired }
             throw Failure("Sysops HTTP \(status). Check the grant and sign in again if expired.")
         }
         if notify { return Data() }

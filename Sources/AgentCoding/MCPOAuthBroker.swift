@@ -27,6 +27,7 @@ public final class MCPOAuthBroker {
         case discoveryFailed(String)
         case registrationFailed(String)
         case authorizationCancelled
+        case accessDenied
         case tokenExchangeFailed(String)
         case refreshFailed(String)
 
@@ -34,6 +35,7 @@ public final class MCPOAuthBroker {
             switch self {
             case .discoveryFailed(let msg):     return "OAuth discovery failed: \(msg)"
             case .registrationFailed(let msg):  return "Client registration failed: \(msg)"
+            case .accessDenied:                return "Access was not granted."
             case .authorizationCancelled:       return "Authorization was cancelled"
             case .tokenExchangeFailed(let msg): return "Token exchange failed: \(msg)"
             case .refreshFailed(let msg):       return "Token refresh failed: \(msg)"
@@ -235,7 +237,6 @@ public final class MCPOAuthBroker {
                       let requestLine = raw.components(separatedBy: "\r\n").first,
                       let pathPart = requestLine.split(separator: " ").dropFirst().first,
                       let components = URLComponents(string: String(pathPart)),
-                      let code = components.queryItems?.first(where: { $0.name == "code" })?.value,
                       let returnedState = components.queryItems?.first(where: { $0.name == "state" })?.value,
                       returnedState == state else {
                     let body = "Authorization failed."
@@ -243,6 +244,15 @@ public final class MCPOAuthBroker {
                     _ = send(client, resp, resp.utf8.count, 0)
                     continuation.resume(throwing: BrokerError.tokenExchangeFailed(
                         "Invalid callback — missing code or state mismatch"))
+                    return
+                }
+                let denied = components.queryItems?.contains { $0.name == "error" && $0.value == "access_denied" } == true
+                guard !denied, let code = components.queryItems?.first(where: { $0.name == "code" })?.value,
+                      !code.isEmpty else {
+                    let body = "Access was not granted. Return to \(MCPOAuthBroker.clientName) to try again."
+                    let resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                    _ = send(client, resp, resp.utf8.count, 0)
+                    continuation.resume(throwing: denied ? BrokerError.accessDenied : BrokerError.tokenExchangeFailed("Missing code"))
                     return
                 }
                 let body = "<html><body style=\"font-family:system-ui;text-align:center;padding:60px\">" +
