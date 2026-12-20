@@ -967,11 +967,14 @@ export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
     if (!isDigit && !named.includes(k)) continue;
     const send = "tmux send-keys -t \"$_bt\" " + (isDigit ? '-l ' : '') + k;
     steps.push(isDigit
-      ? "{ _bg || exit 1; " + PICKER_VISIBLE_IN_TARGET + " && " + send + "; true; }"
+      ? "{ _bg || exit 1; " + PICKER_VISIBLE_IN_TARGET + " && " + send + " && _dg=1; true; }"
       : "{ _bg || exit 1; " + send + "; }");
   }
   if (steps.length === 0) return '';
-  return prelude(target) + steps.join('; sleep 1; ');
+  // A late digit after an instant commit is let go; an answer none of whose
+  // digits went in failed (PaneTypeGuard.answerKeysCommand).
+  const digits = keys.some(k => /^\p{N}$/u.test(k));
+  return prelude(target) + '_dg=; ' + steps.join('; sleep 1; ') + (digits ? '; [ -n "$_dg" ]' : '');
 }
 
 /** The bottom of "$_bt"'s screen with its escapes (for an input-box reader). */

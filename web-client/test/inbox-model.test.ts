@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   DecisionInboxModel, answerKeys, memoryStore, sender, type DecisionConsent, type DecisionInboxHost, type SessionBucket,
 } from '../src/features/inbox/model';
@@ -145,7 +145,7 @@ describe('Decisions inbox', () => {
     expect(m.details[id]?.message).toBe('One thing first.');
     expect(m.details[id]?.earlier.length).toBe(1);
     expect(await m.answer(id, [[1]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['Down', 'Enter']);
+    expect(h.answered[0]?.[1]).toEqual(['2']);
     expect(m.needsYou).toEqual([]);
   });
 
@@ -206,13 +206,17 @@ describe('Decisions inbox', () => {
     expect(d.earlier.flatMap(i => i.kind.t === 'userText' ? [i.kind.text] : [])).toEqual(['first', 'second']);
   });
 
-  it('question keys: single-select digit+Enter; multi-select toggles then Right (and Enter last)', () => {
+  it('question keys: single-select its digit alone; multi-select toggles then Right (and Enter last)', () => {
     const single = { question: 'a', header: '', multiSelect: false, options: [{ label: 'x', description: '' }, { label: 'y', description: '' }] };
     const multi = { ...single, question: 'b', multiSelect: true };
-    expect(answerKeys([single, multi], [[1], [1, 0]])).toEqual(['Down', 'Enter', '1', '2', 'Right', 'Enter']);
-    expect(answerKeys([multi, single], [[], [0]])).toEqual(['Right', 'Enter', 'Enter']);
-    expect(answerKeys([single], [[0]])).toEqual(['Enter']);
-    expect(answerKeys([single, single], [[1], [0]])).toEqual(['Down', 'Enter', 'Enter', 'Enter']);
+    expect(answerKeys([single, multi], [[1], [1, 0]])).toEqual(['2', '1', '2', 'Right', 'Enter']);
+    expect(answerKeys([multi, single], [[], [0]])).toEqual(['Right', '1', 'Enter']);
+    expect(answerKeys([single], [[0]])).toEqual(['1']);
+    expect(answerKeys([single, single], [[1], [0]])).toEqual(['2', '1', 'Enter']);
+    // Finding: "Inbox can submit the wrong option after the terminal cursor
+    // moves": no arrows counted from the first row; the digit picks its row
+    // wherever the cursor is.
+    for (const s of [0, 1]) expect(answerKeys([single], [[s]])).toEqual([String(s + 1)]);
   });
 
   it("one line: markdown's marks and newlines go", () => {
@@ -285,6 +289,32 @@ describe('Decisions inbox', () => {
     expect(m.needsYou.map(d => d.preview)).toEqual(['And this?']);
   });
 
+  // Finding: "Dismissed sessions stop checking for new questions within the
+  // same turn": only what's on show was read again.
+  it('put away, the next question in the same turn shows by the timer refresh alone', async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [user('go'), q('Which?', ['A', 'B'])]);
+    let skew = 0;
+    const m = new DecisionInboxModel(h, memoryStore(), () => Date.now() + skew);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    await flush();
+    m.dismiss(id);
+    await flush();
+    expect(m.needsYou).toEqual([]);
+    // Nothing new: rereads keep it away.
+    skew = 60_000;
+    for (let i = 0; i < 3; i++) { m.refresh(); await flush(); }
+    expect(m.needsYou).toEqual([]);
+    // The agent asks something else; only the timer's refresh runs.
+    h.transcripts.get(s.id)![1] = q('And this?', ['C']);
+    skew = 120_000;
+    for (let i = 0; i < 5 && m.needsYou.length === 0; i++) { m.refresh(); await flush(); }
+    expect(m.needsYou.map(d => d.preview)).toEqual(['And this?']);
+  });
+
   it("a Yes/No question's keys never go into a permission box", async () => {
     const h = new FakeHost();
     const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
@@ -300,7 +330,28 @@ describe('Decisions inbox', () => {
     expect(h.answered).toEqual([]);
     h.screens.set(s.id, picker);
     expect(await m.answer(id, [[0]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['Enter']);
+    expect(h.answered[0]?.[1]).toEqual(['1']);
+  });
+
+  // Finding CWE-362, "Old option selections carry over to replacement
+  // questions": picks made on one round answered another of as many questions.
+  it('picks made on a round that was since replaced are refused; nothing is typed', async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [user('go'), q('Which?', ['A', 'B'])]);
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    const round = m.details[id]!.questions;
+    h.transcripts.get(s.id)![1] = q('Delete which?', ['Prod', 'Staging']);
+    h.screens.set(s.id, 'Delete which?\n\n❯ 1. Prod\n  2. Staging\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel');
+    await m.load(id, true);
+    expect(await m.answer(id, [[1]], round)).toBe(false);
+    expect(h.answered).toEqual([]);
+    expect(m.errors[id]).toBeDefined();
+    expect(await m.answer(id, [[1]], m.details[id]!.questions)).toBe(true);
+    expect(h.answered.length).toBe(1);
   });
 
   it("put away before it was read: the first reading keeps it away, the next question doesn't", async () => {
@@ -470,6 +521,42 @@ describe('session send follow-up', () => {
     expect(lost.t).toBe('unknown');
     const never = await followSessionSend('hi', async () => null);
     expect(never.t).toBe('unknown');
+  });
+});
+
+describe('remote inbox host: a consent answer that did not arrive', () => {
+  // Finding CWE-252, "Failed consent POST permanently hides a pending prompt
+  // on the mirror": answered from the inbox, the prompt was kept out until
+  // the host dropped it, whether or not the answer got there.
+  const prompt = { id: 'p1', title: 'Compromise', message: 'm', buttons: ['Shut down', 'Allow'] };
+  const fake = (request: () => Promise<any>) => {
+    const host: any = {
+      state: { agentSessions: [], workspaces: [], pendingPrompts: [prompt] }, target: { name: 'ark' },
+      onState: () => () => {}, request: vi.fn(request), refreshSoon: vi.fn(),
+    };
+    return { h: new RemoteInboxHost(host, { openChat() {}, openTask() {} }), host };
+  };
+  it('the finding: a failed POST brings it back to answer again', async () => {
+    const { h, host } = fake(async () => { throw Object.assign(new Error('bad gateway'), { status: 502 }); });
+    expect(h.answerConsent('p1', 0)).toBe(true);
+    expect(h.consents().map(c => c.id)).toEqual([]);
+    await flush();
+    expect(host.request).toHaveBeenCalledTimes(1);
+    expect(h.consents().map(c => c.id)).toEqual(['p1']);
+  });
+  it('taken, or gone from the server (404): it stays out', async () => {
+    for (const request of [async () => ({ ok: true }), async () => { throw Object.assign(new Error('gone'), { status: 404 }); }]) {
+      const { h } = fake(request);
+      expect(h.answerConsent('p1', 1)).toBe(true);
+      await flush();
+      expect(h.consents()).toEqual([]);
+    }
+  });
+  it('answered from the inbox right as the cards move: sent, not held off', async () => {
+    const { h, host } = fake(async () => ({ ok: true }));
+    expect(h.answerConsent('p1', 1)).toBe(true);
+    await flush();
+    expect(host.request).toHaveBeenCalledWith('POST', '/prompts/p1/answer', { choice: 1 });
   });
 });
 

@@ -21,7 +21,7 @@ struct MachineReplyTallyTests {
                       _ tallies: inout [UUID: Tally]) -> AgentSession {
         var d: [String: Any] = ["id": s.id.uuidString]
         if counts { d["replies"] = 7 }
-        let tabs: [Int: AgentStatus] = status.map { [1: $0] } ?? [:]
+        let tabs: [Int: AgentStatus] = status.flatMap { st in s.windowIndex.map { [$0: st] } } ?? [:]
         return AttachedMachine.tallyReplies([s], listed: [d], tabs: tabs, tallies: &tallies)[0]
     }
 
@@ -54,6 +54,40 @@ struct MachineReplyTallyTests {
         #expect(s.replies == 1, "a stamp while it works is the next turn starting")
         s = poll(session(id, activeAt: t0.addingTimeInterval(20)), nil, &t)
         #expect(s.replies == 1, "its tab gone from the listing: no turn to count")
+    }
+
+    /// Finding: "Claude startup can create an unread reply before any turn".
+    /// The agent's tab reads done before any hook, so the first poll is a
+    /// baseline; SessionStart then stamped the window, and the next poll
+    /// counted a turn the user never asked for.
+    @Test("the finding: a fresh agent's start stamp, before any turn, isn't a reply")
+    func startStampBeforeFirstTurn() {
+        let id = UUID(), t0 = Date()
+        var t: [UUID: Tally] = [:]
+        var s = poll(session(id, activeAt: nil), .done, &t)              // running, no hook yet: done
+        s = poll(session(id, activeAt: t0), .done, &t)                   // SessionStart's stamp
+        #expect(s.replies == 0 && !s.isUnread)
+        // The first real turn still counts, by its stamp.
+        s = poll(session(id, activeAt: t0.addingTimeInterval(30)), .done, &t)
+        #expect(s.replies == 1)
+        // The folder-trust dialog first (a question on screen), then start.
+        let id2 = UUID()
+        var t2: [UUID: Tally] = [:]
+        _ = poll(session(id2, activeAt: nil), .needsInput, &t2)
+        s = poll(session(id2, activeAt: t0), .done, &t2)
+        #expect(s.replies == 0)
+    }
+
+    @Test("a resumed agent's start in a new tab isn't a reply")
+    func resumeStartInNewTab() {
+        let id = UUID(), t0 = Date()
+        var t: [UUID: Tally] = [:]
+        _ = poll(session(id, window: 1, activeAt: t0), .done, &t)
+        var s = poll(session(id, window: 4, activeAt: t0.addingTimeInterval(60)), .done, &t)
+        #expect(s.replies == 0)
+        // Its turns in that tab count again.
+        s = poll(session(id, window: 4, activeAt: t0.addingTimeInterval(90)), .done, &t)
+        #expect(s.replies == 1)
     }
 
     @Test("a machine that counts its own replies is left to it")

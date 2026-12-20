@@ -4613,3 +4613,9 @@
 /* Shared folders: read-only */
 "%@ (read-only)" = "%@（只读）";
 "The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "工作区可以读取此文件夹，但不能更改它——由虚拟机监控程序强制执行，VM 中的任何程序都无法写入。下次启动时生效。";
+
+/* picker answer too long */
+"An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again." = "文字回答最多 %@ 个字符；此回答有 %@ 个。请缩短后再发送。";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "你的回答未送达 %@。请重新选择。";

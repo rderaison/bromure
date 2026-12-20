@@ -3858,7 +3858,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// default), "Open in Browser" second. A fat client asks with the same
     /// one for a page a remote workspace opened (FatClientController).
     static func guestURLOpenAlert(_ url: URL, workspace: String?) -> NSAlert {
-        let shown = url.absoluteString.count > 400 ? String(url.absoluteString.prefix(400)) + "…" : url.absoluteString
+        // The host in full, only the path and query cut (Finding CWE-451).
+        let shown = GuestURLGate.shownInAsk(url.absoluteString)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = NSLocalizedString("Open a Page from the Workspace?", comment: "guest URL open prompt")

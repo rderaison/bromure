@@ -4647,3 +4647,9 @@
 /* Shared folders: read-only */
 "%@ (read-only)" = "%@ (read-only)";
 "The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start." = "The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start.";
+
+/* picker answer too long */
+"An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again." = "An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again.";
+
+/* fat client prompt */
+"Your answer didn't reach %@. Choose again." = "Your answer didn't reach %@. Choose again.";

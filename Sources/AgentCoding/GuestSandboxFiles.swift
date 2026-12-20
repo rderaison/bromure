@@ -46,7 +46,7 @@ extension SessionDisk {
                 n += 1
             }
             seen.insert(unique)
-            result.append(SharedFolder(url: url, mountName: unique, readOnly: readOnly.contains(Profile.folderKey(path))))
+            result.append(SharedFolder(url: url, mountName: unique, readOnly: Profile.isReadOnly(path, keys: readOnly)))
         }
         return result
     }

@@ -24,15 +24,33 @@ enum SwitchboardKeys {
     static let textPrefix = "Text:"
     static let textLimit = 2000
 
-    /// `s` as a text key; nil when there's nothing to type.
+    /// `s` as a text key; nil when there's nothing to type, or more than
+    /// the limit -- never cut short: a picker answer losing its end while
+    /// it reads as sent (Finding: "Typed picker answers silently lose
+    /// everything after 2,000 characters"). Check `overLimit` first.
     static func text(_ s: String) -> String? {
+        guard let clean = typed(s), clean.count <= textLimit else { return nil }
+        return textPrefix + Data(clean.utf8).base64EncodedString()
+    }
+
+    /// `s` as it'd be typed: one line, no control characters.
+    static func typed(_ s: String) -> String? {
         let line = s.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }.joined(separator: " ")
         let clean = String(String.UnicodeScalarView(line.unicodeScalars.filter {
             !CharacterSet.controlCharacters.contains($0)
         })).trimmingCharacters(in: .whitespaces)
-        guard !clean.isEmpty else { return nil }
-        return textPrefix + Data(String(clean.prefix(textLimit)).utf8).base64EncodedString()
+        return clean.isEmpty ? nil : clean
+    }
+
+    /// Why `s` can't be typed as an answer: longer than the limit. nil when
+    /// it fits.
+    static func overLimit(_ s: String) -> String? {
+        guard let n = typed(s)?.count, n > textLimit else { return nil }
+        let f = NumberFormatter(); f.numberStyle = .decimal
+        return String(format: NSLocalizedString("An answer in words can be at most %@ characters; this one has %@. Shorten it, then send again.",
+                                                comment: "picker answer too long"),
+                      f.string(from: NSNumber(value: textLimit)) ?? "\(textLimit)", f.string(from: NSNumber(value: n)) ?? "\(n)")
     }
 
     /// The base64 of a text key, if `k` is a valid one.

@@ -70,6 +70,64 @@ func TestReconcileCountsReplies(t *testing.T) {
 	step("needsInput", 4)
 }
 
+// Finding: "Go Sidecar loses completed turns between snapshots". With no
+// client polling, a turn whose working and done hooks both came between
+// two refreshes read done → done, and was never counted.
+func TestHookCountsTurnBetweenRefreshes(t *testing.T) {
+	id := NewUUID()
+	e := &Engine{saveDisabled: true, sessions: []Session{{ID: id, Tool: "claude", Title: "t"}}}
+	agentsIn := map[int]AgentProc{1: {Tool: "claude"}}
+	refresh := func(status string, want int) {
+		t.Helper()
+		e.reconcileLocked([]Window{{Index: 1, SessionID: id, Status: status}}, agentsIn)
+		if got := e.sessions[0].Replies; got != want {
+			t.Fatalf("after %q: replies = %d, want %d", status, got, want)
+		}
+	}
+	refresh("done", 0) // first sight: a baseline
+	// A whole turn between two refreshes.
+	e.noteHook(1, "done", "working")
+	e.noteHook(1, "working", "done")
+	refresh("done", 1)
+	refresh("done", 1)
+	// A refresh that listed the window before the done hook, reconciled
+	// after it: counted once, by the hook, not again by the next refresh.
+	refresh("working", 1)
+	e.noteHook(1, "working", "done")
+	refresh("working", 2)
+	refresh("done", 2)
+	// Two turns and a question between refreshes.
+	e.noteHook(1, "done", "working")
+	e.noteHook(1, "working", "done")
+	e.noteHook(1, "done", "working")
+	e.noteHook(1, "working", "needsInput")
+	refresh("needsInput", 4)
+	// A repeat (idle_prompt read as done) isn't a reply.
+	e.noteHook(1, "needsInput", "done")
+	e.noteHook(1, "done", "done")
+	refresh("done", 4)
+	// A picker with no hook still counts by the refresh.
+	refresh("working", 4)
+	e.lastPrompt = map[int]bool{1: true}
+	refresh("", 5)
+}
+
+func TestHookBeforeFirstSightIsABaseline(t *testing.T) {
+	id := NewUUID()
+	e := &Engine{saveDisabled: true, sessions: []Session{{ID: id, Tool: "claude", Title: "t"}}}
+	e.noteHook(1, "working", "done")
+	e.reconcileLocked([]Window{{Index: 1, SessionID: id, Status: "done"}}, map[int]AgentProc{1: {Tool: "claude"}})
+	if got := e.sessions[0].Replies; got != 0 {
+		t.Fatalf("replies = %d, want 0", got)
+	}
+	// A hook for a window no session holds is dropped at the refresh.
+	e.noteHook(7, "working", "done")
+	e.reconcileLocked([]Window{{Index: 1, SessionID: id, Status: "done"}}, map[int]AgentProc{1: {Tool: "claude"}})
+	if e.hookReplies != nil {
+		t.Fatalf("pending hooks kept: %v", e.hookReplies)
+	}
+}
+
 func TestMarkRead(t *testing.T) {
 	id := NewUUID()
 	e := &Engine{saveDisabled: true, sessions: []Session{{ID: id, Tool: "claude", Replies: 3}}}

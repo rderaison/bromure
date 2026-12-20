@@ -2190,8 +2190,7 @@ struct ProfileEditorView: View {
                                isOn: Binding(
                                 get: { draft.isFolderReadOnly(path) },
                                 set: { on in
-                                    let key = Profile.folderKey(path)
-                                    draft.readOnlyFolderPaths.removeAll { Profile.folderKey($0) == key }
+                                    draft.readOnlyFolderPaths.removeAll { Profile.isReadOnly(path, keys: [Profile.folderKey($0)]) }
                                     if on { draft.readOnlyFolderPaths.append(path) }
                                 }))
                             .toggleStyle(.switch)
@@ -2200,8 +2199,7 @@ struct ProfileEditorView: View {
                             .help(NSLocalizedString("The workspace can read this folder but not change it — enforced by the hypervisor, so nothing in the VM can write to it. Takes effect at the next start.",
                                                     comment: "shared folder read-only switch tooltip"))
                         Button {
-                            let key = Profile.folderKey(path)
-                            draft.readOnlyFolderPaths.removeAll { Profile.folderKey($0) == key }
+                            draft.readOnlyFolderPaths.removeAll { Profile.isReadOnly(path, keys: [Profile.folderKey($0)]) }
                             draft.folderPaths.remove(at: idx)
                         } label: {
                             Image(systemName: "minus.circle")

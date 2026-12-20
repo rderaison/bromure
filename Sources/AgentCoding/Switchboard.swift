@@ -557,7 +557,8 @@ final class SwitchboardEngine {
                       delivered: @escaping @MainActor () -> Void = {},
                       failed: @escaping @MainActor (String) -> Void = { _ in }) -> UUID? {
         guard let sid = ensureSwitchboard(preferred: preferredWorkspace, room: room) else { return nil }
-        let folder = "finding-\(findingID.uuidString.prefix(8).lowercased())"
+        // The whole id: two findings sharing a prefix shared finding.md.
+        let folder = "finding-\(findingID.uuidString.lowercased())"
         let safeRepo = String(repo.filter { $0.isLetter || $0.isNumber || "._-/".contains($0) }.prefix(100))
         let sev = RepoFinding.Severity(rawValue: severity)?.rawValue ?? "medium"
         func line(_ file: String) -> String {
@@ -812,6 +813,16 @@ final class SwitchboardEngine {
         var folder: String { self == .switchboard ? "switchboard" : "reply" }
     }
 
+    /// A long message's own folder in the machine's inbox. One per send: a
+    /// folder by the second was shared by two sessions of one workspace
+    /// answered in the same second, the second message overwriting the
+    /// first's file -- the first agent then read and acted on the other's
+    /// (Finding CWE-362, "Concurrent long inbox replies overwrite each other
+    /// in the same workspace").
+    nonisolated static func messageFolder(_ via: Relay) -> String {
+        "\(via.folder)-\(UUID().uuidString.lowercased())"
+    }
+
     /// What became of a `send`.
     enum SendOutcome: Equatable {
         /// Typed into its live prompt.
@@ -946,7 +957,7 @@ final class SwitchboardEngine {
     @discardableResult
     func send(_ s: AgentSession, _ text: String,
               settle: TimeInterval = SwitchboardEngine.sendSettle,
-              via: Relay = .switchboard) async throws -> SendOutcome {
+              via: Relay = .switchboard, follow: Bool = false) async throws -> SendOutcome {
         guard let delegate else { throw ActError.refused("No host.") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ActError.refused("Nothing to send.") }
@@ -954,7 +965,7 @@ final class SwitchboardEngine {
         var line = trimmed
         if trimmed.contains("\n") || trimmed.count > 400 {
             let b64 = Data(trimmed.utf8).base64EncodedString()
-            let file = try await writeToInbox(s, folder: "\(via.folder)-\(Int(Date().timeIntervalSince1970))",
+            let file = try await writeToInbox(s, folder: Self.messageFolder(via),
                                               name: "message.md", base64: b64)
             line = via == .switchboard
                 ? "A message from the user (relayed by the Switchboard) is in \(file) — read it and act on it."
@@ -981,20 +992,17 @@ final class SwitchboardEngine {
             }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line,
                lane: PaneTypingLanes.key(profileID: s.profileID,
                                          target: AgentSessionEngine.paneTarget(s) ?? .index(w))) }
-            switch await Self.result(of: typing, within: settle) {
-            case .typed?:
-                return .typed
-            case .refused(let why)?:
-                throw ActError.refused(Self.refusalText(why, label(s)))
-            case .menuOpen?, .draftInBox?, nil:
-                Task { [weak self] in
-                    let final = await typing.value
-                    guard let self, final != .typed else { return }
-                    self.append(.sendFailed, s, "A message for \(self.label(s)) was never typed: \(Self.typeFailureText(final))",
-                                notable: true)
-                }
-                return .queued
+            // `follow`: to its end (the inbox's reply, whose draft goes
+            // only once it's in).
+            let r = follow ? await typing.value : await Self.result(of: typing, within: settle)
+            if let done = try Self.settled(r, label(s)) { return done }
+            Task { [weak self] in
+                let final = await typing.value
+                guard let self, final != .typed else { return }
+                self.append(.sendFailed, s, "A message for \(self.label(s)) was never typed: \(Self.typeFailureText(final))",
+                            notable: true)
             }
+            return .queued
         } else {
             resume(s, message: line)
             return .resumed
@@ -1037,6 +1045,20 @@ final class SwitchboardEngine {
         case .identity: return "\(who)'s tab is another session's now — nothing was typed."
         case .shell: return "A shell, not \(who)'s agent, holds its tab — nothing was typed."
         case .agent: return "Another agent holds \(who)'s tab — nothing was typed."
+        }
+    }
+
+    /// A typing's result, once it's known: typed, or an error saying why
+    /// nothing went in. nil: still going (queued for a busy prompt). A
+    /// typing that already gave up (a menu or someone's text stayed) is not
+    /// "queued" -- nothing is still trying (Finding CWE-252, "Local inbox
+    /// clears replies that were never typed").
+    nonisolated static func settled(_ r: CodingTaskEngine.TypeResult?, _ label: String) throws -> SendOutcome? {
+        switch r {
+        case nil: return nil
+        case .typed?: return .typed
+        case .refused(let why)?: throw ActError.refused(refusalText(why, label))
+        case let r?: throw ActError.refused("The message for \(label) was never typed: \(typeFailureText(r)).")
         }
     }
 
