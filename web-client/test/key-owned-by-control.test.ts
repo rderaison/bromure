@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { keyOwnedByControl } from '../src/ui/keys';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { composing, keyOwnedByControl } from '../src/ui/keys';
 
 /** A minimal element: `closest` walks up `parent`, matching on `tag` (or
  *  `role`) the way the real selector list would. */
@@ -73,5 +73,46 @@ describe('Enter on a focused control belongs to that control (CWE-451)', () => {
     expect(src('features/boards/kanban.tsx')).toMatch(/key === 'Enter' && !keyOwnedByControl\(e, box\.current\)/);
     expect(src('features/connect/ConnectScreen.tsx')).toMatch(/closest\('\.cx-step-inline'\) && !keyOwnedByControl\(e, e\.currentTarget\)/);
     expect(src('features/security/lineage/NetworkLineage.tsx')).toMatch(/!keyOwnedByControl\(e, box\.current\)\) \{ e\.preventDefault\(\); onClose\(\)/);
+  });
+});
+
+// Finding: "Confirming IME text with Enter can start an SSH connection":
+// Return in a one-line field went to the sheet's default even when it only
+// confirmed an input method's candidate.
+describe("an input method's Enter is the field's", () => {
+  const form = new El('div');
+  const name = new El('input', form, undefined, 'text');
+
+  it('the finding: Enter confirming a candidate in Name is the field\'s; the next plain Enter connects', () => {
+    expect(keyOwnedByControl({ key: 'Enter', target: name, isComposing: true }, form)).toBe(true);
+    expect(keyOwnedByControl({ key: 'Enter', target: name, nativeEvent: { isComposing: true } }, form)).toBe(true);
+    // Safari: the confirming Enter comes with keyCode 229.
+    expect(keyOwnedByControl({ key: 'Enter', target: name, keyCode: 229 }, form)).toBe(true);
+    expect(keyOwnedByControl({ key: 'Enter', target: name, nativeEvent: { isComposing: false, keyCode: 13 } }, form)).toBe(false);
+  });
+
+  it('composing: either the event or its native event says so', () => {
+    expect(composing({})).toBe(false);
+    expect(composing({ isComposing: false, keyCode: 13 })).toBe(false);
+    expect(composing({ isComposing: true })).toBe(true);
+    expect(composing({ nativeEvent: { keyCode: 229 } })).toBe(true);
+  });
+
+  it('every Return that acts checks for an input method (or leaves the key to the control first)', () => {
+    const root = new URL('../src/', import.meta.url).pathname;
+    const files: string[] = [];
+    const walk = (d: string) => { for (const n of readdirSync(d)) { const p = d + '/' + n; if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(n)) files.push(p); } };
+    walk(root.replace(/\/$/, ''));
+    // After a keyOwnedByControl return (the helper checks), or not in a field.
+    const exempt = [/security\/SecurityWindow\.tsx$/, /terminal\/GridStage\.tsx$/, /prompts\/PromptsOverlay\.tsx$/,
+      /machines\/parts\.tsx$/, /machines\/RewindSheet\.tsx$/, /ui\/keys\.ts$/];
+    const bare: string[] = [];
+    for (const f of files) {
+      if (exempt.some(r => r.test(f))) continue;
+      readFileSync(f, 'utf8').split('\n').forEach((l, i) => {
+        if (/key === 'Enter'/.test(l) && !/composing\(|isComposing|keyOwnedByControl/i.test(l)) bare.push(`${f.slice(root.length)}:${i + 1}`);
+      });
+    }
+    expect(bare).toEqual([]);
   });
 });

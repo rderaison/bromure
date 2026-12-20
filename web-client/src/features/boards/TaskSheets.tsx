@@ -16,6 +16,7 @@ import { attachmentsOf, canChangeAttachments, checkAdd, errorText, formatSize, i
 import { Markdown } from './Markdown';
 import { TaskDate } from './TaskBoard';
 import { PrimaryButton } from './kanban';
+import { composing } from '../../ui/keys';
 
 // The assignee list lives with the board's model (pure, and tested there).
 export type { Choices } from './model';
@@ -130,7 +131,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   const set = (p: Partial<CodingTask>) => setT(x => ({ ...x, ...p }));
 
   useEffect(() => {
-    const on = (e: KeyboardEvent) => { if (isMod(e) && e.key === 'Enter' && canSave && !busy) { e.preventDefault(); commit(onSave); } };
+    const on = (e: KeyboardEvent) => { if (isMod(e) && e.key === 'Enter' && !composing(e) && canSave && !busy) { e.preventDefault(); commit(onSave); } };
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
   }, [t, base, live, canSave, onSave, busy, adding, removing]); // eslint-disable-line
@@ -452,7 +453,7 @@ export function TaskAnswerSheet({ host, task, onClose }: { host: RemoteHost; tas
     <Sheet width={640} height={560} onClose={onClose}>
       <div className={cx('bx-ans', over && 'drop')} onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
            onDrop={e => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); }}
-           onKeyDown={e => { if (isMod(e as any) && e.key === 'Enter') { e.preventDefault(); send(); } }}>
+           onKeyDown={e => { if (isMod(e as any) && e.key === 'Enter' && !composing(e)) { e.preventDefault(); send(); } }}>
         <div>
           <div className="bx-as-h1"><SF name="questionmark.bubble.fill" size={15} /> {task.assignment?.label ?? 'The agent'} asks</div>
           <div className="bx-as-h2 l2">{task.title}</div>

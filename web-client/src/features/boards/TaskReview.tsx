@@ -17,6 +17,7 @@ import { parseTranscript, TranscriptView, b64utf8, type Item } from './Transcrip
 import { confirm, Loading } from './kanban';
 import { droppedSuffix } from './TaskBoard';
 import './boards.css';
+import { composing } from '../../ui/keys';
 
 type WM = { open: (w: WindowSpec) => void; close: (id: string) => void };
 const post = (host: RemoteHost, id: string, action: string, body?: unknown) => host.send('POST', `/tasks/${seg(id)}/${action}`, body);
@@ -402,7 +403,7 @@ function DiffView({ host, t, file }: { host: RemoteHost; t: CodingTask; file: Di
               {commenting != null && commenting === l.newLine && l.kind !== 'del' && (
                 <div className="bx-rv-cbox">
                   <textarea autoFocus value={text} placeholder="Leave a comment for the agent…" onChange={e => setText(e.target.value)}
-                            onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(); if (e.key === 'Escape') setCommenting(null); }} />
+                            onKeyDown={e => { if (e.key === 'Enter' && !composing(e) && (e.metaKey || e.ctrlKey)) submit(); if (e.key === 'Escape') setCommenting(null); }} />
                   <div className="bd-hrow" style={{ gap: 6, justifyContent: 'flex-end' }}>
                     <Button size="small" onClick={() => setCommenting(null)}>Cancel</Button>
                     <Button size="small" variant="prominent" disabled={!text.trim()} onClick={submit}>Comment</Button>
@@ -437,7 +438,7 @@ function GeneralComments({ host, t }: { host: RemoteHost; t: CodingTask }) {
       {general.map(c => <CommentRow key={c.id} host={host} t={t} c={c} />)}
       <div className="bd-hrow" style={{ gap: 6 }}>
         <input className="field" style={{ flex: 1, height: 26 }} value={text} placeholder="A comment on the whole change…" onChange={e => setText(e.target.value)}
-               onKeyDown={e => { if (e.key === 'Enter' && text.trim()) { post(host, t.id, 'comment', { text: text.trim() }); setText(''); } }} />
+               onKeyDown={e => { if (e.key === 'Enter' && !composing(e) && text.trim()) { post(host, t.id, 'comment', { text: text.trim() }); setText(''); } }} />
         {unsent > 0 && t.stage === 'testing' && (
           <Button variant="prominent" icon="arrow.uturn.backward" title="Send the comments to the agent: the task goes back to In Progress."
                   onClick={() => post(host, t.id, 'send-back')}>Send Back ({unsent === 1 ? '1 comment' : `${unsent} comments`})</Button>

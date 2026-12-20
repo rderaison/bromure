@@ -12,6 +12,7 @@ import { NewBranchSheet } from '../features/stage/Sheets';
 import { Button, PopUp, TextField } from '../ui/kit';
 import { seg } from '../core/remote/host';
 import { hasBrowser, toggleBrowser } from '../features/browser/browserWindow';
+import { composing } from '../ui/keys';
 
 const TOOLS = ['claude', 'codex', 'kimi', 'grok', 'omp', 'hermes'];
 /** AgentSession.worktreeSlug: diacritics folded, ASCII alnum, dash runs, ≤40. */
@@ -123,7 +124,7 @@ function NewWorktreeSheet({ close, tool, onCreate }: { close: () => void; tool: 
       <TextField autoFocus value={name} placeholder="Task name (e.g. Website refactoring)" onChange={e => setName(e.target.value)} />
       <PopUp bordered value={t} options={TOOLS.map(v => ({ value: v, label: v }))} onChange={setT} />
       <TextField value={prompt} placeholder="Initial prompt (optional)" onChange={e => setPrompt(e.target.value)}
-                 onKeyDown={e => { if (e.key === 'Enter' && ok) { onCreate(name.trim(), t, prompt.trim()); close(); } }} />
+                 onKeyDown={e => { if (e.key === 'Enter' && !composing(e) && ok) { onCreate(name.trim(), t, prompt.trim()); close(); } }} />
       <div className="sb-namesheet-buttons">
         <span style={{ flex: 1 }} />
         <Button onClick={close}>Cancel</Button>
