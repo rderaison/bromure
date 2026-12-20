@@ -134,7 +134,9 @@ struct AutomationStoppedRunTests {
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = check ? ["-n", "-c", cmd] : ["-c", cmd]
         var env = ProcessInfo.processInfo.environment
-        env["HOME"] = home.path; env["TMUX_TMPDIR"] = home.path   // never the Sidecar's tmux
+        // Never the Sidecar's tmux, nor the one these tests run in ($TMUX
+        // names a server before TMUX_TMPDIR does).
+        env["HOME"] = home.path; env["TMUX_TMPDIR"] = home.path; env.removeValue(forKey: "TMUX")
         p.environment = env
         let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
         try p.run(); p.waitUntilExit()
@@ -187,5 +189,91 @@ struct AutomationStoppedRunTests {
         #expect(probe.age >= 36_000)
         #expect(ScheduledAutomationEngine.stopFailure(transcript: probe.transcript, tool: .codex)?.detail
                     .contains("flagged for possible cybersecurity risk") == true)
+    }
+
+    // MARK: Whose transcript
+
+    private static let claudeUser = #"{"type":"user","message":{"role":"user","content":"Summarize the inbox"},"timestamp":"2026-12-20T10:00:00.000Z"}"#
+    private static let claudeRefused = #"{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Please run /login · API Error: 401 API key is invalid."}]},"error":"authentication_failed","isApiErrorMessage":true,"apiErrorStatus":401,"timestamp":"2026-12-20T10:00:01.000Z"}"#
+    private static let claudeWorking = #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make test"}}]},"timestamp":"2026-12-20T10:00:02.000Z"}"#
+
+    private static func tmuxPath() -> String? {
+        ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux",
+         NSHomeDirectory() + "/Library/Application Support/BromureSidecar/bin/tmux",
+         NSHomeDirectory() + "/Library/Application Support/BromureNative/bin/tmux"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Finding: "A different Claude session's error can fail a healthy
+    /// automation in a shared folder". A plain-tab run (no worktree: its
+    /// folder is the automation's own) ran a long tool while an interactive
+    /// Claude in the same folder hit an error: the probe took the folder's
+    /// newest transcript -- the other session's -- and failed the run.
+    @Test("a plain tab's folder shared with another session: only the run's own transcript fails it")
+    func sharedFolder() throws {
+        guard let tmux = Self.tmuxPath() else { return }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("stopped-\(UUID().uuidString.prefix(8))")
+        let folder = home.appendingPathComponent("inbox")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let env = ["HOME": home.path, "TMUX_TMPDIR": home.path,
+                   "PATH": "\((tmux as NSString).deletingLastPathComponent):/usr/bin:/bin"]
+        func run(_ cmd: String) throws -> String {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = ["-c", cmd]
+            var e = ProcessInfo.processInfo.environment
+            e.removeValue(forKey: "TMUX")
+            for (k, v) in env { e[k] = v }
+            p.environment = e
+            let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
+            try p.run(); p.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        defer { _ = try? run("tmux kill-server") }
+        // The run's plain tab, marked with its branch, in the shared folder.
+        let branch = "wt/inbox-digest-261220-1000-abcd"
+        _ = try run("tmux new-session -d -s bromure -c '\(folder.path)' && tmux set-option -w -t bromure:0 @worktree \(branch)")
+        // Claude's project dir for that folder (the physical path, every
+        // non-alphanumeric a dash) holds two sessions: the run's, working,
+        // and an interactive one's newer error.
+        let real = try run("cd '\(folder.path)' && pwd -P").trimmingCharacters(in: .whitespacesAndNewlines)
+        let proj = home.appendingPathComponent(".claude/projects/" + String(real.map { $0.isLetter || $0.isNumber ? $0 : "-" }))
+        try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+        let mine = proj.appendingPathComponent("run.jsonl"), other = proj.appendingPathComponent("other.jsonl")
+        try (Self.claudeUser + "\n" + Self.claudeWorking + "\n").write(to: mine, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: mine.path)
+        try (Self.claudeUser + "\n" + Self.claudeRefused + "\n").write(to: other, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-300)], ofItemAtPath: other.path)
+        // The folder lookup does take the other session's (what the probe read).
+        let shared = try #require(CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: .claude))
+        #expect(try run(shared + "printf %s \"$f\"").hasSuffix("/other.jsonl"))
+
+        func probe() throws -> String {
+            try run(try #require(ScheduledAutomationEngine.stopProbeCommand(branch: branch, tool: .claude, startedAt: Date())))
+        }
+        // No pin for the tab: ambiguous, nothing read, the run left alone.
+        #expect(try probe().isEmpty)
+        // The tab's agent pinned its own transcript (agent-status.sh): that
+        // one is read -- working, so no failure, the other's error ignored.
+        let pane = try run("tmux display-message -p -t bromure:0 '#{pane_id}'").trimmingCharacters(in: .whitespacesAndNewlines)
+        let boot = try run("cat /proc/sys/kernel/random/boot_id 2>/dev/null").trimmingCharacters(in: .whitespacesAndNewlines)
+        try "\(mine.path)\n\(pane) \(boot)\n".write(to: home.appendingPathComponent(".bromure/transcript-0.path").creatingDir(), atomically: true, encoding: .utf8)
+        let own = try #require(ScheduledAutomationEngine.parseStopProbe(try probe()))
+        #expect(own.age >= 600 && ScheduledAutomationEngine.stopFailure(transcript: own.transcript, tool: .claude) == nil)
+        // Its own error, though, does fail it.
+        try (Self.claudeUser + "\n" + Self.claudeRefused + "\n").write(to: mine, atomically: true, encoding: .utf8)
+        let failed = try #require(ScheduledAutomationEngine.parseStopProbe(try probe()))
+        #expect(ScheduledAutomationEngine.stopFailure(transcript: failed.transcript, tool: .claude) != nil)
+        // A pin whose file isn't written yet: nothing, never the folder's newest.
+        try "\(proj.path)/fresh.jsonl\n\(pane) \(boot)\n".write(to: home.appendingPathComponent(".bromure/transcript-0.path"), atomically: true, encoding: .utf8)
+        #expect(try probe().isEmpty)
+    }
+}
+
+private extension URL {
+    func creatingDir() throws -> URL {
+        try FileManager.default.createDirectory(at: deletingLastPathComponent(), withIntermediateDirectories: true)
+        return self
     }
 }
