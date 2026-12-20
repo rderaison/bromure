@@ -104,6 +104,11 @@ type Engine struct {
 	// done → done to them, and was lost.
 	hookReplies map[int]int
 	hookStatus  map[int]string
+	// refreshMu runs one refresh at a time, from listing the windows to
+	// reconciling them: a second poll that listed before the first one's
+	// reconcile counted a hook's reply would put the status it listed back
+	// as the baseline, and the next refresh counted the same turn again.
+	refreshMu sync.Mutex
 }
 
 // New loads sessions.json and the host id.
@@ -196,7 +201,7 @@ func (e *Engine) Snapshot() Snapshot {
 	stale := time.Since(e.lastRefresh) > 500*time.Millisecond
 	e.mu.Unlock()
 	if stale {
-		e.refresh()
+		e.refreshIfStale()
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -206,6 +211,20 @@ func (e *Engine) Snapshot() Snapshot {
 		Agents:    copyMap(e.lastAgents),
 		Prompting: copyMap(e.lastPrompt),
 		PanesUp:   e.panesUp,
+	}
+}
+
+// refreshIfStale refreshes unless another poll did while this one waited
+// its turn (Finding: "Overlapping sidecar refreshes can count one
+// completed turn twice").
+func (e *Engine) refreshIfStale() {
+	e.refreshMu.Lock()
+	defer e.refreshMu.Unlock()
+	e.mu.Lock()
+	stale := time.Since(e.lastRefresh) > 500*time.Millisecond
+	e.mu.Unlock()
+	if stale {
+		e.refresh()
 	}
 }
 
