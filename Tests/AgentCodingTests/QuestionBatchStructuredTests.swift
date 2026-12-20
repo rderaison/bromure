@@ -44,4 +44,23 @@ struct QuestionBatchStructuredTests {
         (r, calls, typed) = await submit("fine", structured: nil, typing: false)
         #expect(r == .failed && calls == 0 && typed.count == 1)
     }
+
+    /// Finding: "Plan question card keeps the old length error after the
+    /// answer is corrected". The footer is read from the answers as they
+    /// are now, not saved at the refusal.
+    @Test("the finding: after a refusal to type, shortening the words or picking instead clears the footer")
+    func refusalFooterFollowsAnswers() async {
+        let (r, _, _) = await submit(long, structured: false)
+        #expect(r == .tooLongToType)
+        let why = SwitchboardKeys.overLimit(long)
+        #expect(why != nil)
+        // Still too long: still said.
+        #expect(Card.failureNote(failed: true, keysRefused: true, tooLongNow: why) == .tooLong(why!))
+        // Shortened, or replaced by a pick: every answer fits, nothing said.
+        #expect(Card.failureNote(failed: true, keysRefused: true, tooLongNow: SwitchboardKeys.overLimit("short")) == .none)
+        #expect(Card.failureNote(failed: true, keysRefused: true, tooLongNow: nil) == .none)
+        // A session out of reach: said as before.
+        #expect(Card.failureNote(failed: true, keysRefused: false, tooLongNow: nil) == .unreachable)
+        #expect(Card.failureNote(failed: false, keysRefused: false, tooLongNow: why) == .none)
+    }
 }
