@@ -146,7 +146,7 @@ describe('Decisions inbox', () => {
     expect(m.details[id]?.message).toBe('One thing first.');
     expect(m.details[id]?.earlier.length).toBe(1);
     expect(await m.answer(id, [[1]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['2']);
+    expect(h.answered[0]?.[1]).toEqual(['2', confirmKey('B')]);
     expect(m.needsYou).toEqual([]);
   });
 
@@ -350,7 +350,7 @@ describe('Decisions inbox', () => {
     expect(h.answered).toEqual([]);
     h.screens.set(s.id, picker);
     expect(await m.answer(id, [[0]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['1']);
+    expect(h.answered[0]?.[1]).toEqual(['1', confirmKey('Yes')]);
   });
 
   // Finding CWE-362, "Old option selections carry over to replacement
