@@ -1583,6 +1583,36 @@ public actor Daemon {
                                keep: true)
     }
 
+    enum SavedStateChoice {
+        case restore
+        case bootFresh(String)
+        case refuse(ControlResponse)
+    }
+
+    /// What a start does with a suspended VM's saved state, given why it
+    /// can't be restored (`verdict`, nil: it can). One the user can't tell
+    /// about (`keep`) is kept until used or discarded on purpose; an
+    /// explicit `use` never ends in dropping it for a fresh boot -- the
+    /// folders may have changed again since the 409 that offered it
+    /// (Finding: "Linux start --use-saved-state can delete the snapshot and
+    /// cold boot").
+    // @port-skip linux-only: the explicit use/discard choice is the Linux daemon's
+    static func savedStateChoice(_ verdict: SnapshotRefusal?, name: String, use: Bool, discard: Bool, resumeOnly: Bool) -> SavedStateChoice {
+        guard let verdict else { return .restore }
+        if verdict.keep && use { return .restore }
+        let verb = resumeOnly ? "resume" : "start", why = verdict.reason
+        if verdict.keep, !discard {
+            return .refuse(.error(409, "Can't \(verb) '\(name)': \(why). Its saved state is kept; "
+                                  + "\(verb) with --use-saved-state if its folders are the same, or start with --discard-saved-state to boot fresh without it"))
+        }
+        if use {
+            return .refuse(.error(409, "Can't \(verb) '\(name)' from its saved state: \(why). Its saved state is kept; "
+                                  + "start with --discard-saved-state to boot fresh without it"))
+        }
+        if resumeOnly { return .refuse(.error(409, "Can't resume '\(name)': \(why); start it instead")) }
+        return .bootFresh(why)
+    }
+
     /// `DELETE /vms/{id}` with `{"action": "shutdown"|"suspend"|"kill"}`; a
     /// suspend refused for lack of disk space is a 409 saying so (the VM
     /// still runs).
@@ -1749,20 +1779,18 @@ public actor Daemon {
             let dir = snapshotDir(rec.id)
             let use = body["useSavedState"] == .bool(true), discard = body["discardSavedState"] == .bool(true)
             if use && discard { return .error(400, "useSavedState and discardSavedState can't both be set") }
-            if let verdict = snapshotUsable(rec, dir), !(verdict.keep && use) {
-                let why = verdict.reason
-                // It may well be right: kept until it's used or discarded on purpose.
-                if verdict.keep, !discard {
-                    return .error(409, "Can't \(resumeOnly ? "resume" : "start") '\(rec.name)': \(why). Its saved state is kept; "
-                                  + "\(resumeOnly ? "resume" : "start") with --use-saved-state if its folders are the same, or start with --discard-saved-state to boot fresh without it")
-                }
-                if resumeOnly { return .error(409, "Can't resume '\(rec.name)': \(why); start it instead") }
+            switch Self.savedStateChoice(snapshotUsable(rec, dir), name: rec.name, use: use, discard: discard, resumeOnly: resumeOnly) {
+            case .restore:
+                restoreFrom = dir
+            case .refuse(let refusal):
+                return refusal
+            case .bootFresh(let why):
                 FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': saved state not used (\(why)); booting fresh\n".utf8))
                 try? FileManager.default.removeItem(atPath: dir)
-            } else {
-                restoreFrom = dir
             }
-        } else if resumeOnly {
+        } else if resumeOnly || body["useSavedState"] == .bool(true) {
+            // Asked to use saved state there is none of (discarded, or
+            // started, since the 409 that suggested it): not a fresh boot.
             return .error(409, "VM '\(rec.name)' isn't suspended", ["state": .string(rec.state.rawValue)])
         }
         if !CIDAllocator.shared.claim(rec.cid) {
