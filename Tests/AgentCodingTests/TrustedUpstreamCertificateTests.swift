@@ -117,6 +117,36 @@ struct TrustedUpstreamCertificateTests {
         func cancel(_ challenge: URLAuthenticationChallenge) {}
     }
 
+    @Test("Sysops requires explicit approval and binds it to the presented leaf, host and port")
+    func sysopsCertificateException() throws {
+        let endpoint = try #require(URL(string: "https://internal.example:8443/mcp"))
+        let original = try #require(try Self.selfSignedDER())
+        let replacement = try #require(try Self.selfSignedDER())
+
+        func disposition(_ delegate: SysopsTransport, _ der: Data,
+                         host: String = "internal.example", port: Int = 8443) throws -> URLSession.AuthChallengeDisposition? {
+            let cert = try #require(SecCertificateCreateWithData(nil, der as CFData))
+            var trust: SecTrust?
+            SecTrustCreateWithCertificates(cert, SecPolicyCreateSSL(true, host as CFString), &trust)
+            let space = TrustSpace(host: host, port: port, trust: try #require(trust))
+            let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil,
+                previousFailureCount: 0, failureResponse: nil, error: nil, sender: NoSender())
+            var got: URLSession.AuthChallengeDisposition?
+            delegate.urlSession(URLSession.shared, didReceive: challenge) { d, _ in got = d }
+            return got
+        }
+        let first = SysopsTransport(endpoint: endpoint)
+        #expect(try disposition(first, original) == .cancelAuthenticationChallenge)
+        let rejected = try #require(first.rejected)
+        #expect(rejected.fingerprint == TrustedUpstreamCertificate.fingerprint(ofDER: original))
+        let trusted = SysopsTransport(endpoint: endpoint, approved: rejected)
+        #expect(try disposition(trusted, original) == .useCredential)
+        #expect(try disposition(trusted, replacement) == .cancelAuthenticationChallenge)
+        #expect(try disposition(trusted, original, host: "other.example") == .cancelAuthenticationChallenge)
+        #expect(try disposition(trusted, original, port: 443) == .cancelAuthenticationChallenge)
+        #expect(try disposition(SysopsTransport(endpoint: endpoint), original) == .cancelAuthenticationChallenge)
+    }
+
     /// A redirect the session follows is challenged on the same delegate:
     /// the pin is the original endpoint's only, even when the redirected
     /// server presents the very same certificate.

@@ -1,4 +1,68 @@
 import Foundation
+import Security
+
+/// A single login's exception, kept out of the profile and the system trust store.
+struct SysopsCertificate: Error, Sendable {
+    let endpoint: URL
+    let fingerprint: String
+    let reason: String
+}
+
+/// Redirects remain disabled even after certificate approval. The same session
+/// handles discovery, token exchange, refresh, MCP and revocation.
+final class SysopsTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let endpoint: URL
+    private let approved: SysopsCertificate?
+    private let lock = NSLock()
+    private var failure: SysopsCertificate?
+    var rejected: SysopsCertificate? { lock.withLock { failure } }
+
+    init(endpoint: URL, approved: SysopsCertificate? = nil) {
+        self.endpoint = endpoint
+        self.approved = approved
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        guard space.protocol == NSURLProtectionSpaceHTTPS,
+              space.host.lowercased() == endpoint.host?.lowercased(),
+              space.port == (endpoint.port ?? 443), let trust = space.serverTrust else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        if let approved {
+            guard approved.endpoint == endpoint,
+                  PinnedUpstreamCertificate.leafFingerprint(trust) == approved.fingerprint else {
+                completionHandler(.cancelAuthenticationChallenge, nil)
+                return
+            }
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        var error: CFError?
+        if !SecTrustEvaluateWithError(trust, &error),
+           let fingerprint = PinnedUpstreamCertificate.leafFingerprint(trust) {
+            let issue = SysopsCertificate(endpoint: endpoint, fingerprint: fingerprint,
+                                          reason: (error as Error?)?.localizedDescription ?? "Certificate not trusted.")
+            lock.withLock { failure = issue }
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+}
 
 /// One console grant per local VM. Never serialized into a profile, guest
 /// environment or transcript. The VM identity comes from the vsock listener.
@@ -23,15 +87,6 @@ final class SysopsLink {
         var errorDescription: String? { message }
     }
 
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask,
-                        willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest,
-                        completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
     static func endpoint(for text: String) throws -> URL {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var url = URLComponents(string: input), url.scheme?.lowercased() == "https",
@@ -45,19 +100,21 @@ final class SysopsLink {
         return result
     }
 
-    static func connect(_ input: String) async throws -> SysopsLink {
+    static func connect(_ input: String, trusting certificate: SysopsCertificate? = nil) async throws -> SysopsLink {
         let url = try endpoint(for: input)
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = 45
-        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        let transport = SysopsTransport(endpoint: url, approved: certificate)
+        let session = URLSession(configuration: config, delegate: transport, delegateQueue: nil)
         let broker = MCPOAuthBroker(session: session, fleetResource: url)
         let auth: MCPOAuthBroker.AuthResult
         do {
             auth = try await broker.authorizeServer(url: url.absoluteString)
         } catch {
             session.invalidateAndCancel()
+            if let rejected = transport.rejected { throw rejected }
             throw error
         }
         let state = MCPOAuthState(clientID: auth.clientID, authorizationEndpoint: auth.authorizationEndpoint,
@@ -65,6 +122,7 @@ final class SysopsLink {
                                  refreshToken: auth.refreshToken,
                                  expiresAt: auth.expiresIn.map { Date().addingTimeInterval(Double($0)) })
         let link = SysopsLink(endpoint: url, state: state, session: session)
+        link.certificate = certificate
         do {
             try await link.loadTools()
             return link
@@ -75,6 +133,7 @@ final class SysopsLink {
     }
 
     let endpoint: URL
+    private(set) var certificate: SysopsCertificate?
     private(set) var tools: [[String: Any]] = []
     struct Group: Decodable {
         let name: String

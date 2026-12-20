@@ -41,6 +41,7 @@ private struct SysopsView: View {
     @State private var selected: UUID?
     @State private var address = ""
     @State private var problem: String?
+    @State private var rejected: SysopsCertificate?
     @State private var login: Task<Void, Never>?
     @State private var attempt: UUID?
     private var machine: UUID? { selected ?? machines.first?.id }
@@ -49,11 +50,15 @@ private struct SysopsView: View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Sysops for Claude", systemImage: "server.rack").font(.title2.bold())
             if let id = machine {
-                Picker("Local VM", selection: Binding(get: { id }, set: { selected = $0; problem = nil })) {
+                Picker("Local VM", selection: Binding(get: { id }, set: { selected = $0; problem = nil; rejected = nil })) {
                     ForEach(machines, id: \.id) { m in Text(m.name).tag(m.id) }
                 }.disabled(login != nil)
                 if let link = SysopsLink.connections[id] {
                     Text(link.endpoint.absoluteString).textSelection(.enabled)
+                    if link.certificate != nil {
+                        Label("Certificate trusted for this connection only", systemImage: "lock.trianglebadge.exclamationmark")
+                            .foregroundStyle(.orange)
+                    }
                     Text("Groups at login: \(link.groups.map(\.name).joined(separator: ", "))").lineLimit(3)
                     Text("Connected until you disconnect or quit AC. Disconnecting does not cancel jobs already submitted.")
                     HStack {
@@ -63,6 +68,21 @@ private struct SysopsView: View {
                         }
                         Spacer()
                         Button("Start Claude") { start(id) }.buttonStyle(.borderedProminent)
+                    }
+                } else if let certificate = rejected {
+                    Label("Untrusted certificate", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Text(certificate.endpoint.absoluteString).bold().textSelection(.enabled)
+                    Text(certificate.reason).fixedSize(horizontal: false, vertical: true)
+                    Text("Verify this SHA-256 fingerprint with your Sysops administrator before continuing. Your browser checks the certificate separately.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(TrustedUpstreamCertificate.displayFingerprint(certificate.fingerprint))
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Cancel") { rejected = nil }.keyboardShortcut(.cancelAction)
+                        Spacer()
+                        Button("Trust for This Connection") { connect(id, trusting: certificate) }
                     }
                 } else {
                     TextField("https://sysops.example.com", text: $address)
@@ -96,17 +116,20 @@ private struct SysopsView: View {
         login = nil
     }
 
-    private func connect(_ id: UUID) {
+    private func connect(_ id: UUID, trusting certificate: SysopsCertificate? = nil) {
+        rejected = nil
         let nonce = UUID()
         attempt = nonce
         problem = nil
         login = Task { @MainActor in
             defer { if attempt == nonce { login = nil } }
             do {
-                let link = try await SysopsLink.connect(address)
+                let link = try await SysopsLink.connect(address, trusting: certificate)
                 guard !Task.isCancelled, attempt == nonce else { link.disconnect(); return }
                 SysopsLink.connections[id] = link
                 start(id)
+            } catch let issue as SysopsCertificate {
+                if attempt == nonce { rejected = issue }
             } catch {
                 if attempt == nonce { problem = error.localizedDescription }
             }

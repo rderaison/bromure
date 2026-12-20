@@ -33,7 +33,7 @@ In Claude Code's configuration the first four appear as `browser`, `automations`
 
 ## Connect to Sysops (macOS research build)
 
-Choose **Workspaces → Connect to Sysops…**. Select a **dedicated local VM** with Claude Code configured, enter the HTTPS console URL and sign in through your browser. The Mac must trust the console certificate. Use the lab's own CA for a private deployment. The console needs the Sysops direct operations feature and an administrator must enable the groups and operations you need.
+Choose **Workspaces → Connect to Sysops…**. Select a **dedicated local VM** with Claude Code configured, enter the HTTPS console URL and sign in through your browser. If AC cannot verify the certificate, compare the displayed SHA-256 fingerprint with one obtained independently from your administrator. If it matches, choose **Trust for This Connection**. This accepts only that certificate at that host and port until you disconnect or quit AC. The browser handles its own certificate check during sign-in. For deployments where the browser blocks sign-in, use a certificate trusted by the browser. The console needs the Sysops direct operations feature and an administrator must enable the groups and operations you need.
 
 Select the groups to grant in the browser. Sysops enforces this selection and your current permissions. With multiple groups, specify a group when you want to narrow the target. Otherwise the selector runs across all granted groups that allow that operation.
 
