@@ -1532,20 +1532,24 @@ public actor Daemon {
     /// Why a snapshot can't resume against the folders the VM has now (nil:
     /// it can). One taken before folders were recorded is let through.
     /// 9fb85a7a2's list that reads as `now` written its way (a read-only
-    /// folder "X (read-only)") is the same shares -- unless a folder by that
-    /// very name exists (`exists`), which a writable share could have been:
-    /// then it can't tell, and the snapshot is kept.
+    /// folder "X (read-only)") may be the same shares, or a writable folder
+    /// named "X (read-only)" -- since moved away or not: nothing else that
+    /// build saved tells which, and whether that folder is there now proves
+    /// nothing. So the snapshot is kept, and only an explicit choice uses it
+    /// (`useSavedState`) or drops it (`discardSavedState`): resuming with
+    /// share-N on another folder than the one its processes had open would
+    /// show them other files and fail their writes (Finding: "Linux resumes
+    /// a legacy snapshot against a different folder when the old path
+    /// disappears").
     // @port-skip linux-only: see writeSnapshotShares
-    static func snapshotSharesDrift(saved: SavedShares?, now: [ShareSlot],
-                                    exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> SnapshotRefusal? {
+    static func snapshotSharesDrift(saved: SavedShares?, now: [ShareSlot]) -> SnapshotRefusal? {
         guard let saved, saved.shares != now else { return nil }
         let changed = SnapshotRefusal(reason: "its shared folders changed since it was suspended", keep: false)
         guard saved.legacy else { return changed }
         let oldForm = now.map { $0.readOnly ? ShareSlot(path: $0.path + " (read-only)") : $0 }
-        guard saved.shares == oldForm else { return changed }
-        let unclear = zip(now, oldForm).filter { $0.0.readOnly && exists($0.1.path) }.map(\.1.path)
-        guard let first = unclear.first else { return nil }
-        return SnapshotRefusal(reason: "its saved shares can't be told apart from a folder named '\(first)'", keep: true)
+        guard saved.shares == oldForm, let first = zip(now, oldForm).first(where: { $0.0.readOnly }) else { return changed }
+        return SnapshotRefusal(reason: "an older build recorded its shared folder '\(first.1.path)', which is either the read-only '\(first.0.path)' it has now or a writable folder of that name, and nothing saved tells which",
+                               keep: true)
     }
 
     /// `DELETE /vms/{id}` with `{"action": "shutdown"|"suspend"|"kill"}`; a
@@ -1712,13 +1716,16 @@ public actor Daemon {
             // boot. (A fresh start is refused where its config is made.)
             do { _ = try config.checkedImage() } catch { return .error(409, "Can't start '\(rec.name)': \(error)") }
             let dir = snapshotDir(rec.id)
-            if let verdict = snapshotUsable(rec, dir) {
+            let use = body["useSavedState"] == .bool(true), discard = body["discardSavedState"] == .bool(true)
+            if use && discard { return .error(400, "useSavedState and discardSavedState can't both be set") }
+            if let verdict = snapshotUsable(rec, dir), !(verdict.keep && use) {
                 let why = verdict.reason
-                if resumeOnly { return .error(409, "Can't resume '\(rec.name)': \(why); start it instead") }
-                // It may well be right: kept until it's discarded on purpose.
-                if verdict.keep, body["discardSavedState"] != .bool(true) {
-                    return .error(409, "Can't start '\(rec.name)': \(why). Its saved state is kept; start with --discard-saved-state to boot fresh without it")
+                // It may well be right: kept until it's used or discarded on purpose.
+                if verdict.keep, !discard {
+                    return .error(409, "Can't \(resumeOnly ? "resume" : "start") '\(rec.name)': \(why). Its saved state is kept; "
+                                  + "\(resumeOnly ? "resume" : "start") with --use-saved-state if its folders are the same, or start with --discard-saved-state to boot fresh without it")
                 }
+                if resumeOnly { return .error(409, "Can't resume '\(rec.name)': \(why); start it instead") }
                 FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': saved state not used (\(why)); booting fresh\n".utf8))
                 try? FileManager.default.removeItem(atPath: dir)
             } else {
