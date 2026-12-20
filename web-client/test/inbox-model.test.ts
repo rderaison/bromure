@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   DecisionInboxModel, answerKeys, memoryStore, sender, type DecisionConsent, type DecisionInboxHost, type SessionBucket,
 } from '../src/features/inbox/model';
-import { answerKeysCommand, confirmKey, confirmPayload, paneTargetChat } from '../src/features/stage/transcript/guestCommands';
+import { answerKeysCommand, confirmKey, confirmPayload, paneTargetChat, SELECTED_OPTION_IN_TARGET } from '../src/features/stage/transcript/guestCommands';
 import { classify, keysPicking } from '../src/features/inbox/screen';
 import { RemoteInboxHost, consentsOf, followSessionSend, tabIndex } from '../src/features/inbox/host';
 import type { AgentSession } from '../src/core/remote/types';
@@ -233,7 +233,9 @@ describe('Decisions inbox', () => {
     expect(confirmPayload("Confirm:'; rm -rf /")).toBeNull();
     const cmd = answerKeysCommand(paneTargetChat({ window: 2 }), ['2', 'Confirm:QmV0YSBvcHRpb24=']);
     const picker = "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
-    const label = "{ tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | tr -d '[:space:]' | grep -qF -- \"$_cl\"; }";
+    // Only the highlighted option counts: the digit's number and the label
+    // (Finding: "Whitespace removal can confirm the default on an unrelated picker").
+    const label = "{ _hl=\"$(" + SELECTED_OPTION_IN_TARGET + ")\"; case \"$_hl\" in *\"$_dk.$_cl\"*) true;; *) false;; esac; }";
     // Only after the digit went in (Finding: "A late picker can submit the
     // default option after the selected digit was skipped"); wrapped labels
     // match (whitespace gone) and a picker up without it fails.
