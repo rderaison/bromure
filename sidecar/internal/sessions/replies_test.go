@@ -3,7 +3,12 @@ package sessions
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/rderaison/bromure/sidecar/internal/hooks"
+	"github.com/rderaison/bromure/sidecar/internal/panes"
 )
 
 // The app tells a host that counts replies by the key: both are on the
@@ -154,5 +159,68 @@ func TestPutKeepsReplyCounts(t *testing.T) {
 	e.put(stale)
 	if s := e.sessions[0]; s.Title != "renamed" || s.Replies != 2 || s.ReadReplies != 1 {
 		t.Errorf("%+v", s)
+	}
+}
+
+// statusPanes is a panes.Client holding windows' options, whose Get takes
+// a while: overlapping reports both read before either writes.
+type statusPanes struct {
+	panes.Client
+	mu   sync.Mutex
+	opts map[int]map[string]string
+}
+
+func (p *statusPanes) Get(index int) (panes.Window, error) {
+	p.mu.Lock()
+	o := map[string]string{}
+	for k, v := range p.opts[index] {
+		o[k] = v
+	}
+	p.mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	return panes.Window{Index: index, Options: o}, nil
+}
+
+func (p *statusPanes) SetOption(index int, key, value string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.opts[index] == nil {
+		p.opts[index] = map[string]string{}
+	}
+	p.opts[index][key] = value
+	return nil
+}
+
+// Finding: "Concurrent hook reports can both count the same window
+// transition". Reports come on concurrent connections; each read
+// `working` before any wrote the new status, and each counted a reply.
+func TestConcurrentHooksCountOneMove(t *testing.T) {
+	p := &statusPanes{opts: map[int]map[string]string{1: {OptStatus: "working"}}}
+	e := &Engine{saveDisabled: true, connect: func() (panes.Client, error) { return p, nil }}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.Hook(hooks.Report{Window: 1, State: "needsInput"})
+		}()
+	}
+	wg.Wait()
+	if got := e.hookReplies[1]; got != 1 {
+		t.Fatalf("one working → needsInput move counted %d times", got)
+	}
+	// The next turn: its working report, then its done reported several times at
+	// once (a Stop hook and an idle prompt): one more reply, not two.
+	e.Hook(hooks.Report{Window: 1, State: "working"})
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.Hook(hooks.Report{Window: 1, State: "done"})
+		}()
+	}
+	wg.Wait()
+	if got := e.hookReplies[1]; got != 2 {
+		t.Fatalf("after one more turn: replies = %d, want 2", got)
 	}
 }
