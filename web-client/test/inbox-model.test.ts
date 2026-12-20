@@ -315,6 +315,37 @@ describe('Decisions inbox', () => {
     expect(m.needsYou.map(d => d.preview)).toEqual(['And this?']);
   });
 
+  // Finding: "Fixed polling order can indefinitely hide follow-up questions
+  // in older dismissed sessions": one read per refresh, always the first
+  // eligible one, so with more put away than reads per interval the oldest
+  // never had a turn.
+  it("twenty put away: the oldest's next question shows by the timer refresh alone", async () => {
+    const h = new FakeHost();
+    const ss = Array.from({ length: 20 }, (_, i) => {
+      const s = h.add(`q${i}`, 'needsYou', { ago: 100 - i }, s => { s.awaitingAnswer = true; });
+      h.transcripts.set(s.id, [user('go'), q('Which?', ['A', 'B'])]);
+      return s;
+    });
+    let skew = 0;
+    const m = new DecisionInboxModel(h, memoryStore(), () => Date.now() + skew);
+    m.refresh();
+    for (const d of [...m.needsYou]) await m.load(d.id, true);
+    await flush();
+    for (const s of ss) {
+      const d = m.needsYou.find(x => x.sessionID === s.id);
+      if (d) m.dismiss(d.id);
+      await flush();
+    }
+    expect(m.needsYou).toEqual([]);
+    h.transcripts.get(ss[0].id)![1] = q('And this?', ['C']);
+    // Every one is due at every tick: only the order decides.
+    for (let i = 0; i < 60 && m.needsYou.length === 0; i++) {
+      skew += DecisionInboxModel.rereadAfter + 1;
+      m.refresh(); await flush();
+    }
+    expect(m.needsYou.map(d => d.preview)).toEqual(['And this?']);
+  });
+
   it("a Yes/No question's keys never go into a permission box", async () => {
     const h = new FakeHost();
     const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
