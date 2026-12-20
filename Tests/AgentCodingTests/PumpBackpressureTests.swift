@@ -115,7 +115,14 @@ struct PumpBackpressureTests {
         #expect(held.bytes > first)
         #expect(held.bytes - first < SSHPTYSessionHandler.maxPumpInFlight + (1 << 16) * 2)
 
-        try? await channel.close()
-        try? await group.shutdownGracefully()
+        let atClose = held.bytes
+        try await channel.close()
+        try await channel.closeFuture.get()
+        // Wait through the pump queue after the held writes fail. A failure
+        // must not be treated as a successful drain that frees more capacity.
+        let final = handler.pumpStateForTesting()
+        #expect(final.inFlight == 0)
+        #expect(held.bytes == atClose)
+        try await group.shutdownGracefully()
     }
 }

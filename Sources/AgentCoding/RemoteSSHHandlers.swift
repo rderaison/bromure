@@ -711,11 +711,25 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         let p = channel.eventLoop.makePromise(of: Void.self)
         lastPumpWrite = p.futureResult
         pumpInFlight += n
+        p.futureResult.whenComplete { [weak self] result in
+            self?.ioQueue.async { [weak self] in
+                guard let self else { return }
+                self.pumpInFlight -= n
+                // Failed writes release capacity during channel shutdown.
+                // Resuming here would read more bytes from the still-live fd
+                // and enqueue writes on an event loop that is going away.
+                if case .failure = result {
+                    guard !self.terminated, !self.draining else { return }
+                    self.draining = true
+                    self.cancelReadSource()
+                    if channel.isActive { channel.close(promise: nil) }
+                    return
+                }
+                self.updateReadPump()
+            }
+        }
         channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(bb)),
                               promise: p)
-        p.futureResult.whenComplete { [weak self] _ in
-            self?.ioQueue.async { self?.pumpInFlight -= n; self?.updateReadPump() }
-        }
         // On the loop after the write (a task submitted after it runs after
         // it): its writability now, the write counted.
         channel.eventLoop.execute { [weak self] in
@@ -731,6 +745,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// again for an EOF that came in with the data (a control reply written
     /// and closed at once): the channel then never closed.
     private func pumpReadable(_ fd: Int32, channel: Channel, pid: pid_t) {
+        guard !terminated else { return }
         var buf = [UInt8](repeating: 0, count: 1 << 15)
         while !pumpPaused, !draining {
             let n = LibC.read(fd, &buf, buf.count)
