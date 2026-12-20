@@ -132,7 +132,7 @@ input:focus { border-color: AccentColor; }
 <script>
 const say = c => { document.title = c + '|' + Date.now(); };
 b.onclick = () => say('back'); f.onclick = () => say('forward'); r.onclick = () => say('reload');
-u.onkeydown = e => { if (e.key === 'Enter') { say('go=' + encodeURIComponent(u.value)); u.blur(); } if (e.key === 'Escape') u.blur(); };
+u.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { say('go=' + encodeURIComponent(u.value)); u.blur(); } if (e.key === 'Escape') u.blur(); };
 u.onfocus = () => setTimeout(() => u.select(), 0);
 window.setState = s => { if (document.activeElement !== u) u.value = s.url; b.disabled = !s.back; f.disabled = !s.forward; n.textContent = s.note || ''; };
 window.focusAddress = () => { u.focus(); };

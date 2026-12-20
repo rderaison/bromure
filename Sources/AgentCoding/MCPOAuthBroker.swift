@@ -11,6 +11,17 @@ import Foundation
 @MainActor
 public final class MCPOAuthBroker {
 
+    private let session: URLSession
+    private let fleetResource: URL?
+    private let openBrowser: (URL) -> Bool
+
+    init(session: URLSession = .shared, fleetResource: URL? = nil,
+         openBrowser: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
+        self.session = session
+        self.fleetResource = fleetResource
+        self.openBrowser = openBrowser
+    }
+
     public enum BrokerError: Error, LocalizedError {
         case discoveryFailed(String)
         case registrationFailed(String)
@@ -74,6 +85,17 @@ public final class MCPOAuthBroker {
         } else {
             metadata = try await discoverMetadata(serverURL: serverURL)
         }
+        // The Sysops console serves all three endpoints on the entered origin.
+        // Never follow metadata to a different authorization or token service.
+        if let resource = fleetResource {
+            let base = resource.deletingLastPathComponent()
+            guard resource == serverURL,
+                  metadata.authorizationEndpoint == base.appendingPathComponent("oauth/authorize"),
+                  metadata.registrationEndpoint == base.appendingPathComponent("oauth/register"),
+                  metadata.tokenEndpoint == base.appendingPathComponent("oauth/token") else {
+                throw BrokerError.discoveryFailed("Unexpected Sysops OAuth endpoints.")
+            }
+        }
         let preferredPort = existingState?.callbackPort
         let (redirectURI, port) = try startCallbackListener(preferredPort: preferredPort)
         let canReuseClient = preferredPort != nil && port == preferredPort
@@ -96,7 +118,7 @@ public final class MCPOAuthBroker {
         }
     }
 
-    public static func refresh(state: MCPOAuthState) async throws -> MCPOAuthState {
+    public static func refresh(state: MCPOAuthState, session: URLSession = .shared) async throws -> MCPOAuthState {
         guard let refreshToken = state.refreshToken,
               let tokenURL = URL(string: state.tokenEndpoint) else {
             throw BrokerError.refreshFailed("No refresh token or invalid token endpoint")
@@ -113,7 +135,7 @@ public final class MCPOAuthBroker {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(body.joined(separator: "&").utf8)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw BrokerError.refreshFailed("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }
@@ -188,15 +210,23 @@ public final class MCPOAuthBroker {
         self.listenFD = -1
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                guard poll(&event, 1, 300_000) > 0 else {
+                    FDGuard.close(fd, "oauth.listen")
+                    continuation.resume(throwing: BrokerError.authorizationCancelled)
+                    return
+                }
                 let client = accept(fd, nil, nil)
                 defer {
-                    close(client)
+                    if client >= 0 { close(client) }
                     FDGuard.close(fd, "oauth.listen")
                 }
                 guard client >= 0 else {
                     continuation.resume(throwing: BrokerError.authorizationCancelled)
                     return
                 }
+                var timeout = timeval(tv_sec: 10, tv_usec: 0)
+                setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
                 var buf = [UInt8](repeating: 0, count: 8192)
                 let n = recv(client, &buf, buf.count, 0)
                 guard n > 0,
@@ -235,7 +265,7 @@ public final class MCPOAuthBroker {
         guard let discoveryURL = components.url else {
             throw BrokerError.discoveryFailed("Cannot construct discovery URL")
         }
-        let (data, response) = try await URLSession.shared.data(from: discoveryURL)
+        let (data, response) = try await session.data(from: discoveryURL)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw BrokerError.discoveryFailed(
                 "Server returned \((response as? HTTPURLResponse)?.statusCode ?? 0)")
@@ -267,7 +297,7 @@ public final class MCPOAuthBroker {
         let payload: [String: Any] = [
             "client_name": "Bromure AC",
             "redirect_uris": [redirectURI],
-            "grant_types": ["authorization_code"],
+            "grant_types": fleetResource == nil ? ["authorization_code"] : ["authorization_code", "refresh_token"],
             "response_types": ["code"],
             "token_endpoint_auth_method": "none",
         ]
@@ -275,7 +305,7 @@ public final class MCPOAuthBroker {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...201).contains(http.statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
             throw BrokerError.registrationFailed(
@@ -313,11 +343,17 @@ public final class MCPOAuthBroker {
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "state", value: state),
         ]
+        if let resource = fleetResource {
+            components.queryItems?.append(URLQueryItem(name: "scope", value: "fleet"))
+            components.queryItems?.append(URLQueryItem(name: "resource", value: resource.absoluteString))
+        }
         guard let authURL = components.url else {
             throw BrokerError.discoveryFailed("Cannot construct authorization URL")
         }
-        NSWorkspace.shared.open(authURL)
+        try Task.checkCancellation()
+        guard openBrowser(authURL) else { throw BrokerError.authorizationCancelled }
         let code = try await waitForCallback(state: state)
+        try Task.checkCancellation()
         return (code, verifier)
     }
 
@@ -338,6 +374,9 @@ public final class MCPOAuthBroker {
             "client_id=\(Self.formEncode(client.clientID))",
             "code_verifier=\(Self.formEncode(codeVerifier))",
         ]
+        if let resource = fleetResource {
+            body.append("resource=\(Self.formEncode(resource.absoluteString))")
+        }
         if let secret = client.clientSecret {
             body.append("client_secret=\(Self.formEncode(secret))")
         }
@@ -345,7 +384,7 @@ public final class MCPOAuthBroker {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(body.joined(separator: "&").utf8)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw BrokerError.tokenExchangeFailed(
                 "HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
@@ -392,7 +431,7 @@ public final class MCPOAuthBroker {
         return cs
     }()
 
-    private static func formEncode(_ value: String) -> String {
+    static func formEncode(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: formSafeCharacters) ?? value
     }
 }

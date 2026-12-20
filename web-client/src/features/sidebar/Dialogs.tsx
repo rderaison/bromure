@@ -6,6 +6,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Sheet, Button, TextField } from '../../ui/kit';
 import { SF } from '../../ui/icons';
+import { composing } from '../../ui/keys';
 
 export interface AlertButton { label: string; value: string; destructive?: boolean; default?: boolean }
 interface AlertReq { kind: 'alert'; title: string; message?: string; buttons: AlertButton[]; resolve: (v: string | null) => void }
@@ -74,7 +75,7 @@ export function RoomNameSheet({ title, action, initial = '', onSet, close }: {
         <div className="sb-namesheet-sub">A room groups sessions that work on the same thing. Its own Switchboard keeps track of them — and only them.</div>
       </div>
       <TextField ref={ref} value={name} placeholder="e.g. Payments v2" onChange={e => setName(e.target.value)}
-                 onKeyDown={e => { if (e.key === 'Enter') save(); }} />
+                 onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) save(); }} />
       <div className="sb-namesheet-buttons">
         <span style={{ flex: 1 }} />
         <Button onClick={close}>Cancel</Button>
