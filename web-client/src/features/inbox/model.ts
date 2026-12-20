@@ -560,7 +560,15 @@ export class DecisionInboxModel {
       if (!read || read.signature !== d.readKey) return true;
       return d.kind !== 'turnDone' && now - read.readAt > DecisionInboxModel.rereadAfter;
     });
-    const first = todo[0];
+    // The one read longest ago (unread first): always the first in line came
+    // round again before the last had its turn, and an older put-away
+    // session's next question stayed hidden (Finding: "Fixed polling order
+    // can indefinitely hide follow-up questions in older dismissed sessions").
+    const lastRead = (d: Decision) => {
+      const read = this.details[d.id];
+      return !read || read.signature !== d.readKey ? -Infinity : read.readAt;
+    };
+    const first = todo.reduce<Decision | undefined>((a, d) => (a === undefined || lastRead(d) < lastRead(a) ? d : a), undefined);
     if (!first) return;
     this.prefetching = true;
     void Promise.resolve().then(() => this.load(first.id, true)).finally(() => { this.prefetching = false; });

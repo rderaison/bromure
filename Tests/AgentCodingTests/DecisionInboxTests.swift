@@ -576,6 +576,44 @@ struct DecisionInboxTests {
         #expect(m.needsYou.map(\.preview) == ["And this?"])
     }
 
+    /// Finding: "Fixed polling order can indefinitely hide follow-up
+    /// questions in older dismissed sessions". One read per refresh, always
+    /// the first eligible one (newest put away first): with more sessions
+    /// than reads per reread interval, the first came due again before the
+    /// last had a turn, and an older one's next question never showed.
+    @Test("the finding: twenty put away, the oldest's next question shows by the timer alone")
+    func oldestPutAwayGetsItsTurn() async {
+        let h = FakeHost()
+        let m = model(h)
+        m.rereadInterval = .infinity
+        var ids: [String] = []
+        var sessions: [AgentSession] = []
+        for i in 0..<20 {
+            let s = h.add("q\(i)", .needsYou, ago: Double(100 - i)) { $0.awaitingAnswer = true }
+            h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil), question()]
+            sessions.append(s)
+        }
+        m.refresh()
+        for d in m.needsYou { await m.load(d.id, force: true); ids.append(d.id) }
+        // Put away one by one: the first is the oldest put away.
+        for s in sessions {
+            guard let d = m.needsYou.first(where: { $0.sessionID == s.id }) else { continue }
+            m.dismiss(d.id)
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        #expect(m.needsYou.isEmpty)
+        // Every one is due at every tick: only the order decides.
+        m.rereadInterval = 0
+        h.transcripts[sessions[0].id]![1] = TranscriptItem(id: 9, kind: .question(TranscriptQuestion(
+            question: "And this?", header: "", multiSelect: false,
+            options: [.init(label: "C", description: "")])), timestamp: nil)
+        for _ in 0..<120 where m.needsYou.isEmpty {
+            m.refresh()
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(m.needsYou.map(\.preview) == ["And this?"])
+    }
+
     @Test("put away and nothing new: rereads keep it away")
     func dismissedStaysAway() async {
         let h = FakeHost()
