@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 // `guardedTypeCommand` against a real tmux: a private server (its own socket
 // dir), a "bromure" session whose window 0 shows a picker and window 1 a bare
@@ -16,11 +20,28 @@ struct GuardedTypeTests {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+    /// Linux's Foundation learns that a child ended from a descriptor the
+    /// child inherits: a tmux server it started kept it open, and
+    /// waitUntilExit never returned. Closed there before the command runs.
+    private static func shell(_ command: String) -> (URL, [String]) {
+#if os(Linux)
+        let closing = "for f in /proc/$$/fd/*; do n=${f##*/}; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\"; done 2>/dev/null; "
+        return (URL(fileURLWithPath: "/bin/bash"), ["-c", closing + command])
+#else
+        return (URL(fileURLWithPath: "/bin/sh"), ["-c", command])
+#endif
+    }
+
+    /// The session first: a server with none left exits, where kill-server is
+    /// a SIGTERM to itself -- blocked, on Linux, in what a test thread spawns.
+    private static func stopTmux(_ env: [String: String]) {
+        sh("tmux kill-session -t bromure; tmux kill-server", env: env)
+    }
+
     @discardableResult
     private static func status(_ command: String, env: [String: String]) -> Int32 {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", command]
+        (p.executableURL, p.arguments) = shell(command)
         var e = ProcessInfo.processInfo.environment
         e.removeValue(forKey: "TMUX")
         for (k, v) in env { e[k] = v }
@@ -34,8 +55,7 @@ struct GuardedTypeTests {
 
     private static func sh(_ command: String, env: [String: String]) -> String {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", command]
+        (p.executableURL, p.arguments) = shell(command)
         var e = ProcessInfo.processInfo.environment
         e.removeValue(forKey: "TMUX")
         for (k, v) in env { e[k] = v }
@@ -56,7 +76,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
 
         // Both windows run an "agent" (a process named claude): the typing
         // guard types only into an agent's foreground.
@@ -86,7 +106,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
         // Two "agents" with a picker footer on screen, tagged like two sessions.
         let picker = "printf 'Pick one\\n❯ 1. Yes\\n  2. No\\nEnter to select\\n'; exec -a claude cat"
         Self.sh("tmux new-session -d -s bromure -x 100 -y 20 \"bash -c \\\"\(picker)\\\"\" "
@@ -173,7 +193,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
         // Each window: the dialog's text on screen, then an "agent" (cat
         // under the agent's name) that would echo anything typed.
         func file(_ name: String, _ text: String) -> String {
@@ -254,7 +274,7 @@ struct GuardedTypeTests {
         }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
         // Window 0 is Hermes; window 1 the same input under another agent's name.
         Self.sh("tmux new-session -d -s bromure -x 100 -y 20 \"python3 \(dir.path)/hermes\" "
                 + "&& tmux new-window -t bromure:1 \"python3 \(dir.path)/kimi\"", env: env)
@@ -314,7 +334,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
         let out = dir.appendingPathComponent("out")
         // The "agent": raw mode, no echo, every byte it gets into a file —
         // and, like any TUI, its screen moves when a Return comes in (the
@@ -327,7 +347,7 @@ struct GuardedTypeTests {
         """#.write(to: script, atomically: true, encoding: .utf8)
         let agent = "bash -c 'stty raw -echo; exec -a kimi perl \(script.path) \(out.path)'"
         Self.sh("tmux new-session -d -s bromure -x 120 -y 30 \"\(agent)\"", env: env)
-        Thread.sleep(forTimeInterval: 0.6)
+        try await Task.sleep(for: .seconds(0.6))
 
         let crlf = "first line\r\nsecond line\r\nthird é 😀"
         let mid = String((0..<2_100).map { _ in "abcdefghi\n" }.joined().prefix(20_000))
@@ -335,12 +355,12 @@ struct GuardedTypeTests {
         for text in [crlf, mid, huge] {
             try? Data().write(to: out)
             Self.sh("tmux respawn-pane -k -t bromure:0 \"\(agent)\"", env: env)
-            Thread.sleep(forTimeInterval: 0.5)
+            try await Task.sleep(for: .seconds(0.5))
             let res = await PaneTypeGuard.runType(target: .index(0), text: text) { Self.sh($0, env: env) }
             #expect(res.map(PaneTypeGuard.typed(in:)) == true)
             var got = Data()
             for _ in 0..<50 {
-                Thread.sleep(forTimeInterval: 0.1)
+                try await Task.sleep(for: .seconds(0.1))
                 got = (try? Data(contentsOf: out)) ?? Data()
                 if got.last == 0x0D { break }
             }

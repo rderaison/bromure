@@ -66,6 +66,22 @@ Files whose upload was cut off are deleted at the daemon's start, and after
 
 `/tasks/<id>/...` commands now need POST; another method is answered 405.
 
+### Read-only shared folders
+
+A workspace's shared folder can be marked read-only (`readOnlyFolderPaths` in
+its document, the settings of a client that offers it). virtiofsd then serves
+it with `--readonly`: nothing in the guest, root included, can write it.
+Turning it on or off needs a cold boot, like adding a folder, and is refused
+while the workspace is suspended. `Repo` and `repo` are two folders, each with
+its own setting; an entry whose folder can't be found still marks one spelled
+like it.
+
+A suspended VM resumes only with the folders and settings it was saved with.
+If the daemon can't tell whether they still match (a state saved by a
+pre-release build, beside a folder really named "NAME (read-only)"), it keeps
+the state and refuses the start; `bromure-ac vm start NAME
+--discard-saved-state` boots fresh without it.
+
 ### Workspaces a power cut took down are offered back
 
 Workspaces that were running when the server went down without stopping them

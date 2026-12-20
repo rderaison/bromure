@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding: "Failed session handoffs are recorded as sent" (the Switchboard
 /// half: the finding → session half is a board task on main already). The
@@ -36,7 +40,7 @@ struct SwitchboardSendOutcomeTests {
     }
 
     private func src(_ path: String) throws -> String {
-        try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        try String(contentsOf: URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(path), encoding: .utf8)
     }
 

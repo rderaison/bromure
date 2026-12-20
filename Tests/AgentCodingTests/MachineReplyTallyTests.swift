@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Board task "Two bugs with the inbox": an agent on a Sidecar that had just
 /// finished its turn never showed in the inbox's For you. A session is

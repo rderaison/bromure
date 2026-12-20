@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// An agent that deletes a task's branch once it's merged -- before the
 /// board looked -- left nothing to verify: the card stayed in Review

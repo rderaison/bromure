@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding (CWE-918): "Guest URL gate permits private-network browser
 /// requests through DNS names and redirects". The gate read only the URL's
@@ -12,7 +16,7 @@ import Testing
 @Suite("Guest URLs: sign-in pages open, other pages ask, local ones never")
 struct GuestURLDispositionTests {
     private static func src(_ p: String) throws -> String {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
     }
 
@@ -124,8 +128,10 @@ struct GuestURLDispositionTests {
         #expect(GuestURLGate.shownInAsk(host) == host)
         #expect(GuestURLGate.shownInAsk("https://e.com/short") == "https://e.com/short")
         #expect(GuestURLGate.shownInAsk("https://e.com?" + String(repeating: "q", count: 500)) == "https://e.com?" + String(repeating: "q", count: 399) + "…")
+#if !os(Linux)   // the Mac's alert
         let alert = ACAppDelegate.guestURLOpenAlert(URL(string: host + "/x")!, workspace: "W")
         #expect(alert.informativeText.contains(host + "/x"))
+#endif
     }
 
     @Test("a page that isn't a web page never opens, even on a public host")

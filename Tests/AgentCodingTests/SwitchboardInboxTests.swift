@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding: the Switchboard wrote what it hands a session (a finding's brief,
 /// a long message) to /home/ubuntu/.bromure/inbox on the session's machine.
@@ -64,7 +68,7 @@ struct SwitchboardInboxTests {
         #expect(try String(contentsOfFile: base + "/" + a + "/message.md", encoding: .utf8) == "for session one\nstep 1")
         #expect(try String(contentsOfFile: base + "/" + b + "/message.md", encoding: .utf8) == "for session two\nstep 2")
         // The send names its file through this, not the clock.
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let src = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/Switchboard.swift"), encoding: .utf8)
         #expect(src.contains("writeToInbox(s, folder: Self.messageFolder(via),"))
         #expect(!src.contains("\\(via.folder)-\\(Int(Date().timeIntervalSince1970))"))

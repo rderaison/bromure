@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 // The branch an agent's task branch is merged back into: where the work
 // forked from, not whatever the repository folder has checked out.

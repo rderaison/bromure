@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding (CWE-670): "Native-machine session cards time idle from creation,
 /// not the last turn". Cards count from `activeAt`, which only `noteReply`
@@ -10,7 +14,7 @@ import Testing
 @MainActor
 struct HostSessionActivityTests {
     private static func src(_ p: String) throws -> String {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8)
     }
 

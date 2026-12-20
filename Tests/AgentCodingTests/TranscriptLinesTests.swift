@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// SessionTranscriptCache.lines scans the raw buffer (a fat client froze
 /// for seconds splitting a long transcript through Data's accessors on the

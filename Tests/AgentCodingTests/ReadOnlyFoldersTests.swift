@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// A shared Mac folder can be mounted read-only: its virtiofs share is
 /// read-only in the hypervisor, so nothing in the VM -- root, a remount --
@@ -8,7 +12,7 @@ import Testing
 @Suite("Read-only shared folders")
 struct ReadOnlyFoldersTests {
     private static func src(_ path: String) throws -> String {
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: top.appendingPathComponent(path), encoding: .utf8)
     }
 
@@ -126,6 +130,10 @@ struct ReadOnlyFoldersTests {
         let tmp = fm.temporaryDirectory.appendingPathComponent("ro-case-\(UUID().uuidString)")
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmp) }
+#if os(Linux)
+        // The temporary folder's volume tells case apart already.
+        let mount = tmp.path
+#else
         // A small case-sensitive APFS volume of our own.
         let image = tmp.appendingPathComponent("cs.sparseimage").path
         let mount = tmp.appendingPathComponent("mnt").path
@@ -143,6 +151,7 @@ struct ReadOnlyFoldersTests {
                               "-type", "SPARSE", image]) == 0)
         try #require(hdiutil(["attach", "-nobrowse", "-noverify", "-mountpoint", mount, image]) == 0)
         defer { _ = hdiutil(["detach", "-force", mount]) }
+#endif
 
         let upper = mount + "/Repo", lower = mount + "/repo"
         try fm.createDirectory(atPath: upper, withIntermediateDirectories: false)
@@ -193,7 +202,9 @@ struct ReadOnlyFoldersTests {
         #expect(a.folderShareSignature == b.folderShareSignature)
         b.readOnlyFolderPaths = ["/y"]
         #expect(a.folderShareSignature != b.folderShareSignature)
+#if !os(Linux)   // the fat client's
         #expect(RemoteHostController.restartRequiringChanges(from: a, to: b))
+#endif
         // A stale entry for a folder no longer shared changes nothing.
         var c = a
         c.readOnlyFolderPaths = ["/gone"]
