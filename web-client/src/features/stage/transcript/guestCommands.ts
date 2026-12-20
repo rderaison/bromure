@@ -966,9 +966,11 @@ export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
     const isDigit = /^\p{N}$/u.test(k);
     if (!isDigit && !named.includes(k)) continue;
     const send = "tmux send-keys -t \"$_bt\" " + (isDigit ? '-l ' : '') + k;
+    // Every key that's sent must go in: one tmux refuses fails the answer
+    // (Finding: "Inbox reports a submitted answer when the final Enter fails").
     steps.push(isDigit
-      ? "{ _bg || exit 1; " + PICKER_VISIBLE_IN_TARGET + " && " + send + " && _dg=1; true; }"
-      : "{ _bg || exit 1; " + send + "; }");
+      ? "{ _bg || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + send + " || exit 1; _dg=1; fi; }"
+      : "{ _bg || exit 1; " + send + " || exit 1; }");
   }
   if (steps.length === 0) return '';
   // A late digit after an instant commit is let go; an answer none of whose
