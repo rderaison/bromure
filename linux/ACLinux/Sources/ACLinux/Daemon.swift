@@ -1530,8 +1530,16 @@ public actor Daemon {
     /// from the previous build without checking changed folders").
     // @port-skip linux-only: see writeSnapshotShares
     static func readSnapshotShares(dir: String) -> SavedShares? {
-        guard let data = FileManager.default.contents(atPath: dir + "/shares.json") else { return nil }
         let unreadable = SavedShares(shares: [], legacy: false, unreadable: true)
+        // Only a record that isn't there is "taken before folders were
+        // recorded"; one there that can't be read (permissions, an I/O
+        // error, not a file) is unreadable, not absent (Finding: "Linux
+        // snapshot resume still skips folder comparison on shares.json read
+        // errors").
+        let path = dir + "/shares.json"
+        var st = stat()
+        if lstat(path, &st) != 0, errno == ENOENT { return nil }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return unreadable }
         guard let json = try? JSONSerialization.jsonObject(with: data) else { return unreadable }
         func marked(_ list: [String]) -> [ShareSlot] {
             list.map { $0.hasPrefix("ro:") ? ShareSlot(path: String($0.dropFirst(3)), readOnly: true) : ShareSlot(path: $0) }

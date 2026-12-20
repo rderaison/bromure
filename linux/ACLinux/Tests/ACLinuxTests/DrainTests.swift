@@ -237,6 +237,36 @@ struct LookupTests {
         #expect(Daemon.readSnapshotShares(dir: dir) == nil)
     }
 
+    /// The finding: a shares.json that's there but can't be read (an I/O
+    /// error, its permissions) was taken for no record, and the snapshot
+    /// resumed without the folders being compared. It's unreadable: kept.
+    @Test func aRecordThatCantBeReadIsNotAMissingOne() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = dir + "/shares.json", now = [Daemon.ShareSlot(path: "/srv/b")]
+        func refused(_ what: String) {
+            let r = Daemon.readSnapshotShares(dir: dir)
+            #expect(r?.unreadable == true, "\(what)")
+            #expect(Daemon.snapshotSharesDrift(saved: r, now: now)?.keep == true, "\(what)")
+        }
+        // A read that fails (EISDIR): an I/O error, not malformed JSON.
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+        refused("not a file")
+        try FileManager.default.removeItem(atPath: path)
+        // A link to nothing: something is there, its target is gone.
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: dir + "/elsewhere")
+        refused("dangling link")
+        try FileManager.default.removeItem(atPath: path)
+        // Permissions taken away (root reads it anyway).
+        try Daemon.writeSnapshotShares([Daemon.ShareSlot(path: "/srv/a")], dir: dir)
+        chmod(path, 0)
+        if geteuid() != 0 { refused("mode 000") }
+        chmod(path, 0o600)
+        #expect(Daemon.readSnapshotShares(dir: dir)?.unreadable == false, "readable again")
+        // Absent: still let through.
+        try FileManager.default.removeItem(atPath: path)
+        #expect(Daemon.readSnapshotShares(dir: dir) == nil)
+    }
+
     /// Older builds' bare lists still resume with the same folders: plain
     /// paths writable, "ro:" read-only (5d1dec6d0). 9fb85a7a2's
     /// "<path> (read-only)" can't be told from a writable folder of that
