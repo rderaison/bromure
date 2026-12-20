@@ -2135,11 +2135,21 @@ enum AgentSessionLocator {
             + "else pe=1; fi; fi; "
     }
 
-    nonisolated static func pinnedTranscriptBlock(window: String, into varName: String) -> String {
-        "pp=\"$HOME/.bromure/transcript-\(window).path\"; \(varName)=\"\"; "
-            + "if [ -f \"$pp\" ]; then \(varName)=$(sed -n 1p \"$pp\" 2>/dev/null); "
-            + "pk=$(sed -n 2p \"$pp\" 2>/dev/null); "
-            + "if [ -z \"$pk\" ] || [ \"$pk\" != \"$(tmux display-message -p -t bromure:\(window) '#{pane_id}' 2>/dev/null) "
+    ///
+    /// Both lines are read through one open of the file: agent-status.sh
+    /// replaces it whole (`mv`), and two reads could take the path from the
+    /// old record and the pane from the new one -- a reused index's
+    /// previous transcript, passed as this tab's (Finding: "Stop probe can
+    /// pair a previous tab's transcript with the current pane's identity").
+    /// `pane` is the pane the record must name: by default the window's
+    /// own; a caller that found the window some other way (by its branch)
+    /// passes the pane it found with it.
+    nonisolated static func pinnedTranscriptBlock(window: String, into varName: String,
+                                                  pane: String? = nil) -> String {
+        let pane = pane ?? "$(tmux display-message -p -t bromure:\(window) '#{pane_id}' 2>/dev/null)"
+        return "pp=\"$HOME/.bromure/transcript-\(window).path\"; \(varName)=\"\"; pk=\"\"; "
+            + "if [ -f \"$pp\" ]; then { IFS= read -r \(varName); IFS= read -r pk; } < \"$pp\" 2>/dev/null; "
+            + "if [ -z \"$\(varName)\" ] || [ -z \"$pk\" ] || [ \"$pk\" != \"\(pane) "
             + "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)\" ]; then \(varName)=\"\"; fi; fi; "
     }
 
