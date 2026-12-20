@@ -29,7 +29,7 @@ struct ModLink {
 
     @MainActor func save() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = id + ".webloc"
+        panel.nameFieldStringValue = id + ".inetloc"
         panel.title = "Save dashboard shortcut"
         guard panel.runModal() == .OK, let dest = panel.url else { return }
         do {
@@ -125,7 +125,7 @@ private struct ModDashboard: View {
             Spacer()
             if source != .published {
                 if let lastRead {
-                    Text(lastRead.formatted(date: .omitted, time: .standard)).monospacedDigit().foregroundStyle(.secondary)
+                    Text("Read \(lastRead.formatted(date: .omitted, time: .standard))").monospacedDigit().foregroundStyle(.secondary)
                 }
                 Picker("Interval", selection: $seconds) {
                     ForEach([2, 5, 15, 30, 60], id: \.self) { Text("\($0)s").tag($0) }
@@ -158,7 +158,7 @@ private struct ModDashboard: View {
             } else if model.dialogOpen {
                 Text("The agent needs your attention in chat.").padding()
             }
-            if source == .file {
+            if source == .file && (feed == nil || problem != nil) {
                 HStack {
                     Text(verbatim: path).font(.caption.monospaced()).textSelection(.enabled)
                     Button("Draft setup request") {
@@ -176,7 +176,7 @@ private struct ModDashboard: View {
             BeautifiedSessionView(model: model, parts: .composer, delegations: false)
                 .disabled(!connected)
         }
-        .frame(minWidth: 540, minHeight: 440)
+        .frame(minWidth: 720, minHeight: 440)
         .environment(\.displayFileReader, model.displayFileReader)
         .environment(\.modDraft, { text in
             model.composerText += (model.composerText.isEmpty ? "" : "\n\n") + text
