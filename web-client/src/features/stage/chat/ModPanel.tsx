@@ -94,7 +94,8 @@ function ModLinks({id,popout=false}:{id:string;popout?:boolean}) {
   </>;
 }
 
-export function ModDashboard({id,items,loading,working,earlier}: {
+export function ModDashboard({id,items,loading,working,earlier,chatToggle}: {
+  chatToggle?: React.ReactNode;
   id:string;items:TranscriptItem[];loading:boolean;working:boolean;earlier?:()=>void;
 }) {
   const session = useContext(ModSession);
@@ -148,6 +149,7 @@ export function ModDashboard({id,items,loading,working,earlier}: {
       {seconds>0 && reader && !feed && !issue && <Spinner size={14}/>}
       {issue && <button className="btn small" onClick={()=>setSetup(!setup)}>{feed?'Check feed…':'Set up refresh…'}</button>}
       <small>{status}</small>
+      {chatToggle}
       <button className="btn small" onClick={()=>{
         if(electron) electron.windowControl('fullscreen');
         else if(document.fullscreenElement) void document.exitFullscreen();
