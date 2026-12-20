@@ -26,7 +26,8 @@ export interface ElectronAPI extends ElectronNetBridge {
   http: HttpFn;
   openExternal(url: string): void;
   onDeepLink(cb: (url: string) => void): void;
-  windowControl(action: 'close' | 'minimize' | 'maximize'): void;
+  openMod(hash: string): void;
+  windowControl(action: 'fullscreen' | 'close' | 'minimize' | 'maximize'): void;
   onWindowState(cb: (s: { maximized: boolean; focused: boolean }) => void): void;
   saveFile(name: string, data: Uint8Array): Promise<boolean>;
   /** A save written chunk by chunk (electron/saveStreams.ts); open → null

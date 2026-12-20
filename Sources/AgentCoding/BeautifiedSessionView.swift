@@ -1431,7 +1431,24 @@ final class BeautifiedSessionModel: ObservableObject {
     /// Begin polling the live transcript: brisk while the agent is working
     /// (its turn streams into the file as it goes, and a lagging chat is
     /// what the user notices), relaxed once it's idle.
+    // A detached dashboard shares the session-bound provider and queue.
+    private var dashboards = 0
+    private var chatMounted = false
+
+    func retainDashboard() { dashboards += 1 }
+    func releaseDashboard() {
+        dashboards -= 1
+        if !chatMounted && dashboards == 0 { stop() }
+    }
+
+    func dashboardConnected(_ session: UUID) -> Bool {
+        currentSession?()?.id == session && provider.activeTabIndex() != nil
+    }
+
+    var canSaveLocalMod: Bool { provider is LocalTranscriptProvider }
+
     func start() {
+        chatMounted = true
         guard pollTask == nil else { return }
         attachQueue()
         // Shown again (a room, a click back): start from what was downloaded
@@ -1532,6 +1549,8 @@ final class BeautifiedSessionModel: ObservableObject {
     }
 
     func stop() {
+        chatMounted = false
+        guard dashboards == 0 else { return }
         pollTask?.cancel()
         pollTask = nil
         // Off screen: the store keeps delivering what this chat held.
@@ -3527,7 +3546,8 @@ struct BeautifiedSessionView: View {
                 Divider().opacity(0.5)
             }
             if parts != .composer {
-                ModShelf(items: model.items, scope: model.queueKey).id(model.queueKey)
+                ModShelf(items: model.items, scope: model.queueKey,
+                         availableHeight: chatHeight, model: model).id(model.queueKey)
                     .environment(\.displayFileReader, model.displayFileReader)
                 transcriptParts
                     .environment(\.changesSessionID, model.currentSession?()?.id)

@@ -5,6 +5,8 @@
 
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { MenuHost } from '../ui/kit';
+import {modRoute} from './modLink';
+import {peerTargetID} from '../features/connect/peers';
 import { HostWindow } from './HostWindow';
 import { ConnectScreen } from '../features/connect/ConnectScreen';
 import { TrustPrompts } from '../features/connect/TrustPrompts';
@@ -86,9 +88,11 @@ export function App() {
     })().catch(e => console.error('dev connect', e));
   }, [hostID]);
 
+  const dashboard = modRoute(route);
+  const match = host && host.target.id === (peerID ? peerTargetID(peerID) : hostID);
   return (
     <MenuHost>
-      {host ? <HostWindow key={host.target.id} host={host} /> : <ConnectScreen />}
+      {match ? <HostWindow key={host.target.id} host={host} dashboard={dashboard} /> : <ConnectScreen />}
       <TrustPrompts />
       {shotFixtureName() && <RemoteShots name={shotFixtureName()!} />}
     </MenuHost>

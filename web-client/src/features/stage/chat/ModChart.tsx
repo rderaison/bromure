@@ -7,7 +7,7 @@ const axis = new Intl.NumberFormat(undefined,{notation:'compact',maximumSignific
 
 export function ModChart({plot}: {plot:Plot}) {
   const [cursor,setCursor] = useState<number>();
-  const n = plot.labels.length, active = cursor ?? n-1;
+  const n = plot.labels.length, active = Math.min(cursor ?? n-1,n-1);
   const values = plot.series.flatMap(s=>s.values);
   const zero = plot.kind === 'bar' || plot.kind === 'area';
   let min = Math.min(...values), max = Math.max(...values);

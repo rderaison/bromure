@@ -178,8 +178,35 @@ session and shows it when that panel is in the latest 24 distinct Mods in the
 loaded history. Load older messages if necessary.
 
 Actions preview a prompt you can add to your draft, edit and send yourself.
-In read-only views you can copy the prompt. A Mod only changes when the agent
-publishes a new version. It cannot poll services or execute scripts.
+In read-only views you can copy the prompt. The transcript preserves the version the agent published.
+
+### Dashboard windows and shortcuts
+
+On Mac, Windows, Linux and the web, pin a Mod and choose **Expand** or
+**Pop out**. The separate window has a full-screen control and an input
+for the original session. Its **Save shortcut** button on desktop creates a
+Finder web location, Windows Internet shortcut or Linux desktop link. Linux
+may require marking the shortcut trusted. In Electron, **Copy link** gives
+you a `bromure-client://mod/…` URL for a saved host or peer. A shortcut needs
+Bromure, the original connection and a session with the Mod in recent chat
+history. On Mac use a local VM chat. Resume a paused session first.
+
+### Auto-refresh without recurring agent turns
+
+In a dashboard window, turn on **Auto-refresh**. The window displays a
+session-specific path in the workspace. **Draft setup request** prepares
+a message for the agent to create a temporary data producer. Review it
+before sending. You can also use an existing program in the workspace.
+
+Have the program write a complete `show_mod` JSON object like the example
+below, with the original ID, to a temporary file and atomically rename it
+to the displayed path. Include a measurement time in the note. Keep it
+under 64 KiB. The dashboard reads rows, charts and the note from that file.
+The title, media, downloads and actions stay as published. Invalid updates
+leave the last valid data visible. The read time only indicates when the
+file was read. Closing the dashboard or turning off refresh stops reads.
+The producer has its own lifetime. Set an expiry when starting it.
+
 
 ### Charts, media and downloads
 

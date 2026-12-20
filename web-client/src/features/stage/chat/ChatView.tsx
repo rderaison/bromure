@@ -1,5 +1,5 @@
 import {ModReader} from './ModAssets';
-import {ModSession, ModShelf} from './ModPanel';
+import {ModSession, ModShelf, ModDashboard} from './ModPanel';
 // BeautifiedSessionView (the live chat) and SessionRestView (a paused /
 // archived session's read-back + "your next message picks it up"), with the
 // ChatComposer, the "/" command palette and "@" mentions, file drops/paste,
@@ -505,8 +505,8 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
 
 /** The live chat (BeautifiedSessionView) or a read-back with the rest
  *  footer (SessionRestView): same rows, same composer. */
-export function ChatView({ session, accent, mode, parts = 'all', placeholder, restStatus }: {
-  session: AgentSession; accent: string; mode: 'live' | 'fixture' | 'rest'; parts?: 'all' | 'transcript' | 'composer'; placeholder?: string;
+export function ChatView({ dashboard, session, accent, mode, parts = 'all', placeholder, restStatus }: {
+  dashboard?: string; session: AgentSession; accent: string; mode: 'live' | 'fixture' | 'rest'; parts?: 'all' | 'transcript' | 'composer'; placeholder?: string;
   /** Rest mode: a session on its way back (launching, or live with no tab yet) says so instead of "Paused". */
   restStatus?: string | null;
 }) {
@@ -579,6 +579,15 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
     <ComposerArea model={model} session={session} accent={accent} mode={composerMode} placeholder={placeholder} restStatus={restStatus}
                   onRestSend={t => sessionCommand(host, session.id, 'resume', { message: t })} onSent={() => setWhileAway(null)} />
   );
+  if (dashboard) return <div className="chat">
+    <ModSession.Provider value={session.id}>
+      <ModReader.Provider value={mode === 'live' ? readAsset : null}>
+        <ModDashboard id={dashboard} items={snap.items} loading={snap.loading} working={snap.working}
+          earlier={snap.canLoadEarlier ? ()=>model.loadEarlier() : undefined}/>
+      </ModReader.Provider>
+    </ModSession.Provider>
+    {composer}
+  </div>;
   if (parts === 'composer') return <div className="chat chat-composer-only">{composer}</div>;
   return (
     <div className={cx('chat', dropping && 'dropping')} ref={chatMonoTrack}

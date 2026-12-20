@@ -6,7 +6,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { RemoteHost } from '../core/remote/host';
 import { HostCtxProvider, useHostCtx, usePersisted } from './hostContext';
 import { WindowHost } from './windows';
-import { useHost } from './store';
+import type { ModRoute } from './modLink';
+import { SessionChat } from '../features/chat/SessionChat';
+import { useHost, useRemote } from './store';
 import { Toolbar } from '../features/toolbar/Toolbar';
 import { Sidebar } from '../features/sidebar/Sidebar';
 import { Stage } from '../features/stage/Stage';
@@ -24,12 +26,12 @@ import { FilePane, MachinesEventBridge } from '../features/machines';
 import { GuestLinksHost } from '../features/guestlinks/GuestLinks';
 import './hostWindow.css';
 
-export function HostWindow({ host }: { host: RemoteHost }) {
+export function HostWindow({ host, dashboard }: { host: RemoteHost; dashboard?: ModRoute | null }) {
   useHost(host);
   return (
     <HostCtxProvider host={host}>
       <WindowHost>
-        <HostWindowBody />
+        {dashboard ? <DashboardHost key={dashboard.session+':'+dashboard.id} route={dashboard}/> : <HostWindowBody />}
       </WindowHost>
     </HostCtxProvider>
   );
@@ -78,4 +80,22 @@ function HostWindowBody() {
       {(host.status === 'reconnecting' || host.status === 'connecting' || host.status === 'failed') && <ReconnectingVeil />}
     </div>
   );
+}
+
+function DashboardHost({route}: {route:ModRoute}) {
+  const {host} = useHostCtx();
+  const available = useRemote(host,s => !!s.agentSessions?.some(a=>a.id===route.session));
+  return <div className="hw">
+    <Toolbar/>
+    <div className="hw-main">
+      <main className="hw-stage">
+        <ErrorBoundary name="dashboard">
+          {available ? <SessionChat sessionID={route.session} dashboard={route.id}/>
+            : <div style={{margin:'auto'}}>{available === undefined ? 'Connecting…' : 'Session unavailable.'}
+              <a href={route.base}> Open workspace</a></div>}
+        </ErrorBoundary>
+      </main>
+    </div>
+    {['connecting','reconnecting','failed'].includes(host.status) && <ReconnectingVeil/>}
+  </div>;
 }

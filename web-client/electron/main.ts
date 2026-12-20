@@ -3,6 +3,7 @@
 // CORS, the `bromure-client://` deep link (enrollment), file saves, window controls.
 // The renderer is the exact same bundle the hosted app serves.
 
+import {dashboardHash,modRoute} from '../src/app/modLink';
 import { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, net as enet, protocol, session } from 'electron';
 import net from 'node:net';
 import path from 'node:path';
@@ -397,10 +398,14 @@ ipcMain.handle('http', async (_e, url: string, init: { method: string; headers: 
   return { status: r.status, json };
 });
 
+ipcMain.on('open-mod', (_e, hash: unknown) => {
+  if (typeof hash === 'string' && modRoute(hash)) createWindow(hash);
+});
 ipcMain.on('open-external', (_e, url: string) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); });
 ipcMain.on('win', (e, action: string) => {
   const w = BrowserWindow.fromWebContents(e.sender); if (!w) return;
-  if (action === 'close') w.close(); else if (action === 'minimize') w.minimize();
+  if (action === 'fullscreen') w.setFullScreen(!w.isFullScreen());
+  else if (action === 'close') w.close(); else if (action === 'minimize') w.minimize();
   else if (action === 'maximize') w.isMaximized() ? w.unmaximize() : w.maximize();
 });
 ipcMain.on('set-title', (e, t: string) => BrowserWindow.fromWebContents(e.sender)?.setTitle(t));
@@ -415,6 +420,8 @@ ipcMain.handle('deeplink:pending', () => { const d = pendingDeepLink; pendingDee
 
 function handleDeepLink(url: string) {
   if (!url.startsWith(SCHEME + '://')) return;
+  const hash = dashboardHash(url);
+  if (hash && app.isReady()) { createWindow(hash); return; }
   if (mainWindow) { mainWindow.webContents.send('deeplink', url); if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); }
   else pendingDeepLink = url;
 }
@@ -505,7 +512,9 @@ app.whenReady().then(() => {
   });
   const argLink = process.argv.find(a => a.startsWith(SCHEME + '://'));
   if (argLink) pendingDeepLink = argLink;
-  mainWindow = createWindow(process.env.BROMURE_HASH || '');
+  const initialMod = dashboardHash(pendingDeepLink ?? '');
+  if (initialMod) pendingDeepLink = null;
+  mainWindow = createWindow(initialMod ?? process.env.BROMURE_HASH ?? '');
   mainWindow.on('closed', () => { mainWindow = null; stopBrowser(); });
   // What the update that started this run downloaded (electron/updater.ts);
   // not at once: its installer is still finishing, and holds its file.
