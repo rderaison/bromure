@@ -531,7 +531,7 @@ struct AgentMod: Decodable, Equatable, Identifiable {
     static func parse(_ name: String, _ detail: String) -> Self? {
         guard name.lowercased().hasSuffix("show_mod"),
               ["show_mod", "display__show_mod", "display.show_mod", "mcp__display__show_mod",
-               "mcp.display.show_mod"].contains(name.lowercased()),
+               "mcp__display_show_mod", "mcp.display.show_mod"].contains(name.lowercased()),
               detail.utf8.count <= 65536,
               let mod = try? JSONDecoder().decode(Self.self, from: Data(detail.utf8)),
               !mod.id.isEmpty, mod.id.utf8.count <= 48,
