@@ -1367,6 +1367,19 @@ struct SessionRestView: View {
         loading ? .unavailable : partial ? .earlierMissing : .stands
     }
 
+    /// Whether a whole read's rows (nil: nothing new merged into the copy)
+    /// replace what's on screen; else it missed (`wholeReadMiss`). Over the
+    /// last page: the whole conversation, even when it folds into fewer
+    /// rows than the page parsed into (a turn's chunks). Nothing new is a
+    /// miss too: behind a last page it still lacks the earlier messages --
+    /// a retry that read the same unreadable bytes again left the page
+    /// with neither the note nor its retry (Finding: "Retry hides the
+    /// missing-history warning when an unreadable full response repeats").
+    nonisolated static func wholeReadReplaces(_ items: [TranscriptItem]?, shown: Int, partial: Bool) -> Bool {
+        guard let items, !items.isEmpty else { return false }
+        return items.count >= shown || partial
+    }
+
     init(store: AgentSessionStore, model: SessionListModel, sessionID: UUID, accent: Color,
          actions: SessionStageActions, fetchTranscript: @escaping (AgentSession) async -> String?,
          cachedTranscript: @escaping (AgentSession) -> Data?, fetchWhenAsleep: Bool = false,
@@ -1636,7 +1649,8 @@ struct SessionRestView: View {
                 GuestSharePaths.rewrite(AgentTranscript.parse(cached, agent: agent), names: names)
             }.value
             if !items.isEmpty {
-                load = .loaded(items)
+                // The whole local copy: no longer only a last page.
+                load = .loaded(items); partial = false
                 StageTranscriptMemo.put(id, items)
             } else if case .loading = load {
                 load = .unavailable
@@ -1681,11 +1695,9 @@ struct SessionRestView: View {
             }
             return GuestSharePaths.rewrite(AgentTranscript.parse(data, agent: agent), names: names)
         }.value
-        // Nothing new in the live read: the copy on screen stands.
-        guard let items = parsed else { return }
-        // Over the last page: the whole conversation, even when it folds
-        // into fewer rows than the page parsed into (a turn's chunks).
-        if !items.isEmpty, items.count >= loadedCount || partial {
+        // Nothing new, or nothing readable: a whole copy on screen stands
+        // (`wholeMissed`), a last page gets its note.
+        if let items = parsed, Self.wholeReadReplaces(items, shown: loadedCount, partial: partial) {
             load = .loaded(items)
             partial = false
             StageTranscriptMemo.put(id, items)
