@@ -166,13 +166,17 @@ Branch sessions, merging, the merge-request banner, the review window and the Br
 
 ## Turn checkpoints
 
-On the Mac host, choose **Workspaces → Turn Checkpoints…** and select a
-session at the root of a local VM Git checkout. AC wakes the VM if needed.
+On the Mac host, right-click a local VM session or open its **…** menu
+and choose **Turn Checkpoints…**. You can also choose **Workspaces →
+Turn Checkpoints…** to search by session, workspace or folder. Choose a
+session at the root of a Git checkout. AC wakes the VM if needed.
 After the workspace boots with this build, agents that emit UserPromptSubmit
 and Stop events through the AC status hook can save before and after turns.
 Use **Save now** for manual milestones or agents without those events.
 
-Select a point to preview the edits needed to get back to it. Large previews
+The timeline opens on the latest checkpoint. Select another point to see
+the edits a restore would make. Green lines are additions and red lines
+are removals. Large previews
 are truncated. **Open as new branch** creates an independent worktree at the
 snapshot commit and opens a new agent there. **Restore files** applies the
 file changes in place. It checks the preview against current files and saves

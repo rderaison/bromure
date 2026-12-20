@@ -350,6 +350,7 @@ struct SessionStageActions {
     /// Archived fold. Still readable; resuming brings it back.
     var archive: (UUID) -> Void = { _ in }
     var unarchive: (UUID) -> Void = { _ in }
+    var turnHistory: ((UUID) -> (() -> Void)?)? = nil
     /// Delete the session: ends the agent (asking first when it's running),
     /// drops the record and its transcript copy. The folder on the machine
     /// stays.
@@ -869,6 +870,9 @@ struct SessionHeaderView: View {
                             }
                             if s.windowIndex != nil {
                                 Button(NSLocalizedString("End session", comment: "session menu")) { actions.close(s.id) }
+                            }
+                            if !s.isSwitchboard, let history = actions.turnHistory?(s.id) {
+                                Button("Turn Checkpoints…", systemImage: "clock.arrow.circlepath", action: history)
                             }
                             if SessionHome.hasFolder(s) {
                                 Divider()

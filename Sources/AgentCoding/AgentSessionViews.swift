@@ -739,6 +739,9 @@ struct SessionSectionsView: View {
                     }
                 }
                 Divider()
+                if !s.isSwitchboard, let history = actions.turnHistory?(s.id) {
+                    Button("Turn Checkpoints…", systemImage: "clock.arrow.circlepath", action: history)
+                }
                 Button(NSLocalizedString("Nickname…", comment: "session menu")) { nicknameFor = s }
                 if SessionHome.hasFolder(s) {
                     Button(NSLocalizedString("New Branch…", comment: "session menu")) { worktreeFor = s }
