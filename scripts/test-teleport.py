@@ -43,8 +43,13 @@ class Transfer(unittest.TestCase):
         (self.source / ".env").write_text("local")
         self.git("remote", "add", "origin", "local")
         before = self.git("status", "--porcelain")
+        objects = self.git("count-objects", "-v")
+        index = self.source / ".git/index"
+        original = index.read_bytes()
         size, digest = self.invoke("export", self.source).split()
         self.assertEqual(int(size), self.package.stat().st_size)
+        self.assertEqual(self.git("count-objects", "-v"), objects)
+        self.assertEqual(index.read_bytes(), original)
         dest = self.home / self.invoke("install", digest)
         self.assertFalse((dest / ".env").exists())
         self.assertEqual(self.git("remote", at=dest), b"")

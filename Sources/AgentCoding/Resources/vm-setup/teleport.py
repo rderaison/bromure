@@ -1,5 +1,6 @@
 """Run inside each VM. Transfer one Git branch and its two layers of edits."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -15,6 +16,10 @@ def git(*args, index=None):
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
     if index:
         env["GIT_INDEX_FILE"] = str(index)
+        env["GIT_OBJECT_DIRECTORY"] = str(index.parent / "objects")
+        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = json.dumps(
+            git("rev-parse", "--path-format=absolute", "--git-path", "objects").decode().rstrip("\n"),
+            ensure_ascii=False)
     return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null", *args], env=env)
 
 
@@ -47,15 +52,25 @@ def export(folder, package):
     require(not git("ls-files", "-u"), "Resolve conflicts first.")
     require(not any(x.startswith(b"160000 ") for x in git("ls-files", "-s", "-z").split(b"\0")),
             "Submodules are not supported.")
-    index = git("write-tree").strip().decode()
+    staged_files = git("ls-files", "--stage", "-z")
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp) / "index"
         bundle = Path(tmp) / "branch.bundle"
+        # Never put uncommitted content in the source object database.
+        # Read its objects as alternates and write into disposable storage.
+        (Path(tmp) / "objects").mkdir()
+        original = Path(git("rev-parse", "--git-path", "index").decode().rstrip("\n"))
+        if original.exists():
+            shutil.copyfile(original, scratch)
+        else:
+            git("read-tree", "--empty", index=scratch)
+        index = git("write-tree", index=scratch).strip().decode()
+        scratch.unlink()  # discard cached file timestamps before reading edits
         git("read-tree", index, index=scratch)
         git("add", "-A", "--", ".", index=scratch)
         diff = ("diff", "--no-ext-diff", "--no-textconv", "--binary", "--no-renames")
         if head:
-            staged = git(*diff, head, index)
+            staged = git(*diff, head, index, index=scratch)
         else:
             staged = git(*diff, "--cached")
         edits = git(*diff, "--cached", index, index=scratch)
@@ -65,7 +80,7 @@ def export(folder, package):
             bundle.touch()
         require(bundle.stat().st_size + len(staged) + len(edits) < LIMIT, "Transfer exceeds 128 MiB.")
         require(current_head() == head and git("symbolic-ref", "HEAD").strip().decode() == ref
-                and git("write-tree").strip().decode() == index, "Branch or index changed. Retry when idle.")
+                and git("ls-files", "--stage", "-z") == staged_files, "Branch or index changed. Retry when idle.")
         with zipfile.ZipFile(package, "x") as z:
             z.write(bundle, "branch.bundle")
             z.writestr("staged", staged)

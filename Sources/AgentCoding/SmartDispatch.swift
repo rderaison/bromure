@@ -214,44 +214,81 @@ extension ACAppDelegate {
             }
         }
         try check()
-        guard let url = acResourceBundle.url(forResource: "vm-setup/teleport", withExtension: "py"),
-              await agentSessionEngine.ensureUp(s.profileID), await agentSessionEngine.ensureUp(target)
-        else { throw failure("Could not prepare the workspaces or transfer helper.") }
+        guard await agentSessionEngine.ensureUp(s.profileID), await agentSessionEngine.ensureUp(target)
+        else { throw failure("Could not prepare the workspaces.") }
+        let relay = TeleportRelay { id, command, timeout in
+            try await self.guestExec(profileID: id, command: command, timeout: timeout)
+        }
+        return try await relay.transfer(from: s.profileID, cwd: s.cwd, to: target, check: check, progress: progress)
+    }
+}
+
+/// The VM bridge is the only transport dependency. Integration tests use
+/// the same relay through the local AC control socket on throwaway VMs.
+@MainActor
+struct TeleportRelay {
+    let exec: (UUID, String, Int) async throws -> String
+
+    private func guestExec(profileID: UUID, command: String, timeout: Int = 30) async throws -> String {
+        try await exec(profileID, command, timeout)
+    }
+
+    // The sandbox reads at most 64 KiB for argv plus environment. A
+    // 40 KiB argument already fails in a stock VM. Reserve space for
+    // the shell wrapper, environment and base64 expansion.
+    nonisolated static let teleportBlockSize = 12 * 1024
+
+    func transfer(from source: UUID, cwd: String, to target: UUID,
+                  check: () throws -> Void, progress: (Int) -> Void) async throws -> String {
+        func failure(_ message: String) -> NSError {
+            NSError(domain: "Teleport", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
         try check()
+        guard source != target, let url = acResourceBundle.url(forResource: "vm-setup/teleport", withExtension: "py")
+        else { throw failure("Invalid destination or missing transfer helper.") }
         let helper = "python3 -c " + BranchMergeCommands.q(try String(contentsOf: url, encoding: .utf8))
         let file = "/tmp/teleport-" + UUID().uuidString
-        defer {
-            Task {
-                for id in [s.profileID, target] {
-                    _ = try? await guestExec(profileID: id, command: "unlink " + file, timeout: 5)
+        func cleanup() async {
+            for id in [source, target] {
+                _ = try? await guestExec(profileID: id, command: "unlink " + file, timeout: 5)
+            }
+        }
+        do {
+            let folder = try await copy()
+            await cleanup()
+            return folder
+        } catch {
+            await cleanup()
+            throw error
+        }
+
+        func copy() async throws -> String {
+            let info = try await guestExec(profileID: source, command:
+                helper + " export " + file + " " + BranchMergeCommands.q(SessionHome.guestPath(cwd)), timeout: 180)
+            let fields = info.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 2, let size = Int(fields[0]), (1...134217728).contains(size),
+                  fields[1].count == 64, fields[1].allSatisfy(\.isHexDigit) else { throw failure("Invalid export.") }
+            let block = Self.teleportBlockSize
+            for offset in stride(from: 0, to: size, by: block) {
+                let cmd = "dd if=\(file) bs=\(block) skip=\(offset / block) count=1 status=none | base64 -w0"
+                let text = try await guestExec(profileID: source, command: cmd)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let data = Data(base64Encoded: text), data.count == min(block, size - offset) else {
+                    throw failure("Interrupted reading repository.")
                 }
+                let out = offset == 0 ? "set -C; umask 077; " : ""
+                let redirect = offset == 0 ? ">" : ">>"
+                _ = try await guestExec(profileID: target, command:
+                    out + "printf %s '\(data.base64EncodedString())' | base64 -d \(redirect) \(file)")
+                progress(min(size, offset + block) * 100 / size)
             }
-        }
-        let info = try await guestExec(profileID: s.profileID, command:
-            helper + " export " + file + " " + BranchMergeCommands.q(SessionHome.guestPath(s.cwd)), timeout: 180)
-        let fields = info.split(whereSeparator: \.isWhitespace)
-        guard fields.count == 2, let size = Int(fields[0]), (1...134217728).contains(size),
-              fields[1].count == 64, fields[1].allSatisfy(\.isHexDigit) else { throw failure("Invalid export.") }
-        let block = 61440
-        for offset in stride(from: 0, to: size, by: block) {
-            let cmd = "dd if=\(file) bs=\(block) skip=\(offset / block) count=1 status=none | base64 -w0"
-            let text = try await guestExec(profileID: s.profileID, command: cmd)
+            try check()
+            let name = try await guestExec(profileID: target, command:
+                helper + " install " + file + " " + String(fields[1]), timeout: 180)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let data = Data(base64Encoded: text), data.count == min(block, size - offset) else {
-                throw failure("Interrupted reading repository.")
-            }
-            let out = offset == 0 ? "set -C; umask 077; " : ""
-            let redirect = offset == 0 ? ">" : ">>"
-            _ = try await guestExec(profileID: target, command:
-                out + "printf %s '\(data.base64EncodedString())' | base64 -d \(redirect) \(file)")
-            progress(min(size, offset + block) * 100 / size)
+            guard name.hasPrefix("teleport-"), name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
+            else { throw failure("Unexpected destination.") }
+            return "~/" + name
         }
-        try check()
-        let name = try await guestExec(profileID: target, command:
-            helper + " install " + file + " " + String(fields[1]), timeout: 180)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard name.hasPrefix("teleport-"), name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
-        else { throw failure("Unexpected destination.") }
-        return "~/" + name
     }
 }
