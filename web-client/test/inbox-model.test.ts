@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   DecisionInboxModel, answerKeys, memoryStore, sender, type DecisionConsent, type DecisionInboxHost, type SessionBucket,
 } from '../src/features/inbox/model';
+import { answerKeysCommand, confirmKey, confirmPayload, paneTargetChat } from '../src/features/stage/transcript/guestCommands';
 import { classify, keysPicking } from '../src/features/inbox/screen';
 import { RemoteInboxHost, consentsOf, followSessionSend, tabIndex } from '../src/features/inbox/host';
 import type { AgentSession } from '../src/core/remote/types';
@@ -145,7 +146,7 @@ describe('Decisions inbox', () => {
     expect(m.details[id]?.message).toBe('One thing first.');
     expect(m.details[id]?.earlier.length).toBe(1);
     expect(await m.answer(id, [[1]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['2']);
+    expect(h.answered[0]?.[1]).toEqual(['2', confirmKey('B')]);
     expect(m.needsYou).toEqual([]);
   });
 
@@ -211,12 +212,31 @@ describe('Decisions inbox', () => {
     const multi = { ...single, question: 'b', multiSelect: true };
     expect(answerKeys([single, multi], [[1], [1, 0]])).toEqual(['2', '1', '2', 'Right', 'Enter']);
     expect(answerKeys([multi, single], [[], [0]])).toEqual(['Right', '1', 'Enter']);
-    expect(answerKeys([single], [[0]])).toEqual(['1']);
+    // One single-select: its confirm key after the digit, for a picker
+    // from before 2.1 (Enter only while it still shows the pick).
+    expect(answerKeys([single], [[0]])).toEqual(['1', confirmKey('x')]);
     expect(answerKeys([single, single], [[1], [0]])).toEqual(['2', '1', 'Enter']);
     // Finding: "Inbox can submit the wrong option after the terminal cursor
     // moves": no arrows counted from the first row; the digit picks its row
     // wherever the cursor is.
-    for (const s of [0, 1]) expect(answerKeys([single], [[s]])).toEqual([String(s + 1)]);
+    for (const s of [0, 1]) expect(answerKeys([single], [[s]])).toEqual([String(s + 1), confirmKey(['x', 'y'][s])]);
+  });
+
+  // Finding: "Digit-only answers leave older Claude pickers waiting for
+  // confirmation" (SwitchboardKeys.confirm, PaneTypeGuard.answerKeysCommand).
+  it('a lone single-select: confirm key = Swift\'s; Enter only while the picker shows the pick', () => {
+    // Data("Beta option".utf8).base64EncodedString()
+    expect(confirmKey('Beta option')).toBe('Confirm:QmV0YSBvcHRpb24=');
+    expect(confirmKey(' A very long option label, longer than a row \n x')).toBe('Confirm:' + btoa('A very long option label'));
+    expect(confirmKey('  \n ')).toBeNull();
+    expect(confirmPayload('Confirm:QmV0YSBvcHRpb24=')).toBe('QmV0YSBvcHRpb24=');
+    expect(confirmPayload("Confirm:'; rm -rf /")).toBeNull();
+    const cmd = answerKeysCommand(paneTargetChat({ window: 2 }), ['2', 'Confirm:QmV0YSBvcHRpb24=']);
+    const still = "{ tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle' "
+      + "&& tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qF -- \"$(printf %s 'QmV0YSBvcHRpb24=' | base64 -d)\"; }";
+    expect(cmd).toContain("; sleep 1; { _bg || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; if "
+      + still + "; then exit 1; fi; fi; }");
+    expect(answerKeysCommand(paneTargetChat({ window: 2 }), ["Confirm:'; rm -rf /"])).toBe('');
   });
 
   it("one line: markdown's marks and newlines go", () => {
@@ -361,7 +381,7 @@ describe('Decisions inbox', () => {
     expect(h.answered).toEqual([]);
     h.screens.set(s.id, picker);
     expect(await m.answer(id, [[0]])).toBe(true);
-    expect(h.answered[0]?.[1]).toEqual(['1']);
+    expect(h.answered[0]?.[1]).toEqual(['1', confirmKey('Yes')]);
   });
 
   // Finding CWE-362, "Old option selections carry over to replacement
