@@ -50,10 +50,15 @@ extension AgentMod {
     }
 }
 
+private final class DashboardPresentation: ObservableObject {
+    @Published var fullScreen = false
+}
+
 @MainActor
 final class ModWindow: NSObject, NSWindowDelegate {
     private static var windows: [String: ModWindow] = [:]
     private let window: NSWindow
+    private let presentation: DashboardPresentation
     private let key: String
     private let model: BeautifiedSessionModel
 
@@ -73,8 +78,10 @@ final class ModWindow: NSObject, NSWindowDelegate {
         self.key = key
         self.model = model
         model.retainDashboard()
+        let presentation = DashboardPresentation()
+        self.presentation = presentation
         window = NSWindow(contentViewController: NSHostingController(
-            rootView: ModDashboard(model: model, session: session, original: mod)))
+            rootView: ModDashboard(model: model, session: session, original: mod, presentation: presentation)))
         super.init()
         window.delegate = self
         window.title = mod.title
@@ -86,6 +93,9 @@ final class ModWindow: NSObject, NSWindowDelegate {
         window.center()
     }
 
+    func windowDidEnterFullScreen(_ notification: Notification) { presentation.fullScreen = true }
+    func windowDidExitFullScreen(_ notification: Notification) { presentation.fullScreen = false }
+
     func windowWillClose(_ notification: Notification) {
         model.releaseDashboard()
         Self.windows.removeValue(forKey: key)
@@ -96,6 +106,9 @@ private struct ModDashboard: View {
     @ObservedObject var model: BeautifiedSessionModel
     let session: UUID
     let original: AgentMod
+    @ObservedObject var presentation: DashboardPresentation
+    @State private var showingNote = false
+    private var compact: Bool { presentation.fullScreen }
     private enum Source { case published, file }
     @State private var source = Source.published
     @State private var seconds = 5
@@ -122,7 +135,24 @@ private struct ModDashboard: View {
             Image(systemName: "rectangle.3.group.fill")
                 .foregroundStyle(.white).padding(7)
                 .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 8))
-            Text(model.agentDisplayName).fontWeight(.medium)
+            if compact {
+                Text(verbatim: panel.title).font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1).help(panel.title)
+                if let note = panel.note {
+                    Button("Details", systemImage: "info.circle") { showingNote.toggle() }
+                        .labelStyle(.iconOnly)
+                        .help(note)
+                        .popover(isPresented: $showingNote) {
+                            ScrollView { Text(verbatim: note).textSelection(.enabled).padding(16) }
+                                .frame(width: 340).frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
+                        }
+                }
+                if panel.actions?.isEmpty == false {
+                    ModActions(mod: panel).frame(maxWidth: 300).padding(.leading, 8)
+                }
+            } else {
+                Text(model.agentDisplayName).fontWeight(.medium)
+            }
             if model.working { ProgressView().controlSize(.small) }
             Spacer()
             if source != .published {
@@ -150,14 +180,19 @@ private struct ModDashboard: View {
                       systemImage: source == .published ? "arrow.clockwise" : "waveform.path.ecg")
             }.fixedSize()
             if model.canSaveLocalMod {
-                Button("Save shortcut…", systemImage: "arrow.down.doc") { link.save() }
+                if compact {
+                    Button("Save shortcut…", systemImage: "arrow.down.doc") { link.save() }
+                        .labelStyle(.iconOnly).help("Save shortcut…")
+                } else {
+                    Button("Save shortcut…", systemImage: "arrow.down.doc") { link.save() }
+                }
             }
-            Button("Full screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+            Button("Full screen", systemImage: compact ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
                 NSApp.keyWindow?.toggleFullScreen(nil)
             }.labelStyle(.iconOnly).help("Toggle full screen")
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 24).padding(.vertical, 12)
+        .padding(.horizontal, compact ? 16 : 24).padding(.vertical, compact ? 6 : 12)
         .background(.bar)
     }
 
@@ -179,7 +214,7 @@ private struct ModDashboard: View {
                 }.padding(.top, 6).padding(.horizontal)
             }
             if let problem { Text(problem).foregroundStyle(.orange).padding(.top, 6) }
-            DashboardLayout(mod: panel)
+            DashboardLayout(mod: panel, compact: compact)
             BeautifiedSessionView(model: model, parts: .composer, delegations: false)
                 .disabled(!connected)
         }

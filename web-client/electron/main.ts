@@ -166,6 +166,10 @@ function createWindow(hash = '') {
   const devURL = process.env.BROMURE_DEV_URL;
   if (devURL) w.loadURL(devURL + query + hash);
   else w.loadURL('app://bromure/index.html' + query + hash);
+  const reportFullscreen = () => w.webContents.send('win:fullscreen',w.isFullScreen());
+  w.on('enter-full-screen',reportFullscreen);
+  w.on('leave-full-screen',reportFullscreen);
+  w.webContents.on('did-finish-load',reportFullscreen);
   w.on('maximize', () => w.webContents.send('win:state', { maximized: true, focused: w.isFocused() }));
   w.on('unmaximize', () => w.webContents.send('win:state', { maximized: false, focused: w.isFocused() }));
   w.on('focus', () => w.webContents.send('win:state', { maximized: w.isMaximized(), focused: true }));
