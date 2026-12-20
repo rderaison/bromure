@@ -62,8 +62,15 @@ struct MachineTypeRouteTests {
             .contains("await LinuxMachines.typeOnMachine(profileID: id, target: target, text: text)"))
         let view = try Self.src("Sources/AgentCoding/BeautifiedSessionView.swift")
         #expect(view.contains("return await delegate.typeOnMachine(profileID: pane.profile.id, target: target, text: text)"))
+        // Both chat paths (send, held messages) type through `typeTraced`,
+        // which tries the machine's route first.
         let queued = try #require(view.range(of: "func deliverQueued("))
-        #expect(view[queued.lowerBound...].prefix(500).contains("await typeRemotely(t, text)"))
+        #expect(view[queued.lowerBound...].prefix(500).contains("await typeTraced(t, text, trace: trace)"))
+        let traced = try #require(view.range(of: "func typeTraced("))
+        let tracedBody = view[traced.lowerBound...].prefix(700)
+        let route = try #require(tracedBody.range(of: "await typeRemotely(target, text)"))
+        let steps = try #require(tracedBody.range(of: "PaneTypeGuard.runType("))
+        #expect(route.lowerBound < steps.lowerBound)
         #expect(try Self.src("Sources/AgentCoding/AgentSessionEngine.swift").contains("delegate.typeIntoPane(profileID: profileID"))
         #expect(try Self.src("Sources/AgentCoding/CodingTasks.swift").contains("delegate.typeIntoPane(profileID: profileID, target: .task(branch: branch)"))
         // The Sidecar's route answers as the client expects.
