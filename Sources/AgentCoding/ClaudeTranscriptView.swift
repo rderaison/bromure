@@ -2643,7 +2643,10 @@ extension TranscriptQuestion {
     /// options ("Type something else") is focused by its number, the words
     /// typed and confirmed with Enter (a multi-select's focus is then on
     /// Next: Enter again). A round of several questions, or a
-    /// multi-select, ends on a Submit tab: Enter.
+    /// multi-select, ends on a Submit tab: Enter. A lone single-select's
+    /// digit is followed by a confirm key (`SwitchboardKeys.confirm`): an
+    /// older Claude Code's picker only moves to the digit's row, and
+    /// waits for an Enter that 2.1's must never get.
     /// Whether `agent`'s question picker has a row for an answer in words
     /// that these keys can type into: Claude Code's ("Type something else",
     /// after the options). Others' pickers are answered by their options.
@@ -2668,6 +2671,12 @@ extension TranscriptQuestion {
                 keys += ["\(q.options.count + 1)", text, "Enter"]
             } else if let s = sel.first {
                 keys.append("\(s + 1)")
+                // A lone question: 2.1 is answered by the digit; an older
+                // picker only moved to it and waits for Enter.
+                if questions.count == 1, q.options.indices.contains(s),
+                   let confirm = SwitchboardKeys.confirm(label: q.options[s].label) {
+                    keys.append(confirm)
+                }
             }
         }
         if !keys.isEmpty, questions.count > 1 || questions.first?.multiSelect == true { keys.append("Enter") }

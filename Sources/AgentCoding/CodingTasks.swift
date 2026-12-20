@@ -2892,6 +2892,16 @@ enum PaneTypeGuard {
                 return "{ _bg || exit 1; \(pickerVisibleInTarget) || exit 1; "
                     + "tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
             }
+            // A lone single-select's confirm (SwitchboardKeys.confirm): an
+            // Enter only while the picker still shows the picked option (an
+            // older Claude Code moved to it, 2.1 took it and closed); and
+            // still there after it, the answer didn't go in: fail.
+            if let b64 = SwitchboardKeys.confirmPayload(k) {
+                let still = "{ \(pickerVisibleInTarget) && tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
+                    + "| grep -qF -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
+                return "{ _bg || exit 1; if \(still); then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
+                    + "if \(still); then exit 1; fi; fi; }"
+            }
             let isDigit = k.count == 1 && k.first!.isNumber
             guard isDigit || named.contains(k) else { return nil }
             let send = "tmux send-keys -t \"$_bt\" \(isDigit ? "-l " : "")\(k)"

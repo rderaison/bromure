@@ -151,7 +151,7 @@ struct DecisionInboxTests {
         #expect(m.details[id]?.message == "One thing first.")
         #expect(m.details[id]?.earlier.count == 1)
         #expect(await m.answer(id, picks: [[1]]))
-        #expect(h.answered.first?.1 == ["2"])
+        #expect(h.answered.first?.1.first == "2")  // then its confirm key
         #expect(m.needsYou.isEmpty)
     }
 
@@ -298,8 +298,9 @@ struct DecisionInboxTests {
         #expect(TranscriptQuestion.answerKeys([single, multi], picks: [[1], [1, 0]])
                 == ["2", "1", "2", "Right", "Enter"])
         #expect(TranscriptQuestion.answerKeys([multi, single], picks: [[], [0]]) == ["Right", "1", "Enter"])
-        // One single-select: no Submit tab.
-        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]]) == ["1"])
+        // One single-select: no Submit tab; its confirm key, for a picker
+        // from before 2.1 (Enter only while it still shows the pick).
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]]) == ["1", SwitchboardKeys.confirm(label: "x")!])
         #expect(TranscriptQuestion.answerKeys([single, single], picks: [[1], [0]]) == ["2", "1", "Enter"])
         // Finding: "Inbox can submit the wrong option after the terminal
         // cursor moves". No arrow in a single-select's answer: Down counted
@@ -325,7 +326,7 @@ struct DecisionInboxTests {
         #expect(TranscriptQuestion.answerKeys([multi], picks: [[0]], texts: [" Mango "])
                 == ["1", "3", mango, "Enter", "Enter", "Enter"])
         // Blank words are no answer.
-        #expect(TranscriptQuestion.answerKeys([single], picks: [[1]], texts: ["  \n "]) == ["2"])
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[1]], texts: ["  \n "]) == ["2", SwitchboardKeys.confirm(label: "y")!])
         #expect(TranscriptQuestion.takesWords(agent: "claude"))
         #expect(!TranscriptQuestion.takesWords(agent: "codex"))
     }
@@ -573,7 +574,7 @@ struct DecisionInboxTests {
         // Its own picker back: answered.
         h.screens[s.id] = picker
         #expect(await m.answer(id, picks: [[0]]))
-        #expect(h.answered.first?.1 == ["1"])
+        #expect(h.answered.first?.1.first == "1")
     }
 
     @Test("put away before it was read: the first reading keeps it away, the next question doesn't")
