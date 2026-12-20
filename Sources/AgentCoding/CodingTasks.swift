@@ -2890,18 +2890,32 @@ enum PaneTypeGuard {
             // and the whole answer fails without it.
             if let b64 = SwitchboardKeys.textPayload(k) {
                 return "{ _bg || exit 1; \(pickerVisibleInTarget) || exit 1; "
-                    + "tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
+                    + "tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '\(b64)' | base64 -d)\" || exit 1; }"
+            }
+            // A lone single-select's confirm (SwitchboardKeys.confirm): an
+            // Enter only while the picker still shows the picked option (an
+            // older Claude Code moved to it, 2.1 took it and closed); and
+            // still there after it, the answer didn't go in: fail.
+            if let b64 = SwitchboardKeys.confirmPayload(k) {
+                let still = "{ \(pickerVisibleInTarget) && tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
+                    + "| grep -qF -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
+                return "{ _bg || exit 1; if \(still); then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
+                    + "if \(still); then exit 1; fi; fi; }"
             }
             let isDigit = k.count == 1 && k.first!.isNumber
             guard isDigit || named.contains(k) else { return nil }
             let send = "tmux send-keys -t \"$_bt\" \(isDigit ? "-l " : "")\(k)"
-            return isDigit ? "{ _bg || exit 1; \(pickerVisibleInTarget) && \(send) && _dg=1; true; }"
-                           : "{ _bg || exit 1; \(send); }"
+            // Every key that's sent must go in: one tmux refuses fails the
+            // answer, never reads as sent (Finding: "Inbox reports a
+            // submitted answer when the final Enter fails").
+            return isDigit ? "{ _bg || exit 1; if \(pickerVisibleInTarget); then \(send) || exit 1; _dg=1; fi; }"
+                           : "{ _bg || exit 1; \(send) || exit 1; }"
         }
         guard !steps.isEmpty else { return "" }
         // A late digit, after an instant commit closed the picker, is let go;
         // but an answer none of whose digits went in (a lone single-select's
-        // only key, with no picker on screen) failed -- not answered.
+        // only key, with no picker on screen) failed -- not answered. A key
+        // tmux refused has already ended the command with 1.
         let digits = keys.contains { $0.count == 1 && $0.first!.isNumber }
         return prelude(target) + "_dg=; " + steps.joined(separator: "; sleep 1; ")
             + (digits ? "; [ -n \"$_dg\" ]" : "")
@@ -3737,8 +3751,15 @@ final class CodingTaskEngine {
             self.closeSessionTab(profileID: profileID, branch: branch, afterSeconds: 0)
             var root = knownRoot
             if (root ?? "").isEmpty {
+                // Only the task's own repository's worktree of the branch:
+                // never one found by its folder in another repository --
+                // branch names are each repository's own, and the remove
+                // forces the checkout away and deletes the branch (Finding:
+                // "Destroying a board task can force-remove another
+                // repository's matching worktree").
                 root = await self.resolveWorktreeMetadata(
-                    profileID: profileID, branch: branch, repoPath: task.repoPath).root
+                    profileID: profileID, branch: branch, repoPath: task.repoPath,
+                    searchOthers: false).root
             }
             if let root, !root.isEmpty {
                 // Give the tab kill a beat, then drop the checkout.
@@ -4023,9 +4044,10 @@ final class CodingTaskEngine {
     /// guest agent's worktree registry (falling back to the repo's current
     /// branch — worktrees are cut from HEAD).
     func resolveWorktreeMetadata(profileID: UUID, branch: String,
-                                 repoPath: String) async
+                                 repoPath: String, searchOthers: Bool = true) async
         -> (dir: String?, parent: String?, root: String?) {
-            await lookUpWorktree(profileID: profileID, branch: branch, repoPath: repoPath).metadata
+            await lookUpWorktree(profileID: profileID, branch: branch, repoPath: repoPath,
+                                 searchOthers: searchOthers).metadata
     }
 
     /// What a worktree lookup came to: the machine's answer, or no answer.
@@ -4043,12 +4065,14 @@ final class CodingTaskEngine {
 
     /// `resolveWorktreeMetadata`, telling a machine that said "no such
     /// worktree" from one that didn't answer.
-    func lookUpWorktree(profileID: UUID, branch: String, repoPath: String) async -> WorktreeLookup {
+    func lookUpWorktree(profileID: UUID, branch: String, repoPath: String,
+                        searchOthers: Bool = true) async -> WorktreeLookup {
             guard let delegate, Self.isSafeBranch(branch) else {
                 return .answered(dir: nil, parent: nil, root: nil)
             }
             let cmd = Self.worktreeMetadataCommand(
-                repoPath: ScheduledAutomationEngine.guestPath(repoPath), branch: branch)
+                repoPath: ScheduledAutomationEngine.guestPath(repoPath), branch: branch,
+                searchOthers: searchOthers)
             guard let out = try? await delegate.guestExec(
                 profileID: profileID, command: cmd, timeout: 15) else {
                 return .unreachable
@@ -4080,8 +4104,12 @@ final class CodingTaskEngine {
     /// repo>/<branch without wt/>`, taken only when it's checked out on the
     /// branch, its repository read from it. A delivery made just as the brief
     /// said read as "no worktree found" when the session's folder wasn't the
-    /// repository.
-    nonisolated static func worktreeMetadataCommand(repoPath: String, branch: String) -> String {
+    /// repository. Branch names are each repository's own: when `repoPath`
+    /// is a repository, only its own checkouts are taken there; when it
+    /// isn't, one found in two repositories is neither's. `searchOthers`
+    /// false: not looked at at all (what a destructive caller asks).
+    nonisolated static func worktreeMetadataCommand(repoPath: String, branch: String,
+                                                    searchOthers: Bool = true) -> String {
         func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         // The branch is a name git accepts — `'`, `;`, `$(` and all: quoted
         // like every other value, never spliced into a quoted string.
@@ -4091,14 +4119,25 @@ final class CodingTaskEngine {
             + "if [ -n \"$root\" ]; then dir=$(git -C \"$root\" worktree list --porcelain 2>/dev/null "
             + "| awk -v b=\(ref) "
             + "'/^worktree /{d=substr($0,10)} $0==\"branch \" b {print d; exit}'); fi; "
-        if branch.hasPrefix("wt/"), case let folder = String(branch.dropFirst(3)),
+        if searchOthers, branch.hasPrefix("wt/"), case let folder = String(branch.dropFirst(3)),
            !folder.isEmpty, !folder.contains("/"), folder != ".", folder != ".." {
-            cmd += "if [ -z \"$dir\" ]; then for c in \"$HOME\"/.bromure/worktrees/*/\(quoted(folder)); do "
+            // Every repository's folder, a hidden one too (`.dotfiles`):
+            // `*` alone skips names starting with a dot. `.[!.]*` and
+            // `..?*` never match `.` or `..`; a pattern that matches
+            // nothing stays as written and is no directory.
+            let f = quoted(folder)
+            cmd += "if [ -z \"$dir\" ]; then fd=; fr=; for c in \"$HOME\"/.bromure/worktrees/*/\(f) "
+                + "\"$HOME\"/.bromure/worktrees/.[!.]*/\(f) \"$HOME\"/.bromure/worktrees/..?*/\(f); do "
                 + "[ -d \"$c\" ] || continue; "
                 + "[ \"$(git -C \"$c\" symbolic-ref -q HEAD 2>/dev/null)\" = \(ref) ] || continue; "
                 + "r=$(git -C \"$c\" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}'); "
                 + "[ -n \"$r\" ] || continue; "
-                + "dir=$(git -C \"$c\" rev-parse --show-toplevel 2>/dev/null); root=$r; break; done; fi; "
+                // The session's own repository: its checkouts only.
+                + "if [ -n \"$root\" ] && [ \"$r\" != \"$root\" ]; then continue; fi; "
+                // A second match: ambiguous, neither is taken.
+                + "if [ -n \"$fd\" ]; then fd=; fr=; break; fi; "
+                + "fd=$(git -C \"$c\" rev-parse --show-toplevel 2>/dev/null); fr=$r; done; "
+                + "if [ -n \"$fd\" ]; then dir=$fd; root=$fr; fi; fi; "
         }
         return cmd
             + "[ -n \"$root\" ] || exit 0; "

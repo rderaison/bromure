@@ -64,8 +64,34 @@ enum SwitchboardKeys {
         return b64
     }
 
-    /// A key a question's answer may send: a named one, or a text key.
-    static func answerKeyAllowed(_ k: String) -> Bool { allowed.contains(k) || textPayload(k) != nil }
+    /// A lone single-select's confirmation: Enter, but only while the
+    /// picker is still on screen showing the picked option -- an older
+    /// Claude Code, whose digit only moved the highlight. Claude Code 2.1
+    /// took the digit and closed the picker, so nothing more is sent (an
+    /// Enter would land in the chat). Still showing after the Enter: the
+    /// answer fails, never reads as sent (Finding: "Digit-only answers
+    /// leave older Claude pickers waiting for confirmation").
+    /// "Confirm:" and the start of the option's label in base64: what the
+    /// screen is searched for, a few words so it fits on one row.
+    static let confirmPrefix = "Confirm:"
+    static let confirmLabelLength = 24
+
+    static func confirm(label: String) -> String? {
+        guard let clean = typed(label) else { return nil }
+        return confirmPrefix + Data(String(clean.prefix(confirmLabelLength)).utf8).base64EncodedString()
+    }
+
+    /// The base64 of a confirm key's label, if `k` is a valid one.
+    static func confirmPayload(_ k: String) -> String? {
+        guard k.hasPrefix(confirmPrefix) else { return nil }
+        return textPayload(textPrefix + k.dropFirst(confirmPrefix.count))
+    }
+
+    /// A key a question's answer may send: a named one, a text key, or a
+    /// confirm key.
+    static func answerKeyAllowed(_ k: String) -> Bool {
+        allowed.contains(k) || textPayload(k) != nil || confirmPayload(k) != nil
+    }
 }
 
 extension PaneTarget {

@@ -128,11 +128,14 @@ struct DeclaredDoneQuietTests {
         let declared = try #require(s.range(of: "func runDeclaredDone(profileID: UUID, worktreeBranch: String?) -> Bool {"))
         #expect(s[declared.upperBound...].prefix(700).contains("declared: true)"))
         let finish = try #require(s.range(of: "profileID: UUID, branch: String, declared: Bool) {"))
-        let body = s[finish.upperBound...].prefix(1800)
+        let body = s[finish.upperBound...].prefix(2600)
         let watch = try #require(body.range(of: "let watched = await self?.delegate?.waitForSessionQuiet(profileID: profileID,\n                                                                    branch: branch, tool: tool) ?? false"))
         let grace = try #require(body.range(of: "if declared && !watched {\n                try? await Task.sleep(nanoseconds: Self.declaredDoneGrace)"))
         let stamp = try #require(body.range(of: "self.store.markCompleted(runID)"))
         #expect(watch.lowerBound < grace.lowerBound && grace.lowerBound < stamp.lowerBound)
+        // A turn the provider refused is failed before it could be stamped.
+        let stopped = try #require(body.range(of: "if !declared, let failure = await self.recordedFailure("))
+        #expect(grace.lowerBound < stopped.lowerBound && stopped.lowerBound < stamp.lowerBound)
         // The tasks' settles name their agent too.
         let t = try Self.src("Sources/AgentCoding/CodingTasks.swift")
         #expect(t.components(separatedBy: "branch: branch, tool: tool)").count - 1 == 2)
