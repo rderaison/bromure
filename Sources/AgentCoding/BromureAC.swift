@@ -1081,10 +1081,6 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
                                     keyEquivalent: "n")
     newSessionItem.target = delegate
     wsMenu.addItem(newSessionItem)
-    let dispatch = NSMenuItem(title: L("Smart Dispatch & Teleport…"),
-                              action: #selector(ACAppDelegate.showDispatch), keyEquivalent: "")
-    dispatch.target = delegate
-    wsMenu.addItem(dispatch)
     let galleryItem = NSMenuItem(title: L("Mod Gallery…"), action: #selector(ACAppDelegate.showModGallery), keyEquivalent: "")
     galleryItem.target = delegate
     wsMenu.addItem(galleryItem)
