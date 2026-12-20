@@ -9,7 +9,7 @@ export interface AgentMod {
 
 const text = (s: unknown, n: number) => typeof s === 'string' && !!s.trim() && [...s].length <= n;
 export function parseMod(name: string, detail: string): AgentMod | null {
-  if (!/^(?:(?:mcp__)?display__|(?:mcp\.)?display\.)?show_mod$/i.test(name)
+  if (!/^(?:(?:mcp__)?display__|mcp__display_|(?:mcp\.)?display\.)?show_mod$/i.test(name)
       || detail.length > 65536 || new TextEncoder().encode(detail).length > 65536) return null;
   try {
     const m = JSON.parse(detail);

@@ -1141,21 +1141,6 @@ struct ModPanel: View {
                 Spacer()
                 Text("Agent mod").font(.caption).foregroundStyle(.secondary)
             }
-            if mod.rows.count > 4 {
-                TextField("Filter rows", text: $query).textFieldStyle(.roundedBorder)
-            }
-            ForEach(mod.rows.indices, id: \.self) { i in
-                let row = mod.rows[i]
-                if query.isEmpty || (row.label + " " + row.value).localizedCaseInsensitiveContains(query) {
-                    Divider()
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(verbatim: row.label)
-                        Spacer()
-                        Text(verbatim: row.value).monospacedDigit().foregroundStyle(color(row.tone))
-                    }
-                    if let p = row.percent { ProgressView(value: Double(p), total: 100) }
-                }
-            }
             if let actions = mod.actions, !actions.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -1186,6 +1171,21 @@ struct ModPanel: View {
                         }
                     }
                 }.buttonStyle(.bordered)
+            }
+            if mod.rows.count > 4 {
+                TextField("Filter rows", text: $query).textFieldStyle(.roundedBorder)
+            }
+            ForEach(mod.rows.indices, id: \.self) { i in
+                let row = mod.rows[i]
+                if query.isEmpty || (row.label + " " + row.value).localizedCaseInsensitiveContains(query) {
+                    Divider()
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: row.label)
+                        Spacer()
+                        Text(verbatim: row.value).monospacedDigit().foregroundStyle(color(row.tone))
+                    }
+                    if let p = row.percent { ProgressView(value: Double(p), total: 100) }
+                }
             }
         }
         .font(.callout).padding(12)

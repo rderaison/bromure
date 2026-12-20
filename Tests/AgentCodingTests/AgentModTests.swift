@@ -13,6 +13,19 @@ struct AgentModTests {
         #expect(!TranscriptRow.isActivity(item))
     }
 
+    @Test func ompDisplayWrite() throws {
+        let args = ["path": "xd://mcp__display_show_mod", "content": panel]
+        let call: [String: Any] = ["type": "toolCall", "name": "write", "id": "m", "arguments": args]
+        let line: [String: Any] = ["type": "message", "message": ["role": "assistant", "content": [call]]]
+        let items = AgentTranscript.parse(try JSONSerialization.data(withJSONObject: line), agent: "omp")
+        let mod = try #require(AgentMod.latest(items).first)
+        #expect(mod.actions?.first?.label == "Check")
+        #expect(mod.actions?.first?.prompt == "Refresh")
+        let item = try #require(items.first)
+        #expect(!TranscriptRow.isActivity(item))
+        #expect(AgentMod.parse("mcp__other_show_mod", panel) == nil)
+    }
+
     @Test func revisions() {
         func item(_ id: Int, _ data: String) -> TranscriptItem {
             TranscriptItem(id: id, kind: .toolUse(name: "mcp__display__show_mod", summary: "", detail: data), timestamp: nil)

@@ -9,16 +9,16 @@ export function ModPanel({mod}: {mod: AgentMod}) {
   const [prompt, setPrompt] = useState('');
   return <section className="ac-mod">
     <header><strong>{mod.title}</strong><small>Agent mod</small></header>
-    {mod.rows.length > 4 && <input placeholder="Filter rows" value={filter} onChange={e => setFilter(e.target.value)} />}
-    {mod.rows.map((r,i) => (r.label+' '+r.value).toLowerCase().includes(filter.toLowerCase()) &&
-      <div key={i}><div className="ac-mod-row"><span>{r.label}</span><span data-tone={r.tone}>{r.value}</span></div>
-      {r.percent != null && <progress value={r.percent} max={100} aria-label={r.label}/>}</div>)}
     <div>{mod.actions?.map((a,i) => <button className="btn small" key={i} onClick={() => setPrompt(a.prompt)}>{a.label}</button>)}</div>
     {prompt && <div><p>{prompt}</p><button className="btn small" onClick={() => setPrompt('')}>Cancel</button>
       {session && <button className="btn small" onClick={() => {
         window.dispatchEvent(new CustomEvent('bromure:mod-draft', {detail: {session,prompt}}));
         setPrompt('');
       }}>Add to draft</button>}</div>}
+    {mod.rows.length > 4 && <input placeholder="Filter rows" value={filter} onChange={e => setFilter(e.target.value)} />}
+    {mod.rows.map((r,i) => (r.label+' '+r.value).toLowerCase().includes(filter.toLowerCase()) &&
+      <div key={i}><div className="ac-mod-row"><span>{r.label}</span><span data-tone={r.tone}>{r.value}</span></div>
+      {r.percent != null && <progress value={r.percent} max={100} aria-label={r.label}/>}</div>)}
   </section>;
 }
 
