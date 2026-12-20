@@ -443,9 +443,20 @@ struct TranscriptQuestionBatchCard: View {
     @State private var sending = false
     @State private var sent = false
     @State private var failed = false
-    /// The structured answer didn't go, and the words are too long to
-    /// type: why.
-    @State private var keysRefused: String?
+    /// The structured answer didn't go, and the words were too long to
+    /// type. Why is read from the answers as they are now: a saved reason
+    /// still said "2,001 characters, shorten it" once they were shortened
+    /// or swapped for a pick (Finding: "Plan question card keeps the old
+    /// length error after the answer is corrected").
+    @State private var keysRefused = false
+
+    enum FailureNote: Equatable { case none, unreachable, tooLong(String) }
+    /// The footer after a submit that didn't go.
+    nonisolated static func failureNote(failed: Bool, keysRefused: Bool, tooLongNow: String?) -> FailureNote {
+        guard failed else { return .none }
+        guard keysRefused else { return .unreachable }
+        return tooLongNow.map(FailureNote.tooLong) ?? .none
+    }
 
     private func answered(_ i: Int) -> Bool {
         guard let q = questions.indices.contains(i) ? questions[i] : nil
@@ -597,7 +608,7 @@ struct TranscriptQuestionBatchCard: View {
                 // words are kept, to shorten) -- unless the session takes a
                 // structured answer, which carries them whole; said once
                 // that didn't go and they'd have to be typed.
-                if onSubmitAnswers == nil || keysRefused != nil, let why = other(i).flatMap(SwitchboardKeys.overLimit) {
+                if onSubmitAnswers == nil || keysRefused, let why = other(i).flatMap(SwitchboardKeys.overLimit) {
                     Text(why)
                         .font(.system(size: 11))
                         .foregroundStyle(.red)
@@ -617,9 +628,8 @@ struct TranscriptQuestionBatchCard: View {
                     guard allAnswered, !sending, !sent else { return }
                     sending = true
                     failed = false
-                    keysRefused = nil
-                    let why = tooLongToType
-                    let keys = why == nil ? submitKeys() : nil
+                    keysRefused = false
+                    let keys = tooLongToType == nil ? submitKeys() : nil
                     let answers = structuredAnswers()
                     let structured = onSubmitAnswers.map { f in { await f(answers) } }
                     Task {
@@ -627,7 +637,7 @@ struct TranscriptQuestionBatchCard: View {
                         sending = false
                         sent = r == .sent
                         failed = r != .sent
-                        keysRefused = r == .tooLongToType ? why : nil
+                        keysRefused = r == .tooLongToType
                     }
                 } label: {
                     if sending {
@@ -647,9 +657,11 @@ struct TranscriptQuestionBatchCard: View {
                                            comment: "question batch"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
-                } else if failed {
-                    Text(keysRefused ?? NSLocalizedString("Couldn't reach the session — try again.",
-                                                          comment: "question batch"))
+                } else if case let note = Self.failureNote(failed: failed, keysRefused: keysRefused,
+                                                           tooLongNow: tooLongToType), note != .none {
+                    Text({ if case .tooLong(let why) = note { return why }
+                           return NSLocalizedString("Couldn't reach the session — try again.",
+                                                    comment: "question batch") }())
                         .font(.system(size: 10.5))
                         .foregroundStyle(.red)
                 } else if !allAnswered && questions.count > 1 {
