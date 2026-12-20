@@ -59,6 +59,14 @@ describe('guestURLOpenAlert text', () => {
     // A name longer than DNS allows isn't asked about at all.
     expect(relayedDisposition('https://' + 'a.'.repeat(130) + 'evil.example/')).toBe('refuse');
     expect(relayedDisposition(host + '/')).toBe('ask');
+    // Finding CWE-193, "Guest links silently discard maximum-length DNS names
+    // with a trailing dot": the optional root dot isn't part of the 253.
+    const longest = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(57), 'com'].join('.');
+    expect(longest.length).toBe(253);
+    expect(relayedDisposition('https://' + longest + '/')).toBe('ask');
+    expect(relayedDisposition('https://' + longest + './')).toBe('ask');
+    expect(relayedDisposition('https://' + longest.replace('com', 'coms') + '/')).toBe('refuse');
+    expect(relayedDisposition('https://' + longest.replace('com', 'coms') + './')).toBe('refuse');
     expect(shownInAsk('https://e.com?' + 'q'.repeat(500))).toBe('https://e.com?' + 'q'.repeat(399) + '…');
     expect(shownInAsk('https://e.com/short')).toBe('https://e.com/short');
     expect(guestLinkMessage(host + '/x')).toContain('\n\n' + host + '/x\n\n');
