@@ -172,7 +172,30 @@ struct MachineReplyTallyTests {
         #expect(poll(answered, .done, answers: [created.addingTimeInterval(455)], &t).replies == 1)
     }
 
-    @Test("the transcript's replies are its timed assistant texts")
+    /// Finding: "A fast progress message can make an attached machine count
+    /// one turn twice". The listing showed a start stamp (+5 s); the turn's
+    /// text before its tool call (+6 s) was inside the slack and credited
+    /// the start, and its Stop (+10 s, the answer at +9 s) counted again.
+    @Test("the finding: one turn with text before a tool inside the start's slack, its answer after: one reply")
+    func progressTextIsNoReply() {
+        let id = UUID(), created = Date(timeIntervalSince1970: 1_800_000_000)
+        let at = { (s: TimeInterval) in created.addingTimeInterval(s) }
+        let turn = [TranscriptItem(id: 0, kind: .userText("go"), timestamp: at(5.5)),
+                    TranscriptItem(id: 1, kind: .assistantText("Let me check."), timestamp: at(6)),
+                    TranscriptItem(id: 2, kind: .toolUse(name: "Bash", summary: "ls", detail: "{}"), timestamp: at(6.5)),
+                    TranscriptItem(id: 3, kind: .toolResult(tool: "Bash", content: "a", isError: false), timestamp: at(7)),
+                    TranscriptItem(id: 4, kind: .assistantText("Done."), timestamp: at(9))]
+        #expect(AttachedMachine.replyTimes(turn) == [at(9)])
+        var t: [UUID: Tally] = [:]
+        var fresh = session(id, activeAt: nil); fresh.createdAt = created
+        _ = poll(fresh, .done, &t)                                        // .done baseline, no stamp
+        var start = fresh; start.activeAt = at(5)                          // SessionStart
+        #expect(poll(start, .done, answers: AttachedMachine.replyTimes(turn), &t).replies == 0)
+        var stop = start; stop.activeAt = at(10)                           // its Stop
+        #expect(poll(stop, .done, &t).replies == 1)
+    }
+
+    @Test("the transcript's replies are each turn's last timed assistant text")
     func replyTimesInTranscript() {
         let t0 = Date()
         let items = [TranscriptItem(id: 0, kind: .userText("go"), timestamp: t0),
@@ -182,6 +205,8 @@ struct MachineReplyTallyTests {
                      TranscriptItem(id: 4, kind: .assistantText("again"), timestamp: t0.addingTimeInterval(12))]
         #expect(AttachedMachine.replyTimes(items) == [t0.addingTimeInterval(5), t0.addingTimeInterval(12)])
         #expect(AttachedMachine.replyTimes(Array(items.prefix(1))).isEmpty)
+        // A turn ending in an untimed text: nothing for it, not its earlier one.
+        #expect(AttachedMachine.replyTimes(Array(items.prefix(4))) == [t0.addingTimeInterval(5)])
     }
 
     @Test("a resumed agent's start in a new tab isn't a reply")

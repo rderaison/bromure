@@ -1081,9 +1081,23 @@ extension AttachedMachine: AgentHostLink {
         return Self.replyTimes(AgentTranscript.parse(Data(out.utf8), agent: s.tool.rawValue))
     }
 
-    /// The times of a transcript's replies (its timed assistant texts).
+    /// The times of a transcript's replies: each turn's last assistant text
+    /// (before the next prompt), when it's timed. Not the text an agent
+    /// writes before a tool call: one turn's "let me check" inside a start
+    /// stamp's slack credited the start, and the turn's Stop counted it again
+    /// (Finding: "A fast progress message can make an attached machine count
+    /// one turn twice").
     nonisolated static func replyTimes(_ items: [TranscriptItem]) -> [Date] {
-        items.compactMap { if case .assistantText = $0.kind { return $0.timestamp } else { return nil } }
+        var out: [Date] = [], last: Date?
+        for item in items {
+            switch item.kind {
+            case .userText: if let l = last { out.append(l) }; last = nil
+            case .assistantText: last = item.timestamp
+            default: break
+            }
+        }
+        if let last { out.append(last) }
+        return out
     }
 
     /// `ACAppDelegate.isReply`: a turn that ended, or a question.
