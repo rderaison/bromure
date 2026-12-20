@@ -157,7 +157,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
         // The same tmux, but its send-keys of Enter fails.
         let wrapper = shim.appendingPathComponent("tmux")
         try "#!/bin/sh\ncase \"$1 $*\" in \"send-keys \"*\" Enter\") exit 1;; esac\nexec '\(tmux)' \"$@\"\n"
@@ -190,7 +190,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
 
         let picker = { (row: Int) in
             "printf 'Which one?\\n\\n\(row == 1 ? "❯" : " ") 1. Alpha option\\n\(row == 2 ? "❯" : " ") 2. Beta option\\n\\n"
@@ -214,10 +214,16 @@ struct GuardedTypeTests {
         }
         Thread.sleep(forTimeInterval: 0.6)
 
+        #if canImport(ACLinux)
+        // The question card, which makes the keys, is a client's: a server
+        // gets them as they are.
+        let keys = ["2", try #require(SwitchboardKeys.confirm(label: "Beta option"))]
+        #else
         let q = TranscriptQuestion(question: "Which one?", header: "", multiSelect: false,
                                    options: [.init(label: "Alpha option", description: ""), .init(label: "Beta option", description: "")])
         let keys = TranscriptQuestion.answerKeys([q], picks: [[1]])
         #expect(keys == ["2", SwitchboardKeys.confirm(label: "Beta option")!])
+        #endif
         #expect(keys.allSatisfy(SwitchboardKeys.answerKeyAllowed))
 
         #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(0), keys: keys), env: env) == 0)

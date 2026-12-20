@@ -1,7 +1,13 @@
 import Foundation
+#if canImport(SwiftUI)
 import SwiftUI
+#endif
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 // Board: "Over a slow link, loading a transcript can take a very long time".
 // A fat client opened a chat on a 1.5 MB read, and a resting session on the
@@ -53,6 +59,9 @@ struct TranscriptFirstPageTests {
         #expect(t.first == UInt8(ascii: "{") && String(decoding: t, as: UTF8.self).hasSuffix(#"{"last":true}"#))
     }
 
+    // The app's server and its chat; the Linux daemon's route is tested in
+    // linux/ACLinux (SessionReadTests).
+    #if !canImport(ACLinux)
     private nonisolated static func get(_ socketPath: String, _ path: String) throws -> (Int, [String: Any]) {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         defer { close(fd) }
@@ -212,4 +221,5 @@ struct TranscriptFirstPageTests {
         #expect(try src("Sources/AgentCoding/FatClientController.swift").contains("await c.fetchSessionTranscriptTail(s.id)"))
         #expect(try src("linux/ACLinux/Sources/ACLinux/Daemon.swift").contains("agentSessionTranscript(id, tailOnly: true)"))
     }
+    #endif
 }

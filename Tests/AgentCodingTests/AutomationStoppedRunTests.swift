@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Board: "'In progress' has a stalled job". A commit-review run's Codex
 /// turn was refused by the provider ("This content was flagged for possible

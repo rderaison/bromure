@@ -56,5 +56,44 @@ extension DaemonGlobalSuites {
             await MainActor.run { SessionStores.shared = prior }
             await d.shutdown()
         }
+
+        /// `GET …/transcript-tail` (a slow client's first look): the last
+        /// page, whole lines, with the whole one's size; `…/transcript` the
+        /// whole without one; 404 when there's none, 400 on a bad id.
+        @Test func aTranscriptsTailIsItsLastPageWithTheWholeSize() async throws {
+            let (d, _, dir) = try await DaemonRepairGateTests.daemon()
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            let (prior, sid): (SessionStores?, UUID) = await MainActor.run {
+                let prior = SessionStores.shared
+                let stores = SessionStores(stateDir: dir + "/stores")
+                stores.engine = AgentSessionEngine(store: stores.sessions, delegate: nil)
+                SessionStores.shared = stores
+                let s = AgentSession(profileID: UUID(), tool: .claude, title: "t", cwd: "~")
+                stores.sessions.upsert(s)
+                return (prior, s.id)
+            }
+            func get(_ id: String, _ what: String) async -> ControlResponse {
+                await d.handle(ControlRequest(method: "GET", path: "/agent-sessions/\(id)/\(what)", body: .object([:])))
+            }
+            #expect(await get(sid.uuidString, "transcript-tail").status == 404, "none yet")
+            #expect(await get("nonsense", "transcript-tail").status == 400)
+            let pad = String(repeating: "x", count: 500)
+            SessionTranscriptCache.shared.save(sid, Data((0..<1_000).map {
+                #"{"type":"user","uuid":"u\#($0)","message":{"role":"user","content":"\#(pad)"}}"# + "\n"
+            }.joined().utf8))
+            defer { SessionTranscriptCache.shared.remove(sid) }
+            let whole = try #require(SessionTranscriptCache.shared.load(sid))
+            #expect(whole.count > 2 * SessionTranscriptCache.tailBytes)
+            let tail = await get(sid.uuidString, "transcript-tail")
+            let page = try #require(tail.body["transcript"]?.stringValue.flatMap { Data(base64Encoded: $0) })
+            #expect(tail.status == 200 && tail.body["size"]?.numberValue == Double(whole.count))
+            #expect(page.count <= SessionTranscriptCache.tailBytes && page.count > SessionTranscriptCache.tailBytes - 1_000)
+            #expect(whole.suffix(page.count) == page && page.first == UInt8(ascii: "{"))
+            let full = await get(sid.uuidString, "transcript")
+            #expect(full.body["transcript"]?.stringValue.flatMap { Data(base64Encoded: $0) } == whole)
+            #expect(full.body["size"] == nil)
+            await MainActor.run { SessionStores.shared = prior }
+            await d.shutdown()
+        }
     }
 }

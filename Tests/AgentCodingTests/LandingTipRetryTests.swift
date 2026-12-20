@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding CWE-362, "An old landing poll can erase a retry's saved branch
 /// tip". A verify whose checkout status failed answers TIP-STALE; back

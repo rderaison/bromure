@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Finding: "Destroying a board task can force-remove another repository's
 /// matching worktree". A card with no recorded repository looked its

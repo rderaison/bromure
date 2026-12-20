@@ -78,9 +78,24 @@ like it.
 
 A suspended VM resumes only with the folders and settings it was saved with.
 If the daemon can't tell whether they still match (a state saved by a
-pre-release build, beside a folder really named "NAME (read-only)"), it keeps
-the state and refuses the start; `bromure-ac vm start NAME
---discard-saved-state` boots fresh without it.
+pre-release build, beside a read-only folder; a folder record it can't read),
+it keeps the state and refuses the start. If the folders are the same,
+`bromure-ac vm start NAME --use-saved-state` (or `vm resume`, same option)
+resumes it; `bromure-ac vm start NAME --discard-saved-state` boots fresh
+without it.
+
+### Automation runs the provider stopped
+
+A run whose agent's last turn ended in an error from its provider (a refusal,
+a usage limit, a failed sign-in) stayed In Progress for good. The daemon now
+reads a run's transcript once it has been quiet, every 5 minutes at most, and
+such a run goes to Needs attention with the agent's own message.
+
+### Transcripts over a slow link
+
+`GET /agent-sessions/<id>/transcript-tail` answers the last page (128 KB, whole
+lines) and the whole transcript's `size`; a client shows it while the full one
+downloads.
 
 ### Workspaces a power cut took down are offered back
 
