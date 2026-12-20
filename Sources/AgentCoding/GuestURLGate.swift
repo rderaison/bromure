@@ -182,6 +182,12 @@ enum GuestURLGate {
     /// with a PUBLIC host. Empty / local / private / link-local / ULA /
     /// `.local` hosts are refused. Necessary, not sufficient: see
     /// `disposition(for:)`.
+    /// No longer than a DNS name can be: 253 characters, not counting the
+    /// optional root dot ("example.com.").
+    static func dnsNameFits(_ host: String) -> Bool {
+        (host.hasSuffix(".") ? host.count - 1 : host.count) <= 253
+    }
+
     static func opensInRealBrowser(_ url: URL) -> Bool {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
         // No user name or password: a long, trusted-looking one
@@ -190,10 +196,8 @@ enum GuestURLGate {
         // the destination host").
         guard url.user == nil, url.password == nil else { return false }
         // No longer than a DNS name can be: a huge one, shown in full, could
-        // still bury its real domain below the alert's fold. 253 characters,
-        // not counting the optional root dot ("example.com.").
-        let name = url.host ?? ""
-        guard (name.hasSuffix(".") ? name.count - 1 : name.count) <= 253 else { return false }
+        // still bury its real domain below the alert's fold.
+        guard dnsNameFits(url.host ?? "") else { return false }
         guard let host = url.host, !host.isEmpty else { return false }
         return !hostIsLocalOrPrivate(host)
     }

@@ -36,6 +36,13 @@ struct FatClientPolicyDrawerTests {
                                        allow: allowOK, addPath: add).status == 400)
         #expect(A.sandboxDecisionRoute(profileID: pid, "openshell-allow", body: ["host": "h", "port": 0],
                                        allow: allowOK, addPath: add).status == 400)
+        // The longest DNS name, with or without its root dot; one more is too long.
+        let longest = ["a", "b", "c"].map { String(repeating: $0, count: 63) }.joined(separator: ".")
+            + "." + String(repeating: "d", count: 57) + ".com"
+        for (h, status) in [(longest, 200), (longest + ".", 200), (longest + "s", 400), (longest + "s.", 400)] {
+            #expect(A.sandboxDecisionRoute(profileID: pid, "openshell-allow", body: ["host": h, "port": 443],
+                                           allow: allowOK, addPath: add).status == status)
+        }
 
         #expect(A.sandboxDecisionRoute(profileID: pid, "sandbox-path", body: ["path": "/opt/tool", "readWrite": true],
                                        allow: allowOK, addPath: add).status == 200)

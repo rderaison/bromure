@@ -49,7 +49,7 @@ enum ProfileSubRoutes {
     ) -> (status: Int, body: [String: Any]) {
         switch action {
         case "openshell-allow":
-            guard let host = body["host"] as? String, !host.isEmpty, host.count <= 253,
+            guard let host = body["host"] as? String, !host.isEmpty, GuestURLGate.dnsNameFits(host),
                   let port = body["port"] as? Int, (1...65535).contains(port) else {
                 return (400, ["error": "host and port (1-65535) required"])
             }
