@@ -97,7 +97,7 @@ private struct DispatchView: View {
                     Button("Insert recent context") { loadContext() }.disabled(source == nil)
                 }
                 TextEditor(text: $handoff).frame(height: 75)
-                Text("Copies branch history, staged and unstaged edits, and nonignored new files. These can contain secrets. The original stays in place.").foregroundStyle(.secondary)
+                Text("Copies history and nonignored changes, which may contain secrets. The original stays in place.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 HStack {
                     Picker("Agent", selection: $tool) {
