@@ -927,6 +927,8 @@ private struct TranscriptReaderView: View {
         // .ignoresSafeArea(.keyboard) lives on the GeometryReader at the call site
         // (it must wrap the geo, or on iOS 26 the measured overlap collapses to 0).
         VStack(spacing: 0) {
+            ModShelf(items: items, scope: "\(profileID).\(window)")
+                .environment(\.modDraft, { draft += (draft.isEmpty ? "" : "\n\n") + $0 })
             transcript
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             composerBar
@@ -1063,6 +1065,7 @@ private struct TranscriptReaderView: View {
             ) {
                 VStack(alignment: .leading, spacing: 10) {
                     TranscriptRowsView(items: shown, working: working && openQuestions.isEmpty)
+                        .environment(\.modDraft, { draft += (draft.isEmpty ? "" : "\n\n") + $0 })
                         // A picture the agent shows (display MCP) is read off its machine.
                         .environment(\.displayFileReader, DisplayFileReader.chunked { op in
                             try? await controller.guestFileOp(profileID, op: op)

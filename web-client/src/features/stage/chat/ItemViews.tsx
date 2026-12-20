@@ -1,3 +1,5 @@
+import {ModPanel} from './ModPanel';
+import {parseMod} from './mods';
 // TranscriptItemView and the cards it draws (ClaudeTranscriptView.swift),
 // ActivityGroupView / TurnChangesView (TranscriptActivity.swift), the live
 // cues (BeautifiedSessionView.swift ThinkingRow / StreamingCaret).
@@ -256,6 +258,8 @@ export function ToolCallCard({ name, summary, detail }: { name: string; summary:
   const n = name.toLowerCase();
   const input = useMemo(() => parseInput(detail), [detail]);
   const str = (keys: string[]) => { for (const k of keys) if (typeof input[k] === 'string' && input[k]) return input[k] as string; return undefined; };
+  const mod = parseMod(name, detail);
+  if (mod) return <ModPanel key={detail} mod={mod}/>;
   const display = displayRequest(name, detail);
   if (display) return <DisplayCard req={display} />;
   if (n.includes('todo') || n === 'update_plan' || n === 'updateplan') return <TodoCard input={input} intent={summary} />;

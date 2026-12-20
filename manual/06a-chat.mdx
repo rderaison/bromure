@@ -157,3 +157,22 @@ There is no search field inside the chat. Use the sidebar's **Search sessions** 
 - **History.** The chat holds about 24 MB of a conversation's history at a time. Older parts of a longer conversation are fetched with **Load earlier conversation**; once the history held passes about 40 MB, its oldest part is dropped from view again. The conversation itself is untouched on the machine. In a [mirror of a remote Mac](14-remote-access.mdx), a chat's first open reads only the latest ~1.5 MB, and a chat opened again fetches only what's new since last time.
 - **Appearance.** The chat has its own look — warm paper in light mode, the system's colours in dark mode, following macOS. A machine's [Appearance settings](07-settings/appearance.mdx) (terminal font, colours, opacity) apply to its terminals, not to the chat.
 - **What the chat sees.** The chat is built from the agent's own conversation file and from what its terminal shows. Anything the chat doesn't recognise is still in the terminal: when in doubt, open the **Terminal** (⌥⌘U).
+
+## Mods
+
+Ask your agent to publish a CI dashboard with the display MCP's `show_mod` tool.
+For example, the tool accepts this JSON.
+
+```json
+{"id":"ci","title":"Tests","rows":[{"label":"Linux","value":"32 of 40","percent":80,"tone":"good"}],"actions":[{"label":"Refresh","prompt":"Check CI again and update the ci panel."}]}
+```
+
+Select **Mods** above the chat to pin a panel. The same ID updates it when the
+agent publishes again. Previous versions remain in the transcript. Panels with
+five or more rows include a filter. Each client remembers its own pin for the
+session and shows it when that panel is in the latest 24 distinct Mods in the
+loaded history. Load older messages if necessary.
+
+Actions preview a prompt you can add to your draft, edit and send yourself.
+In read-only views you can copy the prompt. Panels display agent-provided text
+and progress data. They cannot poll services or execute scripts.

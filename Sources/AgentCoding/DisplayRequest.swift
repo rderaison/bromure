@@ -509,3 +509,56 @@ enum EaselChart {
         return (spec, notes.isEmpty ? nil : notes.joined(separator: " · "))
     }
 }
+
+// A Mod is data, not agent-supplied code. Repeating the same id publishes
+// a new revision. A client may receive this without the guest validator.
+struct AgentMod: Decodable, Equatable, Identifiable {
+    struct Row: Decodable, Equatable {
+        let label: String
+        let value: String
+        let percent: Int?
+        let tone: String?
+    }
+    struct Action: Decodable, Equatable {
+        let label: String
+        let prompt: String
+    }
+    let id: String
+    let title: String
+    let rows: [Row]
+    let actions: [Action]?
+
+    static func parse(_ name: String, _ detail: String) -> Self? {
+        guard name.lowercased().hasSuffix("show_mod"),
+              ["show_mod", "display__show_mod", "display.show_mod", "mcp__display__show_mod",
+               "mcp.display.show_mod"].contains(name.lowercased()),
+              detail.utf8.count <= 65536,
+              let mod = try? JSONDecoder().decode(Self.self, from: Data(detail.utf8)),
+              !mod.id.isEmpty, mod.id.utf8.count <= 48,
+              mod.id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                  || (97...122).contains($0) || [45, 95].contains($0) }),
+              valid(mod.title, 100), (1...64).contains(mod.rows.count),
+              mod.rows.allSatisfy({ valid($0.label, 100) && valid($0.value, 500)
+                  && (0...100).contains($0.percent ?? 0)
+                  && ["normal", "good", "warning", "bad"].contains($0.tone ?? "normal") }),
+              (mod.actions ?? []).count <= 8,
+              (mod.actions ?? []).allSatisfy({ valid($0.label, 60) && valid($0.prompt, 2000) })
+        else { return nil }
+        return mod
+    }
+
+    private static func valid(_ s: String, _ length: Int) -> Bool {
+        !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && s.unicodeScalars.count <= length
+    }
+
+    static func latest(_ items: [TranscriptItem]) -> [Self] {
+        var seen = Set<String>(), result = [Self]()
+        for item in items.reversed() {
+            guard case .toolUse(let name, _, let detail) = item.kind,
+                  let mod = parse(name, detail), seen.insert(mod.id).inserted else { continue }
+            result.append(mod)
+            if result.count == 24 { break }
+        }
+        return result
+    }
+}

@@ -75,6 +75,27 @@ struct DisplayCardTests {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    @Test("Mods are discoverable and validated over display MCP stdio")
+    func modStdio() throws {
+        let result = try python("""
+            import json, subprocess, sys
+            proc = subprocess.Popen([sys.executable, "bromure-display-mcp.py"], text=True,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            def rpc(method, params):
+                print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)), file=proc.stdin, flush=True)
+                return json.loads(proc.stdout.readline())["result"]
+            assert "show_mod" in [t["name"] for t in rpc("tools/list", {})["tools"]]
+            panel = dict(id="ci", title="CI", rows=[dict(label="Linux", value="ready", percent=100)])
+            for change in [{}, {"id":"../"}, {"script":"x"}, {"rows":[]}, {"actions":[{}]}]:
+                response = rpc("tools/call", dict(name="show_mod", arguments={**panel, **change}))
+                assert bool(response.get("isError")) == bool(change)
+            proc.stdin.close()
+            assert proc.wait() == 0
+            print("ok")
+            """)
+        #expect(result == "ok")
+    }
+
     @Test("the host finds the machine's kept copy under the name the display server gives it")
     func keptNamingMatches() throws {
         let path = "/tmp/shots/Home Page.PNG"

@@ -6141,6 +6141,18 @@ public final class ProfileStore {
             hook_json=""
             if [ -n "${stop_read:-}" ]; then hook_json=$stop_json
             elif [ -z "$handin" ] && [ ! -t 0 ]; then hook_json=$(cat 2>/dev/null); fi
+            # Only real prompt/stop events. Never block agent progress on a
+            # missing helper, slow checkout or unsupported repository.
+            turns=/mnt/bromure-meta/turn-checkpoints.py
+            if [ -r "$turns" ] && [ -n "$hook_json" ]; then
+              case "$signal" in
+                working|done)
+                  if printf '%s' "$hook_json" | grep -Eq '"hook_event_name"|"hookEventName"' && \
+                     printf '%s' "$hook_json" | grep -Eq '"(UserPromptSubmit|Stop)"'; then
+                    printf '%s' "$hook_json" | timeout -k 1 4 python3 "$turns" hook >/dev/null 2>&1 || true
+                  fi ;;
+              esac
+            fi
             # Claude's Notification hook fires for more than questions: an
             # idle_prompt comes after the agent has merely sat at its prompt
             # for a while. Reporting that as "needs input" made every idle

@@ -1104,3 +1104,124 @@ extension DisplayCard {
     }
 }
 #endif
+
+// MARK: - Agent-authored panels, shared by the Mac, fat client and iOS
+
+private struct ModDraftKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var modDraft: ((String) -> Void)? {
+        get { self[ModDraftKey.self] }
+        set { self[ModDraftKey.self] = newValue }
+    }
+}
+
+struct ModPanel: View {
+    let mod: AgentMod
+    @Environment(\.modDraft) private var draft
+    @State private var query = ""
+    @State private var action: AgentMod.Action?
+
+    private func color(_ tone: String?) -> Color {
+        switch tone {
+        case "good": return .green
+        case "warning": return .orange
+        case "bad": return .red
+        default: return .primary
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Image(systemName: "rectangle.3.group")
+                Text(verbatim: mod.title).font(.headline)
+                Spacer()
+                Text("Agent mod").font(.caption).foregroundStyle(.secondary)
+            }
+            if mod.rows.count > 4 {
+                TextField("Filter rows", text: $query).textFieldStyle(.roundedBorder)
+            }
+            ForEach(mod.rows.indices, id: \.self) { i in
+                let row = mod.rows[i]
+                if query.isEmpty || (row.label + " " + row.value).localizedCaseInsensitiveContains(query) {
+                    Divider()
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: row.label)
+                        Spacer()
+                        Text(verbatim: row.value).monospacedDigit().foregroundStyle(color(row.tone))
+                    }
+                    if let p = row.percent { ProgressView(value: Double(p), total: 100) }
+                }
+            }
+            if let actions = mod.actions, !actions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(actions.indices, id: \.self) { i in
+                            Button { action = actions[i] } label: {
+                                Text(verbatim: actions[i].label)
+                            }.buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            if let action {
+                Divider()
+                Text(verbatim: action.prompt).textSelection(.enabled)
+                HStack {
+                    Button("Cancel") { self.action = nil }
+                    Spacer()
+                    if let draft {
+                        Button("Add to draft") { draft(action.prompt); self.action = nil }
+                    } else {
+                        Button("Copy prompt") {
+                            #if os(macOS)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(action.prompt, forType: .string)
+                            #else
+                            UIPasteboard.general.string = action.prompt
+                            #endif
+                        }
+                    }
+                }.buttonStyle(.bordered)
+            }
+        }
+        .font(.callout).padding(12)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .onChange(of: mod) { _, _ in action = nil; query = "" }
+    }
+}
+
+/// Only the user's pin is saved locally. Data stays with the conversation.
+struct ModShelf: View {
+    let items: [TranscriptItem]
+    @AppStorage private var pin: String
+    init(items: [TranscriptItem], scope: String) {
+        self.items = items
+        _pin = AppStorage(wrappedValue: "", "agent-mod.pin." + scope)
+    }
+
+    var body: some View {
+        let mods = AgentMod.latest(items)
+        if !mods.isEmpty {
+            VStack(spacing: 6) {
+                HStack {
+                    Menu {
+                        ForEach(mods) { mod in
+                            Button { pin = mod.id } label: { Text(verbatim: mod.title) }
+                        }
+                    } label: { Label("Mods", systemImage: "rectangle.3.group") }
+                    .fixedSize()
+                    Spacer()
+                    if !pin.isEmpty { Button("Unpin") { pin = "" } }
+                }
+                if let active = mods.first(where: { $0.id == pin }) {
+                    ScrollView { ModPanel(mod: active) }.frame(maxHeight: 230)
+                }
+            }.padding(.horizontal, 12).padding(.vertical, 4)
+            Divider()
+        }
+    }
+}

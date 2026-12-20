@@ -12,6 +12,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import shutil
 import sys
 
@@ -32,10 +33,41 @@ INSTRUCTIONS = (
     "rendered result, a plot of numbers you computed. send_file hands the user a file "
     "to download to their own computer (a build, a report, an archive, a dataset) — "
     "the way to give them something they asked for, since they can't reach this "
-    "machine's disk."
+    "machine's disk. Use show_mod for pinnable, updatable panels with prompt actions."
 )
 
+def string(limit):
+    return {"type": "string", "minLength": 1, "maxLength": limit}
+
+
+def objects(limit, fields, required):
+    return {"type": "array", "maxItems": limit, "items": {
+        "type": "object", "additionalProperties": False, "properties": fields, "required": required}}
+
+
 TOOLS = [
+    {
+        "name": "show_mod",
+        "description": (
+            "Create or update a pinnable native panel in this conversation. Publish the whole panel "
+            "again with the same id to refresh. Rows are filterable metrics, optionally with a progress "
+            "percentage. Action buttons preview a prompt the user may put in their draft. Nothing runs "
+            "automatically. Use plain text. Limit 64 KiB."
+        ),
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "id": dict(string(48), pattern="^[a-zA-Z0-9_-]+$"),
+                "title": string(100),
+                "rows": dict(objects(64, {"label": string(100), "value": string(500),
+                    "percent": {"type": "integer", "minimum": 0, "maximum": 100},
+                    "tone": {"type": "string", "enum": ["normal", "good", "warning", "bad"]}},
+                    ["label", "value"]), minItems=1),
+                "actions": objects(8, {"label": string(60), "prompt": string(2000)}, ["label", "prompt"]),
+            },
+            "required": ["id", "title", "rows"],
+        },
+    },
     {
         "name": "show_media",
         "description": (
@@ -220,7 +252,30 @@ def human(n):
         n /= 1024.0
 
 
+MOD_SCHEMA = next(t["inputSchema"] for t in TOOLS if t["name"] == "show_mod")
+
+
+def check_mod(obj, schema):
+    kind = schema["type"]
+    if kind == "object":
+        fields = schema["properties"]
+        return (isinstance(obj, dict) and all(k in obj for k in schema["required"])
+                and all(k in fields and check_mod(v, fields[k]) for k, v in obj.items()))
+    if kind == "array":
+        return (isinstance(obj, list) and schema.get("minItems", 0) <= len(obj) <= schema["maxItems"]
+                and all(check_mod(v, schema["items"]) for v in obj))
+    if kind == "integer":
+        return type(obj) is int and schema["minimum"] <= obj <= schema["maximum"]
+    return (isinstance(obj, str) and obj.strip() and len(obj) <= schema.get("maxLength", 500)
+            and ("enum" not in schema or obj in schema["enum"])
+            and ("pattern" not in schema or re.fullmatch(schema["pattern"], obj)))
+
+
 def call(name, args):
+    if name == "show_mod":
+        if len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > 65536 or not check_mod(args, MOD_SCHEMA):
+            return "Invalid panel. Check id, title, rows, actions and size limits.", True
+        return "Panel published. Use the same id to update the pinned version.", False
     if name == "send_file":
         r = check_send(args)
         if isinstance(r, str):

@@ -163,3 +163,31 @@ The tabs of a machine's Linux terminal still have the older worktree actions: **
 ## On a mirrored server and iOS
 
 Branch sessions, merging, the merge-request banner, the review window and the Branches window all work in a [fat-client window](14-remote-access.mdx) mirroring another Mac. The iPhone and iPad clients offer **New worktree…** in a session's long-press menu, which opens the same branch sheet. Where their branch menu appears, **Discard Branch…** opens a submenu, **Discard — This Can't Be Undone**, in place of the confirmation dialog.
+
+## Turn checkpoints
+
+On the Mac host, choose **Workspaces → Turn Checkpoints…** and select a
+session at the root of a local VM Git checkout. AC wakes the VM if needed.
+After the workspace boots with this build, agents that emit UserPromptSubmit
+and Stop events through the AC status hook can save before and after turns.
+Use **Save now** for manual milestones or agents without those events.
+
+Select a point to preview the edits needed to get back to it. Large previews
+are truncated. **Open as new branch** creates an independent worktree at the
+snapshot commit and opens a new agent there. **Restore files** applies the
+file changes in place. It checks the preview against current files and saves
+another checkpoint first. Stop other writers before restoring. The current
+branch, staging area and conversation are unchanged. Files created since
+the snapshot may disappear. Check the diff first.
+
+The newest 50 points per checkout path and branch live in local Git refs
+under refs/bromure/turns. This includes tracked changes and nonignored new
+files, which can contain sensitive data. Keep secrets outside the project.
+Avoid mirror pushes that include private refs. Pruned objects may persist
+until Git collects them. Pausing automatic saves affects the whole checkout
+and leaves existing points available.
+
+These snapshots cover project files, separate from VM home backups. They
+cannot recover running processes, agent memory, ignored files or remote
+state. Automatic capture is best effort with a four-second timeout. Conflicts,
+submodules, sparse checkouts and sessions in subfolders are unsupported.

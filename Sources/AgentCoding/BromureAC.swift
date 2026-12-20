@@ -1077,6 +1077,10 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
                                     keyEquivalent: "n")
     newSessionItem.target = delegate
     wsMenu.addItem(newSessionItem)
+    let dispatch = NSMenuItem(title: L("Smart Dispatch & Teleport…"),
+                              action: #selector(ACAppDelegate.showDispatch), keyEquivalent: "")
+    dispatch.target = delegate
+    wsMenu.addItem(dispatch)
     // Rooms: sessions grouped, side by side, with their own Switchboard.
     let newRoomItem = NSMenuItem(title: L("New Room…"),
                                  action: #selector(ACAppDelegate.newRoomAction(_:)),
@@ -1232,6 +1236,11 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
     mergeWtItem.keyEquivalentModifierMask = [.command, .shift]
     mergeWtItem.target = delegate
     wsMenu.addItem(mergeWtItem)
+
+    let historyItem = NSMenuItem(title: L("Turn Checkpoints…"),
+                                 action: #selector(ACAppDelegate.showTurnHistory), keyEquivalent: "")
+    historyItem.target = delegate
+    wsMenu.addItem(historyItem)
 
     let attachTermItem = NSMenuItem(title: L("Attach terminal"),
                                     action: #selector(ACAppDelegate.attachTerminalAction(_:)),

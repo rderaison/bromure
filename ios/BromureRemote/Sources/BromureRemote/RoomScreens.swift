@@ -1227,7 +1227,7 @@ struct RoomTranscriptView: View {
     private var working: Bool { SessionHome.bucket(for: session, in: controller.listModel) == .working }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if !loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.isEmpty {
@@ -1237,6 +1237,7 @@ struct RoomTranscriptView: View {
             } else {
                 // Stays on the latest message through row measuring, until
                 // you scroll up to read (see TailFollowingScroll).
+                ModShelf(items: items, scope: session.id.uuidString)
                 let shown = TranscriptWindow.visible(items, limit: renderLimit, chars: renderChars)
                 TailFollowingScroll(
                     changeKey: items.count,
