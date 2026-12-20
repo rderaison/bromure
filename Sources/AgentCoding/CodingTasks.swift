@@ -4927,14 +4927,18 @@ final class CodingTaskEngine {
 
     /// `taskTranscriptCommand`'s lookup alone: sets `$f`, prints nothing --
     /// for a caller that reads the file its own way (the archive's chunks).
-    nonisolated static func taskTranscriptLocate(branch: String, agent: Profile.Tool = .claude) -> String? {
-        transcriptCommand(branch: branch, agent: agent, emit: "")
+    /// `byFolder: false` skips the plain-tab fallback through the tab's
+    /// folder, where the newest file can be another session's: only stores
+    /// named after the worktree.
+    nonisolated static func taskTranscriptLocate(branch: String, agent: Profile.Tool = .claude,
+                                                 byFolder: Bool = true) -> String? {
+        transcriptCommand(branch: branch, agent: agent, emit: "", byFolder: byFolder)
     }
 
     /// Locates the session's transcript as `taskTranscriptCommand` does (into
     /// `$f`), then runs `emit` on it.
     private nonisolated static func transcriptCommand(
-        branch: String, agent: Profile.Tool, emit: String) -> String? {
+        branch: String, agent: Profile.Tool, emit: String, byFolder: Bool = true) -> String? {
         guard branch.hasPrefix("wt/") else { return nil }
         let slug = String(branch.dropFirst(3))
         guard !slug.isEmpty,
@@ -4944,7 +4948,7 @@ final class CodingTaskEngine {
         // with a NON-REPO run (plain tab at the automation's own path,
         // where nothing is named after the slug). Only works while the
         // tab still exists.
-        let markerCwd =
+        let markerCwd = !byFolder ? "cwd=; " :
             "cwd=$(tmux -u list-windows -t bromure -F '#{@worktree}\t#{pane_current_path}' "
             + "2>/dev/null | awk -F'\t' -v b='wt/\(slug)' '$1==b {print $2; exit}'); "
         switch agent {

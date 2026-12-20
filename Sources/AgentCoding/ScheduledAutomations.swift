@@ -2882,12 +2882,29 @@ final class ScheduledAutomationEngine {
     /// Codex run started at `startedAt` is looked for among the rollouts of
     /// its own days: the shared lookup reads only the 48 newest, and a run
     /// stopped hours ago in a busy workspace is older than those.
+    ///
+    /// Only the run's own transcript: the one its tab's agent recorded for
+    /// itself (agent-status.sh's pin, `pinnedTranscriptBlock`) while the tab
+    /// is up -- nothing while that file isn't written yet -- else only a
+    /// store named after the worktree. Never the newest file of the tab's
+    /// folder: a plain tab's folder can be shared with an interactive
+    /// session, whose error failed a healthy run (Finding: "A different
+    /// Claude session's error can fail a healthy automation in a shared
+    /// folder"). With neither, nothing is read and the run is left alone.
     nonisolated static func stopProbeCommand(branch: String, tool: Profile.Tool, startedAt: Date?) -> String? {
-        guard let shared = CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: tool) else { return nil }
+        guard let shared = CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: tool, byFolder: false)
+        else { return nil }
         var locate = shared
         if tool == .codex, let startedAt {
             locate = codexRolloutLocate(slug: String(branch.dropFirst(3)), around: startedAt)
         }
+        // `branch` passed taskTranscriptLocate: lowercase, digits, dashes.
+        let pin: String = AgentSessionLocator.pinnedTranscriptBlock(window: "$w", into: "c")
+        let window: String = "w=$(tmux list-windows -t bromure -F '#{@worktree}\t#{window_index}' 2>/dev/null "
+            + "| awk -F'\t' -v b='\(branch)' '$1==b {print $2; exit}'); c=\"\"; "
+        let pinned: String = "case \"$w\" in ''|*[!0-9]*) ;; *) " + pin + ";; esac; "
+        let pick: String = "if [ -n \"$c\" ]; then f=\"\"; [ -f \"$c\" ] && f=\"$c\"; else " + locate + "fi; "
+        locate = window + pinned + pick
         return locate + "if [ -n \"$f\" ]; then "
             + "m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null); "
             + "echo \"AGE $(( $(date +%s) - ${m:-0} ))\"; "
