@@ -1120,7 +1120,8 @@ extension EnvironmentValues {
 }
 
 /// A bounded, ordered categorical plot. No agent-supplied scripts or URLs.
-private struct ModPlot: View {
+struct ModPlot: View {
+    var dashboard = false
     let plot: AgentMod.Plot
     var plotHeight: CGFloat = 150
     @State private var selected: String?
@@ -1139,24 +1140,25 @@ private struct ModPlot: View {
             BarMark(x: x, y: y).position(by: series).foregroundStyle(by: series)
         case .area, .line:
             if plot.kind == .area {
-                AreaMark(x: x, y: y, stacking: .unstacked).foregroundStyle(by: series).opacity(0.14)
+                if dashboard && plot.series.count == 1 {
+                    AreaMark(x: x, y: y, stacking: .unstacked)
+                        .foregroundStyle(LinearGradient(colors: [palette[0].opacity(0.34), palette[0].opacity(0.01)],
+                                                         startPoint: .top, endPoint: .bottom))
+                } else {
+                    AreaMark(x: x, y: y, stacking: .unstacked).foregroundStyle(by: series).opacity(0.14)
+                }
             }
             LineMark(x: x, y: y, series: series).foregroundStyle(by: series)
+                .lineStyle(StrokeStyle(lineWidth: dashboard ? 2.6 : 2, lineJoin: .round))
             if i == index {
-                PointMark(x: x, y: y).foregroundStyle(by: series)
+                PointMark(x: x, y: y).foregroundStyle(by: series).symbolSize(dashboard ? 68 : 30)
             }
         case .point:
             PointMark(x: x, y: y).foregroundStyle(by: series)
         }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(verbatim: plot.title).fontWeight(.semibold)
-                Spacer()
-                Text(verbatim: plot.labels[index]).foregroundStyle(.secondary)
-            }
+    private var graph: some View {
             Chart {
                 ForEach(plot.series, id: \.name) { line in
                     ForEach(plot.labels.indices, id: \.self) { i in
@@ -1170,8 +1172,35 @@ private struct ModPlot: View {
             .chartXScale(domain: plot.labels)
             .chartXSelection(value: $selected)
             .chartLegend(.hidden)
-            .chartForegroundStyleScale(domain: plot.series.map(\.name), range: Self.colors)
+            .chartForegroundStyleScale(domain: plot.series.map(\.name), range: palette)
             .frame(height: plotHeight)
+    }
+
+    private var palette: [Color] {
+        #if os(macOS)
+        if dashboard { return DashboardPalette.colors }
+        #endif
+        return Self.colors
+    }
+
+    var body: some View {
+        #if os(macOS)
+        if dashboard {
+            DashboardGraphStyle(plot: plot, index: index, selection: $selected, graph: graph)
+        } else { compact }
+        #else
+        compact
+        #endif
+    }
+
+    private var compact: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(verbatim: plot.title).fontWeight(.semibold)
+                Spacer()
+                Text(verbatim: plot.labels[index]).foregroundStyle(.secondary)
+            }
+            graph
             ScrollView(.horizontal) {
                 HStack(spacing: 14) {
                     ForEach(plot.series.indices, id: \.self) { i in
@@ -1195,30 +1224,14 @@ private struct ModPlot: View {
     private static let colors: [Color] = [.blue, .orange, .teal, .pink, .purple, .green]
 }
 
-struct ModPanel: View {
+struct ModActions: View {
     let mod: AgentMod
-    var plotHeight: CGFloat = 150
+    var dashboard = false
     @Environment(\.modDraft) private var draft
-    @State private var query = ""
     @State private var action: AgentMod.Action?
-
-    private func color(_ tone: String?) -> Color {
-        switch tone {
-        case "good": return .green
-        case "warning": return .orange
-        case "bad": return .red
-        default: return .primary
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Image(systemName: "rectangle.3.group")
-                Text(verbatim: mod.title).font(.headline)
-                Spacer()
-                Text("Agent mod").font(.caption).foregroundStyle(.secondary)
-            }
             if let actions = mod.actions, !actions.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -1226,6 +1239,7 @@ struct ModPanel: View {
                             Button { action = actions[i] } label: {
                                 Text(verbatim: actions[i].label)
                             }.buttonStyle(.bordered)
+                                .controlSize(dashboard ? .large : .regular)
                         }
                     }
                 }
@@ -1250,6 +1264,34 @@ struct ModPanel: View {
                     }
                 }.buttonStyle(.bordered)
             }
+        }
+        .onChange(of: mod.actions) { _, _ in action = nil }
+    }
+}
+
+struct ModPanel: View {
+    let mod: AgentMod
+    var plotHeight: CGFloat = 150
+    @State private var query = ""
+
+    private func color(_ tone: String?) -> Color {
+        switch tone {
+        case "good": return .green
+        case "warning": return .orange
+        case "bad": return .red
+        default: return .primary
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Image(systemName: "rectangle.3.group")
+                Text(verbatim: mod.title).font(.headline)
+                Spacer()
+                Text("Agent mod").font(.caption).foregroundStyle(.secondary)
+            }
+            ModActions(mod: mod)
             if let note = mod.note { Text(verbatim: note).textSelection(.enabled) }
             ForEach(mod.charts.indices, id: \.self) { i in
                 ModPlot(plot: mod.charts[i], plotHeight: plotHeight)
@@ -1282,7 +1324,6 @@ struct ModPanel: View {
         }
         .font(.callout).padding(12)
         .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
-        .onChange(of: mod.actions) { _, _ in action = nil }
         .onChange(of: mod.id) { _, _ in query = "" }
     }
 }

@@ -8,26 +8,32 @@ import {latestMods, type AgentMod} from './mods';
 import type {TranscriptItem} from '../transcript/types';
 
 export const ModSession = createContext('');
-export function ModPanel({mod}: {mod: AgentMod}) {
+export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolean}) {
   const session = useContext(ModSession);
   const [filter, setFilter] = useState('');
   const [prompt, setPrompt] = useState('');
-  return <section className="ac-mod">
-    <header><strong>{mod.title}</strong><small>Agent mod</small></header>
-    <div>{mod.actions?.map((a,i) => <button className="btn small" key={i} onClick={() => setPrompt(a.prompt)}>{a.label}</button>)}</div>
+  const charts = !!mod.charts?.length;
+  const details = !!(mod.rows.length || mod.media?.length || mod.files?.length);
+  return <section className={'ac-mod'+(dashboard && charts && details?' split-mod':'')}>
+    <header><strong>{mod.title}</strong>{!dashboard && <small>Agent mod</small>}</header>
+    <div className="mod-actions">{mod.actions?.map((a,i) => <button className="btn small" key={i} onClick={() => setPrompt(a.prompt)}>{a.label}</button>)}</div>
     {prompt && <div><p>{prompt}</p><button className="btn small" onClick={() => setPrompt('')}>Cancel</button>
       {session && <button className="btn small" onClick={() => {
         window.dispatchEvent(new CustomEvent('bromure:mod-draft', {detail: {session,prompt}}));
         setPrompt('');
       }}>Add to draft</button>}</div>}
     {mod.note && <p>{mod.note}</p>}
-    {mod.charts?.map((plot,i)=><ModChart key={i} plot={plot}/>)}
-    {mod.media?.map((item,i)=><ModPreview key={i+item.path} item={item}/>)}
-    {mod.files?.map((item,i)=><ModDownload key={i+item.path} item={item}/>)}
+    {charts && <div className="mod-plots">
+    {mod.charts?.map((plot,i)=><ModChart key={i} plot={plot} dashboard={dashboard}/>)}
+    </div>}
+    {details && <div className="mod-details">
     {mod.rows.length > 4 && <input placeholder="Filter rows" value={filter} onChange={e => setFilter(e.target.value)} />}
     {mod.rows.map((r,i) => (r.label+' '+r.value).toLowerCase().includes(filter.toLowerCase()) &&
-      <div key={i}><div className="ac-mod-row"><span>{r.label}</span><span data-tone={r.tone}>{r.value}</span></div>
+      <div className="mod-metric" key={i}><div className="ac-mod-row"><span>{r.label}</span><span data-tone={r.tone}>{r.value}</span></div>
       {r.percent != null && <progress value={r.percent} max={100} aria-label={r.label}/>}</div>)}
+    {mod.media?.map((item,i)=><ModPreview key={i+item.path} item={item}/>)}
+    {mod.files?.map((item,i)=><ModDownload key={i+item.path} item={item}/>)}
+    </div>}
   </section>;
 }
 
@@ -130,14 +136,14 @@ export function ModDashboard({id,items,loading,working,earlier}: {
         else void document.documentElement.requestFullscreen();
       }}>Full screen</button>
     </div>
-    {seconds>0 && reader && <div className="mod-controls">
+    {seconds>0 && reader && (!feed || status.startsWith('Waiting')) && <div className="mod-controls">
       <code style={{userSelect:'text'}}>{path}</code>
       <button className="btn small" onClick={()=>{
         const prompt = 'Set up auto-refresh for Mod '+id+'. Run a bounded script in this workspace for 30 minutes. Every 5 seconds atomically replace '+path+' with complete show_mod JSON under 64 KiB, same id and title, rows, charts and a timestamp in note, no actions/media/files. Use real data and no new packages. Explain how to stop or restart it.';
         window.dispatchEvent(new CustomEvent('bromure:mod-draft',{detail:{session,prompt}}));
       }}>Draft setup request</button>
     </div>}
-    {active ? <ModPanel mod={active}/> : <p>{loading?'Loading conversation…':'Mod unavailable in the recent conversation.'}
+    {active ? <ModPanel mod={active} dashboard/> : <p>{loading?'Loading conversation…':'Mod unavailable in the recent conversation.'}
       {earlier && <button className="btn small" onClick={earlier}>Load earlier conversation</button>}</p>}
   </div>;
 }
