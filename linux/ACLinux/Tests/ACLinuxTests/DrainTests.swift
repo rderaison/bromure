@@ -280,6 +280,42 @@ struct LookupTests {
         #expect(verdict.keep, "kept for an explicit choice, not dropped")
         #expect(verdict.reason.contains(gone))
     }
+
+    /// The finding: after the 409 for unclear legacy shares, another share
+    /// was added, so the retry with --use-saved-state finds them plainly
+    /// changed (keep false). The explicit use is refused, not turned into
+    /// a fresh boot that deletes the saved state.
+    @Test func anExplicitUseNeverDropsTheSavedState() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        try JSONSerialization.data(withJSONObject: ["/work (read-only)"]).write(to: URL(fileURLWithPath: dir + "/shares.json"))
+        let saved = try #require(Daemon.readSnapshotShares(dir: dir))
+        let first = Daemon.snapshotSharesDrift(saved: saved, now: Daemon.shareSlots(["/work"], readOnly: ["/work"]))
+        guard case .refuse(let offer) = Daemon.savedStateChoice(first, name: "w", use: false, discard: false, resumeOnly: false) else {
+            Issue.record("unclear shares: kept and asked about"); return
+        }
+        #expect(offer.status == 409)
+        // The retry, with a share added meanwhile.
+        let changed = try #require(Daemon.snapshotSharesDrift(saved: saved, now: Daemon.shareSlots(["/work", "/extra"], readOnly: ["/work"])))
+        #expect(!changed.keep)
+        for resumeOnly in [false, true] {
+            guard case .refuse(let r) = Daemon.savedStateChoice(changed, name: "w", use: true, discard: false, resumeOnly: resumeOnly) else {
+                Issue.record("an explicit use booted fresh (resumeOnly \(resumeOnly))"); continue
+            }
+            #expect(r.status == 409)
+        }
+        // A saved state that doesn't pair with the disks any more: the same.
+        let gone = Daemon.SnapshotRefusal(reason: "no saved state", keep: false)
+        guard case .refuse = Daemon.savedStateChoice(gone, name: "w", use: true, discard: false, resumeOnly: false) else {
+            Issue.record("an explicit use booted fresh"); return
+        }
+        // Unchanged: a plain start still boots fresh, and use/discard do what they say.
+        guard case .bootFresh = Daemon.savedStateChoice(changed, name: "w", use: false, discard: false, resumeOnly: false),
+              case .bootFresh = Daemon.savedStateChoice(first, name: "w", use: false, discard: true, resumeOnly: false),
+              case .restore = Daemon.savedStateChoice(first, name: "w", use: true, discard: false, resumeOnly: false),
+              case .restore = Daemon.savedStateChoice(nil, name: "w", use: true, discard: false, resumeOnly: false) else {
+            Issue.record("the other choices changed"); return
+        }
+    }
 }
 
 /// The classifiers stay resident only for what a running workspace's
