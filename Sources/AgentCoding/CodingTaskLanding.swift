@@ -881,12 +881,13 @@ extension CodingTaskEngine {
         }
         if mode != .pr {
             store.mutate(taskID) { $0.landing?.phase = .fastMerging }
+            let started = store.task(taskID)?.landing?.startedAt
             let out = try? await delegate.guestExec(
                 profileID: task.profileID,
                 command: Self.landingCheckCommand(root: root, branch: branch, target: target,
                                                   sourceDir: task.worktreeDir, mode: mode),
                 timeout: 60)
-            recordTip(taskID, out)
+            recordTip(taskID, out, landingStartedAt: started)
             switch Self.parseLandingCheck(out) {
             case .merged, .mergedNow:
                 if let remote = store.task(taskID)?.landing.flatMap({ $0.pushes ? $0.remote : nil }) {
@@ -1090,16 +1091,22 @@ extension CodingTaskEngine {
 
     /// The landing's `branchTip` as a check or verify saw it: a commit seen
     /// with the checkout clean is kept; a dirty or unreadable checkout
-    /// forgets the one kept (`staleTipLine`).
-    private func recordTip(_ taskID: UUID, _ out: String?) {
+    /// forgets the one kept (`staleTipLine`). Only on the landing the look
+    /// was for (`landingStartedAt`, read before it): a Retry meanwhile
+    /// records its own tip, and an old look's answer, back late, erased it
+    /// -- the branch merged and deleted, the landing then had neither ref nor
+    /// commit and stayed pending (Finding: "An old landing poll can erase a
+    /// retry's saved branch tip").
+    private func recordTip(_ taskID: UUID, _ out: String?, landingStartedAt: Date?) {
+        guard let landingStartedAt else { return }
         let now: String?
         switch Self.tipObservation(out) {
         case .commit(let t)?: now = t
         case .stale?: now = nil
         case nil: return
         }
-        guard store.task(taskID)?.landing?.branchTip != now else { return }
-        store.mutate(taskID) { if $0.landing != nil { $0.landing?.branchTip = now } }
+        guard let l = store.task(taskID)?.landing, l.startedAt == landingStartedAt, l.branchTip != now else { return }
+        store.mutate(taskID) { if $0.landing?.startedAt == landingStartedAt { $0.landing?.branchTip = now } }
     }
 
     /// What the repository says about the landing — "couldn't reach the
@@ -1117,7 +1124,7 @@ extension CodingTaskEngine {
                                                // forgotten since never comes back from `task`.
                                                tip: observed.map { $0.branchTip } ?? task.landing?.branchTip),
             timeout: 30)
-        recordTip(task.id, out)
+        recordTip(task.id, out, landingStartedAt: observed?.startedAt)
         // In the target, its checkout unreadable: never verified — it may
         // hold work the target doesn't. The branch and checkout are kept
         // (the cleanup's force-remove would take that work with it), and
