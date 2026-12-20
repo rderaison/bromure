@@ -372,6 +372,51 @@ describe('Decisions inbox', () => {
     expect(m.needsYou.map(d => d.preview)).toEqual(['And this?']);
   });
 
+  // Finding: "A failed background screen read brings dismissed approvals
+  // back into the inbox": a capture timeout read as "no dialog".
+  it('put away, an approval stays away through a failed screen read', async () => {
+    const h = new FakeHost();
+    const s = h.add('a', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.screens.set(s.id, proceed('ls -la'));
+    let skew = 0;
+    const m = new DecisionInboxModel(h, memoryStore(), () => Date.now() + skew);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    expect(m.details[id]?.prompt).toBeTruthy();
+    m.dismiss(id);
+    expect(m.needsYou).toEqual([]);
+    // The capture times out; the timer's rereads run.
+    h.screens.delete(s.id);
+    for (let i = 1; i <= 3; i++) { skew = i * 60_000; m.refresh(); await flush(); }
+    expect(m.details[id]?.prompt).toBeTruthy();
+    expect(m.needsYou).toEqual([]);
+    // Read again: the same dialog, still away.
+    h.screens.set(s.id, proceed('ls -la'));
+    skew = 240_000; m.refresh(); await flush();
+    expect(m.needsYou).toEqual([]);
+  });
+
+  it('put away before it was read: a failed screen read keeps the mark until the dialog is read', async () => {
+    const h = new FakeHost();
+    const s = h.add('a', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    let skew = 0;
+    const m = new DecisionInboxModel(h, memoryStore(), () => Date.now() + skew);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    m.dismiss(id);
+    await flush();
+    expect(m.details[id]?.screenMissed).toBe(true);
+    m.refresh();
+    expect(m.needsYou).toEqual([]);
+    // The screen reads now, the same approval: still away.
+    h.screens.set(s.id, proceed('ls -la'));
+    skew = 60_000; m.refresh(); await flush();
+    expect(m.details[id]?.prompt).toBeTruthy();
+    m.refresh();
+    expect(m.needsYou).toEqual([]);
+  });
+
   it("put away before it was read: a question asked after that isn't hidden", async () => {
     const h = new FakeHost();
     const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });

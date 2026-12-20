@@ -71,6 +71,9 @@ export interface DecisionDetail {
   answeredHost: boolean;
   prompt?: TerminalPrompt;
   failure?: SessionFailure;
+  /** Its screen was to be read and couldn't be (nothing known from before):
+   *  what it asks isn't known yet, and it's read again in a while. */
+  screenMissed?: boolean;
   signature: string;
   readAt: number;
 }
@@ -309,7 +312,7 @@ export class DecisionInboxModel {
     for (const d of needs) {
       const mark = this.dismissed[d.id];
       const read = this.details[d.id];
-      if (!mark || !mark.startsWith(DecisionInboxModel.unreadMark + d.readKey + '@') || !read || read.signature !== d.readKey) continue;
+      if (!mark || !mark.startsWith(DecisionInboxModel.unreadMark + d.readKey + '@') || !read || read.signature !== d.readKey || read.screenMissed) continue;
       const atS = parseFloat(mark.split('@').pop() ?? '');
       const at = Number.isFinite(atS) ? atS * 1000 : undefined;
       if (read.askedAt !== undefined && at !== undefined && read.askedAt > at) delete this.dismissed[d.id];
@@ -323,7 +326,9 @@ export class DecisionInboxModel {
       if (!mark) return true;
       if (mark.startsWith(DecisionInboxModel.unreadMark + d.readKey + '@')) {
         this.heldUnread[d.id] = d;
-        if (this.details[d.id]?.signature !== d.readKey && !this.loading.has(d.id)) this.later(d.id);
+        const read = this.details[d.id];
+        const stale = !read || read.signature !== d.readKey || (read.screenMissed && now - read.readAt > DecisionInboxModel.rereadAfter);
+        if (stale && !this.loading.has(d.id)) this.later(d.id);
         return false;
       }
       if (mark !== d.signature) return true;
@@ -495,6 +500,14 @@ export class DecisionInboxModel {
           const st = classify(screen, s.tool);
           if (st?.t === 'prompt' && st.p.kind !== 'notice') detail.prompt = st.p;
           else if (st?.t === 'failure') detail.failure = st.f;
+        } else {
+          // A capture that failed (a timeout) says nothing changed: keep what
+          // the last reading of this key saw. Otherwise its signature drops
+          // the dialog and a dismissal of it no longer matches.
+          const was = this.details[id];
+          if (was && was.signature === d.readKey && !was.questions.length) {
+            detail.prompt = was.prompt; detail.failure = was.failure; detail.screenMissed = was.screenMissed;
+          } else detail.screenMissed = true;
         }
       }
       this.details = { ...this.details, [id]: detail };
