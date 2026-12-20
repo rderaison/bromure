@@ -871,6 +871,9 @@ struct SessionHeaderView: View {
                             if s.windowIndex != nil {
                                 Button(NSLocalizedString("End session", comment: "session menu")) { actions.close(s.id) }
                             }
+                            if !s.isArchived, !s.isSwitchboard, let teleport = actions.teleport?(s.id) {
+                                Button("Teleport…", systemImage: "arrow.right.to.line", action: teleport)
+                            }
                             if SessionHome.hasFolder(s) {
                                 Divider()
                                 if !SessionHome.isBranch(s) {
