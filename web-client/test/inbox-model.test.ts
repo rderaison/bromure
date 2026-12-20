@@ -235,7 +235,7 @@ describe('Decisions inbox', () => {
     const picker = "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
     // Only the highlighted option counts: the digit's number and the label
     // (Finding: "Whitespace removal can confirm the default on an unrelated picker").
-    const label = "{ _hl=\"$(" + SELECTED_OPTION_IN_TARGET + ")\"; case \"$_hl\" in *\"$_dk.$_cl\"*) true;; *) false;; esac; }";
+    const label = "{ _hl=\"$(" + SELECTED_OPTION_IN_TARGET + ")\"; case \"$_hl\" in \"❯$_dk.$_cl\"*|\"›$_dk.$_cl\"*|\">$_dk.$_cl\"*) true;; *) false;; esac; }";
     // Only after the digit went in (Finding: "A late picker can submit the
     // default option after the selected digit was skipped"); wrapped labels
     // match (whitespace gone) and a picker up without it fails.

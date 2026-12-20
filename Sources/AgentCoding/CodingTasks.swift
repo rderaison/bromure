@@ -2925,7 +2925,7 @@ enum PaneTypeGuard {
             // delivered", "Whitespace removal can confirm the default on an
             // unrelated picker").
             if let b64 = SwitchboardKeys.confirmPayload(k) {
-                let label = "{ _hl=\"$(\(selectedOptionInTarget))\"; case \"$_hl\" in *\"$_dk.$_cl\"*) true;; *) false;; esac; }"
+                let label = "{ _hl=\"$(\(selectedOptionInTarget))\"; case \"$_hl\" in \"❯$_dk.$_cl\"*|\"›$_dk.$_cl\"*|\">$_dk.$_cl\"*) true;; *) false;; esac; }"
                 return "{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; _cl=\"$(printf %s '\(b64)' | base64 -d | tr -d '[:space:]')\"; "
                     + "[ -n \"$_cl\" ] || exit 1; if \(pickerVisibleInTarget); then \(label) || exit 1; "
                     + "tmux send-keys -t \"$_bt\" Enter || exit 1; sleep 1; "

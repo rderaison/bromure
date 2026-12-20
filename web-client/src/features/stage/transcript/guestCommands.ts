@@ -1003,7 +1003,7 @@ export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
       // look delivered", "Whitespace removal can confirm the default on an
       // unrelated picker"). A picker still up without it isn't confirmed
       // blind: the answer fails.
-      const label = "{ _hl=\"$(" + SELECTED_OPTION_IN_TARGET + ")\"; case \"$_hl\" in *\"$_dk.$_cl\"*) true;; *) false;; esac; }";
+      const label = "{ _hl=\"$(" + SELECTED_OPTION_IN_TARGET + ")\"; case \"$_hl\" in \"❯$_dk.$_cl\"*|\"›$_dk.$_cl\"*|\">$_dk.$_cl\"*) true;; *) false;; esac; }";
       steps.push("{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; _cl=\"$(printf %s '" + b64 + "' | base64 -d | tr -d '[:space:]')\"; "
         + "[ -n \"$_cl\" ] || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + label + " || exit 1; "
         + "tmux send-keys -t \"$_bt\" Enter || exit 1; sleep 1; "
