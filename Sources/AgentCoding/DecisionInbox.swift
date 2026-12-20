@@ -425,7 +425,12 @@ final class DecisionInboxModel {
                 }
                 return true
             }
-            guard mark == d.signature else { return false }
+            // A screen that couldn't be read (a relaunch: nothing kept) can't
+            // tell the dialog put away from none: held for this read key, and
+            // read again with the rest put away.
+            let blind = details[d.id].map { $0.screenMissed && $0.signature == d.readKey } == true
+                && Self.signatureKey(mark) == d.readKey
+            guard mark == d.signature || blind else { return false }
             if d.sessionID != nil, d.kind != .turnDone, d.kind != .taskAsk { putAway[d.id] = d }
             return true
         }
@@ -483,6 +488,11 @@ final class DecisionInboxModel {
     }
     static let rereadAfter: TimeInterval = 15
     static let unreadMark = "~"
+    /// The read key in a session decision's signature, "kind:replies:error:count:fingerprint".
+    static func signatureKey(_ sig: String) -> String? {
+        let parts = sig.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count == 5 ? parts[1...3].joined(separator: ":") : nil
+    }
 
     /// Most pressing first; among equals, the newest.
     /// What blocks an agent (asked, failed, a dialog) before what just

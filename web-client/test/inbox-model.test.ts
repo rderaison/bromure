@@ -447,11 +447,43 @@ describe('Decisions inbox', () => {
     h.screens.delete(s.id);
     for (let i = 1; i <= 3; i++) { skew = i * 60_000; m.refresh(); await flush(); }
     expect(m.details[id]?.prompt).toBeTruthy();
+    expect(m.details[id]?.screenMissed).toBeFalsy();
     expect(m.needsYou).toEqual([]);
     // Read again: the same dialog, still away.
     h.screens.set(s.id, proceed('ls -la'));
     skew = 240_000; m.refresh(); await flush();
     expect(m.needsYou).toEqual([]);
+  });
+
+  it('put away, then a relaunch whose first screen read fails: still away; another dialog shows', async () => {
+    const h = new FakeHost();
+    const s = h.add('a', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.screens.set(s.id, proceed('ls -la'));
+    const store = memoryStore();
+    const first = new DecisionInboxModel(h, store);
+    first.refresh();
+    const id = first.needsYou[0].id;
+    await first.load(id, true);
+    first.dismiss(id);
+    // Relaunched: nothing read yet, and the capture times out.
+    h.screens.delete(s.id);
+    let skew = 0;
+    const m = new DecisionInboxModel(h, store, () => Date.now() + skew);
+    m.refresh();
+    await m.load(id, true);
+    expect(m.details[id]?.screenMissed).toBe(true);
+    m.refresh();
+    expect(m.needsYou).toEqual([]);
+    // The screen reads again, the same dialog: still away.
+    h.screens.set(s.id, proceed('ls -la'));
+    for (let i = 1; i <= 3; i++) { skew = i * 60_000; m.refresh(); await flush(); }
+    expect(m.details[id]?.prompt).toBeTruthy();
+    m.refresh();
+    expect(m.needsYou).toEqual([]);
+    // Another dialog in the same turn: it shows.
+    h.screens.set(s.id, proceed('rm -rf /srv/data'));
+    for (let i = 4; i <= 6; i++) { skew = i * 60_000; m.refresh(); await flush(); }
+    expect(m.needsYou.map(d => d.id)).toEqual([id]);
   });
 
   it('put away before it was read: a failed screen read keeps the mark until the dialog is read', async () => {
