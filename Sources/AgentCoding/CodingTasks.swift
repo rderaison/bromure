@@ -2895,11 +2895,15 @@ enum PaneTypeGuard {
             // A lone single-select's confirm (SwitchboardKeys.confirm): an
             // Enter only while the picker still shows the picked option (an
             // older Claude Code moved to it, 2.1 took it and closed); and
-            // still there after it, the answer didn't go in: fail.
+            // still there after it, the answer didn't go in: fail. Only
+            // after the digit went in: a picker that showed up after it was
+            // skipped has its default row highlighted, which the Enter would
+            // answer (Finding: "A late picker can submit the default option
+            // after the selected digit was skipped").
             if let b64 = SwitchboardKeys.confirmPayload(k) {
                 let still = "{ \(pickerVisibleInTarget) && tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
                     + "| grep -qF -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
-                return "{ _bg || exit 1; if \(still); then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
+                return "{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; if \(still); then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
                     + "if \(still); then exit 1; fi; fi; }"
             }
             let isDigit = k.count == 1 && k.first!.isNumber
@@ -2908,7 +2912,12 @@ enum PaneTypeGuard {
             // Every key that's sent must go in: one tmux refuses fails the
             // answer, never reads as sent (Finding: "Inbox reports a
             // submitted answer when the final Enter fails").
-            return isDigit ? "{ _bg || exit 1; if \(pickerVisibleInTarget); then \(send) || exit 1; _dg=1; fi; }"
+            // A digit is let go only once an earlier one went in (the picker
+            // took it and closed). The first one with no picker on screen
+            // ends the answer, nothing typed: the keys after it would land
+            // in a picker that shows up late, on its default row.
+            return isDigit ? "{ _bg || exit 1; if \(pickerVisibleInTarget); then \(send) || exit 1; _dg=1; "
+                    + "elif [ -z \"$_dg\" ]; then exit 1; fi; }"
                            : "{ _bg || exit 1; \(send) || exit 1; }"
         }
         guard !steps.isEmpty else { return "" }
