@@ -1359,24 +1359,35 @@ final class ACAutomationServer {
         // POST /sessions/{id}/{resume|close|rename|forget} (resume: {message?},
         // rename: {title}) and GET /sessions/{id}/transcript (base64 JSONL —
         // the server's local copy, or the live file when the machine is up).
-        case ("GET", let p) where p.hasPrefix("/agent-sessions/") && p.hasSuffix("/transcript"):
+        // GET …/transcript-tail: its last `SessionTranscriptCache.tailBytes`,
+        // whole lines, with the whole one's size — what a client over a slow
+        // link shows while the full read follows.
+        case ("GET", let p) where p.hasPrefix("/agent-sessions/")
+                && (p.hasSuffix("/transcript") || p.hasSuffix("/transcript-tail")):
             guard debugEnabled || isTrustedLocal else {
                 sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return
             }
-            let idStr = String(p.dropFirst("/agent-sessions/".count).dropLast("/transcript".count))
+            let tailOnly = p.hasSuffix("/transcript-tail")
+            let idStr = String(p.dropFirst("/agent-sessions/".count)
+                .dropLast(tailOnly ? "/transcript-tail".count : "/transcript".count))
                 .removingPercentEncoding ?? ""
             guard let sid = UUID(uuidString: idStr) else {
                 sendResponse(fd: fd, status: 400, body: ["error": "Bad session id"]); return
             }
             let sem = DispatchSemaphore(value: 0)
             var b64: String?
+            var size = 0
             Task { @MainActor [weak self] in
-                if let data = await self?.onAgentSessionTranscript?(sid) { b64 = data.base64EncodedString() }
+                if let data = await self?.onAgentSessionTranscript?(sid) {
+                    size = data.count
+                    b64 = (tailOnly ? SessionTranscriptCache.tail(data, bytes: SessionTranscriptCache.tailBytes) : data)
+                        .base64EncodedString()
+                }
                 sem.signal()
             }
             _ = sem.wait(timeout: .now() + 90)
             if let b64 {
-                sendResponse(fd: fd, status: 200, body: ["transcript": b64])
+                sendResponse(fd: fd, status: 200, body: tailOnly ? ["transcript": b64, "size": size] : ["transcript": b64])
             } else {
                 sendResponse(fd: fd, status: 404, body: ["error": "No transcript"])
             }

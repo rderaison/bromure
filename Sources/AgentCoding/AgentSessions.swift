@@ -257,9 +257,10 @@ struct WorktreeEntry: Identifiable, Equatable, Sendable {
 
     /// Lists every worktree under ~/.bromure/worktrees: one tab-separated
     /// line each — dir, root, branch, parent, ahead, changed, last commit
-    /// (epoch), display.
+    /// (epoch), display. A hidden repository's folder too (`.dotfiles`:
+    /// `*` alone skips it; `.[!.]*` and `..?*` never match `.` or `..`).
     static let guestCommand = """
-    for d in "$HOME"/.bromure/worktrees/*/*/; do d="${d%/}"; [ -e "$d/.git" ] || continue; \
+    for d in "$HOME"/.bromure/worktrees/*/*/ "$HOME"/.bromure/worktrees/.[!.]*/*/ "$HOME"/.bromure/worktrees/..?*/*/; do d="${d%/}"; [ -e "$d/.git" ] || continue; \
     cd "$d" 2>/dev/null || continue; \
     r=$(git worktree list --porcelain 2>/dev/null | head -1 | cut -c10-); \
     b=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); \
@@ -3187,6 +3188,26 @@ final class SessionTranscriptCache: @unchecked Sendable {
         /// "the newest file in the folder", which may be another session's).
         case overlapOnly
     }
+
+    /// The last `bytes` of a transcript, from the start of a line: what a
+    /// fat client shows first over a slow link (`/transcript-tail`) while
+    /// the whole conversation follows. A window that opens inside one
+    /// record longer than itself starts at that record anyway (the last
+    /// whole one must show); the whole transcript when it's no longer.
+    nonisolated static func tail(_ data: Data, bytes: Int) -> Data {
+        guard data.count > bytes else { return data }
+        var cut = data.endIndex - bytes
+        // The window's last line is the file's end: a cut there means the
+        // last record is longer than the window — start at its beginning.
+        let lastNL = data[data.startIndex..<(data.endIndex - 1)].lastIndex(of: 0x0A)
+        if let lastNL, lastNL + 1 < cut { cut = lastNL + 1 }
+        else if lastNL == nil { return data }
+        else if cut > data.startIndex, data[cut - 1] != 0x0A,
+                let nl = data[cut...].firstIndex(of: 0x0A) { cut = nl + 1 }
+        return Data(data[cut...])
+    }
+    /// What `/transcript-tail` sends: a screenful or two of turns.
+    nonisolated static let tailBytes = 131_072
 
     /// `history` with `incoming`'s new records merged in, both cut to whole,
     /// image-stripped records. Never loses a record of `history`. nil when

@@ -1190,6 +1190,12 @@ private struct DecisionReader: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5))
                 .lineLimit(1...8)
+                // Locked while its reply waits to go in (up to the typing
+                // wait, minutes behind a draft in the terminal): what was
+                // typed meanwhile was never sent, and went with the reader
+                // once the reply resolved it (Finding: "Delayed local inbox
+                // delivery erases edits made while a reply is pending").
+                .disabled(busy)
                 .focused($composerFocused)
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
@@ -1261,6 +1267,7 @@ private struct DecisionReader: View {
     }
 
     private func send() {
+        guard !busy else { return }
         let text = draft
         Task {
             if await model.reply(decision.id, text) { draft = "" }

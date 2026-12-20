@@ -1728,6 +1728,7 @@ final class ScheduledAutomationEngine {
             let live = { (pid: UUID) in delegate.openWorktreeBranches(profileID: pid) }
             settlePendingRefusals(now: now, liveBranches: live)
             delegate.settleCodingTaskRefusals(now: now, liveBranches: live)
+            checkStoppedRuns(now: now)
         }
         for a in store.automations where a.enabled {
             switch a.trigger {
@@ -2757,6 +2758,18 @@ final class ScheduledAutomationEngine {
                 try? await Task.sleep(nanoseconds: Self.declaredDoneGrace)
             }
             guard let self else { return }
+            // A done after a turn the provider refused (a guardrail, a usage
+            // limit, a sign-in) is no finished run: Needs attention, its tab
+            // left up to read. A declared done is the agent's own word.
+            if !declared, let failure = await self.recordedFailure(profileID: profileID, branch: branch,
+                                                                   tool: tool, startedAt: run.firedAt,
+                                                                   quietFor: 0) {
+                self.failStoppedRun(runID, automationID: automationID, failure, branch: branch)
+                return
+            }
+            // Failed meanwhile (`checkStoppedRuns`): not stamped, chained or
+            // closed as a finished one.
+            guard self.store.runs.first(where: { $0.id == runID })?.outcome == .launched else { return }
 
             // The run is over — stamp it (the kanban board's In Progress →
             // Done transition keys off completedAt).
@@ -2803,6 +2816,175 @@ final class ScheduledAutomationEngine {
                 self.delegate?.destroyAutomationClone(cloneID)
             }
         }
+    }
+
+    // MARK: Runs the agent's provider stopped
+
+    /// When each open run's transcript was last read for a stop
+    /// (`checkStoppedRuns`), and the ones being read now.
+    private var stopChecks: [UUID: Date] = [:]
+    private var stopChecking: Set<UUID> = []
+    /// A run is looked at no sooner than this after it started, and again
+    /// at most this often.
+    nonisolated static let stopCheckEvery: TimeInterval = 300
+    /// Quiet this long (its transcript unwritten), a run may have stopped.
+    nonisolated static let stopQuiet = 120
+
+    /// Launched runs still open whose agent's last turn ended in an error
+    /// it recorded -- the provider refused it (a guardrail), a usage limit,
+    /// a failed sign-in -- with nothing after it: failed, with what the
+    /// agent said, so the card goes to Needs attention. Such a turn sends
+    /// no Stop hook: its tab read "done" while the run stayed In Progress
+    /// for good (board: "'In progress' has a stalled job"). Only a run
+    /// gone quiet is read, and each at most every `stopCheckEvery`.
+    func checkStoppedRuns(now: Date) {
+        let open = Set(store.runs.filter { $0.outcome == .launched && $0.completedAt == nil }.map(\.id))
+        stopChecks = stopChecks.filter { open.contains($0.key) }
+        for run in store.runs where open.contains(run.id) && run.machineSessionID == nil {
+            guard let slug = run.branchSlug,
+                  let automation = store.automation(run.automationID),
+                  !finishSent.contains(where: { AutomationBoard.branchMatches($0, slug: slug) }),
+                  !stopChecking.contains(run.id),
+                  now.timeIntervalSince(run.queuedAt ?? run.firedAt) >= Self.stopCheckEvery,
+                  now.timeIntervalSince(stopChecks[run.id] ?? .distantPast) >= Self.stopCheckEvery
+            else { continue }
+            stopChecks[run.id] = now
+            stopChecking.insert(run.id)
+            let pid = run.runProfileID ?? automation.profileID
+            let tool = run.tool ?? automation.tool
+            let runID = run.id, automationID = automation.id, branch = "wt/" + slug, started = run.firedAt
+            Task { [weak self] in
+                defer { self?.stopChecking.remove(runID) }
+                guard let self,
+                      let failure = await self.recordedFailure(profileID: pid, branch: branch, tool: tool,
+                                                               startedAt: started,
+                                                               quietFor: Self.stopQuiet) else { return }
+                self.failStoppedRun(runID, automationID: automationID, failure, branch: branch)
+            }
+        }
+    }
+
+    /// The error the agent recorded as its last word on `branch`, once its
+    /// transcript has been quiet `quietFor` seconds; nil when it answered
+    /// since, or it can't be read.
+    private func recordedFailure(profileID: UUID, branch: String, tool: Profile.Tool,
+                                 startedAt: Date?, quietFor: Int) async -> SessionFailure? {
+        guard let delegate,
+              let cmd = Self.stopProbeCommand(branch: branch, tool: tool, startedAt: startedAt),
+              let out = try? await delegate.guestExec(profileID: profileID, command: cmd, timeout: 30),
+              let probe = Self.parseStopProbe(out), probe.age >= quietFor else { return nil }
+        return Self.stopFailure(transcript: probe.transcript, tool: tool)
+    }
+
+    /// The run's transcript, read for a stop: `AGE <seconds since it was
+    /// last written>`, then its last `stopTailBytes` (its last turn is all
+    /// a stop needs; a cut first line is no record and is skipped). A
+    /// Codex run started at `startedAt` is looked for among the rollouts of
+    /// its own days: the shared lookup reads only the 48 newest, and a run
+    /// stopped hours ago in a busy workspace is older than those.
+    ///
+    /// Only the run's own transcript: the one its tab's agent recorded for
+    /// itself (agent-status.sh's pin, `pinnedTranscriptBlock`) while the tab
+    /// is up -- nothing while that file isn't written yet -- else only a
+    /// store named after the worktree. Never the newest file of the tab's
+    /// folder: a plain tab's folder can be shared with an interactive
+    /// session, whose error failed a healthy run (Finding: "A different
+    /// Claude session's error can fail a healthy automation in a shared
+    /// folder"). With neither, nothing is read and the run is left alone.
+    nonisolated static func stopProbeCommand(branch: String, tool: Profile.Tool, startedAt: Date?) -> String? {
+        guard let shared = CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: tool, byFolder: false)
+        else { return nil }
+        var locate = shared
+        if tool == .codex, let startedAt {
+            locate = codexRolloutLocate(slug: String(branch.dropFirst(3)), around: startedAt)
+        }
+        // `branch` passed taskTranscriptLocate: lowercase, digits, dashes.
+        let pin: String = AgentSessionLocator.pinnedTranscriptBlock(window: "$w", into: "c")
+        let window: String = "w=$(tmux list-windows -t bromure -F '#{@worktree}\t#{window_index}' 2>/dev/null "
+            + "| awk -F'\t' -v b='\(branch)' '$1==b {print $2; exit}'); c=\"\"; "
+        let pinned: String = "case \"$w\" in ''|*[!0-9]*) ;; *) " + pin + ";; esac; "
+        let pick: String = "if [ -n \"$c\" ]; then f=\"\"; [ -f \"$c\" ] && f=\"$c\"; else " + locate + "fi; "
+        locate = window + pinned + pick
+        return locate + "if [ -n \"$f\" ]; then "
+            + "m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null); "
+            + "echo \"AGE $(( $(date +%s) - ${m:-0} ))\"; "
+            + "tail -c \(stopTailBytes) \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi"
+    }
+    nonisolated static let stopTailBytes = 262_144
+
+    /// Sets `$f` to the Codex rollout of the run in worktree `slug` (or its
+    /// "-N"), among those started the day before, of, or after `around`
+    /// (the folders are the guest's local days). `slug` is one
+    /// `taskTranscriptLocate` accepted: lowercase letters, digits, dashes.
+    ///
+    /// A run outside a git repository has no worktree: its tab opens in the
+    /// automation's folder, and the slug is only on the tab (`@worktree`).
+    /// While the tab is up, its folder matches too -- the rollout's cwd as
+    /// is or resolved -- and only a rollout begun once the run fired
+    /// (`codexRunSlack` before it, for the launch and a clock), the earliest
+    /// of those: the folder can be an interactive session's too, started
+    /// before the run or after it (Finding: "Codex stop checks miss
+    /// automations outside Git repositories").
+    nonisolated static func codexRolloutLocate(slug: String, around: Date) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = TimeZone(identifier: "UTC")
+        fmt.dateFormat = "yyyy-MM-dd"
+        let globs = [-86_400.0, 0, 86_400].map {
+            "\"$HOME\"/.codex/sessions/*/*/*/rollout-\(fmt.string(from: around.addingTimeInterval($0)))T*.jsonl"
+        }.joined(separator: " ")
+        let iso = ISO8601DateFormatter()
+        // Fractional, as Codex writes them: `.` sorts before `Z`.
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let floor = iso.string(from: around.addingTimeInterval(-codexRunSlack))
+        // The tab's folder, while the run's tab is up.
+        let tab: String = "tc=$(tmux -u list-windows -t bromure -F '#{@worktree}\t#{pane_current_path}' 2>/dev/null "
+            + "| awk -F'\t' -v b='wt/\(slug)' '$1==b {print $2; exit}'); "
+            + "tr=; [ -n \"$tc\" ] && tr=$(readlink -f \"$tc\" 2>/dev/null || printf %s \"$tc\"); "
+        let bySlug: String = "head -c 8192 \"$c\" 2>/dev/null | grep -qE '\"cwd\":\"[^\"]*/\(slug)(-[0-9]+)?\"' "
+            + "&& { f=\"$c\"; break; }; "
+        // The rollout's start: its first line's timestamp (UTC, ISO 8601,
+        // so byte order -- LC_ALL=C -- puts the earliest first).
+        let byTab: String = "if [ -n \"$tc\" ] && head -c 8192 \"$c\" 2>/dev/null "
+            + "| grep -qF -e \"\\\"cwd\\\":\\\"$tc\\\"\" -e \"\\\"cwd\\\":\\\"$tr\\\"\"; then "
+            + "ts=$(head -1 \"$c\" 2>/dev/null | grep -o '\"timestamp\":\"[^\"]*\"' | head -1 | cut -d'\"' -f4); "
+            + "if [ -n \"$ts\" ] && [ \"$(printf '%s\\n%s\\n' '\(floor)' \"$ts\" | LC_ALL=C sort | head -1)\" = '\(floor)' ] "
+            + "&& { [ -z \"$ft\" ] || [ \"$(printf '%s\\n%s\\n' \"$ts\" \"$ft\" | LC_ALL=C sort | head -1)\" = \"$ts\" ]; }; "
+            + "then fc=\"$c\"; ft=\"$ts\"; fi; fi; "
+        return tab + "f=\"\"; fc=\"\"; ft=\"\"; for c in $(ls -t \(globs) 2>/dev/null); do "
+            + byTab + bySlug + "done; [ -z \"$f\" ] && f=\"$fc\"; "
+    }
+    /// How long before the run fired its rollout may have begun: the
+    /// guest's clock against the host's.
+    nonisolated static let codexRunSlack: TimeInterval = 120
+
+    /// `stopProbeCommand`'s answer: the age, and the transcript's tail.
+    nonisolated static func parseStopProbe(_ out: String) -> (age: Int, transcript: Data)? {
+        guard out.hasPrefix("AGE "), let nl = out.firstIndex(of: "\n"),
+              let age = Int(out[out.index(out.startIndex, offsetBy: 4)..<nl]) else { return nil }
+        let rest = out[out.index(after: nl)...]
+        return rest.isEmpty ? nil : (age, Data(rest.utf8))
+    }
+
+    /// The failure a transcript ends on (`SessionFailure.recorded`).
+    nonisolated static func stopFailure(transcript: Data, tool: Profile.Tool) -> SessionFailure? {
+        SessionFailure.recorded(in: AgentTranscript.parse(transcript, agent: tool.rawValue))
+    }
+
+    /// What a stopped run's card says: the headline, then the agent's own
+    /// line -- from the guest, so one line and bounded.
+    nonisolated static func stopReason(_ f: SessionFailure) -> String {
+        let flat = f.detail.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let line = flat.count > 300 ? String(flat.prefix(300)) + "…" : flat
+        return line.isEmpty ? f.headline : f.headline + " — " + line
+    }
+
+    private func failStoppedRun(_ runID: UUID, automationID: UUID, _ failure: SessionFailure, branch: String) {
+        guard store.markFailed(runID, reason: Self.stopReason(failure)) else { return }
+        finishSent.insert(branch)
+        BACDebug.log("automation", "run \(branch) stopped: \(failure.headline) — needs attention")
+        // Its slot is free.
+        repollSoon(automationID)
     }
 
     // MARK: Runs on a Bromure Sidecar Mac

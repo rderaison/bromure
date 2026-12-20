@@ -958,17 +958,59 @@ function swiftDouble(d: number): string {
 export const PICKER_VISIBLE_IN_TARGET =
   "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
 
+/** SwitchboardKeys.confirm: a lone single-select's confirmation, "Confirm:"
+ *  and the start of the option's label (24 characters, one line) in base64.
+ *  Enter goes in only while the picker still shows that option (an older
+ *  Claude Code's moved to it; 2.1's took the digit and closed); a picker
+ *  still up without it, or still there after the Enter, fails the answer (Finding: "Digit-only answers leave
+ *  older Claude pickers waiting for confirmation"). null for an empty label. */
+export const CONFIRM_PREFIX = 'Confirm:';
+export function confirmKey(label: string): string | null {
+  const clean = label.split(/\r\n|\r|\n/).map(l => l.trim()).filter(l => l.length > 0).join(' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
+  if (!clean) return null;
+  return CONFIRM_PREFIX + base64UTF8(Array.from(clean).slice(0, 24).join(''));
+}
+
+/** The base64 of a confirm key's label, if `k` is a valid one. */
+export function confirmPayload(k: string): string | null {
+  if (!k.startsWith(CONFIRM_PREFIX)) return null;
+  const b64 = k.slice(CONFIRM_PREFIX.length);
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(b64) ? b64 : null;
+}
+
 /** An AskUserQuestion picker's key sequence into the target, each key re-guarded; "" when none valid. */
 export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
   const named = ['Enter', 'Right', 'Left', 'Down', 'Up', 'Tab', 'Space'];
   const steps: string[] = [];
   for (const k of keys) {
+    const b64 = confirmPayload(k);
+    if (b64 != null) {
+      // Only after the digit went in: a picker that showed up after it was
+      // skipped has its default row highlighted (Finding: "A late picker can
+      // submit the default option after the selected digit was skipped").
+      // The label is matched with whitespace gone on both sides: a picker
+      // wraps a long one across rows (Finding: "Wrapped option labels make
+      // a pending picker answer look delivered"). A picker still up whose
+      // option can't be seen isn't confirmed blind: the answer fails.
+      const label = "{ tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | tr -d '[:space:]' | grep -qF -- \"$_cl\"; }";
+      steps.push("{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; _cl=\"$(printf %s '" + b64 + "' | base64 -d | tr -d '[:space:]')\"; "
+        + "[ -n \"$_cl\" ] || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + label + " || exit 1; "
+        + "tmux send-keys -t \"$_bt\" Enter || exit 1; sleep 1; "
+        + "if " + PICKER_VISIBLE_IN_TARGET + " && " + label + "; then exit 1; fi; fi; }");
+      continue;
+    }
     const isDigit = /^\p{N}$/u.test(k);
     if (!isDigit && !named.includes(k)) continue;
     const send = "tmux send-keys -t \"$_bt\" " + (isDigit ? '-l ' : '') + k;
+    // Every key that's sent must go in: one tmux refuses fails the answer
+    // (Finding: "Inbox reports a submitted answer when the final Enter fails").
+    // A digit is let go only once an earlier one went in; the first one with
+    // no picker on screen ends the answer, nothing typed.
     steps.push(isDigit
-      ? "{ _bg || exit 1; " + PICKER_VISIBLE_IN_TARGET + " && " + send + " && _dg=1; true; }"
-      : "{ _bg || exit 1; " + send + "; }");
+      ? "{ _bg || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + send + " || exit 1; _dg=1; "
+        + "elif [ -z \"$_dg\" ]; then exit 1; fi; }"
+      : "{ _bg || exit 1; " + send + " || exit 1; }");
   }
   if (steps.length === 0) return '';
   // A late digit after an instant commit is let go; an answer none of whose

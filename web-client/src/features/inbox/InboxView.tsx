@@ -436,7 +436,7 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
     });
   };
   const answered = qs.length > 0 && picks.length === qs.length && qs.every((q, i) => q.multiSelect || picks[i].length > 0);
-  const send = (text: string) => { void model.reply(d.id, text).then(ok => { if (ok) setDraft(''); }); };
+  const send = (text: string) => { if (busy) return; void model.reply(d.id, text).then(ok => { if (ok) setDraft(''); }); };
   const pickNumber = (n: number) => {
     if (qs.length === 1) { if (n <= qs[0].options.length) toggle(0, n - 1, qs[0].multiSelect); }
     else if (prompt && prompt.kind === 'picker' && !prompt.partial && prompt.options.some(o => o.index === n)) void model.pick(d.id, n);
@@ -526,7 +526,12 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
         <div className="ib-action-area">
           {needsComposer ? (
             <div className={'ib-composer' + (composerFocused ? ' focused' : '')}>
+              {/* Locked while its reply waits to go in: what was typed meanwhile
+                  was never sent, and went with the reader once the reply resolved it
+                  (Finding: "Delayed local inbox delivery erases edits made while a
+                  reply is pending"). */}
               <textarea ref={field} className="ib-field" rows={1} value={draft} placeholder={`Reply to ${senderName(d)}…`}
+                        disabled={busy}
                         onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)}
                         onChange={e => { setDraft(e.target.value); autoGrow(e.target); }}
                         onKeyDown={e => {

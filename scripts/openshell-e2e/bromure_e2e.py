@@ -15,6 +15,7 @@ Environment:
 from __future__ import annotations
 
 import json
+import re
 import os
 import socket
 import subprocess
@@ -107,6 +108,14 @@ def _sandbox_sections(policy: str) -> str:
 GUARDRAILS_OFF = {k: "off" for k in ("aws", "bitbucket", "digitalOcean", "docker", "github", "gitlab", "kubernetes")}
 
 
+# Consecutive workspaces that failed to come up. Past the limit the rest are
+# not booted (each would wait 240 s for the same cause): the stage ends in
+# minutes, with the first failure's reason on every case after it.
+BOOT_FAILURE_LIMIT = int(os.environ.get("E2E_BOOT_FAILURE_LIMIT", "3"))
+_BOOT_FAILURES = 0
+_FIRST_BOOT_FAILURE = ""
+
+
 class Workspace:
     """One Bromure workspace, reused across scenarios that share its sandbox
     sections (network rules apply live; filesystem/process need a restart)."""
@@ -149,19 +158,62 @@ class Workspace:
         self.policy = policy
         time.sleep(1.0)  # let the live update reach the proxy
 
+    def _row(self, line: str) -> bool:
+        """Whether a `vm ls` line is this workspace's -- not one whose name
+        merely starts with it ("E2E OpenShell" is a prefix of every Creds
+        workspace's name, and counted as running whenever one of those was).
+        `vm ls` pads NAME to 22 characters and TOOL follows at once (a longer
+        name runs straight into it)."""
+        return re.search(r"(?:^|\s)" + re.escape(self.name.ljust(22)) + r"(?:claude|codex|grok|kimi|omp|hermes)\b",
+                         line) is not None
+
     def running(self) -> bool:
         out = cli("vm", "ls").stdout
-        return any(self.name in line and " running " in line for line in out.splitlines())
+        return any(self._row(line) and " running " in line for line in out.splitlines())
 
     def start(self) -> None:
+        """Boot the workspace (if it isn't up) and wait until a command runs
+        inside it. Says why when it doesn't: `vm run`'s refusal, the state
+        `vm ls` shows, and the last `vm exec`'s answer. Every scenario used
+        to wait the full 240 s and report only "never became ready", so one
+        workspace that couldn't boot ran the stage into its timeout with no
+        cause on record."""
+        global _BOOT_FAILURES, _FIRST_BOOT_FAILURE
+        if _BOOT_FAILURES >= BOOT_FAILURE_LIMIT:
+            raise RuntimeError(f"{self.name} not started: {_BOOT_FAILURES} workspaces already failed to come up "
+                               f"(first: {_FIRST_BOOT_FAILURE})")
+        try:
+            self._start()
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            _BOOT_FAILURES += 1
+            if _BOOT_FAILURES == 1:
+                _FIRST_BOOT_FAILURE = (str(e).splitlines() or [""])[0][:300]
+            raise RuntimeError(str(e)) from e
+        _BOOT_FAILURES = 0
+
+    def _start(self) -> None:
         if not self.running():
-            cli("vm", "run", self.name)
+            r = cli("vm", "run", "-d", self.name)
+            if r.returncode != 0:
+                raise RuntimeError(f"{self.name}: vm run failed (rc={r.returncode}): "
+                                   f"{(r.stderr or r.stdout).strip()[:500]}")
         deadline = time.time() + 240
+        last = None
         while time.time() < deadline:
-            if self.exec(["/bin/echo", "ready"], timeout=25).out.strip() == "ready":
+            last = self.exec(["/bin/echo", "ready"], timeout=25)
+            if last.out.strip() == "ready":
                 return
             time.sleep(3)
-        raise RuntimeError(f"{self.name} never became ready")
+        raise RuntimeError(f"{self.name} never became ready; vm ls: {self.state_line()!r}; last vm exec: {last}")
+
+    def state_line(self) -> str:
+        """This workspace's row in `vm ls` (or what `vm ls` said)."""
+        try:
+            out = cli("vm", "ls", timeout=30)
+        except subprocess.TimeoutExpired:
+            return "vm ls timed out"
+        rows = [" ".join(l.split()) for l in out.stdout.splitlines() if self._row(l)]
+        return rows[0] if rows else f"not listed (rc={out.returncode}) {(out.stderr or out.stdout).strip()[:200]}"
 
     def stop(self) -> None:
         cli("vm", "kill", self.name)

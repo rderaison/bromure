@@ -232,11 +232,13 @@ struct CodingTasksTests {
         // (an agent in front). Digits fire only while the picker is on
         // screen (instant-commit can close it a key early — a late digit is
         // stray text in the chat); named keys aren't gated on the picker.
-        // An answer none of whose digits went in fails.
+        // An answer none of whose digits went in fails, and a first digit
+        // with no picker on screen ends it before any other key.
         #expect(cmd == PaneTypeGuard.prelude(.index(3)) + "_dg=; "
-            + "{ _bg || exit 1; \(probe) && tmux send-keys -t \"$_bt\" -l 1 && _dg=1; true; }; sleep 1; "
-            + "{ _bg || exit 1; tmux send-keys -t \"$_bt\" Right; }; sleep 1; "
-            + "{ _bg || exit 1; tmux send-keys -t \"$_bt\" Enter; }; [ -n \"$_dg\" ]")
+            + "{ _bg || exit 1; if \(probe); then tmux send-keys -t \"$_bt\" -l 1 || exit 1; _dg=1; "
+            + "elif [ -z \"$_dg\" ]; then exit 1; fi; }; sleep 1; "
+            + "{ _bg || exit 1; tmux send-keys -t \"$_bt\" Right || exit 1; }; sleep 1; "
+            + "{ _bg || exit 1; tmux send-keys -t \"$_bt\" Enter || exit 1; }; [ -n \"$_dg\" ]")
         // Anything not a digit or known key name is dropped, not injected.
         #expect(CodingTaskEngine.answerKeysCommand(tabIndex: 0, keys: ["; rm -rf /"]).isEmpty)
     }

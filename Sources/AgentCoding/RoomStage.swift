@@ -33,6 +33,12 @@ final class PinnedTranscriptProvider: BeautifiedTranscriptProvider {
         return try? await delegate.guestExec(profileID: pane.profile.id, command: command, timeout: timeout)
     }
 
+    func execGuestResult(_ command: String, timeout: Int) async -> Result<String, Error> {
+        guard let pane, let delegate = pane.acDelegate else { return .failure(NoAnswer()) }
+        do { return .success(try await delegate.guestExec(profileID: pane.profile.id, command: command, timeout: timeout)) }
+        catch { return .failure(error) }
+    }
+
     func guestFileOp(_ op: [String: Any]) async -> [String: Any]? {
         guard let pane, let delegate = pane.acDelegate else { return nil }
         return try? await delegate.guestFileOp(profileID: pane.profile.id, op: op, timeout: 30)

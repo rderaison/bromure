@@ -429,9 +429,13 @@ extension VM {
     struct Resume: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Resume a suspended VM.")
         @Argument(help: "VM id or name.") var vm: String
+        @Flag(name: .customLong("use-saved-state"),
+              help: "Resume from saved state the daemon kept because it couldn't tell whether its shared folders are still the same ones.")
+        var useSavedState = false
         // @port-skip linux-only: explicit resume
         func run() async throws {
-            let r = try client().request("POST", "/vms/\(ControlClient.encodeSegment(vm))/resume")
+            let r = try client().request("POST", "/vms/\(ControlClient.encodeSegment(vm))/resume",
+                                         body: .object(useSavedState ? ["useSavedState": .bool(true)] : [:]))
             try check(r, "resume")
             print("Resumed \(vm).")
         }
@@ -446,10 +450,14 @@ extension VM {
         @Flag(name: .customLong("discard-saved-state"),
               help: "Boot fresh, dropping a suspended VM's saved state the daemon kept because it couldn't tell whether it still fits.")
         var discardSavedState = false
+        @Flag(name: .customLong("use-saved-state"),
+              help: "Resume from saved state the daemon kept because it couldn't tell whether its shared folders are still the same ones.")
+        var useSavedState = false
         // @port-skip linux-only: start a stopped VM
         func run() async throws {
             var fields: [String: JSONValue] = homeGB.map { ["homeGB": .number(Double($0))] } ?? [:]
             if discardSavedState { fields["discardSavedState"] = .bool(true) }
+            if useSavedState { fields["useSavedState"] = .bool(true) }
             let r = try client().request("POST", "/vms/\(ControlClient.encodeSegment(vm))/start", body: .object(fields))
             try check(r, "start")
             print("Started \(vm).")

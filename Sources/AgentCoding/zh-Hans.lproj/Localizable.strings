@@ -4619,3 +4619,6 @@
 
 /* fat client prompt */
 "Your answer didn't reach %@. Choose again." = "你的回答未送达 %@。请重新选择。";
+
+/* session rest: only the last page came */
+"Earlier messages couldn't be loaded." = "无法加载更早的消息。";

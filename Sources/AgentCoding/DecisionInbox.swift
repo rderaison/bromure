@@ -711,7 +711,16 @@ final class DecisionInboxModel {
             guard let read = details[d.id], read.signature == d.readKey else { return true }
             return d.kind != .turnDone && now.timeIntervalSince(read.readAt) > rereadInterval
         }
-        guard let first = todo.first else { return }
+        // The one read longest ago (unread first): always the first in line
+        // came round again before the last had its turn, and an older put-
+        // away session's next question stayed hidden (Finding: "Fixed
+        // polling order can indefinitely hide follow-up questions in older
+        // dismissed sessions").
+        func lastRead(_ d: Decision) -> Date {
+            guard let read = details[d.id], read.signature == d.readKey else { return .distantPast }
+            return read.readAt
+        }
+        guard let first = todo.min(by: { lastRead($0) < lastRead($1) }) else { return }
         prefetching = true
         Task {
             await load(first.id, force: true)

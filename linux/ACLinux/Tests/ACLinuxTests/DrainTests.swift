@@ -193,14 +193,84 @@ struct LookupTests {
             let saved = try #require(Daemon.readSnapshotShares(dir: dir))
             #expect(saved.shares == a)
             #expect(Daemon.snapshotSharesDrift(saved: saved, now: a) == nil)
-            #expect(Daemon.snapshotSharesDrift(saved: saved, now: b, exists: { _ in true })?.keep == false)
+            #expect(Daemon.snapshotSharesDrift(saved: saved, now: b)?.keep == false)
         }
     }
 
+    /// The finding: b4d07c5bd wrote `{"v":2,"shares":["/srv/a"]}` (its
+    /// read-only ones "ro:"), read as no record at all -- an upgrade then
+    /// resumed with /srv/b behind the slot. Both v2 forms are read, a
+    /// changed folder refuses, and a record that can't be read is kept,
+    /// never let through.
+    @Test func previousBuildsRecordsStillGuardTheFolders() throws {
+        typealias S = Daemon.ShareSlot
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        func saved(_ json: String) throws -> Daemon.SavedShares? {
+            try Data(json.utf8).write(to: URL(fileURLWithPath: dir + "/shares.json"))
+            return Daemon.readSnapshotShares(dir: dir)
+        }
+        let a = [S(path: "/srv/a")], b = [S(path: "/srv/b")]
+        // b4d07c5bd's.
+        let strings = try #require(try saved(#"{"v":2,"shares":["/srv/a","ro:/srv/c"]}"#))
+        #expect(strings == Daemon.SavedShares(shares: [S(path: "/srv/a"), S(path: "/srv/c", readOnly: true)], legacy: false))
+        #expect(Daemon.snapshotSharesDrift(saved: strings, now: [S(path: "/srv/a"), S(path: "/srv/c", readOnly: true)]) == nil)
+        let one = try #require(try saved(#"{"v":2,"shares":["/srv/a"]}"#))
+        #expect(Daemon.snapshotSharesDrift(saved: one, now: a) == nil, "unchanged: resumes")
+        #expect(Daemon.snapshotSharesDrift(saved: one, now: b)?.keep == false, "replaced: refused")
+        // adeeb29d1's (objects, still numbered 2), and this build's.
+        for v in [2, 3] {
+            let objects = try #require(try saved(#"{"v":\#(v),"shares":[{"path":"/srv/a","readOnly":false}]}"#))
+            #expect(Daemon.snapshotSharesDrift(saved: objects, now: a) == nil)
+            #expect(Daemon.snapshotSharesDrift(saved: objects, now: b)?.keep == false)
+        }
+        try Daemon.writeSnapshotShares(a, dir: dir)
+        #expect(Daemon.readSnapshotShares(dir: dir) == Daemon.SavedShares(shares: a, legacy: false))
+        // Can't be read: kept for an explicit choice, whatever the folders.
+        for bad in ["not json", #"{"v":4,"shares":[]}"#, #"{"shares":["/srv/a"]}"#, #"{"v":3,"shares":["/srv/a"]}"#,
+                    #"{"v":3,"shares":[{"path":"/srv/a"}]}"#, "42"] {
+            let r = try #require(try saved(bad))
+            #expect(r.unreadable, "\(bad)")
+            #expect(Daemon.snapshotSharesDrift(saved: r, now: a)?.keep == true, "\(bad)")
+        }
+        // No record at all (before folders were recorded): let through.
+        try FileManager.default.removeItem(atPath: dir + "/shares.json")
+        #expect(Daemon.readSnapshotShares(dir: dir) == nil)
+    }
+
+    /// The finding: a shares.json that's there but can't be read (an I/O
+    /// error, its permissions) was taken for no record, and the snapshot
+    /// resumed without the folders being compared. It's unreadable: kept.
+    @Test func aRecordThatCantBeReadIsNotAMissingOne() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = dir + "/shares.json", now = [Daemon.ShareSlot(path: "/srv/b")]
+        func refused(_ what: String) {
+            let r = Daemon.readSnapshotShares(dir: dir)
+            #expect(r?.unreadable == true, "\(what)")
+            #expect(Daemon.snapshotSharesDrift(saved: r, now: now)?.keep == true, "\(what)")
+        }
+        // A read that fails (EISDIR): an I/O error, not malformed JSON.
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+        refused("not a file")
+        try FileManager.default.removeItem(atPath: path)
+        // A link to nothing: something is there, its target is gone.
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: dir + "/elsewhere")
+        refused("dangling link")
+        try FileManager.default.removeItem(atPath: path)
+        // Permissions taken away (root reads it anyway).
+        try Daemon.writeSnapshotShares([Daemon.ShareSlot(path: "/srv/a")], dir: dir)
+        chmod(path, 0)
+        if geteuid() != 0 { refused("mode 000") }
+        chmod(path, 0o600)
+        #expect(Daemon.readSnapshotShares(dir: dir)?.unreadable == false, "readable again")
+        // Absent: still let through.
+        try FileManager.default.removeItem(atPath: path)
+        #expect(Daemon.readSnapshotShares(dir: dir) == nil)
+    }
+
     /// Older builds' bare lists still resume with the same folders: plain
-    /// paths writable, "ro:" read-only (5d1dec6d0), and 9fb85a7a2's
-    /// "<path> (read-only)" -- unless a folder by that name exists too, when
-    /// it can't tell and keeps the snapshot for an explicit discard.
+    /// paths writable, "ro:" read-only (5d1dec6d0). 9fb85a7a2's
+    /// "<path> (read-only)" can't be told from a writable folder of that
+    /// name, there or not: kept, for an explicit use or discard.
     @Test func anOlderBuildsReadOnlySharesStillResume() throws {
         typealias S = Daemon.ShareSlot
         let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -218,12 +288,63 @@ struct LookupTests {
         // 9fb85a7a2's.
         let old = try legacy(["/work (read-only)", "/src"])
         #expect(old.shares == [S(path: "/work (read-only)"), S(path: "/src")], "read as the name it might be")
-        #expect(Daemon.snapshotSharesDrift(saved: old, now: now, exists: { _ in false }) == nil)
-        let unclear = try #require(Daemon.snapshotSharesDrift(saved: old, now: now, exists: { $0 == "/work (read-only)" }))
+        let unclear = try #require(Daemon.snapshotSharesDrift(saved: old, now: now))
         #expect(unclear.keep)
         // Really other folders, or writable now: changed, as before.
-        #expect(Daemon.snapshotSharesDrift(saved: old, now: [S(path: "/work"), S(path: "/src")], exists: { _ in false })?.keep == false)
-        #expect(Daemon.snapshotSharesDrift(saved: old, now: [S(path: "/work", readOnly: true)], exists: { _ in false })?.keep == false)
+        #expect(Daemon.snapshotSharesDrift(saved: old, now: [S(path: "/work"), S(path: "/src")])?.keep == false)
+        #expect(Daemon.snapshotSharesDrift(saved: old, now: [S(path: "/work", readOnly: true)])?.keep == false)
+    }
+
+    /// The finding: a writable "/work (read-only)" was shared when the VM
+    /// was suspended by 9fb85a7a2, then moved away, and another "/work" set
+    /// read-only in its slot. That the old path is gone proves nothing:
+    /// the snapshot is kept, not resumed with share-1 on another folder.
+    @Test func aRemovedWritableFolderDoesntResumeOntoAnother() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let gone = dir + "/work (read-only)", replacement = dir + "/work"
+        try FileManager.default.createDirectory(atPath: replacement, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: [gone]).write(to: URL(fileURLWithPath: dir + "/shares.json"))
+        let saved = try #require(Daemon.readSnapshotShares(dir: dir))
+        #expect(!FileManager.default.fileExists(atPath: gone))
+        let verdict = try #require(Daemon.snapshotSharesDrift(saved: saved, now: Daemon.shareSlots([replacement], readOnly: [replacement])))
+        #expect(verdict.keep, "kept for an explicit choice, not dropped")
+        #expect(verdict.reason.contains(gone))
+    }
+
+    /// The finding: after the 409 for unclear legacy shares, another share
+    /// was added, so the retry with --use-saved-state finds them plainly
+    /// changed (keep false). The explicit use is refused, not turned into
+    /// a fresh boot that deletes the saved state.
+    @Test func anExplicitUseNeverDropsTheSavedState() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        try JSONSerialization.data(withJSONObject: ["/work (read-only)"]).write(to: URL(fileURLWithPath: dir + "/shares.json"))
+        let saved = try #require(Daemon.readSnapshotShares(dir: dir))
+        let first = Daemon.snapshotSharesDrift(saved: saved, now: Daemon.shareSlots(["/work"], readOnly: ["/work"]))
+        guard case .refuse(let offer) = Daemon.savedStateChoice(first, name: "w", use: false, discard: false, resumeOnly: false) else {
+            Issue.record("unclear shares: kept and asked about"); return
+        }
+        #expect(offer.status == 409)
+        // The retry, with a share added meanwhile.
+        let changed = try #require(Daemon.snapshotSharesDrift(saved: saved, now: Daemon.shareSlots(["/work", "/extra"], readOnly: ["/work"])))
+        #expect(!changed.keep)
+        for resumeOnly in [false, true] {
+            guard case .refuse(let r) = Daemon.savedStateChoice(changed, name: "w", use: true, discard: false, resumeOnly: resumeOnly) else {
+                Issue.record("an explicit use booted fresh (resumeOnly \(resumeOnly))"); continue
+            }
+            #expect(r.status == 409)
+        }
+        // A saved state that doesn't pair with the disks any more: the same.
+        let gone = Daemon.SnapshotRefusal(reason: "no saved state", keep: false)
+        guard case .refuse = Daemon.savedStateChoice(gone, name: "w", use: true, discard: false, resumeOnly: false) else {
+            Issue.record("an explicit use booted fresh"); return
+        }
+        // Unchanged: a plain start still boots fresh, and use/discard do what they say.
+        guard case .bootFresh = Daemon.savedStateChoice(changed, name: "w", use: false, discard: false, resumeOnly: false),
+              case .bootFresh = Daemon.savedStateChoice(first, name: "w", use: false, discard: true, resumeOnly: false),
+              case .restore = Daemon.savedStateChoice(first, name: "w", use: true, discard: false, resumeOnly: false),
+              case .restore = Daemon.savedStateChoice(nil, name: "w", use: true, discard: false, resumeOnly: false) else {
+            Issue.record("the other choices changed"); return
+        }
     }
 }
 

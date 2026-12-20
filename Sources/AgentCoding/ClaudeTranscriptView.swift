@@ -443,13 +443,27 @@ struct TranscriptQuestionBatchCard: View {
     @State private var sending = false
     @State private var sent = false
     @State private var failed = false
+    /// The structured answer didn't go, and the words were too long to
+    /// type. Why is read from the answers as they are now: a saved reason
+    /// still said "2,001 characters, shorten it" once they were shortened
+    /// or swapped for a pick (Finding: "Plan question card keeps the old
+    /// length error after the answer is corrected").
+    @State private var keysRefused = false
+
+    enum FailureNote: Equatable { case none, unreachable, tooLong(String) }
+    /// The footer after a submit that didn't go.
+    nonisolated static func failureNote(failed: Bool, keysRefused: Bool, tooLongNow: String?) -> FailureNote {
+        guard failed else { return .none }
+        guard keysRefused else { return .unreachable }
+        return tooLongNow.map(FailureNote.tooLong) ?? .none
+    }
 
     private func answered(_ i: Int) -> Bool {
         guard let q = questions.indices.contains(i) ? questions[i] : nil
         else { return false }
         // A multi-select may legitimately be submitted with nothing picked;
         // it counts as answered once visited or picked.
-        if let t = other(i) { return SwitchboardKeys.overLimit(t) == nil }
+        if let t = other(i) { return Self.wordsSendable(t, structured: onSubmitAnswers != nil) }
         return q.multiSelect ? (picks[i] != nil) : !(picks[i] ?? []).isEmpty
     }
 
@@ -461,6 +475,31 @@ struct TranscriptQuestionBatchCard: View {
 
     private var allAnswered: Bool {
         questions.indices.allSatisfy { answered($0) }
+    }
+
+    /// Words past the typing limit can still go as a streamed session's
+    /// structured answer, which carries them whole; only keystrokes have
+    /// the limit (Finding: "Streamed plan sessions now reject answers over
+    /// the terminal picker limit").
+    nonisolated static func wordsSendable(_ t: String, structured: Bool) -> Bool {
+        structured || SwitchboardKeys.overLimit(t) == nil
+    }
+
+    enum Delivery: Equatable { case sent, failed, tooLongToType }
+
+    /// Submit: the structured answer first when there is one; else, or if
+    /// it didn't go, the keystrokes -- nil when the words are too long to
+    /// type, and then nothing is typed.
+    nonisolated static func deliver(structured: (() async -> Bool)?, keys: [String]?,
+                                    typing: ([String]) async -> Bool) async -> Delivery {
+        if let structured, await structured() { return .sent }
+        guard let keys else { return .tooLongToType }
+        return await typing(keys) ? .sent : .failed
+    }
+
+    /// Why the answers in words can't be typed (the first too long), if so.
+    private var tooLongToType: String? {
+        questions.indices.lazy.compactMap { other($0).flatMap(SwitchboardKeys.overLimit) }.first
     }
 
     /// The picker's real key semantics, front to back: a single-select
@@ -565,9 +604,11 @@ struct TranscriptQuestionBatchCard: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
                     .disabled(sending || sent)
-                // Over the limit: said here, and Submit waits (the words
-                // are kept, to shorten).
-                if let why = other(i).flatMap(SwitchboardKeys.overLimit) {
+                // Over the limit to type: said here, and Submit waits (the
+                // words are kept, to shorten) -- unless the session takes a
+                // structured answer, which carries them whole; said once
+                // that didn't go and they'd have to be typed.
+                if onSubmitAnswers == nil || keysRefused, let why = other(i).flatMap(SwitchboardKeys.overLimit) {
                     Text(why)
                         .font(.system(size: 11))
                         .foregroundStyle(.red)
@@ -587,16 +628,16 @@ struct TranscriptQuestionBatchCard: View {
                     guard allAnswered, !sending, !sent else { return }
                     sending = true
                     failed = false
-                    let keys = submitKeys()
+                    keysRefused = false
+                    let keys = tooLongToType == nil ? submitKeys() : nil
                     let answers = structuredAnswers()
+                    let structured = onSubmitAnswers.map { f in { await f(answers) } }
                     Task {
-                        var ok = false
-                        if let onSubmitAnswers {
-                            ok = await onSubmitAnswers(answers)
-                        }
-                        if !ok { ok = await onSubmit(keys) }
+                        let r = await Self.deliver(structured: structured, keys: keys, typing: onSubmit)
                         sending = false
-                        if ok { sent = true } else { failed = true }
+                        sent = r == .sent
+                        failed = r != .sent
+                        keysRefused = r == .tooLongToType
                     }
                 } label: {
                     if sending {
@@ -616,9 +657,11 @@ struct TranscriptQuestionBatchCard: View {
                                            comment: "question batch"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
-                } else if failed {
-                    Text(NSLocalizedString("Couldn't reach the session — try again.",
-                                           comment: "question batch"))
+                } else if case let note = Self.failureNote(failed: failed, keysRefused: keysRefused,
+                                                           tooLongNow: tooLongToType), note != .none {
+                    Text({ if case .tooLong(let why) = note { return why }
+                           return NSLocalizedString("Couldn't reach the session — try again.",
+                                                    comment: "question batch") }())
                         .font(.system(size: 10.5))
                         .foregroundStyle(.red)
                 } else if !allAnswered && questions.count > 1 {
@@ -2645,7 +2688,10 @@ extension TranscriptQuestion {
     /// options ("Type something else") is focused by its number, the words
     /// typed and confirmed with Enter (a multi-select's focus is then on
     /// Next: Enter again). A round of several questions, or a
-    /// multi-select, ends on a Submit tab: Enter.
+    /// multi-select, ends on a Submit tab: Enter. A lone single-select's
+    /// digit is followed by a confirm key (`SwitchboardKeys.confirm`): an
+    /// older Claude Code's picker only moves to the digit's row, and
+    /// waits for an Enter that 2.1's must never get.
     /// Whether `agent`'s question picker has a row for an answer in words
     /// that these keys can type into: Claude Code's ("Type something else",
     /// after the options). Others' pickers are answered by their options.
@@ -2670,6 +2716,12 @@ extension TranscriptQuestion {
                 keys += ["\(q.options.count + 1)", text, "Enter"]
             } else if let s = sel.first {
                 keys.append("\(s + 1)")
+                // A lone question: 2.1 is answered by the digit; an older
+                // picker only moved to it and waits for Enter.
+                if questions.count == 1, q.options.indices.contains(s),
+                   let confirm = SwitchboardKeys.confirm(label: q.options[s].label) {
+                    keys.append(confirm)
+                }
             }
         }
         if !keys.isEmpty, questions.count > 1 || questions.first?.multiSelect == true { keys.append("Enter") }

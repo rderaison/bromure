@@ -20,6 +20,8 @@ private final class FakeHost: DecisionInboxHost {
     var taskAnswers: [(UUID, String)] = []
     var consentAnswers: [(UUID, Int)] = []
     var sendFails = false
+    /// Awaited before a send goes in: a send held behind a draft.
+    var sendHold: (() async -> Void)?
 
     var inboxSessions: [AgentSession] { sessions }
     func inboxBucket(_ s: AgentSession) -> SessionBucket { buckets[s.id] ?? .idle }
@@ -30,6 +32,7 @@ private final class FakeHost: DecisionInboxHost {
     func inboxTranscript(_ s: AgentSession) async -> [TranscriptItem] { transcripts[s.id] ?? [] }
     func inboxScreen(_ s: AgentSession) async -> String? { screens[s.id] }
     func inboxSend(_ s: AgentSession, _ text: String) async throws {
+        if let hold = sendHold { await hold() }
         if sendFails { throw InboxError.refused("nope") }
         sent.append((s.id, text))
     }
@@ -151,7 +154,7 @@ struct DecisionInboxTests {
         #expect(m.details[id]?.message == "One thing first.")
         #expect(m.details[id]?.earlier.count == 1)
         #expect(await m.answer(id, picks: [[1]]))
-        #expect(h.answered.first?.1 == ["2"])
+        #expect(h.answered.first?.1.first == "2")  // then its confirm key
         #expect(m.needsYou.isEmpty)
     }
 
@@ -298,8 +301,9 @@ struct DecisionInboxTests {
         #expect(TranscriptQuestion.answerKeys([single, multi], picks: [[1], [1, 0]])
                 == ["2", "1", "2", "Right", "Enter"])
         #expect(TranscriptQuestion.answerKeys([multi, single], picks: [[], [0]]) == ["Right", "1", "Enter"])
-        // One single-select: no Submit tab.
-        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]]) == ["1"])
+        // One single-select: no Submit tab; its confirm key, for a picker
+        // from before 2.1 (Enter only while it still shows the pick).
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[0]]) == ["1", SwitchboardKeys.confirm(label: "x")!])
         #expect(TranscriptQuestion.answerKeys([single, single], picks: [[1], [0]]) == ["2", "1", "Enter"])
         // Finding: "Inbox can submit the wrong option after the terminal
         // cursor moves". No arrow in a single-select's answer: Down counted
@@ -325,7 +329,7 @@ struct DecisionInboxTests {
         #expect(TranscriptQuestion.answerKeys([multi], picks: [[0]], texts: [" Mango "])
                 == ["1", "3", mango, "Enter", "Enter", "Enter"])
         // Blank words are no answer.
-        #expect(TranscriptQuestion.answerKeys([single], picks: [[1]], texts: ["  \n "]) == ["2"])
+        #expect(TranscriptQuestion.answerKeys([single], picks: [[1]], texts: ["  \n "]) == ["2", SwitchboardKeys.confirm(label: "y")!])
         #expect(TranscriptQuestion.takesWords(agent: "claude"))
         #expect(!TranscriptQuestion.takesWords(agent: "codex"))
     }
@@ -504,6 +508,44 @@ struct DecisionInboxTests {
         #expect(TranscriptQuestion.roundKey([q(["A", "B"])]) != TranscriptQuestion.roundKey([q(["Prod", "Staging"])]))
     }
 
+    /// Finding: "Delayed local inbox delivery erases edits made while a
+    /// reply is pending". A reply now waits for its typing (minutes behind a
+    /// draft in the terminal); the field stayed editable, and what was typed
+    /// meanwhile went with the reader once the first text went in.
+    @Test("the finding: a reply held past the old settle window keeps its decision sending; the reader's fields are locked for it")
+    func heldReplyLocksTheComposer() async throws {
+        let h = FakeHost()
+        h.add("done", .idle, unread: true)
+        let m = model(h)
+        m.refresh()
+        let id = try #require(m.needsYou.first?.id)
+        let gate = AsyncStream<Void>.makeStream()
+        h.sendHold = { for await _ in gate.stream { break } }
+        let reply = Task { await m.reply(id, "ship it") }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(m.sending.contains(id))
+        // Still held: still sending, a second reply refused.
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        #expect(m.sending.contains(id))
+        #expect(await m.reply(id, "and this") == false)
+        gate.continuation.yield()
+        #expect(await reply.value)
+        #expect(!m.sending.contains(id))
+        #expect(h.sent.map(\.1) == ["ship it"])
+
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let v = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/DecisionInboxView.swift"), encoding: .utf8)
+        #expect(v.contains("TextField(placeholder, text: $draft, axis: .vertical)"))
+        let composer = try #require(v.range(of: "TextField(placeholder, text: $draft, axis: .vertical)"))
+        let after = v[composer.upperBound...].prefix(900)
+        #expect(after.contains(".disabled(busy)"))
+        #expect(v.contains("private func send() {\n        guard !busy else { return }"))
+        let web = try String(contentsOf: top.appendingPathComponent("web-client/src/features/inbox/InboxView.tsx"), encoding: .utf8)
+        let area = try #require(web.range(of: "<textarea ref={field} className=\"ib-field\""))
+        #expect(web[area.upperBound...].prefix(300).contains("disabled={busy}"))
+        #expect(web.contains("const send = (text: string) => { if (busy) return;"))
+    }
+
     /// Finding: "Dismissed sessions stop checking for new questions within
     /// the same turn". Only what's on show was read again; a question put
     /// away (or answered) whose session asked again in the same turn -- no
@@ -531,6 +573,44 @@ struct DecisionInboxTests {
         for _ in 0..<50 where m.needsYou.isEmpty {
             m.refresh()
             try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(m.needsYou.map(\.preview) == ["And this?"])
+    }
+
+    /// Finding: "Fixed polling order can indefinitely hide follow-up
+    /// questions in older dismissed sessions". One read per refresh, always
+    /// the first eligible one (newest put away first): with more sessions
+    /// than reads per reread interval, the first came due again before the
+    /// last had a turn, and an older one's next question never showed.
+    @Test("the finding: twenty put away, the oldest's next question shows by the timer alone")
+    func oldestPutAwayGetsItsTurn() async {
+        let h = FakeHost()
+        let m = model(h)
+        m.rereadInterval = .infinity
+        var ids: [String] = []
+        var sessions: [AgentSession] = []
+        for i in 0..<20 {
+            let s = h.add("q\(i)", .needsYou, ago: Double(100 - i)) { $0.awaitingAnswer = true }
+            h.transcripts[s.id] = [TranscriptItem(id: 1, kind: .userText("go"), timestamp: nil), question()]
+            sessions.append(s)
+        }
+        m.refresh()
+        for d in m.needsYou { await m.load(d.id, force: true); ids.append(d.id) }
+        // Put away one by one: the first is the oldest put away.
+        for s in sessions {
+            guard let d = m.needsYou.first(where: { $0.sessionID == s.id }) else { continue }
+            m.dismiss(d.id)
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        #expect(m.needsYou.isEmpty)
+        // Every one is due at every tick: only the order decides.
+        m.rereadInterval = 0
+        h.transcripts[sessions[0].id]![1] = TranscriptItem(id: 9, kind: .question(TranscriptQuestion(
+            question: "And this?", header: "", multiSelect: false,
+            options: [.init(label: "C", description: "")])), timestamp: nil)
+        for _ in 0..<120 where m.needsYou.isEmpty {
+            m.refresh()
+            try? await Task.sleep(nanoseconds: 10_000_000)
         }
         #expect(m.needsYou.map(\.preview) == ["And this?"])
     }
@@ -573,7 +653,7 @@ struct DecisionInboxTests {
         // Its own picker back: answered.
         h.screens[s.id] = picker
         #expect(await m.answer(id, picks: [[0]]))
-        #expect(h.answered.first?.1 == ["1"])
+        #expect(h.answered.first?.1.first == "1")
     }
 
     @Test("put away before it was read: the first reading keeps it away, the next question doesn't")

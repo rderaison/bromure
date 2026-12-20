@@ -435,9 +435,11 @@ extension Daemon {
     }
 
     /// `GET /agent-sessions/<id>/transcript`: the readable transcript
-    /// (base64, as macOS sends it), 404 when there is none.
+    /// (base64, as macOS sends it), 404 when there is none. `tailOnly`
+    /// (`…/transcript-tail`): its last page, whole lines, and the whole
+    /// one's `size` — a slow client's first look.
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionTranscript h=2afc6fc0b1ecb35b @9936e30c
-    func agentSessionTranscript(_ id: UUID) async -> ControlResponse {
+    func agentSessionTranscript(_ id: UUID, tailOnly: Bool = false) async -> ControlResponse {
         let data: Data? = await {
             guard let (engine, s) = await MainActor.run(body: { () -> (AgentSessionEngine, AgentSession)? in
                 guard let st = SessionStores.shared, let e = st.engine, let s = st.sessions.session(id) else { return nil }
@@ -446,6 +448,10 @@ extension Daemon {
             return await engine.readableTranscript(s)
         }()
         guard let data else { return .error(404, "No transcript") }
+        if tailOnly {
+            let tail = SessionTranscriptCache.tail(data, bytes: SessionTranscriptCache.tailBytes)
+            return ControlResponse(200, ["transcript": .string(tail.base64EncodedString()), "size": .number(Double(data.count))])
+        }
         return ControlResponse(200, ["transcript": .string(data.base64EncodedString())])
     }
 
