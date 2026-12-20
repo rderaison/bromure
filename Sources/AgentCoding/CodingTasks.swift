@@ -2890,18 +2890,22 @@ enum PaneTypeGuard {
             // and the whole answer fails without it.
             if let b64 = SwitchboardKeys.textPayload(k) {
                 return "{ _bg || exit 1; \(pickerVisibleInTarget) || exit 1; "
-                    + "tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
+                    + "tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '\(b64)' | base64 -d)\" || exit 1; }"
             }
             let isDigit = k.count == 1 && k.first!.isNumber
             guard isDigit || named.contains(k) else { return nil }
             let send = "tmux send-keys -t \"$_bt\" \(isDigit ? "-l " : "")\(k)"
-            return isDigit ? "{ _bg || exit 1; \(pickerVisibleInTarget) && \(send) && _dg=1; true; }"
-                           : "{ _bg || exit 1; \(send); }"
+            // Every key that's sent must go in: one tmux refuses fails the
+            // answer, never reads as sent (Finding: "Inbox reports a
+            // submitted answer when the final Enter fails").
+            return isDigit ? "{ _bg || exit 1; if \(pickerVisibleInTarget); then \(send) || exit 1; _dg=1; fi; }"
+                           : "{ _bg || exit 1; \(send) || exit 1; }"
         }
         guard !steps.isEmpty else { return "" }
         // A late digit, after an instant commit closed the picker, is let go;
         // but an answer none of whose digits went in (a lone single-select's
-        // only key, with no picker on screen) failed -- not answered.
+        // only key, with no picker on screen) failed -- not answered. A key
+        // tmux refused has already ended the command with 1.
         let digits = keys.contains { $0.count == 1 && $0.first!.isNumber }
         return prelude(target) + "_dg=; " + steps.joined(separator: "; sleep 1; ")
             + (digits ? "; [ -n \"$_dg\" ]" : "")

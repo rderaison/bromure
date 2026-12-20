@@ -124,6 +124,39 @@ struct GuardedTypeTests {
             .contains { $0.trimmingCharacters(in: .whitespaces) == "2" })
     }
 
+    /// Finding: "Inbox reports a submitted answer when the final Enter
+    /// fails". A round's digits went in, its Submit Enter didn't; the
+    /// trailing digit check's 0 hid the failure, and the session was marked
+    /// read. A key tmux refuses fails the answer.
+    @Test("a digit that went in and an Enter tmux refused: the answer fails")
+    func refusedEnterFails() throws {
+        guard let tmux = Self.tmuxPath() else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ge-\(UUID().uuidString.prefix(8))")
+        let shim = dir.appendingPathComponent("shim")
+        try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bin = (tmux as NSString).deletingLastPathComponent
+        let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
+        defer { Self.sh("tmux kill-server", env: env) }
+        // The same tmux, but its send-keys of Enter fails.
+        let wrapper = shim.appendingPathComponent("tmux")
+        try "#!/bin/sh\ncase \"$1 $*\" in \"send-keys \"*\" Enter\") exit 1;; esac\nexec '\(tmux)' \"$@\"\n"
+            .write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        let picker = "printf 'Pick one\\n❯ 1. Yes\\n  2. No\\nEnter to select\\n'; exec -a claude cat"
+        Self.sh("tmux new-session -d -s bromure -x 100 -y 20 \"bash -c \\\"\(picker)\\\"\"", env: env)
+        Thread.sleep(forTimeInterval: 0.5)
+
+        let keys = ["2", "1", "Enter"]
+        var failing = env
+        failing["PATH"] = "\(shim.path):\(env["PATH"]!)"
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(0), keys: keys), env: failing) != 0)
+        // The digits did go in: it's the Enter that failed the answer.
+        #expect(Self.sh("tmux capture-pane -p -t bromure:0", env: env).contains("21"))
+        // And with a tmux that takes them all: answered.
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(0), keys: keys), env: env) == 0)
+    }
+
     // MARK: J1 — the composer never types into an approval picker
 
     static let kimiApproval = """
