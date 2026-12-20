@@ -44,6 +44,11 @@ final class MachineTranscriptProvider: BeautifiedTranscriptProvider {
         try? await machine?.hostExec(command, timeout: timeout)
     }
 
+    func execGuestResult(_ command: String, timeout: Int) async -> Result<String, Error> {
+        guard let machine else { return .failure(NoAnswer()) }
+        do { return .success(try await machine.hostExec(command, timeout: timeout)) } catch { return .failure(error) }
+    }
+
     func isWorking() -> Bool { machine?.hostTabStatus(window: window) == .working }
 
     func isWorking(window w: Int) -> Bool? {
