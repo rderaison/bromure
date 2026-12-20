@@ -184,8 +184,12 @@ In read-only views you can copy the prompt. The transcript preserves the version
 
 On Mac, Windows, Linux and the web, pin a Mod and choose **Expand** or
 **Pop out**. The separate window has a full-screen control and an input
-for the original session. Its **Save shortcut** button on desktop creates a
-Finder web location, Windows Internet shortcut or Linux desktop link. Linux
+for the original session. Sending a message opens a floating chat panel
+above the input. Use **Chat** to read earlier replies or hide the conversation
+without resizing the dashboard. A dot marks an agent turn that finished while
+the panel was hidden.
+
+The **Save shortcut** button on desktop creates a Finder internet location, Windows Internet shortcut or Linux desktop link. Linux
 may require marking the shortcut trusted. In Electron, **Copy link** gives
 you a `bromure-client://mod/…` URL for a saved host or peer. A shortcut needs
 Bromure, the original connection and a session with the Mod in recent chat
@@ -193,8 +197,11 @@ history. On Mac use a local VM chat. Resume a paused session first.
 
 ### Auto-refresh without recurring agent turns
 
-In a dashboard window, turn on **Auto-refresh**. The window displays a
-session-specific path in the workspace. **Draft setup request** prepares
+In a dashboard window, open **Auto-refresh** and select **Use a workspace feed**
+on Mac or choose an interval on the web or in Electron. If no feed is available,
+the setup panel shows the workspace path and how often Bromure checks it.
+The dashboard stays visible and starts updating when the first valid file arrives.
+**Draft setup request** prepares
 a message for the agent to create a temporary data producer. Review it
 before sending. You can also use an existing program in the workspace.
 

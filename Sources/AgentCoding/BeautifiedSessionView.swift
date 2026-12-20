@@ -3346,6 +3346,8 @@ struct BeautifiedSessionView: View {
     /// The delegation panel under the transcript. Off in a room's grid:
     /// a cell is a few lines tall and the panel took all of them.
     var delegations: Bool = true
+    var showModShelf = true
+    var composerSubmitted: (() -> Void)? = nil
     @State private var dropTargeted = false
     /// Keyboard highlight in the "/" palette.
     @State private var paletteIndex = 0
@@ -3546,9 +3548,11 @@ struct BeautifiedSessionView: View {
                 Divider().opacity(0.5)
             }
             if parts != .composer {
-                ModShelf(items: model.items, scope: model.queueKey,
-                         availableHeight: chatHeight, model: model).id(model.queueKey)
-                    .environment(\.displayFileReader, model.displayFileReader)
+                if showModShelf {
+                    ModShelf(items: model.items, scope: model.queueKey,
+                             availableHeight: chatHeight, model: model).id(model.queueKey)
+                        .environment(\.displayFileReader, model.displayFileReader)
+                }
                 transcriptParts
                     .environment(\.changesSessionID, model.currentSession?()?.id)
             }
@@ -3774,7 +3778,10 @@ struct BeautifiedSessionView: View {
                 onStop: { model.interrupt() },
                 onKey: { handlePaletteKey($0) },
                 onPasteFiles: { model.drop($0) },
-                onSend: { model.send() })
+                onSend: {
+                    composerSubmitted?()
+                    model.send()
+                })
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
     }

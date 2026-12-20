@@ -575,18 +575,61 @@ export function ChatView({ dashboard, session, accent, mode, parts = 'all', plac
   // The guest's liveness beat stopped: what's shown may be old.
   const frozen = useRemote(host, s => s.vms?.find(v => v.id === session.profileID)?.guestUnresponsive === true) ?? false;
   const wsName = useRemote(host, s => s.workspaces?.find(w => w.id === session.profileID)?.name) ?? 'workspace';
+  const [chatOpen,setChatOpen] = useState(false);
+  const [unread,setUnread] = useState(false);
+  const wasWorking = useRef(false);
+  const pending = !!dashboard && model.pendingQuestions(snap.items).length>0;
+  const openChat = () => { setChatOpen(true); setUnread(false); };
+  useEffect(()=>{
+    if (dashboard && wasWorking.current && !snap.working && !chatOpen) setUnread(true);
+    wasWorking.current=snap.working;
+  },[dashboard,snap.working,chatOpen]);
+  useEffect(()=>{ if (pending) openChat(); },[pending]);
+  useLayoutEffect(()=>{
+    if(!dashboard || !chatOpen) return;
+    tail.sticky.current=true;
+    if(scroller.current) scroller.current.scrollTop=scroller.current.scrollHeight;
+    const escape=(e:KeyboardEvent)=>{if(!e.defaultPrevented && e.key==='Escape') setChatOpen(false);};
+    window.addEventListener('keydown',escape);
+    return ()=>window.removeEventListener('keydown',escape);
+  },[dashboard,chatOpen]);
   const composer = (
     <ComposerArea model={model} session={session} accent={accent} mode={composerMode} placeholder={placeholder} restStatus={restStatus}
-                  onRestSend={t => sessionCommand(host, session.id, 'resume', { message: t })} onSent={() => setWhileAway(null)} />
+                  onRestSend={t => sessionCommand(host, session.id, 'resume', { message: t })} onSent={() => {setWhileAway(null); if(dashboard) {openChat(); tail.toTail();}}} />
   );
   if (dashboard) return <div className="chat">
     <ModSession.Provider value={session.id}>
       <ModReader.Provider value={mode === 'live' ? readAsset : null}>
-        <ModDashboard id={dashboard} items={snap.items} loading={snap.loading} working={snap.working}
-          earlier={snap.canLoadEarlier ? ()=>model.loadEarlier() : undefined}/>
+        <div className="dashboard-stage">
+          <ModDashboard id={dashboard} items={snap.items} loading={snap.loading} working={snap.working}
+            earlier={snap.canLoadEarlier ? ()=>model.loadEarlier() : undefined}/>
+          <section className="dashboard-conversation" aria-label="Session chat" hidden={!chatOpen}>
+            <header>
+              <strong>{snap.agentName}</strong>
+              {snap.working && <Spinner size={14}/>}
+              <button className="btn small" aria-label="Close chat" onClick={()=>setChatOpen(false)}>✕</button>
+            </header>
+            <div className="chat-scroll" ref={scroller}>
+              <div className="chat-column">
+                {chatOpen && <>
+                  {snap.canLoadEarlier && <button className="chat-earlier" onClick={()=>model.loadEarlier()}>Load earlier conversation</button>}
+                  <Rows items={snap.items} working={snap.working} model={model}/>
+                  {echo && <TranscriptItemView item={{id:'quiet-echo',kind:{t:'userText',text:echo}}}/>}
+                  {snap.working && !lastIsActivity && (lastIsReply ? <StreamingCaret/> : <ThinkingRow since={snap.workingSince}/>)}
+                </>}
+              </div>
+            </div>
+            {!tail.pinned && <JumpToLatest onClick={()=>tail.toTail()}/>}
+          </section>
+        </div>
       </ModReader.Provider>
     </ModSession.Provider>
-    {composer}
+    <div className="dashboard-input">
+      <div>{composer}</div>
+      <button aria-expanded={chatOpen} className="btn" onClick={()=>chatOpen?setChatOpen(false):openChat()}>
+        {(unread || pending) && !chatOpen && <span aria-label="New reply">● </span>}Chat
+      </button>
+    </div>
   </div>;
   if (parts === 'composer') return <div className="chat chat-composer-only">{composer}</div>;
   return (
