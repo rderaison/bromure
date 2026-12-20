@@ -739,6 +739,9 @@ struct SessionSectionsView: View {
                     }
                 }
                 Divider()
+                if !s.isSwitchboard, let history = actions.turnHistory?(s.id) {
+                    Button("Turn Checkpoints…", systemImage: "clock.arrow.circlepath", action: history)
+                }
                 Button(NSLocalizedString("Nickname…", comment: "session menu")) { nicknameFor = s }
                 if !s.isArchived, !s.isSwitchboard, let teleport = actions.teleport?(s.id) {
                     Button("Teleport…", systemImage: "arrow.right.to.line", action: teleport)

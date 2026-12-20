@@ -1849,6 +1849,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self?.acDelegate?.agentSessionEngine.unarchive(id)
                 self?.sessionStageDidChange()
             },
+            turnHistory: { [weak self] id in
+                guard let host = self?.acDelegate, let session = host.sessionRecord(id),
+                      host.workspaceUp(session.profileID) != nil else { return nil }
+                return { [weak host] in host?.openTurnHistory(sessionID: id) }
+            },
             delete: { [weak self] id in
                 if let s = self?.acDelegate?.sessionRecord(id), SessionHome.branchNeedsWord(s),
                    self?.acDelegate?.machine(forSession: id) != nil {
