@@ -20,6 +20,8 @@ private final class FakeHost: DecisionInboxHost {
     var taskAnswers: [(UUID, String)] = []
     var consentAnswers: [(UUID, Int)] = []
     var sendFails = false
+    /// Awaited before a send goes in: a send held behind a draft.
+    var sendHold: (() async -> Void)?
 
     var inboxSessions: [AgentSession] { sessions }
     func inboxBucket(_ s: AgentSession) -> SessionBucket { buckets[s.id] ?? .idle }
@@ -30,6 +32,7 @@ private final class FakeHost: DecisionInboxHost {
     func inboxTranscript(_ s: AgentSession) async -> [TranscriptItem] { transcripts[s.id] ?? [] }
     func inboxScreen(_ s: AgentSession) async -> String? { screens[s.id] }
     func inboxSend(_ s: AgentSession, _ text: String) async throws {
+        if let hold = sendHold { await hold() }
         if sendFails { throw InboxError.refused("nope") }
         sent.append((s.id, text))
     }
@@ -502,6 +505,44 @@ struct DecisionInboxTests {
                                                             options: labels.map { .init(label: $0, description: "") }) }
         #expect(TranscriptQuestion.roundKey([q(["A", "B"])]) == TranscriptQuestion.roundKey([q(["A", "B"])]))
         #expect(TranscriptQuestion.roundKey([q(["A", "B"])]) != TranscriptQuestion.roundKey([q(["Prod", "Staging"])]))
+    }
+
+    /// Finding: "Delayed local inbox delivery erases edits made while a
+    /// reply is pending". A reply now waits for its typing (minutes behind a
+    /// draft in the terminal); the field stayed editable, and what was typed
+    /// meanwhile went with the reader once the first text went in.
+    @Test("the finding: a reply held past the old settle window keeps its decision sending; the reader's fields are locked for it")
+    func heldReplyLocksTheComposer() async throws {
+        let h = FakeHost()
+        h.add("done", .idle, unread: true)
+        let m = model(h)
+        m.refresh()
+        let id = try #require(m.needsYou.first?.id)
+        let gate = AsyncStream<Void>.makeStream()
+        h.sendHold = { for await _ in gate.stream { break } }
+        let reply = Task { await m.reply(id, "ship it") }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(m.sending.contains(id))
+        // Still held: still sending, a second reply refused.
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        #expect(m.sending.contains(id))
+        #expect(await m.reply(id, "and this") == false)
+        gate.continuation.yield()
+        #expect(await reply.value)
+        #expect(!m.sending.contains(id))
+        #expect(h.sent.map(\.1) == ["ship it"])
+
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let v = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/DecisionInboxView.swift"), encoding: .utf8)
+        #expect(v.contains("TextField(placeholder, text: $draft, axis: .vertical)"))
+        let composer = try #require(v.range(of: "TextField(placeholder, text: $draft, axis: .vertical)"))
+        let after = v[composer.upperBound...].prefix(900)
+        #expect(after.contains(".disabled(busy)"))
+        #expect(v.contains("private func send() {\n        guard !busy else { return }"))
+        let web = try String(contentsOf: top.appendingPathComponent("web-client/src/features/inbox/InboxView.tsx"), encoding: .utf8)
+        let area = try #require(web.range(of: "<textarea ref={field} className=\"ib-field\""))
+        #expect(web[area.upperBound...].prefix(300).contains("disabled={busy}"))
+        #expect(web.contains("const send = (text: string) => { if (busy) return;"))
     }
 
     /// Finding: "Dismissed sessions stop checking for new questions within
