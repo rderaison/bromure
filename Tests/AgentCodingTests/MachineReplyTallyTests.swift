@@ -104,6 +104,33 @@ struct MachineReplyTallyTests {
         #expect(poll(next, .done, &t).replies == 2)
     }
 
+    /// Finding: "A reply arriving during transcript confirmation can count
+    /// twice". The listing showed the agent's start stamp, and the
+    /// transcript, read after it, already had the first answer: it was
+    /// credited to the start, and its Stop stamp counted it again.
+    @Test("the finding: a start stamp, an answer written before the transcript read, then its Stop: one reply")
+    func answerDuringConfirmation() {
+        let id = UUID(), created = Date(timeIntervalSince1970: 1_800_000_000)
+        var t: [UUID: Tally] = [:]
+        var fresh = session(id, activeAt: nil); fresh.createdAt = created
+        _ = poll(fresh, .done, &t)                                        // running, no hook yet
+        var start = fresh; start.activeAt = created.addingTimeInterval(5)  // SessionStart
+        // The answer came 20 s after the start, before the transcript read.
+        #expect(poll(start, .done, lastReply: created.addingTimeInterval(25), &t).replies == 0)
+        var stop = start; stop.activeAt = created.addingTimeInterval(25)    // its Stop
+        #expect(poll(stop, .done, &t).replies == 1)
+        // A Stop stamp a second short of the reply (whole seconds): still it.
+        let id2 = UUID()
+        var t2: [UUID: Tally] = [:]
+        var f2 = session(id2, activeAt: nil); f2.createdAt = created
+        _ = poll(f2, .done, &t2)
+        var s2 = f2; s2.activeAt = created.addingTimeInterval(40)
+        #expect(poll(s2, .done, lastReply: created.addingTimeInterval(40.9), &t2).replies == 1)
+        #expect(AttachedMachine.replyIsStamps(created.addingTimeInterval(43), stamp: s2.activeAt, floor: created) == false)
+        #expect(AttachedMachine.replyIsStamps(created, stamp: s2.activeAt, floor: created) == false)
+        #expect(AttachedMachine.replyIsStamps(created.addingTimeInterval(1), stamp: nil, floor: created) == false)
+    }
+
     @Test("a start stamp with no reply in the transcript, or only a resumed conversation's old ones, isn't a reply")
     func startStampNoNewReply() {
         let id = UUID(), created = Date()
