@@ -19,6 +19,7 @@ import {
 import type { RemoteState } from '../../core/remote/types';
 import type { StageSelection } from '../../app/hostContext';
 import './palette.css';
+import { composing } from '../../ui/keys';
 
 type Section = 'actions' | 'sessions' | 'rooms' | 'machines' | 'messages';
 const SECTION_ORDER: Section[] = ['actions', 'sessions', 'rooms', 'machines', 'messages'];
@@ -167,7 +168,7 @@ export function CommandPaletteView({ items, onClose }: { items: PaletteItem[]; o
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); hovered.current = null; setSelected(s => Math.min(s + 1, Math.max(0, results.length - 1))); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); hovered.current = null; setSelected(s => Math.max(s - 1, 0)); }
-    else if (e.key === 'Enter') { e.preventDefault(); run(selected); }
+    else if (e.key === 'Enter' && !composing(e)) { e.preventDefault(); run(selected); }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); }
   };
 

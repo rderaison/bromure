@@ -17,7 +17,7 @@ import {
   DecisionInboxModel, KIND_LABEL, KIND_SYMBOL, PRIORITY_LABEL, TAB_TITLE, isAsk, sender as senderOf,
   type Decision, type DecisionKind, type InboxSnapshot, type Priority, type Tab,
 } from './model';
-import { keyOwnedByControl } from '../../ui/keys';
+import { keyOwnedByControl, composing } from '../../ui/keys';
 import './inbox.css';
 
 /** Profile.Tool.allCases: the filter chips' order. */
@@ -530,7 +530,7 @@ function DecisionReader({ model, snap, decision: d }: { model: DecisionInboxMode
                         onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)}
                         onChange={e => { setDraft(e.target.value); autoGrow(e.target); }}
                         onKeyDown={e => {
-                          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (draft.trim()) send(draft); }
+                          if (e.key === 'Enter' && !composing(e) && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (draft.trim()) send(draft); }
                           else if (e.key === 'Escape') { e.preventDefault(); field.current?.blur(); root.current?.focus({ preventScroll: true }); }
                         }} />
               <div className="ib-composer-row">

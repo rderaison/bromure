@@ -12,6 +12,7 @@ import { StatCard, CPUStatCard, useHistory, CardTitle, Pill, Confirm, SF } from 
 import { Markdown } from './markdown';
 import { accentOf, copyText, gbBytes, gbKB, isUp, type RunState } from './util';
 import { actions } from './actions';
+import { composing } from '../../ui/keys';
 
 const TOOL_NAMES: Record<string, string> = {
   claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build', kimi: 'Kimi Code', omp: 'Oh My Pi', hermes: 'Hermes Agent',
@@ -262,7 +263,7 @@ function NotesCard({ host, ws, onSaved }: { host: RemoteHost; ws: Workspace; onS
                   onBlur={() => commit(true)}
                   onKeyDown={e => {
                     if (e.key === 'Escape') { e.preventDefault(); setDraft(null); }
-                    else if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); commit(); }
+                    else if (e.key === 'Enter' && !composing(e) && !e.shiftKey && !e.altKey) { e.preventDefault(); commit(); }
                   }} />
         <div className="mc-tertiary" style={{ fontSize: 10 }}>Return saves · Shift-Return adds a line · Esc cancels</div>
       </> : text.trim()

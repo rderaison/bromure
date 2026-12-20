@@ -25,6 +25,7 @@ import { FolderPickerSheet } from './FolderPicker';
 import { InstructionPresetEditor } from './InstructionPresetEditor';
 import { pastedFiles } from '../stage/chat/pasteFiles';
 import './newsession.css';
+import { composing } from '../../ui/keys';
 
 export const GREETINGS = [
   'What can I help you with?', 'What are we building today?', "Let's build something.", "What's on your mind?",
@@ -236,7 +237,7 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing) { e.preventDefault(); start(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !composing(e)) { e.preventDefault(); start(); }
     else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
   };
   const openPop = (which: 'agent' | 'machine' | 'where' | 'instructions') => (e: React.MouseEvent) => {
@@ -427,7 +428,7 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
       )}
       {popover?.which === 'where' && (
         <Popover anchor={popover.anchor} onClose={() => setPopover(null)} width={420}>
-          <div className="ns-where" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); setPopover(null); } }}>
+          <div className="ns-where" onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) { e.preventDefault(); setPopover(null); } }}>
             <Segmented value={place} onChange={setPlace}
                        options={(['home', 'folder', 'repository'] as Where[]).map(w => ({ value: w, label: WHERE_TITLE[w] }))} />
             {place === 'home' && <div className="ns-where-note">A fresh folder of its own in the machine's home, named after your message.</div>}

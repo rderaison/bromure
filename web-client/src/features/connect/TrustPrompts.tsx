@@ -10,7 +10,7 @@ import { publicKeyLine } from '../../app/store';
 import type { HostKeyInfo } from '../../core/remote/host';
 import { Button, Sheet, TextField, cx } from '../../ui/kit';
 import { SF } from '../../ui/icons';
-import { keyOwnedByControl } from '../../ui/keys';
+import { keyOwnedByControl, composing } from '../../ui/keys';
 import './connect.css';
 
 // ── inline claims ─────────────────────────────────────────────────────────
@@ -75,7 +75,7 @@ export function PasswordStep({ displayName, error, shakes, user, onUser, onSubmi
       )}
       <div key={shakes} className={cx('cx-shake', shakes > 0 && 'go')}>
         <TextField ref={ref} type="password" value={pw} placeholder="Password" autoFocus style={{ width: '100%' }}
-                   onChange={e => setPw(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } }} />
+                   onChange={e => setPw(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) { e.preventDefault(); submit(); } }} />
       </div>
       {error && <div className="cx-callout cx-red">{error}</div>}
       <div className="cx-buttons">
