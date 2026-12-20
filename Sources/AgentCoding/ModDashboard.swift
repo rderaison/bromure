@@ -198,6 +198,18 @@ private struct ModDashboard: View {
                     Button("Save shortcut…", systemImage: "arrow.down.doc") { link.save() }
                 }
             }
+            Button { toggleChat(!showChat) } label: {
+                Label("Chat", systemImage: showChat ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+                    .foregroundStyle(showChat ? Color.accentColor : .primary)
+                    .overlay(alignment: .topTrailing) {
+                        if unread || (!showChat && model.dialogOpen) {
+                            Circle().fill(Color.orange).frame(width: 8, height: 8).offset(x: 5, y: -4)
+                        }
+                    }
+            }
+            .fixedSize()
+            .accessibilityLabel(showChat ? "Hide chat" : "Show chat")
+            .help(unread ? "New reply" : "Toggle session chat")
             Button("Full screen", systemImage: compact ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
                 NSApp.keyWindow?.toggleFullScreen(nil)
             }.labelStyle(.iconOnly).help("Toggle full screen")
@@ -229,6 +241,7 @@ private struct ModDashboard: View {
                 Button("Draft setup request") {
                     showSetup = false
                     model.composerText += (model.composerText.isEmpty ? "" : "\n\n") + link.setup
+                    toggleChat(true)
                 }.buttonStyle(.borderedProminent)
             }
         }.padding(18).frame(width: 380)
@@ -251,7 +264,8 @@ private struct ModDashboard: View {
                     .foregroundStyle(.secondary).help("Close chat").keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 16).frame(height: 42)
             Divider()
-            BeautifiedSessionView(model: model, parts: .transcript, delegations: false, showModShelf: false)
+            BeautifiedSessionView(model: model, delegations: false, showModShelf: false)
+                .disabled(!connected)
         }
         .background(.regularMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 18))
@@ -272,35 +286,12 @@ private struct ModDashboard: View {
                         GeometryReader { geo in
                             chatPanel
                                 .frame(width: min(510, max(1, geo.size.width - 32)),
-                                       height: min(540, max(1, geo.size.height - 28)))
+                                       height: min(620, max(1, geo.size.height - 28)))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                                .padding(.trailing, 14).padding(.bottom, 8)
+                                .padding(.trailing, 14).padding(.bottom, 14)
                         }
                     }
                 }
-            HStack(spacing: 0) {
-                BeautifiedSessionView(model: model, parts: .composer, delegations: false,
-                                      composerSubmitted: { toggleChat(true) })
-                    .disabled(!connected)
-                Button { toggleChat(!showChat) } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: showChat ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
-                            .font(.system(size: 18))
-                            .overlay(alignment: .topTrailing) {
-                                if unread || (!showChat && model.dialogOpen) {
-                                    Circle().fill(Color.orange).frame(width: 9, height: 9).offset(x: 4, y: -3)
-                                }
-                            }
-                        Text("Chat").font(.caption)
-                    }
-                    .foregroundStyle(showChat ? Color.accentColor : .secondary)
-                    .frame(width: 52, height: 54)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain).padding(.trailing, 12)
-                .accessibilityLabel(showChat ? "Hide chat" : "Show chat")
-                .help(unread ? "New reply" : "Toggle session chat")
-            }
         }
         .onChange(of: model.working) { wasBusy, isBusy in
             if wasBusy && !isBusy && !showChat { unread = true }
@@ -310,6 +301,7 @@ private struct ModDashboard: View {
         .environment(\.displayFileReader, model.displayFileReader)
         .environment(\.modDraft, { text in
             model.composerText += (model.composerText.isEmpty ? "" : "\n\n") + text
+            toggleChat(true)
         })
         .task(id: source) {
             feed = nil; problem = nil; lastRead = nil; showSetup = false

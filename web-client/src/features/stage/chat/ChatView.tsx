@@ -585,8 +585,21 @@ export function ChatView({ dashboard, session, accent, mode, parts = 'all', plac
     wasWorking.current=snap.working;
   },[dashboard,snap.working,chatOpen]);
   useEffect(()=>{ if (pending) openChat(); },[pending]);
+  useEffect(()=>{
+    if(!dashboard) return;
+    const reveal=(event:Event)=>{
+      if((event as CustomEvent).detail?.session===session.id) openChat();
+    };
+    window.addEventListener('bromure:mod-draft',reveal);
+    window.addEventListener('bromure:chat-drop',reveal);
+    return ()=>{
+      window.removeEventListener('bromure:mod-draft',reveal);
+      window.removeEventListener('bromure:chat-drop',reveal);
+    };
+  },[dashboard,session.id]);
   useLayoutEffect(()=>{
     if(!dashboard || !chatOpen) return;
+    scroller.current?.closest('.dashboard-conversation')?.querySelector<HTMLTextAreaElement>('.chat-composer-text')?.focus({preventScroll:true});
     tail.sticky.current=true;
     if(scroller.current) scroller.current.scrollTop=scroller.current.scrollHeight;
     const escape=(e:KeyboardEvent)=>{if(!e.defaultPrevented && e.key==='Escape') setChatOpen(false);};
@@ -602,6 +615,9 @@ export function ChatView({ dashboard, session, accent, mode, parts = 'all', plac
       <ModReader.Provider value={mode === 'live' ? readAsset : null}>
         <div className="dashboard-stage">
           <ModDashboard id={dashboard} items={snap.items} loading={snap.loading} working={snap.working}
+            chatToggle={<button aria-expanded={chatOpen} className="btn small dashboard-chat-toggle" onClick={()=>chatOpen?setChatOpen(false):openChat()}>
+              {(unread || pending) && !chatOpen && <span aria-label="New reply">● </span>}Chat
+            </button>}
             earlier={snap.canLoadEarlier ? ()=>model.loadEarlier() : undefined}/>
           <section className="dashboard-conversation" aria-label="Session chat" hidden={!chatOpen}>
             <header>
@@ -609,27 +625,24 @@ export function ChatView({ dashboard, session, accent, mode, parts = 'all', plac
               {snap.working && <Spinner size={14}/>}
               <button className="btn small" aria-label="Close chat" onClick={()=>setChatOpen(false)}>✕</button>
             </header>
-            <div className="chat-scroll" ref={scroller}>
-              <div className="chat-column">
-                {chatOpen && <>
-                  {snap.canLoadEarlier && <button className="chat-earlier" onClick={()=>model.loadEarlier()}>Load earlier conversation</button>}
-                  <Rows items={snap.items} working={snap.working} model={model}/>
-                  {echo && <TranscriptItemView item={{id:'quiet-echo',kind:{t:'userText',text:echo}}}/>}
-                  {snap.working && !lastIsActivity && (lastIsReply ? <StreamingCaret/> : <ThinkingRow since={snap.workingSince}/>)}
-                </>}
+            <div className="chat-scroll-wrap">
+              <div className="chat-scroll" ref={scroller}>
+                <div className="chat-column">
+                  {chatOpen && <>
+                    {snap.canLoadEarlier && <button className="chat-earlier" onClick={()=>model.loadEarlier()}>Load earlier conversation</button>}
+                    <Rows items={snap.items} working={snap.working} model={model}/>
+                    {echo && <TranscriptItemView item={{id:'quiet-echo',kind:{t:'userText',text:echo}}}/>}
+                    {snap.working && !lastIsActivity && (lastIsReply ? <StreamingCaret/> : <ThinkingRow since={snap.workingSince}/>)}
+                  </>}
+                </div>
               </div>
+              {!tail.pinned && <JumpToLatest onClick={()=>tail.toTail()}/>}
             </div>
-            {!tail.pinned && <JumpToLatest onClick={()=>tail.toTail()}/>}
+            <div className="chat-composer-only">{composer}</div>
           </section>
         </div>
       </ModReader.Provider>
     </ModSession.Provider>
-    <div className="dashboard-input">
-      <div>{composer}</div>
-      <button aria-expanded={chatOpen} className="btn" onClick={()=>chatOpen?setChatOpen(false):openChat()}>
-        {(unread || pending) && !chatOpen && <span aria-label="New reply">● </span>}Chat
-      </button>
-    </div>
   </div>;
   if (parts === 'composer') return <div className="chat chat-composer-only">{composer}</div>;
   return (

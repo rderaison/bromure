@@ -3347,7 +3347,6 @@ struct BeautifiedSessionView: View {
     /// a cell is a few lines tall and the panel took all of them.
     var delegations: Bool = true
     var showModShelf = true
-    var composerSubmitted: (() -> Void)? = nil
     @State private var dropTargeted = false
     /// Keyboard highlight in the "/" palette.
     @State private var paletteIndex = 0
@@ -3778,10 +3777,7 @@ struct BeautifiedSessionView: View {
                 onStop: { model.interrupt() },
                 onKey: { handlePaletteKey($0) },
                 onPasteFiles: { model.drop($0) },
-                onSend: {
-                    composerSubmitted?()
-                    model.send()
-                })
+                onSend: { model.send() })
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
     }
