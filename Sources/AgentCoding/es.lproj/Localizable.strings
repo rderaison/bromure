@@ -4621,3 +4621,6 @@
 
 /* fat client prompt */
 "Your answer didn't reach %@. Choose again." = "Tu respuesta no llegó a %@. Vuelve a elegir.";
+
+/* session rest: only the last page came */
+"Earlier messages couldn't be loaded." = "No se pudieron cargar los mensajes anteriores.";
