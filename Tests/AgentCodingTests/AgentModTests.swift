@@ -54,3 +54,25 @@ struct AgentModTests {
         #expect(AgentMod.parse("show_mod", panel + String(repeating: " ", count: 65536)) == nil)
     }
 }
+
+extension AgentModTests {
+    @Test func shortcutsAndLiveData() throws {
+        let mod = try #require(AgentMod.parse("show_mod", panel))
+        let session = UUID()
+        let link = ModLink(session: session, mod: mod)
+        let roundTrip = try #require(ModLink(URL(string: link.address)!))
+        #expect(roundTrip.session == session && roundTrip.id == mod.id)
+        #expect(link.path != ModLink(session: UUID(), mod: mod).path)
+        for bad in [link.address + "?x=1", link.address + "/foo", "bromure://mod/invalid/ci",
+                    "bromure://mod/\(session)/%2F", "bromure://mod/\(session)/.."] {
+            #expect(ModLink(URL(string: bad)!) == nil)
+        }
+        let good = try #require(mod.updating(from: Data(#"{"id":"ci","title":"other","note":"fresh"}"#.utf8)))
+        #expect(good.title == mod.title && good.actions == mod.actions && good.note == "fresh")
+        for bad in [#"{"id":"another","title":"CI","note":"x"}"#,
+                    #"{"id":"ci","title":"CI","media":[{"path":"/tmp/image.png"}]}"#,
+                    #"{"id":"ci","title":"CI","rows":[{"label":"X","value":"Y","percent":123}]}"#] {
+            #expect(mod.updating(from: Data(bad.utf8)) == nil)
+        }
+    }
+}

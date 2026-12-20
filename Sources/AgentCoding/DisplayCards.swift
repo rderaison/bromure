@@ -153,7 +153,7 @@ struct DisplayFileReader {
     static func chunked(scope: String = "", _ op: @escaping ([String: Any]) async -> [String: Any]?) -> DisplayFileReader {
         DisplayFileReader(read: { path, maxBytes in
             var out = Data()
-            let chunk = 6 * 1024 * 1024
+            let chunk = min(maxBytes, 6 * 1024 * 1024)
             while true {
                 guard let r = await op(["op": "read", "path": path, "offset": out.count, "length": chunk]),
                       r["error"] == nil else { return nil }
@@ -1122,6 +1122,7 @@ extension EnvironmentValues {
 /// A bounded, ordered categorical plot. No agent-supplied scripts or URLs.
 private struct ModPlot: View {
     let plot: AgentMod.Plot
+    var plotHeight: CGFloat = 150
     @State private var selected: String?
 
     private var index: Int {
@@ -1170,7 +1171,7 @@ private struct ModPlot: View {
             .chartXSelection(value: $selected)
             .chartLegend(.hidden)
             .chartForegroundStyleScale(domain: plot.series.map(\.name), range: Self.colors)
-            .frame(height: 150)
+            .frame(height: plotHeight)
             ScrollView(.horizontal) {
                 HStack(spacing: 14) {
                     ForEach(plot.series.indices, id: \.self) { i in
@@ -1196,6 +1197,7 @@ private struct ModPlot: View {
 
 struct ModPanel: View {
     let mod: AgentMod
+    var plotHeight: CGFloat = 150
     @Environment(\.modDraft) private var draft
     @State private var query = ""
     @State private var action: AgentMod.Action?
@@ -1250,7 +1252,7 @@ struct ModPanel: View {
             }
             if let note = mod.note { Text(verbatim: note).textSelection(.enabled) }
             ForEach(mod.charts.indices, id: \.self) { i in
-                ModPlot(plot: mod.charts[i])
+                ModPlot(plot: mod.charts[i], plotHeight: plotHeight)
             }
             ForEach(mod.media.indices, id: \.self) { i in
                 let item = mod.media[i]
@@ -1280,7 +1282,8 @@ struct ModPanel: View {
         }
         .font(.callout).padding(12)
         .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
-        .onChange(of: mod) { _, _ in action = nil; query = "" }
+        .onChange(of: mod.actions) { _, _ in action = nil }
+        .onChange(of: mod.id) { _, _ in query = "" }
     }
 }
 
@@ -1292,6 +1295,18 @@ struct ModShelf: View {
         self.items = items
         _pin = AppStorage(wrappedValue: "", "agent-mod.pin." + scope)
     }
+
+    #if os(macOS)
+    var availableHeight: CGFloat = 0
+    var model: BeautifiedSessionModel?
+    @State private var expanded = false
+
+    init(items: [TranscriptItem], scope: String, availableHeight: CGFloat, model: BeautifiedSessionModel) {
+        self.init(items: items, scope: scope)
+        self.availableHeight = availableHeight
+        self.model = model
+    }
+    #endif
 
     var body: some View {
         let mods = AgentMod.latest(items)
@@ -1305,12 +1320,32 @@ struct ModShelf: View {
                     } label: { Label("Mods", systemImage: "rectangle.3.group") }
                     .fixedSize()
                     Spacer()
+                    #if os(macOS)
+                    if let active = mods.first(where: { $0.id == pin }) {
+                        Button(expanded ? "Shrink" : "Expand",
+                               systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                            expanded.toggle()
+                        }
+                        if let model, let session = model.currentSession?()?.id {
+                            Button("Pop out", systemImage: "macwindow.on.rectangle") {
+                                ModWindow.open(active, model: model, session: session)
+                            }
+                        }
+                    }
+                    #endif
                     if !pin.isEmpty { Button("Unpin") { pin = "" } }
                 }
                 if let active = mods.first(where: { $0.id == pin }) {
+                    #if os(macOS)
+                    let height = max(180, availableHeight * (expanded ? 0.72 : 0.44))
+                    ScrollView { ModPanel(mod: active, plotHeight: expanded ? max(150, height * 0.42) : 150) }
+                        .id(active.id)
+                        .frame(height: expanded ? height : min(height, active.charts.isEmpty && active.media.isEmpty ? 230 : 340))
+                    #else
                     ScrollView { ModPanel(mod: active) }
                         .id(active.id)
                         .frame(maxHeight: active.charts.isEmpty && active.media.isEmpty ? 230 : 340)
+                    #endif
                 }
             }.padding(.horizontal, 12).padding(.vertical, 4)
             Divider()

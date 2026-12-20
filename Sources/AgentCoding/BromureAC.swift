@@ -4168,6 +4168,32 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// enrollment, but only if the `state` matches a sign-in the app started.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "bromure" {
+            if let dashboard = ModLink(url) {
+                Task { @MainActor in
+                    guard let record = self.sessionRecord(dashboard.session) else {
+                        let alert = NSAlert()
+                        alert.messageText = "This dashboard’s session is unavailable."
+                        alert.runModal()
+                        return
+                    }
+                    let window = self.ensureUnifiedWindow()
+                    window.selectSession(record.id)
+                    for _ in 0..<50 {
+                        if let model = window.pane(record.profileID)?.beautifiedModel,
+                           model.dashboardConnected(record.id),
+                           let mod = AgentMod.latest(model.items).first(where: { $0.id == dashboard.id }) {
+                            ModWindow.open(mod, model: model, session: record.id)
+                            return
+                        }
+                        try? await Task.sleep(for: .milliseconds(200))
+                    }
+                    let alert = NSAlert()
+                    alert.messageText = "Dashboard unavailable"
+                    alert.informativeText = "Open this session in chat, resume it if paused, and load the Mod before opening the shortcut again."
+                    alert.runModal()
+                }
+                continue
+            }
             guard let link = EnrollLink(parsing: url.absoluteString) else { continue }
             let state = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "state" })?.value

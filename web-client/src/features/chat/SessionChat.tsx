@@ -15,19 +15,20 @@ import { chatModeFor, restStatusFor, accentFor } from '../stage/Stage';
 
 export interface SessionChatProps {
   sessionID: string;
+  dashboard?: string;
   parts?: 'all' | 'transcript' | 'composer';
   placeholder?: string;
   delegations?: boolean;
 }
 
-export function SessionChat({ sessionID, parts = 'all', placeholder }: SessionChatProps) {
+export function SessionChat({ sessionID, parts = 'all', placeholder, dashboard }: SessionChatProps) {
   const { host } = useHostCtx();
   const st = useRemote(host, x => x);
   const m = useMemo(() => buildListModel(st), [st]);
   const s = st?.agentSessions?.find(x => x.id === sessionID);
   if (!s) return <div style={{ flex: 1 }} />;
   const mode = chatModeFor(s, m);
-  return <ChatView key={s.id + ':' + mode} session={s} accent={accentFor(st, s)} mode={mode} parts={parts}
+  return <ChatView key={s.id + ':' + mode} session={s} dashboard={dashboard} accent={accentFor(st, s)} mode={mode} parts={parts}
                    placeholder={placeholder} restStatus={mode === 'rest' ? restStatusFor(s, m) : null} />;
 }
 export default SessionChat;

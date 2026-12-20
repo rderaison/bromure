@@ -1,0 +1,213 @@
+import AppKit
+import SwiftUI
+
+struct ModLink {
+    let session: UUID
+    let id: String
+
+    init(session: UUID, mod: AgentMod) {
+        self.session = session
+        id = mod.id
+    }
+
+    init?(_ url: URL) {
+        let parts = url.pathComponents
+        guard parts.count == 3, let uuid = UUID(uuidString: parts[1]),
+              parts[2].range(of: #"^[a-zA-Z0-9_-]{1,48}$"#, options: .regularExpression) != nil,
+              url.absoluteString == "bromure://mod/\(uuid.uuidString)/\(parts[2])" else { return nil }
+        session = uuid
+        id = parts[2]
+    }
+
+    var address: String { "bromure://mod/\(session.uuidString)/\(id)" }
+    var path: String { "/tmp/bromure-mod-\(session.uuidString.lowercased())-\(id).json" }
+    var setup: String {
+        """
+        Set up auto-refresh for Mod \(id) in this workspace. Create and run a small, bounded guest-side script that samples its real data every 5 seconds for 30 minutes. Write a complete show_mod JSON object with the same id and title, rows, charts and a timestamp in note, no actions/media/files. Atomically replace \(path) after each successful sample. Keep the JSON below 64 KiB. Do not change system settings or install packages. Tell me how to restart or stop it.
+        """
+    }
+
+    @MainActor func save() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = id + ".webloc"
+        panel.title = "Save dashboard shortcut"
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        do {
+            try PropertyListSerialization.data(fromPropertyList: ["URL": address], format: .xml, options: 0)
+                .write(to: dest, options: .atomic)
+        } catch { NSApp.presentError(error) }
+    }
+}
+
+extension AgentMod {
+    /// A file is a data source only. It cannot add actions or initiate reads
+    /// of other guest files, and the published controls remain authoritative.
+    func updating(from data: Data) -> AgentMod? {
+        guard let text = String(data: data, encoding: .utf8),
+              let update = Self.parse("show_mod", text), update.id == id,
+              update.media.isEmpty, update.files.isEmpty else { return nil }
+        return AgentMod(original: self, note: update.note, rows: update.rows, charts: update.charts)
+    }
+}
+
+@MainActor
+final class ModWindow: NSObject, NSWindowDelegate {
+    private static var windows: [String: ModWindow] = [:]
+    private let window: NSWindow
+    private let key: String
+    private let model: BeautifiedSessionModel
+
+    static func open(_ mod: AgentMod, model: BeautifiedSessionModel, session: UUID) {
+        let key = session.uuidString + ":" + mod.id
+        if let existing = windows[key], existing.model.dashboardConnected(session) {
+            existing.window.makeKeyAndOrderFront(nil)
+            return
+        }
+        windows[key]?.window.close()
+        let controller = ModWindow(key: key, mod: mod, model: model, session: session)
+        windows[key] = controller
+        controller.window.makeKeyAndOrderFront(nil)
+    }
+
+    private init(key: String, mod: AgentMod, model: BeautifiedSessionModel, session: UUID) {
+        self.key = key
+        self.model = model
+        model.retainDashboard()
+        window = NSWindow(contentViewController: NSHostingController(
+            rootView: ModDashboard(model: model, session: session, original: mod)))
+        super.init()
+        window.delegate = self
+        window.title = mod.title
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.styleMask.formUnion([.resizable, .miniaturizable])
+        let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1200, height: 900)
+        window.setContentSize(NSSize(width: min(1120, screen.width * 0.88), height: min(850, screen.height - 70)))
+        window.center()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.releaseDashboard()
+        Self.windows.removeValue(forKey: key)
+    }
+}
+
+private struct ModDashboard: View {
+    @ObservedObject var model: BeautifiedSessionModel
+    let session: UUID
+    let original: AgentMod
+    private enum Source { case published, file }
+    @State private var source = Source.published
+    @State private var seconds = 5
+    @State private var lastRead: Date?
+    @State private var problem: String?
+    @State private var feed: Data?
+    @State private var connected = true
+
+    private var link: ModLink { ModLink(session: session, mod: original) }
+    private var path: String { link.path }
+
+    private var published: AgentMod {
+        AgentMod.latest(model.items).first { $0.id == original.id } ?? original
+    }
+
+    private var panel: AgentMod {
+        let mod = published
+        if source == .file, let feed, let update = mod.updating(from: feed) { return update }
+        return mod
+    }
+
+    private var controls: some View {
+        HStack {
+            Image(systemName: "rectangle.3.group")
+            Text(model.agentDisplayName).fontWeight(.medium)
+            if model.working { ProgressView().controlSize(.small) }
+            Spacer()
+            if source != .published {
+                if let lastRead {
+                    Text(lastRead.formatted(date: .omitted, time: .standard)).monospacedDigit().foregroundStyle(.secondary)
+                }
+                Picker("Interval", selection: $seconds) {
+                    ForEach([2, 5, 15, 30, 60], id: \.self) { Text("\($0)s").tag($0) }
+                }.labelsHidden().fixedSize()
+            }
+            Menu {
+                Picker("Auto-refresh", selection: $source) {
+                    Text("Off · Published Mod").tag(Source.published)
+                    Text("Read guest JSON").tag(Source.file)
+                }.pickerStyle(.inline)
+            } label: {
+                Label(source == .published ? "Auto-refresh" : "Auto-refresh on",
+                      systemImage: source == .published ? "arrow.clockwise" : "waveform.path.ecg")
+            }.fixedSize()
+            if model.canSaveLocalMod {
+                Button("Save shortcut…", systemImage: "arrow.down.doc") { link.save() }
+            }
+            Button("Full screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                NSApp.keyWindow?.toggleFullScreen(nil)
+            }.labelStyle(.iconOnly).help("Toggle full screen")
+        }.padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            controls.disabled(!connected)
+            Divider()
+            if !connected {
+                Text("Session disconnected. Reopen the dashboard from the active chat.").padding()
+            } else if model.dialogOpen {
+                Text("The agent needs your attention in chat.").padding()
+            }
+            if source == .file {
+                HStack {
+                    Text(verbatim: path).font(.caption.monospaced()).textSelection(.enabled)
+                    Button("Draft setup request") {
+                        model.composerText += (model.composerText.isEmpty ? "" : "\n\n") + link.setup
+                    }.disabled(!connected)
+                }.padding(.top, 6).padding(.horizontal)
+            }
+            if let problem { Text(problem).foregroundStyle(.orange).padding(.top, 6) }
+            GeometryReader { geo in
+                ScrollView {
+                    ModPanel(mod: panel, plotHeight: min(540, max(180, geo.size.height * 0.40)))
+                        .padding(16)
+                }
+            }
+            BeautifiedSessionView(model: model, parts: .composer, delegations: false)
+                .disabled(!connected)
+        }
+        .frame(minWidth: 540, minHeight: 440)
+        .environment(\.displayFileReader, model.displayFileReader)
+        .environment(\.modDraft, { text in
+            model.composerText += (model.composerText.isEmpty ? "" : "\n\n") + text
+        })
+        .task(id: source) {
+            feed = nil; problem = nil; lastRead = nil
+            while !Task.isCancelled {
+                connected = model.dashboardConnected(session)
+                if connected { await refresh() }
+                else { problem = nil }
+                for _ in 0..<(source == .published ? 2 : seconds) {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    connected = model.dashboardConnected(session)
+                }
+            }
+        }
+    }
+
+    @MainActor private func refresh() async {
+        switch source {
+        case .published: return
+        case .file:
+            let data = await model.displayFileReader.read(path, 65536)
+            guard !Task.isCancelled else { return }
+            guard let data, published.updating(from: data) != nil else {
+                problem = "Waiting for a valid show_mod JSON file with this Mod’s ID."
+                return
+            }
+            lastRead = Date()
+            feed = data
+            problem = nil
+        }
+    }
+}

@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('bromureElectron', {
   tcpAck: (id: number, n: number) => ipcRenderer.send('tcp:ack', id, n),
   onTcpAccept: (cb: any) => { acceptListeners.push(cb); },
   http: (url: string, init: any) => ipcRenderer.invoke('http', url, init),
+  openMod: (hash: string) => ipcRenderer.send('open-mod', hash),
   openExternal: (url: string) => ipcRenderer.send('open-external', url),
   onDeepLink: (cb: (url: string) => void) => {
     ipcRenderer.on('deeplink', (_e, url) => cb(url));

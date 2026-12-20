@@ -382,3 +382,11 @@
 .mod-media figcaption { font-weight: 600; margin-bottom: 6px; }
 .mod-media img, .mod-media video { display: block; max-width: 100%; max-height: 360px; margin: auto; object-fit: contain; }
 .mod-media small { display: block; margin-top: 5px; }
+.ac-mod-shelf.expanded { max-height: 72%; }
+.mod-controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:5px 0; }
+.mod-controls small { overflow-wrap:anywhere; }
+.mod-controls code { font-size:11px; overflow-wrap:anywhere; }
+.mod-dashboard { flex:1; min-height:0; overflow:auto; padding:12px 24px; }
+.mod-dashboard .mod-canvas, .expanded .mod-canvas { height:clamp(200px,38vh,610px); }
+.mod-dashboard .mod-media img, .mod-dashboard .mod-media video { max-height:70vh; }
+.mod-dashboard select { color:inherit; background:var(--ac-canvas); padding:5px; border:1px solid var(--chat-card-stroke); border-radius:6px; }

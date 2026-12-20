@@ -564,6 +564,17 @@ struct AgentMod: Decodable, Equatable, Identifiable {
     let files: [File]
     let actions: [Action]?
 
+    init(original: AgentMod, note: String?, rows: [Row], charts: [Plot]) {
+        id = original.id
+        title = original.title
+        self.note = note
+        self.rows = rows
+        self.charts = charts
+        media = original.media
+        files = original.files
+        actions = original.actions
+    }
+
     enum CodingKeys: CodingKey { case id, title, note, rows, charts, media, files, actions }
 
     init(from decoder: Decoder) throws {
