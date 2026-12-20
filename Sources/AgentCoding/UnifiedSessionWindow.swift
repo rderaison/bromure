@@ -1858,6 +1858,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 if self?.routeToMachine(id, "delete") == true { return }
                 self?.confirmDeleteSession(id)
             },
+            teleport: { [weak self] id in
+                guard let host = self?.acDelegate, let session = host.sessionRecord(id),
+                      host.workspaceUp(session.profileID) != nil else { return nil }
+                return { [weak host] in host?.showTeleport(from: id) }
+            },
             newWorktree: { [weak self] id, req in
                 if let m = self?.acDelegate?.machine(forSession: id) {
                     // On a native machine: its host makes the checkout and

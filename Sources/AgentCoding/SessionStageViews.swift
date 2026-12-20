@@ -357,6 +357,7 @@ struct SessionStageActions {
     /// Start a new session in a git worktree branched off this session's
     /// folder: (session, worktree name — empty = from the message, agent,
     /// opening message, `git init` the folder first).
+    var teleport: ((UUID) -> (() -> Void)?)? = nil
     var newWorktree: (UUID, NewBranchRequest) -> Void = { _, _ in }
     /// What the session's folder is, git-wise. nil: the machine can't be
     /// asked right now.

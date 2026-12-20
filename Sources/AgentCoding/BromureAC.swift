@@ -1077,10 +1077,6 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
                                     keyEquivalent: "n")
     newSessionItem.target = delegate
     wsMenu.addItem(newSessionItem)
-    let dispatch = NSMenuItem(title: L("Smart Dispatch & Teleport…"),
-                              action: #selector(ACAppDelegate.showDispatch), keyEquivalent: "")
-    dispatch.target = delegate
-    wsMenu.addItem(dispatch)
     // Rooms: sessions grouped, side by side, with their own Switchboard.
     let newRoomItem = NSMenuItem(title: L("New Room…"),
                                  action: #selector(ACAppDelegate.newRoomAction(_:)),

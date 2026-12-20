@@ -125,28 +125,13 @@ If the start fails, the session's status line in the sidebar reads **Couldn't st
 
 See [Troubleshooting](17-troubleshooting.mdx) if a machine fails to start repeatedly.
 
-## Smart Dispatch
-
-On the Mac host, choose **Workspaces → Smart Dispatch & Teleport…**.
-Choose an agent, enter a request and optionally give a repository URL. Pick
-the workspaces that may receive the request and set the minimum VM memory.
-Only local VM profiles that have the agent configured can qualify. Choose
-only workspaces whose network, secrets and access policies fit the task.
-
-AC shows its choice before launch. It scores one point per GB of configured
-memory (up to 32), eight for an awake workspace and six for previous use of
-the same clone URL. Each open session costs one point and busy sessions cost
-another sixteen. The selection is checked again when you start. The ordinary
-session launcher handles waking and cloning into a fresh session directory.
-The score uses session activity and configured capacity. It cannot predict
-available host RAM, agent quota or whether login is required.
-
 ## Teleport
 
-Choose **Teleport** in the same window. Pick an idle session at a Git project
-root, then allow one or more destination VMs. Use **Insert recent context**
+On the Mac host, right-click an idle local VM session at a Git project
+root in the sidebar and choose **Teleport…**. The source is already selected.
+Allow one or more destination VMs with the same agent configured. Use **Insert recent context**
 to review and edit the last few user and assistant messages, or write your
-own handoff. Confirm the destination. The handoff becomes the opening prompt
+own handoff. Choose **Review transfer…**, check the destination and click **Teleport**. The handoff becomes the opening prompt
 of a fresh session with the same agent there.
 
 AC copies the current branch and its reachable history, staged and unstaged

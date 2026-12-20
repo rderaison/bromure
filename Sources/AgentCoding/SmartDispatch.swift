@@ -23,9 +23,10 @@ struct DispatchTarget: Identifiable {
 }
 
 extension ACAppDelegate {
-    @objc func showDispatch() {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: DispatchView(host: self)))
-        window.title = "Smart Dispatch & Teleport"
+    func showTeleport(from id: UUID) {
+        guard let session = sessionRecord(id) else { return }
+        let window = NSWindow(contentViewController: NSHostingController(rootView: DispatchView(host: self, sourceID: id)))
+        window.title = "Teleport · " + session.title
         window.center()
         window.makeKeyAndOrderFront(nil)
     }
@@ -53,13 +54,15 @@ extension ACAppDelegate {
 private struct DispatchView: View {
     let host: ACAppDelegate
     @Environment(\.dismiss) private var dismiss
-    @State private var moving = false
     @State private var sourceID: UUID?
+
+    init(host: ACAppDelegate, sourceID: UUID) {
+        self.host = host
+        _sourceID = State(initialValue: sourceID)
+    }
     @State private var tool = Profile.Tool.claude
     @State private var minimum = 1
     @State private var allowed = Set<UUID>()
-    @State private var repo = ""
-    @State private var prompt = ""
     @State private var handoff = ""
     @State private var message = ""
     @State private var busy = false
@@ -70,11 +73,10 @@ private struct DispatchView: View {
             host.workspaceUp($0.profileID) != nil }
     }
     private var source: AgentSession? { sources.first { $0.id == sourceID } }
-    private var clone: String { moving ? "" : repo.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var inventory: [DispatchTarget] {
-        host.dispatchInventory(repo: clone).filter { !moving || $0.id != source?.profileID }
+        host.dispatchInventory(repo: "").filter { $0.id != source?.profileID }
     }
-    private var requested: Profile.Tool { moving ? source?.tool ?? tool : tool }
+    private var requested: Profile.Tool { source?.tool ?? tool }
     private var best: DispatchTarget? {
         DispatchTarget.rank(inventory, allowed: allowed, tool: requested, minimum: minimum).first
     }
@@ -82,32 +84,17 @@ private struct DispatchView: View {
     var body: some View {
         let displayed = best
         VStack(alignment: .leading, spacing: 12) {
-            Picker("", selection: $moving) {
-                Text("Smart Dispatch").tag(false)
-                Text("Teleport").tag(true)
-            }.pickerStyle(.segmented).labelsHidden()
-            if moving {
-                Picker("From", selection: $sourceID) {
-                    Text("Choose a Git session…").tag(nil as UUID?)
-                    ForEach(sources) { s in Text(s.title + " · " + s.cwd).tag(Optional(s.id)) }
-                }.onChange(of: sourceID) { _, _ in handoff = ""; allowed.removeAll() }
-                HStack {
-                    Text("Handoff to a fresh agent")
-                    Spacer()
-                    Button("Insert recent context") { loadContext() }.disabled(source == nil)
-                }
-                TextEditor(text: $handoff).frame(height: 75)
-                Text("Copies history and nonignored changes, which may contain secrets. The original stays in place.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else {
-                HStack {
-                    Picker("Agent", selection: $tool) {
-                        ForEach(Profile.Tool.allCases, id: \.self) { Text($0.displayName) }
-                    }
-                    TextField("Optional repository URL", text: $repo)
-                }
-                Text("Opening message")
-                TextEditor(text: $prompt).frame(height: 90)
+            Picker("From", selection: $sourceID) {
+                Text("Choose a Git session…").tag(nil as UUID?)
+                ForEach(sources) { s in Text(s.title + " · " + s.cwd).tag(Optional(s.id)) }
+            }.onChange(of: sourceID) { _, _ in handoff = ""; allowed.removeAll() }
+            HStack {
+                Text("Handoff to a fresh agent")
+                Spacer()
+                Button("Insert recent context") { loadContext() }.disabled(source == nil)
             }
+            TextEditor(text: $handoff).frame(height: 75)
+            Text("Copies history and nonignored changes, which may contain secrets. The original stays in place.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {
                 Text("Allowed workspaces").font(.headline)
@@ -137,12 +124,11 @@ private struct DispatchView: View {
             HStack {
                 Text(displayed.map { "Selected · " + $0.name } ?? "Select eligible workspaces").bold()
                 Spacer()
-                Button(moving ? "Review transfer…" : "Start session") {
-                    if moving { review = displayed } else { run(displayed?.id) }
-                }.buttonStyle(.borderedProminent).disabled(displayed == nil || (moving && source == nil))
+                Button("Review transfer…") {
+                    review = displayed
+                }.buttonStyle(.borderedProminent).disabled(displayed == nil || source == nil)
             }
         }.padding(20).frame(width: 600).disabled(busy)
-        .onChange(of: moving) { _, _ in allowed.removeAll(); message = "" }
         .alert("Copy this repository and send the handoff to \(review?.name ?? "")?",
                isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }),
                presenting: review) { target in
@@ -173,14 +159,6 @@ private struct DispatchView: View {
 
     private func run(_ target: UUID?) {
         guard let target, best?.id == target else { message = "Placement changed. Review again."; return }
-        if !moving {
-            guard !clone.hasPrefix("-"), !clone.contains("\n") else { message = "Invalid URL."; return }
-            let id = engine.start(.init(profileID: target, tool: tool, cloneURL: clone.isEmpty ? nil : clone,
-                                        openingMessage: prompt))
-            host.ensureUnifiedWindow().selectSession(id)
-            dismiss()
-            return
-        }
         guard let s = source else { return }
         busy = true
         message = "Preparing both workspaces…"
