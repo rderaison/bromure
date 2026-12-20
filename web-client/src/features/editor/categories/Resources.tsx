@@ -13,6 +13,7 @@ import { Caption, Divider, Headline, formatBytes } from '../ui';
 import { RadioGroup, Stepper, relativeAge } from './FoldersKit';
 import { MAX_HOME_GB, existingHomeGB, homeBounds } from '../homeSize';
 import { useRemote } from '../../../app/store';
+import { composing } from '../../../ui/keys';
 
 const REMOTE_HELP = 'Erasing and restoring storage is done on the server.';
 
@@ -87,7 +88,7 @@ function HomeSize({ storage, setting, saved, onChange }: {
         <input className="field ed-field edm-numfield" style={{ width: 72, flex: "none" }} inputMode="numeric" aria-label="Home folder size" value={text ?? String(shown)}
                onChange={e => setText(e.target.value)}
                onBlur={() => { const n = parseInt(text ?? '', 10); if (!isNaN(n)) onChange(settingFor(n)); setText(null); }}
-               onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
+               onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) (e.target as HTMLInputElement).blur(); }} />
         <span className="ed-body">GB</span>
         <Stepper value={shown} min={floor} max={MAX_HOME_GB} step={8} onChange={v => onChange(settingFor(v))} />
       </div>

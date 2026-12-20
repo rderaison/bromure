@@ -13,6 +13,7 @@ import type { RemoteHost } from '../../../core/remote/host';
 import type { Doc } from '../model';
 import type { EditorCtxValue } from '../ctx';
 import './Models.css';
+import { composing } from '../../../ui/keys';
 
 // ── providers / agents / tiers ──────────────────────────────────────────
 
@@ -183,7 +184,7 @@ export function AskSheet({ ask, done }: { ask: Ask; done: () => void }) {
         <div className="mdl-ask-title">{ask.title}</div>
         {ask.message && <div className="mdl-ask-msg">{ask.message}</div>}
         {ask.field && <input className="field" autoFocus spellCheck={false} placeholder={ask.field.placeholder} value={v}
-                            onChange={e => setV(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.stopPropagation(); ok(); } }} />}
+                            onChange={e => setV(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) { e.stopPropagation(); ok(); } }} />}
         <div className="mdl-ask-buttons">
           {ask.cancel !== '' && <Button onClick={done}>{ask.cancel ?? 'Cancel'}</Button>}
           <Button variant="prominent" destructive={ask.destructive} onClick={ok}>{ask.ok}</Button>
@@ -361,7 +362,7 @@ function SignInSheet({ run, page, hostName, onCancel, onHide, deliver }: {
               : `When you’ve signed in, your browser ends on a page that can’t connect to localhost:${port} — that’s expected. Copy that page’s address from the address bar and paste it here:`}
           </div>
           <input className="field" spellCheck={false} placeholder={`http://localhost:${port}/callback?code=…`} value={pasted}
-                 onChange={e => setPasted(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.stopPropagation(); submit(); } }} />
+                 onChange={e => setPasted(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) { e.stopPropagation(); submit(); } }} />
         </>}
         {err && <div className="mdl-ask-msg" style={{ color: 'var(--red)' }}>{err}</div>}
         <div className="mdl-ask-buttons">

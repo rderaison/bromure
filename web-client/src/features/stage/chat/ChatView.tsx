@@ -33,6 +33,7 @@ import {
 } from './indicators';
 import { TimeMarkerRow, NewDivider, WhileAwayPanel, ScrubLabel, JumpToLatest, UnresponsiveBanner, usePresence, NEW_DIVIDER_ID } from './IndicatorViews';
 import './chat.css';
+import { composing } from '../../../ui/keys';
 
 /** The chat root's ref: code keeps SF Mono's columns. */
 const chatMonoTrack = (el: HTMLElement | null) => applyMonoTrack(el, '--chat-mono-track');
@@ -270,7 +271,7 @@ export function ChatComposer({ placeholder, text, setText, onSend, disabled, bus
                   if (e.key === 'Escape' && working && onStop) { e.preventDefault(); onStop(); return; }
                   if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing) {
                     e.preventDefault(); if (sendable) onSend();
-                  } else if (e.key === 'Enter' && isMod(e)) { e.preventDefault(); if (sendable) onSend(); }
+                  } else if (e.key === 'Enter' && !composing(e) && isMod(e)) { e.preventDefault(); if (sendable) onSend(); }
                 }} />
       <div className="chat-composer-foot">
         <span className="chat-composer-hint">{working ? '⎋ stop   ⏎ send   ⇧⏎ newline' : '⏎ send   ⇧⏎ newline'}</span>
@@ -438,7 +439,7 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     if (!rows.length) return false;
     if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => (h + 1) % rows.length); return true; }
     if (e.key === 'ArrowUp') { e.preventDefault(); setHi(h => (h - 1 + rows.length) % rows.length); return true; }
-    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); pick(rows[Math.min(hi, rows.length - 1)]); return true; }
+    if (e.key === 'Tab' || (e.key === 'Enter' && !composing(e) && !e.shiftKey)) { e.preventDefault(); pick(rows[Math.min(hi, rows.length - 1)]); return true; }
     if (e.key === 'Escape') { e.preventDefault(); setText(menQuery != null ? text.slice(0, Math.max(text.lastIndexOf(' '), text.lastIndexOf('\n')) + 1) : ''); return true; }
     return false;
   };

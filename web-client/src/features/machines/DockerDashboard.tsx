@@ -8,6 +8,7 @@ import type { VMInfo, Workspace } from '../../core/remote/types';
 import { Button, Checkbox, Sheet, TextField, useMenu, cx } from '../../ui/kit';
 import { StatCard, CPUStatCard, useHistory, EmptyState, SegPicker, SmallSearch, Confirm, Pill, SF } from './parts';
 import { actions } from './actions';
+import { composing } from '../../ui/keys';
 
 const DOCKER_BLUE = '#2496ED';
 
@@ -339,7 +340,7 @@ function ContainerDetail({ c, onBack, onStart, onStop, onDelete, onAttach, onLog
             {c.state === 'running' ? <>
               <div className="mc-row" style={{ gap: 8 }}>
                 <span className="mc-secondary" style={{ fontSize: 12 }}>Shell</span>
-                <TextField mono value={shell} placeholder="sh" style={{ width: 160 }} onChange={e => setShell(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') onAttach(shell); }} />
+                <TextField mono value={shell} placeholder="sh" style={{ width: 160 }} onChange={e => setShell(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) onAttach(shell); }} />
               </div>
               <Button variant="prominent" size="large" icon="terminal" style={{ minWidth: 182, justifyContent: 'center' }} onClick={() => onAttach(shell)}>Attach</Button>
             </> : <Button variant="prominent" size="large" icon="play.fill" style={{ minWidth: 182, justifyContent: 'center' }} onClick={onStart}>Start container</Button>}
@@ -404,7 +405,7 @@ function NewContainerSheet({ images, prefill, onRun, onCancel }: {
         <div className="mc-scroll"><div className="mc-col" style={{ padding: 20, gap: 18 }}>
           <div className="mc-col" style={{ gap: 8 }}>
             {label('Image')}
-            <TextField autoFocus placeholder="Search or paste an image reference" value={image} onChange={e => setImage(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') run(); }} />
+            <TextField autoFocus placeholder="Search or paste an image reference" value={image} onChange={e => setImage(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) run(); }} />
             {refs.length > 0 && <div className="mc-row" style={{ gap: 6, overflowX: 'auto', padding: '1px 0' }}>
               {refs.map(r => <button key={r} onClick={() => setImage(r)} style={{ border: 'none', fontFamily: 'var(--font-mono)', fontSize: 11, padding: '4px 8px', borderRadius: 999, whiteSpace: 'nowrap',
                 color: image === r ? DOCKER_BLUE : 'var(--label-secondary)', background: image === r ? `color-mix(in srgb, ${DOCKER_BLUE} 18%, transparent)` : 'rgba(var(--mc-ink-rgb), 0.06)' }}>{r}</button>)}
@@ -454,7 +455,7 @@ function NewVolumeSheet({ onCreate, onCancel }: { onCreate: (name: string) => vo
         <div className="mc-divider" />
         <div className="mc-col" style={{ padding: 20, gap: 8 }}>
           <div className="mc-secondary" style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>Name</div>
-          <TextField mono autoFocus placeholder="e.g. pgdata" value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && ok) onCreate(t); }} />
+          <TextField mono autoFocus placeholder="e.g. pgdata" value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !composing(e) && ok) onCreate(t); }} />
           <div className="mc-secondary" style={{ fontSize: 11 }}>Letters and digits, then _ . - too. Mount it in a container as name → path.</div>
         </div>
         <div className="mc-divider" />
