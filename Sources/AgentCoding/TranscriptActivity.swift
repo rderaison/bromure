@@ -52,7 +52,7 @@ enum TranscriptRow: Identifiable {
         // Something the agent SHOWS the user (display MCP) is content, not
         // activity: folded into "3 commands · …" it would never be seen.
         case .toolUse(let name, _, let detail):
-            return DisplayRequest.parse(name: name, detail: detail) == nil
+            return AgentMod.parse(name, detail) == nil && DisplayRequest.parse(name: name, detail: detail) == nil
         case .toolResult: return true
         // What the agent says between its calls, logged as a short thought,
         // is what its terminal prints as prose: folded, it was never seen.

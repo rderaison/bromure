@@ -1,3 +1,4 @@
+import {parseMod} from './mods';
 // TranscriptActivity.swift: a chat is the words; what the agent did between
 // them (tool calls, results, thinking) folds into one quiet line per run;
 // a turn that edited files ends with "Changed N files +a −r".
@@ -79,7 +80,7 @@ export function isNarration(thought: string) {
 
 export function isActivity(item: TranscriptItem): boolean {
   switch (item.kind.t) {
-    case 'toolUse': return displayRequest(item.kind.name, item.kind.detail) == null;
+    case 'toolUse': return !parseMod(item.kind.name, item.kind.detail) && displayRequest(item.kind.name, item.kind.detail) == null;
     case 'toolResult': return true;
     case 'thinking': return !isNarration(item.kind.text);
     default: return false;

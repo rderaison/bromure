@@ -355,3 +355,15 @@
 
 /* ComposerNotice: why the composer holds what it does */
 .chat-composer-notice { display: flex; align-items: center; gap: 4px; padding: 0 2px; font-size: 10px; line-height: 13px; color: var(--orange); }
+
+.ac-mod-shelf { flex: 0 1 auto; max-height: 32%; overflow: auto; padding: 6px 14px; border-bottom: 1px solid var(--chat-card-stroke); }
+.ac-mod-shelf select, .ac-mod input { color: inherit; background: var(--ac-canvas); padding: 5px; border: 1px solid var(--chat-card-stroke); border-radius: 6px; max-width: 100%; }
+.ac-mod { padding: 12px; margin: 6px 0; background: var(--chat-card-fill); border-radius: 12px; overflow-wrap: anywhere; }
+.ac-mod header, .ac-mod-row { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; }
+.ac-mod-row { border-top: 1px solid var(--chat-card-stroke); font-variant-numeric: tabular-nums; }
+.ac-mod progress { width: 100%; height: 7px; }
+.ac-mod button { margin: 6px 6px 0 0; }
+.ac-mod p { white-space: pre-wrap; user-select: text; }
+.ac-mod [data-tone=good] { color: var(--green); }
+.ac-mod [data-tone=warning] { color: var(--orange); }
+.ac-mod [data-tone=bad] { color: var(--red); }

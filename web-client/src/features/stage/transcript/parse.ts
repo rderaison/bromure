@@ -1,3 +1,4 @@
+import {parseMod} from '../chat/mods';
 // Agent transcript parsers — a port of ClaudeTranscriptView.swift's model
 // layer (ClaudeTranscriptParser, OmpTranscriptParser, CodexTranscriptParser +
 // CodexCodeMode, GrokTranscriptParser, KimiTranscriptParser, AgentTranscript
@@ -568,7 +569,7 @@ export function rewriteSharePaths(items: TranscriptItem[], names: Record<string,
     switch (k.t) {
       case 'toolUse': {
         const shell = isShellTool(k.name);
-        const detail = parseDisplayRequest(k.name, k.detail) || isEaselChartTool(k.name) ? k.detail : shell ? d(k.detail) : homeDisplay(d(k.detail));
+        const detail = parseMod(k.name, k.detail) || parseDisplayRequest(k.name, k.detail) || isEaselChartTool(k.name) ? k.detail : shell ? d(k.detail) : homeDisplay(d(k.detail));
         return { ...item, kind: { t: 'toolUse', name: k.name, summary: shell ? d(k.summary) : homeDisplay(d(k.summary)), detail } };
       }
       case 'toolResult': return { ...item, kind: { ...k, content: d(k.content) } };

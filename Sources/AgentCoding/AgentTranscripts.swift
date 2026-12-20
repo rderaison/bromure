@@ -632,7 +632,7 @@ enum GuestSharePaths {
                 // card refused it -- the chat drew a bare "display show media"
                 // row instead of the picture.
                 let shell = isShellTool(name)
-                let shownDetail = DisplayRequest.parse(name: name, detail: detail) != nil ? detail
+                let shownDetail = AgentMod.parse(name, detail) != nil || DisplayRequest.parse(name: name, detail: detail) != nil ? detail
                     : shell ? d(detail) : homeDisplay(d(detail))
                 item.kind = .toolUse(name: name, summary: shell ? d(summary) : homeDisplay(d(summary)),
                                      detail: shownDetail)

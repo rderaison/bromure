@@ -3527,6 +3527,7 @@ struct BeautifiedSessionView: View {
                 Divider().opacity(0.5)
             }
             if parts != .composer {
+                ModShelf(items: model.items, scope: model.queueKey).id(model.queueKey)
                 transcriptParts
                     .environment(\.changesSessionID, model.currentSession?()?.id)
             }
@@ -3540,6 +3541,10 @@ struct BeautifiedSessionView: View {
                 }
             }
         }
+        .environment(\.modDraft, { [weak model] text in
+            guard let model else { return }
+            model.composerText += (model.composerText.isEmpty ? "" : "\n\n") + text
+        })
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: model.terminalShown)
         .background {
             GeometryReader { g in

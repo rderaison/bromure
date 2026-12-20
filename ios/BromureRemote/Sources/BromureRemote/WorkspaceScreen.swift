@@ -1052,6 +1052,8 @@ private struct TranscriptReaderView: View {
             unavailable("No transcript",
                         "No agent session was found for this terminal yet — send a message to get started.")
         } else {
+            ModShelf(items: items, scope: "\(profileID).\(window)")
+                .environment(\.modDraft, { draft += (draft.isEmpty ? "" : "\n\n") + $0 })
             let all = answeredItems
             let shown = TranscriptWindow.visible(all, limit: renderLimit, chars: renderChars)
             TailFollowingScroll(
@@ -1063,6 +1065,7 @@ private struct TranscriptReaderView: View {
             ) {
                 VStack(alignment: .leading, spacing: 10) {
                     TranscriptRowsView(items: shown, working: working && openQuestions.isEmpty)
+                        .environment(\.modDraft, { draft += (draft.isEmpty ? "" : "\n\n") + $0 })
                         // A picture the agent shows (display MCP) is read off its machine.
                         .environment(\.displayFileReader, DisplayFileReader.chunked { op in
                             try? await controller.guestFileOp(profileID, op: op)

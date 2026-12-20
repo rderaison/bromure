@@ -1398,7 +1398,9 @@ struct ToolCallCard: View {
 
     var body: some View {
         let n = name.lowercased()
-        if let display = DisplayRequest.parse(name: name, detail: detail) {
+        if let mod = AgentMod.parse(name, detail) {
+            ModPanel(mod: mod)
+        } else if let display = DisplayRequest.parse(name: name, detail: detail) {
             // The display MCP: show it, not the call.
             DisplayCard(request: display, sendID: callID)
         } else if isTodo(n) {

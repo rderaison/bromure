@@ -1,3 +1,4 @@
+import {ModSession, ModShelf} from './ModPanel';
 // BeautifiedSessionView (the live chat) and SessionRestView (a paused /
 // archived session's read-back + "your next message picks it up"), with the
 // ChatComposer, the "/" command palette and "@" mentions, file drops/paste,
@@ -395,8 +396,13 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
   useEffect(() => setHi(0), [palQuery, menQuery]);
   useEffect(() => {
     const on = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.session === session.id) setFiles(x => [...x, ...d.files]); };
+    const draft = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      if (d.session === session.id) setText(t => t ? t + '\n\n' + d.prompt : d.prompt);
+    };
+    window.addEventListener('bromure:mod-draft', draft);
     window.addEventListener('bromure:chat-drop', on);
-    return () => window.removeEventListener('bromure:chat-drop', on);
+    return () => { window.removeEventListener('bromure:chat-drop', on); window.removeEventListener('bromure:mod-draft', draft); };
   }, [session.id, mode]);
   const pick = (c: SlashCommand) => {
     if (menQuery != null) {
@@ -579,6 +585,8 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
       {sb.c && sb.c.threads.length > 0 && (
         <ThreadBar c={sb.c} filter={threadFilter} setFilter={setThreadFilter} waiting={sb.waiting} dark={dark} />
       )}
+      <ModSession.Provider value={session.id}>
+      <ModShelf key={session.id} items={shownItems}/>
       <div className="chat-scroll-wrap">
       <div className="chat-scroll" ref={scroller}>
         <div className="chat-column">
@@ -631,6 +639,7 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
         <div className={cx('chat-jump-wrap', jumpShown.on && 'on')}><JumpToLatest onClick={() => tail.toTail()} /></div>
       )}
       </div>
+      </ModSession.Provider>
       {todo && todo.kind.t === 'todo' && composerMode === 'live' && (
         <div className="chat-todo-pin"><TodoListView title={todo.kind.title} rows={todo.kind.rows} /></div>
       )}
