@@ -4107,7 +4107,13 @@ final class CodingTaskEngine {
             + "'/^worktree /{d=substr($0,10)} $0==\"branch \" b {print d; exit}'); fi; "
         if searchOthers, branch.hasPrefix("wt/"), case let folder = String(branch.dropFirst(3)),
            !folder.isEmpty, !folder.contains("/"), folder != ".", folder != ".." {
-            cmd += "if [ -z \"$dir\" ]; then fd=; fr=; for c in \"$HOME\"/.bromure/worktrees/*/\(quoted(folder)); do "
+            // Every repository's folder, a hidden one too (`.dotfiles`):
+            // `*` alone skips names starting with a dot. `.[!.]*` and
+            // `..?*` never match `.` or `..`; a pattern that matches
+            // nothing stays as written and is no directory.
+            let f = quoted(folder)
+            cmd += "if [ -z \"$dir\" ]; then fd=; fr=; for c in \"$HOME\"/.bromure/worktrees/*/\(f) "
+                + "\"$HOME\"/.bromure/worktrees/.[!.]*/\(f) \"$HOME\"/.bromure/worktrees/..?*/\(f); do "
                 + "[ -d \"$c\" ] || continue; "
                 + "[ \"$(git -C \"$c\" symbolic-ref -q HEAD 2>/dev/null)\" = \(ref) ] || continue; "
                 + "r=$(git -C \"$c\" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}'); "

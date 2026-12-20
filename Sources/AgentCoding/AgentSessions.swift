@@ -257,9 +257,10 @@ struct WorktreeEntry: Identifiable, Equatable, Sendable {
 
     /// Lists every worktree under ~/.bromure/worktrees: one tab-separated
     /// line each — dir, root, branch, parent, ahead, changed, last commit
-    /// (epoch), display.
+    /// (epoch), display. A hidden repository's folder too (`.dotfiles`:
+    /// `*` alone skips it; `.[!.]*` and `..?*` never match `.` or `..`).
     static let guestCommand = """
-    for d in "$HOME"/.bromure/worktrees/*/*/; do d="${d%/}"; [ -e "$d/.git" ] || continue; \
+    for d in "$HOME"/.bromure/worktrees/*/*/ "$HOME"/.bromure/worktrees/.[!.]*/*/ "$HOME"/.bromure/worktrees/..?*/*/; do d="${d%/}"; [ -e "$d/.git" ] || continue; \
     cd "$d" 2>/dev/null || continue; \
     r=$(git worktree list --porcelain 2>/dev/null | head -1 | cut -c10-); \
     b=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); \
