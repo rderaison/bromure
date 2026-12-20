@@ -110,9 +110,12 @@ describe("an input method's Enter is the field's", () => {
     for (const f of files) {
       if (exempt.some(r => r.test(f))) continue;
       readFileSync(f, 'utf8').split('\n').forEach((l, i) => {
-        if (/key === 'Enter'/.test(l) && !/composing\(|isComposing|keyOwnedByControl/i.test(l)) bare.push(`${f.slice(root.length)}:${i + 1}`);
+        if (/key === 'Enter'/.test(l) && !/[cC]omposing\(e\)|keyOwnedByControl/.test(l)) bare.push(`${f.slice(root.length)}:${i + 1}`);
       });
     }
     expect(bare).toEqual([]);
+    // The Electron browser's address bar (an inline script, outside src).
+    expect(readFileSync(new URL('../electron/browser.ts', import.meta.url), 'utf8'))
+      .toMatch(/e\.key === 'Enter' && !e\.isComposing && e\.keyCode !== 229/);
   });
 });

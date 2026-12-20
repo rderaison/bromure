@@ -656,7 +656,7 @@ function WakeComposer({ accent, placeholder, value, onChange, onSend }: {
     <div className="room-wake" style={{ ['--room-accent' as any]: accent }}>
       <textarea className="room-wake-field" placeholder={placeholder} value={value} rows={2}
                 onChange={e => onChange(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend(); } }} />
+                onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !composing(e)) { e.preventDefault(); onSend(); } }} />
       <div className="room-wake-foot">
         <span className="room-wake-hint">⏎ send</span><span className="room-wake-hint">⇧⏎ newline</span>
         <span style={{ flex: 1 }} />

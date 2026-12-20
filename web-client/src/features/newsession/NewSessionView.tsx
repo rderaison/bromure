@@ -237,7 +237,7 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing) { e.preventDefault(); start(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !composing(e)) { e.preventDefault(); start(); }
     else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
   };
   const openPop = (which: 'agent' | 'machine' | 'where' | 'instructions') => (e: React.MouseEvent) => {

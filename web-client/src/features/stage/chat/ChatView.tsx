@@ -269,7 +269,7 @@ export function ChatComposer({ placeholder, text, setText, onSend, disabled, bus
                 onKeyDown={e => {
                   if (onKey?.(e)) return;
                   if (e.key === 'Escape' && working && onStop) { e.preventDefault(); onStop(); return; }
-                  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !composing(e)) {
                     e.preventDefault(); if (sendable) onSend();
                   } else if (e.key === 'Enter' && !composing(e) && isMod(e)) { e.preventDefault(); if (sendable) onSend(); }
                 }} />
@@ -439,7 +439,7 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     if (!rows.length) return false;
     if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => (h + 1) % rows.length); return true; }
     if (e.key === 'ArrowUp') { e.preventDefault(); setHi(h => (h - 1 + rows.length) % rows.length); return true; }
-    if (e.key === 'Tab' || (e.key === 'Enter' && !composing(e) && !e.shiftKey)) { e.preventDefault(); pick(rows[Math.min(hi, rows.length - 1)]); return true; }
+    if (!composing(e) && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) { e.preventDefault(); pick(rows[Math.min(hi, rows.length - 1)]); return true; }
     if (e.key === 'Escape') { e.preventDefault(); setText(menQuery != null ? text.slice(0, Math.max(text.lastIndexOf(' '), text.lastIndexOf('\n')) + 1) : ''); return true; }
     return false;
   };
