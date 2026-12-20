@@ -73,12 +73,21 @@ struct DashboardContent: View {
         }
     }
 
+    private func plotHeight(_ height: CGFloat) -> CGFloat {
+        let count = CGFloat(mod.charts.count)
+        guard count > 1 else { return height }
+        guard compact else { return min(height, 290) }
+        // The parent already reserved space for one header. Allow each
+        // additional chart its title, card padding and the gap between cards.
+        return max(290, (height - (count - 1) * 96) / count)
+    }
+
     @ViewBuilder private func plots(height: CGFloat) -> some View {
         if !mod.charts.isEmpty {
             VStack(spacing: 18) {
                 ForEach(mod.charts.indices, id: \.self) { i in
                     ModPlot(dashboard: true, plot: mod.charts[i],
-                            plotHeight: mod.charts.count == 1 ? height : min(height, 290))
+                            plotHeight: plotHeight(height))
                         .environment(\.compactDashboard, compact || embedded)
                 }
             }
