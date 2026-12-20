@@ -198,7 +198,7 @@ final class SysopsLink {
     func loadTools() async throws {
         let hello = try await rpc("initialize", [
             "protocolVersion": "2025-06-18", "capabilities": [:],
-            "clientInfo": ["name": "Bromure AC", "version": "1"]])
+            "clientInfo": ["name": MCPOAuthBroker.clientName, "version": "1"]])
         guard hello["protocolVersion"] as? String == "2025-06-18" else {
             throw Failure("Sysops did not negotiate the expected MCP version.")
         }

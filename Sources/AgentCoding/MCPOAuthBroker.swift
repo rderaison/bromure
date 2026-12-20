@@ -10,6 +10,7 @@ import Foundation
 /// servers (e.g. Fellow) reject custom URL schemes in redirect_uris.
 @MainActor
 public final class MCPOAuthBroker {
+    nonisolated static let clientName = "Bromure Agentic Coding"
 
     private let session: URLSession
     private let fleetResource: URL?
@@ -245,7 +246,7 @@ public final class MCPOAuthBroker {
                     return
                 }
                 let body = "<html><body style=\"font-family:system-ui;text-align:center;padding:60px\">" +
-                    "<h2>Authorized</h2><p>You can close this tab and return to Bromure AC.</p></body></html>"
+                    "<h2>Authorized</h2><p>You can close this tab and return to \(MCPOAuthBroker.clientName).</p></body></html>"
                 let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                 _ = send(client, resp, resp.utf8.count, 0)
                 continuation.resume(returning: code)
@@ -295,7 +296,7 @@ public final class MCPOAuthBroker {
                 "Server does not support dynamic client registration")
         }
         let payload: [String: Any] = [
-            "client_name": "Bromure AC",
+            "client_name": Self.clientName,
             "redirect_uris": [redirectURI],
             "grant_types": fleetResource == nil ? ["authorization_code"] : ["authorization_code", "refresh_token"],
             "response_types": ["code"],
