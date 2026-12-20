@@ -659,6 +659,11 @@ extension SessionDisk {
         // The display MCP (show the user a picture/video/chart in the
         // chat): a plain stdio server run in the guest, no host bridge —
         // the chat renders its calls straight from the transcript.
+        if let helper = acResourceBundle.url(forResource: "vm-setup/turn-checkpoints", withExtension: "py") {
+            let dest = tmp.appendingPathComponent("turn-checkpoints.py")
+            try? fm.removeItem(at: dest)
+            try fm.copyItem(at: helper, to: dest)
+        }
         let displayMCPDest = tmp.appendingPathComponent("bromure-display-mcp.py")
         try? fm.removeItem(at: displayMCPDest)
         if let src = acResourceBundle.url(forResource: "vm-setup/bromure-display-mcp",

@@ -56,6 +56,45 @@ struct StatusHookQueueTests {
         func pending(_ s: String) throws { try s.write(to: status, atomically: true, encoding: .utf8) }
     }
 
+    @Test("the seeded hook snapshots only turn boundaries in its Git checkout")
+    func turnCheckpoints() throws {
+        let h = try Hook()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: h.root) }
+        let meta = h.root.appendingPathComponent("meta")
+        let repo = h.root.appendingPathComponent("project")
+        try fm.createDirectory(at: repo, withIntermediateDirectories: true)
+        try fm.createDirectory(at: meta, withIntermediateDirectories: true)
+        try SessionDisk.writeBuiltInMCPServers(into: meta)
+        // Linux ships timeout. The macOS harness only needs to forward its command.
+        let timeout = h.root.appendingPathComponent("bin/timeout")
+        try "#!/bin/sh\nshift 3\nexec \"$@\"\n".write(to: timeout, atomically: true, encoding: .utf8)
+        chmod(timeout.path, 0o755)
+        func execute(_ argv: [String], event: String = "") throws -> String {
+            let p = Process(), input = Pipe(), output = Pipe()
+            p.executableURL = URL(fileURLWithPath: argv[0])
+            p.arguments = Array(argv.dropFirst())
+            p.environment = h.env
+            p.currentDirectoryURL = repo
+            p.standardInput = input
+            p.standardOutput = output
+            try p.run()
+            input.fileHandleForWriting.write(Data("{\"hook_event_name\":\"\(event)\"}".utf8))
+            input.fileHandleForWriting.closeFile()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            #expect(p.terminationStatus == 0)
+            return String(decoding: data, as: UTF8.self)
+        }
+        _ = try execute(["/usr/bin/git", "init", "-q"])
+        _ = try execute(["/bin/sh", h.hook.path, "working"], event: "UserPromptSubmit")
+        _ = try execute(["/bin/sh", h.hook.path, "working"], event: "PreToolUse")
+        try "edit".write(to: repo.appendingPathComponent("file"), atomically: true, encoding: .utf8)
+        _ = try execute(["/bin/sh", h.hook.path, "stop"], event: "Stop")
+        let refs = try execute(["/usr/bin/git", "for-each-ref", "--sort=refname", "--format=%(subject)", "refs/bromure/turns"])
+        #expect(refs == "Before turn\nAfter turn\n")
+    }
+
     /// What the stand-in host collected (set on its queue, read after the
     /// semaphore: a class, as Swift 6 wants for a capture that's mutated).
     final class Seen: @unchecked Sendable { var value: String? }

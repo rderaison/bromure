@@ -1233,6 +1233,11 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
     mergeWtItem.target = delegate
     wsMenu.addItem(mergeWtItem)
 
+    let historyItem = NSMenuItem(title: L("Turn Checkpoints…"),
+                                 action: #selector(ACAppDelegate.showTurnHistory), keyEquivalent: "")
+    historyItem.target = delegate
+    wsMenu.addItem(historyItem)
+
     let attachTermItem = NSMenuItem(title: L("Attach terminal"),
                                     action: #selector(ACAppDelegate.attachTerminalAction(_:)),
                                     keyEquivalent: "")
