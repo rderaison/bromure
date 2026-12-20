@@ -961,8 +961,8 @@ export const PICKER_VISIBLE_IN_TARGET =
 /** SwitchboardKeys.confirm: a lone single-select's confirmation, "Confirm:"
  *  and the start of the option's label (24 characters, one line) in base64.
  *  Enter goes in only while the picker still shows that option (an older
- *  Claude Code's moved to it; 2.1's took the digit and closed); still there
- *  after the Enter, the answer fails (Finding: "Digit-only answers leave
+ *  Claude Code's moved to it; 2.1's took the digit and closed); a picker
+ *  still up without it, or still there after the Enter, fails the answer (Finding: "Digit-only answers leave
  *  older Claude pickers waiting for confirmation"). null for an empty label. */
 export const CONFIRM_PREFIX = 'Confirm:';
 export function confirmKey(label: string): string | null {
@@ -986,13 +986,18 @@ export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
   for (const k of keys) {
     const b64 = confirmPayload(k);
     if (b64 != null) {
-      const still = "{ " + PICKER_VISIBLE_IN_TARGET + " && tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
-        + "| grep -qF -- \"$(printf %s '" + b64 + "' | base64 -d)\"; }";
       // Only after the digit went in: a picker that showed up after it was
       // skipped has its default row highlighted (Finding: "A late picker can
       // submit the default option after the selected digit was skipped").
-      steps.push("{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
-        + "if " + still + "; then exit 1; fi; fi; }");
+      // The label is matched with whitespace gone on both sides: a picker
+      // wraps a long one across rows (Finding: "Wrapped option labels make
+      // a pending picker answer look delivered"). A picker still up whose
+      // option can't be seen isn't confirmed blind: the answer fails.
+      const label = "{ tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | tr -d '[:space:]' | grep -qF -- \"$_cl\"; }";
+      steps.push("{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; _cl=\"$(printf %s '" + b64 + "' | base64 -d | tr -d '[:space:]')\"; "
+        + "[ -n \"$_cl\" ] || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + label + " || exit 1; "
+        + "tmux send-keys -t \"$_bt\" Enter || exit 1; sleep 1; "
+        + "if " + PICKER_VISIBLE_IN_TARGET + " && " + label + "; then exit 1; fi; fi; }");
       continue;
     }
     const isDigit = /^\p{N}$/u.test(k);

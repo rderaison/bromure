@@ -247,6 +247,50 @@ struct GuardedTypeTests {
         #expect(!Self.sh("tmux capture-pane -p -t bromure:0", env: env).contains("answered"))
     }
 
+    /// Finding: "Wrapped option labels make a pending picker answer look
+    /// delivered". An older picker that wraps the picked option's label
+    /// across rows still gets its Enter; one still up that doesn't show the
+    /// option gets no blind Enter and fails the answer.
+    @Test("a lone single-select: a wrapped label still gets its Enter; an unseen one fails")
+    func confirmWrappedOrUnseen() throws {
+        guard let tmux = Self.tmuxPath() else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gw-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bin = (tmux as NSString).deletingLastPathComponent
+        let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
+        defer { Self.sh("tmux kill-server", env: env) }
+
+        let footer = "\\nEnter to select · Esc to cancel\\n'"
+        let first = "printf 'Which one?\\n\\n❯ 1. Alpha\\n  2. Beta option with a\\n     long label\\n\(footer)"
+        let scripts = [
+            // Before 2.1, the picked label wrapped: the digit moves the highlight; Enter answers.
+            "wrapped": "\(first); IFS= read -rsn1 d; clear; "
+                + "printf 'Which one?\\n\\n  1. Alpha\\n❯ 2. Beta option with a\\n     long label\\n\(footer); "
+                + "IFS= read -rs x; clear; printf 'answered %s\\n' \"$d\"; exec -a claude cat",
+            // A picker still up after the digit that doesn't show the option.
+            "unseen": "\(first); IFS= read -rsn1 d; clear; "
+                + "printf 'Something else?\\n\\n❯ 1. Gamma\\n  2. Delta\\n\(footer); "
+                + "IFS= read -rs x; echo GOT-ENTER; exec -a claude cat",
+        ]
+        for (i, name) in ["wrapped", "unseen"].enumerated() {
+            let file = dir.appendingPathComponent("\(name).sh")
+            try scripts[name]!.write(to: file, atomically: true, encoding: .utf8)
+            let make = i == 0 ? "tmux new-session -d -s bromure -x 100 -y 20" : "tmux new-window -t bromure:\(i)"
+            Self.sh("\(make) \"exec -a claude bash \(file.path)\"", env: env)
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+
+        let keys = ["2", SwitchboardKeys.confirm(label: "Beta option with a long label")!]
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(0), keys: keys), env: env) == 0)
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(1), keys: keys), env: env) != 0)
+        Thread.sleep(forTimeInterval: 0.4)
+        let wrapped = Self.sh("tmux capture-pane -p -t bromure:0", env: env)
+        #expect(wrapped.contains("answered 2"), "\(wrapped)")
+        let unseen = Self.sh("tmux capture-pane -p -t bromure:1", env: env)
+        #expect(!unseen.contains("GOT-ENTER"), "\(unseen)")
+    }
+
     // MARK: J1 — the composer never types into an approval picker
 
     static let kimiApproval = """

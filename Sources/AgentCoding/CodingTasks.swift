@@ -2899,12 +2899,17 @@ enum PaneTypeGuard {
             // after the digit went in: a picker that showed up after it was
             // skipped has its default row highlighted, which the Enter would
             // answer (Finding: "A late picker can submit the default option
-            // after the selected digit was skipped").
+            // after the selected digit was skipped"). The label is matched
+            // with whitespace gone on both sides, as a picker wraps a long
+            // one across rows; a picker still up whose option can't be seen
+            // isn't confirmed blind but fails (Finding: "Wrapped option
+            // labels make a pending picker answer look delivered").
             if let b64 = SwitchboardKeys.confirmPayload(k) {
-                let still = "{ \(pickerVisibleInTarget) && tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
-                    + "| grep -qF -- \"$(printf %s '\(b64)' | base64 -d)\"; }"
-                return "{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; if \(still); then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
-                    + "if \(still); then exit 1; fi; fi; }"
+                let label = "{ tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | tr -d '[:space:]' | grep -qF -- \"$_cl\"; }"
+                return "{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; _cl=\"$(printf %s '\(b64)' | base64 -d | tr -d '[:space:]')\"; "
+                    + "[ -n \"$_cl\" ] || exit 1; if \(pickerVisibleInTarget); then \(label) || exit 1; "
+                    + "tmux send-keys -t \"$_bt\" Enter || exit 1; sleep 1; "
+                    + "if \(pickerVisibleInTarget) && \(label); then exit 1; fi; fi; }"
             }
             let isDigit = k.count == 1 && k.first!.isNumber
             guard isDigit || named.contains(k) else { return nil }

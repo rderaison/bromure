@@ -232,12 +232,14 @@ describe('Decisions inbox', () => {
     expect(confirmPayload('Confirm:QmV0YSBvcHRpb24=')).toBe('QmV0YSBvcHRpb24=');
     expect(confirmPayload("Confirm:'; rm -rf /")).toBeNull();
     const cmd = answerKeysCommand(paneTargetChat({ window: 2 }), ['2', 'Confirm:QmV0YSBvcHRpb24=']);
-    const still = "{ tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle' "
-      + "&& tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qF -- \"$(printf %s 'QmV0YSBvcHRpb24=' | base64 -d)\"; }";
+    const picker = "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
+    const label = "{ tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | tr -d '[:space:]' | grep -qF -- \"$_cl\"; }";
     // Only after the digit went in (Finding: "A late picker can submit the
-    // default option after the selected digit was skipped").
-    expect(cmd).toContain("; sleep 1; { _bg || exit 1; [ -n \"$_dg\" ] || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; if "
-      + still + "; then exit 1; fi; fi; }");
+    // default option after the selected digit was skipped"); wrapped labels
+    // match (whitespace gone) and a picker up without it fails.
+    expect(cmd).toContain("; sleep 1; { _bg || exit 1; [ -n \"$_dg\" ] || exit 1; _cl=\"$(printf %s 'QmV0YSBvcHRpb24=' | base64 -d | tr -d '[:space:]')\"; "
+      + "[ -n \"$_cl\" ] || exit 1; if " + picker + "; then " + label + " || exit 1; "
+      + "tmux send-keys -t \"$_bt\" Enter || exit 1; sleep 1; if " + picker + " && " + label + "; then exit 1; fi; fi; }");
     expect(answerKeysCommand(paneTargetChat({ window: 2 }), ["Confirm:'; rm -rf /"])).toBe('');
   });
 
