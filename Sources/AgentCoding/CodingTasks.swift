@@ -2135,11 +2135,21 @@ enum AgentSessionLocator {
             + "else pe=1; fi; fi; "
     }
 
-    nonisolated static func pinnedTranscriptBlock(window: String, into varName: String) -> String {
-        "pp=\"$HOME/.bromure/transcript-\(window).path\"; \(varName)=\"\"; "
-            + "if [ -f \"$pp\" ]; then \(varName)=$(sed -n 1p \"$pp\" 2>/dev/null); "
-            + "pk=$(sed -n 2p \"$pp\" 2>/dev/null); "
-            + "if [ -z \"$pk\" ] || [ \"$pk\" != \"$(tmux display-message -p -t bromure:\(window) '#{pane_id}' 2>/dev/null) "
+    ///
+    /// Both lines are read through one open of the file: agent-status.sh
+    /// replaces it whole (`mv`), and two reads could take the path from the
+    /// old record and the pane from the new one -- a reused index's
+    /// previous transcript, passed as this tab's (Finding: "Stop probe can
+    /// pair a previous tab's transcript with the current pane's identity").
+    /// `pane` is the pane the record must name: by default the window's
+    /// own; a caller that found the window some other way (by its branch)
+    /// passes the pane it found with it.
+    nonisolated static func pinnedTranscriptBlock(window: String, into varName: String,
+                                                  pane: String? = nil) -> String {
+        let pane = pane ?? "$(tmux display-message -p -t bromure:\(window) '#{pane_id}' 2>/dev/null)"
+        return "pp=\"$HOME/.bromure/transcript-\(window).path\"; \(varName)=\"\"; pk=\"\"; "
+            + "if [ -f \"$pp\" ]; then { IFS= read -r \(varName); IFS= read -r pk; } < \"$pp\" 2>/dev/null; "
+            + "if [ -z \"$\(varName)\" ] || [ -z \"$pk\" ] || [ \"$pk\" != \"\(pane) "
             + "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)\" ]; then \(varName)=\"\"; fi; fi; "
     }
 
@@ -2870,6 +2880,14 @@ enum PaneTypeGuard {
     nonisolated static let pickerVisibleInTarget =
         "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE '\(pickerFooter)|enter to submit'"
 
+    /// The picker's highlighted option ("❯ 2. Label") and the rows its label
+    /// wraps onto (indented, up to the next option or a blank row), box
+    /// borders and whitespace gone: what a confirm checks, never the
+    /// question or another row (Finding: "Whitespace removal can confirm the
+    /// default on an unrelated picker").
+    nonisolated static let selectedOptionInTarget =
+        "tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | sed 's/│//g' | awk 'f{if($0~/^[[:space:]]+[^[:space:]]/&&$0!~/^[[:space:]]*(❯|›|>)?[[:space:]]*[0-9]+\\./){print;next}exit}/^[[:space:]]*(❯|›|>)[[:space:]]*[0-9]+\\./{f=1;print}' | tr -d '[:space:]'"
+
     /// An agent's option picker's footer, any case (grep -iE): Claude Code
     /// before 2.1 wrote "Enter to select" / "Enter to confirm"; 2.1 writes
     /// them lower-case, and a multi-select's says only "space to toggle".
@@ -2899,13 +2917,15 @@ enum PaneTypeGuard {
             // after the digit went in: a picker that showed up after it was
             // skipped has its default row highlighted, which the Enter would
             // answer (Finding: "A late picker can submit the default option
-            // after the selected digit was skipped"). The label is matched
-            // with whitespace gone on both sides, as a picker wraps a long
-            // one across rows; a picker still up whose option can't be seen
-            // isn't confirmed blind but fails (Finding: "Wrapped option
-            // labels make a pending picker answer look delivered").
+            // after the selected digit was skipped"). The highlighted option
+            // must be the digit's, with the label: read from that row and the
+            // rows it wraps onto, whitespace gone on both sides; a picker
+            // still up without it isn't confirmed blind but fails (Findings:
+            // "Wrapped option labels make a pending picker answer look
+            // delivered", "Whitespace removal can confirm the default on an
+            // unrelated picker").
             if let b64 = SwitchboardKeys.confirmPayload(k) {
-                let label = "{ tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | tr -d '[:space:]' | grep -qF -- \"$_cl\"; }"
+                let label = "{ _hl=\"$(\(selectedOptionInTarget))\"; case \"$_hl\" in \"❯$_dk.$_cl\"*|\"›$_dk.$_cl\"*|\">$_dk.$_cl\"*) true;; *) false;; esac; }"
                 return "{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; _cl=\"$(printf %s '\(b64)' | base64 -d | tr -d '[:space:]')\"; "
                     + "[ -n \"$_cl\" ] || exit 1; if \(pickerVisibleInTarget); then \(label) || exit 1; "
                     + "tmux send-keys -t \"$_bt\" Enter || exit 1; sleep 1; "
@@ -2921,7 +2941,7 @@ enum PaneTypeGuard {
             // took it and closed). The first one with no picker on screen
             // ends the answer, nothing typed: the keys after it would land
             // in a picker that shows up late, on its default row.
-            return isDigit ? "{ _bg || exit 1; if \(pickerVisibleInTarget); then \(send) || exit 1; _dg=1; "
+            return isDigit ? "{ _bg || exit 1; if \(pickerVisibleInTarget); then \(send) || exit 1; _dg=1; _dk='\(k)'; "
                     + "elif [ -z \"$_dg\" ]; then exit 1; fi; }"
                            : "{ _bg || exit 1; \(send) || exit 1; }"
         }

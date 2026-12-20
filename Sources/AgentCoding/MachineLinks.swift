@@ -786,13 +786,13 @@ final class AttachedMachine {
         // every client this host serves (the fragment carries the counts).
         // A stamp the tally can't tell from an agent's start is checked
         // against the agent's transcript (`stampsToConfirm`).
-        var lastReply: [UUID: Date] = [:]
+        var replyTimes: [UUID: [Date]] = [:]
         for s in Self.stampsToConfirm(machineSessions, listed: sessions, tabs: map, tallies: tallies) {
-            if let d = await lastReplyAt(s) { lastReply[s.id] = d }
+            if let d = await replyTimesAt(s), !d.isEmpty { replyTimes[s.id] = d }
         }
         let tallied = tallies
         machineSessions = Self.tallyReplies(machineSessions, listed: sessions, tabs: map,
-                                            lastReply: lastReply, tallies: &tallies)
+                                            replyTimes: replyTimes, tallies: &tallies)
         if tallies != tallied { saveTallies() }
         sessions = Self.withCounts(sessions, tallies)
         sessionStore.applyMirror(Self.holdingReads(machineSessions, &pendingReads))
@@ -972,13 +972,17 @@ extension AttachedMachine: AgentHostLink {
     ///
     /// A stamp from an agent not stamped before (or in another tab) is its
     /// start -- unless the agent's transcript has a reply after both the
-    /// last stamp and the session's start (`lastReply`): the startup, the
+    /// last stamp and the session's start (`replyTimes`): the startup, the
     /// first prompt and its Stop all came between two polls (a disconnect),
     /// and the only stamp seen is the Stop's (Finding: "Attached machines
-    /// can lose the first completed Claude reply between polls").
+    /// can lose the first completed Claude reply between polls"). Any of
+    /// its replies, not only its last: one written after the listing was
+    /// read is newer than the stamp's, and alone it hid it (Finding: "A
+    /// newer transcript answer can hide the first completed reply on
+    /// reconnect").
     nonisolated static func tallyReplies(_ sessions: [AgentSession], listed: [[String: Any]],
                                          tabs: [Int: AgentStatus],
-                                         lastReply: [UUID: Date] = [:],
+                                         replyTimes: [UUID: [Date]] = [:],
                                          tallies: inout [UUID: MachineReplyTally]) -> [AgentSession] {
         let counts = countingMachine(listed)
         var out = sessions
@@ -998,7 +1002,7 @@ extension AttachedMachine: AgentHostLink {
                 // one stamped before, in the same tab (a resume opens a new
                 // one), still listed, not working.
                 let sameAgent = t.activeAt != nil && (t.window == nil || t.window == s.windowIndex)
-                let replied = lastReply[s.id].map { Self.replyIsStamps($0, stamp: s.activeAt, floor: Self.replyFloor(s, t)) } ?? false
+                let replied = replyTimes[s.id]?.contains { Self.replyIsStamps($0, stamp: s.activeAt, floor: Self.replyFloor(s, t)) } ?? false
                 if edge || (stamped && (sameAgent || replied) && before != nil && now != nil && now != .working) {
                     t.replies += 1
                 }
@@ -1047,7 +1051,7 @@ extension AttachedMachine: AgentHostLink {
     /// The sessions whose new stamp `tallyReplies` would take for an
     /// agent's start (not stamped before, or another tab), not working: a
     /// first turn may have ended too, between two polls -- their transcript
-    /// tells (`lastReplyAt`).
+    /// tells (`replyTimesAt`).
     nonisolated static func stampsToConfirm(_ sessions: [AgentSession], listed: [[String: Any]],
                                             tabs: [Int: AgentStatus],
                                             tallies: [UUID: MachineReplyTally]) -> [AgentSession] {
@@ -1060,9 +1064,9 @@ extension AttachedMachine: AgentHostLink {
         }
     }
 
-    /// When the session's agent last replied, by its transcript on the
-    /// machine (nil: no reply, or not read).
-    private func lastReplyAt(_ s: AgentSession) async -> Date? {
+    /// When the session's agent replied, by its transcript on the machine
+    /// (nil: not read).
+    private func replyTimesAt(_ s: AgentSession) async -> [Date]? {
         var pin = TranscriptPin.conversation(tool: s.tool.rawValue, id: s.agentTranscriptID)
         if s.tool == .kimi, let id = s.agentTranscriptID, AgentSessionLocator.isKimiSessionID(id) {
             pin.kimiSession = id
@@ -1074,12 +1078,12 @@ extension AttachedMachine: AgentHostLink {
                   guestCwd: ScheduledAutomationEngine.guestPath(s.cwd), since: 0,
                   agent: s.tool.rawValue, pin: pin),
               let out = try? await hostExec(cmd, timeout: 10), !out.isEmpty else { return nil }
-        return Self.lastReply(AgentTranscript.parse(Data(out.utf8), agent: s.tool.rawValue))
+        return Self.replyTimes(AgentTranscript.parse(Data(out.utf8), agent: s.tool.rawValue))
     }
 
-    /// The last reply's time in a transcript.
-    nonisolated static func lastReply(_ items: [TranscriptItem]) -> Date? {
-        items.last { if case .assistantText = $0.kind { return $0.timestamp != nil } else { return false } }?.timestamp
+    /// The times of a transcript's replies (its timed assistant texts).
+    nonisolated static func replyTimes(_ items: [TranscriptItem]) -> [Date] {
+        items.compactMap { if case .assistantText = $0.kind { return $0.timestamp } else { return nil } }
     }
 
     /// `ACAppDelegate.isReply`: a turn that ended, or a question.

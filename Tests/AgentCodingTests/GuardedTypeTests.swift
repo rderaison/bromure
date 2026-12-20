@@ -291,6 +291,35 @@ struct GuardedTypeTests {
         #expect(!unseen.contains("GOT-ENTER"), "\(unseen)")
     }
 
+    /// Finding: "Whitespace removal can confirm the default on an unrelated
+    /// picker". The digit answered the picker at once; another one came up
+    /// within the beat, titled "Choose an option" ("anoption" holds "no").
+    /// Only the highlighted option counts: no Enter, and the answer fails.
+    @Test("a picker that replaced ours within the beat gets no Enter, whatever its title holds")
+    func confirmReplacementPicker() throws {
+        guard let tmux = Self.tmuxPath() else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gr-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bin = (tmux as NSString).deletingLastPathComponent
+        let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
+        defer { Self.sh("tmux kill-server", env: env) }
+
+        let script = "printf 'Proceed?\\n\\n❯ 1. yes\\n  2. no\\n\\nEnter to select · Esc to cancel\\n'; "
+            + "IFS= read -rsn1 d; clear; printf 'Choose an option\\n\\n❯ 1. Alpha\\n  2. Beta\\n\\nEnter to select · Esc to cancel\\n'; "
+            + "IFS= read -rs x; echo GOT-ENTER; exec -a claude cat"
+        let file = dir.appendingPathComponent("replaced.sh")
+        try script.write(to: file, atomically: true, encoding: .utf8)
+        Self.sh("tmux new-session -d -s bromure -x 100 -y 20 \"exec -a claude bash \(file.path)\"", env: env)
+        Thread.sleep(forTimeInterval: 0.6)
+
+        let keys = ["2", SwitchboardKeys.confirm(label: "no")!]
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(0), keys: keys), env: env) != 0)
+        Thread.sleep(forTimeInterval: 0.4)
+        let screen = Self.sh("tmux capture-pane -p -t bromure:0", env: env)
+        #expect(screen.contains("Choose an option") && !screen.contains("GOT-ENTER"), "\(screen)")
+    }
+
     // MARK: J1 — the composer never types into an approval picker
 
     static let kimiApproval = """
