@@ -199,7 +199,7 @@ function allowedHosts(): Set<string> {
   try { return new Set(JSON.parse(fs.readFileSync(ALLOWED_FILE(), 'utf8'))); } catch { return new Set(); }
 }
 async function approveHost(e: Electron.IpcMainInvokeEvent, host: string, port: number): Promise<boolean> {
-  if (typeof host !== 'string' || !host || host.length > 253 || !Number.isInteger(port) || port < 1 || port > 65535) return false;
+  if (typeof host !== 'string' || !host || host.replace(/\.$/, '').length > 253 || !Number.isInteger(port) || port < 1 || port > 65535) return false;
   if (SHOT) return true;                      // unattended screenshot / smoke runs
   const key = `${host.toLowerCase()}:${port}`;
   const allowed = allowedHosts();
