@@ -57,7 +57,9 @@ Claude uses `data_sources` to discover fields, filters and limits, `data_stats` 
 
 > Export the last seven days of audit activity to CSV. Keep the file in the workspace and show me a summary by action.
 
-`data_export` starts a server job. Claude checks `data_export_status` and calls `data_export_download` with the job’s export ID. The Mac downloads compressed ranges over the authenticated connection and checks the byte count and SHA-256 before publishing the file in **~/Downloads** inside the VM. For large files, call the same download tool again with the same ID to check progress. When complete, the tool returns the path, row count, compressed size, checksum and truncation flag. Use the workspace file browser to copy the file to your Mac.
+`data_export` starts a server job. Claude checks `data_export_status` and calls `data_export_download` with the job’s export ID. The Mac downloads compressed ranges over the authenticated connection and checks the byte count and SHA-256 before publishing the file in **~/Downloads** inside the VM. For large files, call the same download tool again with the same ID to check progress. When complete, the tool returns the path, row count, compressed size, checksum and two coverage flags. A `partial` result means some source data may be missing. A `truncated` result means an export limit cut the file short. Use the workspace file browser to copy the file to your Mac.
+
+Check the source’s limits in `data_sources` before a large export. The default server shares 200 MiB of compressed storage across exports. A job can finish with `truncated: true`. Narrow the time range or filters and report any remaining gaps. If the server returns `busy`, back off and check existing jobs before retrying. When storage is full, wait for older exports to expire.
 
 Downloads remain in the VM after disconnect. Treat the files as sensitive even when fields have been redacted. Exporting does not give Claude permission to edit detection rules, acknowledge incidents or change grants.
 

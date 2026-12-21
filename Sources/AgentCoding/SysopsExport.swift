@@ -8,7 +8,7 @@ struct SysopsExport: Sendable {
     static let name = "data_export_download"
     static var definition: [String: Any] {
         ["name": name,
-         "description": "Save a completed Sysops export as a private gzip file in this VM’s Downloads directory. Pass the export_id from data_export after data_export_status reports done. If status is downloading, repeat with the same export_id after 10 seconds to check progress. Once done, returns the path, rows, compressed bytes, SHA-256 and truncation flag, not the data. Check truncated before claiming completeness. Files persist after disconnect.",
+         "description": "Save a completed Sysops export as a private gzip file in this VM’s Downloads directory. Pass the export_id from data_export after data_export_status reports done. If status is downloading, repeat with the same export_id after 10 seconds to check progress. Once done, returns the path, rows, compressed bytes, SHA-256 and truncation flag, not the data. Check partial and truncated before claiming completeness. Files persist after disconnect.",
          "inputSchema": ["type": "object", "properties": ["export_id": ["type": "string"]],
                          "required": ["export_id"], "additionalProperties": false] as [String: Any]]
     }
@@ -22,6 +22,7 @@ struct SysopsExport: Sendable {
         let rows: Int?
         let sha256: String?
         let truncated: Bool?
+        let partial: Bool?
         let format: String?
         let download: Download?
     }
@@ -30,6 +31,7 @@ struct SysopsExport: Sendable {
     let digest: String
     let rows: Int
     let truncated: Bool
+    let partial: Bool
     let suffix: String
     static let chunkSize = 2 * 1024 * 1024
 
@@ -60,6 +62,7 @@ struct SysopsExport: Sendable {
         digest = hash
         self.rows = rows
         truncated = info.truncated ?? false
+        partial = info.partial ?? false
         suffix = info.format == "csv" ? ".csv.gz" : info.format == "ndjson" ? ".ndjson.gz" : ".gz"
     }
 
@@ -131,7 +134,7 @@ struct SysopsExport: Sendable {
             throw error
         }
         let receipt: [String: Any] = ["status": "done", "path": path, "rows": rows, "bytes": size,
-                                     "sha256": digest, "truncated": truncated]
+                                     "sha256": digest, "truncated": truncated, "partial": partial]
         return String(decoding: try JSONSerialization.data(withJSONObject: receipt), as: UTF8.self)
     }
 }
