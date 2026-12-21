@@ -704,6 +704,22 @@ struct AgentMod: Decodable, Equatable, Identifiable {
         !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && s.unicodeScalars.count <= length
     }
 
+    /// Recognize a Claude terminal plugin from the Write tool's path only.
+    /// Never load its code or put transcript content in the user's draft.
+    static func terminalPlugin(_ items: [TranscriptItem]) -> String? {
+        for item in items.reversed() {
+            guard case .toolUse(let name, let summary, let detail) = item.kind else { continue }
+            if parse(name, detail) != nil { return nil }
+            guard name == "Write" || name == "Edit",
+                  summary.hasPrefix("~/.claude/dev-mods/") || summary.hasPrefix("/home/ubuntu/.claude/dev-mods/"),
+                  summary.hasSuffix("/hooks/register.tsx") else { continue }
+            let parts = summary.split(separator: "/")
+            guard parts.count >= 7, UUID(uuidString: String(parts[parts.count - 4])) != nil else { continue }
+            return String(parts[parts.count - 3].prefix(64))
+        }
+        return nil
+    }
+
     static func latest(_ items: [TranscriptItem]) -> [Self] {
         var seen = Set<String>(), result = [Self]()
         for item in items.reversed() {

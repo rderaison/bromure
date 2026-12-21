@@ -35,7 +35,8 @@ INSTRUCTIONS = (
     "rendered result, a plot of numbers you computed. send_file hands the user a file "
     "to download to their own computer (a build, a report, an archive, a dataset) — "
     "the way to give them something they asked for, since they can't reach this "
-    "machine's disk. Use show_mod for pinnable dashboards with charts, images, videos, files, metrics and prompt actions."
+    "machine's disk. When the user asks to create or update a mod, call show_mod to publish it in Bromure's Mods menu. "
+    "Claude terminal plugins and dev-mods cannot appear there."
 )
 
 def string(limit):
@@ -51,7 +52,7 @@ TOOLS = [
     {
         "name": "show_mod",
         "description": (
-            "Create or update a pinnable native panel in this conversation. Publish the whole panel "
+            "Create or update a Bromure mod (a pinnable native dashboard in this conversation). Publish the whole panel "
             "again with the same id to refresh. Rows are filterable metrics, optionally with a progress "
             "percentage. Include at least one of rows, charts, media, files or note. Charts use "
             "unique labels and equal-length series for line, area, bar and point. For sankey use links "

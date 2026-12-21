@@ -8,6 +8,15 @@ struct InstructionPresetTests {
     let text = "You are a careful reviewer.\nUse \"tests\" & keep *globs* [out] — ça va? 🙂 ${x}"
     let path = AgentSessionEngine.instructionsGuestPath(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)
 
+    @Test("Claude learns the native mod tool on launch and resume without changing the preset")
+    func nativeMods() throws {
+        let plain = try #require(AgentSessionEngine.launchInstructions(nil, tool: .claude, builtInDisplay: true))
+        #expect(plain.contains("mcp__display__show_mod"))
+        #expect(AgentSessionEngine.launchInstructions(text, tool: .claude, builtInDisplay: true) == plain + "\n\n" + text)
+        #expect(AgentSessionEngine.launchInstructions(text, tool: .claude, builtInDisplay: false) == text)
+        #expect(AgentSessionEngine.launchInstructions(nil, tool: .codex, builtInDisplay: true) == nil)
+    }
+
     @Test("every agent's flags survive the launcher's word split")
     func flagsHaveNoSpacesInValues() {
         for tool in Profile.Tool.allCases {

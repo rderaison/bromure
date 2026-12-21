@@ -916,7 +916,10 @@ final class AgentSessionEngine {
             // launch (a resume gives them again). Before the resume flags:
             // Codex resumes through a subcommand.
             var instructionFlags = ""
-            if let text = s.instructions?.nonEmpty {
+            let builtInDisplay = delegate.profile(for: s.profileID)?.mcpServers.contains {
+                $0.enabled && $0.name == "display"
+            } == false
+            if let text = Self.launchInstructions(s.instructions, tool: s.tool, builtInDisplay: builtInDisplay) {
                 let path = Self.instructionsGuestPath(s.id)
                 let dir = (path as NSString).deletingLastPathComponent
                 let body = Data(Self.instructionsFile(text, tool: s.tool).utf8).base64EncodedString()
@@ -1575,6 +1578,19 @@ final class AgentSessionEngine {
     /// each other's — else the tool's own "the latest".
     /// Flags a session's role adds to every launch of its agent (the
     /// Switchboard's MCP config), on top of any resume flags.
+    // Claude's plugin-authoring skill also calls its terminal plugins “mods”.
+    // Disambiguate before tool selection, even when MCP tools are deferred.
+    static func launchInstructions(_ custom: String?, tool: Profile.Tool, builtInDisplay: Bool) -> String? {
+        guard tool == .claude, builtInDisplay else { return custom?.nonEmpty }
+        let hint = """
+        In Bromure Agentic Coding, a request to create or update a mod means a native panel in this chat. \
+        Use mcp__display__show_mod (find it with ToolSearch if deferred). Reuse the panel id for updates. \
+        Only use Claude plugin-authoring or dev-mods if the user explicitly wants a Claude terminal plugin. \
+        If publication fails or the tool is unavailable, say so.
+        """
+        return [hint, custom?.nonEmpty].compactMap { $0 }.joined(separator: "\n\n")
+    }
+
     /// Where a session's instructions live in its machine.
     static func instructionsGuestPath(_ id: UUID) -> String {
         "/home/ubuntu/.bromure/instructions/\(id.uuidString).md"

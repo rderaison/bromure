@@ -75,6 +75,26 @@ struct DisplayCardTests {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    @Test("Claude terminal plugins offer recovery until a native mod arrives")
+    func terminalPlugin() {
+        let path = "/.claude/dev-mods/00000000-0000-0000-0000-000000000001/incident-os-heatmap/hooks/register.tsx"
+        func write(_ home: String) -> TranscriptItem {
+            TranscriptItem(id: 1, kind: .toolUse(name: "Write", summary: home + path, detail: ""))
+        }
+        let record = """
+        {"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Write","input":{"file_path":"/home/ubuntu\(path)"}}]}}
+        """
+        let parsed = AgentTranscript.parse(Data(record.utf8), agent: "claude")
+        #expect(AgentMod.terminalPlugin(parsed) == "incident-os-heatmap")
+        #expect(AgentMod.terminalPlugin([write("~")]) == "incident-os-heatmap")
+        #expect(AgentMod.terminalPlugin([write("/home/ubuntu")]) == "incident-os-heatmap")
+        #expect(AgentMod.terminalPlugin([write("/tmp")]) == nil)
+        let panel = TranscriptItem(id: 2, kind: .toolUse(name: "mcp__display__show_mod", summary: "",
+            detail: #"{"id":"heatmap","title":"Incidents","note":"Ready"}"#))
+        #expect(AgentMod.terminalPlugin([write("~"), panel]) == nil)
+        #expect(AgentMod.terminalPlugin([panel, write("~")]) != nil)
+    }
+
     @Test("Mods are discoverable and validated over display MCP stdio")
     func modStdio() throws {
         let result = try python("""
@@ -84,7 +104,9 @@ struct DisplayCardTests {
             def rpc(method, params):
                 print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)), file=proc.stdin, flush=True)
                 return json.loads(proc.stdout.readline())["result"]
-            assert "show_mod" in [t["name"] for t in rpc("tools/list", {})["tools"]]
+            assert "show_mod" in rpc("initialize", {})["instructions"]
+            mod = next(t for t in rpc("tools/list", {})["tools"] if t["name"] == "show_mod")
+            assert "Bromure mod" in mod["description"]
             panel = dict(id="ci", title="CI", rows=[dict(label="Linux", value="ready", percent=100)])
             for change in [{}, {"id":"../"}, {"script":"x"}, {"rows":[]}, {"actions":[{}]}]:
                 response = rpc("tools/call", dict(name="show_mod", arguments={**panel, **change}))

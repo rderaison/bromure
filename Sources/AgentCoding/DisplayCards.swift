@@ -1353,6 +1353,8 @@ struct ModPanel: View {
 
 /// Only the user's pin is saved locally. Data stays with the conversation.
 struct ModShelf: View {
+    @Environment(\.modDraft) private var draft
+    @State private var dismissedPlugin: String?
     let items: [TranscriptItem]
     @AppStorage private var pin: String
     init(items: [TranscriptItem], scope: String) {
@@ -1374,6 +1376,24 @@ struct ModShelf: View {
 
     var body: some View {
         let mods = AgentMod.latest(items)
+        if let draft, let plugin = AgentMod.terminalPlugin(items), dismissedPlugin != plugin {
+            HStack(spacing: 10) {
+                Image(systemName: "terminal").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: plugin).font(.callout.weight(.medium)).lineLimit(1)
+                    Text("Claude terminal plugins don’t appear in Bromure’s Mods menu.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button("Draft mod request") {
+                    draft("Recreate the last Claude terminal plugin’s dashboard as a native Bromure mod here. Find mcp__display__show_mod with ToolSearch and call it. For unsupported charts, include a rendered PNG via media. Keep the original plugin unchanged and report any missing data.")
+                    dismissedPlugin = plugin
+                }.buttonStyle(.bordered).controlSize(.small)
+                Button { dismissedPlugin = plugin } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("Dismiss")
+            }.padding(.horizontal, 12).padding(.vertical, 6)
+            Divider()
+        }
         if !mods.isEmpty {
             VStack(spacing: 6) {
                 HStack {
