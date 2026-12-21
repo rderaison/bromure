@@ -33,13 +33,13 @@ In Claude Code's configuration the first four appear as `browser`, `automations`
 
 ## Connect to Sysops (macOS research build)
 
-Choose **Workspaces → Connect to Sysops…**. Select a **dedicated local VM** with Claude Code configured, enter the HTTPS console URL and sign in through your browser. If AC cannot verify the certificate, compare the displayed SHA-256 fingerprint with one obtained independently from your administrator. If it matches, choose **Trust for This Connection**. This accepts only that certificate at that host and port until you disconnect or quit AC. The browser handles its own certificate check during sign-in. For deployments where the browser blocks sign-in, use a certificate trusted by the browser. A Sysops admin chooses which data families and host operations are available to coding agents.
+Choose **Workspaces → Connect to Sysops…**. Select a **dedicated local VM** with Claude Code configured, enter the HTTPS console URL and sign in through your browser. If AC cannot verify the certificate, compare the displayed SHA-256 fingerprint with one obtained independently from your administrator. If it matches, choose **Trust and Remember Certificate** to save that fingerprint for the selected workspace, host and port. For a temporary login, clear **Remember this workspace in Keychain** before signing in and choose **Trust for This Connection**. The browser handles its own certificate check during sign-in. For deployments where the browser blocks sign-in, use a certificate trusted by the browser. A Sysops admin chooses which data families and host operations are available to coding agents.
 
 After entering the URL, **Coding agents settings** opens **Settings → Advanced → Coding agents** on that console. For read-only investigations, the administrator can enable data families without granting host operations. To run jobs, the administrator chooses a host group, selects allowed actions and opens or renews access. If no groups are available to your account, ask the admin to check that a group includes hosts you can manage. Choose **Try signing in again** after access changes.
 
 For host operations, select the groups to grant in the browser. Sysops enforces this selection and your current permissions. With multiple groups, specify a group when you want to narrow the target. Otherwise the selector runs across all granted groups that allow that operation.
 
-The Mac connects through the built-in `infrastructure` server. Leave that server name free. The login belongs to the selected VM. **Every process with access to its infrastructure socket can use the grant**, including other agent sessions in that VM. The OAuth tokens stay in the Mac app's memory. A VM restart or Memory Saver shutdown does not disconnect the Mac app.
+The Mac connects through the built-in `infrastructure` server. Leave that server name free. The login belongs to the selected VM. **Every process with access to its infrastructure socket can use the grant**, including other agent sessions in that VM. With **Remember this workspace in Keychain** enabled, the Mac stores the login and any approved certificate fingerprint in its local Keychain. After a restart, opening the connection window or requesting infrastructure tools restores the grant and checks current permissions. The server can still expire or revoke it. If restoration fails, retry or forget the saved login and sign in again. A changed certificate needs fresh verification. A VM restart or Memory Saver shutdown does not disconnect the Mac app.
 
 ### Investigate logs and security events
 
@@ -75,7 +75,7 @@ An example change request, **only for a disposable lab where upgrades are intend
 
 > In my lab group, apply pending non-kernel package updates to Debian and Ubuntu hosts with a local account named renaud. Don't reboot. Return the job ID and summarize failures.
 
-There is no per-job signing dialog in AC. Sysops enforces the current group and operation grants. To disconnect, reopen **Connect to Sysops…**, choose the VM and click **Disconnect**. This ends local access and requests token revocation. Disconnecting or quitting AC does not cancel jobs. Quit clears local tokens. You can also revoke the connection in Sysops.
+There is no per-job signing dialog in AC. Sysops enforces the current group and operation grants. To disconnect, reopen **Connect to Sysops…**, choose the VM and click **Disconnect**. This ends local access and requests token revocation. Disconnecting or quitting AC does not cancel jobs. Quitting clears temporary logins. Disconnect removes a remembered login from Keychain. You can also revoke the connection in Sysops.
 
 ## Adding a server
 

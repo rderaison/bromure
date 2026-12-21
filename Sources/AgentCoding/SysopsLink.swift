@@ -166,12 +166,21 @@ final class SysopsLink {
 
     static func connect(_ input: String, trusting certificate: SysopsCertificate? = nil) async throws -> SysopsLink {
         let url = try endpoint(for: input)
+        let transport = SysopsTransport(endpoint: url, approved: certificate)
+        let session = makeSession(transport)
+        return try await authorize(url, certificate, transport, session)
+    }
+
+    private static func makeSession(_ transport: SysopsTransport) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = 45
-        let transport = SysopsTransport(endpoint: url, approved: certificate)
-        let session = URLSession(configuration: config, delegate: transport, delegateQueue: nil)
+        return URLSession(configuration: config, delegate: transport, delegateQueue: nil)
+    }
+
+    private static func authorize(_ url: URL, _ certificate: SysopsCertificate?,
+                                  _ transport: SysopsTransport, _ session: URLSession) async throws -> SysopsLink {
         let broker = MCPOAuthBroker(session: session, fleetResource: url)
         let auth: MCPOAuthBroker.AuthResult
         do {
@@ -232,7 +241,20 @@ final class SysopsLink {
         self.session = session
     }
 
+    var saveRotation: (() -> Void)?
+    func grant(for id: UUID) -> SysopsGrant {
+        SysopsGrant(workspace: id, endpoint: endpoint, fingerprint: certificate?.fingerprint, state: state)
+    }
+
+    convenience init(saved: SysopsGrant, session: URLSession? = nil) {
+        let pin = saved.fingerprint.map { SysopsCertificate(endpoint: saved.endpoint, fingerprint: $0, reason: "") }
+        let transport = SysopsTransport(endpoint: saved.endpoint, approved: pin)
+        self.init(endpoint: saved.endpoint, state: saved.state, session: session ?? Self.makeSession(transport))
+        certificate = pin
+    }
+
     func disconnect() {
+        saveRotation = nil
         active = false
         tools = []
         for transfer in downloading.values { transfer.task?.cancel() }
@@ -258,6 +280,7 @@ final class SysopsLink {
             refresh = task
             defer { refresh = nil }
             state = try await task.value
+            if active { saveRotation?() }
         }
         return state.accessToken
     }

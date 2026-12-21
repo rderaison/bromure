@@ -13260,6 +13260,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard !diskInUse(profile.id) else { showRunningRefusal(profile: profile, what: "workspace"); return }
 
         do {
+            try SysopsLogins.shared.forget(profile.id)
             try store.delete(profile)
             profiles = store.loadAll()
             kubeClusterEngine.workspaceDeleted(profile.id)
@@ -13976,7 +13977,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     server: KubeMCPServer(
                         profileID: pid,
                         store: { [weak self] in self?.kubeClusterStore },
-                        engine: { [weak self] in self?.kubeClusterEngine }),
+                        engine: { [weak self] in self?.kubeClusterEngine },
+                        restoreSysops: { [weak self] in await self?.restoreSysops(pid) }),
                     port: SessionDisk.kubeMCPVsockPort)
                 // Delegation MCP listener (vsock 5835): an agent hands work
                 // to another agent's session and hears back; the caller is
@@ -17996,7 +17998,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     server: KubeMCPServer(
                         profileID: pid,
                         store: { [weak self] in self?.kubeClusterStore },
-                        engine: { [weak self] in self?.kubeClusterEngine }),
+                        engine: { [weak self] in self?.kubeClusterEngine },
+                        restoreSysops: { [weak self] in await self?.restoreSysops(pid) }),
                     port: SessionDisk.kubeMCPVsockPort)
                 // Delegation MCP listener (vsock 5835) — see the matching
                 // block on the warm-boot path.

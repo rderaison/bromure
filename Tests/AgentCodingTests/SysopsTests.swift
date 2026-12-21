@@ -333,3 +333,34 @@ extension SysopsTests {
         }
     }
 }
+
+extension SysopsTests {
+    @Test func rememberedWorkspace() async throws {
+        var records: [UUID: Data] = [:]
+        let vault = SysopsVault(read: { records[$0] }, write: { records[$0] = $1 })
+        let id = UUID()
+        let state = MCPOAuthState(clientID: "fixture", authorizationEndpoint: "",
+                                  tokenEndpoint: "https://lab.invalid/oauth/token", accessToken: "expired",
+                                  refreshToken: "fixture-refresh", expiresAt: .distantPast)
+        let grant = SysopsGrant(workspace: id, endpoint: try SysopsLink.endpoint(for: "https://lab.invalid"),
+                                fingerprint: "test-pin", state: state)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SysopsFixture.self]
+        let session = URLSession(configuration: config)
+        try SysopsLogins(vault: vault).remember(SysopsLink(saved: grant, session: session), for: id)
+        let relaunched = SysopsLogins(vault: vault)
+        defer { SysopsLink.connections[id] = nil }
+        let vm = KubeMCPServer(profileID: id, store: { nil }, engine: { nil },
+                               restoreSysops: { await relaunched.restore(id, session: session) })
+        let list = #"{"id":1,"method":"tools/list"}"#
+        let result = await vm.handle(line: list, branch: nil) ?? ""
+        #expect(result.contains("fleet_access") && !result.contains("fixture-access"))
+        #expect(SysopsLink.connections[id]?.groups.first?.name == "lab")
+        let updated = try JSONDecoder().decode(SysopsGrant.self, from: try #require(records[id]))
+        #expect(updated.fingerprint == "test-pin" && updated.state.refreshToken == "rotated")
+        #expect(throws: SysopsLink.Failure.self) { try updated.checked(for: UUID()) }
+        try relaunched.forget(id)
+        #expect(records.isEmpty && SysopsLink.connections[id] == nil)
+        SysopsFixture.lock.withLock { SysopsFixture.posts = [] }
+    }
+}

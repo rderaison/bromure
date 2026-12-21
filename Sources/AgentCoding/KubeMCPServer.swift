@@ -21,9 +21,12 @@ final class KubeMCPServer: MCPLineHandler {
     private let store: () -> KubeClusterStore?
     private let engine: () -> KubeClusterEngine?
 
+    private let restoreSysops: (() async -> Void)?
+
     init(profileID: Profile.ID,
          store: @escaping () -> KubeClusterStore?,
-         engine: @escaping () -> KubeClusterEngine?) {
+         engine: @escaping () -> KubeClusterEngine?, restoreSysops: (() async -> Void)? = nil) {
+        self.restoreSysops = restoreSysops
         self.profileID = profileID
         self.store = store
         self.engine = engine
@@ -51,12 +54,14 @@ final class KubeMCPServer: MCPLineHandler {
         case "ping":
             return respond(id: id, result: [:])
         case "tools/list":
+            if SysopsLink.connections[profileID] == nil { await restoreSysops?() }
             let sysops = SysopsLink.connections[profileID]?.tools ?? []
             return respond(id: id, result: ["tools": Self.toolDefinitions + sysops])
         case "tools/call":
             let name = params["name"] as? String ?? ""
             let args = params["arguments"] as? [String: Any] ?? [:]
             if name.hasPrefix("fleet_") || name.hasPrefix("data_") {
+                if SysopsLink.connections[profileID] == nil { await restoreSysops?() }
                 guard id != nil, let link = SysopsLink.connections[profileID] else {
                     return respond(id: id, result: errorResult("Sysops disconnected."))
                 }

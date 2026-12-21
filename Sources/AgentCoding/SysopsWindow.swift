@@ -2,6 +2,24 @@ import SwiftUI
 import AppKit
 
 extension ACAppDelegate {
+    func restoreSysops(_ id: UUID) async {
+        guard let profile = profile(for: id),
+              !profile.mcpServers.contains(where: { $0.enabled && $0.name == "infrastructure" }) else { return }
+        await SysopsLogins.shared.restore(id)
+        bindSysopsFiles(id)
+    }
+
+    private func bindSysopsFiles(_ id: UUID) {
+        if let connection = SysopsLink.connections[id] {
+            connection.guestFiles = { [weak self, weak connection] op in
+                guard let self, let connection, op["op"] as? String == "remove" || SysopsLink.connections[id] === connection else {
+                    throw SysopsLink.Failure("Sysops disconnected.")
+                }
+                _ = try await self.guestFileOp(profileID: id, op: op, timeout: 60)
+            }
+        }
+    }
+
     @objc func connectSysops(_ sender: Any?) {
         if let window = sysopsWindow, window.isVisible {
             window.makeKeyAndOrderFront(nil)
@@ -18,19 +36,13 @@ extension ACAppDelegate {
             machines: profiles.filter { profile in
                 !profile.mcpServers.contains { $0.enabled && $0.name == "infrastructure" }
             }.map { ($0.id, $0.name) },
+            restore: { [weak self] in await self?.restoreSysops($0) },
             start: { [weak self, weak window] id in
                 guard let self, self.profile(for: id) != nil else {
                     SysopsLink.connections.removeValue(forKey: id)?.disconnect()
                     return
                 }
-                if let connection = SysopsLink.connections[id] {
-                    connection.guestFiles = { [weak self, weak connection] op in
-                        guard let self, let connection, op["op"] as? String == "remove" || SysopsLink.connections[id] === connection else {
-                            throw SysopsLink.Failure("Sysops disconnected.")
-                        }
-                        _ = try await self.guestFileOp(profileID: id, op: op, timeout: 60)
-                    }
-                }
+                self.bindSysopsFiles(id)
                 window?.close()
                 let sid = self.agentSessionEngine.start(.init(
                     profileID: id, tool: .claude, title: "Sysops",
@@ -47,7 +59,10 @@ extension ACAppDelegate {
 
 private struct SysopsView: View {
     let machines: [(id: UUID, name: String)]
+    let restore: (UUID) async -> Void
     let start: (UUID) -> Void
+    @ObservedObject private var logins = SysopsLogins.shared
+    @State private var remember = true
     @State private var selected: UUID?
     @State private var address = ""
     @State private var problem: String?
@@ -70,8 +85,18 @@ private struct SysopsView: View {
             heading
             if let id = machine {
                 fields(id)
-                if let link {
+                if logins.restoring[id] != nil {
+                    ProgressView("Checking saved access…").controlSize(.small)
+                } else if let link {
                     connected(id, link)
+                } else if let failure = logins.failures[id] {
+                    Text(failure).foregroundStyle(.secondary)
+                    if let problem { Text(problem) }
+                    HStack {
+                        Button("Forget login") { forget(id) }
+                        Spacer()
+                        Button("Retry") { Task { await restore(id) } }.buttonStyle(.borderedProminent)
+                    }
                 } else if let certificate = rejected {
                     certificateReview(id, certificate)
                 } else {
@@ -99,6 +124,7 @@ private struct SysopsView: View {
                 .background(Color(nsColor: .windowBackgroundColor)).ignoresSafeArea()
         }
         .onChange(of: address) { _, _ in accessIssue = nil; problem = nil }
+        .task(id: machine) { if let machine { await restore(machine) } }
         .onDisappear { cancel() }
     }
 
@@ -192,11 +218,13 @@ private struct SysopsView: View {
     private func signIn(_ id: UUID) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             Label {
-                Text("Use a dedicated workspace. All its agents and processes can use the data and actions you grant until you disconnect or quit. Downloaded files remain in the VM.")
+                Text("Use a dedicated workspace. All agents and processes in it share access. Downloads stay in the VM after disconnect.")
                     .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "lock.shield")
             }.font(.callout).foregroundStyle(.secondary)
+            Toggle("Remember this workspace in Keychain", isOn: $remember)
+                .disabled(login != nil)
             HStack(spacing: 10) {
                 if login != nil {
                     ProgressView().controlSize(.small)
@@ -235,7 +263,7 @@ private struct SysopsView: View {
             HStack {
                 Button("Cancel") { rejected = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Trust for This Connection") { connect(id, trusting: certificate) }
+                Button(remember ? "Trust and Remember Certificate" : "Trust for This Connection") { connect(id, trusting: certificate) }
             }.controlSize(.large).padding(.top, 6)
         }
     }
@@ -243,7 +271,7 @@ private struct SysopsView: View {
     private func connected(_ id: UUID, _ link: SysopsLink) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if link.certificate != nil {
-                Label("Certificate trusted for this connection only", systemImage: "lock.trianglebadge.exclamationmark")
+                Label(link.saveRotation == nil ? "Certificate trusted for this connection only" : "Certificate pinned for this workspace", systemImage: "lock.trianglebadge.exclamationmark")
                     .foregroundStyle(.orange)
             }
             if !link.dataFamilies.isEmpty {
@@ -256,11 +284,12 @@ private struct SysopsView: View {
             } else {
                 Label("Data only. Host jobs are unavailable.", systemImage: "eye")
             }
-            Text("Access ends when you disconnect or quit the app. Jobs already submitted keep running.")
+            if let warning = logins.failures[id] ?? problem { Text(warning).foregroundStyle(.orange) }
+            Text(link.saveRotation == nil ? "Access ends when you disconnect or quit." : "Reconnects after restart. Disconnect removes the saved login. Submitted jobs keep running.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Disconnect", role: .destructive) {
-                    SysopsLink.connections.removeValue(forKey: id)?.disconnect()
+                    forget(id)
                     address = link.endpoint.deletingLastPathComponent().absoluteString
                     selected = id
                 }
@@ -268,6 +297,11 @@ private struct SysopsView: View {
                 Button("Start Claude") { start(id) }.buttonStyle(.borderedProminent)
             }.controlSize(.large)
         }
+    }
+
+    private func forget(_ id: UUID) {
+        do { try logins.forget(id); problem = nil }
+        catch { problem = error.localizedDescription }
     }
 
     private func cancel() {
@@ -288,6 +322,14 @@ private struct SysopsView: View {
             do {
                 let link = try await SysopsLink.connect(address, trusting: certificate)
                 guard !Task.isCancelled, attempt == nonce else { link.disconnect(); return }
+                do {
+                    if remember { try logins.remember(link, for: id) }
+                    else { try logins.forget(id) }
+                } catch {
+                    link.disconnect()
+                    problem = error.localizedDescription
+                    return
+                }
                 SysopsLink.connections[id] = link
                 start(id)
             } catch let issue as SysopsCertificate {
