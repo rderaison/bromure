@@ -83,13 +83,15 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     // them back (Finding CWE-362). The user's edits are carried over to the
     // card as it is now, shown, and saved only when they save again: that
     // retry posts the current card, not the one the sheet opened.
+    // Deleted meanwhile: posting the copy would bring it back.
+    if (!isNew && !live && tasksOf(st).length) { setFileErr('This task was deleted while you edited it: nothing was saved.'); return; }
     if (!isNew && live && movedOn(base, live)) {
       setT(rebaseDraft(t, base, live)); setBase(live);
       const started = !canChangeAttachments(live);
       if (started) { setAdding([]); setRemoving([]); }
       setFileErr(started && (adding.length || removing.length)
-        ? 'The task has started: its files can\'t change any more. Your file changes weren\'t sent; save again to keep the rest.'
-        : 'The task changed while you edited it. Your edits are kept on it as it is now; save again to keep them.');
+        ? 'The task has started: its files can\'t change any more. Your file changes weren\'t sent; your title, description and approval choice are kept: save again to keep them.'
+        : 'The task changed while you edited it. Your title, description and approval choice are carried over to it as it is now (other changes aren\'t); save again to keep them.');
       return;
     }
     if (!adding.length && !removing.length) { then(titled(t)); return; }
