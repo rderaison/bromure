@@ -25,8 +25,8 @@ struct StatePatchTests {
     @Test func nestedJSONTypesSurvive() throws {
         let a: Object = ["tasks": [["values": [1, 0]]]]
         let b: Object = ["tasks": [["values": [true, false]]]]
-        let diff = ACAutomationServer.changedSections(from: ACAutomationServer.comparableSections(a),
-                                                       to: ACAutomationServer.comparableSections(b))
+        let diff = StatePushFeed.changedSections(from: StatePushFeed.comparableSections(a),
+                                                       to: StatePushFeed.comparableSections(b))
         #expect(diff.set == ["tasks"])
         let data = try #require(StatePatch.encode(previous: a, current: b, set: diff.set, unset: diff.unset))
         let packet = try #require(JSONSerialization.jsonObject(with: data) as? Object)

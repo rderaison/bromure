@@ -10453,56 +10453,6 @@ final class InOrder<Key: Hashable, Value> {
 }
 
 
-/// The push stream's framing: a 4-byte length, a compression flag, the payload.
-enum SnapshotFrames {
-    struct Frame: Equatable {
-        var compressed: Bool
-        var payload: Data
-        /// Only the sections that changed (`merge`), not the whole state.
-        var delta = false
-    }
-
-    /// Takes every complete frame off `buf`, in order.
-    static func takeAll(from buf: inout [UInt8]) -> (frames: [Frame], bogus: Bool) {
-        var frames: [Frame] = []
-        var at = 0
-        var bogus = false
-        while buf.count - at >= 4 {
-            let len = (Int(buf[at]) << 24) | (Int(buf[at + 1]) << 16) | (Int(buf[at + 2]) << 8) | Int(buf[at + 3])
-            if len < 1 || len > 32 * 1024 * 1024 { bogus = true; break }
-            if buf.count - at < 4 + len { break }
-            let flag = buf[at + 4]
-            frames.append(Frame(compressed: flag & 1 != 0, payload: Data(buf[(at + 5) ..< (at + 4 + len)]),
-                                delta: flag & 2 != 0))
-            at += 4 + len
-        }
-        if at > 0 { buf.removeFirst(at) }
-        return (frames, bogus)
-    }
-
-    /// What has to be read of `frames`: the last whole one and the deltas
-    /// after it, or every delta when there's no whole one among them.
-    static func fromLastWhole(_ frames: [Frame]) -> ArraySlice<Frame> {
-        guard let i = frames.lastIndex(where: { !$0.delta }) else { return frames[...] }
-        return frames[i...]
-    }
-
-    /// `state` with a delta's sections set and removed.
-    static func merge(_ state: [String: Any], delta: [String: Any]) -> [String: Any] {
-        var out = state
-        for (k, v) in delta["set"] as? [String: Any] ?? [:] { out[k] = v }
-        for k in delta["unset"] as? [String] ?? [] { out[k] = nil }
-        return out
-    }
-
-    /// Takes every complete frame off `buf` and returns the last. `bogus`: a
-    /// length no frame could have, so the stream can't be trusted any further.
-    static func takeLatest(from buf: inout [UInt8]) -> (latest: Frame?, bogus: Bool) {
-        let all = takeAll(from: &buf)
-        return (all.frames.last, all.bogus)
-    }
-}
-
 /// Decoding the same records out of every snapshot is most of what applying one
 /// costs on the main thread: a record whose raw form hasn't changed since the
 /// last snapshot keeps its decoded value. What's applied is exactly what a fresh

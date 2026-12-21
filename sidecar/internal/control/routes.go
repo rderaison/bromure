@@ -41,6 +41,7 @@ type API struct {
 	// Panes connects a fresh pane host client (terminal attaches).
 	Panes func() (panes.Client, error)
 
+	feed   stateFeed
 	gridMu sync.Mutex
 	grid   []any
 }
@@ -86,6 +87,9 @@ func sessErr(err error) Response {
 // Route dispatches one request.
 func (a *API) Route(req *Request) Response {
 	p, b := req.Path, req.Body
+	if req.Method != "GET" && !strings.HasSuffix(p, "/file") && !strings.HasSuffix(p, "/exec") {
+		defer a.feed.notify()
+	}
 	e := a.Engine
 	switch {
 	case req.Method == "GET" && p == "/health":
@@ -93,7 +97,13 @@ func (a *API) Route(req *Request) Response {
 			"hostOS": sysinfo.HostOS(), "hostAPI": HostAPI})
 
 	case req.Method == "GET" && p == "/state":
+		if req.Sync == "presence" {
+			return JSON(200, map[string]any{"presence": true})
+		}
 		return JSON(200, a.State())
+	case req.Method == "GET" && p == "/state/subscribe":
+		a.feed.serve(req.Conn(), req.Delta, req.Delta && req.Sync == "2", a.State)
+		return Response{}
 
 	case req.Method == "GET" && p == "/vms":
 		return JSON(200, map[string]any{"vms": []any{a.vmEntry(e.Snapshot())}})
@@ -366,7 +376,7 @@ func (a *API) State() map[string]any {
 	a.gridMu.Unlock()
 	st := map[string]any{
 		"version":        1,
-		"supportsPush":   false,
+		"supportsPush":   true,
 		"hostKind":       "agent-host",
 		"hostOS":         sysinfo.HostOS(),
 		"hostAPI":        HostAPI,

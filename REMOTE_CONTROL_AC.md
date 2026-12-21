@@ -247,6 +247,8 @@ The SSH control verb, authentication, local socket permissions and HTTP routes s
 
 A new client can talk to an older server on the first request. Servers that ignore the sync header continue sending their existing frames. Clients fall back to polling when the stream is unavailable.
 
+Sidecar uses the same negotiation on macOS and on the Go host (Windows and Linux). An attached machine advertises `supportsPush` on its initial poll. The Mac or Linux host then takes one parked control link for the feed. A dropped or invalid stream discards its baseline and resumes polling. A slow reader can receive a fresh whole snapshot at any point. Sidecar has no generation or epoch stamp. The native Mac and iOS clients share the same subscription and decoder.
+
 Each frame has a four-byte big-endian length covering the flags byte and payload. Bit 0 means raw DEFLATE. Bit 1 means a delta. The payload is UTF-8 JSON. An unversioned delta replaces keys in `set` and removes keys in `unset`. A Sync 2 delta looks like this.
 
 ```json

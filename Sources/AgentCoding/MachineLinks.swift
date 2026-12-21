@@ -5,6 +5,91 @@ import Darwin
 import Glibc
 #endif
 
+/// A subscription owns one parked control link. Apply every patch off-main
+/// before coalescing snapshots so a slow UI never skips a patch dependency.
+final class MachineStateStream: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var socket: Int32 = -1
+
+    func stop() {
+        lock.lock(); defer { lock.unlock() }
+        stopped = true
+        if socket >= 0 { _ = shutdown(socket, Int32(SHUT_RDWR)) }
+    }
+
+    func snapshots(_ id: UUID) -> AsyncStream<[String: Any]> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { output in
+            output.onTermination = { [weak self] _ in self?.stop() }
+            DispatchQueue.global(qos: .utility).async {
+                defer { output.finish() }
+                guard let fd = MachineLinkHub.shared.open(id, verb: "control") else { return }
+                self.consume(fd) { output.yield($0) }
+            }
+        }
+    }
+
+    func consume(_ fd: Int32, receive: ([String: Any]) -> Void) {
+        defer {
+            lock.lock()
+            socket = -1
+            lock.unlock()
+            close(fd)
+        }
+        lock.lock()
+        socket = fd
+        let cancelled = stopped
+        lock.unlock()
+        guard !cancelled else { return }
+        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        let size = socklen_t(MemoryLayout<timeval>.size)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, size)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, size)
+        let request = "GET /state/subscribe HTTP/1.1\r\nHost: machine\r\nX-Bromure-State-Delta: 1\r\nX-Bromure-Sync: 2\r\nConnection: close\r\n\r\n"
+        guard MachineLinkHub.writeAll(fd, Data(request.utf8)) else { return }
+        var bytes = [UInt8](), chunk = [UInt8](repeating: 0, count: 65536)
+        var header = true
+        var base: [String: Any]?
+        while true {
+            let n = read(fd, &chunk, chunk.count)
+            if n < 0 && errno == EINTR { continue }
+            guard n > 0 else { return }
+            bytes.append(contentsOf: chunk.prefix(n))
+            if header {
+                guard let end = Data(bytes).range(of: Data("\r\n\r\n".utf8)) else {
+                    if bytes.count > 16384 { return }
+                    continue
+                }
+                let head = String(decoding: bytes[..<end.lowerBound], as: UTF8.self)
+                guard head.hasPrefix("HTTP/1.1 200 "), head.lowercased().contains("application/octet-stream") else { return }
+                bytes.removeFirst(end.upperBound)
+                header = false
+            }
+            let batch = SnapshotFrames.takeAll(from: &bytes)
+            guard !batch.bogus else { return }
+            for frame in batch.frames {
+                let data = frame.compressed ? NPMRegistryTransforms.inflateRaw(frame.payload, limit: 64 << 20) : frame.payload
+                guard let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+                if !frame.delta {
+                    base = json
+                } else if let previous = base {
+                    if json["v"] != nil {
+                        base = StatePatch.apply(json, to: previous)
+                    } else {
+                        guard json["set"] is [String: Any], json["unset"] is [String] else { return }
+                        base = SnapshotFrames.merge(previous, delta: json)
+                    }
+                }
+                guard let base, base["workspaces"] is [[String: Any]], base["vms"] is [[String: Any]],
+                      base["agentSessions"] is [[String: Any]] else { return }
+                timeout.tv_sec = 40
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, size)
+                receive(base)
+            }
+        }
+    }
+}
+
 // MARK: - Attached machines (Bromure Agent Host)
 
 /// Plain Macs whose agents take part here as if they were one more machine
@@ -702,6 +787,8 @@ final class AttachedMachine {
     /// count of its own (a Sidecar from before it kept one), and what the
     /// user has read of them. Kept across launches.
     private var tallies: [UUID: MachineReplyTally] = [:]
+    private var subscription: MachineStateStream?
+    private var retryPush = Date.distantPast
     private var poller: Task<Void, Never>?
     private var relay: DelegationRelayClient?
 
@@ -728,6 +815,8 @@ final class AttachedMachine {
     func stop() {
         MachineLinkHub.shared.setForeignCheck(id, nil)
         poller?.cancel()
+        subscription?.stop()
+        subscription = nil
         relay?.stop()
         relay = nil
     }
@@ -735,6 +824,7 @@ final class AttachedMachine {
     private func poll() async {
         let id = self.id
         let r = await Task.detached { MachineLinkHub.shared.request(id, "GET", "/state", timeout: 10) }.value
+        guard !Task.isCancelled else { return }
         guard let r, r.status == 200 else {
             failedPolls += 1
             // A read the machine never confirmed doesn't outlive its hold
@@ -750,6 +840,31 @@ final class AttachedMachine {
             }
             return
         }
+        await applyState(r.json)
+        guard !Task.isCancelled, r.json["supportsPush"] as? Bool == true, Date() >= retryPush else { return }
+        let stream = MachineStateStream()
+        subscription = stream
+        // Pending read receipts and scheduled runs have time-based deadlines
+        // even when the remote machine hasn't changed.
+        let maintenance = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                self?.reapplyReads()
+                self?.onPolled?()
+            }
+        }
+        defer { maintenance.cancel(); stream.stop(); subscription = nil }
+        var received = false
+        for await snapshot in stream.snapshots(id) {
+            guard !Task.isCancelled else { return }
+            received = true
+            await applyState(snapshot)
+        }
+        // Continue polling if an older relay doesn't carry subscriptions.
+        retryPush = Date().addingTimeInterval(received ? 1 : 30)
+    }
+
+    private func applyState(_ json: [String: Any]) async {
         failedPolls = 0
         let wasConnected = connected
         let before = sessionStore.sessions
@@ -758,11 +873,11 @@ final class AttachedMachine {
         // What the machine says of itself is pinned to what it is: its own id
         // everywhere, a native machine (the unsandboxed cues key off
         // hostKind), and only sessions nobody else owns.
-        var ws = (r.json["workspaces"] as? [[String: Any]])?.first ?? [:]
-        var vm = (r.json["vms"] as? [[String: Any]])?.first ?? [:]
+        var ws = (json["workspaces"] as? [[String: Any]])?.first ?? [:]
+        var vm = (json["vms"] as? [[String: Any]])?.first ?? [:]
         ws["id"] = id.uuidString; ws["hostKind"] = "agent-host"
         vm["id"] = id.uuidString; vm["hostKind"] = "agent-host"
-        var sessions = Self.ownSessions((r.json["agentSessions"] as? [[String: Any]]) ?? [],
+        var sessions = Self.ownSessions((json["agentSessions"] as? [[String: Any]]) ?? [],
                                         machine: id, foreign: foreignSessionIDs(), roomOf: roomOf)
         var map: [Int: AgentStatus] = [:]
         for t in (vm["tabs"] as? [[String: Any]]) ?? [] {
@@ -790,6 +905,7 @@ final class AttachedMachine {
         for s in Self.stampsToConfirm(machineSessions, listed: sessions, tabs: map, tallies: tallies) {
             if let d = await replyTimesAt(s), !d.isEmpty { replyTimes[s.id] = d }
         }
+        guard !Task.isCancelled else { return }
         let tallied = tallies
         machineSessions = Self.tallyReplies(machineSessions, listed: sessions, tabs: map,
                                             replyTimes: replyTimes, tallies: &tallies)

@@ -12,6 +12,7 @@ import Darwin
 final class ControlServer: @unchecked Sendable {
     static let shared = ControlServer()
 
+    private let stateFeed = StatePushFeed()
     private var listenFD: Int32 = -1
     private let startedAt = Date()
     private var gridCells: [[String: Any]] = []
@@ -74,6 +75,8 @@ final class ControlServer: @unchecked Sendable {
         var method: String
         var path: String
         var body: [String: Any]
+        var delta: Bool
+        var sync: String?
         var gzip: Bool
     }
 
@@ -109,9 +112,18 @@ final class ControlServer: @unchecked Sendable {
            let json = try? JSONSerialization.jsonObject(with: Data(data[start...])) as? [String: Any] {
             body = json
         }
+        var fields: [String: String] = [:]
+        for field in lower.components(separatedBy: "\r\n").dropFirst() {
+            guard let colon = field.firstIndex(of: ":") else { continue }
+            fields[String(field[..<colon])] = field[field.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
         let req = Request(method: String(parts[0]), path: String(parts[1]), body: body,
-                          gzip: lower.contains("x-bromure-gzip: 1"))
+                          delta: fields["x-bromure-state-delta"] == "1", sync: fields["x-bromure-sync"],
+                          gzip: fields["x-bromure-gzip"] == "1")
         route(fd, req)
+        if req.method != "GET", !req.path.hasSuffix("/exec"), !req.path.hasSuffix("/file") {
+            stateFeed.signal.note()
+        }
     }
 
     private static func findHeaderEnd(_ d: [UInt8]) -> Int? {
@@ -142,7 +154,11 @@ final class ControlServer: @unchecked Sendable {
                         "machineID": engine.hostID.uuidString])
 
         case ("GET", "/state"):
-            reply(200, stateSnapshot())
+            reply(200, req.sync == "presence" ? ["presence": true] : stateSnapshot())
+
+        case ("GET", "/state/subscribe"):
+            stateFeed.handleStateSubscribe(fd: fd, delta: req.delta, compact: req.delta && req.sync == "2",
+                                           build: { self.stateSnapshot() })
 
         case ("GET", "/vms"):
             reply(200, ["vms": [vmEntry(engine.snapshot())]])
@@ -323,7 +339,7 @@ final class ControlServer: @unchecked Sendable {
         gridLock.lock(); let cells = gridCells; gridLock.unlock()
         return [
             "version": 1,
-            "supportsPush": false,
+            "supportsPush": true,
             "hostKind": "agent-host",
             "workspaces": [workspaceEntry(snap)],
             "vms": [vmEntry(snap)],

@@ -31,19 +31,19 @@ struct StateFeedCostTests {
     @Test("one producer builds the state, however many subscribe; a subscriber only sends")
     func oneProducer() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let s = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/AutomationServer.swift"), encoding: .utf8)
+        let s = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/StatePushFeed.swift"), encoding: .utf8)
         func body(_ sig: String) throws -> Substring {
             let r = try #require(s.range(of: sig))
             let rest = s[r.upperBound...]
             return rest[..<(rest.range(of: "\n    }\n")?.lowerBound ?? rest.endIndex)]
         }
-        let loop = try body("private func handleStateSubscribe(fd: Int32, delta: Bool = false, compact: Bool = false) {")
+        let loop = try body("func handleStateSubscribe(fd: Int32,")
         for build in ["buildStateSnapshot()", "stampedStateSnapshot()", "JSONSerialization.data", "compressed(using:"] {
             #expect(!loop.contains(build), Comment(rawValue: build))
         }
-        #expect(loop.contains("feedSubscribe(compact: compact)") && loop.contains("defer { feedUnsubscribe(compact: compact) }"))
+        #expect(loop.contains("feedSubscribe(compact: compact, build: build)") && loop.contains("defer { feedUnsubscribe(compact: compact) }"))
         #expect(loop.contains("waitForFeed(after:") && loop.contains("feedDeltas(after: seen, through: now, compact: compact)"))
-        let producer = try body("private func feedLoop() {")
+        let producer = try body("private func feedLoop(buildStateSnapshot: () -> [String: Any]) {")
         #expect(producer.contains("buildStateSnapshot()") && producer.contains("feedCondition.broadcast()"))
         #expect(producer.contains("if feedSubscribers <= 0 {"))
         #expect(!producer.contains("wholeFrame("))   // whole frames only when one is sent

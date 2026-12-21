@@ -4,7 +4,7 @@ import Testing
 
 @Suite("The state feed sends only the sections that changed")
 struct StateDeltaTests {
-    typealias Server = ACAutomationServer
+    typealias Server = StatePushFeed
     private func json(_ d: [String: Any]) -> Data { (try? JSONSerialization.data(withJSONObject: d, options: [.sortedKeys])) ?? Data() }
     /// Built once per test: the same delegation has the same messages in every state.
     private static let texts: [String: [[String: Any]]] = Dictionary(uniqueKeysWithValues: ["d1", "d2", "d9"].map { d in
@@ -93,6 +93,11 @@ struct StateDeltaTests {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fc = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/FatClientController.swift"), encoding: .utf8)
         #expect(fc.contains(#"openStream("GET", "/state/subscribe", body: [:], headers: ["X-Bromure-State-Delta": "1", "X-Bromure-Sync": "2"])"#))
+        let ios = top.appendingPathComponent("ios/BromureRemote/Sources/BromureRemote/_shared")
+        for name in ["FatClientController.swift", "StatePatch.swift"] {
+            #expect(ios.appendingPathComponent(name).resolvingSymlinksInPath().path ==
+                    top.appendingPathComponent("Sources/AgentCoding/" + name).resolvingSymlinksInPath().path)
+        }
         let srv = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/AutomationServer.swift"), encoding: .utf8)
         #expect(srv.contains(#"let stateDelta = fields["x-bromure-state-delta"] == "1""#))
         #expect(ACAutomationServer.headerFields("GET /state/subscribe HTTP/1.1\r\nX-Bromure-State-Delta: 1\r\n\r\n")["x-bromure-state-delta"] == "1")
@@ -101,8 +106,9 @@ struct StateDeltaTests {
                     guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
                     handleStateSubscribe(fd: fd, delta: stateDelta, compact: stateDelta && syncMode == "2")
         """))
-        #expect(srv.components(separatedBy: "handleStateSubscribe(fd: fd").count - 1 == 1)
-        #expect(srv.contains("if delta, let frames = feedDeltas(after: seen, through: now, compact: compact) {"))
+        #expect(srv.components(separatedBy: " handleStateSubscribe(fd: fd").count - 1 == 1)
+        let feed = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/StatePushFeed.swift"), encoding: .utf8)
+        #expect(feed.contains("if delta, let frames = feedDeltas(after: seen, through: now, compact: compact) {"))
     }
 }
 
@@ -178,7 +184,7 @@ struct StateFeedLiveTests {
         #expect(!initial.delta && patch.delta)
         let state = try #require(StatePatch.apply(Self.decode(patch), to: Self.decode(initial)))
         #expect((state["vms"] as? [[String: Any]])?[44]["cpu"] as? Double == 77)
-        let legacy = ACAutomationServer.deltaFrame(snapshot: state, set: ["vms"], unset: [])
+        let legacy = StatePushFeed.deltaFrame(snapshot: state, set: ["vms"], unset: [])
         print("500 VM update (bytes): full \(initial.payload.count + 5), section \(legacy.count), patch \(patch.payload.count + 5)")
         #expect(patch.payload.count * 5 < legacy.count)
         let presence = try ControlClient(socketPath: path).request("GET", "/state", extraHeaders: [("X-Bromure-Sync","presence")])
@@ -297,5 +303,37 @@ struct StateFeedTCPGuardTests {
         }
         PendingPromptBroker.resetFatClientContact()
         #expect(!claimed)
+    }
+}
+
+@Suite("Sidecar subscriptions")
+struct SidecarSubscriptionTests {
+    @Test("attached machine receives a compressed baseline, section edit and nested edit over one link")
+    func receive() throws {
+        var pair: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        let writer = pair[1]
+        let baseline: [String: Any] = ["workspaces": [["name": String(repeating: "workspace", count: 1024)]],
+                                       "vms": [], "agentSessions": [["title": "one"]]]
+        let full = StatePushFeed.wholeFrame(baseline)
+        #expect(full[4] == 1)
+        let section = StatePushFeed.deltaFrame(snapshot: ["agentSessions": [["title": "two"]]], set: ["agentSessions"], unset: [])
+        let edit = StatePushFeed.frame(Data(#"{"v":2,"ops":[[["agentSessions",0,"title"],"three"]]}"#.utf8), delta: true)
+        let wire = Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n".utf8) + full + section + edit
+        DispatchQueue.global().async {
+            defer { close(writer) }
+            var request = [UInt8](repeating: 0, count: 1024)
+            let n = read(writer, &request, request.count)
+            let head = String(decoding: request.prefix(max(n, 0)), as: UTF8.self)
+            #expect(head.contains("X-Bromure-State-Delta: 1") && head.contains("X-Bromure-Sync: 2"))
+            for part in [wire.prefix(17), wire.dropFirst(17)] {
+                guard MachineLinkHub.writeAll(writer, part) else { return }
+            }
+        }
+        var titles = [String]()
+        MachineStateStream().consume(pair[0]) { json in
+            if let title = (json["agentSessions"] as? [[String: String]])?.first?["title"] { titles.append(title) }
+        }
+        #expect(titles == ["one", "two", "three"])
     }
 }

@@ -37,6 +37,8 @@ type Request struct {
 	Body   map[string]any
 	Raw    []byte
 	Gzip   bool
+	Delta  bool
+	Sync   string
 	conn   net.Conn
 	rd     *bufio.Reader
 	done   bool
@@ -200,6 +202,18 @@ func (s *Server) handle(c net.Conn) {
 		return
 	}
 	req := &Request{Method: parts[0], Path: parts[1], Raw: body, Gzip: gzip, conn: c, rd: rd, Body: map[string]any{}}
+	for _, line := range strings.Split(lower, "\n")[1:] {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "x-bromure-sync":
+			req.Sync = strings.TrimSpace(value)
+		case "x-bromure-state-delta":
+			req.Delta = strings.TrimSpace(value) == "1"
+		}
+	}
 	if i := strings.IndexByte(req.Path, '?'); i >= 0 {
 		req.Query = req.Path[i+1:]
 		req.Path = req.Path[:i]
