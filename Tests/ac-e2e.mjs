@@ -3666,20 +3666,27 @@ async function main() {
             // that full 20s wall-clock, which on a loaded node overruns the poll
             // below. This test exercises the completion PLUMBING (pull → stamp →
             // serve), not the settle timer, so start it already-settled.
+            // The agent's own transcript gets the same content: the done's
+            // stop check reads the file the tab's agent pinned for itself,
+            // never the fabricated one, and with no credentials (CI) that
+            // session's last word is an API error -- a run its provider
+            // stopped, sent to Needs attention instead of completed.
             await sh(id, `mkdir -p ~/.claude/projects/ace2e-${runRec.branchSlug} && ` +
-                         `echo '${MARK}' > ~/.claude/projects/ace2e-${runRec.branchSlug}/t.jsonl && ` +
-                         `touch -d '2 minutes ago' ~/.claude/projects/ace2e-${runRec.branchSlug}/t.jsonl`);
+                         `for f in ~/.claude/projects/*-${runRec.branchSlug}/*.jsonl ` +
+                         `~/.claude/projects/ace2e-${runRec.branchSlug}/t.jsonl; do ` +
+                         `echo '${MARK}' > "$f" && touch -d '2 minutes ago' "$f"; done`);
             await signalDone(id, branchName);
 
             // Completion: completedAt stamped, transcript archived on the host.
-            let done = null;
+            let done = null, last = null;
             for (let i = 0; i < 30; i++) {
               const l = await api("GET", "/automations");
+              last = (l.runs || []).find((r) => r.id === runRec.id) || last;
               done = (l.runs || []).find((r) => r.id === runRec.id && r.completedAt);
               if (done) break;
               await sleep(1000);
             }
-            assert(done, "automation run never completed after the done signal");
+            assert(done, `automation run never completed after the done signal: ${JSON.stringify(last)}`);
             let tr = null;
             for (let i = 0; i < 20; i++) {
               tr = await api("GET", `/automation-runs/${runRec.id}/transcript`);
