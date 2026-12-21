@@ -486,8 +486,43 @@ def check(cond: bool, msg: str) -> None:
         raise AssertionError(msg)
 
 
+# The replay's own workspaces (`Workspace` names, `_reject`'s throwaways).
+LEFTOVER_PREFIXES = ("E2E OpenShell", "E2E validation")
+
+
+def purge_leftovers() -> list[str]:
+    """Deletes the workspaces an earlier run left. CI keeps the app's home
+    between builds, so they carried over: on the first start after a new
+    base image each was held by the upgrade question, which waits for an
+    answer on the Mac's screen, and every case on it failed ("Failed to
+    create VM"). A fresh one is cloned from the current base. Only names this
+    module makes; returns what it removed."""
+    gone = []
+    for p in control("GET", "/profiles").get("profiles", []):
+        name = str(p.get("name", ""))
+        if not name.startswith(LEFTOVER_PREFIXES):
+            continue
+        path = f"/profiles/{urllib.parse.quote(name)}"
+        r = control("DELETE", path)
+        if r.get("ok") is False:   # running: stopped first
+            try:
+                cli("vm", "kill", name, timeout=60)
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(4)
+            r = control("DELETE", path)
+        if r.get("ok") is False:
+            print(f"[setup] couldn't delete the leftover workspace {name!r}: {r.get('error')}", flush=True)
+        else:
+            gone.append(name)
+    if gone:
+        print(f"[setup] deleted {len(gone)} workspace(s) left by an earlier run: {', '.join(gone)}", flush=True)
+    return gone
+
+
 def run(selected: list[str] | None = None, out_path: str = "results.json") -> int:
     failures = 0
+    purge_leftovers()
     for c in CASES:
         if selected and not any(s in c.id for s in selected):
             continue

@@ -161,5 +161,40 @@ class BootBreakerTests(unittest.TestCase):
             FakeWorkspace("B").start()
         self.assertIn("first: A", str(cm.exception))
 
+class PurgeLeftoversTests(unittest.TestCase):
+    def setUp(self):
+        self.control, self.cli, self.sleep = e2e.control, e2e.cli, e2e.time.sleep
+        e2e.time.sleep = lambda _: None
+
+    def tearDown(self):
+        e2e.control, e2e.cli, e2e.time.sleep = self.control, self.cli, self.sleep
+
+    def test_only_the_replays_workspaces_go_a_running_one_stopped_first(self):
+        """Finding: workspaces kept from an earlier build were held by the
+        base-image upgrade question; every case on them failed."""
+        running = {"E2E OpenShell Creds 1"}
+        deleted, killed = [], []
+
+        def control(method, path, body=None, timeout=30):
+            if method == "GET":
+                return {"profiles": [{"name": n} for n in (
+                    "E2E OpenShell", "E2E OpenShell Creds 1", "E2E validation root",
+                    "My project", "ACE2E_OpenShell")]}
+            name = e2e.urllib.parse.unquote(path[len("/profiles/"):])
+            if name in running:
+                return {"ok": False, "error": "running"}
+            deleted.append(name)
+            return {"ok": True}
+
+        def cli(*args, timeout=120):
+            killed.append(args)
+            running.discard(args[2])
+        e2e.control, e2e.cli = control, cli
+        gone = e2e.purge_leftovers()
+        self.assertEqual(gone, ["E2E OpenShell", "E2E OpenShell Creds 1", "E2E validation root"])
+        self.assertEqual(deleted, gone)
+        self.assertEqual(killed, [("vm", "kill", "E2E OpenShell Creds 1")])
+
+
 if __name__ == "__main__":
     unittest.main()
