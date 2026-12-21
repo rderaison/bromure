@@ -33,13 +33,35 @@ In Claude Code's configuration the first four appear as `browser`, `automations`
 
 ## Connect to Sysops (macOS research build)
 
-Choose **Workspaces → Connect to Sysops…**. Select a **dedicated local VM** with Claude Code configured, enter the HTTPS console URL and sign in through your browser. If AC cannot verify the certificate, compare the displayed SHA-256 fingerprint with one obtained independently from your administrator. If it matches, choose **Trust for This Connection**. This accepts only that certificate at that host and port until you disconnect or quit AC. The browser handles its own certificate check during sign-in. For deployments where the browser blocks sign-in, use a certificate trusted by the browser. The console needs the Sysops direct operations feature and an administrator must enable the groups and operations you need.
+Choose **Workspaces → Connect to Sysops…**. Select a **dedicated local VM** with Claude Code configured, enter the HTTPS console URL and sign in through your browser. If AC cannot verify the certificate, compare the displayed SHA-256 fingerprint with one obtained independently from your administrator. If it matches, choose **Trust for This Connection**. This accepts only that certificate at that host and port until you disconnect or quit AC. The browser handles its own certificate check during sign-in. For deployments where the browser blocks sign-in, use a certificate trusted by the browser. A Sysops admin chooses which data families and host operations are available to coding agents.
 
-After entering the URL, **Coding agents settings** opens **Settings → Advanced → Coding agents** on that console. If access is closed, a Sysops admin can choose a host group, select allowed actions and open or renew access. If no groups are available to your account, ask the admin to check that a group includes hosts you can manage. Choose **Try signing in again** after access changes.
+After entering the URL, **Coding agents settings** opens **Settings → Advanced → Coding agents** on that console. For read-only investigations, the administrator can enable data families without granting host operations. To run jobs, the administrator chooses a host group, selects allowed actions and opens or renews access. If no groups are available to your account, ask the admin to check that a group includes hosts you can manage. Choose **Try signing in again** after access changes.
 
-Select the groups to grant in the browser. Sysops enforces this selection and your current permissions. With multiple groups, specify a group when you want to narrow the target. Otherwise the selector runs across all granted groups that allow that operation.
+For host operations, select the groups to grant in the browser. Sysops enforces this selection and your current permissions. With multiple groups, specify a group when you want to narrow the target. Otherwise the selector runs across all granted groups that allow that operation.
 
 The Mac connects through the built-in `infrastructure` server. Leave that server name free. The login belongs to the selected VM. **Every process with access to its infrastructure socket can use the grant**, including other agent sessions in that VM. The OAuth tokens stay in the Mac app's memory. A VM restart or Memory Saver shutdown does not disconnect the Mac app.
+
+### Investigate logs and security events
+
+Open a Sysops session and ask Claude to list the sources available to your account. Logs, security, audit and operations each have a separate grant. Your Sysops permissions still apply. On an older console the host tools continue to work without the new data tools.
+
+> Compare the last 24 hours of incidents with the previous day. Group by severity, show the busiest hours and correlate them with recent rollouts. Show your time window, sources and any gaps.
+
+> Make a dashboard of host health, incident trends and failed jobs. Use aggregate counts, label the time zone and flag any source you cannot read.
+
+Claude uses `data_sources` to discover fields, filters and limits, `data_stats` for counts, histograms and facets, `data_search` for filtered pages and `data_get` to inspect individual records. Results can be redacted or incomplete. When you need every matching row, request an export.
+
+### Export to the workspace
+
+> Export yesterday’s available log events to compressed NDJSON in this VM. Verify the download, tell me the row count, and flag truncation. If a limit is reached, split the time range and report the coverage of each file.
+
+> Export the last seven days of audit activity to CSV. Keep the file in the workspace and show me a summary by action.
+
+`data_export` starts a server job. Claude checks `data_export_status` and calls `data_export_download` with the job’s export ID. The Mac downloads compressed ranges over the authenticated connection and checks the byte count and SHA-256 before publishing the file in **~/Downloads** inside the VM. For large files, call the same download tool again with the same ID to check progress. When complete, the tool returns the path, row count, compressed size, checksum and truncation flag. Use the workspace file browser to copy the file to your Mac.
+
+Downloads remain in the VM after disconnect. Treat the files as sensitive even when fields have been redacted. Exporting does not give Claude permission to edit detection rules, acknowledge incidents or change grants.
+
+### Run host operations
 
 Try a read-only question first:
 

@@ -23,6 +23,14 @@ extension ACAppDelegate {
                     SysopsLink.connections.removeValue(forKey: id)?.disconnect()
                     return
                 }
+                if let connection = SysopsLink.connections[id] {
+                    connection.guestFiles = { [weak self, weak connection] op in
+                        guard let self, let connection, op["op"] as? String == "remove" || SysopsLink.connections[id] === connection else {
+                            throw SysopsLink.Failure("Sysops disconnected.")
+                        }
+                        _ = try await self.guestFileOp(profileID: id, op: op, timeout: 60)
+                    }
+                }
                 window?.close()
                 let sid = self.agentSessionEngine.start(.init(
                     profileID: id, tool: .claude, title: "Sysops",
@@ -184,7 +192,7 @@ private struct SysopsView: View {
     private func signIn(_ id: UUID) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             Label {
-                Text("Use a dedicated workspace. Every agent and process in it can use the access you grant until you disconnect or quit the app.")
+                Text("Use a dedicated workspace. All its agents and processes can use the data and actions you grant until you disconnect or quit. Downloaded files remain in the VM.")
                     .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "lock.shield")
@@ -238,8 +246,16 @@ private struct SysopsView: View {
                 Label("Certificate trusted for this connection only", systemImage: "lock.trianglebadge.exclamationmark")
                     .foregroundStyle(.orange)
             }
-            Label("Groups at sign-in", systemImage: "checkmark.circle.fill").font(.headline)
-            Text(link.groups.map(\.name).joined(separator: ", ")).lineLimit(3).textSelection(.enabled)
+            if !link.dataFamilies.isEmpty {
+                Label("Data at sign-in", systemImage: "chart.bar.doc.horizontal").font(.headline)
+                Text(link.dataFamilies.map { $0.capitalized }.joined(separator: " · ")).textSelection(.enabled)
+            }
+            if !link.groups.isEmpty {
+                Label("Groups at sign-in", systemImage: "checkmark.circle.fill").font(.headline)
+                Text(link.groups.map(\.name).joined(separator: ", ")).lineLimit(3).textSelection(.enabled)
+            } else {
+                Label("Data only. Host jobs are unavailable.", systemImage: "eye")
+            }
             Text("Access ends when you disconnect or quit the app. Jobs already submitted keep running.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {

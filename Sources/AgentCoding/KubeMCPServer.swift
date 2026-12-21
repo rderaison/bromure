@@ -51,12 +51,12 @@ final class KubeMCPServer: MCPLineHandler {
         case "ping":
             return respond(id: id, result: [:])
         case "tools/list":
-            let fleet = SysopsLink.connections[profileID]?.tools ?? []
-            return respond(id: id, result: ["tools": Self.toolDefinitions + fleet])
+            let sysops = SysopsLink.connections[profileID]?.tools ?? []
+            return respond(id: id, result: ["tools": Self.toolDefinitions + sysops])
         case "tools/call":
             let name = params["name"] as? String ?? ""
             let args = params["arguments"] as? [String: Any] ?? [:]
-            if name.hasPrefix("fleet_") {
+            if name.hasPrefix("fleet_") || name.hasPrefix("data_") {
                 guard id != nil, let link = SysopsLink.connections[profileID] else {
                     return respond(id: id, result: errorResult("Sysops disconnected."))
                 }
