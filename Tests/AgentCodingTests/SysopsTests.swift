@@ -108,8 +108,72 @@ private final class SysopsFixture: URLProtocol, @unchecked Sendable {
     }
 }
 
+@Suite(.serialized)
 @MainActor
 struct SysopsTests {
+    // Sanitized Sysops lab transcript and sibling gzip, replayed without network I/O.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SYSOPS_DATA_LAB"] != nil))
+    func replayDataLab() async throws {
+        typealias Object = [String: Any]
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["SYSOPS_DATA_LAB"]))
+        let data = try Data(contentsOf: root.appendingPathComponent("data-transcript.json"))
+        let doc = try #require(JSONSerialization.jsonObject(with: data) as? Object)
+        let entries = try #require(doc["entries"] as? [Object])
+        let sample = try #require(doc["export"] as? Object)
+        let exportID = try #require(sample["export_id"] as? String)
+        func body(_ item: Object, _ key: String) -> Object {
+            (item[key] as? Object)?["body"] as? Object ?? [:]
+        }
+        var trace = entries.filter {
+            ($0["response"] as? Object)?["status"] as? Int == 200 && body($0, "response")["result"] != nil
+        }
+        try #require(trace.count >= 4)
+        // Recording omits the notification and fleet discovery. Model a data-only grant.
+        trace.insert(["request": ["body": ["method": "notifications/initialized"]],
+                      "response": ["status": 202]], at: 1)
+        let params: Object = ["name": "fleet_access", "arguments": Object()]
+        let access: Object = ["content": [["type": "text", "text": #"{"enabled":false,"groups":[]}"#]]]
+        trace.insert(["request": ["body": ["method": "tools/call", "params": params]],
+                      "response": ["status": 200, "body": ["result": access]]], at: 4)
+        SysopsFixture.lock.withLock { SysopsFixture.replay = trace }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SysopsFixture.self]
+        let link = SysopsLink(endpoint: try SysopsLink.endpoint(for: "https://replay.invalid"),
+                              state: MCPOAuthState(clientID: "fixture", authorizationEndpoint: "",
+                                                   tokenEndpoint: "", accessToken: "fixture-access"),
+                              session: URLSession(configuration: config))
+        try await link.loadTools()
+        let catalog = try #require(body(trace[3], "response")["result"] as? Object)
+        let info = try #require(catalog["structuredContent"] as? Object)
+        let grants = try #require(info["families"] as? [String: Bool])
+        #expect(link.dataFamilies == grants.filter { $0.value }.keys.sorted())
+        #expect(link.tools.contains { $0["name"] as? String == SysopsExport.name })
+        var checked = false
+        var errors = 0
+        var tools = Set<String>()
+        for item in trace.dropFirst(5) {
+            let input = try #require(body(item, "request")["params"] as? Object)
+            let name = try #require(input["name"] as? String)
+            let result = try await link.call(name, try #require(input["arguments"] as? Object))
+            let expected = try #require(body(item, "response")["result"] as? Object)
+            #expect(result["content"] as? NSArray == expected["content"] as? NSArray)
+            #expect(result["isError"] as? Bool == expected["isError"] as? Bool)
+            tools.insert(name)
+            if result["isError"] as? Bool == true { errors += 1 }
+            guard name == "data_export_status", let status = expected["structuredContent"] as? Object,
+                  status["export_id"] as? String == exportID, status["status"] as? String == "done" else { continue }
+            let endpoint = try SysopsLink.endpoint(for: "https://sysops.example.test")
+            let export = try SysopsExport(status: result, id: exportID, endpoint: endpoint)
+            let gzip = try Data(contentsOf: root.appendingPathComponent("data-transcript.export.ndjson.gz"))
+            #expect(export.size == gzip.count)
+            let receipt = try await export.save(files: { _ in }, active: { true }) { gzip.subdata(in: $0) }
+            #expect(receipt.contains(".ndjson.gz"))
+            checked = true
+        }
+        #expect(checked && errors > 0 && tools.count == 5)
+        #expect(SysopsFixture.lock.withLock { SysopsFixture.replay.isEmpty })
+    }
+
     @Test func addresses() throws {
         for url in ["http://lab.invalid", "https://user@lab.invalid", "https://lab.invalid/proxy",
                     "https://lab.invalid?key=test", "https://lab.invalid#test", "https://lab.invalid:0"] {
