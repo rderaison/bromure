@@ -55,11 +55,18 @@ TOOLS = [
             "Create or update a Bromure mod (a pinnable native dashboard in this conversation). Publish the whole panel "
             "again with the same id to refresh. Rows are filterable metrics, optionally with a progress "
             "percentage. Include at least one of rows, charts, media, files or note. Charts use "
-            "unique labels and equal-length series for line, area, bar and point. For sankey use links "
+            "unique labels and equal-length series for line, area, bar, point, heatmap and table. For a heat map prefer kind heatmap over PNG. Each series is a column and each label a row. For sankey use links "
             "(source,target,value), positive weights, no cycles. For gantt use tasks (unique name, "
             "start and end as inclusive YYYY-MM-DD dates, optional integer progress 0–100 and "
             "dependsOn list of task names). Omit labels and series for those two kinds. Media and files "
             "use absolute paths on this machine. Use a new path for each new image or video. "
+            "Use widgets for custom layouts. A box with id groups later widgets via parent; layout row or column. "
+            "For a heatmap or raster use columns and labels (row names) plus flat row-major numeric values. "
+            "For table use columns and lines of tab-separated cells. For code/diff, markdown, text, svg, client, shader use text "
+            "(SVG document for svg/client/shader). Client templates can use {{x}}, {{y}} (0-100), {{clicks}} and animated SVG. "
+            "Shader adds a pointer-following glow. Image uses inline PNG data URL in text. Link uses https href. "
+            "Input/select/tabs require id, select/tabs use options. Button sets target to value. Show {{id}} in text "
+            "or use when='id=value' to toggle sections. Controls are local only. "
             "Action buttons preview a prompt the user may put in their draft. Nothing runs "
             "automatically. Use plain text. Limit 64 KiB."
         ),
@@ -69,9 +76,24 @@ TOOLS = [
                 "id": dict(string(48), pattern="^[a-zA-Z0-9_-]+$"),
                 "title": string(100),
                 "note": string(2000),
+                "widgets": objects(64, {
+                    "kind": {"type": "string", "enum": ["box","text","markdown","link","code","diff",
+                        "button","input","select","tabs","raster","heatmap","svg","image","client","shader","table"]},
+                    "id": dict(string(48), pattern="^[A-Za-z0-9_-]+$"),
+                    "parent": string(48), "label": string(120), "text": string(48000),
+                    "layout": {"type":"string","enum":["row","column"]},
+                    "color": dict(string(7), pattern="^#[0-9a-fA-F]{6}$"),
+                    "style": {"type":"string","enum":["heading","muted","bold","italic","mono"]},
+                    "href": dict(string(2048), pattern="^https://[^\\s]+$"),
+                    "when": string(180), "target": string(48), "value": string(120),
+                    "options": {"type":"array","items":string(120),"maxItems":64},
+                    "columns": {"type":"array","items":string(80),"maxItems":128},
+                    "labels": {"type":"array","items":string(80),"maxItems":128},
+                    "values": {"type":"array","items":{"type":"number","minimum":-1e15,"maximum":1e15},"maxItems":4096},
+                }, ["kind"]),
                 "charts": objects(4, {
                     "title": string(100), "unit": string(24),
-                    "kind": {"type": "string", "enum": ["line", "area", "bar", "point", "sankey", "gantt"]},
+                    "kind": {"type": "string", "enum": ["line", "area", "bar", "point", "heatmap", "table", "sankey", "gantt"]},
                     "labels": {"type": "array", "items": string(64), "uniqueItems": True,
                                "minItems": 1, "maxItems": 128},
                     "series": dict(objects(6, {
@@ -311,6 +333,40 @@ def check_mod(obj, schema):
             and ("pattern" not in schema or re.fullmatch(schema["pattern"], obj)))
 
 
+def valid_widgets(widgets):
+    ids, boxes = set(), set()
+    for w in widgets:
+        kind, key = w["kind"], w.get("id")
+        if ("parent" in w and w["parent"] not in boxes) or (key and key in ids):
+            return False
+        if key:
+            ids.add(key)
+        if kind in ("box", "input", "select", "tabs") and not key:
+            return False
+        if kind == "box":
+            boxes.add(key)
+        elif kind in ("raster", "heatmap"):
+            size = len(w.get("columns", [])) * len(w.get("labels", []))
+            if not size or len(w.get("values", [])) != size:
+                return False
+        elif kind in ("select", "tabs"):
+            if not w.get("options") or ("value" in w and w["value"] not in w["options"]):
+                return False
+        elif kind == "button":
+            if not all(w.get(k) for k in ("label","target","value")):
+                return False
+        elif kind == "link":
+            if not w.get("href"):
+                return False
+        elif kind != "input" and not w.get("text"):
+            return False
+        if kind == "image" and not w["text"].startswith("data:image/png;base64,"):
+            return False
+        if kind == "table" and (not w.get("columns") or "values" in w):
+            return False
+    return True
+
+
 def valid_diagram(chart):
     if "labels" in chart or "series" in chart:
         return False
@@ -356,8 +412,10 @@ def call(name, args):
     if name == "show_mod":
         if len(json.dumps(args, ensure_ascii=False).encode("utf-8")) > 65536 or not check_mod(args, MOD_SCHEMA):
             return "Invalid panel. Check show_mod field types, chart values and size limits.", True
-        if not any(args.get(k) for k in ("rows", "note", "charts", "media", "files")):
-            return "Provide at least one row, note, chart, media item or file.", True
+        if not any(args.get(k) for k in ("rows", "note", "charts", "media", "files", "widgets")):
+            return "Provide a widget, row, note, chart, media item or file.", True
+        if not valid_widgets(args.get("widgets", [])):
+            return "Invalid widget. Check IDs, parents, control options and matrix dimensions.", True
         for chart in args.get("charts", []):
             if chart["kind"] in ("sankey", "gantt"):
                 if not valid_diagram(chart):

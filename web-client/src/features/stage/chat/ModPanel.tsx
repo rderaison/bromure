@@ -1,13 +1,44 @@
 import {ModDiagram} from './ModDiagram';
 import {ModChart} from './ModChart';
 import {Spinner} from '../../../ui/kit';
-import {electron,saveFile} from '../../../platform';
+import {electron,saveFile,openExternal} from '../../../platform';
 import {externalMod,modHash,shortcut} from '../../../app/modLink';
-import {parseMod} from './mods';
+import {parseMod,heatmapTitle,matrix,type Plot} from './mods';
 import {ModReader,ModDownload,ModPreview} from './ModAssets';
-import {createContext, useContext, useMemo, useState, useEffect} from 'react';
+import {mountWidgets} from "../../../../../Sources/AgentCoding/Resources/vega/widget-kit.js";
+import {useRef,createContext, useContext, useMemo, useState, useEffect} from 'react';
 import {latestMods, type AgentMod} from './mods';
 import type {TranscriptItem} from '../transcript/types';
+
+function Widgets({widgets}: {widgets: NonNullable<AgentMod['widgets']>}) {
+  const ref=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    const root=ref.current!;
+    const theme=matchMedia('(prefers-color-scheme: dark)');
+    const draw=()=>mountWidgets(root,widgets,getComputedStyle(root).colorScheme==='dark'
+      || (getComputedStyle(root).colorScheme!=='light' && theme.matches),
+      url=>{ if(window.confirm('Open external link?\n'+url)) openExternal(url); });
+    draw();
+    const watch=new MutationObserver(draw);
+    watch.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-theme','style']});
+    theme.addEventListener('change',draw);
+    return ()=>{watch.disconnect();theme.removeEventListener('change',draw)};
+  },[widgets]);
+  return <div ref={ref} style={{gridColumn:'1 / -1', minWidth:0}}/>;
+}
+
+function PlotViews({plot,preferHeatmap}:{plot:Plot;preferHeatmap:boolean}) {
+  const [selected,setSelected]=useState<'chart'|'table'|'heatmap'>();
+  const view=selected??(plot.kind==='table'?'table':plot.kind==='heatmap'||preferHeatmap?'heatmap':'chart');
+  const grid=useMemo(()=>view==='chart'?null:[matrix(plot,view)],[plot,view]);
+  return <div style={{minWidth:0}}>
+    <div className="mod-controls">{(['heatmap','table','chart'] as const).map((v,i)=>
+      <button key={v} className="btn small" aria-pressed={view===v} onClick={()=>setSelected(v)}
+        style={view===v?{fontWeight:650,background:'rgba(90,145,230,.2)'}:{}}>{['Heat map','Table','Chart'][i]}</button>)}</div>
+    {grid ? <><strong>{plot.title}{plot.unit?' · '+plot.unit:''}</strong><Widgets widgets={grid}/></>
+      : <ModChart plot={plot.kind==='heatmap'||plot.kind==='table'?{...plot,kind:'bar'}:plot} dashboard/>}
+  </div>;
+}
 
 export const ModSession = createContext('');
 export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolean}) {
@@ -16,6 +47,8 @@ export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolea
   const [detailsOpen,setDetailsOpen] = useState(false);
   const [prompt, setPrompt] = useState('');
   const charts = !!mod.charts?.length;
+  const preferHeatmap = !!(mod.charts?.length===1 && 'series' in mod.charts[0] && !mod.widgets?.length
+    && (heatmapTitle(mod.charts[0].title)||mod.media?.some(item=>heatmapTitle(item.title))));
   const details = !!(mod.rows.length || mod.media?.length || mod.files?.length);
   return <section className={'ac-mod mod-surface'+(charts && details?' split-mod':'')}>
     <header><strong title={mod.title}>{mod.title}</strong>
@@ -28,16 +61,19 @@ export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolea
         setPrompt('');
       }}>Add to draft</button>}</div>}
     {mod.note && <p className={detailsOpen?'mod-note visible':'mod-note'}>{mod.note}</p>}
+    {!!mod.widgets?.length && <Widgets key={mod.id} widgets={mod.widgets}/>}
     {charts && <div className="mod-plots">
     {mod.charts?.map((plot,i)=>plot.kind==='gantt'||plot.kind==='sankey'
-      ? <ModDiagram key={i} plot={plot}/> : <ModChart key={i} plot={plot} dashboard/>)}
+      ? <ModDiagram key={i} plot={plot}/> : <PlotViews key={mod.id+i} plot={plot} preferHeatmap={preferHeatmap}/>)}
     </div>}
     {details && <div className="mod-details">
     {mod.rows.length > 4 && <input placeholder="Filter rows" value={filter} onChange={e => setFilter(e.target.value)} />}
     {mod.rows.map((r,i) => (r.label+' '+r.value).toLowerCase().includes(filter.toLowerCase()) &&
       <div className="mod-metric" key={i}><div className="ac-mod-row"><span>{r.label}</span><span data-tone={r.tone}>{r.value}</span></div>
       {r.percent != null && <progress value={r.percent} max={100} aria-label={r.label}/>}</div>)}
-    {mod.media?.map((item,i)=><ModPreview key={i+item.path} item={item}/>)}
+    {mod.media?.map((item,i)=>preferHeatmap && heatmapTitle(item.title)
+      ? <details key={i+item.path}><summary>Original image</summary><ModPreview item={item}/></details>
+      : <ModPreview key={i+item.path} item={item}/>)}
     {mod.files?.map((item,i)=><ModDownload key={i+item.path} item={item}/>)}
     </div>}
   </section>;
@@ -122,7 +158,7 @@ export function ModDashboard({id,items,loading,working,earlier,chatToggle}: {
         if (r?.error || r?.size>65536 || r?.eof===false || r?.eof===0 || typeof r?.data!=='string') throw Error();
         const text = new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(r.data),c=>c.charCodeAt(0)));
         const next = parseMod('show_mod',text);
-        if (!next || next.id!==id || next.media?.length || next.files?.length) throw Error();
+        if (!next || next.id!==id || next.media?.length || next.files?.length || next.widgets?.some(w=>["link","button","input","select","tabs"].includes(w.kind))) throw Error();
         setFeed(next); setIssue(''); setSetup(false);
         setStatus('Read '+new Date().toLocaleTimeString());
       } catch {
@@ -137,7 +173,11 @@ export function ModDashboard({id,items,loading,working,earlier,chatToggle}: {
     void tick();
     return ()=>{cancelled=true; window.clearTimeout(timer);};
   },[reader,path,id,seconds,available]);
-  const active = published && feed ? {...published, charts:feed.charts, rows:feed.rows, note:feed.note} : published;
+  const widgets = published?.widgets?.length ? published.widgets.map((widget, i)=>{
+    const next=widget.id ? feed?.widgets?.find(w=>w.id===widget.id) : feed?.widgets?.[i];
+    return next && next.kind===widget.kind ? {...widget, text:next.text, values:next.values, labels:next.labels, columns:next.columns} : widget;
+  }) : feed?.widgets;
+  const active = published && feed ? {...published, widgets, charts:feed.charts, rows:feed.rows, note:feed.note} : published;
   return <div className="mod-dashboard">
     <div className="mod-controls">
       <ModLinks id={id}/>

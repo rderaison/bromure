@@ -42,6 +42,7 @@ struct DashboardContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: embedded ? 12 : 20) {
             if !compact { heading }
+            if !mod.widgets.isEmpty { ModWidgets(widgets: mod.widgets) }
             if width >= 900 && hasRail && !mod.charts.isEmpty {
                 HStack(alignment: .top, spacing: 20) {
                     plots(height: height)
@@ -86,7 +87,7 @@ struct DashboardContent: View {
         if !mod.charts.isEmpty {
             VStack(spacing: 18) {
                 ForEach(mod.charts.indices, id: \.self) { i in
-                    ModPlot(dashboard: true, plot: mod.charts[i],
+                    ModPlot(dashboard: true, plot: mod.charts[i], preferHeatmap: mod.preferHeatmap,
                             plotHeight: plotHeight(height))
                         .environment(\.compactDashboard, compact || embedded)
                 }
@@ -112,7 +113,7 @@ struct DashboardContent: View {
                 }
                 ForEach(mod.media.indices, id: \.self) { i in
                     let item = mod.media[i]
-                    DisplayCard(request: .media(path: item.path, title: item.title, caption: item.caption))
+                    ModMediaCard(item: item, preferHeatmap: mod.preferHeatmap)
                         .id(item.path)
                 }
                 ForEach(mod.files.indices, id: \.self) { i in

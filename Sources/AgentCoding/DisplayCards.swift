@@ -1123,6 +1123,8 @@ extension EnvironmentValues {
 struct ModPlot: View {
     var dashboard = false
     let plot: AgentMod.Plot
+    var preferHeatmap = false
+    @State private var mode: String?
     var plotHeight: CGFloat = 150
     @State private var selected: String?
 
@@ -1136,7 +1138,7 @@ struct ModPlot: View {
         let y = PlottableValue.value("Value", line.values[i])
         let series = PlottableValue.value("Series", line.name)
         switch plot.kind {
-        case .sankey, .gantt, .bar:
+        case .sankey, .gantt, .bar, .table, .heatmap:
             BarMark(x: x, y: y).position(by: series).foregroundStyle(by: series)
         case .area, .line:
             if plot.kind == .area {
@@ -1187,7 +1189,22 @@ struct ModPlot: View {
         if plot.kind == .gantt || plot.kind == .sankey {
             ModDiagram(plot: plot, preferredHeight: plotHeight, dashboard: dashboard)
         } else {
-            cartesian
+            let initial = plot.kind == .table ? "table" : plot.kind == .heatmap || preferHeatmap ? "heatmap" : "chart"
+            let view = mode ?? initial
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("View", selection: Binding(get: { view }, set: { mode = $0 })) {
+                    Text("Heat map").tag("heatmap")
+                    Text("Table").tag("table")
+                    Text("Chart").tag("chart")
+                }.pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(maxWidth: 280)
+                if view == "chart" {
+                    cartesian
+                } else {
+                    Text(verbatim: plot.title + (plot.unit.map { " · " + $0 } ?? ""))
+                        .font(.headline).fixedSize(horizontal: false, vertical: true)
+                    ModWidgets(widgets: [plot.matrix(heat: view == "heatmap")])
+                }
+            }
         }
     }
 
@@ -1277,6 +1294,17 @@ struct ModActions: View {
     }
 }
 
+struct ModMediaCard: View {
+    let item: AgentMod.Media
+    let preferHeatmap: Bool
+    var body: some View {
+        let image = DisplayCard(request: .media(path: item.path, title: item.title, caption: item.caption))
+        if preferHeatmap && AgentMod.heatmapTitle(item.title ?? "") {
+            DisclosureGroup("Original image") { image }
+        } else { image }
+    }
+}
+
 struct ModPanel: View {
     let mod: AgentMod
     var plotHeight: CGFloat = 150
@@ -1315,12 +1343,13 @@ struct ModPanel: View {
             }
             ModActions(mod: mod)
             if let note = mod.note { Text(verbatim: note).textSelection(.enabled) }
+            if !mod.widgets.isEmpty { ModWidgets(widgets: mod.widgets) }
             ForEach(mod.charts.indices, id: \.self) { i in
-                ModPlot(plot: mod.charts[i], plotHeight: plotHeight)
+                ModPlot(plot: mod.charts[i], preferHeatmap: mod.preferHeatmap, plotHeight: plotHeight)
             }
             ForEach(mod.media.indices, id: \.self) { i in
                 let item = mod.media[i]
-                DisplayCard(request: .media(path: item.path, title: item.title, caption: item.caption))
+                ModMediaCard(item: item, preferHeatmap: mod.preferHeatmap)
                     .id(item.path)
             }
             ForEach(mod.files.indices, id: \.self) { i in
@@ -1386,7 +1415,7 @@ struct ModShelf: View {
                 }
                 Spacer(minLength: 0)
                 Button("Draft mod request") {
-                    draft("Recreate the last Claude terminal plugin’s dashboard as a native Bromure mod here. Find mcp__display__show_mod with ToolSearch and call it. For unsupported charts, include a rendered PNG via media. Keep the original plugin unchanged and report any missing data.")
+                    draft("Recreate the last Claude terminal plugin’s dashboard as a native Bromure mod here. Find mcp__display__show_mod with ToolSearch and call it. Use widgets for heatmaps, interactive controls and custom graphics. Keep the original plugin unchanged and report any missing data.")
                     dismissedPlugin = plugin
                 }.buttonStyle(.bordered).controlSize(.small)
                 Button { dismissedPlugin = plugin } label: { Image(systemName: "xmark") }
@@ -1653,4 +1682,124 @@ private struct ModDiagram: View {
             }
         }
     }
+}
+
+// Dashboard widgets are data. Only the packaged renderer runs in this
+// ephemeral web view. It has no guest, network or agent bridge.
+struct ModWidgets: View {
+    let widgets: [AgentMod.Widget]
+    @Environment(\.colorScheme) var scheme
+    @State private var height: CGFloat = 120
+    @State private var target: URL?
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        WidgetSurface(widgets: widgets, dark: scheme == .dark, height: $height, target: $target)
+            .frame(height: height)
+            .alert("Open external link?", isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
+                   presenting: target) { url in
+                Button("Open") { openURL(url) }
+                Button("Cancel", role: .cancel) {}
+            } message: { url in Text(verbatim: url.absoluteString) }
+    }
+}
+
+#if os(macOS)
+private typealias WidgetRepresentable = NSViewRepresentable
+#else
+private typealias WidgetRepresentable = UIViewRepresentable
+#endif
+
+private struct WidgetSurface: WidgetRepresentable {
+    let widgets: [AgentMod.Widget]
+    let dark: Bool
+    @Binding var height: CGFloat
+    @Binding var target: URL?
+
+    final class Bridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var owner: WidgetSurface
+        var loaded = false
+        init(_ owner: WidgetSurface) { self.owner = owner }
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(action.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
+        }
+        func userContentController(_ controller: WKUserContentController, didReceive msg: WKScriptMessage) {
+            guard msg.frameInfo.isMainFrame else { return }
+            if let n = msg.body as? NSNumber {
+                owner.height = min(12000, max(40, CGFloat(truncating: n) + 2))
+            } else if let href = msg.body as? String, let url = URL(string: href),
+                      url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+                      owner.widgets.contains(where: { $0.kind == "link" && $0.href == href }) {
+                owner.target = url
+            }
+        }
+    }
+    func makeCoordinator() -> Bridge { Bridge(self) }
+
+    private static let script: String? = {
+        guard let path = acResourceBundle.url(forResource: "widget-kit", withExtension: "js", subdirectory: "vega"),
+              let js = try? String(contentsOf: path, encoding: .utf8) else { return nil }
+        return js.replacingOccurrences(of: "export function mountWidgets", with: "function mountWidgets")
+    }()
+
+    private func make(_ context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let controller = config.userContentController
+        controller.add(context.coordinator, name: "panel")
+        if let script = Self.script {
+            controller.addUserScript(WKUserScript(source: script + """
+
+            const root = document.getElementById('widgets');
+            const notify = x => window.webkit.messageHandlers.panel.postMessage(x);
+            const read = s => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s), c => c.charCodeAt(0))));
+            window.updatePanel = (s, dark) => mountWidgets(root, read(s), dark, notify);
+            updatePanel(root.dataset.spec, root.dataset.dark === 'true');
+            new ResizeObserver(() => notify(Math.ceil(root.getBoundingClientRect().height))).observe(root);
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
+        #if os(macOS)
+        let web = ChartWebView(frame: .zero, configuration: config)
+        web.underPageBackgroundColor = .clear
+        #else
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.backgroundColor = .clear
+        #endif
+        web.navigationDelegate = context.coordinator
+        return web
+    }
+
+    private func update(_ web: WKWebView, _ context: Context) {
+        let bridge = context.coordinator
+        if bridge.loaded && bridge.owner.widgets == widgets && bridge.owner.dark == dark { return }
+        bridge.owner = self
+        guard let encoded = try? JSONEncoder().encode(widgets).base64EncodedString() else { return }
+        if bridge.loaded && !web.isLoading {
+            web.evaluateJavaScript("window.updatePanel('\(encoded)', \(dark))")
+            return
+        }
+        bridge.loaded = true
+        web.loadHTMLString("""
+        <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+        <body style="margin:0"><div id="widgets" data-spec="\(encoded)" data-dark="\(dark)">Widget renderer unavailable</div></body>
+        """, baseURL: nil)
+    }
+
+    #if os(macOS)
+    func makeNSView(context: Context) -> WKWebView { make(context) }
+    func updateNSView(_ web: WKWebView, context: Context) { update(web, context) }
+    static func dismantleNSView(_ web: WKWebView, coordinator: Bridge) {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "panel")
+    }
+    #else
+    func makeUIView(context: Context) -> WKWebView { make(context) }
+    func updateUIView(_ web: WKWebView, context: Context) { update(web, context) }
+    static func dismantleUIView(_ web: WKWebView, coordinator: Bridge) {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "panel")
+    }
+    #endif
 }

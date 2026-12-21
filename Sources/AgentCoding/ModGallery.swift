@@ -10,7 +10,7 @@ private struct ModGallery: View {
     @State private var kind = "line"
     @State private var run = 0
     @State private var prompt = ""
-    private let kinds = ["line", "bar", "area", "point"]
+    private let kinds = ["line", "bar", "area", "point", "widgets"]
 
     static func open() {
         let window = NSWindow(contentViewController: NSHostingController(rootView: ModGallery()))
@@ -23,6 +23,24 @@ private struct ModGallery: View {
     }
 
     private var panel: AgentMod? {
+        if kind == "widgets" {
+            let demo = #"""
+            {"id":"fleet-demo","title":"Incident explorer · Sample data","widgets":[
+                {"kind":"tabs","id":"view","options":["Severity","History","Details"]},
+                {"kind":"heatmap","when":"view=Severity","label":"Incidents by OS version","color":"#DF673A",
+                 "columns":["Low","Medium","High","Critical"],"labels":["Ubuntu 22.04","Ubuntu 24.04","macOS 15.2","macOS 15.3"],
+                 "values":[6,9,2,0,4,3,1,0,2,8,11,3,0,3,2,1]},
+                {"kind":"markdown","when":"view=Severity","text":"**Tip** · Select a cell for the exact count."},
+                {"kind":"raster","when":"view=History","label":"Daily volume","columns":["M","T","W","T","F","S","S"],
+                 "labels":["A","B","C"],"values":[4,6,2,5,6,3,1,1,2,5,8,0,1,5,5,1,2,1,3,2,6]},
+                {"kind":"box","id":"filters","layout":"row","when":"view=Details"},
+                {"kind":"input","parent":"filters","id":"owner","label":"Team","value":"Platform"},
+                {"kind":"select","parent":"filters","id":"severity","label":"Severity","options":["Critical","High"]},
+                {"kind":"text","when":"view=Details","text":"{{owner}} · {{severity}}","style":"heading"},
+                {"kind":"diff","when":"view=Details","text":"- 5 open\n+ 3 open"}]}
+            """#
+            return AgentMod.parse("show_mod", demo)
+        }
         let labels = (0..<9).map { "#\(112 + $0 + run)" }
         let mac = [61, 48, 52, 58, 43, 47, 36, 34, 28, 32, 26, 30, 25, 29, 27, 24]
         let linux = [36, 33, 38, 32, 30, 33, 27, 24, 19, 21, 18, 19, 21, 18, 20, 16]

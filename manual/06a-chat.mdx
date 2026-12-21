@@ -180,6 +180,55 @@ loaded history. Load older messages if necessary.
 Actions preview a prompt you can add to your draft, edit and send yourself.
 In read-only views you can copy the prompt. The transcript preserves the version the agent published.
 
+### Heat maps and tables
+
+For any line, bar, point or area chart, select **Heat map** or **Table** to see its values in a grid. Select **Chart** to switch back. Each label becomes a row and each series becomes a column. A cell keeps the exact published number. Select it to see the row name, column name and value together.
+
+When an older panel pairs one numeric chart with an image titled “Heat map”, Bromure opens the chart as a heat map and keeps the PNG under **Original image**. The numbers come from the chart. An image alone has no underlying values.
+
+New dashboards can request this directly in the `charts` array with `kind` set to `heatmap` or `table`. For example, use the following panel for two OS versions and two severity levels.
+
+```json
+{"id":"severity","title":"Sample incidents","charts":[{"kind":"heatmap","title":"Open incidents","labels":["OS 1.0","OS 1.1"],"series":[{"name":"Medium","values":[4,3]},{"name":"High","values":[2,0]}]}]}
+```
+
+### Interactive widgets
+
+In **Workspaces → Mod Gallery…**, select **Widgets** for a sample incident heat map with selectable cells, a history grid and editable filters. Ask Claude to use the built-in display tool. A Claude terminal plugin lives in Claude’s terminal. If a previous session wrote one, **Draft mod request** prepares a request to recreate the dashboard in the chat. Review the draft and send it to publish.
+
+Try asking for “A Bromure mod showing incident counts per OS minor version and severity. Include a heat map and an explanation on separate tabs. Mark missing data explicitly.”
+
+```json
+{
+  "id": "incidents",
+  "title": "Incidents by OS · Sample",
+  "widgets": [
+    {"kind":"tabs","id":"view","options":["Severity","Details"]},
+    {"kind":"heatmap","id":"counts","when":"view=Severity","label":"Incident count",
+     "columns":["Low","Medium","High"],"labels":["Ubuntu 24.04","macOS 15.2"],
+     "values":[2,1,0,3,1,2],"color":"#187F83"},
+    {"kind":"markdown","when":"view=Details","text":"**Sample only** — six counts arranged by row."}
+  ]
+}
+```
+
+Each panel can have up to 64 widgets within the 64 KiB panel limit. Give each named widget a distinct ID. Set a widget’s `parent` to an earlier box ID to nest it.
+
+| Widget | How to use it |
+| --- | --- |
+| `box` | Give it an `id` and set `layout` to `row` or `column`. Rows wrap in narrow windows. |
+| `text`, `markdown` | Supply `text`. Use heading, bold, italic, muted or mono styles. Markdown supports headings, lists, emphasis and code. |
+| `code`, `diff` | Supply literal code or a unified diff as `text`. Added and removed lines get different colors. |
+| `link` | Give an HTTPS `href` and optional label. The user confirms before opening the URL. |
+| `input`, `select`, `tabs` | Provide `id`, optional `label` and initial `value`. Supply `options` for select and tabs. |
+| `button` | Provide `label`, `target` and `value` to change a local field. Use the panel’s separate actions for chat drafts. |
+| `table` | Provide `columns` and one line of tab-separated cells per row in `text`. |
+| `raster`, `heatmap` | Provide `columns`, row `labels` and numeric `values` in row order. Up to 4,096 cells. A heat map with an ID exposes the selected count. |
+| `svg`, `image` | Supply a self-contained SVG document or a PNG data URL in `text`. For larger files use the media field. |
+| `client`, `shader` | Supply SVG as `text`. Use `{{x}}`, `{{y}}` for pointer coordinates from 0 to 100 and `{{clicks}}` for click count. SVG animation works inside the image. Shader adds a pointer-following glow that changes color on click. |
+
+Use `{{fieldId}}` in text or Markdown to show the local value and `when` with `fieldId=value` to show a section conditionally. Input stays in the view. Do not put secrets into a dashboard. Controls reset when the view is closed. Bromure draws these widgets from data, without executing Claude plugin modules, arbitrary JavaScript or custom shader source.
+
 ### Dashboard windows and shortcuts
 
 On Mac, Windows, Linux and the web, pin a Mod and choose **Expand** or
@@ -207,7 +256,9 @@ before sending. You can also use an existing program in the workspace.
 Have the program write a complete `show_mod` JSON object like the example
 below, with the original ID, to a temporary file and atomically rename it
 to the displayed path. Include a measurement time in the note. Keep it
-under 64 KiB. The dashboard reads rows, charts and the note from that file.
+under 64 KiB. The dashboard reads rows, charts, read-only widgets and the note from that file.
+Reuse the widget IDs and kinds from the published panel. The feed can replace
+values and labels while the original controls stay in place. Leave controls and links out of the feed.
 The title, media, downloads and actions stay as published. Invalid updates
 leave the last valid data visible. The read time only indicates when the
 file was read. Closing the dashboard or turning off refresh stops reads.

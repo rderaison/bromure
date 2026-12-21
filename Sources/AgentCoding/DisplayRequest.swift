@@ -526,7 +526,7 @@ struct AgentMod: Decodable, Equatable, Identifiable {
     let id: String
     let title: String
     struct Plot: Decodable, Equatable {
-        enum Kind: String, Decodable { case line, area, bar, point, sankey, gantt }
+        enum Kind: String, Decodable { case line, area, bar, point, heatmap, table, sankey, gantt }
         struct Series: Decodable, Equatable {
             let name: String
             let values: [Double]
@@ -536,6 +536,14 @@ struct AgentMod: Decodable, Equatable, Identifiable {
         let unit: String?
         let labels: [String]
         let series: [Series]
+
+        // Each series is a column. Reorder by label, retaining exact numbers.
+        func matrix(heat: Bool) -> Widget {
+            Widget(kind: heat ? "heatmap" : "table", id: nil, parent: nil, label: nil, layout: nil,
+                   color: nil, style: nil, href: nil, when: nil, target: nil, value: nil, text: nil,
+                   options: nil, columns: series.map(\.name), labels: labels,
+                   values: labels.indices.flatMap { i in series.map { $0.values[i] } })
+        }
 
         struct Link: Decodable, Equatable {
             let source, target: String
@@ -636,22 +644,92 @@ struct AgentMod: Decodable, Equatable, Identifiable {
     let note: String?
     let rows: [Row]
     let charts: [Plot]
+    struct Widget: Codable, Equatable {
+        let kind: String
+        let id, parent, label, layout, color, style, href, when, target, value: String?
+        var text: String?
+        let options: [String]?
+        var columns, labels: [String]?
+        var values: [Double]?
+
+        static func valid(_ widgets: [Self]) -> Bool {
+            guard widgets.count <= 64 else { return false }
+            var ids = Set<String>(), boxes = Set<String>()
+            for w in widgets {
+                if let parent = w.parent, !boxes.contains(parent) { return false }
+                if let key = w.id, !ids.insert(key).inserted || !AgentMod.valid(key, 48) { return false }
+                switch w.kind {
+                case "box":
+                    guard let id = w.id else { return false }
+                    boxes.insert(id)
+                case "input": guard w.id != nil else { return false }
+                case "select", "tabs":
+                    guard w.id != nil, let options = w.options, (1...64).contains(options.count),
+                          w.value.map(options.contains) ?? true else { return false }
+                case "button":
+                    guard w.label != nil, w.target != nil, w.value != nil else { return false }
+                case "link":
+                    guard let href = w.href, href.hasPrefix("https://"), URL(string: href)?.host != nil else { return false }
+                case "raster", "heatmap":
+                    guard let rows = w.labels, let cols = w.columns, let data = w.values,
+                          (1...128).contains(rows.count), (1...128).contains(cols.count),
+                          data.count == rows.count * cols.count, data.count <= 4096,
+                          data.allSatisfy({ abs($0) <= 1e15 }) else { return false }
+                case "image": guard w.text?.hasPrefix("data:image/png;base64,") == true else { return false }
+                case "table": guard w.columns?.isEmpty == false, w.values == nil, w.text != nil else { return false }
+                case "text", "markdown", "code", "diff", "svg", "client", "shader":
+                    guard let text = w.text, AgentMod.valid(text, 48000) else { return false }
+                default: return false
+                }
+            }
+            return true
+        }
+    }
+    let widgets: [Widget]
+
+    // Older panels supplied a bitmap alongside a single plot. Use only the
+    // structured series for the grid. Never infer numbers from the picture.
+    var preferHeatmap: Bool {
+        guard charts.count == 1, !charts[0].series.isEmpty, widgets.isEmpty else { return false }
+        return Self.heatmapTitle(charts[0].title) || media.contains { Self.heatmapTitle($0.title ?? "") }
+    }
+
+    static func heatmapTitle(_ title: String) -> Bool {
+        title.range(of: #"\bheat[ -]?map\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
     let media: [Media]
     let files: [File]
     let actions: [Action]?
 
-    init(original: AgentMod, note: String?, rows: [Row], charts: [Plot]) {
+    init(original: AgentMod, note: String?, rows: [Row], charts: [Plot], widgets: [Widget] = []) {
         id = original.id
         title = original.title
         self.note = note
         self.rows = rows
         self.charts = charts
+        // A feed can update the data behind a named widget without
+        // replacing the published controls, layout or visibility rules.
+        if original.widgets.isEmpty {
+            self.widgets = widgets
+        } else {
+            self.widgets = original.widgets.enumerated().map { index, widget in
+                let next = widget.id.map { id in widgets.first { $0.id == id } }
+                    ?? (widgets.indices.contains(index) ? widgets[index] : nil)
+                guard let next, next.kind == widget.kind else { return widget }
+                var merged = widget
+                merged.text = next.text
+                merged.values = next.values
+                merged.labels = next.labels
+                merged.columns = next.columns
+                return merged
+            }
+        }
         media = original.media
         files = original.files
         actions = original.actions
     }
 
-    enum CodingKeys: CodingKey { case id, title, note, rows, charts, media, files, actions }
+    enum CodingKeys: CodingKey { case id, title, note, rows, charts, media, files, actions, widgets }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -659,6 +737,7 @@ struct AgentMod: Decodable, Equatable, Identifiable {
         title = try c.decode(String.self, forKey: .title)
         note = try c.decodeIfPresent(String.self, forKey: .note)
         rows = try c.decodeIfPresent([Row].self, forKey: .rows) ?? []
+        widgets = try c.decodeIfPresent([Widget].self, forKey: .widgets) ?? []
         charts = try c.decodeIfPresent([Plot].self, forKey: .charts) ?? []
         media = try c.decodeIfPresent([Media].self, forKey: .media) ?? []
         files = try c.decodeIfPresent([File].self, forKey: .files) ?? []
@@ -680,7 +759,8 @@ struct AgentMod: Decodable, Equatable, Identifiable {
               mod.id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
                   || (97...122).contains($0) || [45, 95].contains($0) }),
               valid(mod.title, 100), mod.rows.count <= 64,
-              mod.note != nil || !mod.rows.isEmpty || !mod.charts.isEmpty || !mod.media.isEmpty || !mod.files.isEmpty,
+              Widget.valid(mod.widgets),
+              !mod.widgets.isEmpty || mod.note != nil || !mod.rows.isEmpty || !mod.charts.isEmpty || !mod.media.isEmpty || !mod.files.isEmpty,
               mod.note.map({ valid($0, 2000) }) ?? true,
               mod.charts.count <= 4, mod.charts.allSatisfy(\.isValid),
               mod.media.count <= 4, mod.media.allSatisfy({ item in

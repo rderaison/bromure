@@ -114,6 +114,12 @@ struct DisplayCardTests {
             chart = dict(kind="line", title="Latency", labels=["A","B"], series=[dict(name="p95",values=[3,1.5])])
             def publish(**fields):
                 return not rpc("tools/call", dict(name="show_mod", arguments=dict(id="ci",title="CI",**fields))).get("isError")
+            grid = dict(kind="heatmap",columns=["Low","High"],labels=["Linux"],values=[1,3])
+            assert publish(widgets=[grid])
+            assert not publish(widgets=[dict(grid,values=[1])])
+            assert not publish(widgets=[dict(kind="link",href="file:///tmp/bad")])
+            assert publish(widgets=[dict(kind="box",id="group"),dict(kind="input",parent="group",id="owner")])
+            assert not publish(widgets=[dict(kind="input",id="owner",parent="missing")])
             assert publish(charts=[chart])
             assert not publish(charts=[dict(chart, labels=["a"])])
             assert not publish(charts=[dict(chart, labels=["a", "a"])])
@@ -192,5 +198,35 @@ struct DisplayCardTests {
         let codex = SessionDisk.codexMCPConfig(servers: [])
         #expect(codex.contains("[mcp_servers.display]"))
         #expect(ProfileStore.claudeAlwaysAllowed.contains("mcp__display"))
+    }
+}
+
+extension DisplayCardTests {
+    @Test func widgetFeedKeepsPublishedControls() throws {
+        let json = #"{"id":"os","title":"Demo","widgets":[{"kind":"tabs","id":"tab","options":["A","B"]},{"kind":"heatmap","id":"counts","when":"tab=A","columns":["Low"],"labels":["Linux"],"values":[2]}]}"#
+        let mod = try #require(AgentMod.parse("mcp__display__show_mod", json))
+        let feed = #"{"id":"os","title":"Data","widgets":[{"kind":"heatmap","id":"counts","columns":["Low"],"labels":["Linux"],"values":[7]}]}"#
+        let next = try #require(mod.updating(from: Data(feed.utf8)))
+        #expect(next.widgets.count == 2)
+        #expect(next.widgets.first?.kind == "tabs")
+        #expect(next.widgets.last?.values == [7])
+        #expect(next.widgets.last?.when == "tab=A")
+        #expect(mod.updating(from: Data(json.utf8)) == nil)
+        #expect(AgentMod.parse("show_mod", feed.replacingOccurrences(of: "[7]", with: "[]")) == nil)
+        #expect(AgentMod.parse("show_mod", feed.replacingOccurrences(of: "heatmap", with: "script")) == nil)
+    }
+}
+
+extension DisplayCardTests {
+    @Test func matrixOrdering() throws {
+        let json = #"{"title":"Incidents","id":"sample","charts":[{"kind":"bar","title":"Distribution","labels":["A","B","C"],"series":[{"name":"M","values":[1,3,5]},{"name":"H","values":[2,4,6]}]}],"media":[{"title":"Heat map: Severity","path":"/tmp/image.png"}]}"#
+        let mod = try #require(AgentMod.parse("show_mod", json))
+        #expect(mod.preferHeatmap)
+        let matrix = mod.charts[0].matrix(heat: true)
+        #expect(matrix.labels == ["A","B","C"])
+        #expect(matrix.columns == ["M","H"])
+        #expect(matrix.values == [1,2,3,4,5,6])
+        #expect(AgentMod.parse("show_mod", json.replacingOccurrences(of: "bar", with: "heatmap")) != nil)
+        #expect(AgentMod.parse("show_mod", json.replacingOccurrences(of: "Heat map", with: "Screenshot"))?.preferHeatmap == false)
     }
 }

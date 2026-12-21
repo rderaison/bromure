@@ -1,6 +1,6 @@
 import {parseTranscript} from '../transcript/parse';
 import {it,expect} from 'vitest';
-import {latestMods,parseMod} from './mods';
+import {latestMods,parseMod,matrix,heatmapTitle} from './mods';
 import type {TranscriptItem} from '../transcript/types';
 
 const panel = {id:'build',title:'CI',rows:[{label:'unit',value:'passing',percent:90}]};
@@ -55,4 +55,20 @@ it('checks Gantt dates, progress and dependencies',()=>{
   expect(schedule([task,next])).toBeTruthy();
   for(const tasks of [[task,task],[next],[{...task,dependsOn:['B']},next],[{...task,start:'2027-02-29'}],
     [{...task,progress:101}],[{...task,end:'2028-02-01'}]])expect(schedule(tasks)).toBeNull();
+});
+
+it('accepts widget-only panels and requires bounded, well-formed grids and controls',()=>{
+  const parse = (...widgets:unknown[])=>parseMod('display.show_mod', JSON.stringify({id:'lab',title:'Lab',widgets}));
+  const matrix={kind:'heatmap',columns:['Low','High'],labels:['Linux'],values:[2,1]};
+  expect(parse({kind:'box',id:'group'},{...matrix,parent:'group'})?.widgets).toHaveLength(2);
+  for(const w of [{...matrix,values:[2]}, {...matrix,parent:'absent'}, {kind:'script',text:'x'},
+     {kind:'link',href:'file:///tmp/foo'},{kind:'tabs',id:'tab',options:[]}]) expect(parse(w)).toBeNull();
+});
+
+it('uses every series as a column without guessing cells from the image',()=>{
+  const chart={title:'By OS',kind:'heatmap' as const,labels:['A','B'],series:[{name:'M',values:[1,2]},{name:'H',values:[3,4]}]};
+  expect(parseMod('show_mod',JSON.stringify({...panel,charts:[chart]}))).toBeTruthy();
+  expect(matrix(chart,'heatmap').values).toEqual([1,3,2,4]);
+  expect(heatmapTitle('Heat map: Severity')).toBe(true);
+  expect(heatmapTitle('Other image')).toBe(false);
 });

@@ -3307,14 +3307,22 @@ final class RemoteHostController {
         }.value
         guard case .success(let resp) = result else {
             if case .failure(let e) = result {
+                #if os(macOS)
                 SendTrace.write("POST \(path) failed after \(String(format: "%.1f", Date().timeIntervalSince(started)))s: "
                                 + SendTrace.clip(SendTrace.errorText(e)))
+                #else
+                FatClientLog.log("type: request failed after \(Date().timeIntervalSince(started))s (\((e as NSError).code))")
+                #endif
             }
             return .output(nil)
         }
         if resp.json["unreachable"] as? Bool == true {
+            #if os(macOS)
             SendTrace.write("POST \(path): the server couldn't type it (its own log says why) after "
                             + String(format: "%.1f", Date().timeIntervalSince(started)) + "s")
+            #else
+            FatClientLog.log("type: server could not reach the session")
+            #endif
         }
         guard resp.json["typeRoute"] as? Bool == true else {
             serverLacksTypeRoute = true

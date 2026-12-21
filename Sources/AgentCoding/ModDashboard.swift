@@ -23,7 +23,7 @@ struct ModLink {
     var path: String { "/tmp/bromure-mod-\(session.uuidString.lowercased())-\(id).json" }
     var setup: String {
         """
-        Set up auto-refresh for the existing “\(id)” dashboard. This is a simple file producer, no MCP calls or integration research needed. Create and run a small, bounded guest-side script that samples its real data every 5 seconds for 30 minutes. Write a complete show_mod JSON object with id "\(id)", a title, rows, charts and a timestamp in note, no actions/media/files. Atomically replace \(path) after each successful sample. Keep the JSON below 64 KiB. Do not change system settings or install packages. Tell me how to restart or stop it.
+        Set up auto-refresh for the existing “\(id)” dashboard. This is a simple file producer, no MCP calls or integration research needed. Create and run a small, bounded guest-side script that samples its real data every 5 seconds for 30 minutes. Write a complete show_mod JSON object with id "\(id)", a title, rows, charts or read-only widgets and a timestamp in note, no controls/links/actions/media/files. Reuse widget ids. Atomically replace \(path) after each successful sample. Keep the JSON below 64 KiB. Do not change system settings or install packages. Tell me how to restart or stop it.
         """
     }
 
@@ -45,8 +45,9 @@ extension AgentMod {
     func updating(from data: Data) -> AgentMod? {
         guard let text = String(data: data, encoding: .utf8),
               let update = Self.parse("show_mod", text), update.id == id,
-              update.media.isEmpty, update.files.isEmpty else { return nil }
-        return AgentMod(original: self, note: update.note, rows: update.rows, charts: update.charts)
+              update.media.isEmpty, update.files.isEmpty,
+              update.widgets.allSatisfy({ !["link","button","input","select","tabs"].contains($0.kind) }) else { return nil }
+        return AgentMod(original: self, note: update.note, rows: update.rows, charts: update.charts, widgets: update.widgets)
     }
 }
 
@@ -328,7 +329,7 @@ private struct ModDashboard: View {
             guard let data, published.updating(from: data) != nil else {
                 let first = problem == nil && lastRead == nil
                 if data != nil {
-                    problem = "This file needs a valid show_mod object with the ID “\(original.id)”. Use rows, charts or a note, without media or downloads."
+                    problem = "This file needs a valid show_mod object with the ID “\(original.id)”. Use rows, charts, read-only widgets or a note, without media or downloads."
                 } else {
                     problem = lastRead == nil
                         ? "No readable feed yet. You’re seeing the dashboard the agent published."

@@ -18,6 +18,7 @@ ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 COPY --from=tools --chown=node:node check-release-age.mjs /home/node/check-release-age.mjs
 RUN node /home/node/check-release-age.mjs --min-hours 12 package-lock.json \
  && npm ci --no-audit --no-fund
+COPY --from=widgets --chown=node:node widget-kit.js widget-kit.d.ts /home/node/Sources/AgentCoding/Resources/vega/
 COPY --chown=node:node . .
 RUN npm test && npm run build:web && find dist-web -name '*.map' -delete
 

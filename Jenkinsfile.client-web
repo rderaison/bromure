@@ -51,7 +51,7 @@ pipeline {
                         sha=$(git rev-parse --short=12 HEAD)
                         docker buildx build --platform linux/amd64 \
                             -f web-client/ci/web/Dockerfile \
-                            --build-context tools=tools \
+                            --build-context tools=tools --build-context widgets=Sources/AgentCoding/Resources/vega \
                             -t "$image:${TAG:-latest}" -t "$image:$sha" \
                             --push web-client
                     '''

@@ -2,7 +2,7 @@ import type { TranscriptItem } from '../transcript/types';
 
 export interface Plot {
   title: string;
-  kind: 'line' | 'bar' | 'point' | 'area';
+  kind: 'line' | 'bar' | 'point' | 'area' | 'heatmap' | 'table';
   unit?: string;
   labels: string[];
   series: {name:string; values:number[]}[];
@@ -20,6 +20,7 @@ export interface ModFile {path:string; note?:string}
 export interface AgentMod {
   note?: string;
   charts?: ModPlot[];
+  widgets?: Widget[];
   media?: ModMedia[];
   files?: ModFile[];
   id: string;
@@ -83,13 +84,47 @@ function validPlot(p: ModPlot) {
     return !!levels(inputs);
   }
   if ('links' in p || 'tasks' in p) return false;
-  return text(p.title,100) && optional(p.unit,24) && ['line','bar','point','area'].includes(p.kind)
+  return text(p.title,100) && optional(p.unit,24) && ['line','bar','point','area','heatmap','table'].includes(p.kind)
     && Array.isArray(p.labels) && p.labels.length > 0 && p.labels.length <= 128
     && p.labels.every(l=>text(l,64)) && new Set(p.labels).size === p.labels.length
     && Array.isArray(p.series) && p.series.length > 0 && p.series.length <= 6
     && new Set(p.series.map(s=>s.name)).size === p.series.length
     && p.series.every(s=>text(s.name,64) && Array.isArray(s.values) && s.values.length === p.labels.length
       && s.values.every(v=>Number.isFinite(v) && Math.abs(v) <= 1e15));
+}
+
+export type Widget = {kind:string;id?:string;parent?:string;label?:string;text?:string;href?:string;
+  value?:string;target?:string;options?:string[];labels?:string[];columns?:string[];values?:number[]};
+
+function validWidgets(ws:Widget[]) {
+  if(!Array.isArray(ws)||ws.length>64) return false;
+  const ids=new Set<string>(), boxes=new Set<string>();
+  const strings=(a:unknown,n:number)=>Array.isArray(a)&&a.length>0&&a.length<=128&&a.every(s=>text(s,n));
+  for(const w of ws) {
+    if(!w||!optional(w.id,48)||!optional(w.label,120)||!optional(w.text,48000)
+      ||(w.parent!==undefined&&!boxes.has(w.parent))||(w.id&&ids.has(w.id)))return false;
+    if(w.id)ids.add(w.id);
+    switch(w.kind) {
+      case 'box': if(!w.id)return false; boxes.add(w.id);break;
+      case 'input': if(!w.id)return false;break;
+      case 'select':case 'tabs':
+        if(!w.id||!strings(w.options,120)||w.options!.length>64||(w.value&&!w.options!.includes(w.value)))return false;
+        break;
+      case 'button':if(!w.label||!text(w.target,48)||!text(w.value,120))return false;break;
+      case 'link':if(!w.href?.startsWith('https://')||!new URL(w.href).host)return false;break;
+      case 'image':if(!w.text?.startsWith('data:image/png;base64,'))return false;break;
+      case 'heatmap':case 'raster':
+        if(!strings(w.columns,80)||!strings(w.labels,80)||!Array.isArray(w.values)
+          ||w.values.length!==w.columns!.length*w.labels!.length||w.values.length>4096
+          ||!w.values.every(v=>Number.isFinite(v)&&Math.abs(v)<=1e15))return false;
+        break;
+      case 'table':if(!strings(w.columns,80)||!w.text||w.values!==undefined)return false;break;
+      case 'code':case 'diff':case 'svg':case 'shader':case 'client':case 'markdown':case 'text':
+        if(!w.text)return false;break;
+      default:return false;
+    }
+  }
+  return true;
 }
 
 export function parseMod(name: string, detail: string): AgentMod | null {
@@ -100,11 +135,12 @@ export function parseMod(name: string, detail: string): AgentMod | null {
     if (m.rows === undefined) m.rows = [];
     if (typeof m.id !== 'string' || !/^[a-z0-9_-]{1,48}$/i.test(m.id) || !text(m.title, 100)
       || !Array.isArray(m.rows) || m.rows.length > 64 || !optional(m.note,2000)
+      || (m.widgets!==undefined&&!validWidgets(m.widgets))
       || !section(m.charts,validPlot)
       || !section(m.files,f=>path(f.path) && optional(f.note,500))
       || !section(m.media,f=>path(f.path) && /\.(png|jpe?g|gif|webp|heic|heif|bmp|tiff?|mp4|m4v|mov)$/i.test(f.path)
           && optional(f.title,100) && optional(f.caption,500))
-      || !(m.rows.length || m.note || m.charts?.length || m.media?.length || m.files?.length)) return null;
+      || !(m.widgets?.length || m.rows.length || m.note || m.charts?.length || m.media?.length || m.files?.length)) return null;
     for (const r of m.rows) {
       if (!text(r.label, 100) || !text(r.value, 500)
           || (r.percent != null && (!Number.isInteger(r.percent) || r.percent < 0 || r.percent > 100))
@@ -127,4 +163,13 @@ export function latestMods(items: TranscriptItem[]) {
     if (mod && !found.has(mod.id)) found.set(mod.id, mod);
   }
   return [...found.values()];
+}
+
+export function heatmapTitle(title?:string) {
+  return /\bheat[ -]?map\b/i.test(title??'');
+}
+
+export function matrix(plot:Plot,kind:'table'|'heatmap'):Widget {
+  return {kind,labels:plot.labels,columns:plot.series.map(s=>s.name),
+    values:plot.labels.flatMap((_,i)=>plot.series.map(s=>s.values[i]))};
 }
