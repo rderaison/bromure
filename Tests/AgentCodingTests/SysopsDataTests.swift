@@ -30,7 +30,8 @@ private final class DataConsole: URLProtocol, @unchecked Sendable {
             if !bytes.isEmpty { client?.urlProtocol(self, didLoad: bytes) }
             client?.urlProtocolDidFinishLoading(self)
         }
-        guard request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic",
+        let signedInBeforeGrant = request.value(forHTTPHeaderField: "Authorization") == "Bearer before-grant"
+        guard signedInBeforeGrant || request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic",
               let url = request.url, url.host == "data.invalid", url.port == 28460 else { send(Data(), 401); return }
         if url.lastPathComponent == Self.bigID {
             let end = SysopsExport.chunkSize
@@ -75,13 +76,18 @@ private final class DataConsole: URLProtocol, @unchecked Sendable {
             let params = rpc["params"] as! [String: Any]
             let args = params["arguments"] as! [String: Any]
             switch params["name"] as? String {
-            case "fleet_access": result = Self.content(["enabled": false, "groups": []])
+            case "fleet_access":
+                result = signedInBeforeGrant
+                    ? Self.content(["enabled": true, "groups": [["name": "lab", "hosts": 3, "operations": ["check"]]]])
+                    : Self.content(["enabled": false, "groups": []])
             case "data_sources":
-                result = Self.content(["sources": [["family": "logs", "open": true], ["family": "security", "open": false]]])
+                result = Self.content(["sources": [["family": "logs", "open": !signedInBeforeGrant], ["family": "security", "open": false]]])
             case "data_search": result = Self.content(["query": args, "next_cursor": "second", "more": true])
             case "data_get", "data_stats", "data_export": result = Self.content(["export_id": Self.id])
             case "data_export_status":
-                if args["export_id"] as? String == Self.bigID {
+                if args["export_id"] as? String == "exp-aaaaaaaaaaaaaaaa" {
+                    result = ["isError": true, "content": [["type": "text", "text": "not_open"]]]
+                } else if args["export_id"] as? String == Self.bigID {
                     var status = Self.status(Self.big, url: Self.origin + "/v1/agent-access/exports/" + Self.bigID)
                     status["export_id"] = Self.bigID
                     result = Self.content(status)
@@ -96,6 +102,38 @@ private final class DataConsole: URLProtocol, @unchecked Sendable {
 
 @MainActor
 struct SysopsDataTests {
+    @Test func exportToolsStayTogetherWhenGrantsChange() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DataConsole.self]
+        let link = SysopsLink(endpoint: try SysopsLink.endpoint(for: DataConsole.origin),
+                              state: MCPOAuthState(clientID: "test", authorizationEndpoint: "", tokenEndpoint: "", accessToken: "before-grant"),
+                              session: URLSession(configuration: config))
+        let id = UUID()
+        var writes = 0
+        link.guestFiles = { op in if op["op"] as? String == "write" { writes += 1 } }
+        try await link.loadTools()
+        #expect(link.dataFamilies.isEmpty)
+        SysopsLink.connections[id] = link
+        defer { SysopsLink.connections[id] = nil; link.disconnect() }
+        let server = KubeMCPServer(profileID: id, store: { nil }, engine: { nil })
+        // Claude caches this single tools/list, even when a grant opens later.
+        let list = await server.handle(line: #"{"id":1,"method":"tools/list"}"#, branch: nil) ?? ""
+        let rpc = try #require(JSONSerialization.jsonObject(with: Data(list.utf8)) as? [String: Any])
+        let result = try #require(rpc["result"] as? [String: Any])
+        let tools = try #require(result["tools"] as? [[String: Any]])
+        let names = tools.compactMap { $0["name"] as? String }.filter { $0.hasPrefix("data_export") }
+        #expect(names.sorted() == ["data_export", "data_export_download", "data_export_status"])
+        func download(_ exportID: String) async -> String {
+            let line = #"{"id":2,"method":"tools/call","params":{"name":"data_export_download","arguments":{"export_id":"\#(exportID)"}}}"#
+            return await server.handle(line: line, branch: nil) ?? ""
+        }
+        #expect(await download("exp-aaaaaaaaaaaaaaaa").contains("not_open"))
+        #expect(writes == 0)
+        // Same connection and same cached list, now an authorized export.
+        #expect(await download(DataConsole.id).contains("Downloads"))
+        #expect(writes > 0)
+    }
+
     @Test func dataOnlyVM() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [DataConsole.self]

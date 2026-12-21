@@ -321,7 +321,10 @@ final class SysopsLink {
                 return Self.fleetTools.contains(name) && name != "fleet_access"
             }
         }
-        if !dataFamilies.isEmpty && names.contains("data_export_status") && names.contains("data_export") {
+        // Claude caches tools/list. A Sysops admin can open data access after
+        // sign-in, so advertise the local companion with the export capability.
+        // Sysops still authorizes the status request and every download range.
+        if names.contains("data_export_status") && names.contains("data_export") {
             tools.append(SysopsExport.definition)
         }
     }
