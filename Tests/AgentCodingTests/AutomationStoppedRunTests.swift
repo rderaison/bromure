@@ -18,9 +18,10 @@ struct AutomationStoppedRunTests {
         var transcript = ""
         var age = 600
         var reads = 0
+        var probes: [String] = []
         func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String {
             if command.contains("tail -c \(ScheduledAutomationEngine.stopTailBytes)") {
-                reads += 1; return "AGE \(age)\n" + transcript
+                reads += 1; probes.append(command); return "AGE \(age)\n" + transcript
             }
             return ""
         }
@@ -51,17 +52,17 @@ struct AutomationStoppedRunTests {
         return user + "\n" + end + "\n"
     }
 
-    private func setup(_ host: Host) -> (ScheduledAutomationStore, ScheduledAutomationEngine, AutomationRunRecord, UUID) {
+    private func setup(_ host: Host, queuedAfter: TimeInterval = 0) -> (ScheduledAutomationStore, ScheduledAutomationEngine, AutomationRunRecord, UUID) {
         let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
             .appendingPathComponent("stopped-\(UUID().uuidString).json"))
         let pid = UUID()
         var a = ScheduledAutomation(profileID: pid, trigger: .githubCommit)
         a.tool = .codex
         store.upsert(a)
-        let started = Date().addingTimeInterval(-900)
+        let started = Date().addingTimeInterval(-900 - queuedAfter)
         let run = AutomationRunRecord(automationID: a.id, firedAt: started, outcome: .launched,
                                       detail: "Commit 5428937", branchSlug: "bromure-commits-261219-0924-hphu-commit-5428937",
-                                      itemKey: "commit:5428937", tool: .codex, queuedAt: started)
+                                      itemKey: "commit:5428937", tool: .codex, queuedAt: started.addingTimeInterval(queuedAfter))
         store.record(run)
         return (store, ScheduledAutomationEngine(store: store, delegate: host), run, pid)
     }
@@ -163,6 +164,36 @@ struct AutomationStoppedRunTests {
         #expect(String(decoding: probe.transcript, as: UTF8.self) == Self.codex(refused: true))
         #expect(ScheduledAutomationEngine.parseStopProbe("") == nil)
         #expect(ScheduledAutomationEngine.parseStopProbe("AGE 5\n") == nil)
+    }
+
+    /// Finding: "Codex stop checks miss non-Git runs queued over ten
+    /// minutes after firing". A workspace that booted across a Mac's sleep
+    /// queued the run 15 min after it fired; its rollout, begun just after,
+    /// was past the launch window counted from the fire, and its refusal
+    /// was never read. Both stop checks count from the queueing.
+    @Test("the finding: a run queued 15 min after it fired: both stop checks look for a rollout begun as it was queued")
+    func windowFromQueueing() async throws {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func floor(_ d: Date) -> String { iso.string(from: d.addingTimeInterval(-ScheduledAutomationEngine.codexRunSlack)) }
+        let host = Host(); host.transcript = Self.codex(refused: true)
+        let (store, engine, run, _) = setup(host, queuedAfter: 900)
+        #expect(run.launchedAt == run.queuedAt && run.launchedAt.timeIntervalSince(run.firedAt) == 900)
+        engine.checkStoppedRuns(now: Date())
+        await Self.settle { store.runs.first { $0.id == run.id }?.outcome == .failed }
+        let quiet = try #require(host.probes.first)
+        #expect(quiet.contains(floor(run.launchedAt)) && !quiet.contains(floor(run.firedAt)))
+        #expect(store.runs.first { $0.id == run.id }?.outcome == .failed)
+        // The done hook's check too.
+        let done = Host(); done.transcript = Self.codex(refused: true)
+        let (store2, engine2, run2, pid2) = setup(done, queuedAfter: 900)
+        engine2.agentFinished(profileID: pid2, worktreeBranch: "wt/" + run2.branchSlug!)
+        await Self.settle { store2.runs.first { $0.id == run2.id }?.outcome == .failed }
+        let hooked = try #require(done.probes.first)
+        #expect(hooked.contains(floor(run2.launchedAt)) && !hooked.contains(floor(run2.firedAt)))
+        // A run with no queueing on record counts from its fire.
+        var old = run; old.queuedAt = nil
+        #expect(old.launchedAt == old.firedAt)
     }
 
     /// The board's run sat hours behind newer Codex runs in the same home:

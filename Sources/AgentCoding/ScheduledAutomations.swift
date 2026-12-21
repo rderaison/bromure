@@ -428,6 +428,10 @@ struct AutomationRunRecord: Codable, Identifiable, Equatable, Sendable {
     /// When the run was queued in the guest, if later than `firedAt` (a
     /// clone or a boot came first): its tab's grace starts here.
     var queuedAt: Date?
+    /// When the run was handed to its workspace: queued there, else fired.
+    /// Its agent starts after this -- a boot that waited out a Mac's sleep
+    /// can queue it long after it fired.
+    var launchedAt: Date { queuedAt ?? firedAt }
     /// Failed only because the guest said it refused the run (its outbox,
     /// which any process there can write), not by anything the host saw.
     /// Nothing from the guest brings it back (`runForBranch`); its event
@@ -2762,7 +2766,7 @@ final class ScheduledAutomationEngine {
             // limit, a sign-in) is no finished run: Needs attention, its tab
             // left up to read. A declared done is the agent's own word.
             if !declared, let failure = await self.recordedFailure(profileID: profileID, branch: branch,
-                                                                   tool: tool, startedAt: run.firedAt,
+                                                                   tool: tool, startedAt: run.launchedAt,
                                                                    quietFor: 0) {
                 self.failStoppedRun(runID, automationID: automationID, failure, branch: branch)
                 return
@@ -2852,7 +2856,7 @@ final class ScheduledAutomationEngine {
             stopChecking.insert(run.id)
             let pid = run.runProfileID ?? automation.profileID
             let tool = run.tool ?? automation.tool
-            let runID = run.id, automationID = automation.id, branch = "wt/" + slug, started = run.firedAt
+            let runID = run.id, automationID = automation.id, branch = "wt/" + slug, started = run.launchedAt
             Task { [weak self] in
                 defer { self?.stopChecking.remove(runID) }
                 guard let self,
@@ -2932,8 +2936,8 @@ final class ScheduledAutomationEngine {
     /// automation's folder, and the slug is only on the tab (`@worktree`).
     /// While the tab is up, its folder matches too -- the rollout's cwd as
     /// is or resolved -- and only a rollout begun as the run launched:
-    /// from `codexRunSlack` before it fired (a clock) to `codexLaunchWindow`
-    /// after (a workspace to wake) (Finding: "Codex stop checks miss
+    /// from `codexRunSlack` before it launched (a clock) to `codexLaunchWindow`
+    /// after (its tab opening, Codex starting) (Finding: "Codex stop checks miss
     /// automations outside Git repositories"). The folder can be an
     /// interactive session's too: one begun in that window as well makes it
     /// ambiguous, and nothing is taken -- the earliest was the interactive
@@ -2975,8 +2979,12 @@ final class ScheduledAutomationEngine {
     /// How long before the run fired its rollout may have begun: the
     /// guest's clock against the host's.
     nonisolated static let codexRunSlack: TimeInterval = 120
-    /// How long after the run fired its rollout may have begun: a stopped
-    /// workspace woken, its tab opened, Codex started.
+    /// How long after the run launched (`launchedAt`: queued in its
+    /// workspace) its rollout may have begun: its tab opened, Codex
+    /// started. Measured from when it fired, a workspace that booted after a
+    /// Mac's sleep (`BootBudget` counts awake time) queued it past this, and
+    /// its only rollout was refused (Finding: "Codex stop checks miss
+    /// non-Git runs queued over ten minutes after firing").
     nonisolated static let codexLaunchWindow: TimeInterval = 600
 
     /// `stopProbeCommand`'s answer: the age, and the transcript's tail.
