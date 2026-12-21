@@ -53,6 +53,26 @@ export function cancelStillMeant(asked: CodingTask, now: CodingTask | undefined)
   return now && now.stage === 'inProgress' && now.branchSlug !== asked.branchSlug ? 'ask-again' : 'send';
 }
 
+/** Whether the card moved on while the editor had it open (Finding CWE-362):
+ *  started, moved to another column, or handed to a new run. Saving the
+ *  editor's copy over it would put back the stage, assignment and run it had
+ *  when the sheet opened: a running task back in the Backlog, its run lost
+ *  and the work queued again. */
+export function movedOn(opened: CodingTask, now: CodingTask) {
+  return now.stage !== opened.stage || now.startingAt !== opened.startingAt || now.branchSlug !== opened.branchSlug;
+}
+
+/** The fields of a card that stay editable once it has started. */
+const STILL_EDITABLE = ['title', 'details', 'finish'] as const;
+
+/** The editor's draft carried over to the card as it is `now`: what the user
+ *  changed in the fields still editable there, nothing else. */
+export function rebaseDraft(draft: CodingTask, opened: CodingTask, now: CodingTask): CodingTask {
+  const t: CodingTask = { ...now };
+  for (const k of STILL_EDITABLE) if (draft[k] !== opened[k]) (t as any)[k] = draft[k];
+  return t;
+}
+
 /** The recall body for a Cancel… confirmed on `asked`: the run it named. */
 export const recallBody = (asked: CodingTask) => (asked.branchSlug ? { run: asked.branchSlug } : {});
 
