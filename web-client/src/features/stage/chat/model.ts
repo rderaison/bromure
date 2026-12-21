@@ -121,6 +121,15 @@ async function fetchFixture(s: AgentSession): Promise<string | null> {
 /** Transcript echo matching (EchoKey). */
 function echoKey(s: string) { return unwrapPasted(s).replace(/\r\n?/g, '\n').trim(); }
 
+/** A send stopped before typing: these files couldn't be copied over. */
+export interface NotStaged { notStaged: string[] }
+
+/** The composer's notice for a send stopped by files that couldn't be copied. */
+export function notStagedText(names: string[]): string {
+  const list = names.map(n => `“${n}”`).join(', ');
+  return `Not sent: ${list} couldn't be copied to the workspace. Send again, or remove ${names.length > 1 ? 'them' : 'it'}.`;
+}
+
 export class ChatModel {
   private listeners = new Set<() => void>();
   private snap: ChatSnapshot;
@@ -386,14 +395,17 @@ export class ChatModel {
     if (keep.length !== this.snap.held.length) this.set({ held: keep });
   }
 
-  async stage(files: File[]): Promise<string[]> {
-    if (!files.length) return [];
-    const paths: string[] = [];
+  /** Copy the files into the workspace: their guest paths, and the names
+   *  of those that couldn't be copied. */
+  async stage(files: File[]): Promise<{ paths: string[]; failed: string[] }> {
+    const paths: string[] = [], failed: string[] = [];
+    if (!files.length) return { paths, failed };
     // Every write (and a failed copy's cleanup) goes to the workspace the
     // drop was staged for, even if the session's state changes meanwhile.
     const ws = this.workspaceID;
-    if (!ws) return paths;
-    try { await this.host.guestFileOp(ws, { op: 'mkdir', path: DROP_DIR }); } catch { return paths; }
+    const all = () => ({ paths, failed: files.map(f => f.name) });
+    if (!ws) return all();
+    try { await this.host.guestFileOp(ws, { op: 'mkdir', path: DROP_DIR }); } catch { return all(); }
     const stamp = dropStamp();
     for (let n = 0; n < files.length; n++) {
       const f = files[n];
@@ -403,7 +415,8 @@ export class ChatModel {
         await writeGuestFile(f.stream(), path, 6 * 1024 * 1024,
           (op, t) => this.host.guestFileOp(ws, op, t), b64);
       } catch { ok = false; }
-      if (ok) {
+      if (!ok) failed.push(f.name);
+      else {
         paths.push(path);
         if (f.type.startsWith('image/')) {
           const url = URL.createObjectURL(f);
@@ -411,11 +424,15 @@ export class ChatModel {
         }
       }
     }
-    return paths;
+    return { paths, failed };
   }
 
-  /** BeautifiedSessionModel.send: the composer's text (+ staged files) as one message. */
-  async send(raw: string, files: File[]): Promise<boolean> {
+  /** BeautifiedSessionModel.send: the composer's text (+ staged files) as one
+   *  message. A file that couldn't be copied into the workspace stops the
+   *  send before anything is typed (Finding CWE-390: the agent got the
+   *  prompt without it): `notStaged` names them, and the caller puts the
+   *  draft and its files back. */
+  async send(raw: string, files: File[]): Promise<boolean | NotStaged> {
     const text0 = raw.trim();
     if ((!text0 && !files.length) || this.snap.sending) return false;
     if (this.mode !== 'live') return false;
@@ -433,7 +450,14 @@ export class ChatModel {
       this.pending.push({ item: { id, kind: { t: 'userText', text } }, added: Date.now() });
       this.rebuild();
     }
-    const paths = await this.stage(files);
+    const { paths, failed } = await this.stage(files);
+    if (failed.length) {
+      this.pending = this.pending.filter(p => p.item.id !== id);
+      this.rebuild();
+      this.setWorking(false);
+      this.set({ sending: false });
+      return { notStaged: failed };
+    }
     if (paths.length) {
       text = text ? text + ' ' + paths.join(' ') : paths.join(' ');
       const p = this.pending.find(x => x.item.id === id);
@@ -456,12 +480,17 @@ export class ChatModel {
   }
 
   /** A message sent while the agent works, typed into its own queue. */
-  private async sendQueued(text0: string, files: File[]): Promise<boolean> {
+  private async sendQueued(text0: string, files: File[]): Promise<boolean | NotStaged> {
     const id = crypto.randomUUID();
     const baseline = this.userTurns().length;
     this.turn++;
     this.set({ sending: true, held: [...this.snap.held, { id, text: text0, baseline, sending: true }] });
-    const paths = await this.stage(files);
+    const { paths, failed } = await this.stage(files);
+    if (failed.length) {
+      this.set({ sending: false });
+      this.dropHeld(id);
+      return { notStaged: failed };
+    }
     const text = paths.length ? (text0 ? text0 + ' ' + paths.join(' ') : paths.join(' ')) : text0;
     this.updateHeld(id, q => ({ ...q, text }));
     const outcome = await this.typeText(text);
