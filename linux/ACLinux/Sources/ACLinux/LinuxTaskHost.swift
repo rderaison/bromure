@@ -402,13 +402,11 @@ extension LinuxSessionHost: MachineTypeHost {
         await LinuxMachines.typeOnMachine(profileID: profileID, target: target, text: text)
     }
 
-    /// Type a message into a session's pane, guarded: by the machine itself
-    /// when it can (`typeOnMachine`), else step by step over guestExec.
-    // @port ACAppDelegate.typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int) h=544b38fe05e5503c @1a4adce28
+    // @port-skip linux-only: MachineTypeHost over LinuxMachines.typeIntoPane (DaemonMachines)
     func typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int) async -> String? {
-        if case .output(let out) = await typeOnMachine(profileID: profileID, target: target, text: text) { return out }
-        return await PaneTypeGuard.runType(target: target, text: text) { [weak self] cmd in
-            try? await self?.guestExec(profileID: profileID, command: cmd, timeout: timeout)
+        await LinuxMachines.typeIntoPane(profileID: profileID, target: target, text: text) { [weak self] cmd in
+            guard let self else { throw NoAnswer() }
+            return try await self.guestExec(profileID: profileID, command: cmd, timeout: timeout)
         }
     }
 }

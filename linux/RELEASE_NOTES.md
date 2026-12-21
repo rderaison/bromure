@@ -91,6 +91,13 @@ a usage limit, a failed sign-in) stayed In Progress for good. The daemon now
 reads a run's transcript once it has been quiet, every 5 minutes at most, and
 such a run goes to Needs attention with the agent's own message.
 
+### Messages that couldn't be typed
+
+A message the daemon couldn't type into an agent's tab, or that took over 10
+seconds, leaves a `send` line in its log (`journalctl`): which step
+failed, how long each took, and the guest's error. Never the message or the
+screen.
+
 ### Transcripts over a slow link
 
 `GET /agent-sessions/<id>/transcript-tail` answers the last page (128 KB, whole

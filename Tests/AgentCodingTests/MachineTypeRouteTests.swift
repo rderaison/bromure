@@ -50,16 +50,18 @@ struct MachineTypeRouteTests {
         let fallback = try #require(body.range(of: "PaneTypeGuard.runType("))
         #expect(first.lowerBound < fallback.lowerBound)
         #expect(app.contains("return await self.typeIntoPane(profileID: id, target: target, text: text)"))
-        // The Linux server's host: the machine's route first there too, and
-        // its /type route for an attached machine's pane.
-        let linux = try Self.src("linux/ACLinux/Sources/ACLinux/LinuxTaskHost.swift")
-        let linuxHelper = try #require(linux.range(of: "func typeIntoPane(profileID: Profile.ID"))
-        let linuxBody = linux[linuxHelper.lowerBound...].prefix(600)
+        // The Linux server: one helper, the machine's route first there too,
+        // for its host and its /type route.
+        let linux = try Self.src("linux/ACLinux/Sources/ACLinux/DaemonMachines.swift")
+        let linuxHelper = try #require(linux.range(of: "static func typeIntoPane(profileID: UUID"))
+        let linuxBody = linux[linuxHelper.lowerBound...].prefix(900)
         let linuxFirst = try #require(linuxBody.range(of: "typeOnMachine("))
         let linuxFallback = try #require(linuxBody.range(of: "PaneTypeGuard.runType("))
         #expect(linuxFirst.lowerBound < linuxFallback.lowerBound)
-        #expect(try Self.src("linux/ACLinux/Sources/ACLinux/DaemonVMRoutes.swift")
-            .contains("await LinuxMachines.typeOnMachine(profileID: id, target: target, text: text)"))
+        for caller in ["LinuxTaskHost", "DaemonVMRoutes"] {
+            #expect(try Self.src("linux/ACLinux/Sources/ACLinux/\(caller).swift")
+                .contains("await LinuxMachines.typeIntoPane(profileID: "), "\(caller)")
+        }
         let view = try Self.src("Sources/AgentCoding/BeautifiedSessionView.swift")
         #expect(view.contains("return await delegate.typeOnMachine(profileID: pane.profile.id, target: target, text: text)"))
         // Both chat paths (send, held messages) type through `typeTraced`,

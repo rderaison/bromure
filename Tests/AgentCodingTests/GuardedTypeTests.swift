@@ -247,7 +247,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
 
         // Nothing on screen at the digit's capture (about 1 s in); the
         // picker, on its default row, before the confirm's (a beat after the
@@ -285,7 +285,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
 
         let footer = "\\nEnter to select · Esc to cancel\\n'"
         let first = "printf 'Which one?\\n\\n❯ 1. Alpha\\n  2. Beta option with a\\n     long label\\n\(footer)"
@@ -329,7 +329,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
 
         let script = "printf 'Proceed?\\n\\n❯ 1. yes\\n  2. no\\n\\nEnter to select · Esc to cancel\\n'; "
             + "IFS= read -rsn1 d; clear; printf 'Choose an option\\n\\n❯ 1. Alpha\\n  2. Beta\\n\\nEnter to select · Esc to cancel\\n'; "
@@ -357,7 +357,7 @@ struct GuardedTypeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
         let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-        defer { Self.sh("tmux kill-server", env: env) }
+        defer { Self.stopTmux(env) }
 
         let footer = "\\nEnter to select · Esc to cancel\\n'"
         func picker(_ rows: String) -> String {

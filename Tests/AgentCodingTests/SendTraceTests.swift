@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// "I'm often getting 'Couldn't send message' in the beautified view": a
 /// failed send now leaves a line in the app's log saying which step failed
@@ -17,7 +21,7 @@ struct SendTraceTests {
         var t = target
         t.foreground = .agent
         let trace = SendTrace("codex chat into tab 3", target: t, chars: secret.count)
-        let out = await PaneTypeGuard.runType(target: t, text: secret) { cmd in
+        let out = await PaneTypeGuard.runType(target: t, text: secret) { @Sendable cmd in
             await trace.step(cmd) {
                 .failure(GuestExecError.commandFailed(exitCode: 1, stderr: "can't find pane: %3\n"))
             }

@@ -597,7 +597,8 @@ struct WorkspacesReboot: ParsableCommand {
     @Flag(name: .long, help: "Hard reboot: stop the VM immediately instead of a graceful halt.")
     var hard = false
 
-    // @port WorkspacesReboot.run() h=a06f1e45d705f1a6 @dd6d27ed
+    // partial: no wait to set, the socket client reads until the daemon answers
+    // @port WorkspacesReboot.run() h=f1abef1f858ec389 @54d5ba72a
     func run() throws {
         let client = RemoteMenuClient()
         try client.ensureAgentRunning()

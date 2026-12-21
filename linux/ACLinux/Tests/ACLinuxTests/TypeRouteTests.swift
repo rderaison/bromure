@@ -28,5 +28,25 @@ extension DaemonGlobalSuites {
             #expect(await d.vmRoute("POST", "/vms/nope/exec", [:]).status == 404, "other routes still 404")
             await d.shutdown()
         }
+
+        /// A step the guest refused keeps its exit code and stderr for the
+        /// daemon's log, as macOS's guestExec does; other errors stay as
+        /// they are.
+        @Test func aFailedStepKeepsItsExitCodeForTheLog() async throws {
+            let failed = await LinuxMachines.tracedExec("x") { _ in
+                throw Daemon.GuestCommandError.failed(exitCode: 1, stderr: "can't find pane: %3\n")
+            }
+            #expect(SendTrace.describe(kind: "type", result: failed, seconds: 1) == "type 1.0s ERROR exit 1: can't find pane: %3")
+            let off = await LinuxMachines.tracedExec("x") { _ in throw Daemon.GuestCommandError.unavailable("The VM is off") }
+            #expect(SendTrace.describe(kind: "type", result: off, seconds: 1) == "type 1.0s ERROR The VM is off")
+            guard case .success("out") = await LinuxMachines.tracedExec("x", { _ in "out" }) else {
+                Issue.record("an answer was lost"); return
+            }
+            // The whole type: nothing went in, the caller hears nothing.
+            let out = await LinuxMachines.typeIntoPane(profileID: UUID(), target: .index(0), text: "hi") { _ in
+                throw Daemon.GuestCommandError.unavailable("The VM is off")
+            }
+            #expect(out == nil)
+        }
     }
 }

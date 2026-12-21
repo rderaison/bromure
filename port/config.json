@@ -261,6 +261,7 @@
     "Sources/AgentCoding/RunningJournal.swift",
     "Sources/AgentCoding/ScheduledAutomations.swift",
     "Sources/AgentCoding/SecurityTimeline.swift",
+    "Sources/AgentCoding/SendTrace.swift",
     "Sources/AgentCoding/SentryModuleStore.swift",
     "Sources/AgentCoding/SessionBranches.swift",
     "Sources/AgentCoding/SessionChatModels.swift",

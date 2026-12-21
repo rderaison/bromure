@@ -241,6 +241,35 @@ final class LinuxMachines {
         }
     }
 
+    /// Type a message into a session's pane, guarded: by the machine itself
+    /// when it can (`typeOnMachine`), else step by step over `exec` (the
+    /// caller's guestExec). One that didn't go in, or was slow, leaves a line
+    /// in the daemon's log saying which step failed and why (`SendTrace`).
+    // @port ACAppDelegate.typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String, timeout: Int) h=241eb11bac604d8c @1d6836586
+    static func typeIntoPane(profileID: UUID, target: PaneTarget, text: String,
+                             exec: @escaping @Sendable (String) async throws -> String) async -> String? {
+        let trace = SendTrace("type into \(target.ref)", target: target, chars: text.count), t = Date()
+        if case .output(let out) = await typeOnMachine(profileID: profileID, target: target, text: text) {
+            trace.routeAnswered("the Sidecar's /type route", out, since: t)
+            trace.finish(.of(out))
+            return out
+        }
+        let out = await PaneTypeGuard.runType(target: target, text: text) { cmd in
+            await trace.step(cmd) { await tracedExec(cmd, exec) }
+        }
+        trace.finish(.of(out))
+        return out
+    }
+
+    /// `exec`, its failure as SendTrace reads it: the daemon's own error
+    /// drops the exit code whenever the guest wrote to stderr.
+    // @port-skip linux-only: Daemon.GuestCommandError to the shared GuestExecError
+    static func tracedExec(_ cmd: String, _ exec: @Sendable (String) async throws -> String) async -> Result<String, Error> {
+        do { return .success(try await exec(cmd)) } catch Daemon.GuestCommandError.failed(let code, let stderr) {
+            return .failure(GuestExecError.commandFailed(exitCode: code, stderr: stderr))
+        } catch { return .failure(error) }
+    }
+
     /// The Sidecar calls its Enter taken once the screen moved at all (a
     /// spinner, the status line); for an agent, the input box decides --
     /// emptied, or the Enter again, else unconfirmed -- as runType does

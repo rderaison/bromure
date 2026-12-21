@@ -277,8 +277,8 @@ extension VM {
               help: "Detached: boot and return without attaching your terminal (docker-style).")
         var detach = false
 
-        // partial: detached (-d, or no terminal on stdin AND stdout: `ID=$(… vm run …)`) prints the bare id for scripts; --memory-gb may be fractional
-        // @port VMRun.run() h=b33df8507728b8d7 @dd6d27ed
+        // partial: detached (-d, or no terminal on stdin AND stdout: `ID=$(… vm run …)`) prints the bare id for scripts; --memory-gb may be fractional; no wait to set (the client reads until the daemon answers)
+        // @port VMRun.run() h=5407c506ee34a9eb @54d5ba72a
         func run() async throws {
             var body: [String: JSONValue] = ["machine": .string(machine), "cpus": .number(Double(cpus)),
                                              "detach": true, "rm": .bool(rm)]

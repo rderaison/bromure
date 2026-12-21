@@ -232,6 +232,15 @@ struct AutomationStoppedRunTests {
     private static let claudeRefused = #"{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Please run /login · API Error: 401 API key is invalid."}]},"error":"authentication_failed","isApiErrorMessage":true,"apiErrorStatus":401,"timestamp":"2026-12-20T10:00:01.000Z"}"#
     private static let claudeWorking = #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make test"}}]},"timestamp":"2026-12-20T10:00:02.000Z"}"#
 
+    /// On Linux a tmux server keeps the descriptors Process hands its child,
+    /// and waitUntilExit then never returns: closed before the command. (And
+    /// it is stopped by its last session, as in GuardedTypeTests.stopTmux.)
+#if os(Linux)
+    private static let closeInherited = "for f in /proc/$$/fd/*; do n=${f##*/}; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\"; done 2>/dev/null; "
+#else
+    private static let closeInherited = ""
+#endif
+
     private static func tmuxPath() -> String? {
         ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux",
          NSHomeDirectory() + "/Library/Application Support/BromureSidecar/bin/tmux",
@@ -256,7 +265,7 @@ struct AutomationStoppedRunTests {
         func run(_ cmd: String) throws -> String {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/bash")
-            p.arguments = ["-c", cmd]
+            p.arguments = ["-c", Self.closeInherited + cmd]
             var e = ProcessInfo.processInfo.environment
             e.removeValue(forKey: "TMUX")   // never the tmux these tests run in
             e["HOME"] = home.path; e["TMUX_TMPDIR"] = home.path
@@ -266,7 +275,7 @@ struct AutomationStoppedRunTests {
             try p.run(); p.waitUntilExit()
             return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         }
-        defer { _ = try? run("tmux kill-server") }
+        defer { _ = try? run("tmux kill-session -t bromure; tmux kill-server") }
         let slug = "notes-digest-261220-1000-abcd"
         _ = try run("tmux new-session -d -s bromure -c '\(folder.path)' && tmux set-option -w -t bromure:0 @worktree wt/\(slug)")
         let cwd = try run("cd '\(folder.path)' && pwd -P").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -325,7 +334,7 @@ struct AutomationStoppedRunTests {
         func run(_ cmd: String) throws -> String {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/bash")
-            p.arguments = ["-c", cmd]
+            p.arguments = ["-c", Self.closeInherited + cmd]
             var e = ProcessInfo.processInfo.environment
             e.removeValue(forKey: "TMUX")
             for (k, v) in env { e[k] = v }
@@ -334,7 +343,7 @@ struct AutomationStoppedRunTests {
             try p.run(); p.waitUntilExit()
             return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         }
-        defer { _ = try? run("tmux kill-server") }
+        defer { _ = try? run("tmux kill-session -t bromure; tmux kill-server") }
         // The run's plain tab, marked with its branch, in the shared folder.
         let branch = "wt/inbox-digest-261220-1000-abcd"
         _ = try run("tmux new-session -d -s bromure -c '\(folder.path)' && tmux set-option -w -t bromure:0 @worktree \(branch)")
@@ -391,7 +400,7 @@ struct AutomationStoppedRunTests {
         func run(_ cmd: String) throws -> String {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/bash")
-            p.arguments = ["-c", cmd]
+            p.arguments = ["-c", Self.closeInherited + cmd]
             var e = ProcessInfo.processInfo.environment
             e.removeValue(forKey: "TMUX")
             e["HOME"] = home.path; e["TMUX_TMPDIR"] = home.path
@@ -401,7 +410,7 @@ struct AutomationStoppedRunTests {
             try p.run(); p.waitUntilExit()
             return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         }
-        defer { _ = try? run("tmux kill-server") }
+        defer { _ = try? run("tmux kill-session -t bromure; tmux kill-server") }
         // Another tab first, then the run's, marked with its branch.
         let branch = "wt/inbox-digest-261220-1000-wxyz"
         _ = try run("tmux new-session -d -s bromure -c '\(folder.path)' && tmux new-window -t bromure:1 -c '\(folder.path)' "
@@ -424,7 +433,8 @@ struct AutomationStoppedRunTests {
         // Through a `stat` that, like the shim, answers `-c` with nothing.
         let shim = home.appendingPathComponent("shim")
         try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: true)
-        try "#!/bin/bash\ncase \"$1\" in -c) exit 0;; esac\nexec /usr/bin/stat \"$@\"\n"
+        // (`-f %m` through GNU's own spelling where /usr/bin/stat is GNU's.)
+        try "#!/bin/bash\ncase \"$1\" in -c) exit 0;; esac\n/usr/bin/stat -c %Y \"$3\" 2>/dev/null || exec /usr/bin/stat \"$@\"\n"
             .write(to: shim.appendingPathComponent("stat"), atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shim.appendingPathComponent("stat").path)
         let viaShim = try run("PATH='\(shim.path)':$PATH; " + (try #require(ScheduledAutomationEngine.stopProbeCommand(

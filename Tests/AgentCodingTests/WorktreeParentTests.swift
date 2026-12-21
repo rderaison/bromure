@@ -179,7 +179,7 @@ struct WorktreeParentTests {
         // The task's own repository `a`: still only its checkouts.
         #expect(!(try lines(a, session: false)).joined().contains("worktrees/b"))
         // The board's delivery lookup asks with the session's folder as such.
-        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let dispatch = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/TaskDispatch.swift"), encoding: .utf8)
         #expect(dispatch.contains("repoPath: s.cwd, sessionFolder: true)"))
         // Found in two repositories from a third one's session: neither.

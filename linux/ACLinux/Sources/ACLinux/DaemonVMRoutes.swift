@@ -187,22 +187,11 @@ extension Daemon {
             return ControlResponse(400, ["typeRoute": true, "error": "target and text required"])
         }
         var out: String?
-        if let rec, live[rec.id] != nil, let id = UUID(uuidString: rec.id) {
-            out = await PaneTypeGuard.runType(target: target, text: text) { cmd in
-                try? await self.guestExec(profileID: id, command: cmd, timeout: 20)
-            }
-        } else if rec == nil, let id = key.flatMap(UUID.init(uuidString:)),
-                  await MainActor.run(body: { LinuxMachines.shared?.attached[id] != nil }) {
-            // An attached machine's pane, as macOS's onTypeIntoPane does by
-            // id (typeIntoPane): typed by the machine itself when it can (its
-            // own /type), else step by step over its link (guestExec runs it
-            // there).
-            if case .output(let typed) = await LinuxMachines.typeOnMachine(profileID: id, target: target, text: text) {
-                out = typed
-            } else {
-                out = await PaneTypeGuard.runType(target: target, text: text) { cmd in
-                    try? await self.guestExec(profileID: id, command: cmd, timeout: 20)
-                }
+        // A workspace, or an attached machine by its id. One that can't be
+        // asked (off, suspended) says so in the log (`SendTrace`).
+        if let id = (rec?.id ?? key).flatMap(UUID.init(uuidString:)) {
+            out = await LinuxMachines.typeIntoPane(profileID: id, target: target, text: text) { cmd in
+                try await self.guestExec(profileID: id, command: cmd, timeout: 20)
             }
         }
         // `confirmed`: already confirmed by the input box (runType /
