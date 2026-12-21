@@ -144,12 +144,26 @@ _CLI_HUNG = ""
 LS_TIMEOUT = 30
 
 
+# The names of the workspaces this replay makes (each `Workspace`, and the
+# throwaways a scenario module registers): `purge_leftovers` deletes these
+# and nothing else -- never a workspace of the user's that merely shares a
+# prefix with them (CI runs in the account's own home).
+OWN_WORKSPACES: set[str] = set()
+
+
+def own(name: str) -> str:
+    """Registers `name` as one of the replay's workspaces; returns it."""
+    OWN_WORKSPACES.add(name)
+    return name
+
+
 class Workspace:
     """One Bromure workspace, reused across scenarios that share its sandbox
     sections (network rules apply live; filesystem/process need a restart)."""
 
     def __init__(self, name: str):
         self.name = name
+        own(name)
         self.policy = ""
         self.sections = None
 
@@ -486,35 +500,34 @@ def check(cond: bool, msg: str) -> None:
         raise AssertionError(msg)
 
 
-# The replay's own workspaces (`Workspace` names, `_reject`'s throwaways).
-LEFTOVER_PREFIXES = ("E2E OpenShell", "E2E validation")
-
-
 def purge_leftovers() -> list[str]:
     """Deletes the workspaces an earlier run left. CI keeps the app's home
     between builds, so they carried over: on the first start after a new
     base image each was held by the upgrade question, which waits for an
     answer on the Mac's screen, and every case on it failed ("Failed to
-    create VM"). A fresh one is cloned from the current base. Only names this
-    module makes; returns what it removed."""
+    create VM"). A fresh one is cloned from the current base. Only the names
+    in OWN_WORKSPACES, exactly; a deletion counts only when the app says
+    `ok: true` (an empty or unreadable answer deleted nothing we know of).
+    Returns what it removed."""
     gone = []
     for p in control("GET", "/profiles").get("profiles", []):
         name = str(p.get("name", ""))
-        if not name.startswith(LEFTOVER_PREFIXES):
+        if name not in OWN_WORKSPACES:
             continue
         path = f"/profiles/{urllib.parse.quote(name)}"
         r = control("DELETE", path)
-        if r.get("ok") is False:   # running: stopped first
+        if r.get("ok") is False:   # refused (running): stopped first
             try:
                 cli("vm", "kill", name, timeout=60)
             except subprocess.TimeoutExpired:
                 pass
             time.sleep(4)
             r = control("DELETE", path)
-        if r.get("ok") is False:
-            print(f"[setup] couldn't delete the leftover workspace {name!r}: {r.get('error')}", flush=True)
-        else:
+        if r.get("ok") is True:
             gone.append(name)
+        else:
+            why = r.get("error") or r.get("raw") or "no answer"
+            print(f"[setup] couldn't delete the leftover workspace {name!r}: {str(why)[:200]}", flush=True)
     if gone:
         print(f"[setup] deleted {len(gone)} workspace(s) left by an earlier run: {', '.join(gone)}", flush=True)
     return gone
