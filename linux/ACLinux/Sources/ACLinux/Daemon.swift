@@ -1590,6 +1590,19 @@ public actor Daemon {
                                keep: true)
     }
 
+    /// A start's saved-state request that can't be honoured: both flags at
+    /// once, or a resume or use with no saved state (discarded, or started,
+    /// since the 409 that suggested it) -- refused, never a fresh boot.
+    // @port-skip linux-only: the explicit use/discard choice is the Linux daemon's
+    static func savedStateRequestRefusal(_ rec: VMRecord, _ body: JSONValue, resumeOnly: Bool) -> ControlResponse? {
+        let use = body["useSavedState"] == .bool(true), discard = body["discardSavedState"] == .bool(true)
+        if use && discard { return .error(400, "useSavedState and discardSavedState can't both be set") }
+        if use || resumeOnly, rec.state != .suspended {
+            return .error(409, "VM '\(rec.name)' isn't suspended", ["state": .string(rec.state.rawValue)])
+        }
+        return nil
+    }
+
     enum SavedStateChoice {
         case restore
         case bootFresh(String)
@@ -1737,6 +1750,12 @@ public actor Daemon {
         if rec.registration != true { await refreshStreamingNow() }
         if let refusal = Self.startRefusal(rec, repairing: repairMarks, rescued: hasRescue(for: rec.id),
                                            rebooting: rebooting.contains(rec.id) && !partOfReboot) { return refusal }
+        // A saved-state choice that can't be carried out is refused before
+        // anything asks to wipe or reset a disk (the compromise and upgrade
+        // prompts below): a request that won't boot never costs the disk
+        // (Finding: "Linux start can reset a stopped VM's system disk before
+        // rejecting --use-saved-state"). Checked again on each re-entry.
+        if let refusal = Self.savedStateRequestRefusal(rec, body, resumeOnly: resumeOnly) { return refusal }
         // A workspace marked compromised boots only once the mark is gone
         // (macOS: launch's compromised-disk check).
         // Its owner is asked to wipe it first (Wipe and Launch / Cancel).
@@ -1785,7 +1804,6 @@ public actor Daemon {
             do { _ = try config.checkedImage() } catch { return .error(409, "Can't start '\(rec.name)': \(error)") }
             let dir = snapshotDir(rec.id)
             let use = body["useSavedState"] == .bool(true), discard = body["discardSavedState"] == .bool(true)
-            if use && discard { return .error(400, "useSavedState and discardSavedState can't both be set") }
             switch Self.savedStateChoice(snapshotUsable(rec, dir), name: rec.name, use: use, discard: discard, resumeOnly: resumeOnly) {
             case .restore:
                 restoreFrom = dir
@@ -1795,9 +1813,7 @@ public actor Daemon {
                 FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': saved state not used (\(why)); booting fresh\n".utf8))
                 try? FileManager.default.removeItem(atPath: dir)
             }
-        } else if resumeOnly || body["useSavedState"] == .bool(true) {
-            // Asked to use saved state there is none of (discarded, or
-            // started, since the 409 that suggested it): not a fresh boot.
+        } else if resumeOnly {
             return .error(409, "VM '\(rec.name)' isn't suspended", ["state": .string(rec.state.rawValue)])
         }
         if !CIDAllocator.shared.claim(rec.cid) {

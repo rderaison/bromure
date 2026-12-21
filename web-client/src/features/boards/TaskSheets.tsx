@@ -10,7 +10,7 @@ import { SF } from '../../ui/icons';
 import { Button, Checkbox, Popover, Segmented, Sheet, Spinner, cx, useMenu, type MenuItem } from '../../ui/kit';
 import { isMod } from '../../platform';
 import { UpDownGlyph, ChevronDownGlyph, BranchGlyph, Switch2Glyph, PersonCircleFillGlyph, Grid2x2FillGlyph } from './glyphs';
-import { type CodingTask, type Assignment, assignmentIcon, toolName, NEW_AGENT, SWITCHBOARD, type Choices, tasksOf } from './model';
+import { type CodingTask, type Assignment, assignmentIcon, toolName, NEW_AGENT, SWITCHBOARD, type Choices, tasksOf, movedOn, rebaseDraft } from './model';
 import { attachmentsOf, canChangeAttachments, checkAdd, errorText, formatSize, isUnsupported, probeAttachments, hostSaysAttachments,
          saveTaskWithFiles } from './attachments';
 import { Markdown } from './Markdown';
@@ -38,6 +38,9 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   onDelete: (id: string) => void; onCancel: () => void;
 }) {
   const [t, setT] = useState<CodingTask>(initial);
+  // The card the draft is based on: the one the sheet opened, or the one it
+  // was carried over to when the card moved on meanwhile (see commit).
+  const [base, setBase] = useState<CodingTask>(initial);
   const [preview, setPreview] = useState(false);
   const [folderAnchor, setFolderAnchor] = useState<DOMRect | null>(null);
   const openMenu = useMenu();
@@ -76,9 +79,25 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   };
   /** Save the task, then send its file changes, then hand over (assign/plan). */
   const commit = async (then: (t: CodingTask, saved?: boolean) => void) => {
+    // Moved on while the sheet was open (started, say): this draft still has
+    // the stage and assignment the card had then, and posting it would put
+    // them back (Finding CWE-362). The user's edits are carried over to the
+    // card as it is now, shown, and saved only when they save again: that
+    // retry posts the current card, not the one the sheet opened.
+    // Deleted meanwhile: posting the copy would bring it back.
+    if (!isNew && !live && tasksOf(st).length) { setFileErr('This task was deleted while you edited it: nothing was saved.'); return; }
+    if (!isNew && live && movedOn(base, live)) {
+      setT(rebaseDraft(t, base, live)); setBase(live);
+      const started = !canChangeAttachments(live);
+      if (started) { setAdding([]); setRemoving([]); }
+      setFileErr(started && (adding.length || removing.length)
+        ? 'The task has started: its files can\'t change any more. Your file changes weren\'t sent; your title, description and approval choice are kept: save again to keep them.'
+        : 'The task changed while you edited it. Your title, description and approval choice are carried over to it as it is now (other changes aren\'t); save again to keep them.');
+      return;
+    }
     if (!adding.length && !removing.length) { then(titled(t)); return; }
-    // Started while the sheet was open: its files can't change, and saving
-    // this backlog draft over it (unassigned) would undo the start.
+    // Started with the sheet open (and the card not refreshed yet): its
+    // files can't change.
     if (!canChangeAttachments(live ?? t)) {
       setAdding([]); setRemoving([]);
       setFileErr('The task has started: its files can\'t change any more. Your file changes weren\'t sent; save again to keep the rest.');
@@ -115,7 +134,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     const on = (e: KeyboardEvent) => { if (isMod(e) && e.key === 'Enter' && !composing(e) && canSave && !busy) { e.preventDefault(); commit(onSave); } };
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
-  }, [t, canSave, onSave, busy, adding, removing]); // eslint-disable-line
+  }, [t, base, live, canSave, onSave, busy, adding, removing]); // eslint-disable-line
 
   const chip = (icon: string, text: string, onClick: (e: React.MouseEvent) => void, opts?: { tint?: string; active?: boolean; disabled?: boolean; title?: string }) => (
     <button className={cx('bx-te-chip', opts?.active && 'active')} disabled={opts?.disabled} title={opts?.title}

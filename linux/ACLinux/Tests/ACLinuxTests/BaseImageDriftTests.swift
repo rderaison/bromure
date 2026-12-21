@@ -139,6 +139,30 @@ extension DaemonGlobalSuites {
             await Self.teardown(s, prior: prior)
         }
 
+        /// The finding: `start --use-saved-state` on a stopped workspace due
+        /// for an upgrade asked, reset the system disk on "Yes", then
+        /// refused (nothing saved to use). Refused first, nothing asked,
+        /// the disk kept; so are both flags at once.
+        @Test func aSavedStateRequestThatCantBootIsRefusedBeforeTheOffer() async throws {
+            let prior = ProfileStore.defaultRootDir
+            let s = try await Self.setup()
+            let asked = NIOLockedValueBox(0)
+            Self.answering(0, count: asked)
+            let r = await s.d.start(s.rec, .object(["useSavedState": .bool(true)]))
+            #expect(r.status == 409 && (r.body["error"]?.stringValue ?? "").contains("isn't suspended"), "\(r.body)")
+            let both = await s.d.start(s.rec, .object(["useSavedState": .bool(true), "discardSavedState": .bool(true)]))
+            #expect(both.status == 400, "\(both.body)")
+            #expect(asked.withLockedValue { $0 } == 0, "not asked")
+            #expect(FileManager.default.fileExists(atPath: s.disk), "the system disk is kept")
+            // A resume of a VM that isn't suspended: refused as early.
+            #expect(Daemon.savedStateRequestRefusal(s.rec, .object([:]), resumeOnly: true)?.status == 409)
+            #expect(Daemon.savedStateRequestRefusal(s.rec, .object([:]), resumeOnly: false) == nil, "a plain start goes on")
+            // A plain start still gets the offer.
+            _ = await s.d.start(s.rec)
+            #expect(asked.withLockedValue { $0 } == 1)
+            await Self.teardown(s, prior: prior)
+        }
+
         @Test func noHoldsForThatBaseAndKeepsTheDisk() async throws {
             let prior = ProfileStore.defaultRootDir
             let s = try await Self.setup()

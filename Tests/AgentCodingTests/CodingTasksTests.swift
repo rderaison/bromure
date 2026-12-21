@@ -235,7 +235,7 @@ struct CodingTasksTests {
         // An answer none of whose digits went in fails, and a first digit
         // with no picker on screen ends it before any other key.
         #expect(cmd == PaneTypeGuard.prelude(.index(3)) + "_dg=; "
-            + "{ _bg || exit 1; if \(probe); then tmux send-keys -t \"$_bt\" -l 1 || exit 1; _dg=1; "
+            + "{ _bg || exit 1; if \(probe); then tmux send-keys -t \"$_bt\" -l 1 || exit 1; _dg=1; _dk='1'; "
             + "elif [ -z \"$_dg\" ]; then exit 1; fi; }; sleep 1; "
             + "{ _bg || exit 1; tmux send-keys -t \"$_bt\" Right || exit 1; }; sleep 1; "
             + "{ _bg || exit 1; tmux send-keys -t \"$_bt\" Enter || exit 1; }; [ -n \"$_dg\" ]")
