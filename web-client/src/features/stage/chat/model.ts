@@ -424,6 +424,8 @@ export class ChatModel {
         }
       }
     }
+    // Not sent: the copies that went over aren't left behind.
+    if (failed.length) for (const path of paths) await this.host.guestFileOp(ws, { op: 'remove', path }).catch(() => {});
     return { paths, failed };
   }
 

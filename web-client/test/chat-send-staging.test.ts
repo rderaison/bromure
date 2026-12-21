@@ -11,11 +11,11 @@ function file(name: string, body: string, broken = false): File {
 }
 
 function rig(working: boolean, failMkdir = false) {
-  const typed: string[] = [];
+  const typed: string[] = [], removed: string[] = [];
   const session: any = { id: 's1', profileID: 'ws1', tool: 'claude', windowIndex: 1 };
   const host: any = {
     state: { vms: [{ id: 'ws1', tabs: [{ index: 1, agentStatus: working ? 'working' : 'idle' }] }], agentSessions: [session] },
-    async guestFileOp(_ws: string, op: any) { if (failMkdir && op.op === 'mkdir') throw new Error('no'); return { ok: true }; },
+    async guestFileOp(_ws: string, op: any) { if (failMkdir && op.op === 'mkdir') throw new Error('no'); if (op.op === 'remove') removed.push(op.path); return { ok: true }; },
     async request(_m: string, path: string, body: any) {
       if (path.endsWith('/type')) { typed.push(body.text); return { typeRoute: true, output: 'BROMURE_TYPE_OK' }; }
       return {};
@@ -24,12 +24,12 @@ function rig(working: boolean, failMkdir = false) {
   };
   const m = new ChatModel(host, 's1', 'live', () => session);
   if (working) (m as any).setWorking(true);
-  return { m, typed };
+  return { m, typed, removed };
 }
 
 describe('a send whose file could not be copied', () => {
   it('types nothing, says which file, and leaves no echo (agent idle)', async () => {
-    const { m, typed } = rig(false);
+    const { m, typed, removed } = rig(false);
     const r = await m.send('read the spec', [file('ok.txt', 'a'), file('spec.pdf', 'b', true)]);
     expect(r).toEqual({ notStaged: ['spec.pdf'] });
     expect(typed).toEqual([]);
@@ -37,6 +37,8 @@ describe('a send whose file could not be copied', () => {
     expect(m.get().working).toBe(false);
     expect(m.get().items).toEqual([]);
     expect(m.get().held).toEqual([]);
+    // The copy that did go over is removed.
+    expect(removed.some(p => p.endsWith('ok.txt'))).toBe(true);
   });
 
   it('types nothing and leaves no strip row (agent busy: its own queue)', async () => {

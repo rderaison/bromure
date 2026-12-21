@@ -429,7 +429,7 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     // A file couldn't be copied over: nothing was typed; the draft and its
     // files come back, saying which.
     if (typeof r === 'object') {
-      setText(t => t ? raw + '\n\n' + t : raw); setFiles(x => [...f, ...x]);
+      setText(t => [raw, t].filter(Boolean).join('\n\n')); setFiles(x => [...f, ...x]);
       setNotice(notStagedText(r.notStaged));
     }
   };
