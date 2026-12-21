@@ -52,8 +52,22 @@ describe('matching a queued message to its turn', () => {
     expect([...got].sort()).toEqual(['f', 'o', 'w']);
   });
   it('one turn resolves one row', () => {
-    const rows: QueuedRow[] = [{ id: 'a', text: 'same', baseline: 0 }, { id: 'b', text: 'same', baseline: 0 }];
+    const rows: QueuedRow[] = [{ id: 'a', text: 'same', handedOver: true, baseline: 0 }, { id: 'b', text: 'same', handedOver: true, baseline: 0 }];
     expect([...resolvedQueued(rows, ['same'])]).toEqual(['a']);
+  });
+  // Finding CWE-362: a files-only message is on the strip with no text while
+  // its files are staged; the previous turn, recorded late, used to take it
+  // off, and the refusal that followed had no row to show on.
+  it('a row still being sent is never resolved, so its failure has a row to show on', () => {
+    const sending: QueuedRow = { id: 's', text: '', sending: true, baseline: 1 };
+    const late = ['old', 'the previous message'];
+    expect([...resolvedQueued([sending], late)]).toEqual([]);
+    // Typed text contained in that late turn: the same.
+    expect([...resolvedQueued([{ ...sending, text: 'previous' }], late)]).toEqual([]);
+    // Refused: held with its failure, still unmatched.
+    expect([...resolvedQueued([{ ...sending, text: img, sending: false, held: true, failure: 'x' }], [...late, '[Image #1]'])]).toEqual([]);
+    // Typed: its own turn resolves it.
+    expect([...resolvedQueued([{ ...sending, text: img, sending: false, handedOver: true }], [...late, '[Image #1]'])]).toEqual(['s']);
   });
   it('a typed message altered on the way in', () => {
     expect(typedBecame('please refactor the login flow now', 'please refactor the login flow too')).toBe(true);
