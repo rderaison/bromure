@@ -134,6 +134,14 @@ def _boot_failure_limit(raw: str) -> int:
 
 BOOT_FAILURE_LIMIT = _boot_failure_limit(os.environ.get("E2E_BOOT_FAILURE_LIMIT", "3"))
 _BOOT_FAILED: dict[str, str] = {}
+# The CLI timed out starting a workspace (`vm ls`, `vm run`, `vm kill`): once
+# the breaker is open, nothing more is asked of it until a workspace comes up
+# (each case after it waited out the timeout once more, and the stage could
+# run out before results.json was written -- Finding: "Open boot breaker
+# repeats 120-second vm ls timeouts for every later scenario").
+_CLI_HUNG = ""
+# How long `vm ls` may take to answer: it lists, it boots nothing.
+LS_TIMEOUT = 30
 
 
 class Workspace:
@@ -148,7 +156,7 @@ class Workspace:
     def _quoted(self) -> str:
         return urllib.parse.quote(self.name)
 
-    def ensure(self, policy: str, sentry: str = "off") -> None:
+    def ensure(self, policy: str, sentry: str = "off", stop_if_running: bool = False) -> None:
         existing = control("GET", f"/profiles/{self._quoted()}?full=1")
         doc = existing.get("profile", existing)
         if not doc.get("name"):
@@ -162,10 +170,8 @@ class Workspace:
         sections = _sandbox_sections(policy)
         needs_restart = self.sections is not None and sections != self.sections
         self.set_policy(policy)
-        if needs_restart:
-            self.stop()
         self.sections = sections
-        self.start()
+        self.start(stop_first=needs_restart, stop_if_running=stop_if_running and not needs_restart)
 
     def set_policy(self, policy: str) -> None:
         doc = control("GET", f"/profiles/{self._quoted()}?full=1")
@@ -188,29 +194,54 @@ class Workspace:
                          line) is not None
 
     def running(self) -> bool:
-        out = cli("vm", "ls").stdout
+        out = cli("vm", "ls", timeout=LS_TIMEOUT).stdout
         return any(self._row(line) and " running " in line for line in out.splitlines())
 
-    def start(self) -> None:
+    def start(self, stop_first: bool = False, stop_if_running: bool = False) -> None:
         """Boot the workspace (if it isn't up) and wait until a command runs
-        inside it. Says why when it doesn't: `vm run`'s refusal, the state
-        `vm ls` shows, and the last `vm exec`'s answer. Every scenario used
-        to wait the full 240 s and report only "never became ready", so one
-        workspace that couldn't boot ran the stage into its timeout with no
-        cause on record."""
-        if self.name in _BOOT_FAILED:
-            raise RuntimeError(f"{self.name} not started: it already failed to come up ({_BOOT_FAILED[self.name]})")
-        # Past the limit, only one already up is tried (it boots nothing).
-        if len(_BOOT_FAILED) >= BOOT_FAILURE_LIMIT and not self.running():
-            first, why = next(iter(_BOOT_FAILED.items()))
-            raise RuntimeError(f"{self.name} not started: {len(_BOOT_FAILED)} workspaces in a row failed to come up "
-                               f"(first: {first}: {why})")
+        inside it -- stopped first for a restart (`stop_first`), or when it's
+        up (`stop_if_running`). Says why when it doesn't: `vm run`'s refusal,
+        the state `vm ls` shows, and the last `vm exec`'s answer. Every
+        scenario used to wait the full 240 s and report only "never became
+        ready", so one workspace that couldn't boot ran the stage into its
+        timeout with no cause on record. Every CLI call of it is inside the
+        one handler: a hang is kept like any failure, never waited out again
+        by the next case."""
+        global _CLI_HUNG
+        self.refuse_if_tripped()
         try:
+            if stop_first:
+                self.stop()
+            # Past the limit, only one already up is tried (it boots nothing).
+            if len(_BOOT_FAILED) >= BOOT_FAILURE_LIMIT and not self.running():
+                first, why = next(iter(_BOOT_FAILED.items()))
+                raise RuntimeError(f"{self.name} not started: {len(_BOOT_FAILED)} workspaces in a row failed to "
+                                   f"come up (first: {first}: {why})")
+            if stop_if_running and self.running():
+                self.stop()
             self._start()
         except (RuntimeError, subprocess.TimeoutExpired) as e:
-            _BOOT_FAILED[self.name] = (str(e).splitlines() or [""])[0][:300]
-            raise RuntimeError(str(e)) from e
+            why = str(e)
+            if isinstance(e, subprocess.TimeoutExpired):
+                _CLI_HUNG = f"{' '.join(map(str, e.cmd[1:3]))} timed out after {e.timeout}s"
+                why = f"{self.name} not started: the CLI hung ({_CLI_HUNG})"
+                if _BOOT_FAILED:
+                    first, reason = next(iter(_BOOT_FAILED.items()))
+                    why += f"; {len(_BOOT_FAILED)} workspaces in a row failed to come up (first: {first}: {reason})"
+            _BOOT_FAILED[self.name] = (why.splitlines() or [""])[0][:300]
+            raise RuntimeError(why) from e
         _BOOT_FAILED.clear()
+        _CLI_HUNG = ""
+
+    def refuse_if_tripped(self) -> None:
+        """Fails at once, before any CLI call, a workspace that already failed
+        to come up, or any once the CLI hung with the breaker open."""
+        if self.name in _BOOT_FAILED:
+            raise RuntimeError(f"{self.name} not started: it already failed to come up ({_BOOT_FAILED[self.name]})")
+        if _CLI_HUNG and len(_BOOT_FAILED) >= BOOT_FAILURE_LIMIT:
+            first, why = next(iter(_BOOT_FAILED.items()))
+            raise RuntimeError(f"{self.name} not started: {len(_BOOT_FAILED)} workspaces in a row failed to "
+                               f"come up (first: {first}: {why}), and the CLI hung ({_CLI_HUNG})")
 
     def _start(self) -> None:
         if not self.running():
@@ -237,6 +268,9 @@ class Workspace:
         return rows[0] if rows else f"not listed (rc={out.returncode}) {(out.stderr or out.stdout).strip()[:200]}"
 
     def stop(self) -> None:
+        # A teardown once the CLI hung with the breaker open: not waited out.
+        if _CLI_HUNG and len(_BOOT_FAILED) >= BOOT_FAILURE_LIMIT:
+            return
         cli("vm", "kill", self.name)
         time.sleep(4)
 
@@ -314,9 +348,7 @@ class CredentialWorkspace(Workspace):
               f"{self.name}: manualTokens did not stick: {stored_vars}")
         self.policy = policy
         self.sections = _sandbox_sections(policy)
-        if self.running():
-            self.stop()
-        self.start()
+        self.start(stop_if_running=True)
 
     def check_placeholder_env(self, var: str) -> None:
         """First assertion of every credential scenario: the workload sees the
