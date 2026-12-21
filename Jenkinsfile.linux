@@ -266,7 +266,13 @@ pipeline {
         always {
             sh '''
                 export PATH="$WORKSPACE/.docker-cli:$PATH" DOCKER_CONFIG="$WORKSPACE/.docker-cli/config"
-                for arch in x86_64 aarch64; do docker rm -f "bromure-deb-$BUILD_NUMBER-$arch" >/dev/null 2>&1 || true; done
+                # A failed build's source image too (a passing one removes its own):
+                # each holds a full source tree over its toolchain, and the
+                # builder's disk filled with them.
+                for arch in x86_64 aarch64; do
+                    docker rm -f "bromure-deb-$BUILD_NUMBER-$arch" >/dev/null 2>&1 || true
+                    docker rmi "bromure-deb-src:$BUILD_NUMBER-$arch" >/dev/null 2>&1 || true
+                done
             '''
         }
     }
