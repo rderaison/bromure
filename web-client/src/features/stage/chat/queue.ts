@@ -81,14 +81,19 @@ export function typedBecame(typed: string, turn: string): boolean {
   return n >= 16 && n >= a.length * 0.6;
 }
 
-/** The not-held rows the transcript shows as a turn by now (words, a message
- *  sent with files, files only), each turn resolving one row. */
+/** The rows the agent has (typed into its queue) that the transcript shows
+ *  as a turn by now (words, a message sent with files, files only), each turn
+ *  resolving one row. A row still being sent is never matched (Finding
+ *  CWE-362): its text isn't final (empty while files of a files-only message
+ *  are staged, and `t.includes('')` matches any turn), so a previous turn
+ *  recorded late would take it off the strip, and its refusal or timeout,
+ *  arriving after, would have no row left to show on, nor a Retry. */
 export function resolvedQueued(rows: QueuedRow[], turns: string[]): Set<string> {
   const gone = new Set<string>();
   const taken = new Set<number>();
   const paths = (s: string) => s.split(/\s+/).filter(w => w.startsWith(DROP_DIR));
   for (const q of rows) {
-    if (q.held) continue;
+    if (!agentHasIt(q)) continue;
     const base = q.baseline ?? 0;
     let hit = -1;
     if (isFileOnly(q.text)) {
@@ -98,7 +103,7 @@ export function resolvedQueued(rows: QueuedRow[], turns: string[]): Set<string> 
     } else {
       const words = withoutAttachments(q.text);
       hit = turns.findIndex((t, i) => i >= base && !taken.has(i) && (t.includes(q.text) || (!!words && q.text.includes(DROP_DIR) && withoutAttachments(t).includes(words))));
-      if (hit < 0 && agentHasIt(q)) hit = turns.findIndex((t, i) => i >= base && !taken.has(i) && typedBecame(q.text, t));
+      if (hit < 0) hit = turns.findIndex((t, i) => i >= base && !taken.has(i) && typedBecame(q.text, t));
     }
     if (hit >= 0) { taken.add(hit); gone.add(q.id); }
   }
