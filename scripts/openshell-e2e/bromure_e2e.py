@@ -210,13 +210,17 @@ class Workspace:
         global _CLI_HUNG
         self.refuse_if_tripped()
         try:
+            # Past the limit, only one already up is tried, as it is (it boots
+            # nothing). A restart is refused before its stop: the kill would
+            # leave it down, and the boot after it is what the limit forbids.
+            restart = stop_first or stop_if_running
+            if len(_BOOT_FAILED) >= BOOT_FAILURE_LIMIT and (restart or not self.running()):
+                first, why = next(iter(_BOOT_FAILED.items()))
+                raise RuntimeError(f"{self.name} not {'restarted' if restart else 'started'}: "
+                                   f"{len(_BOOT_FAILED)} workspaces in a row failed to "
+                                   f"come up (first: {first}: {why})")
             if stop_first:
                 self.stop()
-            # Past the limit, only one already up is tried (it boots nothing).
-            if len(_BOOT_FAILED) >= BOOT_FAILURE_LIMIT and not self.running():
-                first, why = next(iter(_BOOT_FAILED.items()))
-                raise RuntimeError(f"{self.name} not started: {len(_BOOT_FAILED)} workspaces in a row failed to "
-                                   f"come up (first: {first}: {why})")
             if stop_if_running and self.running():
                 self.stop()
             self._start()

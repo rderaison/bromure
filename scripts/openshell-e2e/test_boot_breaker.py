@@ -119,6 +119,29 @@ class BootBreakerTests(unittest.TestCase):
         FakeWorkspace("W4", log=log).start()
         self.assertEqual(log[-2:], ["Up", "W4"])
 
+    def test_no_restart_past_the_limit(self):
+        """Finding: "Credential and advisor restarts can boot a VM after the
+        boot failure limit". A running workspace passed the breaker's check,
+        then `stop_if_running` killed it and `_start` booted it again."""
+        log = []
+        for i in range(3):
+            with self.assertRaises(RuntimeError):
+                FakeWorkspace(f"W{i}", boots=False, log=log).start()
+        kills = []
+
+        class Up(FakeWorkspace):
+            def stop(self):
+                kills.append(self.name)
+                self.up = False
+        for start in (lambda w: w.start(stop_if_running=True), lambda w: w.start(stop_first=True)):
+            w = Up("Creds", up=True, log=log)
+            with self.assertRaises(RuntimeError) as cm:
+                start(w)
+            self.assertIn("first: W0", str(cm.exception))
+            self.assertTrue(w.up)
+            e2e._BOOT_FAILED.pop("Creds")
+        self.assertEqual(kills, [], "nothing is stopped")
+        self.assertNotIn("Creds", log, "nothing is booted")
 
     def test_limit_must_be_at_least_one(self):
         """Finding: "Zero boot failure limit raises StopIteration for stopped
