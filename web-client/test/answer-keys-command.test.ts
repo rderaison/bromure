@@ -95,4 +95,40 @@ describe.skipIf(!TMUX)('answerKeysCommand confirm against tmux', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 20000);
+
+  // Finding: "Wrapped version numbers prevent picker confirmation in both
+  // clients". A label wrapping before "3.12" is still that option's label;
+  // a row indented like an option is the next option, not the label.
+  it('a label wrapping before a version number is confirmed; the next option is not its label', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'akc-'));
+    const env = { ...process.env, TMUX: '', TMUX_TMPDIR: dir,
+      PATH: path.dirname(TMUX!) + ':/usr/bin:/bin', LC_ALL: 'en_US.UTF-8' };
+    const sh = (c: string) => spawnSync('/bin/sh', ['-c', c], { env, encoding: 'utf8' });
+    try {
+      const footer = "\\nEnter to select · Esc to cancel\\n'";
+      const picker = (rows: string) => "printf 'Which one?\\n\\n❯ 1. Alpha\\n" + rows + footer + "; IFS= read -rsn1 d; clear; "
+        + "printf 'Which one?\\n\\n  1. Alpha\\n" + rows.replace('  2.', '❯ 2.') + footer + "; "
+        + "IFS= read -rs x; clear; printf 'answered %s\\n' \"$d\"; exec -a claude cat";
+      const scripts = [
+        picker('  2. Use Python\\n     3.12 for tests\\n  3. No\\n'),
+        picker('  2. Use Python\\n  3. 12 for tests\\n'),
+      ];
+      scripts.forEach((body, i) => {
+        const file = path.join(dir, i + '.sh');
+        fs.writeFileSync(file, body);
+        const make = i === 0 ? 'tmux new-session -d -s bromure -x 100 -y 20' : 'tmux new-window -t bromure:' + i;
+        sh(make + ' "exec -a claude bash ' + file + '"');
+      });
+      sh('sleep 0.6');
+      const keys = ['2', confirmKey('Use Python 3.12 for tests')!];
+      expect(sh(answerKeysCommand(paneTargetIndex(0), keys)).status).toBe(0);
+      expect(sh(answerKeysCommand(paneTargetIndex(1), keys)).status).not.toBe(0);
+      sh('sleep 0.4');
+      expect(sh('tmux capture-pane -p -t bromure:0').stdout).toContain('answered 2');
+      expect(sh('tmux capture-pane -p -t bromure:1').stdout).not.toContain('answered');
+    } finally {
+      sh('tmux kill-server');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20000);
 });

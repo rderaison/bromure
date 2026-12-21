@@ -320,6 +320,45 @@ struct GuardedTypeTests {
         #expect(screen.contains("Choose an option") && !screen.contains("GOT-ENTER"), "\(screen)")
     }
 
+    /// Finding: "Wrapped version numbers prevent picker confirmation in both
+    /// clients". A label wrapping before "3.12" is still that option's label;
+    /// a row indented like an option is the next option, not the label.
+    @Test("a label wrapping before a version number is confirmed; the next option is not its label")
+    func confirmWrappedVersionNumber() throws {
+        guard let tmux = Self.tmuxPath() else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gr-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bin = (tmux as NSString).deletingLastPathComponent
+        let env = ["TMUX_TMPDIR": dir.path, "PATH": "\(bin):/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
+        defer { Self.sh("tmux kill-server", env: env) }
+
+        let footer = "\\nEnter to select · Esc to cancel\\n'"
+        func picker(_ rows: String) -> String {
+            "printf 'Which one?\\n\\n❯ 1. Alpha\\n\(rows)\(footer); IFS= read -rsn1 d; clear; "
+                + "printf 'Which one?\\n\\n  1. Alpha\\n\(rows.replacingOccurrences(of: "  2.", with: "❯ 2."))\(footer); "
+                + "IFS= read -rs x; clear; printf 'answered %s\\n' \"$d\"; exec -a claude cat"
+        }
+        let scripts = [picker("  2. Use Python\\n     3.12 for tests\\n  3. No\\n"),
+                       picker("  2. Use Python\\n  3. 12 for tests\\n")]
+        for (i, body) in scripts.enumerated() {
+            let file = dir.appendingPathComponent("\(i).sh")
+            try body.write(to: file, atomically: true, encoding: .utf8)
+            let make = i == 0 ? "tmux new-session -d -s bromure -x 100 -y 20" : "tmux new-window -t bromure:\(i)"
+            Self.sh("\(make) \"exec -a claude bash \(file.path)\"", env: env)
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+
+        let keys = ["2", SwitchboardKeys.confirm(label: "Use Python 3.12 for tests")!]
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(0), keys: keys), env: env) == 0)
+        #expect(Self.status(PaneTypeGuard.answerKeysCommand(target: .index(1), keys: keys), env: env) != 0)
+        Thread.sleep(forTimeInterval: 0.4)
+        let wrapped = Self.sh("tmux capture-pane -p -t bromure:0", env: env)
+        #expect(wrapped.contains("answered 2"), "\(wrapped)")
+        let next = Self.sh("tmux capture-pane -p -t bromure:1", env: env)
+        #expect(!next.contains("answered"), "\(next)")
+    }
+
     // MARK: J1 — the composer never types into an approval picker
 
     static let kimiApproval = """

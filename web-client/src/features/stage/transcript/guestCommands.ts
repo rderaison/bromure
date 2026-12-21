@@ -959,12 +959,15 @@ export const PICKER_VISIBLE_IN_TARGET =
   "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
 
 /** The picker's highlighted option ("❯ 2. Label") and the rows its label
- *  wraps onto (indented, up to the next option or a blank row), box
- *  borders and whitespace gone: what a confirm checks, never the question or
- *  another row (Finding: "Whitespace removal can confirm the default on an
- *  unrelated picker"). PaneTypeGuard.selectedOptionInTarget. */
+ *  wraps onto (indented past its number, up to the next option or a blank
+ *  row), box borders and whitespace gone: what a confirm checks, never the
+ *  question or another row (Finding: "Whitespace removal can confirm the
+ *  default on an unrelated picker"). A wrapped row is told from the next
+ *  option by its indent, not its text, so "3.12" starting one stays in the
+ *  label (Finding: "Wrapped version numbers prevent picker confirmation in
+ *  both clients"). PaneTypeGuard.selectedOptionInTarget. */
 export const SELECTED_OPTION_IN_TARGET =
-  "tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | sed 's/│//g' | awk 'f{if($0~/^[[:space:]]+[^[:space:]]/&&$0!~/^[[:space:]]*(❯|›|>)?[[:space:]]*[0-9]+\\./){print;next}exit}/^[[:space:]]*(❯|›|>)[[:space:]]*[0-9]+\\./{f=1;print}' | tr -d '[:space:]'";
+  "tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | sed 's/│//g' | awk 'f{l=$0;gsub(/❯|›/,\">\",l);if(l~/^[[:space:]]+[^[:space:]]/&&match(l,/[^[:space:]]/)>c){print;next}exit}/^[[:space:]]*(❯|›|>)[[:space:]]*[0-9]+\\./{f=1;l=$0;gsub(/❯|›/,\">\",l);c=match(l,/[0-9]/);print}' | tr -d '[:space:]'";
 
 /** SwitchboardKeys.confirm: a lone single-select's confirmation, "Confirm:"
  *  and the start of the option's label (24 characters, one line) in base64.
