@@ -60,7 +60,8 @@ final class SessionStores {
     }
 
     /// The /state keys macOS adds on a server with the sessions-first home.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListAgentSessions h=98721b804428bec6 @b41d9876
+    // partial: no token use (a Linux server keeps no transcript index), so a fat client shows none for this host's sessions
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListAgentSessions h=01c28b18f598eec6 @d35c000be
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListDelegations h=d8599e6fa0ebd2fd @a6207770d
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListAgentRooms h=5be9e5a9c56a8a1a @d3ebbda2
     func stateEntries() -> [String: JSONValue] {
