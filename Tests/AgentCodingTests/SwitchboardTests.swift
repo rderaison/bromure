@@ -156,10 +156,12 @@ struct SwitchboardTests {
         #expect(SwitchboardEngine.launchFlags(for: .claude) == SwitchboardEngine.launchFlags)
         // Codex: `-c` overrides, no spaces inside a flag (the launcher word-splits).
         let codex = SwitchboardEngine.launchFlags(for: .codex).split(separator: " ")
-        #expect(codex.count == 6 && codex[1].hasPrefix("mcp_servers.switchboard.command="))
+        #expect(codex.count == 8 && codex[1].hasPrefix("mcp_servers.switchboard.command="))
         #expect(codex[3].contains(SessionDisk.switchboardMCPShimGuestPath))
         // Codex filters an MCP server's environment: the shim needs its tmux window.
         #expect(codex[5] == #"mcp_servers.switchboard.env_vars=["TMUX","TMUX_PANE"]"#)
+        // A slow handshake isn't a missing server (BuiltInMCPStartupTests).
+        #expect(codex[7] == "mcp_servers.switchboard.startup_timeout_sec=\(SessionDisk.builtInMCPStartupTimeoutSec)")
         #expect(SwitchboardEngine.launchFlags(for: .kimi).isEmpty)   // project file, written in the guest
         #expect(SessionDisk.switchboardMCPShimScript.contains("PORT = \(SessionDisk.switchboardMCPVsockPort)"))
         #expect(SessionDisk.switchboardMCPConfigJSON.contains("bromure-switchboard-mcp.py"))

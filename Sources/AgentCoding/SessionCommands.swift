@@ -20,7 +20,8 @@ enum SwitchboardLaunch {
             // names its window from TMUX_PANE (see codexMCPConfig).
             return "-c mcp_servers.switchboard.command=\"python3\" "
                 + "-c mcp_servers.switchboard.args=[\"\(SessionDisk.switchboardMCPShimGuestPath)\"] "
-                + "-c mcp_servers.switchboard.env_vars=[\"TMUX\",\"TMUX_PANE\"]"
+                + "-c mcp_servers.switchboard.env_vars=[\"TMUX\",\"TMUX_PANE\"] "
+                + "-c mcp_servers.switchboard.startup_timeout_sec=\(SessionDisk.builtInMCPStartupTimeoutSec)"
         default: return ""
         }
     }
