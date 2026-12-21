@@ -745,7 +745,7 @@ struct SessionHeaderView: View {
                     }
                 }
             }
-            if detail >= 4, let t = TranscriptSearchIndex.shared.tokens(for: s) {
+            if detail >= 4, let t = TranscriptSearchIndex.shared.shownTokens(for: s) {
                 metaDot
                 HStack(spacing: 4) {
                     Image(systemName: "gauge.with.dots.needle.33percent").font(.system(size: 10.5))

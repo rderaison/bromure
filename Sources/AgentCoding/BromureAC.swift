@@ -6334,12 +6334,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // machines and tabs, exactly as the local sidebar does).
         server.onListAgentSessions = { [weak self] in
             MainActor.assumeIsolated {
-                // What Squelch saved in each conversation rides along: a
-                // client has no ledger of the host's.
+                // What Squelch saved in each conversation, and its token
+                // use, ride along: a client has no ledger or index of the host's.
                 guard let self else { return [] }
                 return self.encodedRows(self.agentSessionStore.sessions.map { s -> AgentSession in
                     var s = s
                     if let tid = s.agentTranscriptID { s.squelch = SquelchLedger.shared.conversation(s.profileID, tid) }
+                    // And its token use: the client's own index holds none of the host's transcripts.
+                    s.tokens = TranscriptSearchIndex.shared.tokens(for: s).map(\.wire)
                     return s
                 }, "agentSessions")
             }
