@@ -1541,8 +1541,16 @@ public actor Daemon {
     /// from the previous build without checking changed folders").
     // @port-skip linux-only: see writeSnapshotShares
     static func readSnapshotShares(dir: String) -> SavedShares? {
-        guard let data = FileManager.default.contents(atPath: dir + "/shares.json") else { return nil }
         let unreadable = SavedShares(shares: [], legacy: false, unreadable: true)
+        // Only a record that isn't there is "taken before folders were
+        // recorded"; one there that can't be read (permissions, an I/O
+        // error, not a file) is unreadable, not absent (Finding: "Linux
+        // snapshot resume still skips folder comparison on shares.json read
+        // errors").
+        let path = dir + "/shares.json"
+        var st = stat()
+        if lstat(path, &st) != 0, errno == ENOENT { return nil }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return unreadable }
         guard let json = try? JSONSerialization.jsonObject(with: data) else { return unreadable }
         func marked(_ list: [String]) -> [ShareSlot] {
             list.map { $0.hasPrefix("ro:") ? ShareSlot(path: String($0.dropFirst(3)), readOnly: true) : ShareSlot(path: $0) }
@@ -1584,6 +1592,49 @@ public actor Daemon {
         guard saved.shares == oldForm, let first = zip(now, oldForm).first(where: { $0.0.readOnly }) else { return changed }
         return SnapshotRefusal(reason: "an older build recorded its shared folder '\(first.1.path)', which is either the read-only '\(first.0.path)' it has now or a writable folder of that name, and nothing saved tells which",
                                keep: true)
+    }
+
+    /// A start's saved-state request that can't be honoured: both flags at
+    /// once, or a resume or use with no saved state (discarded, or started,
+    /// since the 409 that suggested it) -- refused, never a fresh boot.
+    // @port-skip linux-only: the explicit use/discard choice is the Linux daemon's
+    static func savedStateRequestRefusal(_ rec: VMRecord, _ body: JSONValue, resumeOnly: Bool) -> ControlResponse? {
+        let use = body["useSavedState"] == .bool(true), discard = body["discardSavedState"] == .bool(true)
+        if use && discard { return .error(400, "useSavedState and discardSavedState can't both be set") }
+        if use || resumeOnly, rec.state != .suspended {
+            return .error(409, "VM '\(rec.name)' isn't suspended", ["state": .string(rec.state.rawValue)])
+        }
+        return nil
+    }
+
+    enum SavedStateChoice {
+        case restore
+        case bootFresh(String)
+        case refuse(ControlResponse)
+    }
+
+    /// What a start does with a suspended VM's saved state, given why it
+    /// can't be restored (`verdict`, nil: it can). One the user can't tell
+    /// about (`keep`) is kept until used or discarded on purpose; an
+    /// explicit `use` never ends in dropping it for a fresh boot -- the
+    /// folders may have changed again since the 409 that offered it
+    /// (Finding: "Linux start --use-saved-state can delete the snapshot and
+    /// cold boot").
+    // @port-skip linux-only: the explicit use/discard choice is the Linux daemon's
+    static func savedStateChoice(_ verdict: SnapshotRefusal?, name: String, use: Bool, discard: Bool, resumeOnly: Bool) -> SavedStateChoice {
+        guard let verdict else { return .restore }
+        if verdict.keep && use { return .restore }
+        let verb = resumeOnly ? "resume" : "start", why = verdict.reason
+        if verdict.keep, !discard {
+            return .refuse(.error(409, "Can't \(verb) '\(name)': \(why). Its saved state is kept; "
+                                  + "\(verb) with --use-saved-state if its folders are the same, or start with --discard-saved-state to boot fresh without it"))
+        }
+        if use {
+            return .refuse(.error(409, "Can't \(verb) '\(name)' from its saved state: \(why). Its saved state is kept; "
+                                  + "start with --discard-saved-state to boot fresh without it"))
+        }
+        if resumeOnly { return .refuse(.error(409, "Can't resume '\(name)': \(why); start it instead")) }
+        return .bootFresh(why)
     }
 
     /// `DELETE /vms/{id}` with `{"action": "shutdown"|"suspend"|"kill"}`; a
@@ -1703,6 +1754,12 @@ public actor Daemon {
         if rec.registration != true { await refreshStreamingNow() }
         if let refusal = Self.startRefusal(rec, repairing: repairMarks, rescued: hasRescue(for: rec.id),
                                            rebooting: rebooting.contains(rec.id) && !partOfReboot) { return refusal }
+        // A saved-state choice that can't be carried out is refused before
+        // anything asks to wipe or reset a disk (the compromise and upgrade
+        // prompts below): a request that won't boot never costs the disk
+        // (Finding: "Linux start can reset a stopped VM's system disk before
+        // rejecting --use-saved-state"). Checked again on each re-entry.
+        if let refusal = Self.savedStateRequestRefusal(rec, body, resumeOnly: resumeOnly) { return refusal }
         // A workspace marked compromised boots only once the mark is gone
         // (macOS: launch's compromised-disk check).
         // Its owner is asked to wipe it first (Wipe and Launch / Cancel).
@@ -1751,19 +1808,14 @@ public actor Daemon {
             do { _ = try config.checkedImage() } catch { return .error(409, "Can't start '\(rec.name)': \(error)") }
             let dir = snapshotDir(rec.id)
             let use = body["useSavedState"] == .bool(true), discard = body["discardSavedState"] == .bool(true)
-            if use && discard { return .error(400, "useSavedState and discardSavedState can't both be set") }
-            if let verdict = snapshotUsable(rec, dir), !(verdict.keep && use) {
-                let why = verdict.reason
-                // It may well be right: kept until it's used or discarded on purpose.
-                if verdict.keep, !discard {
-                    return .error(409, "Can't \(resumeOnly ? "resume" : "start") '\(rec.name)': \(why). Its saved state is kept; "
-                                  + "\(resumeOnly ? "resume" : "start") with --use-saved-state if its folders are the same, or start with --discard-saved-state to boot fresh without it")
-                }
-                if resumeOnly { return .error(409, "Can't resume '\(rec.name)': \(why); start it instead") }
+            switch Self.savedStateChoice(snapshotUsable(rec, dir), name: rec.name, use: use, discard: discard, resumeOnly: resumeOnly) {
+            case .restore:
+                restoreFrom = dir
+            case .refuse(let refusal):
+                return refusal
+            case .bootFresh(let why):
                 FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': saved state not used (\(why)); booting fresh\n".utf8))
                 try? FileManager.default.removeItem(atPath: dir)
-            } else {
-                restoreFrom = dir
             }
         } else if resumeOnly {
             return .error(409, "VM '\(rec.name)' isn't suspended", ["state": .string(rec.state.rawValue)])

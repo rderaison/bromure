@@ -3292,12 +3292,25 @@ final class RemoteHostController {
         let path = "/vms/\(seg(id))/type"
         let token = beginOutgoing()
         defer { endOutgoing(token) }
-        let resp = try? await Task.detached(priority: .userInitiated) {
+        let started = Date()
+        let result = await Task.detached(priority: .userInitiated) { () -> Result<ControlClient.Response, Error> in
             // Staging, typing and confirming can take ~20 s on the server.
-            try RemoteTransport.bulkClient(for: host)
-                .request("POST", path, body: ["target": targetJSON, "text": text], recvTimeoutSeconds: 75)
+            do {
+                return .success(try RemoteTransport.bulkClient(for: host)
+                    .request("POST", path, body: ["target": targetJSON, "text": text], recvTimeoutSeconds: 75))
+            } catch { return .failure(error) }
         }.value
-        guard let resp else { return .output(nil) }
+        guard case .success(let resp) = result else {
+            if case .failure(let e) = result {
+                SendTrace.write("POST \(path) failed after \(String(format: "%.1f", Date().timeIntervalSince(started)))s: "
+                                + SendTrace.clip(SendTrace.errorText(e)))
+            }
+            return .output(nil)
+        }
+        if resp.json["unreachable"] as? Bool == true {
+            SendTrace.write("POST \(path): the server couldn't type it (its own log says why) after "
+                            + String(format: "%.1f", Date().timeIntervalSince(started)) + "s")
+        }
         guard resp.json["typeRoute"] as? Bool == true else {
             serverLacksTypeRoute = true
             FatClientLog.log("type: server has no /type route (HTTP \(resp.status)) — typing step by step")
@@ -3982,6 +3995,19 @@ final class RemoteTranscriptProvider: BeautifiedTranscriptProvider {
         }
         return await controller.bulkPriority.foreground {
             try? await controller.guestExec(workspaceID, command: command, timeout: timeout)
+        }
+    }
+
+    func execGuestResult(_ command: String, timeout: Int) async -> Result<String, Error> {
+        // Off screen: as `execGuest` (waits for a quiet lane), without the why.
+        if background {
+            if let out = await execGuest(command, timeout: timeout) { return .success(out) }
+            return .failure(NoAnswer())
+        }
+        let controller = controller, workspaceID = workspaceID
+        return await controller.bulkPriority.foreground { () async -> Result<String, Error> in
+            do { return .success(try await controller.guestExec(workspaceID, command: command, timeout: timeout)) }
+            catch { return .failure(error) }
         }
     }
 

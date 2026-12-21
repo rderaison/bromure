@@ -237,6 +237,36 @@ struct LookupTests {
         #expect(Daemon.readSnapshotShares(dir: dir) == nil)
     }
 
+    /// The finding: a shares.json that's there but can't be read (an I/O
+    /// error, its permissions) was taken for no record, and the snapshot
+    /// resumed without the folders being compared. It's unreadable: kept.
+    @Test func aRecordThatCantBeReadIsNotAMissingOne() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = dir + "/shares.json", now = [Daemon.ShareSlot(path: "/srv/b")]
+        func refused(_ what: String) {
+            let r = Daemon.readSnapshotShares(dir: dir)
+            #expect(r?.unreadable == true, "\(what)")
+            #expect(Daemon.snapshotSharesDrift(saved: r, now: now)?.keep == true, "\(what)")
+        }
+        // A read that fails (EISDIR): an I/O error, not malformed JSON.
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+        refused("not a file")
+        try FileManager.default.removeItem(atPath: path)
+        // A link to nothing: something is there, its target is gone.
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: dir + "/elsewhere")
+        refused("dangling link")
+        try FileManager.default.removeItem(atPath: path)
+        // Permissions taken away (root reads it anyway).
+        try Daemon.writeSnapshotShares([Daemon.ShareSlot(path: "/srv/a")], dir: dir)
+        chmod(path, 0)
+        if geteuid() != 0 { refused("mode 000") }
+        chmod(path, 0o600)
+        #expect(Daemon.readSnapshotShares(dir: dir)?.unreadable == false, "readable again")
+        // Absent: still let through.
+        try FileManager.default.removeItem(atPath: path)
+        #expect(Daemon.readSnapshotShares(dir: dir) == nil)
+    }
+
     /// Older builds' bare lists still resume with the same folders: plain
     /// paths writable, "ro:" read-only (5d1dec6d0). 9fb85a7a2's
     /// "<path> (read-only)" can't be told from a writable folder of that
@@ -279,6 +309,42 @@ struct LookupTests {
         let verdict = try #require(Daemon.snapshotSharesDrift(saved: saved, now: Daemon.shareSlots([replacement], readOnly: [replacement])))
         #expect(verdict.keep, "kept for an explicit choice, not dropped")
         #expect(verdict.reason.contains(gone))
+    }
+
+    /// The finding: after the 409 for unclear legacy shares, another share
+    /// was added, so the retry with --use-saved-state finds them plainly
+    /// changed (keep false). The explicit use is refused, not turned into
+    /// a fresh boot that deletes the saved state.
+    @Test func anExplicitUseNeverDropsTheSavedState() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        try JSONSerialization.data(withJSONObject: ["/work (read-only)"]).write(to: URL(fileURLWithPath: dir + "/shares.json"))
+        let saved = try #require(Daemon.readSnapshotShares(dir: dir))
+        let first = Daemon.snapshotSharesDrift(saved: saved, now: Daemon.shareSlots(["/work"], readOnly: ["/work"]))
+        guard case .refuse(let offer) = Daemon.savedStateChoice(first, name: "w", use: false, discard: false, resumeOnly: false) else {
+            Issue.record("unclear shares: kept and asked about"); return
+        }
+        #expect(offer.status == 409)
+        // The retry, with a share added meanwhile.
+        let changed = try #require(Daemon.snapshotSharesDrift(saved: saved, now: Daemon.shareSlots(["/work", "/extra"], readOnly: ["/work"])))
+        #expect(!changed.keep)
+        for resumeOnly in [false, true] {
+            guard case .refuse(let r) = Daemon.savedStateChoice(changed, name: "w", use: true, discard: false, resumeOnly: resumeOnly) else {
+                Issue.record("an explicit use booted fresh (resumeOnly \(resumeOnly))"); continue
+            }
+            #expect(r.status == 409)
+        }
+        // A saved state that doesn't pair with the disks any more: the same.
+        let gone = Daemon.SnapshotRefusal(reason: "no saved state", keep: false)
+        guard case .refuse = Daemon.savedStateChoice(gone, name: "w", use: true, discard: false, resumeOnly: false) else {
+            Issue.record("an explicit use booted fresh"); return
+        }
+        // Unchanged: a plain start still boots fresh, and use/discard do what they say.
+        guard case .bootFresh = Daemon.savedStateChoice(changed, name: "w", use: false, discard: false, resumeOnly: false),
+              case .bootFresh = Daemon.savedStateChoice(first, name: "w", use: false, discard: true, resumeOnly: false),
+              case .restore = Daemon.savedStateChoice(first, name: "w", use: true, discard: false, resumeOnly: false),
+              case .restore = Daemon.savedStateChoice(nil, name: "w", use: true, discard: false, resumeOnly: false) else {
+            Issue.record("the other choices changed"); return
+        }
     }
 }
 

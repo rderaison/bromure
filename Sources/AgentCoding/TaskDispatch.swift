@@ -627,8 +627,10 @@ final class TaskDispatcher {
         var seen = Set<String>()
         var unanswered = false
         for s in candidates where seen.insert("\(s.profileID)|\(s.cwd)").inserted {
+            // The session's folder, not the task's repository: the brief's
+            // worktree may be another repository's.
             let look = await delegate.codingTaskEngine.lookUpWorktree(
-                profileID: s.profileID, branch: branch, repoPath: s.cwd)
+                profileID: s.profileID, branch: branch, repoPath: s.cwd, sessionFolder: true)
             if look == .unreachable { unanswered = true; continue }
             let m = look.metadata
             guard let dir = m.dir, let root = m.root else { continue }

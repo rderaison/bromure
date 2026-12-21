@@ -428,6 +428,10 @@ struct AutomationRunRecord: Codable, Identifiable, Equatable, Sendable {
     /// When the run was queued in the guest, if later than `firedAt` (a
     /// clone or a boot came first): its tab's grace starts here.
     var queuedAt: Date?
+    /// When the run was handed to its workspace: queued there, else fired.
+    /// Its agent starts after this -- a boot that waited out a Mac's sleep
+    /// can queue it long after it fired.
+    var launchedAt: Date { queuedAt ?? firedAt }
     /// Failed only because the guest said it refused the run (its outbox,
     /// which any process there can write), not by anything the host saw.
     /// Nothing from the guest brings it back (`runForBranch`); its event
@@ -2762,7 +2766,7 @@ final class ScheduledAutomationEngine {
             // limit, a sign-in) is no finished run: Needs attention, its tab
             // left up to read. A declared done is the agent's own word.
             if !declared, let failure = await self.recordedFailure(profileID: profileID, branch: branch,
-                                                                   tool: tool, startedAt: run.firedAt,
+                                                                   tool: tool, startedAt: run.launchedAt,
                                                                    quietFor: 0) {
                 self.failStoppedRun(runID, automationID: automationID, failure, branch: branch)
                 return
@@ -2852,7 +2856,7 @@ final class ScheduledAutomationEngine {
             stopChecking.insert(run.id)
             let pid = run.runProfileID ?? automation.profileID
             let tool = run.tool ?? automation.tool
-            let runID = run.id, automationID = automation.id, branch = "wt/" + slug, started = run.firedAt
+            let runID = run.id, automationID = automation.id, branch = "wt/" + slug, started = run.launchedAt
             Task { [weak self] in
                 defer { self?.stopChecking.remove(runID) }
                 guard let self,
@@ -2882,16 +2886,44 @@ final class ScheduledAutomationEngine {
     /// Codex run started at `startedAt` is looked for among the rollouts of
     /// its own days: the shared lookup reads only the 48 newest, and a run
     /// stopped hours ago in a busy workspace is older than those.
+    ///
+    /// Only the run's own transcript: the one its tab's agent recorded for
+    /// itself (agent-status.sh's pin, `pinnedTranscriptBlock`) while the tab
+    /// is up -- nothing while that file isn't written yet -- else only a
+    /// store named after the worktree. Never the newest file of the tab's
+    /// folder: a plain tab's folder can be shared with an interactive
+    /// session, whose error failed a healthy run (Finding: "A different
+    /// Claude session's error can fail a healthy automation in a shared
+    /// folder"). With neither, nothing is read and the run is left alone.
     nonisolated static func stopProbeCommand(branch: String, tool: Profile.Tool, startedAt: Date?) -> String? {
-        guard let shared = CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: tool) else { return nil }
+        guard let shared = CodingTaskEngine.taskTranscriptLocate(branch: branch, agent: tool, byFolder: false)
+        else { return nil }
         var locate = shared
         if tool == .codex, let startedAt {
             locate = codexRolloutLocate(slug: String(branch.dropFirst(3)), around: startedAt)
         }
+        // `branch` passed taskTranscriptLocate: lowercase, digits, dashes.
+        // The tab's pane comes from the same line as its index: the pin
+        // must name the pane of the branch's own tab, not whichever tab
+        // holds that index by the time it's read.
+        let pin: String = AgentSessionLocator.pinnedTranscriptBlock(window: "$w", into: "c", pane: "$wp")
+        let window: String = "wl=$(tmux list-windows -t bromure -F '#{@worktree}\t#{window_index}\t#{pane_id}' 2>/dev/null "
+            + "| awk -F'\t' -v b='\(branch)' '$1==b {print $2 \" \" $3; exit}'); "
+            + "w=\"${wl%% *}\"; wp=\"${wl#* }\"; [ \"$wp\" = \"$wl\" ] && wp=\"\"; c=\"\"; "
+        let pinned: String = "case \"$w\" in ''|*[!0-9]*) ;; *) [ -n \"$wp\" ] && { " + pin + "};; esac; "
+        let pick: String = "if [ -n \"$c\" ]; then f=\"\"; [ -f \"$c\" ] && f=\"$c\"; else " + locate + "fi; "
+        locate = window + pinned + pick
+        // Only a file written since the run launched (`codexRunSlack` for
+        // the guest's clock): an older one is another run's, however
+        // quiet and however it ended.
+        let since: String = startedAt.map { "[ \"${m:-0}\" -ge \(Int($0.timeIntervalSince1970 - codexRunSlack)) ] && " } ?? ""
+        // GNU stat, else BSD's: by what it prints, not its exit -- a
+        // Sidecar's `stat` shim maps `-c %Y` to BSD `-f %Y` (a link's
+        // target), empty and successful, and every file read as 1970.
         return locate + "if [ -n \"$f\" ]; then "
-            + "m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null); "
-            + "echo \"AGE $(( $(date +%s) - ${m:-0} ))\"; "
-            + "tail -c \(stopTailBytes) \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi"
+            + "m=$(stat -c %Y \"$f\" 2>/dev/null); case \"$m\" in ''|*[!0-9]*) m=$(stat -f %m \"$f\" 2>/dev/null);; esac; "
+            + since + "{ echo \"AGE $(( $(date +%s) - ${m:-0} ))\"; "
+            + "tail -c \(stopTailBytes) \"$f\" | iconv -f UTF-8 -t UTF-8 -c; }; fi"
     }
     nonisolated static let stopTailBytes = 262_144
 
@@ -2899,6 +2931,20 @@ final class ScheduledAutomationEngine {
     /// "-N"), among those started the day before, of, or after `around`
     /// (the folders are the guest's local days). `slug` is one
     /// `taskTranscriptLocate` accepted: lowercase letters, digits, dashes.
+    ///
+    /// A run outside a git repository has no worktree: its tab opens in the
+    /// automation's folder, and the slug is only on the tab (`@worktree`).
+    /// While the tab is up, its folder matches too -- the rollout's cwd as
+    /// is or resolved -- and only a rollout begun as the run launched:
+    /// from `codexRunSlack` before it launched (a clock) to `codexLaunchWindow`
+    /// after (its tab opening, Codex starting) (Finding: "Codex stop checks miss
+    /// automations outside Git repositories"). The folder can be an
+    /// interactive session's too: one begun in that window as well makes it
+    /// ambiguous, and nothing is taken -- the earliest was the interactive
+    /// one's when it began a minute before the run, and its refusal failed
+    /// the run still working (Finding: "Codex stop checks can fail an
+    /// active automation using another session's transcript"). The tab's
+    /// own record of its rollout (its hooks' pin) is read before this.
     nonisolated static func codexRolloutLocate(slug: String, around: Date) -> String {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
@@ -2907,10 +2953,39 @@ final class ScheduledAutomationEngine {
         let globs = [-86_400.0, 0, 86_400].map {
             "\"$HOME\"/.codex/sessions/*/*/*/rollout-\(fmt.string(from: around.addingTimeInterval($0)))T*.jsonl"
         }.joined(separator: " ")
-        return "f=\"\"; for c in $(ls -t \(globs) 2>/dev/null); do "
-            + "head -c 8192 \"$c\" 2>/dev/null | grep -qE '\"cwd\":\"[^\"]*/\(slug)(-[0-9]+)?\"' "
-            + "&& { f=\"$c\"; break; }; done; "
+        let iso = ISO8601DateFormatter()
+        // Fractional, as Codex writes them: `.` sorts before `Z`.
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let floor = iso.string(from: around.addingTimeInterval(-codexRunSlack))
+        let ceil = iso.string(from: around.addingTimeInterval(codexLaunchWindow))
+        // The tab's folder, while the run's tab is up.
+        let tab: String = "tc=$(tmux -u list-windows -t bromure -F '#{@worktree}\t#{pane_current_path}' 2>/dev/null "
+            + "| awk -F'\t' -v b='wt/\(slug)' '$1==b {print $2; exit}'); "
+            + "tr=; [ -n \"$tc\" ] && tr=$(readlink -f \"$tc\" 2>/dev/null || printf %s \"$tc\"); "
+        let bySlug: String = "head -c 8192 \"$c\" 2>/dev/null | grep -qE '\"cwd\":\"[^\"]*/\(slug)(-[0-9]+)?\"' "
+            + "&& { f=\"$c\"; break; }; "
+        // The rollout's start: its first line's timestamp (UTC, ISO 8601,
+        // so byte order -- LC_ALL=C -- compares it with the window's ends).
+        let byTab: String = "if [ -n \"$tc\" ] && head -c 8192 \"$c\" 2>/dev/null "
+            + "| grep -qF -e \"\\\"cwd\\\":\\\"$tc\\\"\" -e \"\\\"cwd\\\":\\\"$tr\\\"\"; then "
+            + "ts=$(head -1 \"$c\" 2>/dev/null | grep -o '\"timestamp\":\"[^\"]*\"' | head -1 | cut -d'\"' -f4); "
+            + "if [ -n \"$ts\" ] && [ \"$(printf '%s\\n%s\\n' '\(floor)' \"$ts\" | LC_ALL=C sort | head -1)\" = '\(floor)' ] "
+            + "&& [ \"$(printf '%s\\n%s\\n' \"$ts\" '\(ceil)' | LC_ALL=C sort | head -1)\" = \"$ts\" ]; then "
+            + "fn=$((fn + 1)); fc=\"$c\"; fi; fi; "
+        // More than one begun as the run launched: not told apart, none.
+        return tab + "f=\"\"; fc=\"\"; fn=0; for c in $(ls -t \(globs) 2>/dev/null); do "
+            + byTab + bySlug + "done; [ -z \"$f\" ] && [ \"$fn\" = 1 ] && f=\"$fc\"; "
     }
+    /// How long before the run fired its rollout may have begun: the
+    /// guest's clock against the host's.
+    nonisolated static let codexRunSlack: TimeInterval = 120
+    /// How long after the run launched (`launchedAt`: queued in its
+    /// workspace) its rollout may have begun: its tab opened, Codex
+    /// started. Measured from when it fired, a workspace that booted after a
+    /// Mac's sleep (`BootBudget` counts awake time) queued it past this, and
+    /// its only rollout was refused (Finding: "Codex stop checks miss
+    /// non-Git runs queued over ten minutes after firing").
+    nonisolated static let codexLaunchWindow: TimeInterval = 600
 
     /// `stopProbeCommand`'s answer: the age, and the transcript's tail.
     nonisolated static func parseStopProbe(_ out: String) -> (age: Int, transcript: Data)? {

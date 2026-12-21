@@ -30,6 +30,9 @@ protocol BeautifiedTranscriptProvider: AnyObject {
     func activeTabIndex() -> Int?
     /// Run a guest command in the workspace, returning stdout (nil on failure).
     func execGuest(_ command: String, timeout: Int) async -> String?
+    /// `execGuest`, keeping why it failed (a command's exit code and
+    /// stderr, a timeout): for the send trace (`SendTrace`).
+    func execGuestResult(_ command: String, timeout: Int) async -> Result<String, Error>
     /// Have the machine at the other end of a slow link type a message
     /// itself (`PaneTypeGuard.runType` there): one request instead of one
     /// per typing step. `.unsupported`: type it step by step from here.
@@ -81,6 +84,10 @@ protocol BeautifiedTranscriptProvider: AnyObject {
 extension BeautifiedTranscriptProvider {
     func noteBackground(_ on: Bool) {}
     func typeRemotely(_ target: PaneTarget, _ text: String) async -> RemoteTypeResult { .unsupported }
+    func execGuestResult(_ command: String, timeout: Int) async -> Result<String, Error> {
+        if let out = await execGuest(command, timeout: timeout) { return .success(out) }
+        return .failure(NoAnswer())
+    }
     var guestPathNames: [String: String] { [:] }
     var historyCacheKey: String? { nil }
     var historyBytesHint: Int? { nil }
@@ -111,13 +118,10 @@ extension BeautifiedTranscriptProvider {
     func deliverQueued(_ text: String, target: PaneTarget) async -> ChatQueueStore.Outcome {
         var t = target
         t.foreground = .agent
-        let out: String?
-        if case .output(let o) = await typeRemotely(t, text) {
-            out = o
-        } else {
-            out = await PaneTypeGuard.runType(target: t, text: text) { await self.execGuest($0, timeout: 20) }
-        }
+        let trace = SendTrace("held message into \(t.ref)", target: t, chars: text.count)
+        let out = await typeTraced(t, text, trace: trace)
         let outcome = ChatQueueStore.Outcome.of(out)
+        trace.finish(outcome)
         if case .refused(let r) = outcome {
             BACDebug.log("beautified", "queued message refused (\(r.rawValue)) — nothing typed")
         }
@@ -208,18 +212,16 @@ extension BeautifiedTranscriptProvider {
     /// run the text), and nothing while one of its menus or approval
     /// dialogs is up (`.held` — a digit or Return would answer it).
     @discardableResult
-    func send(_ text: String) async -> ChatQueueStore.Outcome {
-        guard let idx = activeTabIndex() else { return .refused(.gone) }
-        let target = paneTarget(window: idx)
-        let out: String?
-        if case .output(let o) = await typeRemotely(target, text) {
-            out = o
-        } else {
-            out = await PaneTypeGuard.runType(target: target, text: text) {
-                await self.execGuest($0, timeout: 20)
-            }
+    func send(_ text: String, agent: String? = nil) async -> ChatQueueStore.Outcome {
+        guard let idx = activeTabIndex() else {
+            SendTrace.write("\(agent ?? "agent") chat -> refused (gone): no active tab")
+            return .refused(.gone)
         }
+        let target = paneTarget(window: idx)
+        let trace = SendTrace("\(agent ?? "agent") chat into tab \(idx)", target: target, chars: text.count)
+        let out = await typeTraced(target, text, trace: trace)
         let outcome = ChatQueueStore.Outcome.of(out)
+        trace.finish(outcome)
         switch outcome {
         case .refused(let r): BACDebug.log("beautified", "send refused (\(r.rawValue)) — nothing typed into tab \(idx)")
         case .held: BACDebug.log("beautified", "send held — a menu or dialog is up in tab \(idx)")
@@ -229,6 +231,19 @@ extension BeautifiedTranscriptProvider {
         case .typed: break
         }
         return outcome
+    }
+
+    /// A guarded type, by the machine at the other end when it can, else
+    /// step by step from here -- each step noted in `trace`.
+    func typeTraced(_ target: PaneTarget, _ text: String, trace: SendTrace) async -> String? {
+        let t = Date()
+        if case .output(let o) = await typeRemotely(target, text) {
+            trace.routeAnswered("the machine's /type route", o, since: t)
+            return o
+        }
+        return await PaneTypeGuard.runType(target: target, text: text) { cmd in
+            await trace.step(cmd) { await self.execGuestResult(cmd, timeout: 20) }
+        }
     }
 
     /// The active tab's visible terminal — for detecting states the transcript
@@ -2527,7 +2542,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 self.bindSessionQueue()
                 let key = self.queueKey
                 self.queueStore.update(key) { $0.append(entry) }
-                let outcome: ChatQueueStore.Outcome = native ? await self.provider.send(text) : .typed
+                let outcome: ChatQueueStore.Outcome = native ? await self.provider.send(text, agent: self.agentKind) : .typed
                 if native, outcome == .typed {
                     self.gate.turnStarted()
                     self.queueStore.update(key) { l in
@@ -2575,7 +2590,7 @@ final class BeautifiedSessionModel: ObservableObject {
             // highlights, which is the exact match when the name is right —
             // hence the palette offers only names the agent really has (a
             // trailing space would turn it into a plain message for some).
-            let outcome = await self.provider.send(text)
+            let outcome = await self.provider.send(text, agent: self.agentKind)
             self.sending = false
             switch outcome {
             case .held:
@@ -3034,6 +3049,12 @@ final class LocalTranscriptProvider: BeautifiedTranscriptProvider {
     func execGuest(_ command: String, timeout: Int) async -> String? {
         guard let pane, let delegate = pane.acDelegate else { return nil }
         return try? await delegate.guestExec(profileID: pane.profile.id, command: command, timeout: timeout)
+    }
+
+    func execGuestResult(_ command: String, timeout: Int) async -> Result<String, Error> {
+        guard let pane, let delegate = pane.acDelegate else { return .failure(NoAnswer()) }
+        do { return .success(try await delegate.guestExec(profileID: pane.profile.id, command: command, timeout: timeout)) }
+        catch { return .failure(error) }
     }
 
     func guestFileOp(_ op: [String: Any]) async -> [String: Any]? {

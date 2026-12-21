@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   DecisionInboxModel, answerKeys, memoryStore, sender, type DecisionConsent, type DecisionInboxHost, type SessionBucket,
 } from '../src/features/inbox/model';
-import { answerKeysCommand, confirmKey, confirmPayload, paneTargetChat } from '../src/features/stage/transcript/guestCommands';
+import { answerKeysCommand, confirmKey, confirmPayload, paneTargetChat, SELECTED_OPTION_IN_TARGET } from '../src/features/stage/transcript/guestCommands';
 import { classify, keysPicking } from '../src/features/inbox/screen';
 import { RemoteInboxHost, consentsOf, followSessionSend, tabIndex } from '../src/features/inbox/host';
 import type { AgentSession } from '../src/core/remote/types';
@@ -232,10 +232,16 @@ describe('Decisions inbox', () => {
     expect(confirmPayload('Confirm:QmV0YSBvcHRpb24=')).toBe('QmV0YSBvcHRpb24=');
     expect(confirmPayload("Confirm:'; rm -rf /")).toBeNull();
     const cmd = answerKeysCommand(paneTargetChat({ window: 2 }), ['2', 'Confirm:QmV0YSBvcHRpb24=']);
-    const still = "{ tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle' "
-      + "&& tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qF -- \"$(printf %s 'QmV0YSBvcHRpb24=' | base64 -d)\"; }";
-    expect(cmd).toContain("; sleep 1; { _bg || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; if "
-      + still + "; then exit 1; fi; fi; }");
+    const picker = "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
+    // Only the highlighted option counts: the digit's number and the label
+    // (Finding: "Whitespace removal can confirm the default on an unrelated picker").
+    const label = "{ _hl=\"$(" + SELECTED_OPTION_IN_TARGET + ")\"; case \"$_hl\" in \"❯$_dk.$_cl\"*|\"›$_dk.$_cl\"*|\">$_dk.$_cl\"*) true;; *) false;; esac; }";
+    // Only after the digit went in (Finding: "A late picker can submit the
+    // default option after the selected digit was skipped"); wrapped labels
+    // match (whitespace gone) and a picker up without it fails.
+    expect(cmd).toContain("; sleep 1; { _bg || exit 1; [ -n \"$_dg\" ] || exit 1; _cl=\"$(printf %s 'QmV0YSBvcHRpb24=' | base64 -d | tr -d '[:space:]')\"; "
+      + "[ -n \"$_cl\" ] || exit 1; if " + picker + "; then " + label + " || exit 1; "
+      + "tmux send-keys -t \"$_bt\" Enter || exit 1; sleep 1; if " + picker + " && " + label + "; then exit 1; fi; fi; }");
     expect(answerKeysCommand(paneTargetChat({ window: 2 }), ["Confirm:'; rm -rf /"])).toBe('');
   });
 

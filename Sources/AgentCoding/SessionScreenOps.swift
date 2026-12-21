@@ -71,8 +71,12 @@ enum SwitchboardKeys {
     /// Enter would land in the chat). Still showing after the Enter: the
     /// answer fails, never reads as sent (Finding: "Digit-only answers
     /// leave older Claude pickers waiting for confirmation").
+    /// A picker still up that doesn't show the option fails too, never a
+    /// blind Enter or a silent skip (Finding: "Wrapped option labels make a
+    /// pending picker answer look delivered").
     /// "Confirm:" and the start of the option's label in base64: what the
-    /// screen is searched for, a few words so it fits on one row.
+    /// screen is searched for, whitespace left out on both sides, so a label
+    /// the picker wrapped across rows still matches.
     static let confirmPrefix = "Confirm:"
     static let confirmLabelLength = 24
 

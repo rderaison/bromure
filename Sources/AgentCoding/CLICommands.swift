@@ -86,7 +86,10 @@ struct VMRun: ParsableCommand {
         if !volume.isEmpty {
             spec["mounts"] = volume.map(absoluteHostPath)
         }
-        let resp = try client.request("POST", "/vms", body: spec)
+        // The app answers once the VM registers, which it waits up to 60 s
+        // for (`automationCreateVM`); at the 12 s default a boot slower
+        // than that was reported as "Invalid HTTP response from agent".
+        let resp = try client.request("POST", "/vms", body: spec, recvTimeoutSeconds: 90)
         guard resp.status == 201 else {
             throw ValidationError(resp.json["error"] as? String ?? "vm run failed (HTTP \(resp.status))")
         }
@@ -974,8 +977,11 @@ struct WorkspacesReboot: ParsableCommand {
         let client = ControlClient()
         try client.ensureAgentRunning()
         FileHandle.standardError.write(Data("Rebooting \(workspace) (\(hard ? "hard" : "soft"))…\n".utf8))
+        // A reboot answers once the fresh VM registers: up to a 60 s
+        // shutdown grace, 20 s for the old session to go, and 60 s for the
+        // new one (`rebootMachine`) -- far past the 12 s default.
         let resp = try client.request("POST", "/vms/\(ControlClient.encodeSegment(workspace))/reboot",
-                                      body: ["mode": hard ? "hard" : "soft"])
+                                      body: ["mode": hard ? "hard" : "soft"], recvTimeoutSeconds: 180)
         guard resp.status == 200, (resp.json["ok"] as? Bool) == true else {
             throw ValidationError(resp.json["error"] as? String ?? "Couldn't reboot \(workspace).")
         }

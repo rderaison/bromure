@@ -11,7 +11,7 @@ import { useHostCtx } from '../../../app/hostContext';
 import { useRemote } from '../../../app/store';
 import type { AgentSession } from '../../../core/remote/types';
 import type { TranscriptItem } from '../transcript/types';
-import { ChatModel, dropImagePaths } from './model';
+import { ChatModel, dropImagePaths, notStagedText } from './model';
 import { layoutRows, isActivity, isHostAside, switchboardStrip, type Row } from './rows';
 import { analyzeSwitchboard, switchboardAliases, itemsIn, effectiveFilter, threadHeaders, threadInk, type ThreadedConversation, type SwitchboardThread } from './switchboard';
 import { appearance } from '../../../app/appearance';
@@ -424,8 +424,14 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     }
     const f = files;
     if (!f.length && canTerm && ['/term', '/terminal'].includes(raw.trim().toLowerCase())) { setText(''); setTermShown(true); return; }
-    setText(''); setFiles([]);
-    await model.send(raw, f);
+    setText(''); setFiles([]); setNotice(null);
+    const r = await model.send(raw, f);
+    // A file couldn't be copied over: nothing was typed; the draft and its
+    // files come back, saying which.
+    if (typeof r === 'object') {
+      setText(t => [raw, t].filter(Boolean).join('\n\n')); setFiles(x => [...f, ...x]);
+      setNotice(notStagedText(r.notStaged));
+    }
   };
   // A paused session's composer takes files too: they go with the resume.
   const [notice, setNotice] = useState<string | null>(null);

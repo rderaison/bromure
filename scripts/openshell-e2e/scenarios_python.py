@@ -375,6 +375,7 @@ class AdvisorWorkspace(Workspace):
     def ensure_advisor(self, policy: str, mode: str) -> None:
         doc = control("GET", f"/profiles/{self._quoted()}?full=1")
         doc = doc.get("profile", doc)
+        restart = False
         if not doc.get("name"):
             r = control("POST", "/profiles", {"name": self.name, "tool": "claude", "authMode": "subscription",
                                               "networkPolicy": policy, "kernelSentry": "off",
@@ -389,11 +390,11 @@ class AdvisorWorkspace(Workspace):
             r = control("PUT", f"/profiles/{self._quoted()}", doc)
             if r.get("ok") is False:
                 raise RuntimeError(f"advisor mode rejected: {r.get('error')}")
-            if restart and self.running():
-                self.stop()
+            if restart:
                 self.sections = None
         self.mode = mode
-        self.ensure(policy)     # policy (live) + start
+        # Policy (live) + start; a restart's stop inside start's one handler.
+        self.ensure(policy, stop_if_running=restart)
         time.sleep(1.0)         # let the mode reach the proxy's cache
 
     def runner(self, *args: str, timeout: int = 90) -> tuple[int, object, Result]:

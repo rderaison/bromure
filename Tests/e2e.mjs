@@ -258,6 +258,16 @@ function assert(condition, msg) {
   if (!condition) throw new Error(msg || "Assertion failed");
 }
 
+// Same network: the same class B (/16) for IPv4, the same /32 for IPv6.
+// A VPN's egress (Cloudflare's, for WARP and the IKEv2 test server)
+// can hand out a different address from its pool after a reconnect.
+function sameClassB(a, b) {
+  const sep = a.includes(":") ? ":" : ".";
+  if (b.includes(":") !== (sep === ":")) return false;
+  const head = (ip) => ip.split(sep).slice(0, 2).join(sep);
+  return head(a) === head(b);
+}
+
 function assertIncludes(haystack, needle, msg) {
   if (!haystack.includes(needle))
     throw new Error(msg || `Expected "${needle}" in: ${haystack.slice(0, 200)}`);
@@ -1142,7 +1152,7 @@ print('n/a')
 
             const rReOn = await vmExec(sessionId, getIP);
             const ipReOn = rReOn.stdout.trim();
-            assert(ipReOn === ipOn, `IP didn't restore: expected ${ipOn}, got ${ipReOn}`);
+            assert(sameClassB(ipReOn, ipOn), `IP didn't restore: expected ${ipOn} (or its /16), got ${ipReOn}`);
           }
         );
       } finally {
@@ -1308,7 +1318,7 @@ print('n/a')
 
           const rReOn = await vmExec(sessionId, getIP);
           const ipReOn = rReOn.stdout.trim();
-          assert(ipReOn === ipOn, `IP didn't restore: expected ${ipOn}, got ${ipReOn}`);
+          assert(sameClassB(ipReOn, ipOn), `IP didn't restore: expected ${ipOn} (or its /16), got ${ipReOn}`);
         });
       });
 

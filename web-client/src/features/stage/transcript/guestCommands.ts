@@ -958,11 +958,22 @@ function swiftDouble(d: number): string {
 export const PICKER_VISIBLE_IN_TARGET =
   "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
 
+/** The picker's highlighted option ("❯ 2. Label") and the rows its label
+ *  wraps onto (indented past its number, up to the next option or a blank
+ *  row), box borders and whitespace gone: what a confirm checks, never the
+ *  question or another row (Finding: "Whitespace removal can confirm the
+ *  default on an unrelated picker"). A wrapped row is told from the next
+ *  option by its indent, not its text, so "3.12" starting one stays in the
+ *  label (Finding: "Wrapped version numbers prevent picker confirmation in
+ *  both clients"). PaneTypeGuard.selectedOptionInTarget. */
+export const SELECTED_OPTION_IN_TARGET =
+  "tmux capture-pane -p -J -t \"$_bt\" 2>/dev/null | sed 's/│//g' | awk 'f{l=$0;gsub(/❯|›/,\">\",l);if(l~/^[[:space:]]+[^[:space:]]/&&match(l,/[^[:space:]]/)>c){print;next}exit}/^[[:space:]]*(❯|›|>)[[:space:]]*[0-9]+\\./{f=1;l=$0;gsub(/❯|›/,\">\",l);c=match(l,/[0-9]/);print}' | tr -d '[:space:]'";
+
 /** SwitchboardKeys.confirm: a lone single-select's confirmation, "Confirm:"
  *  and the start of the option's label (24 characters, one line) in base64.
  *  Enter goes in only while the picker still shows that option (an older
- *  Claude Code's moved to it; 2.1's took the digit and closed); still there
- *  after the Enter, the answer fails (Finding: "Digit-only answers leave
+ *  Claude Code's moved to it; 2.1's took the digit and closed); a picker
+ *  still up without it, or still there after the Enter, fails the answer (Finding: "Digit-only answers leave
  *  older Claude pickers waiting for confirmation"). null for an empty label. */
 export const CONFIRM_PREFIX = 'Confirm:';
 export function confirmKey(label: string): string | null {
@@ -986,10 +997,20 @@ export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
   for (const k of keys) {
     const b64 = confirmPayload(k);
     if (b64 != null) {
-      const still = "{ " + PICKER_VISIBLE_IN_TARGET + " && tmux capture-pane -p -t \"$_bt\" 2>/dev/null "
-        + "| grep -qF -- \"$(printf %s '" + b64 + "' | base64 -d)\"; }";
-      steps.push("{ _bg || exit 1; if " + still + "; then tmux send-keys -t \"$_bt\" Enter; sleep 1; "
-        + "if " + still + "; then exit 1; fi; fi; }");
+      // Only after the digit went in: a picker that showed up after it was
+      // skipped has its default row highlighted (Finding: "A late picker can
+      // submit the default option after the selected digit was skipped").
+      // The highlighted option must be the digit's, with the label: read
+      // from that row and the rows it wraps onto, whitespace gone on both
+      // sides (Findings: "Wrapped option labels make a pending picker answer
+      // look delivered", "Whitespace removal can confirm the default on an
+      // unrelated picker"). A picker still up without it isn't confirmed
+      // blind: the answer fails.
+      const label = "{ _hl=\"$(" + SELECTED_OPTION_IN_TARGET + ")\"; case \"$_hl\" in \"❯$_dk.$_cl\"*|\"›$_dk.$_cl\"*|\">$_dk.$_cl\"*) true;; *) false;; esac; }";
+      steps.push("{ _bg || exit 1; [ -n \"$_dg\" ] || exit 1; _cl=\"$(printf %s '" + b64 + "' | base64 -d | tr -d '[:space:]')\"; "
+        + "[ -n \"$_cl\" ] || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + label + " || exit 1; "
+        + "tmux send-keys -t \"$_bt\" Enter || exit 1; sleep 1; "
+        + "if " + PICKER_VISIBLE_IN_TARGET + " && " + label + "; then exit 1; fi; fi; }");
       continue;
     }
     const isDigit = /^\p{N}$/u.test(k);
@@ -997,8 +1018,11 @@ export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
     const send = "tmux send-keys -t \"$_bt\" " + (isDigit ? '-l ' : '') + k;
     // Every key that's sent must go in: one tmux refuses fails the answer
     // (Finding: "Inbox reports a submitted answer when the final Enter fails").
+    // A digit is let go only once an earlier one went in; the first one with
+    // no picker on screen ends the answer, nothing typed.
     steps.push(isDigit
-      ? "{ _bg || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + send + " || exit 1; _dg=1; fi; }"
+      ? "{ _bg || exit 1; if " + PICKER_VISIBLE_IN_TARGET + "; then " + send + " || exit 1; _dg=1; _dk='" + k + "'; "
+        + "elif [ -z \"$_dg\" ]; then exit 1; fi; }"
       : "{ _bg || exit 1; " + send + " || exit 1; }");
   }
   if (steps.length === 0) return '';
