@@ -211,7 +211,7 @@ struct AutomationSidecarTests {
 
     @Test("the app hands every Sidecar poll to the engine")
     func pollWiring() throws {
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("self.scheduledAutomationEngine.machinePolled(m.id)"))
         // The Linux server's attached machines too (LinuxMachines).
         let linux = try Self.src("linux/ACLinux/Sources/ACLinux/DaemonMachines.swift")
@@ -247,7 +247,7 @@ struct AutomationSidecarTests {
         let refuse = try #require(engine.range(of: "next.lastError = a.trigger.sidecarRefusal"))
         let tokens = try #require(engine.range(of: "profile.gitHTTPSCredentials.first(where:"))
         #expect(refuse.lowerBound < tokens.lowerBound)
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let upsert = try #require(app.range(of: "func automationUpsertScheduled("))
         #expect(app[upsert.lowerBound...].prefix(900).contains("automation.trigger.sidecarRefusal != nil"))
         // The Linux server's remote save (a fat client's upsert) too.
@@ -334,7 +334,7 @@ struct AutomationSidecarTests {
         let vmGate = try #require(engine.range(of: "transcriptKept: kept || cloneID != nil"))
         let vmClose = try #require(engine.range(of: "delegate.archiveFinishedSession(profileID: profileID, worktreeBranch: branch)"))
         #expect(vmGate.lowerBound < vmClose.lowerBound)
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("tool: Profile.Tool = .claude) async -> Bool {"))
     }
 

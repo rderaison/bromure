@@ -74,7 +74,7 @@ struct HomeSizeAfterImageTests {
         #expect(views.contains("if (note.object as? UUID) == draft.id { storageRevision += 1 }"))
         #expect(views.contains("guard let u = currentStorage?.profileHomeImageURL"))
         #expect(views.contains("out.homeImageGB = Self.homeSetting(out.homeImageGB, existingGB: homeCapacityGB"))
-        let ac = try src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         #expect(ac.contains("context.remeasure = { [weak self] in self?.makeStorageContext(for: editing) }"))
         let register = try #require(ac.range(of: "func registerSession("))
         #expect(ac[register.upperBound...].prefix(1800).contains("post(name: .bromureWorkspaceStorageChanged, object: profile.id)"))
@@ -169,7 +169,7 @@ struct HomeSizeAfterImageTests {
         #expect(fc.contains("for id in storageMoved {\n            NotificationCenter.default.post(name: .bromureWorkspaceStorageChanged, object: id)"))
         #expect(try src("Sources/AgentCoding/ProfileViews.swift")
             .contains("guard let u = currentStorage?.profileHomeImageURL ?? currentStorage?.homeImageFile,"))
-        #expect(try src("Sources/AgentCoding/BromureAC.swift")
+        #expect(try AppSource.text()
             .contains("context.homeImageFile = editing.homeModel == .ext4 ? homeImage : nil"))
     }
 

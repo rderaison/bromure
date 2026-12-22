@@ -3262,14 +3262,6 @@
       "reason": "VZ-only: app-bundle resource lookup (Linux bake takes --vm-setup)"
     },
     {
-      "id": "JSONDecoder.static iso8601()@AgentCoding/BromureAC.swift",
-      "reason": "unused: duplicate of Profile.swift's JSONDecoder.iso8601(), which Linux builds"
-    },
-    {
-      "id": "JSONEncoder.static iso8601()@AgentCoding/BromureAC.swift",
-      "reason": "unused: duplicate of Profile.swift's JSONEncoder.iso8601(), which Linux builds"
-    },
-    {
       "id": "ModelProvider.var subscriptionKey",
       "reason": "fat-client client side: maps a provider to /state's subscriptions key in the client's editor"
     },

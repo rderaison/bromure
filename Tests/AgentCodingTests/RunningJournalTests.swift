@@ -157,14 +157,14 @@ struct CrashRestoreWiringTests {
 
     @Test("a restore as it was skips the accepted reset and the drift question")
     func asIsGates() throws {
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("let asIs = restoringAsIs.contains(profile.id)\n        if !asIs, acceptedBaseImageUpgradeDue("))
         #expect(app.contains("if unattended || asIs {"))
     }
 
     @Test("the crash offer comes before the image check, which waits for it; the journal follows the registry")
     func ordering() throws {
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let offer = try #require(app.range(of: "crashRestore = Task { @MainActor [weak self] in await self?.offerCrashRestore(crashed) }"))
         let check = try #require(app.range(of: "launchImageCheck = Task { @MainActor in\n                await self.crashRestore?.value"))
         #expect(offer.lowerBound < check.lowerBound)

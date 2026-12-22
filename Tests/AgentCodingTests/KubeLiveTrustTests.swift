@@ -223,9 +223,7 @@ struct KubeLiveTrustTests {
 
     @Test("The live credential refresh applies the kubeconfigs' trust, as the launch does")
     func liveRefreshApplies() throws {
-        let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         let live = try #require(src.range(of: "func pushLiveCredentials("))
         let body = src[live.upperBound...].prefix(6000)
         #expect(body.contains("engine.applyKubeMaterial(kubeMat, profileID: profile.id)"))
@@ -388,9 +386,7 @@ struct LiveRefreshPlaceholderTests {
 
     @Test("the live push re-materializes with the poller's contexts and merges, not replaces")
     func livePushWiring() throws {
-        let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         let live = try #require(src.range(of: "func pushLiveCredentials("))
         let body = src[live.upperBound...].prefix(6000)
         #expect(body.contains("reusingExec: engine.kubeExecContexts(for: profile.id)"))

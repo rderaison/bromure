@@ -15,7 +15,7 @@ final class SteeringSink: @unchecked Sendable {
 /// A clock a test moves by hand.
 final class SteeringClock: @unchecked Sendable {
     private let lock = NSLock()
-    private var t: Date
+    var t: Date
     init(_ t: Date) { self.t = t }
     var now: Date {
         get { lock.lock(); defer { lock.unlock() }; return t }
@@ -961,7 +961,7 @@ struct PolicySteeringPinBoundTests {
     @Test("the session's teardown resets the workspace's steering state")
     func teardownResets() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let src = try String(contentsOf: root.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         let start = try #require(src.range(of: "func cleanupSessionRegistrations(for profile: Profile)"))
         let body = src[start.upperBound...].prefix(4000)
         #expect(body.contains("PolicySteering.shared.reset(profileID: profile.id)"))

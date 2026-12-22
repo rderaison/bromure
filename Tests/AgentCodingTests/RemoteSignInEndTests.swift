@@ -76,7 +76,7 @@ struct RemoteSignInEndTests {
 
     @Test("a fat client's session card and Register button hear the end")
     func clientWiring() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let signin = try #require(ac.range(of: "case (let sid?, \"signin\"):"))
         let route = ac[signin.upperBound...].prefix(2600)
         #expect(route.contains("guard case .finished(let ok, let message) = event else { return }"))

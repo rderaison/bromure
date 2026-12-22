@@ -60,9 +60,7 @@ struct CompromiseRaceTests {
 
     @Test("the wipe re-checks; a clear takes an open Wipe and Launch down")
     func wiring() throws {
-        let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         let wipe = try #require(src.range(of: "@MainActor func wipeCompromised(profile: Profile) -> CompromiseWipeStep {"))
         let wipeBody = src[wipe.upperBound...].prefix(1200)
         let check = try #require(wipeBody.range(of: "Self.compromiseStep(.wipe"))

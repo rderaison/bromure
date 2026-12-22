@@ -63,7 +63,7 @@ struct StateFeedCostTests {
     @Test("the snapshot's big lists go through the memo")
     func listsUseTheMemo() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         for key in ["\"delegations\")", "\"agentSessions\")", "\"tasks\")", "\"agentRooms\")", "\"automations\")",
                     "\"automationRuns\")", "\"watches\")", "\"findings\")"] {
             #expect(ac.contains("encodedRows(") && ac.contains(key), Comment(rawValue: key))

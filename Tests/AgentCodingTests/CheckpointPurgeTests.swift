@@ -62,7 +62,7 @@ struct CheckpointPurgeTests {
         let w = try source("Sources/AgentCoding/UnifiedSessionWindow.swift")
         #expect(w.contains("if let onDeleteCheckpoints, NSEvent.modifierFlags.contains(.option) {"))
         #expect(w.contains("self?.acDelegate?.deleteAllCheckpoints(id, from: self)"))
-        let ac = try source("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let start = try #require(ac.range(of: "private func purgeCheckpoints("))
         #expect(ac[start.upperBound...].prefix(400).contains("ProfileStore.purgeCheckpointsInBackground(files"))
         #expect(ac.contains("the app and the other machines may stall"))
@@ -82,7 +82,7 @@ struct CheckpointPurgeTests {
         // No alert goes up as a second sheet: that throws.
         let purge = try #require(ac.range(of: "func deleteAllCheckpoints("))
         let purgeBody = ac[purge.upperBound...].prefix { _ in true }
-        let end = try #require(purgeBody.range(of: "private func present("))
+        let end = try #require(purgeBody.range(of: "func present("))
         #expect(!purgeBody[..<end.lowerBound].contains("beginSheetModal("))
         #expect(ac.contains("if let window, window.attachedSheet == nil {\n            alert.beginSheetModal(for: window, completionHandler: done)"))
     }

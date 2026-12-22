@@ -45,7 +45,7 @@ struct HostSessionActivityTests {
         mirror.applyMirror([s])
         mirror.noteActive(s.id, at: t)
         #expect(mirror.session(s.id)?.activeAt == nil)
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let fn = try #require(ac.range(of: "private func setNonClaudeAgentTabs("))
         #expect(ac[fn.upperBound...].prefix(900).contains("agentSessionStore.noteActive(s.id)"))
     }

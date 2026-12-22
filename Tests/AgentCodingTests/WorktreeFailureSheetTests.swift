@@ -49,9 +49,7 @@ struct WorktreeFailureSheetTests {
         #expect(show([.noRun, .applied]))
         #expect(show([.noRun, .noRun]))
         // The handler asks the rule before presenting.
-        let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         let handler = try #require(src.range(of: "sandbox.onWorktreeError = {"))
         let body = src[handler.upperBound...].prefix(3000)
         let gate = try #require(body.range(of: "guard ScheduledAutomationEngine.showsWorktreeFailure(outcomes) else { return }"))

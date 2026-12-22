@@ -11,10 +11,6 @@ import Testing
 /// keeps it, still ephemeral, through the teardown.
 @Suite("vm run --rm: a reboot isn't the end of the workspace")
 struct EphemeralRebootTests {
-    private static let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Sources/AgentCoding/BromureAC.swift")
-
     /// The body of `func <name>` (up to the next declaration at its indent).
     private func body(_ src: String, _ signature: String) throws -> Substring {
         let start = try #require(src.range(of: signature))
@@ -30,21 +26,21 @@ struct EphemeralRebootTests {
 
     @Test("the --rm delete skips a workspace that is rebooting")
     func teardownKeepsRebooting() throws {
-        let src = try String(contentsOf: Self.source, encoding: .utf8)
+        let src = try AppSource.text()
         let stopped = try body(src, "func handleSessionStopped(profileID: Profile.ID) {")
         #expect(stopped.contains("if !rebootingProfiles.contains(profileID),\n           let p = profiles.first(where: { $0.id == profileID }), takeEphemeral(p) {"))
     }
 
     @Test("both detached reboot paths mark the workspace across their teardown, and clear it before the launch")
     func rebootPathsMarkIt() throws {
-        let src = try String(contentsOf: Self.source, encoding: .utf8)
+        let src = try AppSource.text()
         let remote = try body(src, "func rebootMachine(_ id: Profile.ID, force: Bool, remoteInitiated: Bool) async")
         #expect(before("rebootingProfiles.insert(id)", "await stopSession(id, action: .shutdown)", in: remote))
         #expect(before("rebootingProfiles.insert(id)", "handleSessionStopped(profileID: id)", in: remote))
         #expect(before("rebootingProfiles.remove(id)", "launch(profile, detached: !wasAttached", in: remote))
         #expect(before("handleSessionStopped(profileID: id)", "rebootingProfiles.remove(id)", in: remote))
 
-        let guest = try body(src, "private func relaunchAfterGuestReboot(_ profileID: Profile.ID) {")
+        let guest = try body(src, "func relaunchAfterGuestReboot(_ profileID: Profile.ID) {")
         #expect(before("rebootingProfiles.insert(profileID)", "handleSessionStopped(profileID: profileID)", in: guest))
         #expect(before("handleSessionStopped(profileID: profileID)", "rebootingProfiles.remove(profileID)", in: guest))
         #expect(before("rebootingProfiles.remove(profileID)", "self.launch(profile, detached: true)", in: guest))
@@ -56,8 +52,8 @@ struct EphemeralRebootTests {
     /// disk for good. Every place a launch gives up drops it.
     @Test("a launch that gives up deletes a --rm workspace that isn't running")
     func abandonedLaunchDeletes() throws {
-        let src = try String(contentsOf: Self.source, encoding: .utf8)
-        let drop = try body(src, "private func dropAbandonedEphemeral(_ id: Profile.ID) {")
+        let src = try AppSource.text()
+        let drop = try body(src, "func dropAbandonedEphemeral(_ id: Profile.ID) {")
         #expect(drop.contains("guard runningSessions[id] == nil, !diskInUse(id), !rebootingProfiles.contains(id),"))
         #expect(drop.contains("takeEphemeral(p)") && drop.contains("try? store.delete(p)"))
         // Kimi provisioning stopped, the boot remedy stopped, a wipe
@@ -141,7 +137,7 @@ struct EphemeralRebootTests {
 
     @Test("a quit, a caught signal and the next launch delete every stopped --rm workspace")
     func sweeps() throws {
-        let src = try String(contentsOf: Self.source, encoding: .utf8)
+        let src = try AppSource.text()
         // A refused claim keeps this process from booting it at all.
         #expect(src.contains("guard store.claimEphemeral(saved) else {"))
         let sweep = try body(src, "func sweepStoppedEphemeral(atLaunch: Bool = false) {")
@@ -153,7 +149,7 @@ struct EphemeralRebootTests {
         #expect(!src.contains("store.markEphemeral("))
         let quit = try body(src, "func applicationWillTerminate(_ notification: Notification) {")
         #expect(quit.contains("sweepStoppedEphemeral()"))
-        let signals = try body(src, "private func installCleanupSignalHandlers() {")
+        let signals = try body(src, "func installCleanupSignalHandlers() {")
         #expect(before("sweepStoppedEphemeral()", "exit(128 + sig)", in: signals))
         let launched = try body(src, "func applicationDidFinishLaunching(_ notification: Notification) {")
         #expect(before("profiles = store.loadAll()", "sweepStoppedEphemeral(atLaunch: true)", in: launched))

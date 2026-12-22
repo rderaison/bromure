@@ -8779,7 +8779,7 @@ public final class ProfileStore {
 
 }
 
-private extension JSONDecoder {
+extension JSONDecoder {
     static func iso8601() -> JSONDecoder {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
@@ -8787,7 +8787,7 @@ private extension JSONDecoder {
     }
 }
 
-private extension JSONEncoder {
+extension JSONEncoder {
     static func iso8601() -> JSONEncoder {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601

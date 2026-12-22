@@ -175,7 +175,7 @@ struct FatClientPolicyDrawerTests {
         #expect(!list.hasSandboxDrawer(plain))
         #expect(list.hasSandboxDrawer(boxed))
         #expect(!list.hasSandboxDrawer(nil))
-        let ac = try src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         #expect(ac.contains("\"sandboxed\": p.restrictsEgress,"))
         #expect(ac.contains("profiles.filter { !$0.restrictsEgress }"))
         let fc = try src("Sources/AgentCoding/FatClientController.swift")

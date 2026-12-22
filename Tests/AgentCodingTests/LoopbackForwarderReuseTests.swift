@@ -30,8 +30,8 @@ struct LoopbackForwarderReuseTests {
         #expect(!fwd.contains("self.socketDevice = socketDevice\n        browserResponseOverride"))
         #expect(!fwd.contains("func retarget(socketDevice"))
         #expect(fwd.components(separatedBy: "self.socketDevice = ").count == 2)   // init only
-        for file in ["Sources/AgentCoding/BromureAC.swift", "Sources/AgentCoding/ClaudeRegistrationCoordinator.swift"] {
-            let s = try Self.src(file)
+        for (file, s) in [("the app delegate", try AppSource.text()),
+                          ("ClaudeRegistrationCoordinator", try Self.src("Sources/AgentCoding/ClaudeRegistrationCoordinator.swift"))] {
             #expect(!s.contains("LoopbackCallbackForwarder(port"), "\(file) binds its own forwarder")
             #expect(!s.contains("LoopbackCallbackForwarder(\n"), "\(file) binds its own forwarder")
             // Through forPort -- directly, or the app's refusal gate.
@@ -57,7 +57,7 @@ struct LoopbackForwarderReuseTests {
     /// reached the listener that holds the port -- another workspace's.
     @Test("a refused port never opens the sign-in page; a stopped VM lets its port go")
     func refusalBlocksTheOpen() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let reg = try Self.src("Sources/AgentCoding/ClaudeRegistrationCoordinator.swift")
         // Every guest-page open asks first, and returns when refused.
         for (name, text, open) in [("workspace", ac, "Self.openGuestRelayedURL("),
@@ -87,7 +87,7 @@ struct LoopbackForwarderReuseTests {
     /// retry is blocked for five minutes".
     @Test("a refused workspace sign-in is ended (capture disarmed, retry free), not only reported")
     func refusedSignInEnds() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let gate = try #require(ac.range(of: "if let refused = self.loopbackCallbackRefusal(for: url, device: sandbox?.socketDevice) {"))
         let branch = ac[gate.upperBound...].prefix(900)
         #expect(branch.contains("self.endProxySignIn(signIn, success: false, message: refused)"))

@@ -134,7 +134,7 @@ struct StatusHookQueueTests {
     func noLateLookup() throws {
         let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: root.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         let fn = try #require(ac.range(of: "private func finishAgentTurn("))
         let body = String(ac[fn.upperBound...].prefix(2000))
         // The only guest call left asks by window id (TabIdentity), never

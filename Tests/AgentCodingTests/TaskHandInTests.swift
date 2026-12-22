@@ -136,7 +136,7 @@ struct TaskHandInTests {
     @Test("the hand-in reaches the engine from the status file")
     func hostWiring() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("handIn: AgentStatus.handsIn(signal: signal))"))
         #expect(ac.contains("codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch, handIn: handIn)"))
         #expect(ac.components(separatedBy: "routedTab: routedTab, handIn: handIn)").count - 1 == 2)

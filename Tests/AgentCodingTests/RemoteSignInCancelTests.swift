@@ -42,7 +42,7 @@ struct RemoteSignInCancelTests {
     func host() throws {
         let server = try Self.src("Sources/AgentCoding/AutomationServer.swift")
         #expect(server.contains("case (\"POST\", \"/subscriptions/cancel\"):"))
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let hook = try #require(app.range(of: "server.onCancelRegistration = { [weak self] run in"))
         let body = String(app[hook.upperBound...].prefix(500))
         #expect(body.contains("RemoteRegistrationBroker.shared.pending?.id.uuidString == run"))

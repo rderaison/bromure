@@ -39,7 +39,7 @@ struct RefusedSignInURLTests {
 
     @Test("a workspace sign-in card waiting on a refused page ends instead of timing out")
     func workspaceSignIn() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let card = try #require(ac.range(of: "// A sign-in card is waiting on this very page."))
         let after = ac[card.upperBound...].prefix(1200)
         let gate = try #require(after.range(of: "guard Self.opensInRealBrowser(url) else {"))

@@ -110,7 +110,7 @@ struct TaskCancelAssignedTests {
         let kanban = try src("Sources/AgentCoding/CodingKanbanView.swift")
         #expect(kanban.contains("Button(role: .destructive) { askCancel() }"))
         #expect(kanban.contains("role: .destructive, action: confirmCancel)"))
-        #expect(try src("Sources/AgentCoding/BromureAC.swift")
+        #expect(try AppSource.text()
             .contains("if let why = self.taskDispatcher.recall(id, run: body[\"run\"] as? String) { return [\"ok\": false, \"error\": why] }"))
         #expect(try src("linux/ACLinux/Sources/ACLinux/DaemonTasks.swift")
             .contains("if let why = taskDispatcher?.recall(id, run: body[\"run\"] as? String) { return [\"ok\": false, \"error\": why] }"))

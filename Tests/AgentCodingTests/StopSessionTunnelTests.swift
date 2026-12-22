@@ -16,7 +16,7 @@ struct StopSessionTunnelTests {
 
     @Test("tunnels are torn down after the keep-running returns, just before the teardown")
     func unexposeAfterKeepRunningReturns() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let fn = try #require(ac.range(of: "func stopSession(_ profileID: Profile.ID, action: Profile.CloseAction) async -> String? {"))
         let end = try #require(ac.range(of: "\n    }\n", range: fn.upperBound..<ac.endIndex))
         let body = String(ac[fn.upperBound..<end.lowerBound])

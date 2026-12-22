@@ -133,7 +133,7 @@ struct BaseImageUpdateChooserTests {
 
     @Test("the restore waits for the image check; the check asks, installs, then chooses")
     func ordering() throws {
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("await self?.launchImageCheck?.value\n                self?.restoreAtLaunch()"))
         #expect(app.contains("launchImageCheck = Task { @MainActor in"))
         let check = try #require(app.range(of: "launchImageCheck = Task { @MainActor in"))

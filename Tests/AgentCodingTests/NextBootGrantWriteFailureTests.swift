@@ -87,7 +87,7 @@ struct NextBootGrantWriteFailureTests {
         let consume = try #require(body.range(of: "try NextBootGrants.consume(dir)"))
         let recommit = try #require(body.range(of: "commitFirewallRules(text, profileID: id)"))
         #expect(consume.lowerBound < recommit.lowerBound, "the boot commits before it took the grants")
-        let app = try src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("do { try endStaleUntilStopRules(booting: &profile) } catch {\n            releaseLeaseIfIdle(profile.id)"))
         #expect(app.contains("do { try endStaleUntilStopRules(booting: &profile) } catch { firewallUnlocked = error }"))
     }

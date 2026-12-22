@@ -61,7 +61,7 @@ struct FirewallEditWireTests {
         let server = try src("Sources/AgentCoding/AutomationServer.swift")
         #expect(server.contains("if method == \"POST\", raw.hasSuffix(\"/firewall-edit\") {"))
         #expect(server.contains("DispatchQueue.main.sync(execute: { self.onFirewallEdit?(id, edit) })"))
-        #expect(try src("Sources/AgentCoding/BromureAC.swift").contains("return self.applyFirewallEditResult(edit, profileID: uuid)"))
+        #expect(try AppSource.text().contains("return self.applyFirewallEditResult(edit, profileID: uuid)"))
     }
 
     /// Finding: "Remote firewall drawer reports failed edits as successful".
@@ -108,7 +108,7 @@ struct FirewallEditWireTests {
         let server = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/AutomationServer.swift"), encoding: .utf8)
         #expect(server.components(separatedBy: "case .some(let result): sendFirewallResult(fd: fd, result)").count - 1 == 2)
         #expect(!server.contains(#"case .some(let changed): sendResponse(fd: fd, status: 200, body: ["ok": true, "changed": changed])"#))
-        #expect(try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        #expect(try AppSource.text()
             .contains("return self.commitFirewallRulesResult(rules, profileID: uuid)"))
     }
 }

@@ -43,7 +43,7 @@ struct MachineTypeRouteTests {
 
     @Test("every chat path into a session tries the machine's own route first")
     func wiring() throws {
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let helper = try #require(app.range(of: "func typeIntoPane(profileID: Profile.ID"))
         let body = app[helper.lowerBound...].prefix(600)
         let first = try #require(body.range(of: "typeOnMachine("))

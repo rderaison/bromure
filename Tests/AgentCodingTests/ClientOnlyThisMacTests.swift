@@ -33,7 +33,7 @@ struct ClientOnlyThisMacTests {
 
     @Test("choosing client only, or leaving its This Mac set-up unfinished, turns This Mac off")
     func entryPoints() throws {
-        let app = try src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let enter = try #require(app.range(of: "@MainActor func enterClientOnlyMode() {"))
         #expect(app[enter.upperBound...].prefix(700).contains("LocalMachineHost.shared.endForClientOnly()"))
         #expect(app.contains("""

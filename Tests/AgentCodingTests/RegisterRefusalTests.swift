@@ -70,7 +70,7 @@ struct RegisterRefusalTests {
 
     @Test("the host hands back the synchronous refusal; the client shows the reply's reason")
     func wiring() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let begin = try #require(ac.range(of: "server.onBeginRegistration = { [weak self] provider, profileID in"))
         let body = ac[begin.upperBound...].prefix(2200)
         #expect(body.contains("if case .finished(false, let message) = event { refused = message }"))

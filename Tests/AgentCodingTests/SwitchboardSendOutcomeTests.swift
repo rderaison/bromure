@@ -47,7 +47,7 @@ struct SwitchboardSendOutcomeTests {
         #expect(sb.contains("await Self.result(of: typing, within: settle)"))
         // The endpoint answers well inside its clients' 12 s receive timeout.
         #expect(SwitchboardEngine.endpointSendSettle < 12)
-        let app = try src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(!app.contains("Task { try? await engine.send(s, text) }"))
         #expect(app.contains("let (op, status) = await self.switchboardEngine.send(s, text, within: SwitchboardEngine.endpointSendBudget)"))
         let mcp = try src("Sources/AgentCoding/SwitchboardMCPServer.swift")

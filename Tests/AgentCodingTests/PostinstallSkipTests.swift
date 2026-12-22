@@ -48,7 +48,7 @@ struct PostinstallSkipTests {
         #expect(skips.uuids == ["c"])
         let top = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         let fn = try #require(ac.range(of: "func installPostinstallStepsNow("))
         let body = ac[fn.upperBound...].prefix(900)
         let wait = try #require(body.range(of: "await installTask?.value"))
@@ -113,7 +113,7 @@ struct PostinstallSkipTests {
     func wiring() throws {
         let top = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         let remote = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/UbuntuImageManager+Remote.swift"), encoding: .utf8)
         #expect(ac.contains("NSLocalizedString(\"Skip Permanently\""))
         #expect(ac.contains("PostinstallSkips().skip(steps.map(\\.uuid))"))

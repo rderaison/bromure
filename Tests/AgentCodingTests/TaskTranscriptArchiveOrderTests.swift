@@ -25,7 +25,7 @@ struct TaskTranscriptArchiveOrderTests {
         let fn = try #require(tasks.range(of: "func archiveTranscriptThenCleanup("))
         let body = tasks[fn.upperBound...].prefix(1500)
         #expect(body.contains("delegate.fetchTaskTranscriptRaw(task, forArchive: true)"))
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("for source in TaskTranscriptArchive.readOrder(forArchive: forArchive) {"))
     }
 }
@@ -149,7 +149,7 @@ struct TaskTranscriptArchivePastCapTests {
         // pinned reads carry one.
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("let whole = await wholeGuestTranscript(task, head: text, pinnedID: pinned)"))
         #expect(ac.contains("sessionTail: tail.map { Data($0.utf8) }, sameConversation: same)"))
         #expect(ac.contains("return (out, id)"))
@@ -196,7 +196,7 @@ struct TaskTranscriptArchivePastCapTests {
 
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         let fn = try #require(ac.range(of: "private func wholeGuestTranscript("))
         let body = String(ac[fn.upperBound...].prefix(3000))
         #expect(body.contains("locate = \"f=\\\"\\\"; \" + pick"))
@@ -239,7 +239,7 @@ struct TaskTranscriptArchivePastCapTests {
         #expect(got == bytes)
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("let whole = await wholeGuestTranscript(task, head: text, pinnedID: pinned)"))
         #expect(ac.contains("TaskTranscriptArchive.archiveJoin("))
     }
@@ -297,7 +297,7 @@ struct TaskTranscriptArchiveOwnConversationTests {
     func ownIDFirst() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         let fn = try #require(ac.range(of: "private func fullTaskTranscript("))
         let body = String(ac[fn.upperBound...].prefix(5000))
         let pinned = try #require(body.range(of: "AgentSessionLocator.pinnedFragment(tool: task.tool.rawValue, id: id, into: \"f\")"))

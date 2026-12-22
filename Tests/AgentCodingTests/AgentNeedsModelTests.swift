@@ -87,7 +87,7 @@ struct AgentNeedsModelTests {
         #expect(fat.contains("readyTools: { [weak c] p in Set((c?.readyToolSpecs(for: p) ?? p.allToolSpecs).map(\\.tool)) },"))
         let ios = try String(contentsOf: top.appendingPathComponent("ios/BromureRemote/Sources/BromureRemote/SessionScreens.swift"), encoding: .utf8)
         #expect(ios.contains("readyTools: { Set(controller.readyToolSpecs(for: $0).map(\\.tool)) },"))
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("return [\"error\": NewSessionView.needsModelMessage(tool)]"))
     }
 }

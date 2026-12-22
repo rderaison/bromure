@@ -54,7 +54,7 @@ struct FileFactsTests {
     @Test("the state snapshot's workspace list and VM list read no file themselves")
     func snapshotPathsUseTheCache() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         func body(_ sig: String) throws -> Substring {
             let r = try #require(ac.range(of: sig))
             let rest = ac[r.upperBound...]

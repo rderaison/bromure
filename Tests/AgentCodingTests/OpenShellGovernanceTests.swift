@@ -111,7 +111,7 @@ struct OpenShellGovernanceTests {
 
         // Recomputed where it can change, not only on a sidebar refresh.
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("OpenShellAdvisorModeCache.shared.refresh(profiles)\n        refreshShieldState()"))
         #expect(ac.contains("firewallProfilesChanged(from: oldValue)\n            // The shield follows what restricts each workspace now.\n            refreshShieldState()"))
         #expect(ac.components(separatedBy: "refreshShieldState()").count - 1 >= 4)   // the func, sidebar, didSet, governance

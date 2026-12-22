@@ -51,7 +51,7 @@ struct GridLayoutTests {
         // Both windows' Grid branches read it, not the running rows.
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fc = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/FatClientController.swift"), encoding: .utf8)
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(fc.contains("ids.formUnion(controller.gridStore.profileIDs)"))
         #expect(!fc.contains("ids.formUnion(model.profileRows.filter { $0.state == .running"))
         #expect(ac.contains("if m.gridSelected { return w.gridStore.profileIDs.contains(id) }"))

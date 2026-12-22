@@ -40,7 +40,7 @@ struct StaleVMStopTests {
 
         // Wired: every one-shot the cancelled poll still applies checks it.
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let src = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         for cb in ["onGuestReboot = { [weak self, weak sandbox] in",
                    "onURLOpen = { [weak self, weak sandbox] url in",
                    "onDockerError = { [weak self, weak sandbox] message in",

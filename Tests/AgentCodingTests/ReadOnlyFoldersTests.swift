@@ -205,7 +205,7 @@ struct ReadOnlyFoldersTests {
         let vm = try Self.src("Sources/AgentCoding/UbuntuSandboxVM.swift")
         #expect(vm.contains("directory: VZSharedDirectory(url: share.url, readOnly: share.readOnly)"))
         #expect(!vm.contains("VZSharedDirectory(url: share.url, readOnly: false)"))
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         #expect(!ac.contains("original.folderPaths != profile.folderPaths"))
         #expect(!ac.contains("existing.folderPaths != incoming.folderPaths"))
         #expect(!ac.contains("old.folderPaths != new.folderPaths"))
