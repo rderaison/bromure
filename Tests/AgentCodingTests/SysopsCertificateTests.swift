@@ -54,7 +54,9 @@ struct SysopsCertificateTests {
         let out = Pipe()
         let server = try Self.launch(["python3", "s.py", "c.pem", "k.pem"], in: dir, output: out)
         defer { server.terminate() }
-        let line = String(decoding: out.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        var said = Data()
+        while !said.contains(10), case let more = out.fileHandleForReading.availableData, !more.isEmpty { said += more }
+        let line = String(decoding: said, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         let port = try #require(Int(line))
         let pem = try String(contentsOf: dir.appendingPathComponent("c.pem"), encoding: .utf8)
         let der = try #require(Data(base64Encoded: pem.split(separator: "\n").filter { !$0.hasPrefix("-") }.joined()))
@@ -71,6 +73,8 @@ struct SysopsCertificateTests {
             var body: [String: Any] = ["workspace": id.uuidString, "action": "connect", "remember": true,
                                        "grant": try JSONEncoder().encode(grant).base64EncodedString()]
             body["seen"] = seen
+            // As the client's window sends it: JSON, no key when there's nothing to say.
+            #expect(body.keys.contains("seen") == (seen != nil) && JSONSerialization.isValidJSONObject(body))
             return await SysopsWorkspace.handle(body, profile: { $0 == id ? target : nil }, bind: { _ in }, logins: logins)
         }
         for (pin, seen) in [(leaf, nil), (nil, leaf)] as [(String?, String?)] {
