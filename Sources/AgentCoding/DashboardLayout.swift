@@ -8,6 +8,14 @@ struct DashboardLayout: View {
     private var hasRail: Bool { !mod.rows.isEmpty || !mod.media.isEmpty || !mod.files.isEmpty }
 
     var body: some View {
+        if let source = mod.localHTML {
+            ImportedHTMLView(source: source).id(mod.id)
+        } else {
+            standard
+        }
+    }
+
+    private var standard: some View {
         GeometryReader { proxy in
             let inset: CGFloat = compact ? 16 : (proxy.size.width > 1350 ? 44 : 24)
             let width = proxy.size.width - inset * 2
@@ -38,6 +46,7 @@ struct DashboardContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: embedded ? 12 : 18) {
             if !compact { heading }
+            if let source = mod.localHTML { ImportedHTMLView(source: source).id(mod.id).frame(height: max(360, height)) }
             if !mod.widgets.isEmpty { ModWidgets(widgets: mod.widgets).modCard() }
             if width >= 900 && hasRail && !mod.charts.isEmpty {
                 HStack(alignment: .top, spacing: 16) {

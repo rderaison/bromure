@@ -3990,6 +3990,7 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
 /// mirrored roster each call, so a remote tab switch is followed automatically.
 @MainActor
 final class RemoteTranscriptProvider: BeautifiedTranscriptProvider {
+    var modHostID: UUID { controller.host.id }
     let accent: Color
     private let controller: RemoteHostController
     private let workspaceID: Profile.ID

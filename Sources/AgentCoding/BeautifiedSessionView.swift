@@ -1494,6 +1494,13 @@ final class BeautifiedSessionModel: ObservableObject {
 
     var canSaveLocalMod: Bool { provider is LocalTranscriptProvider }
 
+    var modImportScope: String {
+        if let remote = provider as? RemoteTranscriptProvider {
+            return remote.modHostID.uuidString + ":" + queueKey
+        }
+        return queueKey
+    }
+
     func start() {
         chatMounted = true
         guard pollTask == nil else { return }
@@ -3617,8 +3624,8 @@ struct BeautifiedSessionView: View {
             }
             if parts != .composer {
                 if showModShelf {
-                    ModShelf(items: model.items, scope: model.queueKey,
-                             availableHeight: chatHeight, model: model).id(model.queueKey)
+                    ModShelf(items: model.items, scope: model.modImportScope,
+                             availableHeight: chatHeight, model: model).id(model.modImportScope)
                         .environment(\.displayFileReader, model.displayFileReader)
                 }
                 transcriptParts

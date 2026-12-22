@@ -16,3 +16,19 @@ UMD browser bundles (expose `window.vega`, `window.vegaLite`, `window.vegaEmbed`
 
 To upgrade: install the new pinned versions the same way, copy `build/*.min.js`,
 and update the versions and SHA-256s here.
+
+## Claude dashboard reader
+
+`claude-import.js` uses the bundled Babel parser to read JSX and TypeScript
+as syntax trees on Apple platforms and the web. The parser is
+`@babel/parser@7.28.5` (MIT, see `claude-syntax.LICENSE`).
+SHA-256 of `claude-syntax.js` is
+`10b5d525acfa9544a48c25bc7b576906435a4e010145e911815a6649abf1ccbb`.
+
+To regenerate in a temporary directory with esbuild 0.28.2 and the parser installed, run
+
+```sh
+node_modules/.bin/esbuild node_modules/@babel/parser/lib/index.js --bundle --format=iife --global-name=ClaudeSyntax --platform=browser --define:process.env.BABEL_8_BREAKING=false --minify --outfile=claude-syntax.js
+printf '\nexport const parseTSX = ClaudeSyntax.parse;\n' >>claude-syntax.js
+cp node_modules/@babel/parser/LICENSE claude-syntax.LICENSE
+```

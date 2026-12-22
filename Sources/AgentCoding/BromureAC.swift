@@ -1255,7 +1255,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     for _ in 0..<50 {
                         if let model = window.pane(record.profileID)?.beautifiedModel,
                            model.dashboardConnected(record.id),
-                           let mod = AgentMod.latest(model.items).first(where: { $0.id == dashboard.id }) {
+                           let mod = (dashboard.id.hasPrefix("import-") ? ClaudeDashboardImport.load(model.modImportScope) : []).first(where: { $0.id == dashboard.id }) ?? AgentMod.latest(model.items).first(where: { $0.id == dashboard.id }) {
                             ModWindow.open(mod, model: model, session: record.id)
                             return
                         }

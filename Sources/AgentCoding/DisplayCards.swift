@@ -2,6 +2,7 @@ import Charts
 import CryptoKit
 import SwiftUI
 import WebKit
+import UniformTypeIdentifiers
 #if os(macOS)
 import SandboxEngine
 #endif
@@ -1256,14 +1257,22 @@ struct ModPanel: View {
     }
 }
 
-/// Only the user's pin is saved locally. Data stays with the conversation.
+/// Imports live only on this device, separate from the agent transcript.
 struct ModShelf: View {
     @Environment(\.modDraft) private var draft
     @State private var dismissedPlugin: String?
+    @Environment(\.displayFileReader) private var reader
+    @State private var imports: [AgentMod] = []
+    @State private var picking = false
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var removing: AgentMod?
+    private let scope: String
     let items: [TranscriptItem]
     @AppStorage private var pin: String
     init(items: [TranscriptItem], scope: String) {
         self.items = items
+        self.scope = scope
         _pin = AppStorage(wrappedValue: "", "agent-mod.pin." + scope)
     }
 
@@ -1279,67 +1288,135 @@ struct ModShelf: View {
     }
     #endif
 
+    private var importScope: String {
+        #if os(macOS)
+        scope
+        #else
+        (reader?.scope ?? "") + ":" + scope
+        #endif
+    }
+
+    private func install(_ work: @escaping @Sendable () throws -> ClaudeDashboardImport) async {
+        busy = true
+        defer { busy = false }
+        do {
+            let mod = try await Task.detached(priority: .userInitiated) { [importScope] in
+                try work().save(in: importScope)
+            }.value
+            imports.insert(mod, at: 0)
+            pin = mod.id
+        } catch { problem = error.localizedDescription }
+    }
+
     var body: some View {
-        let mods = AgentMod.latest(items)
-        if let draft, let plugin = AgentMod.terminalPlugin(items), dismissedPlugin != plugin {
+        VStack(spacing: 0) { shelf }
+            .task(id: importScope) {
+                let loaded = await Task.detached { [importScope] in ClaudeDashboardImport.load(importScope) }.value
+                if !Task.isCancelled { imports = loaded }
+            }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.data, .folder]) { result in
+                do {
+                    let url = try result.get()
+                    Task { await install { try ClaudeDashboardImport.read(url) } }
+                } catch { problem = error.localizedDescription }
+            }
+            .alert("Couldn’t import dashboard", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("OK") {}
+            } message: { Text(verbatim: problem ?? "") }
+            .confirmationDialog("Remove this imported dashboard from this device?", isPresented: Binding(
+                get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { mod in
+                    Button("Remove import", role: .destructive) {
+                        do {
+                            try ClaudeDashboardImport.remove(mod, from: importScope)
+                            imports.removeAll { $0.id == mod.id }
+                            if pin == mod.id { pin = "" }
+                        } catch { problem = error.localizedDescription }
+                    }
+                }
+    }
+
+    @ViewBuilder private var shelf: some View {
+        let mods = imports + AgentMod.latest(items).filter { item in !imports.contains { $0.id == item.id } }
+        if let entry = AgentMod.pluginSource(items), dismissedPlugin != entry.name {
+            let plugin = entry.name
             HStack(spacing: 10) {
                 Image(systemName: "terminal").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: plugin).font(.callout.weight(.medium)).lineLimit(1)
-                    Text("Claude terminal plugins don’t appear in Bromure’s Mods menu.")
+                    Text("Import a snapshot of this Claude Code mod without running its hooks.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                Button("Draft mod request") {
-                    draft("Recreate the last Claude terminal plugin’s dashboard as a native Bromure mod here. Find mcp__display__show_mod with ToolSearch and call it. Use widgets for heatmaps, interactive controls and custom graphics. Keep the original plugin unchanged and report any missing data.")
-                    dismissedPlugin = plugin
-                }.buttonStyle(.bordered).controlSize(.small)
+                if let reader {
+                    Button("Import") {
+                        Task {
+                            busy = true
+                            guard let data = await reader.read(entry.path, 512 * 1024) else {
+                                busy = false
+                                problem = "Couldn’t read hooks/register.tsx. Check that the workspace is running, or import a local copy."
+                                return
+                            }
+                            await install { try ClaudeDashboardImport.convert(data, name: plugin + ".tsx") }
+                            if problem == nil { dismissedPlugin = plugin }
+                        }
+                    }.buttonStyle(.borderedProminent).controlSize(.small).disabled(busy)
+                }
+                if let draft {
+                    Button("Draft mod request") {
+                        draft("Recreate the last Claude terminal plugin’s dashboard as a native Bromure mod here. Find mcp__display__show_mod with ToolSearch and call it. Use widgets for heatmaps, interactive controls and custom graphics. Keep the original plugin unchanged and report any missing data.")
+                        dismissedPlugin = plugin
+                    }.buttonStyle(.bordered).controlSize(.small)
+                }
                 Button { dismissedPlugin = plugin } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain).accessibilityLabel("Dismiss")
             }.padding(.horizontal, 12).padding(.vertical, 6)
             Divider()
         }
-        if !mods.isEmpty {
-            VStack(spacing: 6) {
-                HStack {
-                    Menu {
-                        ForEach(mods) { mod in
-                            Button { pin = mod.id } label: { Text(verbatim: mod.title) }
-                        }
-                    } label: { Label("Mods", systemImage: "rectangle.3.group") }
-                    .fixedSize()
-                    Spacer()
-                    #if os(macOS)
-                    if let active = mods.first(where: { $0.id == pin }) {
-                        Button(expanded ? "Shrink" : "Expand",
-                               systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                            expanded.toggle()
-                        }
-                        if let model, let session = model.currentSession?()?.id {
-                            Button("Pop out", systemImage: "macwindow.on.rectangle") {
-                                ModWindow.open(active, model: model, session: session)
-                            }
+        VStack(spacing: 6) {
+            HStack {
+                Menu {
+                    ForEach(mods) { mod in
+                        Button { pin = mod.id } label: { Text(verbatim: mod.title) }
+                    }
+                    if !mods.isEmpty { Divider() }
+                    Button("Import Claude dashboard…", systemImage: "square.and.arrow.down") { picking = true }
+                    if let mod = imports.first(where: { $0.id == pin }) {
+                        Button("Remove imported dashboard…", role: .destructive) { removing = mod }
+                    }
+                } label: { Label("Mods", systemImage: "rectangle.3.group") }
+                .disabled(busy).fixedSize()
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                #if os(macOS)
+                if let active = mods.first(where: { $0.id == pin }) {
+                    Button(expanded ? "Shrink" : "Expand",
+                           systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                        expanded.toggle()
+                    }
+                    if let model, let session = model.currentSession?()?.id {
+                        Button("Pop out", systemImage: "macwindow.on.rectangle") {
+                            ModWindow.open(active, model: model, session: session)
                         }
                     }
-                    #endif
-                    if !pin.isEmpty { Button("Unpin") { pin = "" } }
                 }
-                if let active = mods.first(where: { $0.id == pin }) {
-                    #if os(macOS)
-                    let height = max(180, availableHeight * (expanded ? 0.72 : 0.44))
-                    ScrollView { ModPanel(mod: active, plotHeight: expanded ? max(150, height * 0.42) : 150) }
-                        .id(active.id)
-                        .frame(height: expanded ? height : min(height, active.charts.isEmpty && active.media.isEmpty ? 230 : 340))
-                    #else
-                    ScrollView { ModPanel(mod: active) }
-                        .id(active.id)
-                        .frame(maxHeight: active.charts.isEmpty && active.media.isEmpty ? 230 : 340)
-                    #endif
-                }
-            }.padding(.horizontal, 12).padding(.vertical, 4)
-            .buttonStyle(ModButtonStyle())
-            Divider()
-        }
+                #endif
+                if !pin.isEmpty { Button("Unpin") { pin = "" } }
+            }
+            if let active = mods.first(where: { $0.id == pin }) {
+                #if os(macOS)
+                let height = max(180, availableHeight * (expanded ? 0.72 : 0.44))
+                ScrollView { ModPanel(mod: active, plotHeight: expanded ? max(150, height * 0.42) : 150) }
+                    .id(active.id)
+                    .frame(height: expanded ? height : min(height, active.charts.isEmpty && active.media.isEmpty && active.localHTML == nil ? 230 : 340))
+                #else
+                ScrollView { ModPanel(mod: active) }
+                    .id(active.id)
+                    .frame(maxHeight: active.charts.isEmpty && active.media.isEmpty && active.localHTML == nil ? 230 : 340)
+                #endif
+            }
+        }.padding(.horizontal, 12).padding(.vertical, 4)
+        .buttonStyle(ModButtonStyle())
+        Divider()
     }
 }
 

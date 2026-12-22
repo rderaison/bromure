@@ -18,6 +18,7 @@ export interface ModMedia {path:string; title?:string; caption?:string}
 export interface ModFile {path:string; note?:string}
 
 export interface AgentMod {
+  localHTML?:string;
   note?: string;
   charts?: ModPlot[];
   widgets?: Widget[];
@@ -132,6 +133,7 @@ export function parseMod(name: string, detail: string): AgentMod | null {
       || detail.length > 65536 || new TextEncoder().encode(detail).length > 65536) return null;
   try {
     const m = JSON.parse(detail);
+    delete m.localHTML; // only the local file importer may supply HTML
     if (m.rows === undefined) m.rows = [];
     if (typeof m.id !== 'string' || !/^[a-z0-9_-]{1,48}$/i.test(m.id) || !text(m.title, 100)
       || !Array.isArray(m.rows) || m.rows.length > 64 || !optional(m.note,2000)

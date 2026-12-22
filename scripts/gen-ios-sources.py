@@ -131,6 +131,7 @@ SHARED = [
     "TranscriptSync.swift",     # conversation reads: only what the client hasn't got
     "GuestExecError.swift",     # guestExec's errors (ACAppDelegate keeps a typealias)
     "MermaidFence.swift",
+    "ClaudeDashboardImport.swift",
     "DisplayCards.swift",  # display-MCP cards (show_media / show_chart); vega bundled via gen-ios-project.py  # ```mermaid fences; web view is #if AppKit/UIKit, iOS has no bundle → code-fence fallback
     "ModCharts.swift",        # a Mod's charts, figures and colours
     "DashboardLayout.swift",  # how a Mod's parts are laid out

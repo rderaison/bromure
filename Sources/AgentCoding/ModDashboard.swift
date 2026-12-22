@@ -125,7 +125,8 @@ private struct ModDashboard: View {
     private var path: String { link.path }
 
     private var published: AgentMod {
-        AgentMod.latest(model.items).first { $0.id == original.id } ?? original
+        if original.id.hasPrefix("import-") { return original }
+        return AgentMod.latest(model.items).first { $0.id == original.id } ?? original
     }
 
     private var panel: AgentMod {
@@ -189,7 +190,7 @@ private struct ModDashboard: View {
             } label: {
                 Label(source == .published || problem != nil ? "Auto-refresh" : "Auto-refresh on",
                       systemImage: source == .published ? "arrow.clockwise" : "waveform.path.ecg")
-            }.fixedSize()
+            }.fixedSize().disabled(original.localHTML != nil)
             if model.canSaveLocalMod {
                 if compact {
                     Button("Save shortcut…", systemImage: "arrow.down.doc") { link.save() }

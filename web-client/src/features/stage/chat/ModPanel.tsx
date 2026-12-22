@@ -1,3 +1,4 @@
+import {useImports,convertDashboard,pluginSource} from './dashboardImports';
 import {ModDiagram} from './ModDiagram';
 import {ModChart} from './ModChart';
 import {Spinner} from '../../../ui/kit';
@@ -75,6 +76,9 @@ export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolea
         setPrompt('');
       }}>Add to draft</button>}</div>}
     {mod.note && <p className={detailsOpen?'mod-note visible':'mod-note'}>{mod.note}</p>}
+    {mod.localHTML && <iframe sandbox="" referrerPolicy="no-referrer" title={mod.title}
+      style={{border:0,width:'100%',height:dashboard?'calc(100vh - 120px)':'50vh',background:'white'}}
+      srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">`+mod.localHTML}/>}
     {!!mod.widgets?.length && <div className="mod-card"><Widgets key={mod.id} widgets={mod.widgets}/></div>}
     {charts && <div className="mod-plots">
     {mod.charts?.map((plot,i)=>plot.kind==='gantt'||plot.kind==='sankey'
@@ -97,25 +101,66 @@ export function ModShelf({items}: {items: TranscriptItem[]}) {
   const session = useContext(ModSession);
   const key = 'agent-mod.pin.' + session;
   const [expanded,setExpanded] = useState(false);
-  const mods = useMemo(() => latestMods(items), [items]);
+  const imports=useImports(session);
+  const input=useRef<HTMLInputElement>(null);
+  const reader=useContext(ModReader);
+  const plugin=useMemo(()=>pluginSource(items),[items]);
+  const [problem,setProblem]=useState('');
+  const [busy,setBusy]=useState(false);
+  const mods = useMemo(() => [...imports.panels,...latestMods(items).filter(m=>!imports.panels.some(p=>p.id===m.id))], [items,imports.panels]);
   const [pin, setPin] = useState(() => { try { return localStorage.getItem(key) ?? ''; } catch { return ''; } });
-  if (!mods.length) return null;
+  async function importFile(file?:File) {
+    setBusy(true);setProblem('');
+    try {
+      let bytes:Uint8Array, name:string;
+      if(file){
+        if(file.size>4*1024*1024)throw Error('Choose a file under 4 MiB.');
+        name=file.name;
+        bytes=new Uint8Array(await file.arrayBuffer());
+      }else if(plugin && reader){
+        const r=await reader({op:'read',path:plugin.path,offset:0,length:524289});
+        if(!r?.data||r.error||r.eof===false||r.eof===0)throw Error('Couldn’t read hooks/register.tsx. Import a local copy instead.');
+        bytes=Uint8Array.from(atob(r.data),c=>c.charCodeAt(0));
+        name=plugin.name+'.tsx';
+      }else return;
+      const panel=await convertDashboard(name,bytes);
+      await imports.save(panel);
+      select(panel.id);
+    }catch(e){setProblem(String(e).slice(0,320))}
+    finally{setBusy(false)}
+  }
+  function select(id:string) {
+    setPin(id);
+    try{localStorage.setItem(key,id)}catch{/* memory only */}
+  }
   const active = mods.find(m => m.id === pin);
   return <div className={expanded ? "ac-mod-shelf expanded" : "ac-mod-shelf"}>
     <div className="mod-controls">
-    <select aria-label="Pinned mod" value={active?.id ?? ''} onChange={e => {
-      setPin(e.target.value);
-      try { localStorage.setItem(key,e.target.value); } catch { /* memory only */ }
+    <input type="file" hidden ref={input} accept=".tsx,.jsx,.js,.ts,.json,.svg,.html,.htm" onChange={e=>{
+      const file=e.target.files?.[0]; e.target.value=''; if(file)void importFile(file);
+    }}/>
+    <select disabled={busy} aria-label="Pinned mod" value={active?.id ?? ''} onChange={e=>{
+      const id=e.target.value;
+      if(id===':import')input.current?.click();
+      else select(id);
     }}>
       <option value="">{active ? 'Unpin' : 'Mods'}</option>
       {mods.map(m => <option value={m.id} key={m.id}>{m.title}</option>)}
+      <option value=":import">Import Claude dashboard…</option>
     </select>
+    {busy && <Spinner size={14}/>}
+    {plugin && reader && !busy && <button className="btn small" onClick={()=>void importFile()}>Import {plugin.name}</button>}
+    {problem && <small role="alert">{problem}</small>}
+    {active && imports.panels.includes(active) && <button className="btn small" onClick={async()=>{
+      if(!confirm('Remove this dashboard from this device?'))return;
+      try{await imports.remove(active.id);select('')}catch(e){setProblem(String(e))}
+    }}>Remove import</button>}
     {active && <>
       <button className="btn small" onClick={()=>setExpanded(!expanded)}>{expanded?'Shrink':'Expand'}</button>
       <ModLinks id={active.id} popout/>
     </>}
     </div>
-    {active && <ModPanel key={JSON.stringify(active)} mod={active}/>}
+    {active && <ModPanel key={active.localHTML ? active.id : JSON.stringify(active)} mod={active}/>}
   </div>;
 }
 
@@ -150,7 +195,8 @@ export function ModDashboard({id,items,loading,working,earlier,chatToggle}: {
 }) {
   const session = useContext(ModSession);
   const reader = useContext(ModReader);
-  const published = useMemo(()=>latestMods(items).find(m=>m.id===id),[items,id]);
+  const {panels}=useImports(session);
+  const published = useMemo(()=>panels.find(m=>m.id===id)??latestMods(items).find(m=>m.id===id),[items,id,panels]);
   const [seconds,setSeconds] = useState(0);
   const [feed,setFeed] = useState<AgentMod>();
   const [status,setStatus] = useState('');
@@ -195,7 +241,7 @@ export function ModDashboard({id,items,loading,working,earlier,chatToggle}: {
   return <div className="mod-dashboard">
     <div className="mod-controls">
       <ModLinks id={id}/>
-      {reader && active && <select aria-label="Auto-refresh" value={seconds} onChange={e=>setSeconds(Number(e.target.value))}>
+      {reader && active && !active.localHTML && <select aria-label="Auto-refresh" value={seconds} onChange={e=>setSeconds(Number(e.target.value))}>
         <option value={0}>Auto-refresh off</option>
         {[2,5,15,30,60].map(n=><option key={n} value={n}>Every {n}s</option>)}
       </select>}

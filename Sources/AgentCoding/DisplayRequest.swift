@@ -513,6 +513,7 @@ enum EaselChart {
 // A Mod is data, not agent-supplied code. Repeating the same id publishes
 // a new revision. A client may receive this without the guest validator.
 struct AgentMod: Decodable, Equatable, Identifiable {
+    var localHTML: String? = nil
     struct Row: Decodable, Equatable {
         let label: String
         let value: String
@@ -785,8 +786,12 @@ struct AgentMod: Decodable, Equatable, Identifiable {
     }
 
     /// Recognize a Claude terminal plugin from the Write tool's path only.
-    /// Never load its code or put transcript content in the user's draft.
+    /// Resolve only the fixed plugin path after an explicit user action.
     static func terminalPlugin(_ items: [TranscriptItem]) -> String? {
+        pluginSource(items)?.name
+    }
+
+    static func pluginSource(_ items: [TranscriptItem]) -> (name: String, path: String)? {
         for item in items.reversed() {
             guard case .toolUse(let name, let summary, let detail) = item.kind else { continue }
             if parse(name, detail) != nil { return nil }
@@ -794,8 +799,11 @@ struct AgentMod: Decodable, Equatable, Identifiable {
                   summary.hasPrefix("~/.claude/dev-mods/") || summary.hasPrefix("/home/ubuntu/.claude/dev-mods/"),
                   summary.hasSuffix("/hooks/register.tsx") else { continue }
             let parts = summary.split(separator: "/")
-            guard parts.count >= 7, UUID(uuidString: String(parts[parts.count - 4])) != nil else { continue }
-            return String(parts[parts.count - 3].prefix(64))
+            guard parts.count == (summary.hasPrefix("~") ? 7 : 8),
+                  UUID(uuidString: String(parts[parts.count - 4])) != nil else { continue }
+            let plugin = String(parts[parts.count - 3])
+            guard plugin.range(of: #"^[a-zA-Z0-9_-]{1,64}$"#, options: .regularExpression) != nil else { continue }
+            return (plugin, "/home/ubuntu/.claude/dev-mods/\(parts[parts.count - 4])/\(plugin)/hooks/register.tsx")
         }
         return nil
     }

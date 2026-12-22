@@ -235,6 +235,29 @@ values, MCP `rawJSON` blobs, and profile-level environment-variable values);
 writes blank-keep. The AppleScript `get profile json` bridge is scrubbed the
 same way unless `BROMURE_DEBUG_CLAUDE` is set (the e2e suite's round-trip).
 
+## Import a Claude dashboard
+
+Open a session and choose **Mods → Import Claude dashboard…**. The dashboard
+is pinned in that session on this device. Importing a file sends no prompt
+and does not upload the file to the remote workspace. Removing an import
+leaves the original file intact.
+
+- For a [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview),
+  select `hooks/register.tsx` or, on Apple clients, the folder containing
+  `hooks`. When Bromure recognizes that file in the session, use **Import**
+  to read it directly from the workspace. Bromure converts literal widgets
+  into a snapshot. Hooks, data fetching and computed expressions do not run.
+  If the dashboard depends on those, export a rendered view instead.
+- For [Claude visuals](https://support.claude.com/en/articles/13979539-custom-visuals-in-chat-and-cowork),
+  choose a standalone HTML or SVG file. Native Apple clients support inline
+  scripts in an isolated web view. Web and Electron show a static preview,
+  so a page built entirely by scripts may appear blank. Use SVG in that case.
+- For JSON, select a Bromure `show_mod` payload or a widget array without
+  workspace files, media references or prompt actions.
+
+HTML files can be up to 4 MiB. Other sources can be up to 512 KiB and
+must fit the existing widget and panel limits after conversion.
+
 ## Sysops from a remote window
 
 Open **Workspaces → Connect to Sysops** in the window for the server you want. The picker defaults to the VM in view when eligible. Attached native machines and workspaces that replace the built-in Infrastructure MCP server are excluded. Client-only installs can use the same menu in a connected remote window.

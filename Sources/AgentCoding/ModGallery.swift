@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension ACAppDelegate {
     @objc func showModGallery() { ModGallery.open() }
@@ -9,6 +10,9 @@ extension ACAppDelegate {
 private struct ModGallery: View {
     @State private var kind = "line"
     @State private var run = 0
+    @State private var imported: AgentMod?
+    @State private var picking = false
+    @State private var problem: String?
     @State private var prompt = ""
 
     static func open() {
@@ -27,16 +31,23 @@ private struct ModGallery: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("Chart", selection: $kind) {
-                    ForEach(ModSamples.kinds, id: \.self) { Text(verbatim: $0.capitalized).tag($0) }
-                }.labelsHidden().fixedSize()
-                Spacer()
-                Button("Next run", systemImage: "arrow.clockwise") { run = (run + 1) % 8 }
-                    .buttonStyle(.borderedProminent)
+                if imported != nil {
+                    Button("Samples", systemImage: "chevron.left") { imported = nil }
+                    Spacer()
+                } else {
+                    Picker("Chart", selection: $kind) {
+                        ForEach(ModSamples.kinds, id: \.self) { Text(verbatim: $0.capitalized).tag($0) }
+                    }.labelsHidden().fixedSize()
+                    Spacer()
+                    Button("Next run", systemImage: "arrow.clockwise") { run = (run + 1) % 8 }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("Import…", systemImage: "square.and.arrow.down") { picking = true }
+                    .help("Preview a Claude dashboard")
             }.padding()
             Divider()
             ScrollView {
-                if let panel {
+                if let panel = imported ?? panel {
                     ModPanel(mod: panel)
                         .environment(\.displayFileReader, reader)
                         .environment(\.modDraft, { prompt = $0 })
@@ -54,9 +65,21 @@ private struct ModGallery: View {
                     }
                 }.padding()
             }
-            Text("Sample data · Select a chart point to inspect it. Actions preview a prompt and never send it.")
+            Text(imported == nil ? "Sample data · Select a chart point to inspect it. Actions preview a prompt and never send it." : "Preview only · To keep this dashboard, import it from Mods in a session.")
                 .font(.callout).foregroundStyle(.secondary).padding(10)
         }.frame(minWidth: 510, idealWidth: 680, maxWidth: .infinity, minHeight: 400, idealHeight: 760, maxHeight: .infinity)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.data, .folder]) { result in
+            Task {
+                do {
+                    let url = try result.get()
+                    imported = try await Task.detached { try ClaudeDashboardImport.read(url).mod }.value
+                    prompt = ""
+                } catch { problem = error.localizedDescription }
+            }
+        }
+        .alert("Couldn’t preview dashboard", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK") {}
+        } message: { Text(verbatim: problem ?? "") }
     }
 }
 
