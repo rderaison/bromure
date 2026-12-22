@@ -293,7 +293,8 @@ func buildRows(table []panes.Proc, now time.Time) []*psProc {
 	})
 	children := map[int][]*psProc{}
 	for _, r := range rows {
-		if par, ok := byPID[r.PPID]; ok && par != r {
+		// Not a process that took over an ended parent's id since.
+		if par, ok := byPID[r.PPID]; ok && par != r && !par.StartedAt.After(r.StartedAt) {
 			children[r.PPID] = append(children[r.PPID], r)
 		}
 	}
