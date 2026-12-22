@@ -61,12 +61,13 @@ final class ACAutomationServer {
     static var currentMutationGeneration: Int { signal.current }
     /// Guest commands and guest file ops (`…/exec`, `…/file`) are POSTs that
     /// change nothing /state reports — and the chat view polls them about
-    /// once a second, which would otherwise defeat the snapshot cache.
+    /// once a second, which would otherwise defeat the snapshot cache. An
+    /// agent update is followed the same way; what it changes says so itself.
     static func isMutating(_ method: String, path: String) -> Bool {
         guard method != "GET", method != "HEAD" else { return false }
         let bare = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
         return !(bare.hasSuffix("/exec") || bare.hasSuffix("/file") || bare.hasSuffix("/type")
-                 || bare.hasSuffix("/transcript-sync"))
+                 || bare.hasSuffix("/transcript-sync") || bare == "/agent-update")
     }
 
     /// `/vms/{id}/type` → the id (percent-decoded), else nil.

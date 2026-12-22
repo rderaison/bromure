@@ -223,6 +223,7 @@ struct AgentUpdateTests {
         }.value
         let client = AgentUpdateModel()
         #expect(r.0 == 200 && got == ["status"])
+        #expect(!ACAutomationServer.isMutating("POST", path: "/agent-update"))
         #expect(client.apply(try #require(JSONSerialization.jsonObject(with: r.1) as? [String: Any])) && client.rows == snapshot.rows)
     }
 }

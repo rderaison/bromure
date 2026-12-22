@@ -2892,15 +2892,18 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                         icon: "gearshape", tint: .gray, keywords: "settings defaults", shortcut: "⌘,") {
                 delegate.openPreferencesAction(nil)
             },
-            PaletteItem(section: .actions, title: NSLocalizedString("Update Agents in All Workspaces", comment: ""),
-                        icon: "arrow.down.circle", tint: .blue, keywords: "upgrade reinstall restart claude codex models version") {
-                delegate.updateAgents(on: nil)
-            },
             PaletteItem(section: .actions, title: NSLocalizedString("New Machine…", comment: "command palette"),
                         icon: "cpu", tint: .teal, keywords: "workspace vm create") {
                 delegate.beginNewWorkspace(withWizard: false)
             },
         ]
+        if !ClientOnlyMode.isOn {
+            items.append(PaletteItem(section: .actions, title: NSLocalizedString("Update Agents in All Workspaces", comment: ""),
+                                     icon: "arrow.down.circle", tint: .blue,
+                                     keywords: "upgrade reinstall restart claude codex models version") {
+                delegate.updateAgents(on: nil)
+            })
+        }
         // The session on stage: branch it, or merge its branch.
         if let sid = selectedSessionID, let cur = delegate.sessionRecord(sid), !cur.isArchived {
             let actions = sessionStageActions

@@ -284,6 +284,7 @@ extension ACAppDelegate {
 
     /// `remote`'s workspaces, or this Mac's (nil).
     func updateAgents(on remote: RemoteHostWindow?) {
+        guard remote != nil || !ClientOnlyMode.isOn else { return }
         let w: AgentUpdateWindow
         if let host = remote?.controller.host {
             w = remoteAgentUpdateWindows[host.id] ?? AgentUpdateWindow(
