@@ -5056,3 +5056,5 @@
 "Reports which process made each connection, and why, from where the agent can't stop it." = "各接続をどのプロセスがなぜ行ったかを、エージェントが止められない場所から報告します。";
 "Connected" = "接続済み";
 "Valid policy · network rules: %d" = "有効なポリシー · ネットワークルール: %d";
+"%@ isn’t answering. Its update carries on." = "%@ が応答していません。更新はそのまま続いています。";
+"Update Bromure on %@ first: it can’t update agents from here yet." = "先に %@ の Bromure を更新してください。まだここからエージェントを更新できません。";

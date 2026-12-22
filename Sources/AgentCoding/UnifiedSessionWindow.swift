@@ -2894,7 +2894,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             },
             PaletteItem(section: .actions, title: NSLocalizedString("Update Agents in All Workspaces", comment: ""),
                         icon: "arrow.down.circle", tint: .blue, keywords: "upgrade reinstall restart claude codex models version") {
-                delegate.updateAgentsAction(nil)
+                delegate.updateAgents(on: nil)
             },
             PaletteItem(section: .actions, title: NSLocalizedString("New Machine…", comment: "command palette"),
                         icon: "cpu", tint: .teal, keywords: "workspace vm create") {

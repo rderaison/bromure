@@ -127,4 +127,102 @@ struct AgentUpdateTests {
         #expect(AgentUpdate.readiness(s, workspaceUp: true, status: .done) == .gone)
         #expect(AgentUpdate.readiness(nil, workspaceUp: true, status: .done) == .gone)
     }
+
+    /// Over the wire and back, as JSON.
+    private func wire(_ o: [String: Any]) throws -> [String: Any] {
+        try #require(JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: o)) as? [String: Any])
+    }
+
+    @MainActor private func sample() -> AgentUpdateModel {
+        let m = AgentUpdateModel()
+        m.running = true; m.cancelled = true
+        let phases: [AgentUpdateModel.Row.Phase] = [.queued, .starting, .updating, .restarting, .finished, .skipped, .failed("no space")]
+        m.rows = phases.map { .init(id: UUID(), name: "w", accentHex: "#10B981", phase: $0, restarted: 1, pending: 2) }
+        m.rows[2].agents = [.init(tool: .claude, phase: .done(before: nil, after: "2.1.353")), .init(tool: .codex, phase: .done(before: "1", after: "2")),
+                            .init(tool: .kimi, phase: .failed("E403")), .init(tool: .omp, phase: .updating), .init(tool: .grok)]
+        return m
+    }
+
+    @Test("A client's window shows exactly what its server's would")
+    @MainActor func overTheWire() throws {
+        let server = sample(), client = AgentUpdateModel()
+        #expect(client.apply(try wire(server.snapshot)))
+        #expect(client.rows == server.rows && client.running && client.cancelled)
+        #expect(!client.apply(["error": "Not found"]) && client.rows == server.rows)
+        // An agent this build doesn't know is left out, not the whole answer.
+        #expect(client.apply(["running": false, "rows": [["id": UUID().uuidString, "agents": [["tool": "from-the-future"], ["tool": "claude"]]]]]))
+        #expect(client.rows.first?.agents.map(\.tool) == [.claude])
+    }
+
+    @MainActor private final class FakeServer {
+        var answers: [(status: Int, json: [String: Any])?] = []
+        var asked: [[String: Any]] = []
+        func answer(_ body: [String: Any]) -> (status: Int, json: [String: Any])? {
+            asked.append(body)
+            return answers.count > 1 ? answers.removeFirst() : answers.first ?? nil
+        }
+    }
+
+    @MainActor private func remote(_ s: FakeServer) -> RemoteAgentUpdate {
+        RemoteAgentUpdate(name: "rack", every: 0.01) { body in await s.answer(body) }
+    }
+
+    @MainActor private func until(_ done: () -> Bool) async throws {
+        for _ in 0..<500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(done())
+    }
+
+    @Test("A server's update is started there, followed to its end, then left alone")
+    @MainActor func remoteFollows() async throws {
+        let server = FakeServer(), live = sample(), over = sample()
+        live.cancelled = false
+        over.running = false
+        for i in over.rows.indices { over.rows[i].pending = 0 }
+        // One status goes unanswered: it's said, and asked again.
+        server.answers = [(200, try wire(live.snapshot)), nil, (200, try wire(live.snapshot)), (200, try wire(over.snapshot))]
+        let r = remote(server)
+        r.start()
+        try await until { r.model.rows == over.rows && !r.model.running }
+        #expect(r.model.note == nil)
+        #expect(server.asked.first?["action"] as? String == "start" && server.asked.first?["workspaces"] == nil)
+        let count = server.asked.count
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(server.asked.count == count)
+        r.start([over.rows[0].id])
+        try await until { server.asked.count > count }
+        #expect(server.asked.last?["workspaces"] as? [String] == [over.rows[0].id.uuidString])
+    }
+
+    @Test("A server that can't, or doesn't answer, is said so; nothing runs here instead")
+    @MainActor func remoteRefusals() async throws {
+        for answer: (status: Int, json: [String: Any])? in [nil, (404, ["error": "Not found"]), (503, ["error": "The host is closing."])] {
+            let server = FakeServer()
+            server.answers = [answer]
+            let r = remote(server)
+            r.start()
+            try await until { r.model.note != nil }
+            #expect(!r.model.running && r.model.rows.isEmpty)
+            #expect(answer?.status == 503 ? r.model.note == "The host is closing." : r.model.note?.contains("rack") == true)
+            #expect(server.asked.count == 1)
+        }
+    }
+
+    @Test("The route is the owner socket's, and takes start, stop and status")
+    @MainActor func route() async throws {
+        let path = NSTemporaryDirectory() + "au-\(UUID().uuidString.prefix(6)).sock"
+        let server = ACAutomationServer(unixSocketPath: path)
+        let snapshot = sample()
+        var got: [String] = []
+        server.onAgentUpdate = { body in got.append(body["action"] as? String ?? ""); return (200, snapshot.snapshot) }
+        server.start()
+        defer { server.stop(); unlink(path) }
+        try await Task.sleep(for: .milliseconds(100))
+        let r = try await Task.detached {
+            let r = try ControlClient(socketPath: path).request("POST", "/agent-update", body: ["action": "status"])
+            return (r.status, try JSONSerialization.data(withJSONObject: r.json))
+        }.value
+        let client = AgentUpdateModel()
+        #expect(r.0 == 200 && got == ["status"])
+        #expect(client.apply(try #require(JSONSerialization.jsonObject(with: r.1) as? [String: Any])) && client.rows == snapshot.rows)
+    }
 }

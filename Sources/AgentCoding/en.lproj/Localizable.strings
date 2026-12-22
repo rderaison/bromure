@@ -4670,3 +4670,5 @@
 "Restarted: %d" = "Restarted: %d";
 "Open in another copy of Bromure." = "Open in another copy of Bromure.";
 "The workspace stopped answering." = "The workspace stopped answering.";
+"%@ isn’t answering. Its update carries on." = "%@ isn’t answering. Its update carries on.";
+"Update Bromure on %@ first: it can’t update agents from here yet." = "Update Bromure on %@ first: it can’t update agents from here yet.";

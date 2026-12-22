@@ -5056,3 +5056,5 @@
 "Reports which process made each connection, and why, from where the agent can't stop it." = "Informa qual processo fez cada conexão, e por quê, de um lugar onde o agente não consegue pará-la.";
 "Connected" = "Conectado";
 "Valid policy · network rules: %d" = "Política válida · regras de rede: %d";
+"%@ isn’t answering. Its update carries on." = "%@ não responde. A atualização continua lá.";
+"Update Bromure on %@ first: it can’t update agents from here yet." = "Atualize primeiro o Bromure em %@: os agentes de lá ainda não podem ser atualizados daqui.";

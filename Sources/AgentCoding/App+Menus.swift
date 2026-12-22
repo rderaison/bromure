@@ -556,6 +556,11 @@ extension ACAppDelegate {
             if let remote = keyRemoteWindow { return remote.controller.connected && !remote.controller.isAgentHost }
             return !ClientOnlyMode.isOn
         }
+        if item.action == #selector(updateAgentsAction(_:)) {
+            if keyAgentUpdateWindow != nil { return true }
+            if let remote = keyRemoteWindow { return remote.controller.connected && !remote.controller.isAgentHost }
+            return !ClientOnlyMode.isOn
+        }
         if let rw = keyRemoteWindow, let ok = validateForRemote(item, rw) { return ok }
         switch item.action {
         case #selector(newTabAction(_:)):

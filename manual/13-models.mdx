@@ -209,6 +209,8 @@ Changes on the global board are applied about a second and a half after you stop
 
 A new model often needs a new version of the agent that runs it. **Workspaces › Update Agents in All Workspaces** (also in the ⌘K palette) installs the latest agents in every machine on this Mac and restarts the ones that are running.
 
+With a [remote](14-remote-access.mdx) server's window in front, the same command updates that server's machines instead. The server does the work, so you can close the window, or disconnect, while it runs.
+
 - **Running machines** update in place, up to three at a time. Machines that are suspended or off are started one by one, updated, then put back as they were.
 - **Each agent restarts with its conversation**, once it is idle. An agent in the middle of a turn finishes it first. One that is asking you something, or whose terminal holds a message you haven't sent, keeps running on its old version until that is settled.
 - **Which agents**: those the machine is set up for or has used. A version you installed that is newer stays, and a new version that doesn't start is replaced by the one before it.

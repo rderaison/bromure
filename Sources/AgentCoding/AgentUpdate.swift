@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // Update the coding agents of every workspace in one go: each one is
 // reinstalled in the workspace's home folder (its image's copies are root's),
@@ -125,7 +126,6 @@ enum AgentUpdate {
     }
 }
 
-#if os(macOS)
 /// One update of every workspace: what the window shows.
 @MainActor @Observable
 final class AgentUpdateModel {
@@ -157,11 +157,105 @@ final class AgentUpdateModel {
     var rows: [Row] = []
     var running = false
     var cancelled = false
+    /// Why what's shown may be out of date, or never began (a server's update).
+    var note: String?
 
     func edit(_ id: UUID, _ change: (inout Row) -> Void) {
         guard let i = rows.firstIndex(where: { $0.id == id }) else { return }
         change(&rows[i])
     }
+
+    // MARK: Over the wire (POST /agent-update): a client's window shows its server's update.
+
+    var snapshot: [String: Any] {
+        ["running": running, "cancelled": cancelled, "rows": rows.map(\.wire)]
+    }
+
+    /// Show a server's answer; false when it isn't one.
+    func apply(_ o: [String: Any]) -> Bool {
+        guard let running = o["running"] as? Bool, let rows = o["rows"] as? [[String: Any]] else { return false }
+        self.running = running
+        cancelled = o["cancelled"] as? Bool ?? false
+        self.rows = rows.compactMap(Row.init(wire:))
+        return true
+    }
+}
+
+extension AgentUpdateModel.AgentRow {
+    var wire: [String: Any] {
+        var o: [String: Any] = ["tool": tool.rawValue]
+        switch phase {
+        case .waiting: o["phase"] = "waiting"
+        case .updating: o["phase"] = "updating"
+        case .done(let before, let after): o["phase"] = "done"; o["before"] = before; o["after"] = after
+        case .failed(let why): o["phase"] = "failed"; o["why"] = why
+        }
+        return o
+    }
+
+    /// nil for an agent this build doesn't know.
+    init?(wire o: [String: Any]) {
+        guard let tool = (o["tool"] as? String).flatMap(Profile.Tool.init(rawValue:)) else { return nil }
+        self.init(tool: tool)
+        switch o["phase"] as? String {
+        case "updating": phase = .updating
+        case "done": phase = .done(before: o["before"] as? String, after: o["after"] as? String ?? "")
+        case "failed": phase = .failed(o["why"] as? String ?? "")
+        default: phase = .waiting
+        }
+    }
+}
+
+extension AgentUpdateModel.Row {
+    var wire: [String: Any] {
+        var o: [String: Any] = ["id": id.uuidString, "name": name, "color": accentHex, "agents": agents.map(\.wire),
+                                "restarted": restarted, "pending": pending]
+        switch phase {
+        case .queued: o["phase"] = "queued"
+        case .starting: o["phase"] = "starting"
+        case .updating: o["phase"] = "updating"
+        case .restarting: o["phase"] = "restarting"
+        case .finished: o["phase"] = "finished"
+        case .skipped: o["phase"] = "skipped"
+        case .failed(let why): o["phase"] = "failed"; o["why"] = why
+        }
+        return o
+    }
+
+    init?(wire o: [String: Any]) {
+        guard let id = (o["id"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+        self.init(id: id, name: o["name"] as? String ?? "", accentHex: o["color"] as? String ?? "")
+        agents = (o["agents"] as? [[String: Any]] ?? []).compactMap(AgentUpdateModel.AgentRow.init(wire:))
+        restarted = o["restarted"] as? Int ?? 0
+        pending = o["pending"] as? Int ?? 0
+        switch o["phase"] as? String {
+        case "starting": phase = .starting
+        case "updating": phase = .updating
+        case "restarting": phase = .restarting
+        case "finished": phase = .finished
+        case "skipped": phase = .skipped
+        case "failed": phase = .failed(o["why"] as? String ?? "")
+        default: phase = .queued
+        }
+    }
+}
+
+/// The machine whose workspaces are updated: this app, or a Linux server.
+@MainActor
+protocol AgentUpdateHost: AgentSessionHost {
+    var agentSessionStore: AgentSessionStore { get }
+    var agentSessionEngine: AgentSessionEngine { get }
+    /// Its own lasting workspaces: no automation clones, attached Macs or
+    /// cluster machines.
+    func agentUpdateTargets() -> [Profile]
+    /// Whether the workspace's VM is up now.
+    func agentUpdateIsUp(_ id: Profile.ID) -> Bool
+    /// The agents signed in and ready to run there.
+    func agentUpdateReadyTools(_ p: Profile) -> [Profile.Tool]
+    func workspaceOpenElsewhere(_ id: Profile.ID) -> Bool
+    func hasSuspendedState(_ profile: Profile) -> Bool
+    /// Put a workspace started for the update back as it was.
+    func agentUpdateStop(_ id: Profile.ID, suspend: Bool) async
 }
 
 @MainActor
@@ -172,7 +266,7 @@ final class AgentUpdater {
     private static let pendingKey = "agentUpdate.pendingRestarts"
 
     let model = AgentUpdateModel()
-    private unowned let app: ACAppDelegate
+    private unowned let app: any AgentUpdateHost
     private var watcher: Task<Void, Never>?
     /// Sessions being stopped and started again right now.
     private var restarting: Set<UUID> = []
@@ -181,7 +275,7 @@ final class AgentUpdater {
     /// Workspaces being updated: Memory saver leaves them up.
     private(set) var updating: Set<UUID> = []
 
-    init(app: ACAppDelegate) {
+    init(app: any AgentUpdateHost) {
         self.app = app
         if !pending.isEmpty { watchPending() }   // from before the app quit
     }
@@ -194,11 +288,8 @@ final class AgentUpdater {
     /// Update every workspace, or only `ids` (a retry).
     func start(_ ids: [UUID]? = nil) {
         guard !model.running else { return }
-        let targets = app.profiles.filter { p in
-            !app.store.isEphemeral(p) && app.attachedMachines[p.id] == nil && app.runningSessions[p.id]?.kubeClusterID == nil
-                && (ids?.contains(p.id) ?? true)
-        }
-        let isUp = { (p: Profile) in self.app.runningSessions[p.id] != nil }
+        let targets = app.agentUpdateTargets().filter { ids?.contains($0.id) ?? true }
+        let isUp = { (p: Profile) in self.app.agentUpdateIsUp(p.id) }
         let ordered = targets.filter(isUp) + targets.filter { !isUp($0) }
         let fresh = ordered.map { AgentUpdateModel.Row(id: $0.id, name: $0.name, accentHex: $0.color.hexInUI) }
         if ids == nil { model.rows = fresh } else { for r in fresh { model.edit(r.id) { $0 = r } } }
@@ -218,8 +309,28 @@ final class AgentUpdater {
 
     func cancel() { model.cancelled = true }
 
+    /// POST /agent-update, from a client's window: {action: start | stop |
+    /// status, workspaces?: [id]}, answered with where the update stands.
+    func handle(_ body: [String: Any]) -> (Int, [String: Any]) {
+        switch body["action"] as? String {
+        case "status": break
+        case "stop": if model.running { cancel() }
+        case "start":
+            var ids: [UUID]?
+            if let raw = body["workspaces"] {
+                guard let list = raw as? [String] else { return (400, ["error": "workspaces must be a list of ids"]) }
+                let known = list.compactMap(UUID.init(uuidString:))
+                guard !known.isEmpty, known.count == list.count else { return (400, ["error": "Bad workspace id"]) }
+                ids = known
+            }
+            start(ids)
+        default: return (400, ["error": "unknown action"])
+        }
+        return (200, model.snapshot)
+    }
+
     private func update(_ id: UUID) async {
-        guard !model.cancelled, let profile = app.profiles.first(where: { $0.id == id }) else {
+        guard !model.cancelled, let profile = app.profile(for: id) else {
             model.edit(id) { $0.phase = .skipped }
             return
         }
@@ -229,7 +340,7 @@ final class AgentUpdater {
         }
         updating.insert(id)
         defer { updating.remove(id) }
-        let wasUp = app.runningSessions[id] != nil
+        let wasUp = app.agentUpdateIsUp(id)
         let wasSuspended = app.hasSuspendedState(profile)
         let began = Date()
         if !wasUp { model.edit(id) { $0.phase = .starting } }
@@ -243,7 +354,7 @@ final class AgentUpdater {
         // only where it was chosen or used.
         let chosen = Set(profile.allToolSpecs.map(\.tool))
             .union(app.agentSessionStore.sessions.filter { $0.profileID == id && !$0.isDeleted }.map(\.tool))
-        let inUse = chosen.union(app.readyToolSpecs(for: profile).map(\.tool).filter { $0 != .omp })
+        let inUse = chosen.union(app.agentUpdateReadyTools(profile).filter { $0 != .omp })
         let tools = Profile.Tool.allCases.filter(inUse.contains)
         model.edit(id) { $0.phase = .updating; $0.agents = tools.map { .init(tool: $0) } }
         var updated: Set<Profile.Tool> = []
@@ -286,7 +397,7 @@ final class AgentUpdater {
                 $0.profileID == id && !toRestart.contains($0.id) && max($0.createdAt, $0.resumedAt ?? .distantPast) > began
                     && $0.isLaunching
             }
-            if !used { _ = await app.stopSession(id, action: wasSuspended ? .suspend : .shutdown) }
+            if !used { await app.agentUpdateStop(id, suspend: wasSuspended) }
         }
         model.edit(id) { $0.phase = .finished }
     }
@@ -368,4 +479,3 @@ final class AgentUpdater {
         model.edit(pid) { $0.pending = max(0, $0.pending - 1); if restarted { $0.restarted += 1 } }
     }
 }
-#endif

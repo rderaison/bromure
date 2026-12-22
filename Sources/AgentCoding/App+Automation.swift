@@ -68,6 +68,9 @@ extension ACAppDelegate {
             guard let self else { return (503, ["error": "The host is closing."]) }
             return await SysopsWorkspace.handle(body, profile: self.profile(for:), bind: self.bindSysopsFiles)
         }
+        server.onAgentUpdate = { [weak self] body in
+            self?.agentUpdater.handle(body) ?? (503, ["error": "The host is closing."])
+        }
         server.onListProfiles = { [weak self] in
             guard let self else { return [] }
             return self.profiles.map { p in

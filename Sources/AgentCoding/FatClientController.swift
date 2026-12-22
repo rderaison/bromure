@@ -7578,6 +7578,13 @@ final class RemoteHostWindow: NSWindow {
             PaletteItem(section: .actions, title: NSLocalizedString("Automations", comment: "command palette"),
                         icon: "bolt.badge.clock.fill", tint: .orange, keywords: "board schedule") { [weak self] in self?.showAutomationBoard() },
         ]
+        if c.connected, !c.isAgentHost {
+            items.append(PaletteItem(section: .actions, title: NSLocalizedString("Update Agents in All Workspaces", comment: ""),
+                                     subtitle: c.host.name, icon: "arrow.down.circle", tint: .blue,
+                                     keywords: "upgrade reinstall restart claude codex models version") { [weak self] in
+                (NSApp.delegate as? ACAppDelegate)?.updateAgents(on: self)
+            })
+        }
         // The session on stage: branch it, or merge its branch.
         if let sid = selectedSessionID, let cur = c.sessionStore.session(sid), !cur.isArchived {
             let actions = sessionStageActions

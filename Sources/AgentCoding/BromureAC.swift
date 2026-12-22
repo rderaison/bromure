@@ -1138,6 +1138,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Workspaces > Update Agents in All Workspaces.
     lazy var agentUpdater = AgentUpdater(app: self)
     var agentUpdateWindow: AgentUpdateWindow?
+    /// By server, while open.
+    var remoteAgentUpdateWindows: [UUID: AgentUpdateWindow] = [:]
 
     /// Per workspace, at its last launch/restage: each subscription agent's
     /// verdict (signed in / needs sign-in / running on the API key). The

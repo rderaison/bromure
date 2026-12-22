@@ -5059,3 +5059,5 @@
 "Reports which process made each connection, and why, from where the agent can't stop it." = "在代理程式無法阻止的位置回報每條連線由哪個程序建立及原因。";
 "Connected" = "已連線";
 "Valid policy · network rules: %d" = "政策有效 · 網路規則：%d";
+"%@ isn’t answering. Its update carries on." = "%@ 沒有回應。更新仍在那裡繼續。";
+"Update Bromure on %@ first: it can’t update agents from here yet." = "請先更新 %@ 上的 Bromure：目前還無法從這裡更新它的代理。";
