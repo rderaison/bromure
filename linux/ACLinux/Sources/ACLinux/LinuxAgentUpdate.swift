@@ -75,9 +75,9 @@ extension Daemon {
     /// POST /agent-update {action: plan | start | stop | status,
     /// workspaces?: [id], tools?: [agent]}:
     /// the server's update, run here, followed from a client's window.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentUpdate h=fb9411b4af8db3b6 @3afbbc982
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentUpdate h=da1e896bce23578a @e2cc544e8
     // partial: the control socket's trust, as /sysops/workspace (macOS's isTrustedLocal: a server's control clients are its owner's)
-    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, syncMode: String?, testLoginUser: String?) / case ("POST", "/agent-update"): h=c0d950c3867ea73e @3afbbc982
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, syncMode: String?, testLoginUser: String?) / case ("POST", "/agent-update"): h=afe22a1d93fdc2bc @e2cc544e8
     @MainActor static func agentUpdateRequest(_ body: JSONValue) async -> ControlResponse {
         guard let updater = LinuxSessionHost.shared?.agentUpdater else {
             return .error(503, "Agent updates are unavailable.")
