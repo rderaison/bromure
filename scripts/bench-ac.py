@@ -115,7 +115,10 @@ try:
     r["idle_cpu_pct"] = cpu_percent(running.pid, 12)
     t = [0.0] * 9
     for i in range(9):
-        time.sleep(0.45)   # past the shared build
+        # Past the shared build. Not asleep: on a quiet Mac the wait would be
+        # for the processor to wake up, three times the request itself.
+        e = time.monotonic() + 0.45
+        while time.monotonic() < e: pass
         a = time.monotonic(); _, d = call("GET", "/state"); t[i] = (time.monotonic() - a) * 1000
     state = json.loads(d)
     if len(state["agentSessions"]) != 80 or len(state["workspaces"]) != 12: sys.exit("The fixture isn't all there.")
