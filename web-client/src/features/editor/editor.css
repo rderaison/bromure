@@ -4,29 +4,31 @@
  * inactive look (greyed sidebar labels, plain default button). */
 
 :root {
-  --ed-sidebar-bg: #E4E4E4;
-  --ed-sidebar-bg-inactive: #F0F0F0;
-  --ed-sidebar-top: #FFFFFF;
+  /* The Mac's flat look: the sidebar on acSidebar paper, everything else on
+   * the acCanvas, edges in the acHairline (measured from __shot-ui editor-new). */
+  --ed-sidebar-bg: var(--ac-sidebar);
+  --ed-sidebar-bg-inactive: var(--ac-sidebar);
+  --ed-sidebar-top: var(--ac-sidebar);
   --ed-sel: #DCDCDC;
-  --ed-search-fill: #F2F2F2;
-  --ed-window-bg: #FFFFFF;
-  --ed-sep: #E6E6E6;
-  --ed-card: #F7F7F7;
+  --ed-search-fill: #EEEEEC;
+  --ed-window-bg: var(--ac-canvas);
+  --ed-sep: #E3E3E2;
+  --ed-card: #F5F5F4;
   --ed-gform-bg: transparent;
-  --ed-gsep: #EBEBEB;
+  --ed-gsep: #EAEAE9;
   --ed-light-off: #DCDCDC;
 }
 :root[data-theme="dark"] {
-  --ed-sidebar-bg: #0C0E13;
-  --ed-sidebar-bg-inactive: #0C0E13;
-  --ed-sidebar-top: #101319;
-  --ed-sel: rgba(255, 255, 255, 0.12);
-  --ed-search-fill: rgba(255, 255, 255, 0.07);
-  --ed-window-bg: #101319;
-  --ed-sep: #262B37;
-  --ed-card: #191D26;
-  --ed-gform-bg: #191D26;
-  --ed-gsep: #2A3040;
+  --ed-sidebar-bg: var(--ac-sidebar);
+  --ed-sidebar-bg-inactive: var(--ac-sidebar);
+  --ed-sidebar-top: var(--ac-sidebar);
+  --ed-sel: #464646;
+  --ed-search-fill: #181A1F;
+  --ed-window-bg: var(--ac-canvas);
+  --ed-sep: #272A30;
+  --ed-card: #171A20;
+  --ed-gform-bg: transparent;
+  --ed-gsep: #22252A;
   --ed-light-off: #3A4152;
 }
 
@@ -54,7 +56,7 @@
 
 /* ── split: sidebar | detail ──────────────────────────────────────────── */
 .ed-split { flex: 1; min-height: 0; display: flex; }
-.ed-sidebar { width: 170px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--ed-sidebar-bg); }
+.ed-sidebar { width: 180px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--ed-sidebar-bg); }
 .win:not(.key) .ed-sidebar, .ed-shot.inactive .ed-sidebar { background: var(--ed-sidebar-bg-inactive); }
 .ed-sep { width: 1px; flex-shrink: 0; background: var(--ed-sep); }
 

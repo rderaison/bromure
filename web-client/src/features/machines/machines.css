@@ -232,3 +232,29 @@
 /* Files pane: a video's "Play video" (MediaView: 13 semibold, min height 120, secondary) */
 .fp-play { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; min-height: 120px;
   border: 0; background: none; color: var(--label-secondary); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+
+/* ── Update Agents (AgentUpdateView.swift: picker + progress) ─────────── */
+.au-sheet { background: var(--ac-canvas); }
+.au-head { display: flex; flex-direction: column; gap: 4px; padding: 34px 24px 14px; flex-shrink: 0; }
+.au-title { font-size: 20px; font-weight: 700; line-height: 24px; }
+.au-section { font-size: 12px; font-weight: 600; color: var(--label-secondary); }
+.au-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+/* BoardPanel: the card colour behind a hairline. */
+.au-panel { background: var(--control-bg); box-shadow: inset 0 0 0 1px var(--ac-hairline); border-radius: var(--radius-card); }
+button.au-panel { border: none; font: inherit; color: var(--label); text-align: left; cursor: default; }
+.au-tool { display: flex; align-items: center; gap: 8px; padding: 8px 10px; min-width: 0; }
+.au-tool-name { font-size: 12.5px; font-weight: 500; }
+.au-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; flex-shrink: 0; width: 100%; }
+.au-row:disabled { opacity: 0.55; }
+/* A disabled control also greys its own label, its check and its dot. */
+.au-row:disabled > :nth-child(-n+3) { opacity: 0.45; }
+.au-check { flex-shrink: 0; display: block; }
+.au-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.au-link { border: none; background: transparent; padding: 0; font: inherit; font-size: 12px; color: var(--accent); }
+.au-link:disabled { color: var(--label-tertiary); }
+.au-progress { padding: 4px 24px 6px; flex-shrink: 0; }   /* ProgressView(.linear): a 9 pt capsule */
+.au-progress-track { height: 9px; border-radius: 4.5px; background: rgba(var(--mc-ink-rgb), 0.06); overflow: hidden; }
+.au-progress-fill { height: 100%; border-radius: 4.5px; background: var(--accent); }
+.au-note { font-size: 12px; color: var(--orange); padding: 10px 24px 0; }
+.au-bar { display: flex; align-items: center; gap: 10px; padding: 14px 24px; border-top: 1px solid var(--separator); flex-shrink: 0; }
+.au-shot .au-sheet { max-height: none !important; }   /* the fixture is the 560×600 window */

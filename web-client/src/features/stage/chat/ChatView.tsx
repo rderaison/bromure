@@ -666,7 +666,7 @@ export function ChatView({ dashboard, session, accent, mode, parts = 'all', plac
       <ModShelf key={session.id} items={shownItems}/>
       <div className="chat-scroll-wrap">
       <div className="chat-scroll" ref={scroller}>
-        <div className="chat-column">
+        <div className={cx('chat-column', session.role === 'switchboard' && 'switchboard')}>
           {(snap.canLoadEarlier) && (
             <button className="chat-earlier" disabled={snap.loadingEarlier} onClick={() => model.loadEarlier()}>
               {snap.loadingEarlier ? <><Spinner size={12} /> Loading earlier conversation… ({mb(snap.heldBytes)} of {mb(snap.fileSize)})</>

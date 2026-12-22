@@ -12,7 +12,7 @@
 //   new-cluster / new-registry       Infrastructure creation sheets
 //   rewind / rewind-home { profileID } Rewind home sheet
 //   kube-action  { kind, id, action } start / stop / restart / access / delete
-//   update-agents                    the server's agent update (starts it)
+//   update-agents                    the server's agent update (choose, then start)
 //   toggle-files { open? }           the Files pane (⌃⌘E)
 //
 // `bare: true` on a sheet event renders it alone at the window's top-left
@@ -120,7 +120,7 @@ export function MachinesEventBridge() {
     modalNode = wrap(<RewindSheet host={host} workspaceID={modal.id} name={ws?.name ?? ''} onClose={close}
                                   isRunning={() => { const w = workspaceFor(host.state, modal.id); return isUp(runState(w, vmFor(host.state, modal.id))); }} />, modal.bare, 460);
   } else if (modal?.kind === 'update-agents') {
-    modalNode = wrap(<AgentUpdateSheet host={host} onClose={close} />, false, 520);
+    modalNode = wrap(<AgentUpdateSheet host={host} onClose={close} />, false, 560);
   } else if (modal?.kind === 'kube-delete') {
     const m = modal;
     modalNode = <Confirm title={m.what === 'cluster' ? `Delete cluster “${m.name}”?` : `Delete registry “${m.name}”?`} confirm="Delete" destructive

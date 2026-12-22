@@ -25,7 +25,7 @@
 // `bromure:open {what:'toggle-sidebar'}` and binds ⌃⌘S (Ctrl+Alt+S off Mac)
 // and ⌘1–9 (holding ⌘ shows the numbers, as on macOS).
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useHostCtx, usePersisted, type StageSelection } from '../../app/hostContext';
 import { useRemote } from '../../app/store';
 import { useMenu, cx, type MenuItem } from '../../ui/kit';
@@ -340,12 +340,13 @@ function SessionSections(p: FullProps & { filter: string }) {
 
   const dragState = (key: string) => (inside: boolean) => setDropTarget(cur => inside ? key : (cur === key ? null : cur));
 
+  const titled = useMemo(() => M.byTitle(sessions), [sessions]);
   const row = (s: AgentSession, depth = 0) => {
     const gone = M.isGone(s, m);
     return (
       <SessionRow key={s.id} session={s} m={m} depth={depth} gone={gone}
                   workspaceName={workspaceName(s.profileID)} accentHex={accentHex(s.profileID)}
-                  title={M.distinctTitle(s, sessions, m)}
+                  title={M.distinctTitle(s, titled.get(s.title) ?? [], m)}
                   selected={selectedID === s.id}
                   shortcut={p.modHeld ? shortcuts.get(s.id) : undefined}
                   dropTarget={dropTarget === s.id}
@@ -370,7 +371,7 @@ function SessionSections(p: FullProps & { filter: string }) {
                  onFold={() => setFoldedRooms(folded ? foldedRooms.filter(x => x !== r.id) : [...foldedRooms, r.id])}
                  onDragState={dragState('room:' + r.id)}
                  onDropSessions={ids => ids.forEach(id => actions.moveToRoom(id, r.id))} />
-        {!folded && M.nested(members).map(x => row(x.session, x.depth + 1))}
+        {!folded && <Rows items={M.nested(members)} render={x => row(x.session, x.depth + 1)} />}
       </React.Fragment>
     );
   };
@@ -404,7 +405,7 @@ function SessionSections(p: FullProps & { filter: string }) {
             <React.Fragment key={b}>
               <GroupHeader bucket={b} count={group.length + stopped.length} foldable={stopped.length > 0} folded={folded}
                            onToggle={() => setEndedExpanded(!endedExpanded)} />
-              {M.nested(folded ? group : [...group, ...stopped]).map(x => row(x.session, x.depth))}
+              <Rows items={M.nested(folded ? group : [...group, ...stopped])} render={x => row(x.session, x.depth)} />
             </React.Fragment>
           );
         })}
@@ -415,7 +416,7 @@ function SessionSections(p: FullProps & { filter: string }) {
                        onTitle={() => { if (archivedRevealed) { setArchivedRevealed(false); setArchivedExpanded(false); } else setArchivedExpanded(!archivedExpanded); }} />
         {openArchived && <>
           {archivedRooms.map(r => roomBlock(r, M.archivedSessions(matching)))}
-          {put.filter(s => !M.isGone(s, m)).map(s => row(s))}
+          <Rows items={put.filter(s => !M.isGone(s, m))} render={s => row(s)} />
           {orphans.length > 0 && (
             <div className="sb-orphans">
               <SF name="trash" size={11} />
@@ -427,6 +428,44 @@ function SessionSections(p: FullProps & { filter: string }) {
           )}
         </>}
       </>}
+    </div>
+  );
+}
+
+/** Session rows: a long list builds only the rows on screen, in a stack of
+ *  its exact height (rows are all one height, 1 apart), so the scroll never
+ *  jumps (AgentSessionViews.swift `rows`). */
+const LAZY_FROM = 40;
+function Rows<T>({ items, render }: { items: T[]; render: (x: T) => React.ReactNode }) {
+  if (items.length <= LAZY_FROM) return <>{items.map(render)}</>;
+  return <LazyRows items={items} render={render} />;
+}
+function LazyRows<T>({ items, render }: { items: T[]; render: (x: T) => React.ReactNode }) {
+  const n = items.length;
+  const ref = useRef<HTMLDivElement>(null);
+  const [range, setRange] = useState<[number, number]>([0, Math.min(n, 30)]);
+  useLayoutEffect(() => {
+    const el = ref.current, scroller = el?.closest('.sb-scroll') as HTMLElement | null;
+    if (!el || !scroller) { setRange([0, n]); return; }
+    const measure = () => {
+      const [first, last] = M.rowWindow(n, el.getBoundingClientRect().top - scroller.getBoundingClientRect().top, scroller.clientHeight);
+      setRange(r => r[0] === first && r[1] === last ? r : [first, last]);
+    };
+    measure();
+    scroller.addEventListener('scroll', measure, { passive: true });
+    // The scroller's size, and what's in it: a section folding above moves
+    // this stack without a scroll.
+    const ro = new ResizeObserver(measure);
+    ro.observe(scroller);
+    for (const c of scroller.children) ro.observe(c);
+    return () => { scroller.removeEventListener('scroll', measure); ro.disconnect(); };
+  }, [n]);
+  const [first, last] = range;
+  return (
+    <div ref={ref} style={{ height: M.rowsHeight(n), position: 'relative', flexShrink: 0 }}>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: M.rowsHeight(first) + (first ? 1 : 0), display: 'flex', flexDirection: 'column', gap: 1 }}>
+        {items.slice(first, last).map(render)}
+      </div>
     </div>
   );
 }
@@ -541,8 +580,8 @@ function RoomRow({ room, summary, dot, folded, hasMembers, selected, dropTarget,
          title="Open the room: all its sessions side by side, with its own Switchboard"
          style={{ background: selected ? hexA(tint, 0.16) : undefined, borderColor: dropTarget ? tint : selected ? hexA(tint, 0.35) : undefined, borderWidth: dropTarget ? 2 : undefined }}
          {...dropProps(onDragState, onDropSessions)}>
-      <span className="sb-room-tile" style={{ color: '#fff', background: `linear-gradient(${lighten(tint)}, ${tint})`, boxShadow: `0 1px 3px ${hexA(tint, 0.35)}` }}>
-        <SF name="square.grid.2x2.fill" size={14} weight={700} color="#fff" />
+      <span className="sb-room-tile" style={{ color: tint, background: hexA(tint, 0.14) }}>
+        <SF name="square.grid.2x2.fill" size={14} weight={700} color={tint} />
         {dot && <span className="sb-dot7" style={{ background: STATUS_COLOR[dot], right: -2, bottom: -2 }} />}
       </span>
       <span className="sb-two">
@@ -927,11 +966,4 @@ export function hexA(hex: string, a: number): string {
   const h = hex.replace('#', '');
   if (h.length !== 6) return hex;
   return `rgba(${parseInt(h.slice(0, 2), 16)}, ${parseInt(h.slice(2, 4), 16)}, ${parseInt(h.slice(4, 6), 16)}, ${a})`;
-}
-/** SwiftUI's `.gradient`: a slightly lighter top. */
-function lighten(hex: string): string {
-  const h = hex.replace('#', '');
-  if (h.length !== 6) return hex;
-  const c = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)).map(v => Math.round(v + (255 - v) * 0.12));
-  return `rgb(${c.join(',')})`;
 }

@@ -36,6 +36,13 @@ const C = {
   red: ['#ff5a5e', '#f42d30'], gray: ['#b0b0b4', '#8c8c91'], cyan: ['#38c8e7', '#00a9ce'],
 } as const satisfies Record<string, readonly [string, string]>;
 
+/** The system hue a category's pair stands for (`category.color` on the Mac),
+ *  as a theme variable: the sidebar draws its glyph in it, on a 13% wash. */
+export function categoryTint(color: readonly [string, string]): string {
+  const name = Object.entries(C).find(([, v]) => v[0] === color[0])?.[0];
+  return name ? `var(--${name})` : color[1];
+}
+
 // Declaration order = EditorCategory.allCases (search keeps it; the sidebar
 // groups it).
 export const CATEGORIES: Category[] = [

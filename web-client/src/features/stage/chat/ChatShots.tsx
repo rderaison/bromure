@@ -123,7 +123,7 @@ export function ChatShot({ which }: { which: string }) {
   }, [thread]);
   return (
     <HostCtxProvider host={host}><MenuHost>
-      <div style={{ position: 'fixed', inset: 0, display: 'flex', flexDirection: 'column', background: 'var(--window-bg)' }}>
+      <div className="chat-shot" style={{ position: 'fixed', inset: 0, display: 'flex', flexDirection: 'column', background: 'var(--window-bg)' }}>
         <div style={{ height: 32, flexShrink: 0, background: 'var(--ac-canvas)' }} />
         <ChatView session={board} accent="var(--accent)" mode="fixture" />
       </div>

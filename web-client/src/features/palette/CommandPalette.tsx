@@ -13,7 +13,7 @@ import { useRemote } from '../../app/store';
 import { modKey } from '../../platform';
 import { openSurface, useOpenListener } from './events';
 import {
-  buildListModel, orderedAll, archivedSessions, bucket, shownBucket, bucketTitle, bucketTint, distinctTitle, roomSummary,
+  buildListModel, orderedAll, archivedSessions, bucket, shownBucket, bucketTitle, bucketTint, distinctTitle, byTitle, roomSummary,
   hasFolder, isBranch, isSwitchboard, isDeleted,
 } from '../sidebar/model';
 import type { RemoteState } from '../../core/remote/types';
@@ -110,7 +110,7 @@ export function buildPaletteItems(st: RemoteState, selection: StageSelection, se
   const menu: [string, string, string, string, () => void, string?][] = [
     ['m.connect', 'Connect to Remote Bromure…', 'network', 'server remote mirror ssh', () => openSurface('connect'), '⇧' + sc('K')],
     ['m.machines', 'Machines', 'desktopcomputer', 'workspaces vms overview', () => openSurface('machines')],
-    ['m.update-agents', 'Update Agents in All Workspaces', 'arrow.triangle.2.circlepath', 'upgrade install latest restart claude codex sidecar', () => openSurface('update-agents')],
+    ['m.update-agents', 'Update Agents…', 'arrow.triangle.2.circlepath', 'upgrade install latest restart claude codex sidecar', () => openSurface('update-agents')],
     ['m.trace', 'Trace Inspector…', 'waveform.path.ecg', 'trace requests http log', () => openSurface('trace'), '⇧' + sc('I')],
     ['m.sidebar', 'Toggle Sidebar', 'sidebar.left', 'hide show sidebar', extra.toggleSidebar, '⌃' + sc('S')],
     ['m.files', 'Toggle Files Pane', 'folder', 'files browser pane', () => openSurface('toggle-files'), '⌃' + sc('E')],
@@ -119,10 +119,11 @@ export function buildPaletteItems(st: RemoteState, selection: StageSelection, se
     items.push({ id, section: 'actions', title, icon, tint: 'var(--gray)', keywords, run, shortcut, searchOnly: true });
   }
   const wsName = (pid: string) => st.workspaces.find(w => w.id === pid)?.name ?? '';
+  const titled = byTitle(sessions);
   for (const s of [...orderedAll(sessions, m), ...archivedSessions(sessions)]) {
     const b = shownBucket(s, m);
     items.push({
-      id: 's.' + s.id, section: 'sessions', title: distinctTitle(s, sessions, m),
+      id: 's.' + s.id, section: 'sessions', title: distinctTitle(s, titled.get(s.title) ?? [], m),
       subtitle: [wsName(s.profileID), s.archivedAt ? 'Archived' : bucketTitle[b]].filter(Boolean).join(' · '),
       icon: 'text.bubble.fill', tint: bucketTint[b],
       keywords: (s.nickname ? '@' + s.nickname : '') + ' ' + (s.cwd ?? ''),
@@ -221,8 +222,10 @@ export function PaletteHost() {
   useEffect(() => {
     (window as any).__bromure = { ...(window as any).__bromure, palette: () => setOpen(true) };
   }, []);
-  const items = useMemo(() => st ? buildPaletteItems(st, selection, select, { toggleSidebar: () => setSidebarCollapsed(!sidebarCollapsed) }) : [],
-    [st, selection, select, sidebarCollapsed, setSidebarCollapsed]);
+  // Built only while it shows: with thousands of sessions every state change
+  // would rebuild the list for nothing.
+  const items = useMemo(() => open && st ? buildPaletteItems(st, selection, select, { toggleSidebar: () => setSidebarCollapsed(!sidebarCollapsed) }) : [],
+    [open, st, selection, select, sidebarCollapsed, setSidebarCollapsed]);
   if (!open) return null;
   return <CommandPaletteView items={items} onClose={() => setOpen(false)} />;
 }

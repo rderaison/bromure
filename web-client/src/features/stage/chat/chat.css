@@ -20,6 +20,10 @@
   display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 940px; margin: auto auto 0; padding: 16px 20px 15px;
   min-width: 0;
 }
+/* A session's own window: 16 + the tail marker and its 14 gap, as the Mac's.
+ * Its Switchboard, room cells, the dashboard overlay and the offscreen
+ * previews keep the bare 15. */
+.stage-body .chat-column:not(.switchboard) { padding-bottom: 30px; }
 .chat-column > * { min-width: 0; }
 .chat-hstack { display: flex; align-items: center; min-width: 0; }
 .chat-vstack { display: flex; flex-direction: column; }
@@ -100,8 +104,9 @@
 .md-fence-lang { font-family: var(--font-mono); font-size: 9.8px; font-weight: 500; line-height: 12px; color: var(--label-secondary); letter-spacing: var(--chat-mono-track, 0); }
 .md-fence-body { margin: 0; padding: 11.15px 12px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.04px; line-height: 16.7px; letter-spacing: var(--chat-mono-track, 0); }
 .md-table-wrap { overflow-x: auto; margin: 0.5em 0 0.9em; }
+.md-table-wrap:first-child { margin-top: 0; }   /* a leading table: the Mac spaces segments, not a reply's top */
 .md-table { border-collapse: separate; border-spacing: 0; border: 1px solid rgba(128,128,128,.22); border-radius: 8px; overflow: hidden; font-size: 13.3px; }
-.md-table th, .md-table td { line-height: 16px; padding: 7px 12px; text-align: left; vertical-align: top; border-top: 1px solid rgba(128,128,128,.14); }
+.md-table th, .md-table td { line-height: 15px; padding: 7px 12px;   /* 30 pt rows with their rule, as the Mac's */ text-align: left; vertical-align: top; border-top: 1px solid rgba(128,128,128,.14); }
 .md-table thead th { border-top: none; font-weight: 600; background: rgba(128,128,128,.08); }
 .md-table tbody tr:nth-child(even) td { background: rgba(128,128,128,.03); }
 /* Highlightr's themes, as the Mac uses them: xcode, atom-one-dark. */
@@ -230,8 +235,7 @@
 .chat-composer-text::placeholder { color: var(--placeholder); color: color-mix(in srgb, var(--label) 50%, transparent); }
 .chat-composer-text:focus-visible { outline: none; }
 .chat-composer-foot { display: flex; align-items: center; gap: 8px; height: 27px; }
-.chat-composer-hint { font-size: 10.5px; color: var(--label-quaternary); white-space: pre; }
-:root[data-theme="dark"] .chat-composer-hint { color: rgba(255,255,255,.18); }
+.chat-composer-hint { font-size: 10.5px; color: var(--label-secondary); white-space: pre; }   /* readable, as the Mac's .secondary */
 .chat-composer-send, .chat-composer-stop { width: 27px; height: 27px; border-radius: 8px; border: none; display: grid; place-items: center; color: #fff; flex-shrink: 0; }
 .chat-composer-send { background: color-mix(in srgb, var(--label-secondary) 28%, transparent); }
 /* A disabled plain button: SwiftUI dims all of it to half. */

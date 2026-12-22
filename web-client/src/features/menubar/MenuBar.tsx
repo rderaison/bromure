@@ -140,7 +140,7 @@ export function MenuBar() {
       { label: 'Next Room', shortcut: shortcut('r', ['ctrl', 'cmd']), disabled: !rooms.length, action: nextRoom },
       { separator: true },
       { label: 'New Workspace…', shortcut: shortcut('n', ['shift', 'cmd']), action: () => openSurface('new-machine') },
-      { label: 'Update Agents in All Workspaces', action: () => openSurface('update-agents') },
+      { label: 'Update Agents…', action: () => openSurface('update-agents') },
       { header: 'Infrastructure' },
       { label: 'Create Kubernetes Cluster…', action: () => openSurface('new-cluster') },
       { label: 'Create Registry…', action: () => openSurface('new-registry') },

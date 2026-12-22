@@ -118,7 +118,9 @@ export function SF({ name, size = 14, weight = 400, color, style, className }: {
   const Icon = icons[key];
   // SF Symbol weights → stroke: regular ≈ 1.6 at 14pt, semibold ≈ 2.1.
   const stroke = weight >= 700 ? 2.6 : weight >= 600 ? 2.2 : weight >= 500 ? 1.9 : 1.6;
-  const fill = FILLED.test(name) && !/^(xmark|checkmark|exclamationmark|info|arrow|play|pause|stop)/.test(name) ? 'currentColor' : 'none';
+  // play/pause/stop.fill are solid, as the Mac's; their .circle.fill forms
+  // are a disk with the symbol on it, which filling would hide.
+  const fill = FILLED.test(name) && !/^(xmark|checkmark|exclamationmark|info|arrow)|^(play|pause|stop)\.circle\./.test(name) ? 'currentColor' : 'none';
   return <Icon size={size} strokeWidth={stroke} color={color} fill={fill} className={className}
                style={{ flexShrink: 0, display: 'inline-block', verticalAlign: 'middle', ...style }} />;
 }

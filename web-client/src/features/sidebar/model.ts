@@ -360,6 +360,27 @@ export function folderEchoesTitle(folder: string, title: string): boolean {
   return f.startsWith(tt.slice(0, 12)) || tt.startsWith(f);
 }
 
+/** A session row's height (.sb-row, SessionRowView.height); rows are 1 apart. */
+export const ROW_H = 48;
+/** The height of `n` rows stacked 1 apart. */
+export const rowsHeight = (n: number) => n > 0 ? n * (ROW_H + 1) - 1 : 0;
+/** Which of `n` stacked rows to build: those on screen, and `overscan` more
+ *  each side. `top`: the stack's top from the scroller's (negative once
+ *  scrolled past); `view`: the scroller's height. */
+export function rowWindow(n: number, top: number, view: number, overscan = 8): [number, number] {
+  const first = Math.min(n, Math.max(0, Math.floor(-top / (ROW_H + 1)) - overscan));
+  const last = Math.min(n, Math.max(0, Math.ceil((view - top) / (ROW_H + 1)) + overscan));
+  return [first, Math.max(first, last)];
+}
+
+/** The sessions by title, so each row finds its namesakes at once (pass
+ *  `byTitle(all).get(s.title)` as distinctTitle's `among`). */
+export function byTitle(sessions: AgentSession[]): Map<string, AgentSession[]> {
+  const out = new Map<string, AgentSession[]>();
+  for (const s of sessions) { const l = out.get(s.title); if (l) l.push(s); else out.set(s.title, [s]); }
+  return out;
+}
+
 export function distinctTitle(s: AgentSession, among: AgentSession[], m: ListModel): string {
   const twins = among.filter(o => o.id !== s.id && o.title === s.title && !isDeleted(o));
   if (!twins.length) return s.title;

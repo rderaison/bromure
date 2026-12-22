@@ -32,7 +32,7 @@ export function NewBranchSheet({ s, close }: { s: AgentSession; close: () => voi
   return (
     <div className="stage-sheet" style={{ width: 480 }}>
       <div className="chat-hstack" style={{ gap: 12, alignItems: 'flex-start' }}>
-        <span className="stage-sheet-badge"><SF name="arrow.triangle.branch" size={16} weight={600} color="var(--accent)" /></span>
+        <span className="stage-sheet-badge"><SF name="arrow.triangle.branch" size={16} weight={600} color="#fff" /></span>
         <div>
           <div className="stage-sheet-title">New branch</div>
           <div className="stage-sheet-sub">A session of its own, on a copy of {folder} with its own git branch. Your work in “{s.title}” isn't touched; merge it back when it's ready.</div>
