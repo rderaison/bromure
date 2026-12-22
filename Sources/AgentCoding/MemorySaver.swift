@@ -18,7 +18,7 @@ import Foundation
 //     guest helpers and what they run, shells at a prompt, and the agents
 //     with what they started (their MCP servers) — unless it listens on a
 //     port (a dev server an agent left running; not the port an agent
-//     opens on 127.0.0.1 for itself).
+//     holds itself, nor Bromure's own).
 // Each one seen resets the clock.
 
 enum MemorySaver {
@@ -63,12 +63,11 @@ enum MemorySaver {
     /// Marks the probe, so it never counts itself.
     static let probeMarker = "bromure-idle-probe"
     /// First `#net⇥<bytes>` (received + sent, all interfaces, since boot),
-    /// then one line per process: `pid⇥ppid⇥comm⇥listening(0/1/2)⇥args⇥argv`
+    /// then one line per process: `pid⇥ppid⇥comm⇥listening(0/1)⇥args⇥argv`
     /// — `args` the command line with spaces between its words, `argv` the
     /// same words joined by U+001F, so a word holding spaces stays one
     /// (`fish -C 'set -gx EDITOR vim'`, `bash --rcfile '/tmp/my rc'`). Listening
-    /// = holds a TCP socket in LISTEN, 2 when all of them are on the loopback
-    /// address (another user's sockets, root's
+    /// = holds a TCP socket in LISTEN (another user's sockets, root's
     /// daemons, aren't readable: those are the VM's own).
     static let probeCommand = """
         /usr/bin/python3 -I -c '# \(probeMarker)
@@ -81,15 +80,13 @@ enum MemorySaver {
             print("#net\\t%d" % tot)
         except (OSError, IndexError, ValueError):
             pass
-        inodes = {}
+        inodes = set()
         for t in ("/proc/net/tcp", "/proc/net/tcp6"):
             try:
                 for line in open(t).read().splitlines()[1:]:
                     f = line.split()
                     if len(f) > 9 and f[3] == "0A":
-                        a = f[1].split(":")[0]
-                        v4 = len(a) == 8 or a.startswith("0" * 16 + "FFFF0000")
-                        inodes[f[9]] = a.endswith("7F") if v4 else a == "0" * 24 + "01000000"
+                        inodes.add(f[9])
             except OSError:
                 pass
         for d in os.listdir("/proc"):
@@ -110,10 +107,8 @@ enum MemorySaver {
                     for fd in os.listdir("/proc/%s/fd" % d):
                         l = os.readlink("/proc/%s/fd/%s" % (d, fd))
                         if l.startswith("socket:[") and l[8:-1] in inodes:
-                            listening = 2
-                            if not inodes[l[8:-1]]:
-                                listening = 1
-                                break
+                            listening = 1
+                            break
                 except OSError:
                     pass
             clean = lambda w: w.replace("\\t", " ").replace("\\n", " ").replace("\\x1f", " ")
@@ -183,8 +178,6 @@ enum MemorySaver {
         let ppid: Int
         let comm: String
         let listening: Bool
-        /// It listens, on the loopback address only.
-        var loopbackOnly = false
         let args: String
         /// The command line's words as the process got them (nil: only
         /// `args` known — then split at its spaces).
@@ -200,7 +193,7 @@ enum MemorySaver {
             guard f.count >= 5, let pid = Int(f[0]), let ppid = Int(f[1]) else { return nil }
             let argv = f.count > 5 && !f[5].isEmpty
                 ? f[5].split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init) : nil
-            return Proc(pid: pid, ppid: ppid, comm: f[2], listening: f[3] == "1" || f[3] == "2", loopbackOnly: f[3] == "2",
+            return Proc(pid: pid, ppid: ppid, comm: f[2], listening: f[3] == "1",
                         args: f[4].isEmpty ? f[2] : f[4], argv: argv)
         }
     }
@@ -565,11 +558,13 @@ enum MemorySaver {
             let working = shellRunsCommand(p) && !parents.contains(p.pid)
             let mine = (isBaseline(p) && !working) || isHelper(p)
             // Listening: a server, wherever it was started — unless it is the
-            // VM's own (agentd's ports, systemd-resolved). An agent that
-            // serves stays busy too: Hermes's gateway takes messages from
-            // outside and runs its own schedule, which an off VM can't. An
-            // agent's port for itself doesn't count (`listensForItself`).
-            let busy = p.listening && !listensForItself(p) ? !mine : !(mine || covered(p))
+            // VM's own (agentd's ports, systemd-resolved). A port an
+            // agent holds itself says nothing (Claude Code keeps one open
+            // for as long as it runs), but Hermes's gateway stays busy: it
+            // takes messages from outside and runs its own schedule, which
+            // an off VM can't.
+            let serves = p.listening && (!isAgent(p) || isGateway(p))
+            let busy = serves ? !mine : !(mine || covered(p))
             guard busy else { continue }
             let name = p.comm.isEmpty ? p.args : p.comm
             if !out.contains(name) { out.append(name) }
@@ -577,14 +572,8 @@ enum MemorySaver {
         return out
     }
 
-    /// An agent's private port: Claude Code opens one on 127.0.0.1 for its
-    /// own use and holds it for as long as it runs, idle or not, which kept
-    /// its workspace up for good. Only on the loopback address, and not an
-    /// agent started as a server (`hermes … gateway run`, `opencode serve`).
-    static func listensForItself(_ p: Proc) -> Bool {
-        p.loopbackOnly && isAgent(p) && !p.words.dropFirst().contains(where: serverWords.contains)
-    }
-    static let serverWords: Set<String> = ["gateway", "serve", "server", "app-server", "mcp-server", "web", "acp"]
+    /// Hermes's gateway (`hermes … gateway run`).
+    static func isGateway(_ p: Proc) -> Bool { isAgent(p) && p.words.dropFirst().contains("gateway") }
 
     /// The workspace runs the Switchboard: one starting, or bound to a live
     /// tab. A record left by a launch that failed (no tab, not starting,

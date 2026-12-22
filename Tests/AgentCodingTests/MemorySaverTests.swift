@@ -90,18 +90,24 @@ struct MemorySaverTests {
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(Self.busy)) == ["sleep", "python3"])
     }
 
-    @Test("An agent's own loopback port doesn't keep the VM up; a server does")
-    func agentLoopbackPort() {
+    @Test("A port an agent holds, or one of Bromure's own programs, doesn't keep the VM up; a server does")
+    func agentPort() {
         func busy(_ line: String) -> [String] { MemorySaver.busyPrograms(MemorySaver.parse(line)) }
-        #expect(busy("10\t1\tclaude\t2\tclaude --resume 31491ee5").isEmpty)
-        #expect(busy("10\t1\tnode\t2\tnode /usr/lib/node_modules/@openai/codex/bin/codex.js").isEmpty)
-        // Reachable from outside, or started as a server: up.
-        #expect(busy("10\t1\tclaude\t1\tclaude --resume 31491ee5") == ["claude"])
-        #expect(busy("10\t1\thermes\t2\tpython3 -m hermes_cli.main --profile default gateway run --quiet") == ["hermes"])
-        #expect(busy("10\t1\topencode\t2\topencode serve") == ["opencode"])
-        // What it started and left listening, on any address: up.
-        #expect(busy("10\t1\tclaude\t2\tclaude\n11\t10\tnode\t2\tnode server.js") == ["node"])
-        #expect(busy("10\t1\tnode\t2\tnode claude-demo-server.js") == ["node"])
+        // As seen in an idle workspace: two Claudes with a port each, and
+        // agentd with the local models' (11434).
+        #expect(busy("""
+            1192100\t1\tpython3\t1\t/usr/bin/python3 -s /usr/local/lib/bromure/agentd-launch.py
+            1767887\t650\tclaude\t1\tclaude --resume 31491ee5-4430-4774-a808-010e209d3665
+            1767888\t650\tclaude\t1\tclaude --resume 8bad9982-09f1-48b2-8aa2-0c2f65a62a98
+            """).isEmpty)
+        #expect(busy("10\t1\tnode\t1\tnode /usr/lib/node_modules/@openai/codex/bin/codex.js").isEmpty)
+        #expect(busy("10\t1\tpython3\t1\tpython3 /mnt/bromure-meta/bromure-vm-bridge.py").isEmpty)
+        // Hermes's gateway answers messages from outside: up.
+        #expect(busy("10\t1\thermes\t1\tpython3 -m hermes_cli.main --profile default gateway run --quiet") == ["hermes"])
+        // A server an agent started and left running, or anyone's: up.
+        #expect(busy("10\t1\tclaude\t1\tclaude\n11\t10\tnode\t1\tnode server.js") == ["node"])
+        #expect(busy("10\t1\tnode\t1\tnode claude-demo-server.js") == ["node"])
+        #expect(busy("10\t1\tpython3\t1\tpython3 -m http.server 11434") == ["python3"])
     }
 
     @Test("What an agent runs is its own, unless it listens on a port")
