@@ -267,6 +267,20 @@ struct TransportFDTests {
         #expect(packets.value.map(\.count) == [65_535, 28 + 4])
         ch.close(); close(guest)
     }
+
+    // MARK: The CLI's terminal
+
+    @Test("terminal output is written whole to a terminal that takes it slowly")
+    func terminalOutput() {
+        let (out, tty) = Self.pair()
+        _ = fcntl(out, F_SETFL, fcntl(out, F_GETFL) | O_NONBLOCK)
+        let got = Box(0), n = 1 << 20
+        Thread.detachNewThread { usleep(100_000); got.value = Self.readAll(tty, atMost: n) }
+        #expect(Self.ends(within: 10) { InteractiveExec.writeAll(out, [UInt8](repeating: 1, count: n)) })
+        for _ in 0..<100 where got.value < n { usleep(20_000) }
+        #expect(got.value == n)
+        close(out); close(tty)
+    }
 }
 
 @Suite("Router port mapping")

@@ -1527,7 +1527,7 @@ enum InteractiveExec {
                     let payload = Array(inbuf[5 ..< 5 + flen])
                     inbuf.removeFirst(5 + flen)
                     if ftype == 0, !payload.isEmpty {
-                        payload.withUnsafeBytes { _ = Darwin.write(STDOUT_FILENO, $0.baseAddress, payload.count) }
+                        writeAll(STDOUT_FILENO, payload)
                     } else if ftype == 2 {
                         if payload.count >= 4 {
                             exitCode = Int32(bitPattern:
@@ -1541,6 +1541,21 @@ enum InteractiveExec {
             if (fds[1].revents & pollBad) != 0 && (fds[1].revents & pollIn) == 0 { break }
         }
         if exitCode != 0 { throw ExitCode(exitCode) }
+    }
+
+    /// The whole of `bytes`: a resize's signal cuts a write to a busy
+    /// terminal short, and a non-blocking one takes what fits.
+    static func writeAll(_ fd: Int32, _ bytes: [UInt8]) {
+        var off = 0
+        while off < bytes.count {
+            let n = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + off, bytes.count - off) }
+            if n > 0 { off += n; continue }
+            guard n < 0, errno == EINTR || errno == EAGAIN else { return }
+            if errno == EAGAIN {
+                var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&p, 1, 1000)
+            }
+        }
     }
 
     private static func sendFrame(_ fd: Int32, _ type: UInt8, _ payload: [UInt8]) {
