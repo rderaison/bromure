@@ -8,6 +8,7 @@
 //	claude [args…]        start Claude here as a hosted session and attach
 //	__hook <state>        Claude Code's status hook
 //	__mcp-delegation      the agents' delegation MCP server
+//	__mcp-display         the agents' display MCP server
 //	__tmux / __ps         the tmux and ps shims (also as tmux[.exe] / ps[.exe])
 //	version
 package main
@@ -20,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/rderaison/bromure/sidecar/internal/delegation"
+	"github.com/rderaison/bromure/sidecar/internal/display"
 	"github.com/rderaison/bromure/sidecar/internal/hooks"
 	"github.com/rderaison/bromure/sidecar/internal/logx"
 	"github.com/rderaison/bromure/sidecar/internal/panes"
@@ -77,6 +79,8 @@ func run(args []string) int {
 		return hooks.Run(state, os.Stdin)
 	case "__mcp-delegation":
 		return delegation.RunShim()
+	case "__mcp-display":
+		return display.Run()
 	case "__tmux":
 		return runTmux(args[2:])
 	case "__ps":

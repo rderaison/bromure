@@ -18,7 +18,8 @@ enum ClaudeHooks {
         var pqPost = pqClear
         pqPost["matcher"] = "AskUserQuestion"
         let settings: [String: Any] = [
-            // Agent-to-agent traffic never waits on a permission prompt. The
+            // Agent-to-agent traffic, and showing the user something, never
+            // wait on a permission prompt. The
             // files other agents hand over do: unlike a workspace VM, this
             // Mac's home (and its ~/.bromure/inbox) is shared by every session
             // here, every Bromure linked to it and the user's own tools, so an
@@ -26,7 +27,7 @@ enum ClaudeHooks {
             // someone else (CWE-732). Opening one goes through the approval
             // mode like any file outside the session's folder.
             "permissions": [
-                "allow": ["mcp__delegation"],
+                "allow": ["mcp__delegation", "mcp__display"],
             ],
             "hooks": [
                 // "start": ready, as done, but no turn ended (no stamp).
@@ -42,9 +43,12 @@ enum ClaudeHooks {
                                                   options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: AgentHostPaths.claudeSettings, options: .atomic)
         }
-        // The delegation MCP: this binary, relaying to a connected Bromure AC.
-        let mcp: [String: Any] = ["mcpServers": ["delegation": [
-            "command": AgentHostPaths.stableExecutable, "args": ["__mcp-delegation"], "alwaysLoad": true]]]
+        // The MCP servers, both this binary: delegation relays to a connected
+        // Bromure AC, display checks what's shown in the chat (DisplayMCP).
+        func server(_ arg: String) -> [String: Any] {
+            ["command": AgentHostPaths.stableExecutable, "args": [arg], "alwaysLoad": true]
+        }
+        let mcp = ["mcpServers": ["delegation": server("__mcp-delegation"), "display": server("__mcp-display")]]
         if let data = try? JSONSerialization.data(withJSONObject: mcp, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: AgentHostPaths.claudeMCPConfig, options: .atomic)
         }

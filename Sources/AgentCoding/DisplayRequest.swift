@@ -798,6 +798,7 @@ struct AgentMod: Decodable, Equatable, Identifiable {
         !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && s.unicodeScalars.count <= length
     }
 
+#if !AGENT_HOST   // the Sidecar checks calls (DisplayMCP); it reads no conversation
     /// Recognize a Claude terminal plugin from the Write tool's path only.
     /// Resolve only the fixed plugin path after an explicit user action.
     static func terminalPlugin(_ items: [TranscriptItem]) -> String? {
@@ -831,6 +832,7 @@ struct AgentMod: Decodable, Equatable, Identifiable {
         }
         return result
     }
+#endif
 }
 
 /// What a file shown in a card is, by its extension (nil: neither).

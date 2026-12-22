@@ -39,11 +39,12 @@ func WriteSettings() error {
 	pqClear := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": HookCommand("pq-clear")}}}
 	pqPost := map[string]any{"matcher": "AskUserQuestion", "hooks": pqClear["hooks"]}
 	settings := map[string]any{
-		// Agent-to-agent traffic never waits on a permission prompt. The
+		// Agent-to-agent traffic, and showing the user something, never
+		// wait on a permission prompt. The
 		// files other agents hand over do (the home's ~/.bromure/inbox is
 		// shared by every session here: CWE-732), so they go through the
 		// approval mode like any file outside the session's folder.
-		"permissions": map[string]any{"allow": []string{"mcp__delegation"}},
+		"permissions": map[string]any{"allow": []string{"mcp__delegation", "mcp__display"}},
 		"hooks": map[string]any{
 			"SessionStart":     []any{hook("done")},
 			"UserPromptSubmit": []any{hook("working")},
@@ -56,9 +57,13 @@ func WriteSettings() error {
 	if err := writeJSON(paths.ClaudeSettings(), settings); err != nil {
 		return err
 	}
-	// The delegation MCP: this binary, relaying to a connected Bromure AC.
-	mcp := map[string]any{"mcpServers": map[string]any{"delegation": map[string]any{
-		"command": hostexec.StableExecutable(), "args": []string{"__mcp-delegation"}, "alwaysLoad": true}}}
+	// The MCP servers, both this binary: delegation relays to a connected
+	// Bromure AC, display checks what's shown in the chat.
+	server := func(arg string) map[string]any {
+		return map[string]any{"command": hostexec.StableExecutable(), "args": []string{arg}, "alwaysLoad": true}
+	}
+	mcp := map[string]any{"mcpServers": map[string]any{
+		"delegation": server("__mcp-delegation"), "display": server("__mcp-display")}}
 	return writeJSON(paths.ClaudeMCPConfig(), mcp)
 }
 

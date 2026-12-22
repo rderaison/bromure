@@ -4,6 +4,7 @@ import AppKit
 //   __hook <state>     Claude Code's status hook (see ClaudeHooks)
 //   __find <args>      GNU find's -printf subset, for the `find` shim (FindCommand)
 //   __mcp-delegation   the agents' delegation MCP server (see DelegationHub)
+//   __mcp-display      the agents' display MCP server (see DisplayMCP)
 //   __login <tool>     a headless sign-in's link and code, then cancel (a check)
 //   __menu-shot <png>  the menu's header row and the menu-bar mark, drawn offscreen
 //   __agents           the Manage Agents window alone (no services started)
@@ -28,6 +29,8 @@ if args.count >= 2 {
     switch args[1] {
     case "__mcp-delegation":
         exit(DelegationShim.run())
+    case "__mcp-display":
+        exit(DisplayMCP.run())
     case "__find":
         exit(FindCommand.run(Array(args.dropFirst(2))))
     case "__hook":

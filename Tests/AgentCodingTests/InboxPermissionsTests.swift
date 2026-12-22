@@ -57,7 +57,7 @@ struct InboxPermissionsTests {
         let src = try String(contentsOf: url, encoding: .utf8)
         let code = src.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
         #expect(!code.contains { $0.contains(".bromure/inbox") })
-        #expect(code.contains { $0.contains(#""allow": ["mcp__delegation"]"#) })
+        #expect(code.contains { $0.contains(#""allow": ["mcp__delegation", "mcp__display"]"#) })
     }
 
     @Test("the user's own rules and directories are kept, and nothing is added twice")

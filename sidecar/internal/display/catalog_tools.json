@@ -1,0 +1,508 @@
+[
+ {
+  "name": "show_mod",
+  "description": "Create or update a Bromure mod (a pinnable native dashboard in this conversation). Publish the whole panel again with the same id to refresh. Rows are filterable metrics, optionally with a progress percentage. Include at least one of rows, charts, media, files or note. Charts use unique labels and equal-length series for line, area, bar, point, donut, heatmap and table. For parts of a whole (a pie) use donut: one series, each label a part, no negative values, best with six parts or fewer. A few rows show as key figures above the charts. For a heat map prefer kind heatmap over PNG. Each series is a column and each label a row. For sankey use links (source,target,value), positive weights, no cycles. For gantt use tasks (unique name, start and end as inclusive YYYY-MM-DD dates, optional integer progress 0–100 and dependsOn list of task names). Omit labels and series for those two kinds. Media and files use absolute paths on this machine. Use a new path for each new image or video. Use widgets for custom layouts. A box with id groups later widgets via parent; layout row or column. For a heatmap or raster use columns and labels (row names) plus flat row-major numeric values. For table use columns and lines of tab-separated cells. For code/diff, markdown, text, svg, client, shader use text (SVG document for svg/client/shader). Client templates can use {{x}}, {{y}} (0-100), {{clicks}} and animated SVG. Shader adds a pointer-following glow. Image uses inline PNG data URL in text. Link uses https href. Input/select/tabs require id, select/tabs use options. Button sets target to value. Show {{id}} in text or use when='id=value' to toggle sections. Controls are local only. Action buttons preview a prompt the user may put in their draft. Nothing runs automatically. Use plain text. Limit 64 KiB.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 48,
+     "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "title": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 100
+    },
+    "note": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 2000
+    },
+    "widgets": {
+     "type": "array",
+     "maxItems": 64,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "kind": {
+        "type": "string",
+        "enum": [
+         "box",
+         "text",
+         "markdown",
+         "link",
+         "code",
+         "diff",
+         "button",
+         "input",
+         "select",
+         "tabs",
+         "raster",
+         "heatmap",
+         "svg",
+         "image",
+         "client",
+         "shader",
+         "table"
+        ]
+       },
+       "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 48,
+        "pattern": "^[A-Za-z0-9_-]+$"
+       },
+       "parent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 48
+       },
+       "label": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+       },
+       "text": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 48000
+       },
+       "layout": {
+        "type": "string",
+        "enum": [
+         "row",
+         "column"
+        ]
+       },
+       "color": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 7,
+        "pattern": "^#[0-9a-fA-F]{6}$"
+       },
+       "style": {
+        "type": "string",
+        "enum": [
+         "heading",
+         "muted",
+         "bold",
+         "italic",
+         "mono"
+        ]
+       },
+       "href": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048,
+        "pattern": "^https://[^\\s]+$"
+       },
+       "when": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 180
+       },
+       "target": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 48
+       },
+       "value": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+       },
+       "options": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 120
+        },
+        "maxItems": 64
+       },
+       "columns": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 80
+        },
+        "maxItems": 128
+       },
+       "labels": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 80
+        },
+        "maxItems": 128
+       },
+       "values": {
+        "type": "array",
+        "items": {
+         "type": "number",
+         "minimum": -1000000000000000.0,
+         "maximum": 1000000000000000.0
+        },
+        "maxItems": 4096
+       }
+      },
+      "required": [
+       "kind"
+      ]
+     }
+    },
+    "charts": {
+     "type": "array",
+     "maxItems": 4,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+       },
+       "unit": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 24
+       },
+       "kind": {
+        "type": "string",
+        "enum": [
+         "line",
+         "area",
+         "bar",
+         "point",
+         "donut",
+         "heatmap",
+         "table",
+         "sankey",
+         "gantt"
+        ]
+       },
+       "labels": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 64
+        },
+        "uniqueItems": true,
+        "minItems": 1,
+        "maxItems": 128
+       },
+       "series": {
+        "type": "array",
+        "maxItems": 6,
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "name": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 64
+          },
+          "values": {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 128,
+           "items": {
+            "type": "number",
+            "minimum": -1000000000000000.0,
+            "maximum": 1000000000000000.0
+           }
+          }
+         },
+         "required": [
+          "name",
+          "values"
+         ]
+        },
+        "minItems": 1
+       },
+       "links": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "source": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 64
+          },
+          "target": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 64
+          },
+          "value": {
+           "type": "number",
+           "minimum": 1e-12,
+           "maximum": 1000000000000000.0
+          }
+         },
+         "required": [
+          "source",
+          "target",
+          "value"
+         ]
+        },
+        "minItems": 1
+       },
+       "tasks": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "name": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 64
+          },
+          "start": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 10
+          },
+          "end": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 10
+          },
+          "progress": {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 100
+          },
+          "dependsOn": {
+           "type": "array",
+           "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+           },
+           "uniqueItems": true,
+           "maxItems": 8
+          }
+         },
+         "required": [
+          "name",
+          "start",
+          "end"
+         ]
+        },
+        "minItems": 1
+       }
+      },
+      "required": [
+       "title",
+       "kind"
+      ]
+     }
+    },
+    "media": {
+     "type": "array",
+     "maxItems": 4,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "path": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096,
+        "description": "Absolute path to an image or video."
+       },
+       "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+       },
+       "caption": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    "files": {
+     "type": "array",
+     "maxItems": 4,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "path": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096,
+        "description": "Absolute path to a file for download."
+       },
+       "note": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    "rows": {
+     "type": "array",
+     "maxItems": 64,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "label": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+       },
+       "value": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+       },
+       "percent": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100
+       },
+       "tone": {
+        "type": "string",
+        "enum": [
+         "normal",
+         "good",
+         "warning",
+         "bad"
+        ]
+       }
+      },
+      "required": [
+       "label",
+       "value"
+      ]
+     },
+     "minItems": 0
+    },
+    "actions": {
+     "type": "array",
+     "maxItems": 8,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "label": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60
+       },
+       "prompt": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+       }
+      },
+      "required": [
+       "label",
+       "prompt"
+      ]
+     }
+    }
+   },
+   "required": [
+    "id",
+    "title"
+   ]
+  }
+ },
+ {
+  "name": "show_media",
+  "description": "Show the user an image (png, jpg, gif, webp, heic, …) or a video (mp4, mov, m4v) in the chat, inline with a button to pop it out. `path` must be an ABSOLUTE path to a file on this machine. Images up to 25 MB, videos up to 500 MB (H.264/HEVC in mp4/mov plays everywhere).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "Absolute path of the image or video file."
+    },
+    "title": {
+     "type": "string",
+     "description": "A short title shown above it."
+    },
+    "caption": {
+     "type": "string",
+     "description": "Optional text shown under it."
+    }
+   },
+   "required": [
+    "path"
+   ]
+  }
+ },
+ {
+  "name": "show_chart",
+  "description": "Show the user an interactive chart in the chat (inline, with a pop-out window). `spec` is a Vega-Lite v5/v6 specification (a JSON object: mark, encoding, data.values …) with the data INLINE in data.values — no URLs or files. Interactivity is yours to add: tooltips (\"tooltip\": true in the mark or a tooltip encoding), zoom/pan (params: [{name: 'grid', select: 'interval', bind: 'scales'}]), legend filters (a point selection bound to the legend), brushing. In the chat the trackpad scrolls the conversation (the user zooms with ⌥-scroll, or pops the chart out). Leave width as \"container\" so it fits the chat and the window.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "spec": {
+     "type": "object",
+     "description": "The Vega-Lite specification, data inline."
+    },
+    "title": {
+     "type": "string",
+     "description": "A short title shown above the chart."
+    },
+    "caption": {
+     "type": "string",
+     "description": "Optional text shown under it."
+    }
+   },
+   "required": [
+    "spec"
+   ]
+  }
+ },
+ {
+  "name": "send_file",
+  "description": "Send the user a file to download: it appears in the chat as a download card, and they save it on their own computer (they can't browse this machine's disk). Use it to deliver something they asked for — a build, a report, an export, an archive. `path` must be an ABSOLUTE path to a regular file on this machine, up to 16 GB; for a folder, make an archive first (tar/zip) and send that. `note` is an optional line shown with it (what it is, how to use it).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "Absolute path of the file to send."
+    },
+    "note": {
+     "type": "string",
+     "description": "Optional: what it is, shown with the download."
+    }
+   },
+   "required": [
+    "path"
+   ]
+  }
+ }
+]
