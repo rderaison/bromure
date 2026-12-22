@@ -160,6 +160,16 @@ class Configs(Case):
         left = {row[0] for row in self.m._read_registry("r")}
         self.assertEqual(left, {"new%d" % i for i in range(20)})
 
+    def test_grok_is_asked_about_the_file_it_reads(self):
+        shim = "/mnt/bromure-meta/bromure-delegation-mcp.py"
+        os.mkdir(os.path.join(self.dir, ".grok"))
+        with open(os.path.join(self.dir, ".grok", "user-settings.json"), "w") as f:
+            json.dump({"mcpServers": {"delegation": {"args": [shim]}}}, f)
+        self.assertFalse(self.m._user_scope_mcp_has("grok", shim))
+        with open(os.path.join(self.dir, ".claude.json"), "w") as f:
+            json.dump({"mcpServers": {"delegation": {"args": [shim]}}}, f)
+        self.assertTrue(self.m._user_scope_mcp_has("grok", shim))
+
 
 if __name__ == "__main__":
     unittest.main()

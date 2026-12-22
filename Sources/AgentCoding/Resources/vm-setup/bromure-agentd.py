@@ -5373,7 +5373,10 @@ def _user_scope_mcp_file(tool):
     """The user-scope MCP file grok, kimi or omp reads (written at login
     from the host's list), or None."""
     return {"kimi": os.path.join(HOME, ".kimi-code", "mcp.json"),
-            "grok": os.path.join(HOME, ".grok", "user-settings.json"),
+            # Grok Build has no file of its own for it but reads Claude
+            # Code's (its [compat.claude] mcps, on by default); it never
+            # read the ~/.grok/user-settings.json also written at login.
+            "grok": os.path.join(HOME, ".claude.json"),
             "omp": os.path.join(HOME, ".omp", "agent", "mcp.json")}.get(tool)
 
 
