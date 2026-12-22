@@ -29,7 +29,6 @@ OUT="$(pwd)/manual/images"
 H=/tmp/bromure-manual-home
 FIXTURE=/tmp/bromure-manual-demo
 TMP=/tmp/bromure-manual-shots
-PREFS="$HOME/Library/Preferences/io.bromure.agentic-coding.plist"
 SOCK="$H/Library/Application Support/BromureAC/control.sock"
 
 [ -x "$BIN" ] || { echo "Build first: ./build.sh bromure-ac" >&2; exit 1; }
@@ -41,19 +40,44 @@ python3 scripts/manual-demo/make-fixture.py "$FIXTURE" >/dev/null || exit 1
 
 # Preferences are shared with the isolated instance: restore them on exit.
 # (Through `defaults`: a file copied behind the preferences daemon is
-# overwritten from its cache.)
+# overwritten from its cache, and the daemon can hold settings that have no
+# file yet.) The backup outlives a run that was killed: the next one puts it
+# back before anything else. It is set aside, not deleted, once the settings
+# read back the same.
 DOMAIN=io.bromure.agentic-coding
-PREFS_BACKUP="$TMP/prefs-backup.plist"
-rm -f "$PREFS_BACKUP"
-if [ -f "$PREFS" ]; then
-    defaults export "$DOMAIN" "$PREFS_BACKUP" && [ -s "$PREFS_BACKUP" ] \
-        || { echo "Couldn't back up the preferences; nothing was changed." >&2; exit 1; }
-fi
+PREFS_BACKUP="$HOME/Library/Application Support/bromure-manual-shots-prefs.plist"
+same_prefs() {   # same_prefs FILE FILE
+    python3 -c 'import plistlib, sys
+a, b = (plistlib.load(open(f, "rb")) for f in sys.argv[1:3])
+sys.exit(a != b)' "$1" "$2"
+}
 restore_prefs() {
     pkill -x bromure-ac 2>/dev/null; sleep 1
-    defaults delete "$DOMAIN" >/dev/null 2>&1
-    [ ! -f "$PREFS_BACKUP" ] || defaults import "$DOMAIN" "$PREFS_BACKUP"
+    [ -s "$PREFS_BACKUP" ] || return 0
+    # Imported over first: the settings are never only in the backup.
+    if defaults import "$DOMAIN" "$PREFS_BACKUP"; then
+        defaults export "$DOMAIN" "$TMP/prefs-now.plist"
+        if ! same_prefs "$PREFS_BACKUP" "$TMP/prefs-now.plist"; then   # keys the run added
+            defaults delete "$DOMAIN" >/dev/null 2>&1
+            defaults import "$DOMAIN" "$PREFS_BACKUP"
+            defaults export "$DOMAIN" "$TMP/prefs-now.plist"
+        fi
+        if same_prefs "$PREFS_BACKUP" "$TMP/prefs-now.plist"; then
+            mv -f "$PREFS_BACKUP" "$TMP/prefs-restored.plist"; return 0
+        fi
+    fi
+    echo "The preferences weren't restored. They are safe in: $PREFS_BACKUP" >&2
+    echo "Put them back with: defaults import $DOMAIN \"$PREFS_BACKUP\"" >&2
+    return 1
 }
+if [ -s "$PREFS_BACKUP" ]; then
+    echo "Restoring the preferences a stopped run left behind."
+    restore_prefs || exit 1
+fi
+if ! defaults export "$DOMAIN" "$TMP/prefs-new.plist" || ! same_prefs "$TMP/prefs-new.plist" "$TMP/prefs-new.plist" \
+   || ! mv -f "$TMP/prefs-new.plist" "$PREFS_BACKUP"; then
+    echo "Couldn't back up the preferences; nothing was changed." >&2; exit 1
+fi
 trap restore_prefs EXIT
 # The sidebar's sessions fold away under the Inbox; the pictures show them.
 defaults write "$DOMAIN" sidebar.chatsExpanded -bool true
