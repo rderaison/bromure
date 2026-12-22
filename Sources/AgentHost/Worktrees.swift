@@ -43,27 +43,6 @@ enum Worktrees {
         return o
     }
 
-    /// AgentSession.worktreeSlug.
-    static func slug(_ name: String) -> String {
-        var out = ""
-        var lastDash = false
-        for ch in name.lowercased() {
-            if ch.isLetter || ch.isNumber { out.append(ch); lastDash = false }
-            else if !lastDash { out.append("-"); lastDash = true }
-        }
-        let t = String(out.trimmingCharacters(in: CharacterSet(charactersIn: "-")).prefix(40))
-            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return t.isEmpty ? "worktree" : t
-    }
-
-    /// A slug the caller made itself (an automation run's) that is safe as
-    /// the branch's last part and as a folder name: lowercase ASCII letters,
-    /// digits and inner dashes, at most 128 (ScheduledAutomationEngine.machineSlug).
-    static func isBranchSlug(_ s: String) -> Bool {
-        !s.isEmpty && s.count <= 128 && !s.contains("--") && !s.hasPrefix("-") && !s.hasSuffix("-")
-            && s.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
-    }
-
     /// The folder is inside a git work tree.
     static func isRepo(_ dir: String) -> Bool {
         !(sh("git -C \(q(dir)) rev-parse --show-toplevel 2>/dev/null")?.isEmpty ?? true)
@@ -105,7 +84,7 @@ enum Worktrees {
             start = base
             parent = base
         }
-        let s = exactSlug.flatMap { isBranchSlug($0) ? $0 : nil } ?? slug(name)
+        let s = exactSlug.flatMap { WorktreeNames.isBranchSlug($0) ? $0 : nil } ?? WorktreeNames.slug(name)
         let home = URL(fileURLWithPath: NSHomeDirectory())
         let repoDir = home.appendingPathComponent(".bromure/worktrees/\((root as NSString).lastPathComponent)")
         try? FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
@@ -146,9 +125,7 @@ enum Worktrees {
     static func remove(root: String, branch: String) {
         guard BranchMergeCommands.isSafeBranchName(branch) else { return }
         let r = q(root)
-        let dir = (sh("git -C \(r) worktree list --porcelain") ?? "")
-            .components(separatedBy: "\n\n").first { $0.contains("branch refs/heads/\(branch)") }?
-            .split(separator: "\n").first { $0.hasPrefix("worktree ") }.map { String($0.dropFirst(9)) }
+        let dir = WorktreeNames.checkout(of: branch, in: sh("git -C \(r) worktree list --porcelain") ?? "")
         if let dir { sh("git -C \(r) worktree remove --force \(q(dir))") }
         sh("git -C \(r) branch -D \(q(branch))")
         sh("git -C \(r) worktree prune")

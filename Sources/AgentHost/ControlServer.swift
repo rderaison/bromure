@@ -55,16 +55,11 @@ final class ControlServer: @unchecked Sendable {
     }
 
     private func acceptLoop() {
-        while true {
-            let c = accept(listenFD, nil, nil)
-            if c < 0 {
-                if errno == EINTR { continue }
-                AgentHostLog.log("control: accept failed: \(String(cString: strerror(errno)))")
-                return
-            }
-            var one: Int32 = 1
-            setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.handle(fd: c) }
+        AcceptLoop.run(listenFD, failed: { AgentHostLog.log("control: accept failed: \($0)") }) { [weak self] c in
+            // A thread each, not the shared pool: a terminal or a machine
+            // link holds its own for as long as it lives, and past 64 of
+            // them no request was answered.
+            Thread.detachNewThread { self?.handle(fd: c) }
         }
     }
 
@@ -187,7 +182,7 @@ final class ControlServer: @unchecked Sendable {
 
         case ("POST", "/agent-sessions/run"):
             // An automation's run: {tool, cwd, slug, name, message?, base?}.
-            guard let slug = req.body["slug"] as? String, Worktrees.isBranchSlug(slug) else {
+            guard let slug = req.body["slug"] as? String, WorktreeNames.isBranchSlug(slug) else {
                 reply(400, ["error": "a branch slug is required"]); return
             }
             let r = engine.startRun(cwd: (req.body["cwd"] as? String) ?? "~", slug: slug,
