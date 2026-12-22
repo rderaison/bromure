@@ -262,7 +262,7 @@ class ControllerTests(unittest.TestCase):
                          [(10, 0), (20, 1)])
 
     def test_host_keeps_reconciling_guest_windows_after_startup(self):
-        source = (PATH.parents[4] / 'Browser/SafariSandbox.swift').read_text()
+        source = (PATH.parents[4] / 'Browser/SharedBrowserVMOwner.swift').read_text()
         prepare = source.split('    func prepare() async throws {', 1)[1].split('    private func whileSharedDesktopResizes', 1)[0]
         self.assertIn('startWindowReconciliation()', prepare)
         self.assertIn('while let self, !Task.isCancelled, !self.terminated', prepare)
