@@ -4051,7 +4051,8 @@ public final class CheckpointReaper: @unchecked Sendable {
 ///   disk.img       — CoW clone of base.img, written by the VM
 ///   ssh/id_ed25519, ssh/id_ed25519.pub  — the profile's SSH keypair (if any)
 public final class ProfileStore {
-    private let rootDir: URL
+    /// Where its workspaces are (a server judges only its own store: shareGuard).
+    let rootDir: URL
     private let fm = FileManager.default
     private let reaper: CheckpointReaper
 
@@ -4154,6 +4155,7 @@ public final class ProfileStore {
     /// Persist the user's preferences template. Splits secrets the
     /// same way regular profiles do.
     public func saveTemplate(_ template: Profile) throws {
+        if let guardShares = Self.shareGuard { try guardShares(self, template, loadTemplate().folderPaths) }
         var stripped = template
         stripped.id = Self.templateID
         stripped.name = "Defaults"
@@ -4411,8 +4413,36 @@ public final class ProfileStore {
         return false
     }
 
+    /// What a server lets a workspace share, asked before anything of a save
+    /// is written: the store, the workspace and the folders it already
+    /// shares (a new one: what it was made from, the preferences template
+    /// or a duplicate's source). Throws to refuse. nil on a Mac; the Linux
+    /// daemon sets it (ShareRules), for its own store.
+    nonisolated(unsafe) public static var shareGuard: ((_ store: ProfileStore, _ profile: Profile, _ alreadyShared: [String]) throws -> Void)?
+
+    /// The folders the stored `id` shares, read from its profile.json alone
+    /// (no secrets); nil when there's no such workspace.
+    func storedFolderPaths(id: UUID) -> [String]? {
+        let url = rootDir.appendingPathComponent(id.uuidString, isDirectory: true).appendingPathComponent("profile.json")
+        guard let data = try? Data(contentsOf: url),
+              let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        if let many = doc["folderPaths"] as? [String] { return many }
+        if let one = doc["folderPath"] as? String { return [one] }
+        return []
+    }
+
     @discardableResult
     public func save(_ profile: Profile) throws -> Profile {
+        try save(profile, alreadyShared: nil)
+    }
+
+    /// `save`, the folders `profile` may keep sharing given (a duplicate:
+    /// its source's), else read from what's stored.
+    @discardableResult
+    func save(_ profile: Profile, alreadyShared: [String]?) throws -> Profile {
+        if let guardShares = Self.shareGuard {
+            try guardShares(self, profile, alreadyShared ?? storedFolderPaths(id: profile.id) ?? loadTemplate().folderPaths)
+        }
         let dir = profileDirectory(for: profile)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let profile = carryingStoredMinted(profile, dir: dir)
@@ -4649,7 +4679,7 @@ public final class ProfileStore {
         // the new dir. Doing this before the data clones means a clone
         // failure mid-way leaves us with a directory that at least has
         // a valid metadata layer (the user can still see + delete it).
-        try save(fresh)
+        try save(fresh, alreadyShared: source.folderPaths)
 
         let srcDir = profileDirectory(for: source)
         let dstDir = profileDirectory(for: fresh)
