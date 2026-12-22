@@ -128,4 +128,16 @@ public enum GuestOutbox {
         guard got <= limit else { return nil }
         return String(validating: data[0..<got], as: UTF8.self)
     }
+
+    /// Read and remove a file the guest replaces in place (a tab's status).
+    /// Moved aside first: a report renamed over it between the read and the
+    /// removal was deleted unread, and a "done" lost that way left its tab
+    /// working for good.
+    // @port UbuntuSandboxVM.static take(_: URL) h=4fcf0c770db078c4 @bf81fc9eb
+    static func take(_ dir: String, _ name: String) -> String? {
+        let aside = dir + ".taken-" + UUID().uuidString
+        guard rename(dir + name, aside) == 0 else { return nil }
+        defer { unlink(aside) }
+        return read(aside)
+    }
 }

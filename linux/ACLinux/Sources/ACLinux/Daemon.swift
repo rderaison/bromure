@@ -1036,7 +1036,7 @@ public actor Daemon {
     /// macOS's entry carries them (RunningSession's mirrors: a container's
     /// stats and arch merged by short id).
     // partial: the outbox read when /state is built and by the daemon's 500 ms loop; no ip.txt (the DHCP lease is the IP) nor home migration (ext4 homes)
-    // @port UbuntuSandboxVM.OutboxScanner.scan() h=a2d07c959a5647cf @f980d746b
+    // @port UbuntuSandboxVM.OutboxScanner.scan() h=97989eddf9ddb634 @bf81fc9eb
     // @port UbuntuSandboxVM.static parseListeningPorts(_: String) h=61192d9f084c50da @132bb730
     // partial: merged per /state build from outbox files
     // @port RunningSession.mirrorDockerList(_: [DockerContainer]) h=6271e800e20e457d @d3ebbda2

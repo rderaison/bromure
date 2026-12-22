@@ -34,6 +34,42 @@ extension DaemonGlobalSuites {
             #expect(host.tabs[id] == nil)
             await d.shutdown()
         }
+        /// A tab's status ends with its window: a new tab on a freed index
+        /// isn't born "working", nor is a rebooted workspace's.
+        @Test func aStatusEndsWithItsWindow() async throws {
+            typealias Host = LinuxSessionHost
+            #expect(Host.goneIndexes(was: [(0, "@0"), (2, "@3")], now: [(0, "@0"), (2, "@3")]) == [])
+            #expect(Host.goneIndexes(was: [(0, "@0"), (2, "@3")], now: [(0, "@0")]) == [2])
+            #expect(Host.goneIndexes(was: [(0, "@0"), (2, "@3")], now: [(0, "@0"), (2, "@5")]) == [2])
+            // An agent too old to send window ids: only a missing index tells.
+            #expect(Host.goneIndexes(was: [(2, nil)], now: [(2, nil)]) == [])
+            #expect(Host.goneIndexes(was: [(2, nil)], now: [(2, "@3")]) == [])
+
+            let dir = try shortTempDir()
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            let (d, _, ddir) = try await DaemonRepairGateTests.daemon()
+            defer { try? FileManager.default.removeItem(atPath: ddir) }
+            let host = LinuxSessionHost(daemon: d, stateDir: dir)
+            let id = UUID()
+            host.updateRoster(id, GuestOutbox.parseRoster("0\t1\tbash\t\t\t\t\t\t\t\t@0\n2\t0\tclaude\t\t\t\t\t\tA\t\t@3\n"))
+            host.agentStatus[id] = [2: .working]
+            host.updateRoster(id, GuestOutbox.parseRoster("0\t1\tbash\t\t\t\t\t\t\t\t@0\n2\t0\tbash\t\t\t\t\t\t\t\t@5\n"))
+            #expect(host.agentStatus[id]?[2] == nil)
+            host.agentStatus[id] = [0: .working]
+            host.updateRoster(id, nil)
+            #expect(host.agentStatus[id] == nil)
+            await d.shutdown()
+        }
+        /// A report is moved aside to be read, so one renamed over it
+        /// meanwhile stays for the next look.
+        @Test func aTakenReportIsReadOnceAndLeavesTheNext() throws {
+            let dir = try shortTempDir() + "/"
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            try "working".write(toFile: dir + "a.txt", atomically: false, encoding: .utf8)
+            #expect(GuestOutbox.take(dir, "a.txt") == "working")
+            #expect(GuestOutbox.take(dir, "a.txt") == nil)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir).isEmpty)
+        }
         /// E2E 31.6: the launch binder tells a new tab apart by its tmux
         /// window id (AgentSessionStore.isPastBaseline), so the server's
         /// model has to carry the id from agentd's roster, and follow it when
