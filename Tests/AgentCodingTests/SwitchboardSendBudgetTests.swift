@@ -81,7 +81,7 @@ struct SwitchboardSendBudgetTests {
 
     @Test("the endpoint uses the budget, and `send-status` answers for a pending send")
     func wired() throws {
-        let app = try src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("await self.switchboardEngine.send(s, text, within: SwitchboardEngine.endpointSendBudget)"))
         #expect(app.contains("case (_?, \"send-status\"):"))
         #expect(app.contains("let status = self.switchboardEngine.sendStatus(op)"))

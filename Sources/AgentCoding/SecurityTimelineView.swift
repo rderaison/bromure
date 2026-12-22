@@ -280,7 +280,7 @@ struct SecurityTimelineView: View {
             }
         }
         .frame(minWidth: 760, minHeight: 400)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.platformWindowBackground)
         .sheet(item: $lineage) { e in
             NetworkLineageView(timeline: timeline, focus: e, onClose: { lineage = nil })
         }

@@ -54,7 +54,7 @@ struct TaskResumeStopRaceTests {
                                     windowIDs: Set<String>?, strict: Bool) {}
         func planStreamLive(profileID: Profile.ID, branch: String) -> Bool { false }
         func endPlanStream(profileID: Profile.ID, branch: String) {}
-        let agentSessionStore = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let agentSessionStore = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("race-sessions-\(UUID().uuidString).json"))
         func dispatcherSendBack(_ taskID: UUID, feedback: String) async -> Bool { false }
         func dispatcherSteerLanding(_ taskID: UUID, text: String) async -> Bool { false }
@@ -70,7 +70,7 @@ struct TaskResumeStopRaceTests {
     func stopDuringCopy() async throws {
         let ws = Profile(name: "ws", tool: .claude, authMode: .token)
         let host = Host(ws: ws)
-        let store = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let store = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("race-\(UUID().uuidString).json"))
         let engine = CodingTaskEngine(store: store, delegate: host)
         var t = CodingTask(title: "Resume me", profileID: ws.id)
@@ -101,7 +101,7 @@ struct TaskResumeStopRaceTests {
     func resumeLaunches() async throws {
         let ws = Profile(name: "ws", tool: .claude, authMode: .token)
         let host = Host(ws: ws)
-        let store = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let store = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("race-\(UUID().uuidString).json"))
         let engine = CodingTaskEngine(store: store, delegate: host)
         var t = CodingTask(title: "Resume me", profileID: ws.id)

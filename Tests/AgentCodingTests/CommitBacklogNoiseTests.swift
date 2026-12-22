@@ -11,7 +11,7 @@ import Testing
 @Suite("Commit review: no skipped-commit noise")
 @MainActor struct CommitBacklogNoiseTests {
     private func store() -> ScheduledAutomationStore {
-        ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("backlog-\(UUID().uuidString).json"))
     }
 

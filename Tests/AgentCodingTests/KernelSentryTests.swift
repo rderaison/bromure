@@ -26,6 +26,37 @@ struct KernelSentryTests {
         func waitFor(_ pred: () -> Bool) { for _ in 0..<200 where !pred() { usleep(10_000) } }
     }
 
+    /// Whoever reaches the port first writes these: Int.max + 1 trapped.
+    @Test("Absurd counters from the guest don't overflow")
+    func hugeCounters() {
+        let b = SentryBridge(profileID: UUID(), requirement: .bestEffort, restoring: false)
+        let tap = Tap()
+        b.tap = { tap.add($0, $1) }
+        for seq in 1...3 {
+            b.handle(["type": "heartbeat", "seq": seq, "dropped": Int.max, "rate_limited": Int.max,
+                      "probes": ["total": Int.max, "armed": Int.min, "missed": Int.max],
+                      "sandbox": ["allowed_file_ops": Int.max, "denied_file_ops": Int.min]])
+            b.handle(["type": "event", "seq": seq, "kind": "file_open_denied", "comm": "x", "path": "/p", "count": Int.max])
+        }
+        #expect(b.snapshot().dropped == 6_000_000_000)
+        b.handle(["type": "heartbeat", "seq": 4, "dropped": -5])
+        #expect(b.snapshot().dropped == 6_000_000_000)
+        #expect(tap.alarms("sentry_overflow").count >= 3)
+    }
+
+    @Test("Closing the channel leaves its descriptor to the reader")
+    func closedOnce() {
+        let (b, guest, _) = connect(nil, hello())
+        for _ in 0..<200 where !b.snapshot().connected { usleep(10_000) }
+        #expect(b.snapshot().connected)
+        b.closeChannel()
+        // The reader wakes and closes its end: the guest's reads as EOF.
+        var byte: UInt8 = 0
+        #expect(read(guest, &byte, 1) == 0)
+        #expect(!b.snapshot().connected)
+        close(guest)
+    }
+
     static let secret = String(repeating: "ab", count: 32)
 
     func frame(_ obj: [String: Any]) -> Data {
@@ -153,7 +184,7 @@ struct KernelSentryTests {
 
     @Test("Reconnect: a proof, never the secret; replay, reuse and wrong proofs are refused")
     func reconnectProof() {
-        let pin = FileManager.default.temporaryDirectory.appendingPathComponent("sentry-\(UUID()).pin")
+        let pin = testTemp.appendingPathComponent("sentry-\(UUID()).pin")
         defer { try? FileManager.default.removeItem(at: pin) }
         let id = UUID()
         let b = SentryBridge(profileID: id, requirement: .hard, restoring: false, pinFile: pin)

@@ -15,7 +15,7 @@ import SandboxEngine
 @Suite("Attestor handshake and strict status", .serialized)
 struct AttestorHandshakeTests {
     static func bridge(strict: Bool = false) -> (AttestorBridge, URL) {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("attest-hs-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("attest-hs-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return (AttestorBridge(profileID: UUID(), secretFile: dir.appendingPathComponent("attestor.secret"), mayPin: true, strict: strict), dir)
     }

@@ -41,7 +41,7 @@ final class FakeCodexTokenEndpoint: URLProtocol, @unchecked Sendable {
 @Suite("Codex subscription: dead login is flagged, not injected", .serialized)
 struct CodexSubscriptionReauthTests {
     private func tempStore() -> (CodexSubscriptionStore, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("codex-sub-\(UUID())", isDirectory: true)
         return (CodexSubscriptionStore(fileURL: dir.appendingPathComponent("c.enc")), dir)
     }

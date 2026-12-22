@@ -23,7 +23,7 @@ struct WorktreeParentTests {
 
     @Test("the fork point wins over the folder's checkout")
     func forkPoint() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("wtparent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = try sh("""
@@ -55,7 +55,7 @@ struct WorktreeParentTests {
     /// or `$(` in it, was spliced into quoted strings of this command.
     @Test("a branch name holding shell syntax is a name, never a command")
     func shellSyntaxInBranch() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("wtparent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let marker = dir.appendingPathComponent("pwned").path
@@ -84,7 +84,7 @@ struct WorktreeParentTests {
     /// the agent's home, which is no repository.
     @Test("found in the brief's folder when the session's own folder isn't the repository; stacked, its parent is still the trunk")
     func foundOutsideSessionFolder() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("wtparent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let c = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m"
@@ -132,7 +132,7 @@ struct WorktreeParentTests {
     /// repository isn't the task's.
     @Test("the finding: the brief's folder in another repository is never the task's repository's")
     func otherRepositoryNotTaken() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("wtparent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try Self.twoRepos(dir, aGone: true) { try sh($0, in: dir) }
@@ -160,7 +160,7 @@ struct WorktreeParentTests {
     /// Review with no diff. A session's folder isn't the task's repository.
     @Test("the finding: a session started in one repository delivers the only matching checkout of another")
     func sessionInOtherRepo() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("wtparent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try Self.twoRepos(dir, aGone: true) { try sh($0, in: dir) }
@@ -191,7 +191,7 @@ struct WorktreeParentTests {
 
     @Test("the same folder and branch in two repositories, the session outside both: neither")
     func ambiguousNeither() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("wtparent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try Self.twoRepos(dir, aGone: false) { try sh($0, in: dir) }
@@ -204,7 +204,7 @@ struct WorktreeParentTests {
     /// skipped it, and the delivery read as "no worktree found".
     @Test("the finding: a .dotfiles repository's delivery is found with the session outside it, and listed")
     func dotRepoFound() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wtparent-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("wtparent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let c = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m"

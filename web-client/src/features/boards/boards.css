@@ -3,35 +3,18 @@
  * the SwiftUI source. Prefixes: bd- (shared board), tb-/te-/as- (tasks),
  * ah- (hub), ae- (automation editor), rv-/rw-/tr- (review, run, transcript). */
 
-/* ── Backdrop & glass ─────────────────────────────────────────────────── */
-.bd-backdrop {
-  --wash: 0.10;
+/* ── Ground & panels: flat, behind a hairline (BoardPanel) ───────────── */
+.bd-ground {
   position: relative; flex: 1; min-height: 0; height: 100%; width: 100%; display: flex; flex-direction: column;
-  background:
-    radial-gradient(ellipse 60% 55% at 0% 0%, color-mix(in srgb, var(--t0) calc(var(--wash) * 100%), transparent), transparent 70%),
-    radial-gradient(ellipse 55% 50% at 100% 0%, color-mix(in srgb, var(--t1) calc(var(--wash) * 80%), transparent), transparent 70%),
-    radial-gradient(ellipse 50% 45% at 55% 45%, color-mix(in srgb, var(--t2) calc(var(--wash) * 50%), transparent), transparent 75%),
-    radial-gradient(ellipse 55% 50% at 0% 100%, color-mix(in srgb, var(--t1) calc(var(--wash) * 60%), transparent), transparent 70%),
-    radial-gradient(ellipse 55% 50% at 100% 100%, color-mix(in srgb, var(--t0) calc(var(--wash) * 70%), transparent), transparent 70%),
-    var(--window-bg);
+  background: var(--ac-canvas);
 }
-:root[data-theme="dark"] .bd-backdrop { --wash: 0.16; }
-.bd-glass {
-  background: color-mix(in srgb, var(--control-bg) 62%, transparent);
-  backdrop-filter: blur(18px) saturate(1.6); -webkit-backdrop-filter: blur(18px) saturate(1.6);
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--label) 9%, transparent), 0 1px 3px rgba(0,0,0,.05);
-}
-:root[data-theme="dark"] .bd-glass { background: color-mix(in srgb, #3a3a3c 70%, transparent); }
+.bd-panel { background: var(--control-bg); box-shadow: inset 0 0 0 1px var(--ac-hairline); border-radius: var(--radius-card); }
 
 /* ── Board header ─────────────────────────────────────────────────────── */
 .bd-header-wrap { padding: 12px 14px 0; flex-shrink: 0; width: 100%; }
 .bd-header-wrap.bx-ah { padding: 10px 12px 4px; }
-.bd-header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: 20px; min-height: 48px; }
-.bx-ah-glass { border-radius: 20px; }
+.bd-header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; min-height: 48px; }
 .bx-ah-header { gap: 14px; min-height: 0; }
-/* Dark: the Mac's GlassCapsule falls back to .thinMaterial + a 1 pt
-   primary-7% stroke (light uses Liquid Glass). */
-:root[data-theme="dark"] .bx-ah-glass { background: rgba(42,42,42,.45); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 7%, transparent); }
 .bd-title { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .bd-header-pills { display: inline-flex; gap: 6px; }
 .bd-primary {
@@ -54,11 +37,11 @@
 .bd-columns-strip { display: flex; gap: 14px; padding: 16px; height: 100%; width: max-content; min-width: 100%; }
 .bd-columns-strip.bx-ah-strip { padding: 14px; }
 .bd-col { display: flex; flex-direction: column; gap: 12px; padding: 0 2px; min-height: 0; flex-shrink: 0; }
-.bd-col.drop-over .bd-col-cards { outline: 2px dashed color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 2px; border-radius: 14px; }
-.bd-col-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 14px; flex-shrink: 0; }
+.bd-col.drop-over .bd-col-cards { outline: 2px dashed color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 2px; border-radius: var(--radius-card); }
+.bd-col-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; flex-shrink: 0; }
 .bd-col-icon {
-  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; flex-shrink: 0;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--col) 82%, #fff), var(--col));
+  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: var(--col); flex-shrink: 0;
+  background: color-mix(in srgb, var(--col) 15%, transparent);
 }
 .bd-col-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .bd-col-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 16px; }
@@ -71,7 +54,7 @@
 .bd-col-cards { flex: 1; min-height: 0; overflow-y: auto; overflow-x: visible; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px 24px; margin: 0 -6px; padding-left: 8px; padding-right: 8px; }
 .bd-col-cards::-webkit-scrollbar { width: 0; }
 .bd-col-empty {
-  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 22px 10px; border-radius: 14px; text-align: center;
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 22px 10px; border-radius: var(--radius-card); text-align: center;
   font-size: 11px; color: var(--label-secondary); background: var(--fill-quaternary);
   border: 1px dashed color-mix(in srgb, var(--col) 25%, transparent);
 }
@@ -79,14 +62,11 @@
 
 /* ── Cards ────────────────────────────────────────────────────────────── */
 .bd-card {
-  position: relative; padding: 12px 13px 12px 19px; border-radius: 14px; flex-shrink: 0;
-  background: color-mix(in srgb, var(--control-bg) 96%, transparent);
-  box-shadow: 0 2px 4px rgba(0,0,0,.06), inset 0 0 0 1px color-mix(in srgb, var(--label) 6%, transparent);
-  transition: transform .18s cubic-bezier(.3,1.3,.6,1), box-shadow .18s;
+  position: relative; padding: 12px 13px 12px 19px; border-radius: var(--radius-card); flex-shrink: 0;
+  background: var(--control-bg); box-shadow: inset 0 0 0 1px var(--ac-hairline); transition: box-shadow .12s ease-out;
 }
-.bd-card:hover { transform: scale(1.012); box-shadow: 0 6px 12px rgba(0,0,0,.14), inset 0 0 0 1px color-mix(in srgb, var(--label) 12%, transparent); }
-:root[data-theme="dark"] .bd-card { background: color-mix(in srgb, var(--control-bg) 85%, transparent); box-shadow: 0 2px 4px rgba(0,0,0,.25), inset 0 0 0 1px rgba(255,255,255,.08); }
-.bd-card.selected { box-shadow: 0 2px 4px rgba(0,0,0,.06), inset 0 0 0 1.5px var(--accent); }
+.bd-card:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.bd-card.selected { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .bd-card-bar { position: absolute; left: 6px; top: 10px; bottom: 10px; width: 4px; border-radius: 2px; }
 .bd-stack { display: flex; flex-direction: column; min-width: 0; }
 .bd-hrow { display: flex; align-items: center; gap: 6px; min-width: 0; }

@@ -1959,13 +1959,17 @@ final class DelegationEngine {
             var agentTarget = target
             agentTarget.foreground = .agent
             let out: String
-            if let delegate = self.delegate,
+            if await CodingTaskEngine.userDraft(in: agentTarget, besides: line, exec: {
+                try? await self.guestExec(profileID: s.profileID, command: $0, timeout: 10)
+            }) {
+                out = PaneTypeGuard.heldMarker
+            } else if let delegate = self.delegate,
                case .output(let typed) = await delegate.typeOnMachine(profileID: s.profileID, target: agentTarget, text: line) {
                 out = typed ?? ""
             } else {
-                out = (try? await self.guestExec(
-                    profileID: s.profileID,
-                    command: CodingTaskEngine.guardedTypeCommand(target: target, text: line), timeout: 20)) ?? ""
+                out = await PaneTypeGuard.runType(target: agentTarget, text: line) {
+                    try? await self.guestExec(profileID: s.profileID, command: $0, timeout: PaneTypeGuard.execTimeout)
+                } ?? ""
             }
             typingNotice.remove(sessionID)
             switch DelegationNotice.typingVerdict(out) {
@@ -1973,7 +1977,7 @@ final class DelegationEngine {
                 BACDebug.log("delegation", "notice for “\(s.title)” NOT typed: \(r.rawValue)")
                 return
             case .held:
-                BACDebug.log("delegation", "held notice for “\(s.title)”: a menu or dialog is open in its tab")
+                BACDebug.log("delegation", "held notice for “\(s.title)”: a menu or the user's draft is in its tab")
                 return
             case .failed:
                 BACDebug.log("delegation", "notice for “\(s.title)” NOT typed: the typing command failed")

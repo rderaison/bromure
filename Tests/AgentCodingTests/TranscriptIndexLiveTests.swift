@@ -15,7 +15,7 @@ struct TranscriptIndexLiveTests {
     private func write(_ lines: [String], to url: URL) throws {
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url, options: .atomic)
     }
-    private func tmp() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("live-\(UUID().uuidString).jsonl") }
+    private func tmp() -> URL { testTemp.appendingPathComponent("live-\(UUID().uuidString).jsonl") }
 
     @Test("turn after turn it carries on from the last turn's start, and ends where a fresh read does")
     func growing() throws {
@@ -87,7 +87,7 @@ struct TranscriptIndexLiveTests {
 
     @Test("records are saved and loaded back; another version's are ignored")
     func persistence() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("index-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("index-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = tmp(); defer { try? FileManager.default.removeItem(at: url) }
         try write(opening() + [user("kept"), reply("across launches")], to: url)

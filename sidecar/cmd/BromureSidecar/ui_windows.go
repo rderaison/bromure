@@ -39,12 +39,9 @@ var webFS embed.FS
 var (
 	user32                  = windows.NewLazySystemDLL("user32.dll")
 	dwmapi                  = windows.NewLazySystemDLL("dwmapi.dll")
-	procSetWindowLongPtrW   = user32.NewProc("SetWindowLongPtrW")
-	procGetWindowLongPtrW   = user32.NewProc("GetWindowLongPtrW")
 	procSetWindowPos        = user32.NewProc("SetWindowPos")
 	procShowWindow          = user32.NewProc("ShowWindow")
 	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
-	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
 	procGetCursorPos        = user32.NewProc("GetCursorPos")
 	procMonitorFromPoint    = user32.NewProc("MonitorFromPoint")
 	procGetMonitorInfoW     = user32.NewProc("GetMonitorInfoW")
@@ -56,9 +53,6 @@ var (
 )
 
 const (
-	gwlStyle   = ^uintptr(15) // -16
-	gwlExStyle = ^uintptr(19) // -20
-
 	wsPopup        = 0x80000000
 	wsThickFrame   = 0x00040000
 	wsClipChildren = 0x02000000

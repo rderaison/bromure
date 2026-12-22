@@ -218,14 +218,14 @@
 
 /* sheet surfaces: white content in light, the window gray in dark */
 :root { --mc-sheet-content: #FFFFFF; }
-:root[data-theme="dark"] { --mc-sheet-content: #2B2B2B; }
+:root[data-theme="dark"] { --mc-sheet-content: #191D26; }
 .mc-sheet .mc-sheet-bar { background: var(--mc-sheet-content); }
 .mc-frow:has(.mc-stepper) { min-height: 43px; }
 .mc-stepper { width: 18px; height: 26px; }
 .mc-stepper button { color: var(--label); }
 .mc-radio { min-height: 24px; }
 .mc-rewind { background: #F6F6F6; }
-:root[data-theme="dark"] .mc-rewind { background: #2C2C2C; }
+:root[data-theme="dark"] .mc-rewind { background: #191D26; }
 .mc-rewind .mc-cp-list { padding: 2px 9px; }
 .mc-rewind .mc-cp { padding: 6px 10px; }
 

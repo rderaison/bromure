@@ -211,57 +211,76 @@ public final class MCPOAuthBroker {
         // defer is now its only closer — leaving the ivar set would let the
         // error path / deinit close the same number a second time.
         self.listenFD = -1
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                guard poll(&event, 1, 300_000) > 0 else {
+        let cancelled = CancelFlag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let result = Self.awaitCallback(on: fd, state: state, timeout: Self.callbackTimeout) { cancelled.isSet }
+                    // Closed first: a retry can bind the same port at once.
                     FDGuard.close(fd, "oauth.listen")
-                    continuation.resume(throwing: BrokerError.authorizationCancelled)
-                    return
+                    continuation.resume(with: result)
                 }
-                let client = accept(fd, nil, nil)
-                defer {
-                    if client >= 0 { close(client) }
-                    FDGuard.close(fd, "oauth.listen")
-                }
-                guard client >= 0 else {
-                    continuation.resume(throwing: BrokerError.authorizationCancelled)
-                    return
-                }
-                var timeout = timeval(tv_sec: 10, tv_usec: 0)
-                setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-                var buf = [UInt8](repeating: 0, count: 8192)
-                let n = recv(client, &buf, buf.count, 0)
-                guard n > 0,
-                      let raw = String(bytes: buf[..<n], encoding: .utf8),
-                      let requestLine = raw.components(separatedBy: "\r\n").first,
-                      let pathPart = requestLine.split(separator: " ").dropFirst().first,
-                      let components = URLComponents(string: String(pathPart)),
-                      let returnedState = components.queryItems?.first(where: { $0.name == "state" })?.value,
-                      returnedState == state else {
-                    let body = "Authorization failed."
-                    let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-                    _ = send(client, resp, resp.utf8.count, 0)
-                    continuation.resume(throwing: BrokerError.tokenExchangeFailed(
-                        "Invalid callback — missing code or state mismatch"))
-                    return
-                }
-                let denied = components.queryItems?.contains { $0.name == "error" && $0.value == "access_denied" } == true
-                guard !denied, let code = components.queryItems?.first(where: { $0.name == "code" })?.value,
-                      !code.isEmpty else {
-                    let body = "Access was not granted. Return to \(MCPOAuthBroker.clientName) to try again."
-                    let resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-                    _ = send(client, resp, resp.utf8.count, 0)
-                    continuation.resume(throwing: denied ? BrokerError.accessDenied : BrokerError.tokenExchangeFailed("Missing code"))
-                    return
-                }
-                let body = "<html><body style=\"font-family:system-ui;text-align:center;padding:60px\">" +
-                    "<h2>Authorized</h2><p>You can close this tab and return to \(MCPOAuthBroker.clientName).</p></body></html>"
-                let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-                _ = send(client, resp, resp.utf8.count, 0)
-                continuation.resume(returning: code)
             }
+        } onCancel: { cancelled.set() }
+    }
+
+    private final class CancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+        func set() { lock.lock(); value = true; lock.unlock() }
+    }
+
+    /// How long the user has to finish in the browser. One who closes the tab
+    /// sends nothing: the port and a thread were held until the app quit.
+    nonisolated static let callbackTimeout: TimeInterval = 600
+
+    /// Accept connections until the browser's callback for `state`. Anything
+    /// else that connects (another local program, a favicon request, a
+    /// callback for an earlier attempt) gets a 400 and the wait goes on.
+    nonisolated static func awaitCallback(on fd: Int32, state: String, timeout: TimeInterval,
+                              cancelled: () -> Bool = { false }) -> Result<String, Error> {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline, !cancelled() {
+            var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard poll(&p, 1, 200) > 0 else { continue }
+            let client = accept(fd, nil, nil)
+            guard client >= 0 else {
+                if [EINTR, ECONNABORTED, EAGAIN].contains(errno) { continue }
+                break
+            }
+            defer { close(client) }
+            var tv = timeval(tv_sec: 2, tv_usec: 0)
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            var one: Int32 = 1
+            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            var buf = [UInt8](repeating: 0, count: 8192)
+            let n = recv(client, &buf, buf.count, 0)
+            let query = n <= 0 ? nil : String(decoding: buf[..<n], as: UTF8.self)
+                .components(separatedBy: "\r\n").first?
+                .split(separator: " ").dropFirst().first
+                .flatMap { URLComponents(string: String($0))?.queryItems }
+            func value(_ name: String) -> String? { query?.first { $0.name == name }?.value }
+            func reply(_ status: String, _ type: String, _ body: String) {
+                let resp = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                _ = send(client, resp, resp.utf8.count, 0)
+            }
+            guard value("state") == state else { reply("400 Bad Request", "text/plain", "Authorization failed."); continue }
+            guard let code = value("code"), !code.isEmpty else {
+                // The server's own refusal (`error=access_denied`).
+                if value("error") == "access_denied" {
+                    reply("400 Bad Request", "text/plain; charset=utf-8",
+                          "Access was not granted. Return to \(clientName) to try again.")
+                    return .failure(BrokerError.accessDenied)
+                }
+                reply("400 Bad Request", "text/plain", "Authorization failed.")
+                return .failure(BrokerError.tokenExchangeFailed(value("error") ?? "Invalid callback — missing code"))
+            }
+            reply("200 OK", "text/html", "<html><body style=\"font-family:system-ui;text-align:center;padding:60px\">" +
+                "<h2>Authorized</h2><p>You can close this tab and return to \(clientName).</p></body></html>")
+            return .success(code)
         }
+        return .failure(BrokerError.authorizationCancelled)
     }
 
     // MARK: - Discovery (RFC 8414)

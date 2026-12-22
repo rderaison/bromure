@@ -83,18 +83,21 @@ func ParseUUID(s string) string {
 // in. Unknown extras (transcriptPath) are ignored by the client. Paths
 // (cwd, branchRoot) are virtual.
 type Session struct {
-	ID                string            `json:"id"`
-	ProfileID         string            `json:"profileID"`
-	Tool              string            `json:"tool"`
-	Title             string            `json:"title"`
-	Cwd               string            `json:"cwd"`
-	CloneURL          *string           `json:"cloneURL,omitempty"`
-	OpeningMessage    *string           `json:"openingMessage,omitempty"`
-	CreatedAt         Time              `json:"createdAt"`
-	WindowIndex       *int              `json:"windowIndex,omitempty"`
-	LaunchingSince    *Time             `json:"launchingSince,omitempty"`
-	EndedAt           *Time             `json:"endedAt,omitempty"`
-	LastSeenAt        *Time             `json:"lastSeenAt,omitempty"`
+	ID             string  `json:"id"`
+	ProfileID      string  `json:"profileID"`
+	Tool           string  `json:"tool"`
+	Title          string  `json:"title"`
+	Cwd            string  `json:"cwd"`
+	CloneURL       *string `json:"cloneURL,omitempty"`
+	OpeningMessage *string `json:"openingMessage,omitempty"`
+	CreatedAt      Time    `json:"createdAt"`
+	WindowIndex    *int    `json:"windowIndex,omitempty"`
+	LaunchingSince *Time   `json:"launchingSince,omitempty"`
+	EndedAt        *Time   `json:"endedAt,omitempty"`
+	LastSeenAt     *Time   `json:"lastSeenAt,omitempty"`
+	// ActiveAt is when the agent last finished a turn or asked: what a
+	// client's session card counts from.
+	ActiveAt          *Time             `json:"activeAt,omitempty"`
 	AgentSeenAt       *Time             `json:"agentSeenAt,omitempty"`
 	AgentAlive        *bool             `json:"agentAlive,omitempty"`
 	ResumedAt         *Time             `json:"resumedAt,omitempty"`
@@ -141,6 +144,8 @@ type BranchMerge struct {
 	Phase       string  `json:"phase"` // requested / merging / conflicts / merged / failed
 	Detail      *string `json:"detail,omitempty"`
 	AskedBy     *string `json:"askedBy,omitempty"`
+	// StartTip is the branch's commit as the merge began (worktrees.Landed).
+	StartTip *string `json:"startTip,omitempty"`
 }
 
 // ReviewComment is Bromure AC's ReviewComment, over the wire.

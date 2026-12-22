@@ -21,10 +21,12 @@ import {
   floorProbeCommand, parseFloorProbe, transcriptChunkCommand, parseTranscriptFetch, isForeignConversation,
   transcriptPinForConversation, kimiUnpinnedPin, paneTargetChat, paneTargetJSON, typeOutcome, keysCommand,
   answerKeysCommand, resolvePaneTarget, FAT_CLIENT_HISTORY_BYTES_HINT, type TranscriptPin, type PaneTarget, type TypeOutcome,
+  TAIL_ROWS,
 } from '../transcript/guestCommands';
 import { builtInCommands, discoveryCommand, parseDiscovery, type SlashCommand } from './slash';
 import { toolDisplayName } from '../sessionState';
 import { writeGuestFile } from '../../../core/remote/chunkedWrite';
+import { failureText, heldQueue, type HeldQueue } from './heldQueue';
 import { queuesNatively, resolvedQueued, deliveredExpired, type QueuedRow } from './queue';
 import { interruptKey, screenShowsBusy, SECOND_STOP_MS } from './interrupt';
 
@@ -49,18 +51,6 @@ export interface ChatSnapshot {
   /** dropped-image data URLs by guest path (thumbnails in your turns). */
   images: Record<string, string>;
   live: boolean;
-}
-
-const NOT_TYPED = 'Not sent — typing it into the session failed. Edit it or send it again.';
-const NOT_DELIVERED = "Not delivered — it's in the agent's input box but its Return didn't take. Press Return in the terminal, or clear the box and send it again.";
-const NOT_TAKEN = "Not delivered — the agent didn't take it. Edit it or send it again.";
-function refusalText(r: string) {
-  switch (r) {
-    case 'gone': return "Not sent — the session's tab is gone.";
-    case 'identity': return 'Not sent — that tab is now another session’s.';
-    case 'shell': return 'Not sent — the agent isn’t running in its tab.';
-    default: return 'Not sent.';
-  }
 }
 
 export const DROP_DIR = '/home/ubuntu/.bromure/drops';
@@ -141,14 +131,18 @@ export class ChatModel {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private interrupted = false;
   private seq = 0;
+  /** The messages waiting, the session's: they outlive this model. */
+  private queue: HeldQueue;
+  private unqueue: (() => void) | null = null;
 
   constructor(private host: RemoteHost, private sessionID: string, readonly mode: 'live' | 'copy',
               private getSession: () => AgentSession | undefined) {
     const s = getSession();
     const agent = s?.tool ?? 'claude';
+    this.queue = heldQueue(host.target?.id, sessionID);
     this.snap = {
       items: [], working: false, loading: true, loadIssue: null, canLoadEarlier: false, loadingEarlier: false,
-      fileSize: 0, heldBytes: 0, sending: false, held: [], slash: builtInCommands(agent), agent,
+      fileSize: 0, heldBytes: 0, sending: false, held: this.queue.rows, slash: builtInCommands(agent), agent,
       agentName: toolDisplayName(agent), images: {}, live: mode === 'live',
     };
   }
@@ -215,6 +209,14 @@ export class ChatModel {
     if (!this.stopped) return;
     this.stopped = false;
     this.loadSlash();
+    this.unqueue = this.queue.subscribe(() => this.set({ held: this.queue.rows }));
+    this.set({ held: this.queue.rows });
+    if (this.mode === 'live') this.queue.setDriver({
+      working: () => this.host.status !== 'connected' || !this.tab() || this.snap.sending ? null
+        : this.rawWorking() || this.session?.awaitingAnswer === true,
+      type: text => { this.turn++; return this.typeText(text); },
+      turns: () => this.userTurns().length,
+    });
     if (this.mode === 'copy') { this.loadCopy(); return; }
     const loop = async () => {
       if (this.stopped) return;
@@ -224,7 +226,7 @@ export class ChatModel {
     };
     loop();
   }
-  stop() { this.stopped = true; if (this.timer) clearTimeout(this.timer); }
+  stop() { this.stopped = true; if (this.timer) clearTimeout(this.timer); this.unqueue?.(); this.unqueue = null; }
 
   private async loadCopy() {
     const s = this.session;
@@ -378,11 +380,9 @@ export class ChatModel {
     } catch { return 'unreachable'; }
   }
 
-  private hold(text: string, failure?: string, awaitingAnswer?: boolean) {
-    this.set({ held: [...this.snap.held, { id: crypto.randomUUID(), text, held: true, failure, awaitingAnswer }] });
-  }
-  dropHeld(id: string) { this.set({ held: this.snap.held.filter(h => h.id !== id) }); }
-  private updateHeld(id: string, f: (q: QueuedRow) => QueuedRow) { this.set({ held: this.snap.held.map(q => q.id === id ? f(q) : q) }); }
+  private setHeld(rows: QueuedRow[]) { this.queue.set(rows); this.set({ held: this.queue.rows }); }
+  dropHeld(id: string) { this.setHeld(this.queue.rows.filter(h => h.id !== id)); }
+  private updateHeld(id: string, f: (q: QueuedRow) => QueuedRow) { this.setHeld(this.queue.rows.map(q => q.id === id ? f(q) : q)); }
   private userTurns(): string[] {
     return this.parsed.flatMap(i => i.kind.t === 'userText' ? [(i.kind as any).text as string] : []);
   }
@@ -392,7 +392,7 @@ export class ChatModel {
     if (!this.snap.held.some(q => !q.held)) return;
     const gone = resolvedQueued(this.snap.held, this.userTurns());
     const keep = this.snap.held.filter(q => !gone.has(q.id) && !deliveredExpired(q, now));
-    if (keep.length !== this.snap.held.length) this.set({ held: keep });
+    if (keep.length !== this.snap.held.length) this.setHeld(keep);
   }
 
   /** Copy the files into the workspace: their guest paths, and the names
@@ -438,6 +438,11 @@ export class ChatModel {
     const text0 = raw.trim();
     if ((!text0 && !files.length) || this.snap.sending) return false;
     if (this.mode !== 'live') return false;
+    if (this.queue.delivering) {   // a held message is going in: after it
+      this.set({ sending: true });
+      await this.queue.delivering;
+      this.set({ sending: false });
+    }
     const isCommand = text0.startsWith('/') && !files.length && !text0.includes('\n');
     // Busy: into the agent's own queue (Claude, omp, Codex), shown on the
     // strip above the composer until its turn shows up.
@@ -473,11 +478,8 @@ export class ChatModel {
     this.pending = this.pending.filter(p => p.item.id !== id);
     this.rebuild();
     this.setWorking(false);
-    if (outcome === 'held') this.hold(text, undefined, true);
-    else if (typeof outcome === 'object') this.hold(text, refusalText(outcome.refused));
-    else if (outcome === 'unconfirmed') this.hold(text, NOT_DELIVERED);
-    else if (outcome === 'dropped') this.hold(text, NOT_TAKEN);
-    else this.hold(text, NOT_TYPED);
+    this.setHeld([...this.queue.rows, { id: crypto.randomUUID(), text, held: true, failure: failureText(outcome),
+                                       awaitingAnswer: outcome === 'held' || undefined }]);
     return false;
   }
 
@@ -486,7 +488,8 @@ export class ChatModel {
     const id = crypto.randomUUID();
     const baseline = this.userTurns().length;
     this.turn++;
-    this.set({ sending: true, held: [...this.snap.held, { id, text: text0, baseline, sending: true }] });
+    this.set({ sending: true });
+    this.setHeld([...this.queue.rows, { id, text: text0, baseline, sending: true }]);
     const { paths, failed } = await this.stage(files);
     if (failed.length) {
       this.set({ sending: false });
@@ -502,9 +505,7 @@ export class ChatModel {
       this.poll().catch(() => {});
       return true;
     }
-    const failure = outcome === 'held' ? undefined : typeof outcome === 'object' ? refusalText(outcome.refused)
-      : outcome === 'unconfirmed' ? NOT_DELIVERED : outcome === 'dropped' ? NOT_TAKEN : NOT_TYPED;
-    this.updateHeld(id, q => ({ ...q, sending: false, held: true, failure, awaitingAnswer: outcome === 'held' || undefined }));
+    this.updateHeld(id, q => ({ ...q, sending: false, held: true, failure: failureText(outcome), awaitingAnswer: outcome === 'held' || undefined }));
     return false;
   }
 
@@ -514,7 +515,7 @@ export class ChatModel {
   private async paneTail(): Promise<string> {
     const t = this.target();
     if (!t) return '';
-    try { return await this.exec(resolvePaneTarget(t) + '[ -n "$_bt" ] && tmux capture-pane -p -t "$_bt" 2>/dev/null | tail -n 30', 4); }
+    try { return await this.exec(resolvePaneTarget(t) + '[ -n "$_bt" ] && tmux capture-pane -p -t "$_bt" 2>/dev/null | ' + TAIL_ROWS, 4); }
     catch { return ''; }
   }
 

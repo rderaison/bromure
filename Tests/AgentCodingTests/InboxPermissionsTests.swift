@@ -10,7 +10,7 @@ import Testing
 struct InboxPermissionsTests {
 
     private func settings(after existing: [String: Any]?) throws -> [String: Any] {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemp
             .appendingPathComponent("inbox-perms-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)

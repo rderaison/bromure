@@ -19,7 +19,7 @@ private final class Host: TaskDispatchHost {
     var sessions: [AgentSession] = []
 
     init() {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
         codingTaskStore = CodingTaskStore(fileURL: tmp.appendingPathComponent("assign-starting-\(UUID().uuidString).json"))
         codingTaskEngine = CodingTaskEngine(store: codingTaskStore, delegate: nil)
         let ss = AgentSessionStore(fileURL: tmp.appendingPathComponent("assign-starting-s-\(UUID().uuidString).json"))

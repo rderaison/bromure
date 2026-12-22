@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase-4 networking spike (run with sudo) — REMOTE_FAT_CLIENT_PLAN.md spike #1.
+"""Phase-4 networking spike (run with sudo) — docs/plans/remote-fat-client.md spike #1.
 
 Validates the one unproven assumption behind the system-wide `utun` path BEFORE
 building the privileged helper + forwarder: does a host `utun` interface with a

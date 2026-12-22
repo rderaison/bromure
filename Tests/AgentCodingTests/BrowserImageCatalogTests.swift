@@ -58,7 +58,7 @@ struct BrowserImageCatalogTests {
 
     @Test("Store refreshURL lands under the channel prefix")
     func storeRefreshURL() throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-browsercat-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = ImageCatalogStore(distribution: .browser, supportDir: dir)
@@ -225,7 +225,7 @@ struct BrowserImageCatalogTests {
 struct BrowserImageStateTests {
 
     private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-browserstate-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir

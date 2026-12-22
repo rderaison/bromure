@@ -12,9 +12,9 @@ import Testing
 @MainActor
 struct ReconcileQuietTests {
     private func tempURL() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString).json")
+        testTemp.appendingPathComponent("sessions-\(UUID().uuidString).json")
     }
-    private func entry(_ id: UUID, tabs: [TabsModel.Tab]) -> SessionListModel.VMEntry {
+    func entry(_ id: UUID, tabs: [TabsModel.Tab]) -> SessionListModel.VMEntry {
         let m = TabsModel()
         m.tabs = tabs
         m.rosterLive = true
@@ -103,7 +103,7 @@ struct ReconcileQuietTests {
         let body = host[pass.upperBound...].prefix(1500)
         #expect(body.contains("if Self.restamp(s.lastSeenAt, now) { s.lastSeenAt = now }"))
         #expect(!body.contains("                s.lastSeenAt = now\n"))
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("if w.listModel.profileRows != rows { w.listModel.profileRows = rows }"))
         #expect(!ac.contains("w.listModel.profileRows = profiles.map"))
     }

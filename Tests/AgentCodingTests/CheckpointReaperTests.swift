@@ -5,7 +5,7 @@ import Testing
 @Suite("Old checkpoints are deleted one at a time, in small steps")
 struct CheckpointReaperTests {
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("reaper-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("reaper-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

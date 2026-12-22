@@ -84,7 +84,7 @@ struct SecondConfirmationTests {
     @Test("wiring: typeOnMachine passes its text and the server's flag; the server's route says it confirmed")
     func wiring() throws {
         let top = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("target: target, text: text,\n                                             alreadyConfirmed: r.json[\"confirmed\"] as? Bool == true)"))
         let server = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/AutomationServer.swift"), encoding: .utf8)
         #expect(server.contains("[\"typeRoute\": true, \"confirmed\": true]"))

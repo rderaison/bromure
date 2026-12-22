@@ -72,7 +72,8 @@ extension Daemon {
         guard let l = live.first(where: { $0.key.caseInsensitiveCompare(profileID.uuidString) == .orderedSame })?.value else {
             throw guestUnavailableError(profileID)
         }
-        let o = try await l.shell.request(["file": op, "timeout": timeout], wait: .seconds(10))
+        let o = try await l.shell.request(["file": op, "timeout": timeout], wait: .seconds(10),
+                                          deadline: .seconds(timeout + 15))
         if let err = o["error"] as? String {
             throw GuestCommandError.failed(exitCode: o["exit_code"] as? Int ?? 1, stderr: err)
         }

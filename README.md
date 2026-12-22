@@ -138,15 +138,19 @@ The other platforms build from their own folders:
 
 ## Architecture
 
-Three SPM targets:
+One Swift package, on the Mac:
 
-| Target          | Path                      | Notes                                                           |
-| --------------- | ------------------------- | --------------------------------------------------------------- |
-| `bromure`       | `Sources/Browser/`        | Browser app + SwiftUI + AppKit window management                |
-| `bromure-ac`    | `Sources/AgentCoding/`    | Agentic-coding app + MITM proxy + cloud-credential plumbing     |
-| `SandboxEngine` | `Sources/SandboxEngine/`  | Shared VM lifecycle, image management, virtio bridges           |
+| Target | Path | What it is |
+| --- | --- | --- |
+| `bromure` | `Sources/Browser/` | The browser app |
+| `bromure-ac` | `Sources/AgentCoding/` | The agentic-coding app: workspaces, sessions, proxy, credentials |
+| `bromure-sidecar` | `Sources/AgentHost/` | Sidecar for the Mac: agents that run natively |
+| `SandboxEngine` | `Sources/SandboxEngine/` | VM lifecycle, base images, profiles |
+| `BrowserBridges` | `Sources/BrowserBridges/` | The browser's host-guest bridges |
 
-Both apps pre-warm a pool of VMs in the background so new sessions open in under a second. Guest ↔ host communication runs over vsock (clipboard, file transfer, MITM proxy).
+Host and guest talk over vsock (clipboard, files, the proxy). The browser keeps a VM booted in advance, so a window opens in under a second. The Linux and Windows servers build from the same sources, see [docs/plans/linux-port.md](docs/plans/linux-port.md).
+
+More in [docs/](docs/README.md): building, the test plan, remote control, networking, local models.
 
 ## Requirements
 

@@ -76,7 +76,7 @@ struct ModelSettingsTests {
 
     @MainActor
     @Test("Per-agent tier round-trips + reset clears the override") func agentTierStore() {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("ms-agent-\(UUID().uuidString).enc")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let store = ModelSettingsStore(url: tmp)
@@ -94,7 +94,7 @@ struct ModelSettingsTests {
 
     @MainActor
     @Test("Store round-trips encrypted through a temp file") func storeRoundTrip() {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("ms-\(UUID().uuidString).enc")
         defer { try? FileManager.default.removeItem(at: tmp) }
 

@@ -549,7 +549,7 @@ final class TurnRelayListener: @unchecked Sendable {
 
     /// One relayed leg: bind the ConnectionAttempt, then splice the raw pipe
     /// into the local sshd (loopback — reachable from this process, see
-    /// REMOTE_P2P_PLAN.md §"Listener splice & the EHOSTUNREACH gotcha").
+    /// docs/plans/remote-p2p.md §"Listener splice & the EHOSTUNREACH gotcha").
     private func serve(connID: UInt32) {
         guard let dataFD = client.bindDataConnection(id: connID, timeout: 6) else {
             FatClientLog.log("p2p: ConnectionBind failed for id \(connID)")

@@ -7,7 +7,7 @@ import Testing
 struct RoomTests {
 
     private func tempStore() -> (AgentRoomStore, URL) {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("rooms-\(UUID().uuidString).json")
         return (AgentRoomStore(fileURL: url), url)
     }
@@ -164,7 +164,7 @@ struct SessionTitleTests {
 
     @Test("Titles cut from the first message are redone; renamed ones stay")
     func retitle() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("sessions-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = AgentSessionStore(fileURL: url)
         let ws = UUID()

@@ -210,6 +210,7 @@ def check_media(args):
             return "The video is %d MB; the limit is 500 MB." % (size // (1024 * 1024))
         kind = "video"
     else:
+        import mimetypes   # on use, like the two below: this process idles for hours
         guess = mimetypes.guess_type(path)[0] or "unknown type"
         return ("Not a supported image or video (%s, %s). Images: %s. Videos: %s."
                 % (ext or "no extension", guess, ", ".join(sorted(IMAGE_EXT)), ", ".join(sorted(VIDEO_EXT))))
@@ -227,11 +228,13 @@ KEEP_MAX_FILE = 512 * 1024 * 1024
 
 
 def kept_path(path):
+    import hashlib
     digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:32]
     return os.path.join(KEEP_DIR, digest + os.path.splitext(path)[1].lower())
 
 
 def keep(path):
+    import shutil
     try:
         if os.path.getsize(path) > KEEP_MAX_FILE:
             return

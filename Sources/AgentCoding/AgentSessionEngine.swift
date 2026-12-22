@@ -291,7 +291,13 @@ final class AgentSessionEngine {
             return why
         }
         guard let delegate else { return "no workspace host" }
-        let typed = message?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        var typed = message?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        var attachments = attachments
+        // What an earlier try couldn't deliver, files and all, goes first.
+        if let left = undelivered.removeValue(forKey: id) {
+            typed = [left.text, typed].compactMap { $0 }.joined(separator: "\n\n").nonEmpty
+            attachments = left.attachments + attachments
+        }
         var message = typed
         // Memory saver's wake, from wherever the message came (the composer,
         // the API, a delegation): in its chat from the first frame.
@@ -322,9 +328,17 @@ final class AgentSessionEngine {
             guard !wasLaunching else { return }
             store.mutate(id) { if $0.launchBaselineIndex == nil { $0.launchingSince = nil } }
         }
-        Task { [weak self] in
+        Task { [weak self, typed, attachments] in
             guard let self else { return }
             guard await self.ensureUp(s.profileID, quietly: quietly, remotely: remotely) else {
+                // What the user said is kept: on the session's strip, typed
+                // once it's up; with files, for the next try.
+                SessionHome.quietEcho[id] = nil
+                if !attachments.isEmpty {
+                    self.undelivered[id] = (typed, attachments)
+                } else if let typed {
+                    self.holdForAgent(id, typed, target: nil, window: nil)
+                }
                 self.store.mutate(id) {
                     $0.lastError = NSLocalizedString("The workspace did not start in time", comment: "session resume")
                     if !wasLaunching { $0.launchingSince = nil; $0.launchBaselineIndex = nil; $0.launchBaselineWindowID = nil }
@@ -364,7 +378,9 @@ final class AgentSessionEngine {
                     return
                 }
                 settled()
-                let inlineMessage = s.tool == .claude || s.tool == .omp
+                // A long one doesn't fit a command line.
+                let inlineMessage = (s.tool == .claude || s.tool == .omp)
+                    && !(message.map(PaneTypeGuard.needsStaging) ?? false)
                 if alive {
                     // Alive: the conversation is simply back on stage. Only
                     // something the user actually said gets typed — through
@@ -435,10 +451,11 @@ final class AgentSessionEngine {
                     // (not an agent, which would take it as a message) is up.
                     let target = Self.paneTarget(self.store.session(id) ?? s, foreground: .shell)
                         ?? .index(w, foreground: .shell)
-                    let out = (try? await delegate.guestExec(
+                    let answer = try? await delegate.guestExec(
                         profileID: s.profileID,
                         command: CodingTaskEngine.shellLineCommand(target: target, line: cmd),
-                        timeout: 15)) ?? ""
+                        timeout: 15)
+                    let out = answer ?? ""
                     if let r = PaneTypeGuard.refusal(in: out) {
                         if r == .agent {
                             // It came back on its own: just the message, if any.
@@ -452,6 +469,22 @@ final class AgentSessionEngine {
                         self.store.unbind(id)
                         self.relaunchInFreshTab(id, s, message: message)
                         return
+                    }
+                    if !PaneTypeGuard.typed(in: out) {
+                        // Not typed, or the answer was lost: the agent being
+                        // up tells which. Taken as relaunched, its message
+                        // (on that command line) was gone.
+                        var up = false
+                        if answer == nil {
+                            try? await Task.sleep(nanoseconds: 3_000_000_000)
+                            up = await self.probeAlive(profileID: s.profileID, window: w) == true
+                        }
+                        if !up {
+                            BACDebug.log("sessions", "relaunch of “\(s.title)” in tab \(w) wasn't typed — fresh tab instead")
+                            self.store.unbind(id)
+                            self.relaunchInFreshTab(id, s, message: message)
+                            return
+                        }
                     }
                 }
                 // A fresh start of the agent in the tab: the "exited" verdict
@@ -738,6 +771,8 @@ final class AgentSessionEngine {
     private var refusedLaunches: [UUID: RefusedLaunch] = [:]
     /// What the user said to an exited agent that couldn't be restarted.
     private var refusedMessages: [UUID: String] = [:]
+    /// A message with files for a machine that didn't come up.
+    private var undelivered: [UUID: (text: String?, attachments: [DroppedFile])] = [:]
 
     /// Why one more agent shouldn't start on `s`'s workspace, in the user's
     /// words; nil if it fits. Only a VM whose guest reported recently can say

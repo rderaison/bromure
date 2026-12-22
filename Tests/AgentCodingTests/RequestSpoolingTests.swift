@@ -70,6 +70,77 @@ struct RequestSpoolingTests {
         return out
     }
 
+    // MARK: - Hostile lengths
+
+    /// The guest picks these numbers. Int.max + the header's length trapped,
+    /// and took the whole app down; a negative one sliced out of bounds.
+    @Test("A Content-Length no body has is refused, not computed with", arguments: [
+        "9223372036854775807", "-1", "-9223372036854775808", "99999999999999999999", "0x10", "+5", "12abc", "1 2", "",
+        "5\r\nContent-Length: 6",
+    ])
+    func absurdContentLength(_ value: String) {
+        for strict in [false, true] {
+            let req = Data("POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: \(value)\r\n\r\nhello".utf8)
+            #expect(throws: (any Error).self) {
+                _ = try readRequestSpooling(via: ScriptedStream([req]), inlineCap: 1024, strict: strict)
+            }
+        }
+    }
+
+    @Test("Repeated equal Content-Length, and a zero one, are ordinary")
+    func ordinaryContentLength() throws {
+        let twice = Data("POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello".utf8)
+        #expect(try bodyOf(readRequestSpooling(via: ScriptedStream([twice]), inlineCap: 1024)) == Data("hello".utf8))
+        let none = Data("POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n".utf8)
+        #expect(try bodyOf(readRequestSpooling(via: ScriptedStream([none]), inlineCap: 1024)).isEmpty)
+    }
+
+    @Test("A chunk-size line or trailers without end are refused")
+    func endlessChunkMetadata() {
+        let head = Data("POST /x HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n".utf8)
+        let junk = Array(repeating: Data(repeating: UInt8(ascii: "a"), count: 64 * 1024), count: 40)
+        #expect(throws: (any Error).self) {
+            _ = try readRequestSpooling(via: ScriptedStream([head, Data("5;".utf8)] + junk), inlineCap: 1024)
+        }
+        let trailer = Data(("X-A: " + String(repeating: "b", count: 1000) + "\r\n").utf8)
+        #expect(throws: (any Error).self) {
+            _ = try readRequestSpooling(via: ScriptedStream([head, Data("0\r\n".utf8)] + Array(repeating: trailer, count: 400)),
+                                        inlineCap: 1024)
+        }
+    }
+
+    @Test("A read that fails mid-body leaves no spool file behind")
+    func failedReadLeavesNoFile() {
+        final class Failing: MitmServerStream, @unchecked Sendable {
+            var parts: [Data]
+            init(_ p: [Data]) { parts = p }
+            func handshake() throws {}
+            func write(_ data: Data) throws {}
+            func read(maxBytes: Int) throws -> Data {
+                guard !parts.isEmpty else { throw MitmError.tlsReadFailed(-1) }
+                return parts.removeFirst()
+            }
+        }
+        func spools() -> Set<String> {
+            Set(((try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? [])
+                .filter { $0.hasPrefix("bromure-upload-") })
+        }
+        // Another test may be spooling at the same time: only a file that
+        // stays is a leak.
+        let before = spools()
+        let big = Data(repeating: 7, count: 4096)
+        for head in ["Content-Length: 100000", "Transfer-Encoding: chunked"] {
+            let body = head.hasPrefix("T") ? Data("1000\r\n".utf8) + big + Data("\r\n".utf8) : big
+            let req = Data("PUT /x HTTP/1.1\r\nHost: h\r\n\(head)\r\n\r\n".utf8)
+            #expect(throws: (any Error).self) {
+                _ = try readRequestSpooling(via: Failing([req, body]), inlineCap: 1024)
+            }
+        }
+        var left = spools().subtracting(before)
+        for _ in 0..<50 where !left.isEmpty { usleep(100_000); left.formIntersection(spools()) }
+        #expect(left.isEmpty)
+    }
+
     // MARK: - Content-Length
 
     @Test("Small Content-Length body stays inline, byte-exact")
@@ -173,12 +244,6 @@ struct RequestSpoolingTests {
                              strict: strict)
             #expect(try bodyOf(r) == Data("hello".utf8))
         }
-    }
-
-    @Test("Lenient: an invalid Content-Length means no body, and nothing past the header leaks in")
-    func lenientInvalidContentLength() throws {
-        let r = try read("POST /a HTTP/1.1\r\nhost: h\r\ncontent-length: 12abc\r\n\r\nsmuggled-bytes")
-        #expect(try bodyOf(r).isEmpty)
     }
 
     @Test("Chunk data not followed by CRLF is malformed in either mode")

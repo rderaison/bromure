@@ -66,6 +66,43 @@ public struct TokenMap: Sendable {
         /// (`openshell:resolve:env:VAR`) stays the same whatever the secret.
         public let resolvedFrom: String?
 
+        /// When the real value may go out on a plain-HTTP request, where
+        /// anyone on the path can read it: only to an endpoint configured as
+        /// http, never because the guest dropped the `s`.
+        public enum Cleartext: Sendable, Equatable {
+            /// The scope names one: `http://host[:port]`, or `host:port` on a
+            /// port that isn't a usual TLS one.
+            case byScope
+            /// The configured endpoint is `http://…` on this port.
+            case port(Int)
+            case never
+
+            /// For a credential whose endpoint is known by its URL.
+            public static func of(url: String?) -> Cleartext {
+                guard let u = url.flatMap({ URL(string: $0) }), u.scheme?.lowercased() == "http" else { return .never }
+                return .port(u.port ?? 80)
+            }
+        }
+        public let cleartext: Cleartext
+
+        /// Whether a plain-HTTP request to `port` of a host in scope may carry
+        /// the real value. A bare host, or no scope at all, says nothing about
+        /// http: it doesn't.
+        func allowsCleartext(port: Int?) -> Bool {
+            switch cleartext {
+            case .never: return false
+            case .port(let p): return p == port
+            case .byScope:
+                guard let host, !host.isEmpty else { return false }
+                let scheme = host.lowercased()
+                if scheme.hasPrefix("https://") { return false }
+                let scoped = TokenSwapper.splitScope(host).port
+                if scheme.hasPrefix("http://") { return (scoped ?? 80) == port }
+                guard let scoped, ![443, 6443, 8443].contains(scoped) else { return false }
+                return scoped == port
+            }
+        }
+
         public init(fake: String, real: String, host: String? = nil,
                     header: Header = .authorization,
                     body: Bool = false,
@@ -73,8 +110,10 @@ public struct TokenMap: Sendable {
                     consentCredentialID: String? = nil,
                     consentDisplayName: String? = nil,
                     paths: [String] = [],
-                    resolvedFrom: String? = nil) {
+                    resolvedFrom: String? = nil,
+                    cleartext: Cleartext = .byScope) {
             self.resolvedFrom = resolvedFrom
+            self.cleartext = cleartext
             self.paths = paths
             self.fake = fake
             self.real = real
@@ -91,7 +130,8 @@ public struct TokenMap: Sendable {
         public func withReal(_ real: String, resolvedFrom: String? = nil) -> Entry {
             Entry(fake: fake, real: real, host: host, header: header, body: body,
                   acceptSiblings: acceptSiblings, consentCredentialID: consentCredentialID,
-                  consentDisplayName: consentDisplayName, paths: paths, resolvedFrom: resolvedFrom)
+                  consentDisplayName: consentDisplayName, paths: paths, resolvedFrom: resolvedFrom,
+                  cleartext: cleartext)
         }
 
         /// A real value a refresher fills in later: an exec plugin's
@@ -304,8 +344,11 @@ public final class TokenSwapper: @unchecked Sendable {
     /// the connection until the user (or a live grant) decides.
     static let openShellPlaceholderPrefix = "openshell:resolve:env:"
 
+    /// `cleartext`: the request goes upstream over plain HTTP, so only an
+    /// entry configured for that http endpoint is swapped (`allowsCleartext`);
+    /// the others' fakes stay, counted in `withheld`.
     public func swap(rawRequest: Data, host: String, port: Int? = nil, profileID: UUID,
-                     placeholderBody: Bool = false) async -> SwapResult {
+                     placeholderBody: Bool = false, cleartext: Bool = false) async -> SwapResult {
         // Read the map through a non-async helper so NSLock never sits
         // across an `await` (Swift 6 forbids it).
         let map = snapshotMap(for: profileID)
@@ -329,6 +372,7 @@ public final class TokenSwapper: @unchecked Sendable {
         var swaps: [SwapRecord] = []
         var newBody = bodyBytes
         var bodyDirty = false
+        var withheld = 0
         // The user may have authorized this host as an extra destination via
         // the compromise alert's "Allow" — if so, a scoped entry's fake is
         // swapped here too, so the real credential reaches the approved host.
@@ -365,6 +409,7 @@ public final class TokenSwapper: @unchecked Sendable {
                 ? (newBody.range(of: fakeData) != nil)
                 : false
             guard inHeader || inBasic || inBody else { continue }
+            if cleartext, !entry.allowsCleartext(port: port) { withheld += 1; continue }
 
             // Gate on consent if the entry is flagged. An entry is flagged
             // (consentCredentialID set) exactly when the user opted into
@@ -423,7 +468,7 @@ public final class TokenSwapper: @unchecked Sendable {
 
         // No-op if no swap actually fired — return the original buffer.
         if swaps.isEmpty {
-            return SwapResult(modified: rawRequest, swaps: [])
+            return SwapResult(modified: rawRequest, swaps: [], withheld: withheld)
         }
 
         // Body-mutated requests need Content-Length patched if the
@@ -433,14 +478,15 @@ public final class TokenSwapper: @unchecked Sendable {
         // body changed. A header-only swap (one inside Basic credentials
         // included) may change the header's length, never the body's.
         if bodyDirty {
-            headerStr = Self.replaceContentLength(headerStr, newLength: newBody.count)
+            // `newBody` still starts with the blank line.
+            headerStr = Self.replaceContentLength(headerStr, newLength: newBody.count - 4)
         }
         headerBytes = headerStr.data(using: .isoLatin1) ?? Data(headerStr.utf8)
         var out = Data()
         out.reserveCapacity(headerBytes.count + newBody.count)
         out.append(headerBytes)
         out.append(newBody)
-        return SwapResult(modified: out, swaps: swaps)
+        return SwapResult(modified: out, swaps: swaps, withheld: withheld)
     }
 
     /// The `Authorization` / `Proxy-Authorization` header lines carrying
@@ -752,7 +798,12 @@ public final class TokenSwapper: @unchecked Sendable {
     /// → (scope, nil). A bracketed IPv6 authority (`[2001:db8::1]:6443`, what
     /// `KubeconfigEntry.tokenScope` writes) → its literal, unbracketed, and
     /// its port; a bracketed literal alone → (literal, nil).
-    static func splitScope(_ scope: String) -> (host: String, port: Int?) {
+    /// A scope written as a URL (`http://gitea.lan:3000`) is its authority.
+    static func splitScope(_ rawScope: String) -> (host: String, port: Int?) {
+        var scope = rawScope
+        for scheme in ["http://", "https://"] where scope.lowercased().hasPrefix(scheme) {
+            scope = String(scope.dropFirst(scheme.count).prefix { $0 != "/" })
+        }
         if scope.hasPrefix("["), let close = scope.firstIndex(of: "]") {
             let literal = String(scope[scope.index(after: scope.startIndex)..<close])
             let rest = scope[scope.index(after: close)...]
@@ -791,6 +842,8 @@ public final class TokenSwapper: @unchecked Sendable {
 public struct SwapResult: Sendable {
     public var modified: Data
     public let swaps: [SwapRecord]
+    /// Credentials left as fakes because the request is plain HTTP.
+    public var withheld = 0
 }
 
 public struct SwapRecord: Sendable {

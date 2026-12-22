@@ -97,7 +97,7 @@ struct OmpProvidersTests {
     @Test("an extra provider's key with no host to swap on never reaches the VM as itself")
     @MainActor
     func extraKeyWithoutHostStaysOut() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemp
             .appendingPathComponent("omp-extra-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

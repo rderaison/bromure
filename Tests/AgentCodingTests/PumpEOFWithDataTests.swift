@@ -20,7 +20,7 @@ struct PumpEOFWithDataTests {
         #expect(body.contains("while !pumpPaused, !draining {"))
         #expect(body.contains("finishAfterDrain(channel: channel, pid: pid, master: fd)"))
         // No handler reads a single chunk on its own any more.
-        #expect(src.components(separatedBy: "pumpReadable(").count - 1 == 4)   // the helper + 3 sources
+        #expect(src.components(separatedBy: "pumpReadable(").count - 1 == 2)   // the helper + attach's source
         #expect(!src.contains("let n = LibC.read(masterFD, &buf, buf.count)"))
         #expect(!src.contains("let n = LibC.read(sockFD, &buf, buf.count)"))
     }

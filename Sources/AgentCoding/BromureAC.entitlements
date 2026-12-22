@@ -21,7 +21,7 @@
     <!-- vmnet framework for host-side network filtering -->
     <key>com.apple.developer.networking.vmnet</key>
     <true/>
-    <!-- Local inference (vLLM.md §3.1): the on-demand vllm-mlx venv lives in
+    <!-- Local inference (docs/local-models.md §3.1): the on-demand vllm-mlx venv lives in
          Application Support, outside the app signature. Allow the hardened
          host process to dlopen its unsigned dylibs, and allow MLX's Metal
          JIT to map executable memory. -->

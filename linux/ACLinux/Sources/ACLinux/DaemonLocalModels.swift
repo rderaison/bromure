@@ -208,8 +208,9 @@ extension Daemon {
 
     /// `/state`'s `localModels`: the server's memory (the client's fit gate)
     /// and its installed built-in models — none here.
-    // partial: no built-in engine on Linux, so no models
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onLocalModels h=102d14ae0a7eef91 @7057d502
+    // partial: no built-in engine on Linux, so no models and no downloads
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onLocalModels h=ca1368902bce20a1 @7bba07fcc
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onModelDownloads h=1c4f077ef969bbac @7bba07fcc
     static func localModels() -> JSONValue {
         let gb = Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded())
         return ["unifiedMemGB": .number(Double(gb)), "models": .object([:])]

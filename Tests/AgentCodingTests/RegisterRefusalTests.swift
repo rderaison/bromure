@@ -47,7 +47,7 @@ struct RegisterRefusalTests {
 
     @Test("POST /subscriptions/register: a refusal is a 409 carrying the host's reason; a start is a 202 with the run id")
     func route() async throws {
-        let path = NSTemporaryDirectory() + "rr-\(UUID().uuidString.prefix(6)).sock"
+        let path = testTemp.path + "/rr-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: path)
         let proxyDown = "The Bromure proxy isn't running, so the sign-in can't be captured."
         server.onBeginRegistration = { provider, _ in
@@ -70,7 +70,7 @@ struct RegisterRefusalTests {
 
     @Test("the host hands back the synchronous refusal; the client shows the reply's reason")
     func wiring() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let begin = try #require(ac.range(of: "server.onBeginRegistration = { [weak self] provider, profileID in"))
         let body = ac[begin.upperBound...].prefix(2200)
         #expect(body.contains("if case .finished(false, let message) = event { refused = message }"))

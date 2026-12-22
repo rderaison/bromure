@@ -219,7 +219,7 @@ public final class CDPWheelInjector {
         guard wsFD >= 0, let data = try? JSONSerialization.data(withJSONObject: msg) else { return id }
         if unanswered == 0 { unansweredSince = DispatchTime.now().uptimeNanoseconds }
         unanswered += 1
-        if !Self.writeAll(fd: wsFD, Self.frame(text: data)) {
+        if !Self.writeAll(fd: wsFD, WebSocketFrame(payload: data).masked()) {
             wLog("[CDPWheel] write failed")
             socketLost()
         }
@@ -335,7 +335,16 @@ public final class CDPWheelInjector {
             var chunk = [UInt8](repeating: 0, count: 65536)
             while true {
                 // Parse every complete frame in the buffer.
-                while let (frame, consumed) = Self.parseFrame(buf) {
+                while true {
+                    let next: (frame: WebSocketFrame, consumed: Int)?
+                    do { next = try WebSocketFrame.parse(buf) } catch {
+                        self?.io.async { [weak self] in
+                            guard let self, self.readerGeneration == generation else { return }
+                            self.socketLost()
+                        }
+                        return
+                    }
+                    guard let (frame, consumed) = next else { break }
                     buf.removeSubrange(0..<consumed)
                     switch frame.opcode {
                     case 0x1, 0x2:
@@ -346,7 +355,7 @@ public final class CDPWheelInjector {
                             }
                         }
                     case 0x9: // ping → pong
-                        _ = Self.writeAll(fd: fd, Self.frame(payload: frame.payload, opcode: 0xA))
+                        _ = Self.writeAll(fd: fd, WebSocketFrame(opcode: 0xA, payload: frame.payload).masked())
                     case 0x8:
                         self?.io.async { [weak self] in
                             guard let self, self.readerGeneration == generation else { return }
@@ -372,71 +381,6 @@ public final class CDPWheelInjector {
         thread.name = "io.bromure.cdp-wheel.reader"
         thread.qualityOfService = .userInteractive
         thread.start()
-    }
-
-    // MARK: - WebSocket framing
-
-    private struct Frame { let opcode: UInt8; let payload: Data }
-
-    /// Client → server frames must be masked.
-    nonisolated static func frame(text: Data) -> Data { frame(payload: text, opcode: 0x1) }
-
-    nonisolated static func frame(payload: Data, opcode: UInt8) -> Data {
-        var out = Data()
-        out.append(0x80 | opcode)
-        let len = payload.count
-        if len < 126 {
-            out.append(0x80 | UInt8(len))
-        } else if len <= 0xFFFF {
-            out.append(0x80 | 126)
-            out.append(UInt8(len >> 8)); out.append(UInt8(len & 0xFF))
-        } else {
-            out.append(0x80 | 127)
-            for shift in stride(from: 56, through: 0, by: -8) { out.append(UInt8((len >> shift) & 0xFF)) }
-        }
-        var mask = [UInt8](repeating: 0, count: 4)
-        for i in 0..<4 { mask[i] = UInt8.random(in: 0...255) }
-        out.append(contentsOf: mask)
-        var masked = [UInt8](repeating: 0, count: len)
-        // Typed: the untyped closure is ambiguous between Data's two
-        // `withUnsafeBytes` overloads on some toolchains (CI's).
-        payload.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
-            for i in 0..<len { masked[i] = src[i] ^ mask[i & 3] }
-        }
-        out.append(contentsOf: masked)
-        return out
-    }
-
-    /// One complete server frame from the front of `buf`, or nil if more
-    /// bytes are needed. Returns (frame, bytesConsumed).
-    nonisolated private static func parseFrame(_ buf: Data) -> (Frame, Int)? {
-        guard buf.count >= 2 else { return nil }
-        let b0 = buf[buf.startIndex], b1 = buf[buf.startIndex + 1]
-        let opcode = b0 & 0x0F
-        let masked = (b1 & 0x80) != 0
-        var len = Int(b1 & 0x7F)
-        var off = 2
-        if len == 126 {
-            guard buf.count >= 4 else { return nil }
-            len = Int(buf[buf.startIndex + 2]) << 8 | Int(buf[buf.startIndex + 3]); off = 4
-        } else if len == 127 {
-            guard buf.count >= 10 else { return nil }
-            len = 0
-            for i in 2..<10 { len = len << 8 | Int(buf[buf.startIndex + i]) }
-            off = 10
-        }
-        var mask: [UInt8] = []
-        if masked {
-            guard buf.count >= off + 4 else { return nil }
-            mask = (0..<4).map { buf[buf.startIndex + off + $0] }
-            off += 4
-        }
-        guard buf.count >= off + len else { return nil }
-        var payload = Data(buf[(buf.startIndex + off)..<(buf.startIndex + off + len)])
-        if masked {
-            for i in 0..<len { payload[payload.startIndex + i] ^= mask[i & 3] }
-        }
-        return (Frame(opcode: opcode, payload: payload), off + len)
     }
 
     // MARK: - Socket helpers

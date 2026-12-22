@@ -251,7 +251,7 @@ struct SecurityTimelineMirrorTests {
 @Suite("Security Timeline persistence")
 struct SecurityTimelinePersistenceTests {
     private func tempDir() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("sectl-\(UUID().uuidString)")
+        testTemp.appendingPathComponent("sectl-\(UUID().uuidString)")
     }
 
     private func settle() async {

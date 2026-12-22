@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -122,10 +123,14 @@ func (s *Server) acceptLoop() {
 	for {
 		c, err := s.l.Accept()
 		if err != nil {
-			if !strings.Contains(err.Error(), "closed") {
-				logx.Printf("control: accept failed: %v", err)
+			if errors.Is(err, net.ErrClosed) {
+				return
 			}
-			return
+			// Out of descriptors for a moment, or a caller gone already:
+			// the next ones still want an answer.
+			logx.Printf("control: accept failed: %v", err)
+			time.Sleep(100 * time.Millisecond)
+			continue
 		}
 		s.wg.Add(1)
 		go func() {
@@ -143,8 +148,7 @@ func (s *Server) Close() error {
 	return nil
 }
 
-// ServeConn answers one request on an existing connection (the SSH
-// `control` bridge can hand one straight in).
+// ServeConn answers one request on an existing connection.
 func (s *Server) ServeConn(c net.Conn) { s.handle(c) }
 
 func (s *Server) handle(c net.Conn) {
@@ -236,6 +240,8 @@ func statusText(s int) string {
 	switch s {
 	case 200:
 		return "OK"
+	case 202:
+		return "Accepted"
 	case 400:
 		return "Bad Request"
 	case 404:

@@ -19,7 +19,7 @@ struct CodexUpdateWrapperTests {
         let indent = lines[start].prefix(while: { $0 == " " })
         let end = try #require(lines[start...].firstIndex { $0 == indent + "}" })
         let fn = lines[start...end].joined(separator: "\n")
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wrap-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("wrap-\(UUID().uuidString)")
         let bin = dir.appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -84,7 +84,7 @@ struct CodexUpdateWrapperTests {
         let end = try #require(lines[start...].firstIndex { $0 == indent + "}" })
         let fn = lines[start...end].joined(separator: "\n")
 
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codexwrap-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("codexwrap-\(UUID().uuidString)")
         let bin = dir.appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

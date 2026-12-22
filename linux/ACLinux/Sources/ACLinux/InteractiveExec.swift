@@ -16,7 +16,7 @@ nonisolated(unsafe) var gWinchPipe: Int32 = -1
 // @port-skip linux-only: the namespace; run carries the @port line
 public enum InteractiveExec {
     // partial: no view/window, guiConsent or sizePassive (no host terminal views on Linux); a stream that ends without an exit frame is an error (exit 1) rather than a silent 0
-    // @port InteractiveExec.static run(client: ControlClient, vm: String, command: String, view: String?, window: Int?, guiConsent: Bool, sizePassive: Bool, overlayTrigger: UInt8?, onOverlay: (()->[UInt8])?) h=6790f758280009a8 @419a8ef59
+    // @port InteractiveExec.static run(client: ControlClient, vm: String, command: String, view: String?, window: Int?, guiConsent: Bool, sizePassive: Bool, overlayTrigger: UInt8?, onOverlay: (()->[UInt8])?) h=9da9d15e5f9a533d @479d8ab2a
     /// `overlayTrigger`: a lone byte (the remote menu's Ctrl-]) caught here,
     /// never framed to the guest, that calls `onOverlay`; its non-empty
     /// return is written to the guest (Ctrl-b d to detach), an empty one
@@ -135,13 +135,20 @@ public enum InteractiveExec {
 /// Short-write-safe write of raw bytes to a blocking fd.
 // @port-skip linux-only: helper
 public enum ControlClientIO {
-    // @port-skip linux-only: blocking write helper for stdout
+    /// The whole of `bytes`: a resize's signal cuts a write to a busy
+    /// terminal short, and a non-blocking one takes what fits (macOS
+    /// 479d8ab2a: output was lost).
+    // @port InteractiveExec.static writeAll(_: Int32, _: [UInt8]) h=6e64637a8b7daf40 @479d8ab2a
     public static func writeAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
         var off = 0
         while off < bytes.count {
             let n = bytes.withUnsafeBytes { write(fd, $0.baseAddress! + off, bytes.count - off) }
-            if n < 0 { if errno == EINTR { continue }; return false }
-            off += n
+            if n > 0 { off += n; continue }
+            guard n < 0, errno == EINTR || errno == EAGAIN else { return false }
+            if errno == EAGAIN {
+                var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&p, 1, 1000)
+            }
         }
         return true
     }

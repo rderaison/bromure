@@ -19,7 +19,7 @@ import Testing
 @MainActor
 struct RestoreSessionBindingTests {
     private func tempStore() -> AgentSessionStore {
-        AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
     }
 
@@ -216,7 +216,7 @@ struct QuitConfirmationTextTests {
 @Suite("Subscription refresh keeps the registration date")
 struct SubscriptionRegisteredAtTests {
     private static func tempURL(_ tag: String) -> URL {
-        FileManager.default.temporaryDirectory
+        testTemp
             .appendingPathComponent("\(tag)-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("s.enc")
     }

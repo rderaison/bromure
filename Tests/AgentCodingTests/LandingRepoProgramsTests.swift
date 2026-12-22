@@ -13,7 +13,7 @@ struct LandingRepoProgramsTests {
     @Test("a hostile repository's programs never run on the push or the verify",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/git")))
     func hostileRepoConfig() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("land-pwn-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("land-pwn-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         func sh(_ c: String) -> String {

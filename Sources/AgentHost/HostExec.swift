@@ -98,7 +98,10 @@ enum HostExec {
                 return ["data": data.base64EncodedString(), "size": Int(size),
                         "eof": offset + UInt64(data.count) >= size, "exit_code": 0]
             case "write":
-                let data = Data(base64Encoded: spec["data"] as? String ?? "") ?? Data()
+                // Before the file is opened: what can't be read must not empty it.
+                guard let data = Data(base64Encoded: spec["data"] as? String ?? "") else {
+                    return ["error": "the data isn't valid base64", "exit_code": 1]
+                }
                 if spec["staged"] as? Bool == true, spec["append"] as? Bool != true {
                     // An upload's staging file: owner-only while it fills
                     // (CWE-200); `rename` gives it its final mode. Never

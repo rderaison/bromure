@@ -21,9 +21,9 @@ struct RemoteAccessDuringInstallTests {
 
     @Test("an install keeps the server up, and starts it after only if it's down")
     func installsKeepItUp() throws {
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(!app.contains("SSH front door paused for base-image install"))
-        for sig in ["private func startInit(force: Bool = false,", "private func startPostinstall(_ steps: [PostinstallStep]) {"] {
+        for sig in ["func startInit(force: Bool = false,", "func startPostinstall(_ steps: [PostinstallStep]) {"] {
             let body = try Self.body(app, from: sig)
             #expect(!body.contains("stopRemoteAccess()"), "\(sig)")
             // A start restarts the server: never on a running one.
@@ -33,7 +33,7 @@ struct RemoteAccessDuringInstallTests {
 
     @Test("the server waits only for a first image, not for an install in flight")
     func gate() throws {
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let start = try Self.body(app, from: "@MainActor func startRemoteAccessIfNeeded() {", length: 900)
         #expect(start.contains("guard imageManager.hasBaseImage else {"))
         #expect(!start.contains("installTask == nil"))
@@ -46,7 +46,7 @@ struct RemoteAccessDuringInstallTests {
     func swapRefusesBoots() throws {
         let vm = try Self.src("Sources/AgentCoding/UbuntuSandboxVM.swift")
         #expect(vm.contains("public func prepare() throws {\n        guard imageManager.hasBaseImage else {"))
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swap-\(UUID().uuidString)", isDirectory: true)
+        let dir = testTemp.appendingPathComponent("swap-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let im = UbuntuImageManager(storageDir: dir, setupDir: dir)

@@ -9,7 +9,7 @@ import Testing
 @MainActor
 struct SessionActivityTimeTests {
     private func tempStore() -> AgentSessionStore {
-        AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
     }
     private func entry(_ id: UUID, tabs: [TabsModel.Tab]) -> SessionListModel.VMEntry {

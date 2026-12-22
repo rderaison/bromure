@@ -9,26 +9,6 @@ import (
 	"github.com/rderaison/bromure/sidecar/internal/panes"
 )
 
-func TestAgentTool(t *testing.T) {
-	cases := map[string]string{
-		`C:\Users\you\.local\bin\claude.exe --settings x`:                                                                                  "claude",
-		`"C:\Program Files\nodejs\node.exe" C:\Users\you\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js -c x`:                 "codex",
-		`C:\Users\you\AppData\Roaming\npm\node_modules\@openai\codex\vendor\x86_64-pc-windows-msvc\codex\codex-x86_64-pc-windows-msvc.exe`: "codex",
-		`/Users/you/.local/share/claude/versions/2.1.3 --resume x`:                                                                         "claude",
-		`node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js`:                                                                      "claude",
-		`bun /home/x/.bun/bin/omp`: "omp",
-		`kimi --yolo`:              "kimi",
-		`C:\Program Files\Git\usr\bin\bash.exe --login -i`: "",
-		`node server.js`: "",
-		`grep claude`:    "",
-	}
-	for in, want := range cases {
-		if got := AgentTool(in); got != want {
-			t.Errorf("AgentTool(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestTimeAndUUIDWire(t *testing.T) {
 	s := Session{ID: NewUUID(), ProfileID: NewUUID(), Tool: "claude", Title: "t", Cwd: "/home/ubuntu",
 		CreatedAt: Time{time.Date(2026, 10, 24, 12, 0, 0, 123456789, time.UTC)}}
@@ -56,15 +36,6 @@ func TestTitles(t *testing.T) {
 	long := strings.Repeat("x", 80)
 	if got := Title(long+"\nmore", "claude", "/x"); len([]rune(got)) != 58 || !strings.HasSuffix(got, "…") {
 		t.Error(got)
-	}
-}
-
-func TestMenuOpen(t *testing.T) {
-	if !MenuOpen("foo\n❯ 1. Yes\n  2. No\nEnter to confirm · Esc to cancel") {
-		t.Error("picker")
-	}
-	if MenuOpen("> hello world\n1. a list item") {
-		t.Error("plain text")
 	}
 }
 
@@ -181,5 +152,30 @@ func TestInputBoxEmpty(t *testing.T) {
 	multi := rule + "\n❯\u00a0\n  second line of a draft\n" + rule + "\n"
 	if known, empty := InputBoxEmpty(multi); !known || empty {
 		t.Fatalf("multi-line draft: known=%v empty=%v", known, empty)
+	}
+}
+
+// What the conversation says above a live input box is never a menu; a
+// dialog that took the box's place is.
+func TestMenuOpenIgnoresTheConversation(t *testing.T) {
+	rule := strings.Repeat("─", 40)
+	box := "\n" + rule + "\n❯\u00a0\n" + rule + "\n  ? for shortcuts\n"
+	for _, said := range []string{"❯ 1. fix the parser\n● Done.", "● Press Esc to cancel, or use ↑/↓."} {
+		if MenuOpen(said+box, "claude") {
+			t.Errorf("held on %q", said)
+		}
+		if !MenuOpen(said+box, "grok") {
+			t.Errorf("grok's dialogs may sit above its box: %q", said)
+		}
+	}
+	dialog := "❯ hello\n" + rule + "\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+	if !MenuOpen(dialog, "claude") {
+		t.Error("missed an approval dialog")
+	}
+	if MenuOpen("• Enter to confirm\n\n› Ask Codex to do anything\n\n  gpt-5 · 90% left", "codex") {
+		t.Error("held on Codex's own answer")
+	}
+	if !MenuOpen("› run it\n\n  Would you like to run it?\n› 1. Yes\n  2. No\n  Press enter to confirm or esc to cancel", "codex") {
+		t.Error("missed Codex's approval")
 	}
 }

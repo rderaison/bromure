@@ -9,7 +9,7 @@ import Security
 // browser, phase 2). Boots/claims an Alpine+Chromium VM via SandboxEngine's
 // VMPool + EphemeralDisk (CoW), mounts its framebuffer into the pane, and
 // tears it all down on close. One instance per workspace (keyed by
-// Profile.id), always ephemeral. See BROWSER_PANE_PLAN.md.
+// Profile.id), always ephemeral. See docs/plans/browser-pane.md.
 //
 // Native-chrome mode (phase 3a): Chromium's own tab strip/omnibox are cropped
 // out of the framebuffer and the host BrowserPane chrome is the browser's

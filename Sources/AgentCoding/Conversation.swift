@@ -42,7 +42,7 @@ struct Conversation {
         case text(String)
         /// `id`: the provider's tool-call id (Anthropic `tool_use.id`, OpenAI
         /// `call_id`): what ties the call to its result, and to the
-        /// processes and network flows it caused (NETWORK_LINEAGE.md).
+        /// processes and network flows it caused (docs/network-lineage.md).
         case toolUse(name: String, input: String, id: String? = nil)
         /// The model's reasoning (Anthropic `thinking`, OpenAI reasoning
         /// summaries), when the provider sends it.

@@ -8,7 +8,7 @@ import Testing
 @Suite("Checkpoint guardrails", .serialized)
 struct CheckpointGuardrailTests {
     private func tempRoot() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("guard-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("guard-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }
@@ -262,7 +262,7 @@ struct CheckpointGuardrailTests {
     @Test("launch settles the backlog; a session start takes its checkpoints as automatic")
     func wiring() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("store.settleCheckpointBacklog(profiles)"))
         #expect(ac.contains("self.store.takeSessionStartCheckpoints(for: profile)"))
         let store = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/Profile.swift"), encoding: .utf8)

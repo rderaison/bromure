@@ -18,7 +18,7 @@ import {
   dateTime, relNamed, kindOf, kindTint, kindIcon, kindTitle, kindTagline, kindSteps, describeWhen, describeWhat, workspaceOf, accentOf, toolName,
   tzDiffers, zoneName, WEEKDAYS, isValidRepoSlug, uuid, isoNow,
 } from './model';
-import { BoardBackdrop, KanbanColumn, Card, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
+import { KanbanColumn, Card, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
 import { Markdown } from './Markdown';
 import { openRunWindow } from './RunWindow';
 import { openAutomationEditor, confirmDeleteAutomation } from './AutomationEditor';
@@ -93,9 +93,9 @@ export function AutomationHubView({ host, initialTab, initialSecTab, initialQuer
   const choose = (k: Kind) => { setChooser(false); if (k === 'scheduled') actions.newAutomation('schedule'); else if (k === 'event') actions.newAutomation('githubPullRequest'); else newWatch(); };
 
   return (
-    <BoardBackdrop tints={['var(--blue)', 'var(--purple)', 'var(--teal)']} className="bd-board">
+    <div className="bd-ground bd-board">
       <div className="bd-header-wrap bx-ah">
-        <div className="bd-glass bx-ah-glass">
+        <div className="bd-panel">
           <div className="bd-header bx-ah-header" data-drag>
             <span className="bd-hrow" style={{ gap: 8 }}>
               <AutomationGlyph size={16} />
@@ -154,7 +154,7 @@ export function AutomationHubView({ host, initialTab, initialSecTab, initialQuer
                                    setWatchEdit(null);
                                    if (watchEdit.isNew) { setTab('security'); setSecTab('repositories'); showFlash(scan ? `Now watching ${w.repo} — the first review is starting.` : `Now watching ${w.repo}.`); }
                                  }} />}
-    </BoardBackdrop>
+    </div>
   );
 }
 

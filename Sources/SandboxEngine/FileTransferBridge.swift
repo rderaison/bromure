@@ -1,55 +1,49 @@
+import CoreServices
 import Foundation
 import Virtualization
 
 private let ftDebug = ProcessInfo.processInfo.environment["BROMURE_DEBUG"] != nil
 
-/// Bidirectional file transfer between host (macOS) and guest (Linux VM) over vsock.
+/// Bidirectional file transfer between host (macOS) and guest (Linux VM) over
+/// vsock port 5100. See ``FileTransferWire`` for the protocol.
 ///
-/// Uses a single vsock port:
-/// - Port 5100: file transfer (bidirectional)
-///
-/// Binary protocol (length-prefixed frames):
-///
-///   Each frame: [type: u8] [reserved: 7 bytes] [length: u64be] [payload: length bytes]
-///
-///   Type 0x01 — FILE_META:  filename(UTF-8) + NUL + filesize(u64be)
-///   Type 0x02 — FILE_DATA:  raw binary chunk (follows a FILE_META)
-///   Type 0x03 — FILE_END:   empty payload (marks end of file)
-///   Type 0x04 — LIST_REQ:   empty payload (host → guest)
-///   Type 0x05 — LIST_RESP:  NUL-separated filenames (guest → host)
+/// Files can be gigabytes, so both directions run off the main thread and go
+/// through memory a chunk at a time.
 @MainActor
 public final class FileTransferBridge: NSObject, @unchecked Sendable {
     private static let transferPort: UInt32 = 5100
-
-    // Frame types
-    private static let typeMeta:     UInt8 = 0x01
-    private static let typeData:     UInt8 = 0x02
-    private static let typeEnd:      UInt8 = 0x03
-    private static let typeListReq:  UInt8 = 0x04
-    private static let typeListResp: UInt8 = 0x05
-
-    private static let headerSize = 16  // 1 byte type + 7 reserved + 8 bytes length (u64be)
-    private static let sendChunkSize = 1024 * 1024  // 1 MB raw chunks
-    private static let maxFramePayload = 16 * 1024 * 1024  // 16 MB max per frame
-    private static let maxFileSize = 10 * 1024 * 1024 * 1024  // 10 GB max per file
 
     private weak var socketDevice: VZVirtioSocketDevice?
     private var listenerDelegate: ListenerDelegate?
     private var connection: VZVirtioSocketConnection?
     private var readSource: DispatchSourceRead?
+    private let sendQueue = DispatchQueue(label: "io.bromure.file-transfer.send", qos: .userInitiated)
+    private let receiveQueue = DispatchQueue(label: "io.bromure.file-transfer.receive", qos: .userInitiated)
+    /// Where files from the guest are written until they are complete.
+    private let incomingDir = SessionScratch.current.url
+        .appendingPathComponent("incoming-\(UUID().uuidString)", isDirectory: true)
 
-    // Receive state machine
-    private var pendingData = Data()
-    private var rxFilename: String?
-    private var rxFileSize: Int = 0
-    private var rxData = Data()
+    /// The live bridge of each VM, for `whenSent`.
+    private static let live = NSMapTable<VZVirtioSocketDevice, FileTransferBridge>.weakToWeakObjects()
 
-    /// Called when a file is received from the guest.
-    /// Parameters: filename, file data.
-    public var onFileReceived: ((String, Data) -> Void)?
+    /// Marks a file from the guest as downloaded, as any browser does, so
+    /// Gatekeeper checks it when it's opened. Moving it keeps the mark.
+    public nonisolated static func quarantine(_ url: URL) {
+        var url = url
+        var values = URLResourceValues()
+        values.quarantineProperties = [
+            kLSQuarantineAgentNameKey as String: "Bromure",
+            kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String,
+        ]
+        try? url.setResourceValues(values)
+    }
 
-    /// Called when a file list response is received from the guest.
-    public var onFileListReceived: (([String]) -> Void)?
+    /// Called with a file received from the guest and its name: move it away,
+    /// or it is deleted on return.
+    public var onFileSaved: ((String, URL) -> Void)?
+
+    /// Called when a transfer that had progress won't complete.
+    public var onTransferFailed: ((String) -> Void)?
 
     /// Called when the connection state changes (guest connects/disconnects).
     public var onConnectionChanged: ((Bool) -> Void)?
@@ -62,25 +56,21 @@ public final class FileTransferBridge: NSObject, @unchecked Sendable {
         self.socketDevice = socketDevice
         super.init()
 
-        if ftDebug { print("[FileTransfer] init: setting up vsock listener on port \(Self.transferPort)") }
-
-        let delegate = ListenerDelegate(label: "ft") { [weak self] conn in
+        let delegate = ListenerDelegate { [weak self] conn in
             self?.handleConnection(conn)
         }
         let listener = VZVirtioSocketListener()
         listener.delegate = delegate
         self.listenerDelegate = delegate
         socketDevice.setSocketListener(listener, forPort: Self.transferPort)
-
-        if ftDebug { print("[FileTransfer] init: listener registered") }
+        Self.live.setObject(self, forKey: socketDevice)
     }
 
     public func stop() {
         if ftDebug { print("[FileTransfer] stop: tearing down") }
-        readSource?.cancel()
-        readSource = nil
         socketDevice?.removeSocketListener(forPort: Self.transferPort)
-        connection = nil
+        dropConnection()
+        receiveQueue.async { [incomingDir] in try? FileManager.default.removeItem(at: incomingDir) }
     }
 
     /// Whether the guest agent is connected.
@@ -94,247 +84,269 @@ public final class FileTransferBridge: NSObject, @unchecked Sendable {
             if ftDebug { print("[FileTransfer] sendFile: no connection") }
             return
         }
-        guard let fileData = try? Data(contentsOf: url) else {
-            if ftDebug { print("[FileTransfer] sendFile: could not read \(url.path)") }
-            return
+        // Holding `conn` keeps its descriptor open until the file has gone.
+        sendQueue.async {
+            let sent = FileTransferWire.send(url, to: conn.fileDescriptor)
+            if ftDebug { print("[FileTransfer] sendFile: \(url.lastPathComponent) \(sent ? "sent" : "failed")") }
         }
-
-        let fd = conn.fileDescriptor
-        let filename = url.lastPathComponent
-
-        // Send FILE_META
-        var metaPayload = Data(filename.utf8)
-        metaPayload.append(0) // NUL separator
-        var size = UInt64(fileData.count).bigEndian
-        metaPayload.append(Data(bytes: &size, count: 8))
-        writeFrame(fd: fd, type: Self.typeMeta, payload: metaPayload)
-
-        // Send FILE_DATA chunks
-        var offset = 0
-        while offset < fileData.count {
-            let end = min(offset + Self.sendChunkSize, fileData.count)
-            writeFrame(fd: fd, type: Self.typeData, payload: fileData[offset..<end])
-            offset = end
-        }
-
-        // Send FILE_END
-        writeFrame(fd: fd, type: Self.typeEnd, payload: Data())
-
-        if ftDebug { print("[FileTransfer] sendFile: sent \(filename) (\(fileData.count) bytes)") }
     }
 
-    /// Request a file listing from the guest.
-    public func requestFileList() {
-        guard let conn = connection else {
-            if ftDebug { print("[FileTransfer] requestFileList: no connection") }
-            return
-        }
-        writeFrame(fd: conn.fileDescriptor, type: Self.typeListReq, payload: Data())
-        if ftDebug { print("[FileTransfer] requestFileList: sent") }
+    /// Run `done` once the files given to a VM so far have gone out. The guest
+    /// waits only so long for a file it was told about.
+    public static func whenSent(to device: VZVirtioSocketDevice?, _ done: @escaping @MainActor () -> Void) {
+        guard let device, let bridge = live.object(forKey: device) else { return done() }
+        bridge.sendQueue.async { DispatchQueue.main.async { MainActor.assumeIsolated { done() } } }
     }
 
     // MARK: - Connection handling
 
+    /// Let go of the connection. Shutting it down first ends a send that is
+    /// waiting on a guest that stopped reading.
+    private func dropConnection() {
+        readSource?.cancel()
+        readSource = nil
+        if let connection { shutdown(connection.fileDescriptor, SHUT_RDWR) }
+        connection = nil
+    }
+
     private func handleConnection(_ conn: VZVirtioSocketConnection) {
         if ftDebug { print("[FileTransfer] guest connected (fd=\(conn.fileDescriptor))") }
 
-        // Tear down previous connection
-        readSource?.cancel()
+        dropConnection()
         connection = conn
-        pendingData = Data()
-        rxFilename = nil
-        rxFileSize = 0
-        rxData = Data()
         onConnectionChanged?(true)
 
         let fd = conn.fileDescriptor
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: receiveQueue)
+        let receiver = FileTransferReceiver(directory: incomingDir)
+        var buffer = [UInt8](repeating: 0, count: 1_048_576)
 
         source.setEventHandler { [weak self] in
-            var buf = [UInt8](repeating: 0, count: 1_048_576) // 1MB read buffer
-            let n = Darwin.read(fd, &buf, buf.count)
+            let n = Darwin.read(fd, &buffer, buffer.count)
             guard n > 0 else {
-                if ftDebug { print("[FileTransfer] connection closed") }
                 source.cancel()
                 return
             }
-            self?.pendingData.append(contentsOf: buf[0..<n])
-            self?.drainFrames()
+            let (events, valid) = receiver.take(buffer[0..<n])
+            if !events.isEmpty {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.deliver(events) } }
+            }
+            if !valid {
+                print("[FileTransfer] dropping connection: oversized frame")
+                source.cancel()
+            }
         }
-
         source.setCancelHandler { [weak self] in
-            if ftDebug { print("[FileTransfer] dispatch source cancelled") }
-            self?.readSource = nil
-            self?.connection = nil
-            self?.onConnectionChanged?(false)
+            _ = conn   // its descriptor is read until here
+            let events = receiver.abandon()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.deliver(events)
+                    // A reconnected agent may have replaced this connection already.
+                    guard self.readSource === source else { return }
+                    if ftDebug { print("[FileTransfer] guest disconnected") }
+                    self.dropConnection()
+                    self.onConnectionChanged?(false)
+                }
+            }
         }
-
-        source.resume()
         readSource = source
+        source.resume()
     }
 
-    /// Process complete frames from the receive buffer.
-    private func drainFrames() {
-        while pendingData.count >= Self.headerSize {
-            let s = pendingData.startIndex
-            let frameType = pendingData[s]
-            // Bytes 1..7 are reserved (skip them), 8..15 are length (u64be)
-            let payloadLen = readU64BE(pendingData, offset: s + 8)
-
-            // Reject oversized frames from a potentially compromised guest.
-            guard payloadLen <= Self.maxFramePayload else {
-                print("[FileTransfer] dropping connection: frame payload \(payloadLen) exceeds \(Self.maxFramePayload)")
-                readSource?.cancel()
-                return
-            }
-
-            let totalFrameSize = Self.headerSize + payloadLen
-            guard pendingData.count >= totalFrameSize else { break }
-
-            let payload = pendingData[(s + Self.headerSize) ..< (s + totalFrameSize)]
-            pendingData = Data(pendingData[(s + totalFrameSize)...])
-
-            handleFrame(type: frameType, payload: Data(payload))
-        }
-    }
-
-    private func handleFrame(type: UInt8, payload: Data) {
-        switch type {
-        case Self.typeMeta:
-            // Parse: filename(UTF-8) + NUL + filesize(u64be)
-            guard let nulIndex = payload.firstIndex(of: 0),
-                  payload.count >= nulIndex - payload.startIndex + 1 + 8 else {
-                if ftDebug { print("[FileTransfer] FILE_META: invalid payload") }
-                return
-            }
-            let nameData = payload[payload.startIndex..<nulIndex]
-            let rawFilename = String(data: nameData, encoding: .utf8) ?? "unknown"
-            let sizeOffset = nulIndex + 1
-            let fileSize = readU64BE(payload, offset: sizeOffset)
-
-            // Sanitize filename: strip path components to prevent directory traversal.
-            let filename = (rawFilename as NSString).lastPathComponent
-            if filename.isEmpty || filename == "." || filename == ".." || filename.contains("/") || filename.contains("\0") {
-                if ftDebug { print("[FileTransfer] FILE_META: rejected unsafe filename: \(rawFilename)") }
-                rxFilename = nil
-                return
-            }
-
-            if filename.hasSuffix(".crdownload") {
-                if ftDebug { print("[FileTransfer] ignoring temp file: \(filename)") }
-                rxFilename = nil
-                return
-            }
-
-            // Reject files that exceed the size limit.
-            guard fileSize <= Self.maxFileSize else {
-                if ftDebug { print("[FileTransfer] FILE_META: rejected \(filename) — size \(fileSize) exceeds limit") }
-                rxFilename = nil
-                return
-            }
-
-            rxFilename = filename
-            rxFileSize = fileSize
-            rxData = Data()
-            rxData.reserveCapacity(fileSize)
-            if ftDebug { print("[FileTransfer] FILE_META: \(filename) (\(fileSize) bytes)") }
-
-        case Self.typeData:
-            guard let filename = rxFilename else { return }
-            guard rxData.count + payload.count <= Self.maxFileSize else {
-                print("[FileTransfer] dropping transfer \(filename): cumulative size exceeds \(Self.maxFileSize)")
-                rxFilename = nil
-                rxData = Data()
-                return
-            }
-            rxData.append(payload)
-            if ftDebug && rxData.count % (5 * 1024 * 1024) < payload.count {
-                print("[FileTransfer] FILE_DATA: \(rxData.count)/\(rxFileSize) bytes")
-            }
-            onTransferProgress?(filename, rxData.count, rxFileSize)
-
-        case Self.typeEnd:
-            guard let filename = rxFilename else { return }
-            if ftDebug { print("[FileTransfer] FILE_END: \(filename) (\(rxData.count) bytes)") }
-            // Shorter than announced (the guest's file changed, or its agent
-            // stopped early): not a download to keep.
-            if rxData.count == rxFileSize {
-                onFileReceived?(filename, rxData)
-            } else {
-                print("[FileTransfer] dropping transfer \(filename): \(rxData.count) of \(rxFileSize) bytes")
-            }
-            rxFilename = nil
-            rxFileSize = 0
-            rxData = Data()
-
-        case Self.typeListResp:
-            let files = String(data: payload, encoding: .utf8)?
-                .split(separator: "\0")
-                .map(String.init) ?? []
-            if ftDebug { print("[FileTransfer] file list: \(files)") }
-            onFileListReceived?(files)
-
-        default:
-            if ftDebug { print("[FileTransfer] unknown frame type: 0x\(String(type, radix: 16))") }
-        }
-    }
-
-    // MARK: - Helpers
-
-    /// Read a big-endian UInt64 from Data at the given absolute index.
-    private func readU64BE(_ data: Data, offset: Data.Index) -> Int {
-        var val: UInt64 = 0
-        for i in 0..<8 {
-            val = val << 8 | UInt64(data[offset + i])
-        }
-        guard val <= UInt64(Int.max) else { return Int.max }
-        return Int(val)
-    }
-
-    // MARK: - Wire format
-
-    /// Write a single frame: [type: u8][reserved: 7][length: u64be][payload].
-    private func writeFrame(fd: Int32, type: UInt8, payload: some DataProtocol) {
-        let payloadCount = payload.count
-        var header = Data(count: Self.headerSize)  // zero-initialized (reserved bytes = 0)
-        header[0] = type
-        // Bytes 1..7 reserved (already zero)
-        header[8] = UInt8((payloadCount >> 56) & 0xFF)
-        header[9] = UInt8((payloadCount >> 48) & 0xFF)
-        header[10] = UInt8((payloadCount >> 40) & 0xFF)
-        header[11] = UInt8((payloadCount >> 32) & 0xFF)
-        header[12] = UInt8((payloadCount >> 24) & 0xFF)
-        header[13] = UInt8((payloadCount >> 16) & 0xFF)
-        header[14] = UInt8((payloadCount >> 8) & 0xFF)
-        header[15] = UInt8(payloadCount & 0xFF)
-
-        writeAll(fd: fd, data: header)
-        if payloadCount > 0 {
-            writeAll(fd: fd, data: Data(payload))
-        }
-    }
-
-    /// Write all bytes, retrying on partial writes.
-    private func writeAll(fd: Int32, data: Data) {
-        data.withUnsafeBytes { ptr in
-            var offset = 0
-            while offset < data.count {
-                let written = Darwin.write(fd, ptr.baseAddress! + offset, data.count - offset)
-                if written <= 0 { break }
-                offset += written
+    private func deliver(_ events: [FileTransferReceiver.Event]) {
+        for event in events {
+            switch event {
+            case .progress(let name, let received, let total):
+                onTransferProgress?(name, received, total)
+            case .failed(let name):
+                onTransferFailed?(name)
+            case .file(let name, let url):
+                Self.quarantine(url)
+                onFileSaved?(name, url)
+                try? FileManager.default.removeItem(at: url)
             }
         }
     }
 }
 
+// MARK: - Protocol
+
+/// The frames on the file transfer port:
+///
+///   Each frame: [type: u8] [reserved: 7 bytes] [length: u64be] [payload: length bytes]
+///
+///   Type 0x01 — FILE_META:  filename(UTF-8) + NUL + filesize(u64be)
+///   Type 0x02 — FILE_DATA:  raw binary chunk (follows a FILE_META)
+///   Type 0x03 — FILE_END:   empty payload (marks end of file)
+enum FileTransferWire {
+    enum FrameType: UInt8 { case meta = 0x01, data = 0x02, end = 0x03 }
+
+    static let headerSize = 16
+    static let maxFramePayload = 16 * 1024 * 1024
+    static let maxFileSize = 10 * 1024 * 1024 * 1024
+    private static let chunkSize = 1024 * 1024
+
+    static func frame(_ type: FrameType, _ payload: Data = Data()) -> Data {
+        var frame = Data([type.rawValue] + [UInt8](repeating: 0, count: 7))
+        withUnsafeBytes(of: UInt64(payload.count).bigEndian) { frame.append(contentsOf: $0) }
+        frame.append(payload)
+        return frame
+    }
+
+    /// Send a file, a chunk at a time. False when it couldn't be read, or the
+    /// guest went away.
+    static func send(_ url: URL, to fd: Int32) -> Bool {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(file.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
+
+        var meta = Data(url.lastPathComponent.utf8)
+        meta.append(0)
+        withUnsafeBytes(of: UInt64(info.st_size).bigEndian) { meta.append(contentsOf: $0) }
+        guard writeFully(frame(.meta, meta), to: fd) else { return false }
+
+        var complete = true
+        while true {
+            let ok: Bool? = autoreleasepool {
+                let chunk: Data
+                do { chunk = try file.read(upToCount: chunkSize) ?? Data() } catch {
+                    complete = false
+                    return nil
+                }
+                return chunk.isEmpty ? nil : writeFully(frame(.data, chunk), to: fd)
+            }
+            guard let ok else { break }
+            guard ok else { return false }
+        }
+        return writeFully(frame(.end), to: fd) && complete
+    }
+}
+
+/// Turns the guest's frames into files in a directory. Fed by one connection,
+/// on one queue.
+final class FileTransferReceiver {
+    enum Event: Equatable {
+        case progress(name: String, received: Int, total: Int)
+        case file(name: String, URL)
+        case failed(name: String)
+    }
+
+    private struct Incoming {
+        let name: String
+        let size: Int
+        let url: URL
+        let file: FileHandle
+        var received = 0
+    }
+
+    private let directory: URL
+    private var pending = Data()
+    private var incoming: Incoming?
+
+    init(directory: URL) { self.directory = directory }
+
+    /// Take in bytes from the guest. Not `valid` when it announced a frame no
+    /// agent sends: the stream can't be followed any further.
+    func take(_ bytes: ArraySlice<UInt8>) -> (events: [Event], valid: Bool) {
+        pending.append(contentsOf: bytes)
+        var events: [Event] = []
+        while pending.count >= FileTransferWire.headerSize {
+            let start = pending.startIndex
+            let length = Self.u64(pending[(start + 8)..<(start + 16)])
+            guard length <= UInt64(FileTransferWire.maxFramePayload) else { return (events, false) }
+            let end = start + FileTransferWire.headerSize + Int(length)
+            guard pending.count >= end - start else { break }
+            handle(pending[start], pending[(start + FileTransferWire.headerSize)..<end], &events)
+            pending = Data(pending[end...])
+        }
+        return (events, true)
+    }
+
+    /// The connection ended: give up on the file it was in the middle of.
+    func abandon() -> [Event] {
+        guard let name = incoming?.name else { return [] }
+        discard()
+        return [.failed(name: name)]
+    }
+
+    private func handle(_ type: UInt8, _ payload: Data, _ events: inout [Event]) {
+        switch FileTransferWire.FrameType(rawValue: type) {
+        case .meta:
+            events += abandon()
+            begin(payload)
+
+        case .data:
+            guard var file = incoming else { return }
+            do {
+                // More than was announced isn't the file that was announced.
+                guard file.received + payload.count <= file.size else { throw CocoaError(.fileReadCorruptFile) }
+                try file.file.write(contentsOf: payload)
+            } catch {
+                print("[FileTransfer] dropping \(file.name): \(error.localizedDescription)")
+                events += abandon()
+                return
+            }
+            file.received += payload.count
+            incoming = file
+            events.append(.progress(name: file.name, received: file.received, total: file.size))
+
+        case .end:
+            guard let file = incoming else { return }
+            // Shorter than announced (the guest's file changed, or its agent
+            // stopped early): not a download to keep.
+            guard file.received == file.size else {
+                print("[FileTransfer] dropping \(file.name): \(file.received) of \(file.size) bytes")
+                events += abandon()
+                return
+            }
+            incoming = nil
+            try? file.file.close()
+            events.append(.file(name: file.name, file.url))
+
+        case nil:
+            break
+        }
+    }
+
+    private func begin(_ payload: Data) {
+        guard let nul = payload.firstIndex(of: 0), payload.endIndex - nul - 1 >= 8 else { return }
+        // Only the last component: the name must not lead out of a directory.
+        let rawName = String(data: payload[..<nul], encoding: .utf8) ?? "unknown"
+        let name = (rawName as NSString).lastPathComponent
+        let size = Self.u64(payload[(nul + 1)..<(nul + 9)])
+        guard !["", ".", "..", "/"].contains(name), !name.hasSuffix(".crdownload"),
+              size <= UInt64(FileTransferWire.maxFileSize) else { return }
+
+        let url = directory.appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard FileManager.default.createFile(atPath: url.path, contents: nil),
+              let file = try? FileHandle(forWritingTo: url) else {
+            print("[FileTransfer] could not receive \(name): \(String(cString: strerror(errno)))")
+            return
+        }
+        incoming = Incoming(name: name, size: Int(size), url: url, file: file)
+    }
+
+    private func discard() {
+        guard let file = incoming else { return }
+        incoming = nil
+        try? file.file.close()
+        try? FileManager.default.removeItem(at: file.url)
+    }
+
+    private static func u64(_ bytes: Data) -> UInt64 { bytes.reduce(0) { $0 << 8 | UInt64($1) } }
+}
+
 // MARK: - VZVirtioSocketListenerDelegate
 
 private final class ListenerDelegate: NSObject, VZVirtioSocketListenerDelegate {
-    let label: String
-    let onConnection: (VZVirtioSocketConnection) -> Void
+    let onConnection: @MainActor (VZVirtioSocketConnection) -> Void
 
-    init(label: String, onConnection: @escaping (VZVirtioSocketConnection) -> Void) {
-        self.label = label
+    init(onConnection: @escaping @MainActor (VZVirtioSocketConnection) -> Void) {
         self.onConnection = onConnection
     }
 
@@ -343,8 +355,7 @@ private final class ListenerDelegate: NSObject, VZVirtioSocketListenerDelegate {
         shouldAcceptNewConnection connection: VZVirtioSocketConnection,
         from socketDevice: VZVirtioSocketDevice
     ) -> Bool {
-        if ftDebug { print("[FileTransfer] \(label) listener: accepting connection from port \(connection.sourcePort) -> \(connection.destinationPort)") }
-        onConnection(connection)
+        MainActor.assumeIsolated { onConnection(connection) }   // a VM's queue is main
         return true
     }
 }

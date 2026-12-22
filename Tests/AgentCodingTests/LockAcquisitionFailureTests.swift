@@ -13,7 +13,7 @@ import Testing
 @Suite("Cross-process locks: no lock, no read-modify-write")
 struct LockAcquisitionFailureTests {
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("lockfail-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("lockfail-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }
@@ -54,7 +54,7 @@ struct LockAcquisitionFailureTests {
         #expect(fw.contains("@MainActor func endStaleUntilStopRules(booting profile: inout Profile) throws {"))
         #expect(fw.contains("let keep: Set<String> = try NextBootGrants.locked(dir) {"))
         // ...and both boots stop there: a launch, and a reboot's fresh VM.
-        let app = try src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let launch = try #require(app.range(of: "do { try endStaleUntilStopRules(booting: &profile) } catch {\n            releaseLeaseIfIdle(profile.id)"))
         let touch = try #require(app.range(of: "let written = try store.touch(profile)"))
         #expect(launch.lowerBound < touch.lowerBound)

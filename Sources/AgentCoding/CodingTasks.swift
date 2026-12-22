@@ -1560,15 +1560,15 @@ final class CodingTaskStore {
 
     // MARK: Persistence
 
-    private struct FilePayload: Codable { var tasks: [CodingTask] }
+    private struct FilePayload: Encodable { var tasks: [CodingTask] }
+    private struct ReadPayload: Decodable { var tasks: StoreFile.Each<CodingTask> }
 
     private func load() {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: fileURL),
-              let payload = try? d.decode(FilePayload.self, from: data)
-        else { return }
-        tasks = payload.tasks.map(CodingTask.migrateLegacy)
+        guard let payload = StoreFile.read(ReadPayload.self, from: fileURL, decoder: d,
+                                           lost: \.tasks.lost) else { return }
+        tasks = payload.tasks.items.map(CodingTask.migrateLegacy)
     }
 
     private func save() {
@@ -2331,6 +2331,9 @@ struct PaneTarget: Equatable, Sendable, Codable {
     var expectDisplayAlt: String? = nil
     var expectWindowID: String? = nil
     var foreground: Foreground = .agent
+    /// Names one send: typing with an id the guest has already typed answers
+    /// how that went, and types nothing (`PaneTypeGuard.receiptPath`).
+    var sendID: String? = nil
 
     static func index(_ i: Int, foreground: Foreground = .agent) -> PaneTarget {
         PaneTarget(ref: .index(i), foreground: foreground)
@@ -2570,9 +2573,13 @@ enum PaneTypeGuard {
 
     /// Defines `_bm`: true while a menu, picker or approval dialog is up in
     /// "$_bt" — any agent's picker footer, or a highlighted numbered row
-    /// (`AgentPhrases.menuOpenRegex`), in the bottom of the screen.
+    /// (`AgentPhrases.menuOpenRegex`), in the bottom of the screen. What
+    /// sits above the live input box of the agent `_bg` found (`_ba`) is
+    /// the conversation, never a menu: a message starting "1." or an answer
+    /// quoting "Esc to cancel" held every later message while it showed.
     nonisolated static var menuFunction: String {
-        "_bm() { tmux capture-pane -p -t \"$_bt\" 2>/dev/null | tail -n 30 | tr '[:upper:]' '[:lower:]' "
+        "_bm() { tmux capture-pane -p -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows) | tr '[:upper:]' '[:lower:]' "
+            + "| awk -v ag=\"$_ba\" '\(AgentPhrases.dialogLinesAwk)' "
             + "| grep -qE '\(AgentPhrases.menuOpenRegex)'; }; "
     }
 
@@ -2587,6 +2594,9 @@ enum PaneTypeGuard {
     /// closes. A shell command line (a relaunch) has no such dialog.
     /// `typedMarker` is printed once it all went in. `staged`: the text was
     /// written to that file first (`stageCommands`); removed at the end.
+    ///
+    /// With the target's `sendID` it can be asked again when its answer was
+    /// lost: a receipt says the text went in, and how its Enter went.
     nonisolated static func typeCommand(target: PaneTarget, text: String, staged: String? = nil) -> String {
         let send = literalSend(target.foreground == .agent ? completionSafe(text) : text, staged: staged)
         let enter = "tmux send-keys -t \"$_bt\" Enter && echo \(typedMarker)"
@@ -2597,14 +2607,49 @@ enum PaneTypeGuard {
                 + "if _bg; then \(send) && sleep 1 && "
                 + "if _bg; then \(enter); fi; fi"
         case .agent:
-            cmd = prelude(target) + menuFunction + confirmFunctions
-                + "if _bg; then if _bm; then echo \(heldMarker); "
-                + "else _bpre=$(_bcap); \(send) && _bsettle && \(pasteUnstick) && "
-                + "if _bg; then if _bm; then echo \(heldMarker); else \(confirmedEnter); fi; fi; fi; fi"
+            var answered = "", open = "", failed = "", enter = confirmedEnter
+            if let receipt = receiptPath(target) {
+                answered = "elif [ -s \(receipt) ]; then cat \(receipt); "
+                open = "find /tmp/ -maxdepth 1 -name 'bromure-sent-*' -mmin +2880 -exec rm -f {} + 2>/dev/null; "
+                    + "(umask 077; echo \(unconfirmedMarker) > \(receipt)); "
+                failed = "; else rm -f \(receipt)"
+                enter = "_bv=$(\(confirmedEnter)); [ -z \"$_bv\" ] || echo \"$_bv\" > \(receipt); echo \"$_bv\""
+            }
+            cmd = prelude(target) + menuFunction + confirmFunctions + laneFunction
+                + "if _bg; then if ! _block; then echo \(heldMarker); \(answered)elif _bm; then echo \(heldMarker); "
+                + "else _bpre=$(_bcap); \(open)if \(send); then _bsettle && \(pasteUnstick) && "
+                + "if _bg; then if _bm; then echo \(heldMarker); else \(enter); fi; fi\(failed); fi; fi; fi"
         }
         if let staged, isStagePath(staged) { cmd += "; rm -f \(quote(staged))" }
         return cmd
     }
+
+    /// Where the guest notes how the send `sendID` went: that its text is
+    /// in the box from just before the paste (`unconfirmedMarker` -- an
+    /// Enter is all it may still need), then what its Enter came to. nil
+    /// without a usable id.
+    nonisolated static func receiptPath(_ t: PaneTarget) -> String? {
+        guard let id = t.sendID, !id.isEmpty, id.utf8.count <= 80,
+              id.utf8.allSatisfy({ ($0 | 0x20 >= 0x61 && $0 | 0x20 <= 0x7A) || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2D })
+        else { return nil }
+        return "/tmp/bromure-sent-\(id)"
+    }
+
+    /// `_block`: this pane's turn to be typed into, whoever types (a chat,
+    /// the board, a notice, another Mac): two pastes at once shared one box
+    /// and one Enter. False when it's still taken after 10 s. A lane left
+    /// by a command cut short is taken over after a minute.
+    nonisolated static var laneFunction: String {
+        "_block() { _bk=/tmp/bromure-lane-$(tmux display-message -p -t \"$_bt\" '#{pid}-#{window_id}' 2>/dev/null | tr -cd '0-9-'); _bi=0; "
+            + "while ! mkdir \"$_bk\" 2>/dev/null; do [ -d \"$_bk\" ] || return 0; "
+            + "[ -z \"$(find \"$_bk\" -maxdepth 0 -mmin +1 2>/dev/null)\" ] || rmdir \"$_bk\" 2>/dev/null; "
+            + "_bi=$((_bi+1)); [ $_bi -le 20 ] || return 1; sleep 0.5; done; trap 'rmdir \"$_bk\" 2>/dev/null' EXIT; }; "
+    }
+
+    /// How long the guest may take over a guarded type (s): its turn in the
+    /// pane's lane (10), a paste settling, twice for Hermes (14), and two
+    /// Enters watched (6).
+    nonisolated static let execTimeout = 45
 
     /// Hermes (prompt_toolkit) takes everything after a paste's start mark
     /// as pasted until it sees the end mark — Bromure's Enter too — and
@@ -2668,7 +2713,7 @@ enum PaneTypeGuard {
 
     /// The bottom of "$_bt"'s screen with its escapes, for `AgentInputBox`.
     nonisolated static func boxProbeCommand(_ t: PaneTarget) -> String {
-        resolve(t) + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | tail -n 30"
+        resolve(t) + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows)"
     }
 
     /// Enter (confirmed, `confirmedEnter`) for text already in the box —
@@ -2819,7 +2864,9 @@ enum PaneTypeGuard {
             if round > 0 || typed(in: current) { try? await Task.sleep(nanoseconds: pause) }
             guard let screen = await exec(boxProbeCommand(target)), !screen.isEmpty else { return current }
             guard boxHolds(screen) else {
-                return typed(in: current) ? current : droppedMarker
+                // A box this can't read says nothing of being empty.
+                if typed(in: current) || AgentInputBox.content(screen) == .unknown { return current }
+                return droppedMarker
             }
             if let text, !boxHoldsOwnText(screen, of: text) {
                 guard let paste = pasteStandIn(screen) else { return current }   // the user's text
@@ -2844,8 +2891,14 @@ enum PaneTypeGuard {
     /// is then confirmed by the input box (`confirmTaken`).
     nonisolated static func runType(target: PaneTarget, text: String,
                                     exec: (String) async -> String?) async -> String? {
-        guard let out = await typeOnce(target: target, text: text, exec: exec) else { return nil }
-        guard target.foreground == .agent else { return out }
+        guard target.foreground == .agent else { return await typeOnce(target: target, text: text, exec: exec) }
+        var target = target
+        if target.sendID == nil { target.sendID = UUID().uuidString }
+        // No answer says nothing of whether it was typed: asked once more,
+        // the guest's receipt tells (and types it if it never was).
+        var answer = await typeOnce(target: target, text: text, exec: exec)
+        if answer == nil { answer = await typeOnce(target: target, text: text, exec: exec) }
+        guard let out = answer else { return nil }
         return await confirmTaken(target: target, out: out, text: text, exec: exec)
     }
 
@@ -3221,6 +3274,14 @@ final class CodingTaskEngine {
         return NSLocalizedString("The workspace did not boot in time", comment: "task start")
     }
 
+    nonisolated static func reviewerCommand(folder: String, prompt: String) -> String {
+        // Quoted twice: the folder in the script, then the script itself.
+        func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        return "bash -ilc " + quoted("cd \(quoted(folder)) 2>/dev/null || cd ~; "
+            + "claude -p --dangerously-skip-permissions "
+            + "\"$(echo \(Data(prompt.utf8).base64EncodedString()) | base64 -d)\" 2>&1 | head -c 20000")
+    }
+
     private func runValidation(delegate: any CodingTaskHost, profileID: UUID,
                                guestPath: String, prompt: String) async -> String {
         // Make sure the workspace is up (same boot courtesy as start()).
@@ -3235,11 +3296,7 @@ final class CodingTaskEngine {
         // .bashrc gate on `-t 1` (a real tty), which an exec'd shell lacks,
         // so nothing auto-starts. Prompt travels base64 so arbitrary
         // markdown survives the shell.
-        let b64 = Data(prompt.utf8).base64EncodedString()
-        let q = "'" + guestPath.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let cmd = "bash -ilc 'cd \(q) 2>/dev/null || cd ~; "
-            + "claude -p --dangerously-skip-permissions "
-            + "\"$(echo \(b64) | base64 -d)\" 2>&1 | head -c 20000'"
+        let cmd = Self.reviewerCommand(folder: guestPath, prompt: prompt)
         do {
             let out = try await delegate.guestExec(profileID: profileID,
                                                    command: cmd, timeout: 240)
@@ -3350,6 +3407,16 @@ final class CodingTaskEngine {
 
         Task { [weak self] in
             guard let self, let delegate = self.delegate else { return }
+            // Still at it: a boot and a big clone outlast `isStarting`, and
+            // the start was then dropped without a word (or begun twice).
+            let beat = Task { [weak self] in
+                while true {
+                    try? await Task.sleep(nanoseconds: 300_000_000_000)
+                    guard !Task.isCancelled, let self, self.store.task(taskID)?.startingAt != nil else { return }
+                    self.store.mutate(taskID) { $0.startingAt = Date() }
+                }
+            }
+            defer { beat.cancel() }
             // Make sure the workspace is reachable (boot when it isn't).
             if let why = await self.ensureWorkspaceUp(profileID, delegate: delegate) {
                 BACDebug.log("tasks", "“\(title)”: \(why)")
@@ -3395,7 +3462,7 @@ final class CodingTaskEngine {
                 await delegate.pretrustGuestPath(profileID: profileID, dir: guestPath)
             }
             // Removed, stopped or started elsewhere while the checks ran.
-            guard let now = self.store.task(taskID), now.isStarting,
+            guard let now = self.store.task(taskID), now.startingAt != nil,
                   now.stage == priorStage else {
                 self.store.mutate(taskID) { $0.startingAt = nil }
                 return
@@ -3404,7 +3471,7 @@ final class CodingTaskEngine {
             // says where they are.
             let staged = await self.stageAttachments(taskID, profileID: profileID, delegate: delegate)
             // (Again: the copy takes a while for big files.)
-            guard let current = self.store.task(taskID), current.isStarting,
+            guard let current = self.store.task(taskID), current.startingAt != nil,
                   current.stage == priorStage else {
                 self.store.mutate(taskID) { $0.startingAt = nil }
                 return
@@ -3813,7 +3880,7 @@ final class CodingTaskEngine {
     /// Called from every Done transition (merge, close, PR) and deletes.
     func pumpQueue() {
         for t in store.tasks
-        where t.stage == .planning && t.queuedAt != nil
+        where (t.stage == .planning || t.stage == .backlog) && t.queuedAt != nil
             && t.unmetDependencies(in: store.tasks).isEmpty {
             BACDebug.log("tasks", "“\(t.title)”: dependencies met — auto-starting")
             start(t.id)
@@ -4370,7 +4437,7 @@ final class CodingTaskEngine {
                 store.mutate(taskID) { $0.lastError = Self.refusalReason(r, worker: task.workerName) }
             } else if !ok {
                 store.mutate(taskID) {
-                    $0.lastError = result == .draftInBox
+                    $0.lastError = result == .notTaken ? ChatQueueStore.notTakenText : result == .draftInBox
                         ? String(format: NSLocalizedString(
                             "There's unsent text in %@'s input box in the task's session, so the message wasn't typed — open the session, send or clear it, then try again.",
                             comment: "task send back"), task.workerName)
@@ -4617,7 +4684,7 @@ final class CodingTaskEngine {
                                              text: text, patience: 120) {
         case .typed: return nil
         case .refused(let r): return .refused(r)
-        case .menuOpen, .draftInBox: return .notTyped
+        case .menuOpen, .draftInBox, .notTaken: return .notTyped
         }
     }
 
@@ -4767,6 +4834,7 @@ final class CodingTaskEngine {
         BACDebug.log("tasks", "“\(task.title)”: starting over on a fresh branch")
         store.mutate(taskID) {
             $0.stage = .backlog
+            $0.queuedAt = nil   // put back, not waiting to start
             $0.branchSlug = nil; $0.branch = nil; $0.worktreeDir = nil
             $0.parentBranch = nil; $0.rootRepo = nil
             $0.startedAt = nil; $0.testingAt = nil; $0.completedAt = nil
@@ -5817,6 +5885,7 @@ final class CodingTaskEngine {
                 }
             }
             $0.stage = .backlog
+            $0.queuedAt = nil   // put back, not waiting to start
             $0.startedAt = nil
             $0.branchSlug = nil
             $0.branch = nil
@@ -5976,7 +6045,7 @@ extension CodingTaskEngine {
     @MainActor
     static func typeWhenFreeResult(_ delegate: any CodingTaskHost, profileID: UUID, target: PaneTarget, text: String,
                                    patience: TimeInterval = 600) async -> TypeResult {
-        await typeWhenFreeResult(exec: { cmd in try await delegate.guestExec(profileID: profileID, command: cmd, timeout: 20) },
+        await typeWhenFreeResult(exec: { cmd in try await delegate.guestExec(profileID: profileID, command: cmd, timeout: PaneTypeGuard.execTimeout) },
                                  type: { t, line in await delegate.typeOnMachine(profileID: profileID, target: t, text: line) },
                                  target: target, text: text, patience: patience,
                                  lane: PaneTypingLanes.key(profileID: profileID, target: target))

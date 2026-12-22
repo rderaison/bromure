@@ -234,6 +234,10 @@ public enum OpenShellWebSocket {
                     return fail("websocket compressed text message exceeds \(OpenShellWebSocket.maxRawFramePayloadBytes) byte limit",
                                 out, code: 1009)
                 }
+                // The frames too: empty continuations add headers and no payload.
+                if heldFrames.count > 2 * OpenShellWebSocket.maxRawFramePayloadBytes {
+                    return fail("websocket text message has too many fragments", out, code: 1009)
+                }
                 guard h.fin else { continue }
                 fragment = .none
                 var message = textPayload

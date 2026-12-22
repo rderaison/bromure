@@ -206,7 +206,7 @@ struct BinaryIdentityGateTests {
     }
 
     @Test func theSecretIsCreatedPrivate() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("attestor-secret-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("attestor-secret-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("attestor.secret")
@@ -220,7 +220,7 @@ struct BinaryIdentityGateTests {
     }
 
     @Test func anEmptySecretPinsNothingAndTempLeftoversGo() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("attestor-secret-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("attestor-secret-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("attestor.secret")
@@ -251,7 +251,7 @@ struct BinaryIdentityGateTests {
     /// every hello: only a fresh boot may pin.
     @Test(arguments: [false, true])
     func aRestoredVMWithoutAPinRefusesEveryHello(emptyFile: Bool) throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("attestor-secret-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("attestor-secret-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("attestor.secret")

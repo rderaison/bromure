@@ -667,7 +667,7 @@ struct RoomStageView: View {
             .coordinateSpace(name: "roomStage")
             // Over the whole stage, in the same space the click was measured in.
             .modifier(Shockwave(progress: wave, origin: controller.zoomOrigin, tint: accent))
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(Color.platformWindowBackground)
             dock
         }
         .background(pageKeys)
@@ -682,7 +682,7 @@ struct RoomStageView: View {
         .onAppear { syncSingleTab() }
         .onChange(of: singleLayout) { _, _ in syncSingleTab() }
         // Opaque: the fat client's stage underneath is black.
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.platformWindowBackground)
     }
 
     private func syncSingleTab() {
@@ -1549,7 +1549,7 @@ private struct RoomTab: View {
                         ForEach(page.prefix(4)) { s in
                             AgentAvatar(tool: s.tool, size: 15, status: SessionHome.dot(for: s, in: model))
                                 .overlay(RoundedRectangle(cornerRadius: 4)
-                                    .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1))
+                                    .strokeBorder(Color.platformWindowBackground, lineWidth: 1))
                         }
                     }
                 }

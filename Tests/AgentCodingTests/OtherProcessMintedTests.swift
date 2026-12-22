@@ -13,7 +13,7 @@ import Testing
 @Suite("The other process's stale copy keeps minted credentials, and leaves an open workspace alone", .serialized)
 struct OtherProcessMintedTests {
     static func tempStore() -> (ProfileStore, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("minted-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("minted-\(UUID().uuidString)")
         return (ProfileStore(rootDir: root), root)
     }
 
@@ -103,7 +103,7 @@ struct OtherProcessMintedTests {
     func wiring() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         func src(_ p: String) throws -> String { try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8) }
-        let ac = try src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let launch = try #require(ac.range(of: "    func launch(_ profile: Profile, detached: Bool = false,"))
         let body = ac[launch.upperBound...]
         let elsewhere = try #require(body.range(of: "if workspaceOpenElsewhere(profile.id)"))
@@ -126,7 +126,7 @@ struct OtherProcessMintedTests {
         #expect(!rb.contains("unpinLease(id)"))
         let launchAcquire = try #require(body.range(of: "WorkspaceLease.acquire(profile.id"))
         #expect(body[launchAcquire.upperBound...].prefix(400).contains("leasePins.clear(profile.id)"))
-        let guestReboot = try #require(ac.range(of: "private func relaunchAfterGuestReboot("))
+        let guestReboot = try #require(ac.range(of: "func relaunchAfterGuestReboot("))
         let gr = ac[guestReboot.upperBound...].prefix(2500)
         let gpin = try #require(gr.range(of: "pinLease(profileID)"))
         let gstop = try #require(gr.range(of: "handleSessionStopped(profileID: profileID)"))

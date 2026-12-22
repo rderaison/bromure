@@ -199,17 +199,6 @@ func ConnectionBindRequest(id uint32) *stun.Message {
 	return m
 }
 
-// ConnectRequest is RFC 6062 §4.3's client-initiated Connect to a peer.
-// The Swift never sends it (the dialer reaches the relayed address with a
-// plain TCP connect); kept for the codec and its golden test.
-func ConnectRequest(peerIP string, peerPort int) *stun.Message {
-	m := stun.New(stun.ConnectRequest)
-	if !m.AddXorAddress(stun.AttrXorPeerAddress, peerIP, peerPort) {
-		return nil
-	}
-	return m
-}
-
 // AllocateTCP requests the RFC 6062 TCP allocation.
 func (c *Client) AllocateTCP(timeout time.Duration) (Allocation, error) {
 	f := c.control()

@@ -104,7 +104,7 @@ struct ScheduledAutomationTests {
         #expect(a1 != a2)
         #expect(CodingTaskEngine.taskTranscriptCommand(branch: "wt/" + a1) != nil)   // still a valid slug
 
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let pid = UUID()
         let auto = ScheduledAutomation(profileID: pid, trigger: .schedule)
@@ -136,7 +136,7 @@ struct ScheduledAutomationTests {
     // MARK: Store persistence
 
     private func tempStoreURL() -> URL {
-        FileManager.default.temporaryDirectory
+        testTemp
             .appendingPathComponent("bromure-test-\(UUID().uuidString)")
             .appendingPathComponent("automations.json")
     }

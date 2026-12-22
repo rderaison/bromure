@@ -56,6 +56,7 @@
     "Sources/AgentCoding/Ext4/Ext4Journal.swift",
     "Sources/AgentCoding/Ext4/Ext4Volume.swift",
     "Sources/AgentCoding/Ext4/Ext4Writer.swift",
+    "Sources/AgentCoding/FDLineWriter.swift",
     "Sources/AgentCoding/FatClient.swift",
     "Sources/AgentCoding/FatClientTypes.swift",
     "Sources/AgentCoding/FatForward.swift",
@@ -269,6 +270,7 @@
     "Sources/AgentCoding/SessionSignIn.swift",
     "Sources/AgentCoding/SessionStartCoalescer.swift",
     "Sources/AgentCoding/SignInCallbackPage.swift",
+    "Sources/AgentCoding/StoreFile.swift",
     "Sources/AgentCoding/SubscriptionNotifications.swift",
     "Sources/AgentCoding/SubscriptionProvider.swift",
     "Sources/AgentCoding/SubscriptionTokenSwapState.swift",
@@ -3260,14 +3262,6 @@
     {
       "id": "locateSetupDir()",
       "reason": "VZ-only: app-bundle resource lookup (Linux bake takes --vm-setup)"
-    },
-    {
-      "id": "JSONDecoder.static iso8601()@AgentCoding/BromureAC.swift",
-      "reason": "unused: duplicate of Profile.swift's JSONDecoder.iso8601(), which Linux builds"
-    },
-    {
-      "id": "JSONEncoder.static iso8601()@AgentCoding/BromureAC.swift",
-      "reason": "unused: duplicate of Profile.swift's JSONEncoder.iso8601(), which Linux builds"
     },
     {
       "id": "ModelProvider.var subscriptionKey",

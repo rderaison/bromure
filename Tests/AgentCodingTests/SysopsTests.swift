@@ -307,30 +307,40 @@ extension SysopsTests {
         #expect(viewer.first?.name == "lab")
     }
 
+    /// A callback for another request is refused and the wait goes on (any
+    /// local program could end a sign-in otherwise); this request's own
+    /// denial ends it.
     @Test func consentDenialOnlyShowsGuidanceForTheCurrentRequest() async throws {
-        for matches in [true, false] {
-            let config = URLSessionConfiguration.ephemeral
-            config.protocolClasses = [SysopsFixture.self]
-            let session = URLSession(configuration: config)
-            defer { session.invalidateAndCancel() }
-            let endpoint = try SysopsLink.endpoint(for: "https://lab.invalid")
-            let broker = MCPOAuthBroker(session: session, fleetResource: endpoint) { url in
-                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
-                func value(_ key: String) -> String { items.first { $0.name == key }?.value ?? "" }
-                let state = matches ? value("state") : "wrong"
-                let callback = URL(string: value("redirect_uri") + "?error=access_denied&state=" + state)!
-                URLSession.shared.dataTask(with: callback).resume()
-                return true
-            }
-            do {
-                _ = try await broker.authorizeServer(url: endpoint.absoluteString)
-                Issue.record("Denied login succeeded")
-            } catch MCPOAuthBroker.BrokerError.accessDenied {
-                #expect(matches)
-            } catch MCPOAuthBroker.BrokerError.tokenExchangeFailed {
-                #expect(!matches)
-            }
+        final class Replies: @unchecked Sendable {
+            private let lock = NSLock()
+            private var codes: [Int] = []
+            func add(_ c: Int) { lock.lock(); codes.append(c); lock.unlock() }
+            var all: [Int] { lock.lock(); defer { lock.unlock() }; return codes }
         }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SysopsFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let endpoint = try SysopsLink.endpoint(for: "https://lab.invalid")
+        let stray = Replies()
+        let broker = MCPOAuthBroker(session: session, fleetResource: endpoint) { url in
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+            func value(_ key: String) -> String { items.first { $0.name == key }?.value ?? "" }
+            func callback(_ state: String) -> URL {
+                URL(string: value("redirect_uri") + "?error=access_denied&state=" + state)!
+            }
+            let mine = callback(value("state"))
+            URLSession.shared.dataTask(with: callback("wrong")) { _, response, _ in
+                stray.add((response as? HTTPURLResponse)?.statusCode ?? 0)
+                URLSession.shared.dataTask(with: mine).resume()
+            }.resume()
+            return true
+        }
+        do {
+            _ = try await broker.authorizeServer(url: endpoint.absoluteString)
+            Issue.record("Denied login succeeded")
+        } catch MCPOAuthBroker.BrokerError.accessDenied {}
+        #expect(stray.all == [400])
     }
 }
 

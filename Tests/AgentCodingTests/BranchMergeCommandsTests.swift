@@ -40,7 +40,7 @@ struct BranchMergeCommandsTests {
 
     @Test("a name git accepts that holds shell syntax runs nothing, in the squash script or its brief")
     func shellSyntaxRunsNothing() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bmc-\(UUID().uuidString)").path
+        let dir = testTemp.appendingPathComponent("bmc-\(UUID().uuidString)").path
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let marker = dir + "/pwned"
@@ -76,7 +76,7 @@ struct BranchMergeCommandsTests {
     /// the squash stayed staged and uncommitted on the target.
     @Test("the squash brief, run as given from the branch's worktree, commits on the target")
     func squashBriefCommitsOnTarget() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bms-\(UUID().uuidString)").path
+        let dir = testTemp.appendingPathComponent("bms-\(UUID().uuidString)").path
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let root = dir + "/repo", wt = dir + "/wt"
@@ -100,7 +100,7 @@ struct BranchMergeCommandsTests {
     /// read as dirty and the merge never ran. Each checkout has its own now.
     @Test("a filter only the target checkout gets doesn't make a clean source read as dirty")
     func perCheckoutPrograms() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bmp-\(UUID().uuidString)").path
+        let dir = testTemp.appendingPathComponent("bmp-\(UUID().uuidString)").path
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let root = dir + "/repo", wt = dir + "/wt", gcfg = dir + "/gitconfig", inc = dir + "/inc"

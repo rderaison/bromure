@@ -61,6 +61,12 @@ final class ChatQueueStore {
                           comment: "queued message: typed, but the agent never took the Enter")
     }
 
+    /// A message the agent didn't keep.
+    nonisolated static var notTakenText: String {
+        NSLocalizedString("Not delivered — the agent didn't take it in. Edit it or send it again.",
+                          comment: "queued message: typed into the session twice, never became a turn")
+    }
+
     /// A message whose typing failed.
     nonisolated static var notTypedText: String {
         NSLocalizedString("Not sent — typing it into the session failed. Edit it or send it again.",
@@ -266,8 +272,10 @@ final class ChatQueueStore {
     /// A way to the agent for `key` from outside a chat (the session
     /// engine holding a message for a session no chat has shown yet) —
     /// kept only while no chat has given its own, which knows more.
+    /// (One left by a chat that is gone may be for a tab the session has
+    /// since left: a message then waited for the next chat to open.)
     func provideDriver(_ key: String, _ driver: Driver) {
-        if drivers[key] == nil { drivers[key] = driver }
+        if liveOwners(key).isEmpty || drivers[key] == nil { drivers[key] = driver }
     }
 
     /// Whether the store has a way to `key`'s agent (tests).
@@ -306,12 +314,22 @@ final class ChatQueueStore {
             (keySession == nil || q.sessionID == keySession) && (!Self.deliverable(q) || driver.accepts(q))
         }
         let batch = Self.nextHeld(eligible).map { [$0] } ?? []
-        guard let target = batch.first?.target ?? fallback else { return nil }
+        guard var target = batch.first?.target ?? fallback else { return nil }
+        target.sendID = batch.first?.deliveryID
         let ids = Set(batch.map(\.id))
         update(key) { l in for i in l.indices where ids.contains(l[i].id) { l[i].sending = true } }
         let outcome = await driver.deliver(batch.map(\.text).joined(separator: "\n\n"), target)
         update(key) { l in
             switch outcome {
+            case .typed where batch.allSatisfy(\.isCommand):
+                l.removeAll { ids.contains($0.id) }
+            case .dropped where liveOwners(key).isEmpty:
+                // No chat to check the transcript for it: said on its row,
+                // which goes by itself if a turn carries it after all.
+                for i in l.indices where ids.contains(l[i].id) {
+                    l[i].sending = false
+                    l[i].failure = Self.notTakenText
+                }
             case .typed, .dropped:
                 // `.dropped`: the box is empty, so maybe it went in late —
                 // marked delivered like a typed one, and the chat's
@@ -409,6 +427,7 @@ final class ChatQueueStore {
             let outcome = await deliverHeld(key, driver: driver, fallback: nil)
             if case .refused? = outcome { return }
             if outcome == .failed || outcome == .unconfirmed { return }
+            // A dropped one is marked; the next waits for the next idle.
             // Typed: the next batch (if any came in) waits for the next idle.
             // Held (a dialog is up): it waits for a fresh idle stretch too —
             // the agent redraws once the dialog closes, and text typed into

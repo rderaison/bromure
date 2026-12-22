@@ -642,7 +642,7 @@ struct VMConfigTests {
 
     @Test("Static paths are consistent within a directory")
     func staticPaths() {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("test-bromure-\(UUID().uuidString)")
         #expect(VMConfig.baseImageURL(in: dir).lastPathComponent == "base.img")
         #expect(VMConfig.baseAuxURL(in: dir).lastPathComponent == "base-aux.img")
@@ -659,7 +659,7 @@ struct VMConfigTests {
 
     @Test("savedStateURL includes guest OS name")
     func savedStateURL() {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
         #expect(VMConfig.savedStateURL(in: dir, guestOS: .linux).lastPathComponent == "linux-vm.state")
         #expect(VMConfig.savedStateURL(in: dir, guestOS: .macOS).lastPathComponent == "macOS-vm.state")
     }
@@ -817,7 +817,7 @@ struct GuestOSTests {
 @Suite("EphemeralDisk")
 struct EphemeralDiskTests {
     private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
@@ -924,7 +924,7 @@ struct EphemeralDiskTests {
 @Suite("BaseImageManager")
 struct BaseImageManagerTests {
     private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
@@ -996,7 +996,7 @@ struct BaseImageManagerTests {
 struct SandboxVMStateTests {
     @Test("Initial state is .created")
     func initialState() {
-        let vm = SandboxVM(config: VMConfig(), storageDir: FileManager.default.temporaryDirectory)
+        let vm = SandboxVM(config: VMConfig(), storageDir: testTemp)
         #expect(vm.state == .created)
         #expect(vm.vm == nil)
     }
@@ -1013,7 +1013,7 @@ struct SandboxVMStateTests {
     @Test("statusDescription includes config info")
     func statusDescription() {
         let config = VMConfig(cpuCount: 4, memorySize: 8 * 1024 * 1024 * 1024, enableAudio: false)
-        let vm = SandboxVM(config: config, storageDir: FileManager.default.temporaryDirectory)
+        let vm = SandboxVM(config: config, storageDir: testTemp)
         let desc = vm.statusDescription
         #expect(desc.contains("created"))
         #expect(desc.contains("cpus=4"))
@@ -1022,51 +1022,11 @@ struct SandboxVMStateTests {
 
     @Test("Persist mode passes through to EphemeralDisk")
     func persistMode() {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
         let persistURL = dir.appendingPathComponent("my-session.img")
         let vm = SandboxVM(config: VMConfig(), storageDir: dir, persistAt: persistURL)
         #expect(vm.ephemeralDisk.persist == true)
         #expect(vm.ephemeralDisk.ephemeralURL == persistURL)
-    }
-}
-
-// MARK: - ProfileDisk Command Tests
-
-@Suite("ProfileDisk Commands")
-struct ProfileDiskCommandTests {
-    @Test("luksFormatCommand constructs correct command")
-    func formatCommand() {
-        let cmd = ProfileDisk.luksFormatCommand(key: "abcdef1234567890", device: "/dev/vdb")
-        #expect(cmd.contains("echo -n 'abcdef1234567890'"))
-        #expect(cmd.contains("cryptsetup luksFormat --batch-mode /dev/vdb"))
-    }
-
-    @Test("luksFormatCommand uses default device")
-    func formatCommandDefault() {
-        let cmd = ProfileDisk.luksFormatCommand(key: "key123")
-        #expect(cmd.contains("/dev/vdb"))
-    }
-
-    @Test("luksUnlockAndMountCommand chains all steps")
-    func unlockCommand() {
-        let cmd = ProfileDisk.luksUnlockAndMountCommand(
-            key: "mykey", device: "/dev/vdb", mountPoint: "/home/chrome/profile"
-        )
-        #expect(cmd.contains("cryptsetup open /dev/vdb profile_data"))
-        #expect(cmd.contains("echo -n 'mykey'"))
-        #expect(cmd.contains("mkdir -p /home/chrome/profile"))
-        #expect(cmd.contains("mkfs.ext4"))
-        #expect(cmd.contains("mount /dev/mapper/profile_data /home/chrome/profile"))
-        #expect(cmd.contains("chown chrome:chrome /home/chrome/profile"))
-        // All steps chained with &&
-        #expect(cmd.components(separatedBy: " && ").count == 5)
-    }
-
-    @Test("luksCloseCommand unmounts and closes")
-    func closeCommand() {
-        let cmd = ProfileDisk.luksCloseCommand()
-        #expect(cmd.contains("umount /home/chrome/profile"))
-        #expect(cmd.contains("cryptsetup close profile_data"))
     }
 }
 
@@ -1319,31 +1279,15 @@ struct PortParsingTests {
 
 @Suite("VirusTotalClient")
 struct VirusTotalClientTests {
-    @Test("sha256 produces correct hash for known input")
-    func sha256Known() {
-        // SHA-256 of empty data
-        let emptyHash = VirusTotalClient.sha256(of: Data())
-        #expect(emptyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-
-        // SHA-256 of "hello"
-        let helloHash = VirusTotalClient.sha256(of: Data("hello".utf8))
-        #expect(helloHash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
-    }
-
-    @Test("sha256 returns 64-character lowercase hex string")
-    func sha256Format() {
-        let hash = VirusTotalClient.sha256(of: Data([0x42]))
-        #expect(hash.count == 64)
-        #expect(hash == hash.lowercased())
-        #expect(hash.allSatisfy { $0.isHexDigit })
-    }
-
-    @Test("sha256 is deterministic")
-    func sha256Deterministic() {
-        let data = Data("test data".utf8)
-        let hash1 = VirusTotalClient.sha256(of: data)
-        let hash2 = VirusTotalClient.sha256(of: data)
-        #expect(hash1 == hash2)
+    @Test("sha256 produces correct hash for known input", arguments: [
+        ("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        ("hello", "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
+    ])
+    func sha256Known(content: String, hash: String) throws {
+        let file = testTemp.appendingPathComponent("vt-\(UUID().uuidString)")
+        try Data(content.utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(try VirusTotalClient.sha256(ofFileAt: file) == hash)
     }
 
     @Test("Init with empty API key throws missingAPIKey")
@@ -1410,7 +1354,7 @@ struct ScanStatusTests {
 @Suite("ProfileManager")
 struct ProfileManagerTests {
     private func makeTempManager() throws -> (ProfileManager, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-pm-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let pm = ProfileManager(storageDir: dir, managedProfiles: false)
@@ -1585,7 +1529,7 @@ struct E2ETests {
 
     @Test("run without base image fails with helpful message")
     func runNoBaseImage() throws {
-        let tmpDir = FileManager.default.temporaryDirectory
+        let tmpDir = testTemp
             .appendingPathComponent("bromure-e2e-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }

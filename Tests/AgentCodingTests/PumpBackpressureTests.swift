@@ -48,7 +48,7 @@ struct PumpBackpressureTests {
     /// A Unix socket whose one connection gets `size` bytes as fast as it
     /// takes them (a large control-plane reply), and stays open.
     private func controlSocket(size: Int) throws -> (path: String, listener: Int32, conn: () -> Int32) {
-        let path = NSTemporaryDirectory() + "pump-bp-\(UUID().uuidString.prefix(8)).sock"
+        let path = testTemp.path + "/pump-bp-\(UUID().uuidString.prefix(8)).sock"
         let l = socket(AF_UNIX, SOCK_STREAM, 0)
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)

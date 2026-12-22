@@ -144,8 +144,9 @@ pipeline {
                     BUILD_DIR=$(swift build --build-system "${SWIFT_BUILD_SYSTEM:-native}" -c release --arch arm64 --show-bin-path 2>/dev/null)
                     DMG_FILENAME="BromureAgenticCoding-${BROMURE_VERSION}.dmg"
                     cp "$BUILD_DIR/BromureAgenticCoding.dmg" "${WORKSPACE}/${DMG_FILENAME}"
+                    cp "$BUILD_DIR/bromure-ac.dSYM.zip" "${WORKSPACE}/BromureAgenticCoding-${BROMURE_VERSION}.dSYM.zip"
                 '''
-                archiveArtifacts artifacts: "BromureAgenticCoding-${BROMURE_VERSION}.dmg", fingerprint: true
+                archiveArtifacts artifacts: "BromureAgenticCoding-${BROMURE_VERSION}.dmg, BromureAgenticCoding-${BROMURE_VERSION}.dSYM.zip", fingerprint: true
             }
         }
 

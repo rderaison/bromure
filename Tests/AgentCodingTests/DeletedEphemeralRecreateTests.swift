@@ -13,7 +13,7 @@ import Testing
 struct DeletedEphemeralRecreateTests {
     @Test("touch on a deleted workspace refuses and writes nothing")
     func touchDoesNotRecreate() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("gone-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "rm-run", tool: .claude, authMode: .token)
@@ -46,7 +46,7 @@ struct DeletedEphemeralRecreateTests {
     func fatClientStart() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         func src(_ p: String) throws -> String { try String(contentsOf: root.appendingPathComponent(p), encoding: .utf8) }
-        let ac = try src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let start = try #require(ac.range(of: "private func automationCreateVM(spec: [String: Any]) async -> [String: Any]? {"))
         let body = ac[start.upperBound...]
         let gone = try #require(body.range(of: "guard store.exists(existing) else {"))
@@ -54,21 +54,19 @@ struct DeletedEphemeralRecreateTests {
         #expect(gone.lowerBound < save.lowerBound)
         #expect(body[gone.lowerBound...].prefix(400).contains("\"notFound\": true"))
         // Updates from an in-memory row never recreate one either.
-        for (file, needle) in [("Sources/AgentCoding/BromureAC.swift", "p.squelch.enabled = on\n        do { try store.update(p) }"),
-                               ("Sources/AgentCoding/BromureAC.swift", "change(&saved)\n        try? store.update(saved)"),
+        for (file, needle) in [("the app delegate", "p.squelch.enabled = on\n        do { try store.update(p) }"),
+                               ("the app delegate", "change(&saved)\n        try? store.update(saved)"),
                                ("Sources/AgentCoding/FirewallRuleActions+App.swift", "                return false\n            }\n            do { try store.update(p) }"),
                                ("Sources/AgentCoding/SupplyChainOverrides.swift", "do { try store.update(p) }"),
                                ("Sources/AgentCoding/ScriptCommands.swift", "try d.store.update(incoming)"),
                                ("Sources/AgentCoding/ScriptCommands.swift", "try d.store.update(p)")] {
-            #expect(try src(file).contains(needle), "\(file): \(needle)")
+            #expect(try (file == "the app delegate" ? ac : src(file)).contains(needle), "\(file): \(needle)")
         }
     }
 
     @Test("launch checks the disk before it asks or boots, and again at touch; an edit doesn't write it back")
     func wiring() throws {
-        let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         let start = try #require(src.range(of: "    func launch(_ profile: Profile, detached: Bool = false,"))
         let body = src[start.upperBound...]
         let check = try #require(body.range(of: "guard store.exists(profile) else { forgetDeletedProfile(profile, unattended: unattended); return }"))

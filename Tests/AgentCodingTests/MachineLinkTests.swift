@@ -385,7 +385,7 @@ struct MachineLinkTests {
     @Test("answers and owners survive a restart")
     func persistence() throws {
         let hub = MachineLinkHub.shared
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("machines-\(UUID()).json")
+        let url = testTemp.appendingPathComponent("machines-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: url); hub.storeURL = nil }
         hub.storeURL = url
         let id = UUID()

@@ -14,7 +14,7 @@ struct WorktreeFailureSheetTests {
 
     @Test("held, ignored and applied refusals, for automation runs and tasks")
     func outcomes() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let pid = UUID(), t0 = Date()
         let a = ScheduledAutomation(profileID: pid, trigger: .githubCommit)
@@ -29,7 +29,7 @@ struct WorktreeFailureSheetTests {
         #expect(engine.runRefused(profileID: pid, slug: "review-a", reason: "x", liveBranches: [],
                                   now: t0.addingTimeInterval(Self.grace + 1)) == .applied)
 
-        let tasks = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let tasks = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
         tasks.upsert(CodingTask(profileID: pid, stage: .inProgress, branchSlug: "task-a", startedAt: t0))
         let board = CodingTaskEngine(store: tasks, delegate: nil)
@@ -49,9 +49,7 @@ struct WorktreeFailureSheetTests {
         #expect(show([.noRun, .applied]))
         #expect(show([.noRun, .noRun]))
         // The handler asks the rule before presenting.
-        let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         let handler = try #require(src.range(of: "sandbox.onWorktreeError = {"))
         let body = src[handler.upperBound...].prefix(3000)
         let gate = try #require(body.range(of: "guard ScheduledAutomationEngine.showsWorktreeFailure(outcomes) else { return }"))

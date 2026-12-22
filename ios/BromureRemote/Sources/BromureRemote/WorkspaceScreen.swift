@@ -628,6 +628,14 @@ private struct TerminalsPane: View {
         // Prune surfaces for windows that closed remotely.
         .onChange(of: tabs.map(\.index)) { _, _ in syncMounted() }
         .onAppear { syncMounted() }
+        // Nothing else ends the streams: a pump blocked in read keeps its
+        // session alive, one more tmux client per visit. The surfaces go too,
+        // so coming back (a screen popped off this one) mounts fresh ones.
+        .onDisappear {
+            store.map.values.forEach { $0.stop() }
+            store.map = [:]
+            mounted = []
+        }
         .toolbar {
             #if os(visionOS)
             // Pop the current terminal out into its own pinnable window. The

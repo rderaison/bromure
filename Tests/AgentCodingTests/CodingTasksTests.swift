@@ -246,7 +246,7 @@ struct CodingTasksTests {
     @Test("A brief whose planning filed phases leaves the Backlog column")
     @MainActor
     func backlogHidesPlannedBriefs() {
-        let store = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let store = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("kb-\(UUID().uuidString).json"))
         var brief = CodingTask(title: "Build an EDR", profileID: UUID())
         store.upsert(brief)
@@ -268,7 +268,7 @@ struct CodingTasksTests {
     @Test("Subtask dependsOn numbers span board_create_subtasks calls")
     @MainActor
     func crossCallSubtaskDependencies() async throws {
-        let store = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let store = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("kb-\(UUID().uuidString).json"))
         let pid = UUID()
         var parent = CodingTask(title: "Big plan", profileID: pid)
@@ -306,7 +306,7 @@ struct CodingTasksTests {
     @Test("board_set_dependencies corrects an under-declared graph")
     @MainActor
     func setDependenciesAfterFiling() async throws {
-        let store = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let store = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("kb-\(UUID().uuidString).json"))
         let pid = UUID()
         var parent = CodingTask(title: "Plan", profileID: pid)

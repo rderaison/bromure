@@ -10,6 +10,9 @@ final class AgentLogin: @unchecked Sendable {
 
     struct Login {
         var tool: String
+        /// This sign-in, not the tool's next: what an ended one still says
+        /// must not reach the one started after it.
+        let id = UUID()
         var phase = "starting"          // starting · waiting · done · failed
         var url: String?
         var code: String?
@@ -65,6 +68,7 @@ final class AgentLogin: @unchecked Sendable {
         var login = Login(tool: tool)
         login.needsPaste = paste
         logins[tool] = login
+        let id = login.id
         lock.unlock()
 
         let p = Process()
@@ -86,20 +90,25 @@ final class AgentLogin: @unchecked Sendable {
         out.fileHandleForReading.readabilityHandler = { [weak self] h in
             let data = h.availableData
             guard !data.isEmpty else { h.readabilityHandler = nil; return }
-            self?.absorb(tool, String(decoding: data, as: UTF8.self))
+            self?.absorb(tool, id, String(decoding: data, as: UTF8.self))
         }
         p.terminationHandler = { [weak self] proc in
-            self?.finish(tool, status: proc.terminationStatus)
+            self?.finish(tool, id, status: proc.terminationStatus)
         }
         do { try p.run() } catch {
-            update(tool) { $0.phase = "failed"; $0.message = "Couldn't start \(cmd): \(error.localizedDescription)" }
+            update(tool, id) { $0.phase = "failed"; $0.message = "Couldn't start \(cmd): \(error.localizedDescription)" }
             return .success(state(tool))
         }
-        update(tool) { $0.process = p; $0.input = inp.fileHandleForWriting }
+        var cancelled = false
+        update(tool, id) {
+            $0.process = p; $0.input = inp.fileHandleForWriting
+            cancelled = $0.phase == "failed"
+        }
+        if cancelled { p.terminate() }   // while it was starting
         AgentHostLog.log("login: \(tool) sign-in started")
         // Device codes last 15–30 minutes; nobody waits longer.
         DispatchQueue.global().asyncAfter(deadline: .now() + 30 * 60) { [weak self] in
-            self?.cancel(tool, reason: "The sign-in timed out.")
+            self?.cancel(tool, id, reason: "The sign-in timed out.")
         }
         return .success(state(tool))
     }
@@ -112,12 +121,15 @@ final class AgentLogin: @unchecked Sendable {
         let input = logins[tool]?.input
         lock.unlock()
         guard let input else { return .failure(.bad("no sign-in under way")) }
-        try? input.write(contentsOf: Data((c + "\r").utf8))
+        do { try input.write(contentsOf: Data((c + "\r").utf8)) } catch {
+            return .failure(.failed("The sign-in didn't take the code: \(error.localizedDescription)"))
+        }
         return .success(state(tool))
     }
 
-    func cancel(_ tool: String, reason: String = "The sign-in was cancelled.") {
+    func cancel(_ tool: String, _ id: UUID? = nil, reason: String = "The sign-in was cancelled.") {
         lock.lock()
+        guard id == nil || logins[tool]?.id == id else { lock.unlock(); return }
         let p = logins[tool]?.process
         let live = logins[tool].map { $0.phase == "starting" || $0.phase == "waiting" } ?? false
         if live { logins[tool]?.phase = "failed"; logins[tool]?.message = reason }
@@ -127,13 +139,13 @@ final class AgentLogin: @unchecked Sendable {
 
     // MARK: Output
 
-    private func update(_ tool: String, _ change: (inout Login) -> Void) {
+    private func update(_ tool: String, _ id: UUID, _ change: (inout Login) -> Void) {
         lock.lock(); defer { lock.unlock() }
-        if var l = logins[tool] { change(&l); logins[tool] = l }
+        if var l = logins[tool], l.id == id { change(&l); logins[tool] = l }
     }
 
-    private func absorb(_ tool: String, _ chunk: String) {
-        update(tool) { l in
+    private func absorb(_ tool: String, _ id: UUID, _ chunk: String) {
+        update(tool, id) { l in
             l.output += chunk
             if l.output.count > 64_000 { l.output = String(l.output.suffix(32_000)) }
             let text = Self.plain(l.output)
@@ -143,8 +155,8 @@ final class AgentLogin: @unchecked Sendable {
         }
     }
 
-    private func finish(_ tool: String, status: Int32) {
-        update(tool) { l in
+    private func finish(_ tool: String, _ id: UUID, status: Int32) {
+        update(tool, id) { l in
             l.input = nil
             l.process = nil
             guard l.phase == "starting" || l.phase == "waiting" else { return }

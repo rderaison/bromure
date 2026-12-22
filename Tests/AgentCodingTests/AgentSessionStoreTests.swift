@@ -16,7 +16,7 @@ import Testing
 @MainActor
 struct AgentSessionStoreTests {
     private func tempStore() -> AgentSessionStore {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json")
         return AgentSessionStore(fileURL: url)
     }
@@ -38,7 +38,7 @@ struct AgentSessionStoreTests {
     /// while its machine was away, still waits for the probe's proof.
     @Test("a tab bound this run is closable on archive before the first probe; an inherited index isn't")
     func boundThisRunIsClosable() {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = AgentSessionStore(fileURL: url)
@@ -126,7 +126,7 @@ struct AgentSessionStoreTests {
     @MainActor
     @Test("a pane mid-reboot isn't a live roster, and its tabs don't count toward a launch baseline")
     func rebootingPaneIsNotLive() {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("pane-reboot-\(UUID().uuidString)", isDirectory: true)
         let delegate = ACAppDelegate(
             imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp), headless: true)
@@ -182,7 +182,7 @@ struct AgentSessionStoreTests {
 
     @Test("twins already on disk are collapsed on load")
     func twinsCollapseOnLoad() throws {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json")
         let ws = UUID()
         let twins = (0..<6).map { i in
@@ -601,7 +601,7 @@ struct EarlyExitReasonTests {
 @MainActor
 struct NicknameReclaimTests {
     private func store() -> AgentSessionStore {
-        AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
     }
 

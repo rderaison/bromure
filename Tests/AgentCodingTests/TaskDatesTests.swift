@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct TaskDatesTests {
     private func store() -> CodingTaskStore {
-        CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
     }
 

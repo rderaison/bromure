@@ -15,7 +15,7 @@ struct UploadCrossDeviceTests {
     @Test("bromure-agentd's rename: EXDEV/EBUSY write through, other errors still fail",
           .enabled(if: FileManager.default.isExecutableFile(atPath: python)))
     func guest() throws {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("xdev-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("xdev-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: d) }
         let py = Process()

@@ -339,7 +339,7 @@ public final class TraceStore {
 
     nonisolated private static func appendJSONL(record: TraceRecord, root: URL) {
         let url = sessionJSONLURL(for: record, root: root)
-        let encoder = JSONEncoder.iso8601()
+        let encoder = JSONEncoder.iso8601Line()
         // No pretty-printing in JSONL — one record per line.
         encoder.outputFormatting = [.sortedKeys]
         guard var data = try? encoder.encode(record) else { return }
@@ -490,16 +490,9 @@ public protocol TraceUploader: Sendable {
 
 // MARK: - JSON convenience
 
-private extension JSONDecoder {
-    static func iso8601() -> JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }
-}
-
 private extension JSONEncoder {
-    static func iso8601() -> JSONEncoder {
+    /// One line: a trace is appended to a log.
+    static func iso8601Line() -> JSONEncoder {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601
         return e

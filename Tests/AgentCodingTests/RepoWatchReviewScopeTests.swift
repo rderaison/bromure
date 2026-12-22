@@ -13,7 +13,7 @@ struct RepoWatchReviewScopeTests {
     private let shaB = "2222222222222222222222222222222222222222"
 
     private func tempStore() -> FindingStore {
-        FindingStore(fileURL: FileManager.default.temporaryDirectory
+        FindingStore(fileURL: testTemp
             .appendingPathComponent("findings-\(UUID().uuidString).json"), persists: false)
     }
 
@@ -207,7 +207,7 @@ struct RepoWatchReviewScopeTests {
 
     @Test("A review run's head learnt from the agent fills in, never overwrites")
     func reviewHeadFromAgent() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("autos-\(UUID().uuidString).json"))
         let run = AutomationRunRecord(automationID: UUID(), firedAt: Date(), outcome: .launched,
                                       detail: "d", review: .init(scope: "baseline", branch: ""))
@@ -292,7 +292,7 @@ struct ReviewRunAgentdTests {
     }
 
     private func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("review-agentd-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("review-agentd-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

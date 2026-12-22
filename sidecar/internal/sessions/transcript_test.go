@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/rderaison/bromure/sidecar/internal/transcripts"
 )
 
 // Finding (CWE-200): "Sidecar run archive can attach a different Claude
@@ -13,7 +15,7 @@ import (
 func TestPickTranscriptExact(t *testing.T) {
 	home := t.TempDir()
 	cwd := filepath.Join(home, "src", "app")
-	dir := filepath.Join(home, ".claude", "projects", ClaudeProjectDir(cwd))
+	dir := filepath.Join(home, ".claude", "projects", transcripts.ClaudeDir(cwd))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

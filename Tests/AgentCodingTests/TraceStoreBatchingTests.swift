@@ -11,7 +11,7 @@ import Testing
 @Suite("Trace store batching")
 struct TraceStoreBatchingTests {
     private func store() -> TraceStore {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("trace-batch-\(UUID().uuidString)", isDirectory: true)
         return TraceStore(rootDir: dir)
     }

@@ -12,7 +12,7 @@ import Testing
 @MainActor
 struct TaskUploadCleanupTests {
     private func dir() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("upload-cleanup-\(UUID().uuidString)", isDirectory: true)
+        testTemp.appendingPathComponent("upload-cleanup-\(UUID().uuidString)", isDirectory: true)
     }
 
     @Test("the finding: a restart mid-upload leaves nothing behind, on any task, started or not")

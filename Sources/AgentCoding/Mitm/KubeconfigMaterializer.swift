@@ -54,6 +54,15 @@ public final class KubeconfigMaterializer {
         /// flagged for approval; nil = no gate.
         public let consentCredentialID: String?
         public let consentDisplayName: String?
+        /// The API server's URL (an `http://` one takes its token in the clear).
+        public let serverURL: String
+
+        /// The proxy's swap for it.
+        public var tokenEntry: TokenMap.Entry {
+            TokenMap.Entry(fake: fakeToken, real: realToken, host: host,
+                           consentCredentialID: consentCredentialID, consentDisplayName: consentDisplayName,
+                           cleartext: .of(url: serverURL))
+        }
     }
 
     public struct ExecContext: Sendable, Equatable {
@@ -158,7 +167,8 @@ public final class KubeconfigMaterializer {
                     host: entry.tokenScope,
                     fakeToken: fake, realToken: realToken,
                     consentCredentialID: consentID,
-                    consentDisplayName: consentDisplay))
+                    consentDisplayName: consentDisplay,
+                    serverURL: entry.serverURL))
                 users.append("""
                 - name: \(user)
                   user:
@@ -197,7 +207,8 @@ public final class KubeconfigMaterializer {
                     host: entry.tokenScope,
                     fakeToken: fake, realToken: "",
                     consentCredentialID: consentID,
-                    consentDisplayName: consentDisplay))
+                    consentDisplayName: consentDisplay,
+                    serverURL: entry.serverURL))
                 execContexts.append(ExecContext(
                     entryID: entry.id,
                     host: entry.tokenScope,

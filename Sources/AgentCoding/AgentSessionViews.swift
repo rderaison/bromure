@@ -330,12 +330,11 @@ struct RoomRowView: View {
         HStack(spacing: 9) {
             ZStack(alignment: .bottomTrailing) {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(tint.gradient)
+                    .fill(tint.opacity(0.14))
                     .frame(width: 30, height: 30)
                     .overlay(Image(systemName: "square.grid.2x2.fill")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white))
-                    .shadow(color: tint.opacity(0.35), radius: 3, y: 1)
+                        .foregroundStyle(tint))
                 if let dot {
                     Circle()
                         .fill(dot == .needsInput ? SessionBucket.needsYou.tint

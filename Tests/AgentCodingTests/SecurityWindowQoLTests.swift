@@ -106,7 +106,7 @@ struct SecurityWindowQoLTests {
         #expect(SecurityTimeline.retentionDays == 90)
         #expect(SecurityTimeline.defaultRangeHours == 24)
 
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sec-prune-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("sec-prune-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let old = dir.appendingPathComponent("2020-01-01.jsonl")

@@ -369,9 +369,9 @@ final class SessionPane {
     /// moment with no surface reads as an empty terminal, not a hole).
     private func applyContainerBackground(chat: Bool) {
         if chat {
-            var cg = NSColor.windowBackgroundColor.cgColor
+            var cg = NSColor.acCanvas.cgColor
             containerView.effectiveAppearance.performAsCurrentDrawingAppearance {
-                cg = NSColor.windowBackgroundColor.cgColor
+                cg = NSColor.acCanvas.cgColor
             }
             containerView.layer?.backgroundColor = cg
         } else {

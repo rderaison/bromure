@@ -54,7 +54,7 @@ struct TaskQAFixesTests {
 
     @Test("pumping the queue never rewrites a brief (no roll-up on load)")
     func pumpDoesNotRollUp() {
-        let s = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let s = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
         let b = brief(planned: 1)
         s.upsert(b)
@@ -130,7 +130,7 @@ struct TaskQAFixesTests {
     @Test("untracked build/cache litter isn't a change; an empty branch is seen as empty",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/git")))
     nonisolated func litterAndEmptyBranch() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("litter-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("litter-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = sh("git init -q -b main && echo a > a && git add a && git commit -qm a && git branch wt/x "

@@ -13,7 +13,7 @@ struct SentrySigningSymlinkTests {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     private static let hash = String(repeating: "ab", count: 32)
     private static var runnable: Bool {
-        (try? run(["node", "--version"], in: FileManager.default.temporaryDirectory).code) == 0
+        (try? run(["node", "--version"], in: testTemp).code) == 0
     }
 
     @discardableResult
@@ -39,7 +39,7 @@ struct SentrySigningSymlinkTests {
         let victimBytes = "do not touch\n"
         init() throws {
             let fm = FileManager.default
-            dir = fm.temporaryDirectory.appendingPathComponent("sentry-link-\(UUID().uuidString)")
+            dir = testTemp.appendingPathComponent("sentry-link-\(UUID().uuidString)")
             out = dir.appendingPathComponent("out")
             modules = out.appendingPathComponent("modules")
             try fm.createDirectory(at: modules, withIntermediateDirectories: true)

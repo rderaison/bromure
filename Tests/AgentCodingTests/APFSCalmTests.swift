@@ -19,7 +19,7 @@ struct APFSCalmTests {
         return rest[..<end]
     }
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("calm-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("calm-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }
@@ -73,7 +73,7 @@ struct APFSCalmTests {
     }
 
     final class SettleFlag: @unchecked Sendable {
-        private let lock = NSLock(); private var v = false
+        private let lock = NSLock(); var v = false
         var value: Bool { get { lock.withLock { v } } set { lock.withLock { v = newValue } } }
     }
 
@@ -322,7 +322,7 @@ struct APFSCalmTests {
 
     @Test("with the reaper off, a session start takes no checkpoint")
     func noSessionStartCheckpoint() throws {
-        let src = try source("Sources/AgentCoding/BromureAC.swift")
+        let src = try AppSource.text()
         let guardAt = try #require(src.range(of: "guard CheckpointReaper.shared.enabled else {"))
         let snap = try #require(src.range(of: "self.store.takeSessionStartCheckpoints(for: profile)"))
         #expect(guardAt.lowerBound < snap.lowerBound)

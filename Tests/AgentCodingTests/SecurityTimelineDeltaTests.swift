@@ -9,9 +9,9 @@ import Testing
 @MainActor
 @Suite("Security Timeline: fat-client deltas and the host's totals")
 struct SecurityTimelineDeltaTests {
-    private let pid = UUID(uuidString: "00000000-0000-0000-0000-0000000000AA")!
+    let pid = UUID(uuidString: "00000000-0000-0000-0000-0000000000AA")!
 
-    private func ev(_ i: Int, kind: SecurityTimeline.Decision = .blocked, engine: String = "Firewall",
+    func ev(_ i: Int, kind: SecurityTimeline.Decision = .blocked, engine: String = "Firewall",
                     ck: String? = nil, ago: TimeInterval = 60) -> SecurityTimeline.Event {
         var e = SecurityTimeline.Event(time: Date().addingTimeInterval(-ago), engine: engine,
                                        condition: "host\(i).example:443 tcp", decision: "d", kind: kind, profileID: pid)
@@ -24,7 +24,7 @@ struct SecurityTimelineDeltaTests {
         (try? JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: d))) as? [String: Any] ?? [:]
     }
 
-    private func sync(_ client: SecurityTimeline, from host: SecurityTimeline, key: String = "ark") {
+    func sync(_ client: SecurityTimeline, from host: SecurityTimeline, key: String = "ark") {
         let q = client.deltaQuery(host: key)
         client.applyDelta(wire(host.deltaBody(after: q.after, epoch: q.epoch)), host: key, base: q.base)
     }
@@ -192,7 +192,7 @@ struct SecurityTimelineDeltaTests {
         let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/AgentCoding")
         let server = try String(contentsOf: src.appendingPathComponent("AutomationServer.swift"), encoding: .utf8)
-        let app = try String(contentsOf: src.appendingPathComponent("BromureAC.swift"), encoding: .utf8)
+        let app = try AppSource.text()
         let client = try String(contentsOf: src.appendingPathComponent("FatClientController.swift"), encoding: .utf8)
         #expect(server.contains(#""securityTimelineHead": self.onSecurityTimelineHead?()"#))
         #expect(server.contains("self.onSecurityDelta?(after, afterEpoch)"))

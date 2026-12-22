@@ -535,8 +535,8 @@ struct DecisionInboxTests {
 
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let v = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/DecisionInboxView.swift"), encoding: .utf8)
-        #expect(v.contains("TextField(placeholder, text: $draft, axis: .vertical)"))
-        let composer = try #require(v.range(of: "TextField(placeholder, text: $draft, axis: .vertical)"))
+        #expect(v.contains("TextField(placeholder, text: Binding(get: { draft }"))
+        let composer = try #require(v.range(of: "TextField(placeholder, text: Binding(get: { draft }"))
         let after = v[composer.upperBound...].prefix(900)
         #expect(after.contains(".disabled(busy)"))
         #expect(v.contains("private func send() {\n        guard !busy else { return }"))

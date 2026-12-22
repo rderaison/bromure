@@ -16,7 +16,7 @@ struct OpenShellTemplateTests {
         try String(contentsOf: Self.setup.appendingPathComponent(name), encoding: .utf8)
     }
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("osh-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("osh-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

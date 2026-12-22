@@ -8,7 +8,7 @@ import Testing
 @MainActor
 struct TaskLiveStateTests {
     private func tempStore() -> AgentSessionStore {
-        AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
     }
 

@@ -1,0 +1,110 @@
+[
+  {
+    "name": "Claude's approval",
+    "agent": "claude",
+    "open": true,
+    "screen": " Bash command\n   sleep 90\n   Run sleep\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for sleep commands in /home/ubuntu/qa\n   3. No, and tell Claude what to do differently (esc)"
+  },
+  {
+    "name": "the same, under a sent message and a rule",
+    "agent": "claude",
+    "open": true,
+    "screen": "❯ hello\n──────────────────────────────────────────────────\n Bash command\n   sleep 90\n   Run sleep\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for sleep commands in /home/ubuntu/qa\n   3. No, and tell Claude what to do differently (esc)"
+  },
+  {
+    "name": "Claude's trust question, no numbers",
+    "agent": "claude",
+    "open": true,
+    "screen": " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel"
+  },
+  {
+    "name": "a dialog at the top of a tall, otherwise blank window",
+    "agent": "claude",
+    "open": true,
+    "screen": "Do you trust the files in this folder?\n❯ 1. Yes\n  2. No\nEnter to confirm\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+  },
+  {
+    "name": "Codex's approval",
+    "agent": "codex",
+    "open": true,
+    "screen": "› run it\n\n  Would you like to run it?\n› 1. Yes\n  2. No\n  Press enter to confirm or esc to cancel"
+  },
+  {
+    "name": "Kimi's approval",
+    "agent": "kimi",
+    "open": true,
+    "screen": "  ▶ Run this command?\n  cwd: /home/ubuntu/qa\n  $ sleep 90\n  ▶ 1. Approve once\n    2. Approve for this session\n    3. Reject\n    4. Reject with feedback\n  ↑/↓ select · 1/2/3/4 choose · ↵ confirm"
+  },
+  {
+    "name": "Kimi's approval, agent not known",
+    "agent": null,
+    "open": true,
+    "screen": "  ▶ Run this command?\n  cwd: /home/ubuntu/qa\n  $ sleep 90\n  ▶ 1. Approve once\n    2. Approve for this session\n    3. Reject\n    4. Reject with feedback\n  ↑/↓ select · 1/2/3/4 choose · ↵ confirm"
+  },
+  {
+    "name": "Grok keeps its box under a dialog: held, to be safe",
+    "agent": "grok",
+    "open": true,
+    "screen": "● Esc to cancel\n\n──────────────────────────────────────────────────\n❯ \n──────────────────────────────────────────────────\n  ? for shortcuts\n"
+  },
+  {
+    "name": "a numbered message sent earlier",
+    "agent": "claude",
+    "open": false,
+    "screen": "❯ 1. fix the parser\n● Done.\n\n──────────────────────────────────────────────────\n❯ \n──────────────────────────────────────────────────\n  ? for shortcuts\n"
+  },
+  {
+    "name": "a reply that says Esc to cancel",
+    "agent": "claude",
+    "open": false,
+    "screen": "● Press Esc to cancel, or ↑/↓ to move.\n\n──────────────────────────────────────────────────\n❯ \n──────────────────────────────────────────────────\n  ? for shortcuts\n"
+  },
+  {
+    "name": "a box whose rule carries the session's name",
+    "agent": "claude",
+    "open": false,
+    "screen": "❯ 1. fix the parser\n● Done.\n────────────────────────────────────────────────── my-session ──\n❯ \n──────────────────────────────────────────────────\n"
+  },
+  {
+    "name": "a reply that says Enter to confirm",
+    "agent": "codex",
+    "open": false,
+    "screen": "• It says Enter to confirm.\n\n› Ask Codex to do anything\n\n  gpt-5 · 90% left"
+  },
+  {
+    "name": "a reply with a numbered list",
+    "agent": "claude",
+    "open": false,
+    "screen": "● Done. Steps:\n  1. Install\n  2. Run\n\n❯ \n"
+  },
+  {
+    "name": "a blank screen",
+    "agent": "claude",
+    "open": false,
+    "screen": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+  },
+  {
+    "name": "a message starting \"1.\" in Claude's input box",
+    "agent": "claude",
+    "open": false,
+    "screen": "● Done.\n──────────────────────────────────────────────────\n❯ 1. fix the parser\n──────────────────────────────────────────────────\n  ? for shortcuts"
+  },
+  {
+    "name": "numbered options between two rules",
+    "agent": "claude",
+    "open": true,
+    "screen": "──────────────────────────────────────────────────\n❯ 1. Yes\n  2. No\n──────────────────────────────────────────────────"
+  },
+  {
+    "name": "an approval at the top of a tall window",
+    "agent": "claude",
+    "open": true,
+    "screen": " Bash command\n   sleep 90\n   Run sleep\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for sleep commands in /home/ubuntu/qa\n   3. No, and tell Claude what to do differently (esc)\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+  },
+  {
+    "name": "an idle agent at the top of a tall window",
+    "agent": "claude",
+    "open": false,
+    "screen": "● Done.\n\n──────────────────────────────────────────────────\n❯ \n──────────────────────────────────────────────────\n  ? for shortcuts\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+  }
+]

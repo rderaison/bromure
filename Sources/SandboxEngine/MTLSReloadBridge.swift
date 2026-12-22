@@ -70,14 +70,11 @@ public final class MTLSReloadBridge: NSObject, @unchecked Sendable {
             "keyPem": keyPem,
             "caPem": caPem,
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              var line = String(data: data, encoding: .utf8) else {
-            if mrDebug { print("[MTLSReload] push: serialize failed") }
+        guard var line = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        line.append(UInt8(ascii: "\n"))
+        guard writeFully(line, to: conn.fileDescriptor) else {
+            print("[MTLSReload] push: the guest went away")
             return
-        }
-        line += "\n"
-        _ = line.withCString { ptr in
-            Darwin.write(conn.fileDescriptor, ptr, Int(strlen(ptr)))
         }
         if mrDebug { print("[MTLSReload] push: sent \(line.count) bytes") }
     }
@@ -105,8 +102,10 @@ public final class MTLSReloadBridge: NSObject, @unchecked Sendable {
             // drain & discard
         }
         source.setCancelHandler { [weak self] in
-            self?.readSource = nil
-            self?.connection = nil
+            // A reconnected agent may have replaced this connection already.
+            guard let self, self.readSource === source else { return }
+            self.readSource = nil
+            self.connection = nil
         }
         readSource = source
         source.activate()

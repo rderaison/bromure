@@ -65,7 +65,7 @@ struct FatClientSpareChannelTests {
         let server = try startServer(group: group, accepted: accepted)
         defer { server.close(promise: nil) }
         let port = try #require(server.localAddress?.port)
-        let known = FileManager.default.temporaryDirectory
+        let known = testTemp
             .appendingPathComponent("known-hosts-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: known) }
 

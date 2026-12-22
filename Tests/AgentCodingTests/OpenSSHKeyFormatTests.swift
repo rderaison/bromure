@@ -29,7 +29,7 @@ struct OpenSSHKeyFormatTests {
         // The actual on-disk format of every pre-existing fat-client identity.
         let fm = FileManager.default
         guard fm.isExecutableFile(atPath: "/usr/bin/ssh-keygen") else { return }
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = testTemp
             .appendingPathComponent("bromure-keytest-\(UUID().uuidString)")
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
@@ -71,7 +71,7 @@ struct OpenSSHKeyFormatTests {
         // A passphrase-protected key: right magic, but the private section is
         // ciphertext — there is no seed to recover, so it must not guess.
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/ssh-keygen") else { return }
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = testTemp
             .appendingPathComponent("bromure-keytest-enc-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

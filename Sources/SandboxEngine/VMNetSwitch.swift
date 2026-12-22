@@ -770,7 +770,7 @@ public final class VMNetSwitch: @unchecked Sendable {
     }
 
     /// Build a complete Ethernet/IPv4/UDP/DHCP reply frame.
-    private static func buildDHCPReply(
+    static func buildDHCPReply(
         replyType: UInt8, xid: UInt32, broadcast: Bool,
         clientMAC: [UInt8], yourIP: UInt32,
         serverIP: UInt32, mask: UInt32, lease: UInt32

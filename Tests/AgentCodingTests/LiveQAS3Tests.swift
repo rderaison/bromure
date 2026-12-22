@@ -133,7 +133,7 @@ struct LiveQAS3TraceTests {
 
     @Test("S3-2: the stored trace files are rewritten once — no secret fragment left, the rest intact")
     func rewriteFiles() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("trace-s3-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("trace-s3-\(UUID().uuidString)")
         let day = root.appendingPathComponent("2026-10-04", isDirectory: true)
         try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
         var lines: [Data] = []
@@ -168,7 +168,7 @@ struct LiveQAS3TraceTests {
 struct LiveQAS3ResumeQueueTests {
 
     private func engine() -> (AgentSessionEngine, AgentSessionStore) {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-s3-\(UUID().uuidString).json"))
         return (AgentSessionEngine(store: store, delegate: nil), store)
     }
@@ -303,7 +303,7 @@ struct LiveQAS3ArchiveTests {
 
     @Test("S3-5: a copy merged out of order reads back in order")
     func loadReorders() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tc-s3-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tc-s3-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let cache = SessionTranscriptCache(directory: dir)
         let id = UUID()
@@ -321,7 +321,7 @@ struct LiveQAS3ArchiveTests {
 
     @Test("S3-5: archiving clears the liveness verdict; so does the machine going away")
     func liveness() {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-s3-\(UUID().uuidString).json"))
         let pid = UUID(), other = UUID()
         var a = AgentSession(profileID: pid, tool: .claude, title: "A", cwd: "~/a", windowIndex: 1)

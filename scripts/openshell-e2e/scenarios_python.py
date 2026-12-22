@@ -26,7 +26,7 @@ import textwrap
 import time
 import urllib.parse
 
-from bromure_e2e import (BASE_SANDBOX, CASES, WORKDIR, NotApplicable, Result, Workspace, case, check,
+from bromure_e2e import (BASE_SANDBOX, CASES, WORKDIR, NotApplicable, Result, Workspace, case, check, own,
                          control)
 from scenarios_rust_a import WS, fx, localize
 
@@ -197,11 +197,24 @@ def transparent_tcp_wrong_binary():
 
 # ------------------------------------------------ policy validation (save time)
 
+# `_reject`'s throwaway workspaces, registered up front so a run's cleanup
+# (`purge_leftovers`) finds one an interrupted run left.
+VALIDATION_CASES = ("ambiguity", "root user", "traversal", "broad")
+
+
+def _validation_name(n: str) -> str:
+    return own(f"E2E validation {n}")
+
+
+for _n in VALIDATION_CASES:
+    _validation_name(_n)
+
+
 def _reject(n: str, policy: str) -> str:
     """OpenShell rejects the policy at CreateSandbox; Bromure validates when a
     workspace's policy is saved. Create a throwaway workspace with it and
     return the refusal's text (deleting anything that got created)."""
-    name = f"E2E validation {n}"
+    name = _validation_name(n)
     path = f"/profiles/{urllib.parse.quote(name)}"
     control("DELETE", path)
     r = control("POST", "/profiles", {"name": name, "tool": "claude", "authMode": "subscription",

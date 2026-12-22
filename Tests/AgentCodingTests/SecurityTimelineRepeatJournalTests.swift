@@ -18,7 +18,7 @@ struct SecurityTimelineRepeatJournalTests {
     let pid = UUID()
 
     private func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-jrn-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tl-jrn-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

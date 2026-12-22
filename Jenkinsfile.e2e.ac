@@ -74,6 +74,21 @@ pipeline {
         // "Reinstall MLX engine (clean)" stage (which asserted a now-gone
         // $ENGINE/bin/vllm-mlx) was removed — the bundle IS the engine.
 
+        stage('Speed') {
+            // Launch, memory, idle CPU and the state feed, against
+            // scripts/bench-ac-budget.json. In a home of its own.
+            steps {
+                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                    sh '''
+                        pkill -x bromure-ac 2>/dev/null || true
+                        sleep 2
+                        ./scripts/bench-ac.py "$(cat .app_bundle_path)" --check --json bench-ac.json
+                    '''
+                }
+                archiveArtifacts artifacts: 'bench-ac.json', allowEmptyArchive: true
+            }
+        }
+
         stage('Init Base Image') {
             // Needed for sections 6 (Session control) and 8 (VM-side via /exec).
             // Without it those sections gracefully skip but most of the test

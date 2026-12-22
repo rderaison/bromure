@@ -13,7 +13,7 @@ struct BaseImageUpdateCheckTests {
 
     /// A storage dir holding just enough for `hasBaseImage` plus a stamp.
     private func manager(stamp: String) throws -> (UbuntuImageManager, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-imgcheck-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for name in ["base.img", "efivars.bin"] {
@@ -43,7 +43,7 @@ struct BaseImageUpdateCheckTests {
 
     @Test("AC catalog channel is per image major, never the pre-5.0 unversioned path")
     func acChannelIsPerMajor() throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-accat-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let major = UbuntuImageManager.imageVersion

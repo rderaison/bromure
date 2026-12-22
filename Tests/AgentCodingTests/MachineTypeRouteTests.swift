@@ -43,7 +43,7 @@ struct MachineTypeRouteTests {
 
     @Test("every chat path into a session tries the machine's own route first")
     func wiring() throws {
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let helper = try #require(app.range(of: "func typeIntoPane(profileID: Profile.ID"))
         let body = app[helper.lowerBound...].prefix(600)
         let first = try #require(body.range(of: "typeOnMachine("))
@@ -75,7 +75,7 @@ struct MachineTypeRouteTests {
         #expect(try Self.src("Sources/AgentCoding/CodingTasks.swift").contains("delegate.typeIntoPane(profileID: profileID, target: .task(branch: branch)"))
         // The Sidecar's route answers as the client expects.
         let routes = try Self.src("sidecar/internal/control/routes.go")
-        #expect(routes.contains("out, confirmed := e.TypeRouteConfirmed(target, text)"))
+        #expect(routes.contains("out, confirmed := e.TypeRoute(target, text)"))
         #expect(routes.contains("\"typeRoute\": true, \"output\": out, \"confirmed\": confirmed"))
     }
 }
@@ -166,27 +166,18 @@ struct SidecarForegroundTypingTests {
         #expect(body.contains("p.Window == idx && p.Foreground"))
         #expect(!route.contains("any agent in the\n\t// window's tree counts"))
         let typing = try Self.src("sidecar/internal/sessions/typing.go")
-        let type = try #require(typing.range(of: "func (e *Engine) Type("))
-        #expect(typing[type.lowerBound...].prefix(300).contains("e.foregroundAgent(idx) == \"\""))
-        #expect(typing.contains("if agentOnly && e.foregroundAgent(idx) == \"\" {"))
+        let type = try #require(typing.range(of: "func (e *Engine) typeMessage("))
+        let body2 = typing[type.lowerBound...]
+        // Before the paste (`ready`) and before the Enter (`mayEnter`).
+        let paste = try #require(body2.range(of: "c.Paste("))
+        #expect(body2[..<paste.lowerBound].contains("agent, err := e.front(w.Index)"))
+        #expect(body2[paste.upperBound...].contains("agent, err := e.front(idx)"))
     }
 
-    @Test("the macOS Sidecar's send/resume typing checks the tty's foreground group before the paste and the Enter")
+    @Test("the macOS Sidecar reads the tty's foreground group (its typing: MacSidecarTypingTests)")
     func macSidecar() throws {
-        let tmux = try Self.src("Sources/AgentHost/Tmux.swift")
-        let type = try #require(tmux.range(of: "static func type("))
-        let body = String(tmux[type.lowerBound...].prefix(3000))
-        let checks = body.components(separatedBy: "guard agentInFront() else").count - 1
-        #expect(checks == 2)
-        let paste = try #require(body.range(of: "\"paste-buffer\""))
-        let first = try #require(body.range(of: "guard agentInFront() else"))
-        let enter = try #require(body.range(of: "\"Enter\"]"))
-        #expect(first.lowerBound < paste.lowerBound)
-        #expect(body.range(of: "guard agentInFront() else", range: paste.upperBound..<enter.lowerBound) != nil)
-        let sessions = try Self.src("Sources/AgentHost/Sessions.swift")
-        #expect(sessions.components(separatedBy: "{ Self.agentInForeground(live) }").count - 1 == 2)
-        let group = try Self.src("Sources/AgentHost/ForegroundGroup.swift")
-        #expect(group.contains("tpgid == pgid"))
+        #expect(try Self.src("Sources/AgentHost/Delivery.swift").contains("SessionEngine.front(tty: w.tty)"))
+        #expect(try Self.src("Sources/AgentHost/Sessions.swift").contains("ForegroundGroup.agent(ps: r.stdout"))
     }
 }
 

@@ -197,6 +197,18 @@ struct OpenShellWebSocketMiddlewareTests {
         #expect(close[close.startIndex + 2] == 0x03 && close[close.startIndex + 3] == 0xF1, "1009 on the wire")
     }
 
+    @Test("Endless empty continuations are stopped: their frames are held too")
+    func emptyFragmentsAreCapped() {
+        let i = OpenShellWebSocket.ClientStream(compression: false) { _ in .allow }
+        _ = i.feed(bigFrame(opcode: 0x1, Data("a".utf8), fin: false))
+        // 6 bytes each, in pieces of 1 MB.
+        let one = bigFrame(opcode: 0x0, Data(), fin: false)
+        let piece = Data(repeatElement([UInt8](one), count: (1 << 20) / one.count).joined())
+        var stop = false, fed = 0
+        while !stop, fed < 40 { stop = i.feed(piece).1; fed += 1 }
+        #expect(stop && i.closeCode == 1009)
+    }
+
     @Test("permessage-deflate: a final block may end a message; data after it, or a corrupt stream, is refused")
     func deflateEndsAndLeftovers() throws {
         let text = Data("judge me".utf8)

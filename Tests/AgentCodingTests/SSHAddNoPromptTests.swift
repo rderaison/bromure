@@ -9,7 +9,7 @@ import Testing
 struct SSHAddNoPromptTests {
 
     private func tempDir() throws -> URL {
-        let url = URL(fileURLWithPath: "/tmp/bac-sshadd-\(UUID().uuidString.prefix(8))")
+        let url = testTemp.appendingPathComponent("bac-sshadd-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

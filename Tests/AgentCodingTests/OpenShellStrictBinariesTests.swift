@@ -82,7 +82,7 @@ struct OpenShellStrictBinariesTests {
         #expect(report.contains(#"eventData["reason"] = .string(why)"#))
         #expect(report.contains("let why = engine?.guardrailsConfig(for: pid)?.egressPolicy?"))
         // …of the engine the app reads on the main thread and hands it.
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("let egressEngine = mitmEngine"))
         #expect(ac.contains("VMNetSwitch.shared.setEgressObserver { SwitchEgressReport.record($0, engine: egressEngine) }"))
         // Under strict every flow goes through the MiTM: its two denials say it too.

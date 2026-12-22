@@ -212,12 +212,13 @@ extension BeautifiedTranscriptProvider {
     /// run the text), and nothing while one of its menus or approval
     /// dialogs is up (`.held` — a digit or Return would answer it).
     @discardableResult
-    func send(_ text: String, agent: String? = nil) async -> ChatQueueStore.Outcome {
+    func send(_ text: String, agent: String? = nil, sendID: String? = nil) async -> ChatQueueStore.Outcome {
         guard let idx = activeTabIndex() else {
-            SendTrace.write("\(agent ?? "agent") chat -> refused (gone): no active tab")
+            SendLog.write("\(agent ?? "agent") chat -> refused (gone): no active tab")
             return .refused(.gone)
         }
-        let target = paneTarget(window: idx)
+        var target = paneTarget(window: idx)
+        target.sendID = sendID
         let trace = SendTrace("\(agent ?? "agent") chat into tab \(idx)", target: target, chars: text.count)
         let out = await typeTraced(target, text, trace: trace)
         let outcome = ChatQueueStore.Outcome.of(out)
@@ -242,7 +243,7 @@ extension BeautifiedTranscriptProvider {
             return o
         }
         return await PaneTypeGuard.runType(target: target, text: text) { cmd in
-            await trace.step(cmd) { await self.execGuestResult(cmd, timeout: 20) }
+            await trace.step(cmd) { await self.execGuestResult(cmd, timeout: PaneTypeGuard.execTimeout) }
         }
     }
 
@@ -808,6 +809,10 @@ final class BeautifiedSessionModel: ObservableObject {
     /// often before any transcript exists, so a working-gated scan misses them.
     private var lastScanAt = Date.distantPast
     private static let scanInterval: TimeInterval = 2
+    /// How long error wording has to stay on screen before it's a failure.
+    private static let failureSettle: TimeInterval = 5
+    /// The candidate failure on screen, and since when.
+    private var failureSeen: (detail: String, since: Date)?
     /// Suppresses a stuck "working" after the user interrupts — a plain Esc
     /// doesn't reliably fire Claude's `Stop` hook, so `isWorking()` can stay true
     /// and the cue would spring back. See `WorkingGate`.
@@ -815,7 +820,12 @@ final class BeautifiedSessionModel: ObservableObject {
     /// Locally-echoed turns awaiting confirmation from the real transcript. Kept
     /// appended (so nothing flickers off) until the parse contains the same text
     /// — or they age out, in case the agent never records the turn.
-    private struct Pending { let item: TranscriptItem; let added: Date; var ttl: TimeInterval = 45 }
+    private struct Pending {
+        let item: TranscriptItem; let added: Date; var ttl: TimeInterval = 45
+        /// The user turns recorded when it was sent: the same words said
+        /// earlier ("continue") are not this message.
+        var baseline = 0
+    }
     private var pending: [Pending] = []
     /// A session started with an opening message: the message is echoed
     /// before the agent has written anything, and the thinking cue is held
@@ -970,7 +980,7 @@ final class BeautifiedSessionModel: ObservableObject {
     private func appendOptimistic(_ kind: TranscriptItem.Kind) -> Int {
         let id = nextOptimisticID
         pending.append(Pending(item: TranscriptItem(id: id, kind: kind, timestamp: nil),
-                               added: Date()))
+                               added: Date(), baseline: Self.userPrompts(in: parsedItems)))
         nextOptimisticID -= 1
         rebuild()
         localRevision &+= 1
@@ -1269,8 +1279,7 @@ final class BeautifiedSessionModel: ObservableObject {
 
     /// A held message typed in twice without the agent taking it.
     nonisolated static var notTakenText: String {
-        NSLocalizedString("Not delivered — the agent didn't take it in. Edit it or send it again.",
-                          comment: "queued message: typed into the session twice, never became a turn")
+        ChatQueueStore.notTakenText
     }
 
     /// Whether the agent wrote anything after `q` was typed in (its
@@ -1365,6 +1374,13 @@ final class BeautifiedSessionModel: ObservableObject {
         localRevision &+= 1
     }
 
+    /// A message put back in the composer to redo, in front of what is being
+    /// written there.
+    func takeBack(_ text: String) {
+        guard !composerText.hasPrefix(text) else { return }
+        composerText = composerText.isEmpty ? text : text + "\n\n" + composerText
+    }
+
     /// Drop a queued message. Only one Bromure holds (or one that couldn't
     /// be typed) can be dropped alone.
     func deleteQueued(_ id: UUID) {
@@ -1408,7 +1424,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 }
             }
             let key = EchoKey(t)
-            return recorded!.contains { key.matches($0) }
+            return recorded!.dropFirst(p.baseline).contains { key.matches($0) }
         }
     }
 
@@ -1698,6 +1714,11 @@ final class BeautifiedSessionModel: ObservableObject {
         // continuously for nothing.
         let read = await provider.readTranscript(known: known, mode: .tail, agent: agentKind)
         if Task.isCancelled { return }
+        // Another poll (a send runs its own) banked its read meanwhile: this
+        // one starts where the history no longer ends, and taken for a new
+        // conversation it wiped the one on show. The next poll reads on.
+        let now: TranscriptCursor? = currentPath.flatMap { p in buffers[p].map { (p, $0.end) } }
+        guard now?.path == known?.path, now?.offset == known?.offset else { return }
         let issue = loadTracker.record(read, at: Date(), showing: !parsedItems.isEmpty, working: isWorking)
         if issue != loadIssue { loadIssue = issue }
         guard case .fetched(let fetch) = read else {
@@ -1970,6 +1991,7 @@ final class BeautifiedSessionModel: ObservableObject {
         // Moved now, with the bytes: until the reparse lands, a baseline
         // ahead of the loaded list only waits — it never clears a row on a
         // turn from before the send.
+        for i in pending.indices { pending[i].baseline += prepended }
         if prepended > 0, !queued.isEmpty {
             queueStore.update(queueKey) { l in for i in l.indices { l[i].baseline += prepended } }
         }
@@ -2007,15 +2029,15 @@ final class BeautifiedSessionModel: ObservableObject {
         // off the same screen would double it.
         if newPrompt?.kind == .picker, !pendingQuestionItems.isEmpty { newPrompt = nil }
         var newFailure: SessionFailure? = { if case .failure(let f) = state { return f } else { return nil } }()
-        // The terminal shows the agent's answers too: a line of prose that
-        // happens to carry a needle is the conversation, not a banner. The
-        // transcript holds the same words in that case.
-        if let f = newFailure, transcriptEchoes(f.detail) { newFailure = nil }
-        // A failed sign-in means the model can't answer at all: once it has
-        // answered since the latest prompt, any auth wording on screen is
-        // something it printed or ran (a grep through this very detector
-        // raised the card), not the agent's state.
-        if newFailure?.kind == .auth, SessionFailure.modelAnswered(since: parsedItems) { newFailure = nil }
+        // The terminal shows the conversation too: only a line that stands
+        // as the agent's own state is one (`SessionFailure.stands`).
+        if let f = newFailure {
+            if f.detail != failureSeen?.detail { failureSeen = (f.detail, now) }
+            let settled = now.timeIntervalSince(failureSeen?.since ?? now) >= Self.failureSettle
+            if !f.stands(in: parsedItems, busy: screenSaysBusy, settled: settled) { newFailure = nil }
+        } else {
+            failureSeen = nil
+        }
         // What the agent recorded in its transcript beats any banner read
         // off the screen: typed by the agent, and still true once the
         // banner scrolls away.
@@ -2053,18 +2075,7 @@ final class BeautifiedSessionModel: ObservableObject {
         return t == "/compact" || t.hasPrefix("/compact ")
     }
 
-    /// A working agent's own line at the bottom of its screen: Grok's
-    /// "◆ Run … 1m22s ↓20.6k [↓][stop]" (its "[stop]" button), Claude's /
-    /// Kimi's "esc to interrupt", "ctrl+c to interrupt". Never a dialog's
-    /// footer ("Ctrl+c:cancel") or an idle hint.
-    nonisolated static func screenShowsBusy(_ screen: String) -> Bool {
-        let tail = screen.split(whereSeparator: \.isNewline).suffix(14)
-        return tail.contains { raw in
-            let l = raw.trimmingCharacters(in: .whitespaces).lowercased()
-            return l.hasSuffix("[stop]") || l == "[stop]" || l.contains("esc to interrupt")
-                || l.contains("ctrl+c to interrupt") || l.contains("ctrl-c to interrupt")
-        }
-    }
+    nonisolated static func screenShowsBusy(_ screen: String) -> Bool { TerminalScan.showsBusy(screen) }
 
     /// Off stage the full scan is skipped, so a dialog answered (or gone)
     /// while the user looked elsewhere kept the session on "Asking you
@@ -2150,30 +2161,9 @@ final class BeautifiedSessionModel: ObservableObject {
     }
 
     /// Whether a terminal line is a fragment of something the conversation
-    /// itself says (its last few turns): letters and digits only, so the
-    /// TUI's rendering of markdown (no backticks, wrapped lines) still
-    /// matches the transcript's source.
+    /// itself says.
     private func transcriptEchoes(_ line: String) -> Bool {
-        func norm(_ s: String) -> String {
-            s.lowercased().filter { $0.isLetter || $0.isNumber }
-        }
-        let d = norm(line)
-        guard d.count >= 24 else { return false }
-        let window = 32
-        let start = d.index(d.startIndex, offsetBy: max(0, (d.count - window) / 2))
-        let end = d.index(start, offsetBy: min(window, d.distance(from: start, to: d.endIndex)))
-        let probe = String(d[start..<end])
-        for item in parsedItems.suffix(8).reversed() {
-            let text: String
-            switch item.kind {
-            case .assistantText(let t), .thinking(let t), .userText(let t): text = t
-            case .toolResult(_, let c, _): text = c
-            case .toolUse(_, _, let detail): text = detail
-            default: continue
-            }
-            if norm(text).contains(probe) { return true }
-        }
-        return false
+        SessionFailure.echoed(line, in: parsedItems)
     }
 
     /// Answer Claude's folder-trust dialog inline (Down → "Yes, I trust this
@@ -2327,7 +2317,7 @@ final class BeautifiedSessionModel: ObservableObject {
     private func paneTail() async -> String {
         guard let w = provider.activeTabIndex() else { return "" }
         let probe = PaneTypeGuard.resolve(provider.paneTarget(window: w))
-            + "[ -n \"$_bt\" ] && tmux capture-pane -p -t \"$_bt\" 2>/dev/null | tail -n 30"
+            + "[ -n \"$_bt\" ] && tmux capture-pane -p -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows)"
         return await provider.execGuest(probe, timeout: 4) ?? ""
     }
 
@@ -2337,7 +2327,7 @@ final class BeautifiedSessionModel: ObservableObject {
         guard let first = restored.first, let w = provider.activeTabIndex() else { return }
         let target = provider.paneTarget(window: w)
         let probe = PaneTypeGuard.resolve(target)
-            + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | tail -n 30"
+            + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows)"
         func ownInBox() async -> Bool {
             let screen = await provider.execGuest(probe, timeout: 8) ?? ""
             if case .text(let d) = AgentInputBox.content(screen) { return AgentInputBox.isOwn(d, of: first.text) }
@@ -2548,7 +2538,7 @@ final class BeautifiedSessionModel: ObservableObject {
             // a tagged record the parser drops), so an echo would sit there
             // until it aged out.
             if queuing {
-                if !prefixed.isEmpty { _ = await self.provider.stage(prefixed) }
+                guard await self.stageAll(prefixed) else { self.giveBack(raw, atts); return }
                 // A held one is typed later — maybe with this chat off
                 // screen and the index someone else's: it carries the
                 // window it is for, pinned to its stable id.
@@ -2561,7 +2551,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 self.bindSessionQueue()
                 let key = self.queueKey
                 self.queueStore.update(key) { $0.append(entry) }
-                let outcome: ChatQueueStore.Outcome = native ? await self.provider.send(text, agent: self.agentKind) : .typed
+                let outcome: ChatQueueStore.Outcome = native ? await self.provider.send(text, agent: self.agentKind, sendID: entry.deliveryID) : .typed
                 if native, outcome == .typed {
                     self.gate.turnStarted()
                     self.queueStore.update(key) { l in
@@ -2603,13 +2593,19 @@ final class BeautifiedSessionModel: ObservableObject {
             // failure marked after counted from then would never see it.
             let baseline = self.userTurnCount
             let echo: Int? = isCommand ? nil : self.appendOptimistic(.userText(text))
-            if !prefixed.isEmpty { _ = await self.provider.stage(prefixed) }
+            guard await self.stageAll(prefixed) else {
+                if let echo { self.removeOptimistic(echo) }
+                self.setWorking(false)
+                self.giveBack(raw, atts)
+                return
+            }
             let before = isCommand ? await self.provider.captureScreen() : nil
             // Sent exactly as typed: the TUIs run the completion their popup
             // highlights, which is the exact match when the name is right —
             // hence the palette offers only names the agent really has (a
             // trailing space would turn it into a plain message for some).
-            let outcome = await self.provider.send(text, agent: self.agentKind)
+            let sendID = UUID().uuidString
+            let outcome = await self.provider.send(text, agent: self.agentKind, sendID: sendID + "-0")
             self.sending = false
             switch outcome {
             case .held:
@@ -2617,7 +2613,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // message waits on the strip until it's answered.
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: true, baseline: baseline)
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: true, baseline: baseline, sendID: sendID)
                 await self.rescanSoon()
                 return
             case .refused(let r):
@@ -2629,7 +2625,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // why, to edit or drop.
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline,
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline, sendID: sendID,
                                        failure: ChatQueueStore.failureText(r))
                 return
             case .unconfirmed:
@@ -2637,7 +2633,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // sent — on the strip, "Not delivered".
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline,
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline, sendID: sendID,
                                        failure: ChatQueueStore.notDeliveredText)
                 return
             case .dropped:
@@ -2646,7 +2642,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // from it on its own if a turn turns out to carry it.
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline,
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline, sendID: sendID,
                                        failure: Self.notTakenText)
                 return
             case .failed, .unreachable:
@@ -2655,7 +2651,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // "Not sent", to edit or drop.
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline,
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline, sendID: sendID,
                                        failure: ChatQueueStore.notTypedText)
                 return
             case .typed:
@@ -2723,16 +2719,33 @@ final class BeautifiedSessionModel: ObservableObject {
                 text = text.isEmpty ? attPaths.joined(separator: " ")
                                     : text + " " + attPaths.joined(separator: " ")
             }
-            if !prefixed.isEmpty { _ = await self.provider.stage(prefixed) }
+            guard await self.stageAll(prefixed) else { self.giveBack(raw, atts); return }
             await self.enqueueHeld(text, window: window, awaitingAnswer: true)
             self.sending = false
         }
     }
 
+    /// Every file landed in the guest: a message naming one that didn't
+    /// sends the agent looking for it.
+    private func stageAll(_ files: [DroppedFile]) async -> Bool {
+        guard !files.isEmpty else { return true }
+        return await provider.stage(files).count == files.count
+    }
+
+    /// Nothing was sent: the words and files are the composer's again, in
+    /// front of what was typed since.
+    private func giveBack(_ text: String, _ files: [DroppedFile]) {
+        composerText = [text, composerText].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        pendingAttachments = files + pendingAttachments
+        composerNotice = NSLocalizedString("Not sent — the attached files couldn't be copied to the machine. Try again.",
+                                           comment: "composer: uploading the attachments failed")
+        sending = false
+    }
+
     /// Put `text` on the strip as held by Bromure, for the window it is for
     /// (pinned to its stable id).
     private func enqueueHeld(_ text: String, window: Int?, awaitingAnswer: Bool,
-                             baseline: Int? = nil, failure: String? = nil) async {
+                             baseline: Int? = nil, sendID: String? = nil, failure: String? = nil) async {
         var target: PaneTarget?
         if let w = window { target = await provider.pinnedTarget(window: w) }
         // Keyed by the session once it's known, so the strip shows it now.
@@ -2741,6 +2754,7 @@ final class BeautifiedSessionModel: ObservableObject {
                               path: currentPath, offset: currentPath.flatMap { buffers[$0]?.end } ?? 0,
                               target: target, failure: failure, awaitingAnswer: awaitingAnswer ? true : nil)
         q.sessionID = currentSession?()?.id
+        q.sendID = sendID
         queueStore.update(queueKey) { $0.append(q) }
         localRevision &+= 1
     }
@@ -2810,7 +2824,13 @@ final class BeautifiedSessionModel: ObservableObject {
     /// agree on where the conversation stands.
     private func closeTUIMenuIfOpen(_ out: CommandOutput?) {
         guard let out, out.live || out.menu else { return }
-        Task { [weak self] in await self?.provider.pressKeys(["Escape"]) }
+        Task { [weak self] in
+            // Looked at again: answered since the card last saw it, the menu
+            // is gone, and Esc would stop the agent's turn.
+            guard let self, let screen = await self.provider.captureScreen(),
+                  Self.looksLikeMenu(screen, agent: self.agentKind), !Self.screenShowsBusy(screen) else { return }
+            await self.provider.pressKeys(["Escape"])
+        }
     }
 
     func dismissCommandOutput() {
@@ -2883,8 +2903,12 @@ final class BeautifiedSessionModel: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 guard var out = self.commandOutput, out.command == command, !out.live else { return }
                 let last = i == gaps.count - 1
-                if let screen = await self.provider.captureScreen() {
-                    out.menu = Self.looksLikeMenu(screen)
+                let captured = await self.provider.captureScreen()
+                // Closed, or opened by hand, while the screen was read: a card
+                // put away must not come back.
+                guard !Task.isCancelled, let shown = self.commandOutput, shown.command == command, !shown.live else { return }
+                if let screen = captured {
+                    out.menu = Self.looksLikeMenu(screen, agent: self.agentKind)
                     // Not the conversation re-wrapped by the redraw: only
                     // what the command printed.
                     out.lines = Self.commandLines(screen, excluding: self.commandBaseline, command: command)
@@ -2934,7 +2958,8 @@ final class BeautifiedSessionModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, var out = self.commandOutput, out.command == command, out.live else { return }
                 guard let screen = await self.provider.captureScreen() else { continue }
-                if Self.looksLikeMenu(screen) { sawMenu = true; calm = 0; continue }
+                guard !Task.isCancelled, self.commandOutput?.command == command, self.commandOutput?.live == true else { return }
+                if Self.looksLikeMenu(screen, agent: self.agentKind) { sawMenu = true; calm = 0; continue }
                 // Not a menu any more. Only fold once we've actually seen the
                 // menu open, and only after the idle screen holds for two ticks.
                 guard sawMenu else { continue }
@@ -2990,8 +3015,10 @@ final class BeautifiedSessionModel: ObservableObject {
     /// The footer a picker prints while it's open ("Enter to confirm · Esc
     /// to exit", "↑/↓ providers · Esc close"). Never the idle prompt's own
     /// hints ("? for shortcuts", "esc to interrupt").
-    nonisolated static func menuHints(_ screen: String) -> Bool {
-        let tail = screen.split(whereSeparator: \.isNewline).suffix(30).joined(separator: "\n")
+    nonisolated static func menuHints(_ screen: String, agent: String? = nil) -> Bool {
+        let rows = screen.split(whereSeparator: \.isNewline).suffix(30).map(String.init)
+        // A footer the conversation quotes, above the input box, is no menu.
+        let tail = AgentScreen.dialogLines(rows, agent: agent).joined(separator: "\n")
         let low = AgentPhrases.normalize(tail)
         return AgentPhrases.matches(tail, .footer, agent: nil)
             || (low.contains("arrow") && low.contains("select"))
@@ -3000,8 +3027,8 @@ final class BeautifiedSessionModel: ObservableObject {
     /// A menu is open: its footer hints, or the shape of one — a cursor on
     /// one of sibling options at the bottom of the screen (`AgentScreen`),
     /// never the agent's input box, which starts with the same glyph.
-    nonisolated static func looksLikeMenu(_ screen: String) -> Bool {
-        if menuHints(screen) { return true }
+    nonisolated static func looksLikeMenu(_ screen: String, agent: String? = nil) -> Bool {
+        if menuHints(screen, agent: agent) { return true }
         let lines = screen.split(whereSeparator: \.isNewline).suffix(40).map(String.init)
         return AgentScreen.liveMenu(lines, after: -1) != nil
     }
@@ -4487,7 +4514,7 @@ struct BeautifiedSessionView: View {
             let paths = GuestDrop.imagePaths(in: text).filter { model.imagesByPath[$0] != nil }
             // Your last message can be taken back into the composer to redo.
             MessageChrome(item: item, copyText: long?.whole,
-                          onEdit: item.id == lastUserID ? { model.composerText = whole } : nil) {
+                          onEdit: item.id == lastUserID ? { model.takeBack(whole) } : nil) {
                 VStack(alignment: .leading, spacing: 4) {
                     TranscriptItemView(item: item,
                                        continuesMessage: long.map { $0.itemID != item.id } ?? false,

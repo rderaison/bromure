@@ -36,9 +36,7 @@ struct LeasePinClockTests {
 
     @Test("no wall clock left in the pin: the deadline and the wake's sleep are one clock")
     func oneClock() throws {
-        let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         let start = try #require(src.range(of: "    func releaseLeaseIfIdle(_ id: Profile.ID) {"))
         let end = try #require(src.range(of: "    func unpinLease(_ id: Profile.ID) {", range: start.upperBound..<src.endIndex))
         let pinCode = src[start.lowerBound..<end.lowerBound]
@@ -65,9 +63,7 @@ struct LeasePinWaitTests {
 
     @Test("the wake re-arms instead of releasing while the launch waits")
     func wiring() throws {
-        let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let src = try AppSource.text()
         let start = try #require(src.range(of: "    func pinLease(_ id: Profile.ID) {"))
         let body = src[start.upperBound...].prefix(2000)
         let check = try #require(body.range(of: "Self.pinOutlivesWait(questionUp: self.launchQuestions.isUp(id)"))

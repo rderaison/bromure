@@ -32,7 +32,7 @@ struct HostSessionActivityTests {
 
     @Test("a hook-less agent's ended turn stamps the session; a mirror never does")
     func noteActive() throws {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let s = AgentSession(profileID: UUID(), tool: .claude, title: "t",
                              createdAt: Date().addingTimeInterval(-86400), windowIndex: 1)
@@ -45,7 +45,7 @@ struct HostSessionActivityTests {
         mirror.applyMirror([s])
         mirror.noteActive(s.id, at: t)
         #expect(mirror.session(s.id)?.activeAt == nil)
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let fn = try #require(ac.range(of: "private func setNonClaudeAgentTabs("))
         #expect(ac[fn.upperBound...].prefix(900).contains("agentSessionStore.noteActive(s.id)"))
     }
@@ -66,8 +66,9 @@ struct HostSessionActivityTests {
         #expect(tmux.contains(#""@bromure_active_at","#))
         #expect(tmux.contains("activeAt: TimeInterval(f[15]).map(Date.init(timeIntervalSince1970:))"))
         let sessions = try Self.src("Sources/AgentHost/Sessions.swift")
-        let host = try #require(sessions.range(of: "struct HostSession: Codable, Equatable {"))
-        #expect(sessions[host.upperBound...].prefix(1200).contains("var activeAt: Date?"))
+        let record = try Self.src("Sources/AgentHost/HostSession.swift")
+        let host = try #require(record.range(of: "struct HostSession: Codable, Equatable {"))
+        #expect(record[host.upperBound...].prefix(1200).contains("var activeAt: Date?"))
         #expect(sessions.contains("if let a = w.activeAt, a > (s.activeAt ?? .distantPast) { s.activeAt = a }"))
         // Never seeded from lastSeenAt: that moves on every pass.
         #expect(!sessions.contains("activeAt = s.lastSeenAt") && !sessions.contains("activeAt = now"))

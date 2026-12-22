@@ -62,7 +62,7 @@ struct KubeTokenPortScopeTests {
 
     @Test("an exec plugin's token, refreshed by the poller, reaches h:6443")
     func execOnAPIPort() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kexec-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("kexec-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let plugin = dir.appendingPathComponent("plugin.sh")
@@ -128,7 +128,7 @@ struct KubeTokenPortScopeTests {
 
     @Test("an IPv6 server's exec token, refreshed by the poller, reaches [v6]:6443")
     func execOnIPv6() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kexec6-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("kexec6-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let plugin = dir.appendingPathComponent("plugin.sh")

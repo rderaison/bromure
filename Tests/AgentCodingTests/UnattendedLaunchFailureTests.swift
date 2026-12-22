@@ -15,7 +15,7 @@ struct UnattendedLaunchFailureTests {
 
     @Test("unattended: the refusal is recorded for its caller; attended: none is")
     func recorded() {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("unattended-\(UUID().uuidString)", isDirectory: true)
         let delegate = ACAppDelegate(
             imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp), headless: true)
@@ -34,7 +34,7 @@ struct UnattendedLaunchFailureTests {
 
     @Test("the unattended branch never reaches showError; both launch failures go through it")
     func wired() throws {
-        let app = try src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let f = try #require(app.range(of: "func reportLaunchFailure(_ profile: Profile, _ error: Error, unattended: Bool) {"))
         let body = app[f.upperBound...].prefix(600)
         let unattended = try #require(body.range(of: "if unattended {"))

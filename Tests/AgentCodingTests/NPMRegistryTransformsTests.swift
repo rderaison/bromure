@@ -245,7 +245,7 @@ struct NPMRegistryTransformsTests {
     /// Extract one member of a .tgz with the system tar (proves the rewritten
     /// archive is a valid gzip+tar, not just something our walker accepts).
     private func untar(_ tgz: Data, member: String) throws -> Data {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("npmfx-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("npmfx-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("p.tgz")

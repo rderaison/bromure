@@ -329,6 +329,17 @@ struct BranchMerge: Codable, Equatable, Sendable {
     /// The session whose agent asked for it (worktree_merge) — told how it
     /// went.
     var askedBy: UUID?
+    /// The branch's commit as the merge began (`BranchMergeCommands.landedCheck`).
+    var startTip: String?
+}
+
+/// A conversation's token use (input, cache reads, output), as a host sends
+/// it with the session (`AgentSession.tokens`).
+struct SessionTokens: Codable, Equatable, Sendable {
+    var input = 0
+    var cached = 0
+    var output = 0
+    var total: Int { input + cached + output }
 }
 
 struct AgentSession: Identifiable, Codable, Equatable, Sendable {
@@ -529,6 +540,10 @@ struct AgentSession: Identifiable, Codable, Equatable, Sendable {
     /// Only on the wire: a host fills it in for its fat clients (its own
     /// numbers live in `SquelchLedger`); nothing local sets or stores it.
     var squelch: SquelchTally?
+    /// The conversation's token use, as the host's transcript index counted
+    /// it. Only on the wire, like `squelch`: a fat client has no copy of the
+    /// host's transcripts to count (its header showed no tokens at all).
+    var tokens: SessionTokens?
 
     init(id: UUID = UUID(), profileID: UUID, tool: Profile.Tool, title: String,
          cwd: String = "~", cloneURL: String? = nil, openingMessage: String? = nil,
@@ -1953,7 +1968,11 @@ final class AgentSessionStore {
 
     // MARK: Persistence
 
-    private struct FilePayload: Codable {
+    private struct ReadPayload: Decodable {
+        var sessions: StoreFile.Each<AgentSession>
+        var hostLaunchedTabs: [String: [String: String]]? = nil
+    }
+    private struct FilePayload: Encodable {
         var sessions: [AgentSession]
         /// Sealed host tabs only ("<boot>|<window id>"): an unsealed one has
         /// nothing to check a restored roster against.
@@ -1963,8 +1982,8 @@ final class AgentSessionStore {
     private func load() {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: fileURL),
-              let payload = try? d.decode(FilePayload.self, from: data) else { return }
+        guard let payload = StoreFile.read(ReadPayload.self, from: fileURL, decoder: d,
+                                           lost: \.sessions.lost) else { return }
         for (pid, held) in payload.hostLaunchedTabs ?? [:] {
             guard let id = UUID(uuidString: pid) else { continue }
             let tabs = Dictionary(uniqueKeysWithValues: held.compactMap { w, v in Int(w).map { ($0, Optional(v)) } })
@@ -1972,7 +1991,7 @@ final class AgentSessionStore {
         }
         // A launch can't survive a restart; whatever it made is adopted. A
         // liveness verdict is only as fresh as the last probe.
-        sessions = payload.sessions.map { s in
+        sessions = payload.sessions.items.map { s in
             var s = s
             if s.launchingSince != nil { s.launchingSince = nil; s.launchBaselineIndex = nil; s.launchBaselineWindowID = nil }
             s.agentAlive = nil
@@ -2814,10 +2833,9 @@ final class AgentRoomStore {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        rooms = (try? dec.decode([AgentRoom].self, from: data)) ?? []
+        rooms = StoreFile.read(StoreFile.Each<AgentRoom>.self, from: fileURL, decoder: dec, lost: \.lost)?.items ?? []
     }
 
     private func save() {

@@ -38,7 +38,7 @@ public final class OpenShellGovernance: @unchecked Sendable {
         /// Highest advisor mode workspaces may use (`off` / `review` / `auto`).
         public var maxAdvisorMode: String?
         /// Upload the agent's reasoning behind each tool call
-        /// (`agent.reasoning`, NETWORK_LINEAGE.md). Off unless the org opts in.
+        /// (`agent.reasoning`, docs/network-lineage.md). Off unless the org opts in.
         public var captureAgentReasoning: Bool = false
         public var updatedAt: String?
     }

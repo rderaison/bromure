@@ -85,7 +85,7 @@ struct FatClientTunnelAdmissionTests {
 
     /// A socket we accept on, with /usr/bin/nc (Apple-signed, not us) connected.
     static func withNCPeer(_ body: (Int32) throws -> Void) throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tun-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("tun-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("s").path

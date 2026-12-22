@@ -55,7 +55,7 @@ struct TranscriptHistoryTests {
     }
 
     private func tempCache() -> (SessionTranscriptCache, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-tests-\(UUID().uuidString)", isDirectory: true)
         return (SessionTranscriptCache(directory: dir), dir)
     }
@@ -218,7 +218,7 @@ struct TranscriptHistoryTests {
     /// Runs `pinnedTranscriptBlock` under bash against a temp HOME holding
     /// `record` (nil = no file) and a stub `tmux` whose tab is pane %5.
     private func pinned(_ record: String?) throws -> String {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("pin-\(UUID().uuidString)", isDirectory: true)
         let bin = dir.appendingPathComponent("bin", isDirectory: true)
         let bromure = dir.appendingPathComponent(".bromure", isDirectory: true)

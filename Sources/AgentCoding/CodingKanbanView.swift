@@ -536,7 +536,7 @@ struct CodingKanbanView: View {
                 }
             }
         }
-        .background(BoardBackdrop(tints: [.blue, .purple, .indigo]))
+        .background(Color.platformWindowBackground)
         // iOS puts the board inside a NavigationStack, which already has a bar
         // across the top — so the in-board header would be the SECOND title on
         // screen. Hand the same icon + title + New action to that bar instead
@@ -710,7 +710,7 @@ struct CodingKanbanView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .modifier(GlassCapsule(cornerRadius: 20))
+        .modifier(BoardPanel())
     }
 
     private func headerRow(compact: Bool) -> some View {
@@ -3937,9 +3937,9 @@ private struct EditorChrome: ViewModifier {
     let glass: Bool
     func body(content: Content) -> some View {
         if glass {
-            content.modifier(GlassCapsule(cornerRadius: 28))
+            content.modifier(BoardPanel(cornerRadius: 12))
         } else {
-            content.background(BoardBackdrop(tints: [.blue, .purple, .indigo]))
+            content.background(Color.platformWindowBackground)
         }
     }
 }

@@ -10,7 +10,7 @@ struct VMPoolClaimErrorTests {
     @MainActor
     @Test("A failed on-demand boot records its cause")
     func failedBootRecordsCause() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("vmpool-claim-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -29,7 +29,7 @@ struct VMPoolClaimErrorTests {
     @MainActor
     @Test("A later claim can't clear or replace an earlier claim's error")
     func laterClaimKeepsEarlierError() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("vmpool-claim-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

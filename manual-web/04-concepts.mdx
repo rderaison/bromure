@@ -62,7 +62,7 @@ The base image contains:
 - Your Mac's fonts, your keyboard layout, your scrolling direction and your language, applied during personalization.
 - The small agents that talk to the host (listed under [Host–guest services](#hostguest-services)).
 
-A window never writes to the base image. Instead, its VM boots from an **APFS clone** of it: a copy-on-write copy made with the Mac file system's cloning feature. A clone is created instantly and takes no space at first; only the blocks the VM changes are stored separately. The clone lives in your temporary folder as `$TMPDIR/bromure/session-<id>.img` and is deleted when the window closes. This is what makes every window start clean: whatever the previous window did went into its own clone, and that clone is gone.
+A window never writes to the base image. Instead, its VM boots from an **APFS clone** of it: a copy-on-write copy made with the Mac file system's cloning feature. A clone is created instantly and takes no space at first; only the blocks the VM changes are stored separately. The clone lives in your temporary folder as `$TMPDIR/bromure-sessions/run-…/session-<id>.img` and is deleted when the window closes. This is what makes every window start clean: whatever the previous window did went into its own clone, and that clone is gone.
 
 Opening a window needs at least 1 GB of free disk space, so the clone has room to grow.
 
@@ -91,10 +91,10 @@ If your Mac is enrolled with an organization, you also get **managed profiles**,
 
 | Item | Where it lives | Survives closing the window? | Survives quitting Bromure Web Browser? |
 |---|---|---|---|
-| The window's VM and everything on its clone (system changes, cache, temporary files) | `$TMPDIR/bromure/session-<id>.img` | No | No |
+| The window's VM and everything on its clone (system changes, cache, temporary files) | `$TMPDIR/bromure-sessions/run-…/session-<id>.img` | No | No |
 | Browsing data of an ephemeral profile | In the VM | No | No |
 | Browsing data of a persistent profile (bookmarks, history, cookies, passwords, tabs) | The profile disk, `profiles/<UUID>/image/profile.img` | Yes | Yes |
-| Files received in the file drawer | `$TMPDIR/bromure/`, until you save them to your Mac | No | No |
+| Files received in the file drawer | `$TMPDIR/bromure-sessions/run-…/`, until you save them to your Mac | No | No |
 | A session recording | With the window, until you save it | Only if you save it (Bromure Web Browser offers to when you close the window) | Only if saved |
 | Profile settings | iCloud Drive (`profile.json`), or locally if iCloud Drive isn't available | Yes | Yes |
 | Encryption keys and VPN/proxy passwords | Your login keychain | Yes | Yes |

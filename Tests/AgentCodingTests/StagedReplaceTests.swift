@@ -15,7 +15,7 @@ struct StagedReplaceTests {
         .appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py")
 
     private func dir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("staged-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("staged-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

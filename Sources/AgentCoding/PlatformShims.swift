@@ -44,36 +44,42 @@ extension PlatformColor {
 
 // MARK: - Palette
 //
-// The light appearance is warm paper rather than white-on-white: the values
-// are claude.ai's light theme (sidebar #FBFBF9, canvas #FCFCFB, cards pure
-// white behind a #E3E3E1 hairline, a warm-grey selection #EDECE8). Dark
-// stays the system's. One place to tune.
+// Light is warm paper rather than white on white: claude.ai's values (sidebar
+// #FBFBF9, canvas #FCFCFB, cards pure white behind a #E3E3E1 hairline, a
+// warm-grey selection #EDECE8). Dark is the brand's ink, not the system's
+// mid-grey: the ground is darkest, what sits on it is lighter, and hairlines
+// are its light blue-grey thinned. Structure comes from those and from space:
+// no washes, no card shadows. One place to tune.
 extension PlatformColor {
     #if os(macOS)
-    private static func paper(light: (Int, Int, Int), dark: NSColor) -> NSColor {
-        NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? dark
-                : NSColor(srgbRed: CGFloat(light.0) / 255, green: CGFloat(light.1) / 255, blue: CGFloat(light.2) / 255, alpha: 1)
+    private static func paper(light: Int, dark: Int, darkAlpha: CGFloat = 1) -> NSColor {
+        func rgb(_ v: Int, _ a: CGFloat) -> NSColor {
+            NSColor(srgbRed: CGFloat(v >> 16 & 0xFF) / 255, green: CGFloat(v >> 8 & 0xFF) / 255,
+                    blue: CGFloat(v & 0xFF) / 255, alpha: a)
+        }
+        return NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(dark, darkAlpha) : rgb(light, 1)
         }
     }
     /// The content canvas: stage surfaces, headers, the titlebar backing.
-    static let acCanvas = paper(light: (0xFC, 0xFC, 0xFB), dark: .windowBackgroundColor)
-    /// The sidebar, a touch warmer than the canvas.
-    static let acSidebar = paper(light: (0xFB, 0xFB, 0xF9), dark: .windowBackgroundColor)
+    static let acCanvas = paper(light: 0xFCFCFB, dark: 0x101319)
+    /// The sidebar, a touch warmer than the canvas (darker, in the dark).
+    static let acSidebar = paper(light: 0xFBFBF9, dark: 0x0C0E13)
     /// The titlebar backing. The unified toolbar's strip renders white in the
     /// light appearance whatever sits under it, so the backing is white too —
     /// one uniform titlebar over the paper below.
-    static let acTitlebar = paper(light: (0xFF, 0xFF, 0xFF), dark: .windowBackgroundColor)
+    static let acTitlebar = paper(light: 0xFFFFFF, dark: 0x101319)
+    /// What sits on the canvas: cards, the composer, sheets.
+    static let acCard = paper(light: 0xFFFFFF, dark: 0x191D26)
     /// Card edges (composer, sheets) instead of a shadow.
-    static let acHairline = paper(light: (0xE3, 0xE3, 0xE1), dark: NSColor.separatorColor)
+    static let acHairline = paper(light: 0xE3E3E1, dark: 0x9AA5C4, darkAlpha: 0.18)
     /// The selected sidebar row.
-    static let acSelection = paper(light: (0xED, 0xEC, 0xE8), dark: NSColor.controlAccentColor.withAlphaComponent(0.16))
+    static let acSelection = paper(light: 0xEDECE8, dark: 0x93AEFF, darkAlpha: 0.13)
     #endif
 }
 
 extension Color {
-    /// `NSColor.windowBackgroundColor` / iOS system background.
+    /// The canvas / iOS system background.
     static var platformWindowBackground: Color {
         #if os(macOS)
         Color(nsColor: .acCanvas)
@@ -82,7 +88,7 @@ extension Color {
         #endif
     }
 
-    /// The sidebar's ground (macOS: warm paper in light, system in dark).
+    /// The sidebar's ground (macOS: `PlatformColor`'s palette).
     static var acSidebar: Color {
         #if os(macOS)
         Color(nsColor: .acSidebar)
@@ -100,6 +106,9 @@ extension Color {
         #endif
     }
 
+    /// Every card's corners.
+    static let acCardRadius: CGFloat = 8
+
     /// The selected row's fill.
     static var acSelection: Color {
         #if os(macOS)
@@ -109,19 +118,19 @@ extension Color {
         #endif
     }
 
-    /// `NSColor.controlBackgroundColor` / iOS secondary system background.
+    /// A card's ground / iOS secondary system background.
     static var platformControlBackground: Color {
         #if os(macOS)
-        Color(nsColor: .controlBackgroundColor)
+        Color(nsColor: .acCard)
         #else
         Color(uiColor: .secondarySystemBackground)
         #endif
     }
 
-    /// `NSColor.textBackgroundColor` / iOS system background.
+    /// A field's or text's ground / iOS system background.
     static var platformTextBackground: Color {
         #if os(macOS)
-        Color(nsColor: .textBackgroundColor)
+        Color(nsColor: .acCard)
         #else
         Color(uiColor: .systemBackground)
         #endif

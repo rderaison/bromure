@@ -17,7 +17,7 @@ struct OpenShellAgentHookTests {
         try String(contentsOf: Self.top.appendingPathComponent(path), encoding: .utf8)
     }
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("osh-agent-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("osh-agent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

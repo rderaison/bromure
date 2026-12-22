@@ -9,7 +9,7 @@ import Testing
 struct HomeCredentialFakeTests {
 
     private func makeStore() throws -> (ProfileStore, URL) {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = testTemp
             .appendingPathComponent("bromure-c1-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return (ProfileStore(rootDir: root), root)

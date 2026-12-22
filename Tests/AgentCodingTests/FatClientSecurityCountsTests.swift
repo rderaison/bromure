@@ -10,7 +10,7 @@ import Testing
 @MainActor
 @Suite("A fat client's Security window counts what the server's does")
 struct FatClientSecurityCountsTests {
-    private func ev(_ minutesAgo: Double, engine: String = "Firewall", ck: String? = nil,
+    func ev(_ minutesAgo: Double, engine: String = "Firewall", ck: String? = nil,
                     pid: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, count: Int? = nil) -> SecurityTimeline.Event {
         var e = SecurityTimeline.Event(time: Date().addingTimeInterval(-minutesAgo * 60), engine: engine,
                                        condition: "c", decision: "d", kind: .blocked, profileID: pid)
@@ -93,7 +93,7 @@ struct FatClientSecurityCountsTests {
         // than the one applied last.
         #expect(fc.contains("guard Self.acceptsHistory(generation: generation, hours: range,"))
         #expect(fc.contains("self.securityHistoryApplied = generation"))
-        let app = try src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("SecurityTimeline.shared.historyRows(hours: hours)"))
         #expect(app.contains("w.controller.fetchSecurityHistory(hours: hours)"))
         let view = try src("Sources/AgentCoding/SecurityTimelineView.swift")
@@ -294,7 +294,7 @@ struct FatClientSecurityCountsTests {
         #expect(fc.contains(#"oldestSeq: snapshot["securityTimelineOldestSeq"] as? Int, epoch: epoch)"#))
         #expect(fc.contains("SecurityTimeline.shared.applyHistory(rows, host: key, epoch: epoch)"))
         #expect(fc.contains("stale: SecurityTimeline.shared.historyIsStale(host: securityMirrorKey, epoch: epoch),"))
-        #expect(try src("Sources/AgentCoding/BromureAC.swift")
+        #expect(try AppSource.text()
             .contains("(SecurityTimeline.shared.oldestRetainedSeq, SecurityTimeline.shared.epoch)"))
     }
 
@@ -307,7 +307,7 @@ struct FatClientSecurityCountsTests {
     @Test("a legacy row keeps its id across reloads, and its repeat after a host restart counts once")
     func legacyRowsAcrossRestart() throws {
         let pid = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-legacy-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tl-legacy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let now = Date()

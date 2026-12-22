@@ -17,7 +17,7 @@ struct ManagedKeysTests {
     private static let manual = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFtJ0lcLfEdBz2C1wJrrq0VTW4Y8UbH5LXqQqyVJ5Ok/ me@laptop"
 
     private func server() throws -> (RemoteAccessServer, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("managed-keys-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return (RemoteAccessServer(paths: .init(dir: dir)), dir.appendingPathComponent("authorized_keys"))

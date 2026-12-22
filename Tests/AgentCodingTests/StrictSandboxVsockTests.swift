@@ -164,7 +164,7 @@ struct StrictSandboxVsockTests {
     @Test("the Swift-built MCP shims reach the host through the relay when AF_VSOCK is refused",
           .enabled(if: python))
     func shimsUseRelay() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vsock-shims-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("vsock-shims-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let scripts = ["browser": SessionDisk.browserMCPShimScript, "task": SessionDisk.taskMCPShimScript,

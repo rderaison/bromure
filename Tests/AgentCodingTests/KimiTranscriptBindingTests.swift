@@ -107,7 +107,7 @@ struct KimiTranscriptBindingTests {
 
     @Test("A journal begun before this run never stands in for it, however fresh its writes")
     func creationFloorAndPin() throws {
-        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+        let home = testTemp
             .appendingPathComponent("kimi-locator-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
         let launch: Int64 = 1_791_069_633   // the agent's start (epoch s)
@@ -142,7 +142,7 @@ struct KimiTranscriptBindingTests {
 
     @Test("Two Kimi tabs in one folder: another session's journal is never this tab's")
     func otherSessionsJournalExcluded() throws {
-        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+        let home = testTemp
             .appendingPathComponent("kimi-excl-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
         // K2's conversation (pinned to K2), written just now; the second
@@ -194,7 +194,7 @@ struct KimiTranscriptBindingTests {
 
     @Test("The Kimi sessions other sessions on the machine own")
     @MainActor func claimedSessions() {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let ws = UUID()
         var k2 = AgentSession(profileID: ws, tool: .kimi, title: "K2", cwd: "~/qa", windowIndex: 1)

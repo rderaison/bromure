@@ -5,7 +5,7 @@ import SwiftUI
 /// One network flow's lineage, assembled from Security Timeline rows: the
 /// `net.flow` event itself, the agent's reasoning for the tool call that
 /// caused it (`agent.reasoning`, joined on `tool_use_id`), and every other flow
-/// the same tool call caused (NETWORK_LINEAGE.md).
+/// the same tool call caused (docs/network-lineage.md).
 struct FlowLineage {
     struct Proc: Identifiable {
         let id: Int
@@ -137,7 +137,7 @@ struct NetworkLineageView: View {
             .padding(12)
         }
         .frame(minWidth: 640, idealWidth: 760, minHeight: 520, idealHeight: 680)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.platformWindowBackground)
     }
 
     private func steps(_ lineage: FlowLineage) -> some View {

@@ -44,7 +44,7 @@ struct RuncCATests {
     }
 
     static func box(env: [String] = ["PATH=/usr/bin"], devTmpfs: Bool = true) throws -> Box {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("runcca-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("runcca-\(UUID().uuidString)")
         let b = Box(dir: dir)
         try FileManager.default.createDirectory(at: b.rootfs, withIntermediateDirectories: true)
         try ca.write(to: dir.appendingPathComponent("ca.pem"), atomically: true, encoding: .utf8)
@@ -211,7 +211,7 @@ struct RuncCATests {
         let src = try String(contentsOf: Self.agentd, encoding: .utf8)
         #expect(src.contains("_install_file_atomic(_RUNC_CA_HELPER_PATH, _RUNC_CA_HELPER)\n            and _install_file_atomic(_RUNC_WRAPPER_PATH, _RUNC_WRAPPER)"))
         // The wrapper hands every other command straight through.
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("runcw-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("runcw-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let p = Process()

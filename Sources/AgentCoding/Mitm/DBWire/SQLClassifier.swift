@@ -42,10 +42,30 @@ public enum SQLClassifier {
         // standard_conforming_strings): a text that ends its strings
         // elsewhere under the other setting is judged both ways, and the
         // worse reading decides.
-        let primary = classify(statements: split(sql, dialect: dialect, backslashEscapes: dialect == .mysql), dialect)
-        guard sql.contains("\\") else { return primary }
-        let other = classify(statements: split(sql, dialect: dialect, backslashEscapes: dialect != .mysql), dialect)
-        return merge(primary, other)
+        // MySQL's ANSI_QUOTES, too: a name in double quotes takes no
+        // backslash, so `"\"` ends there and what follows is code.
+        // MySQL's versioned comments likewise: `/*!99999 … */` is code to one
+        // server and a comment to an older one.
+        classify(sql, dialect, inBody: false, depth: 0)
+    }
+
+    private static func classify(_ sql: String, _ dialect: Dialect, inBody: Bool, depth: Int) -> Verdict {
+        var verdict: Verdict?
+        var quoting: [(backslash: Bool, ansi: Bool)] = [(dialect == .mysql, false)]
+        if sql.contains("\\") {
+            // (Without backslashes both kinds of quotes end in the same place.)
+            quoting = [(true, false), (false, false)]
+            if dialect == .mysql, sql.contains("\"") { quoting.append((true, true)) }
+        }
+        for (backslash, ansi) in quoting {
+            for versioned in dialect == .mysql && (sql.contains("/*!") || sql.contains("/*M!")) ? [true, false] : [true] {
+                let v = classify(statements: split(sql, dialect: dialect, backslashEscapes: backslash,
+                                                   versionedComments: versioned, ansiQuotes: ansi),
+                                 dialect, inBody: inBody, depth: depth)
+                verdict = verdict.map { merge($0, v) } ?? v
+            }
+        }
+        return verdict!
     }
 
     /// The worse of two verdicts; flags from either.
@@ -61,7 +81,7 @@ public enum SQLClassifier {
     private static let maxNesting = 4
 
     private static func classify(statements: [[String]], _ dialect: Dialect,
-                                 inBody: Bool = false, depth: Int = 0) -> Verdict {
+                                 inBody: Bool, depth: Int) -> Verdict {
         var worst = Verdict(kind: .read, operation: "empty", unlocksReadOnly: false)
         var first = true
         for words in statements where !words.isEmpty {
@@ -73,16 +93,7 @@ public enum SQLClassifier {
                         v = merge(v, Verdict(kind: .otherWrite, operation: "nested code", unlocksReadOnly: false,
                                              opaque: true))
                     } else {
-                        // Read both ways when a backslash could end a string
-                        // elsewhere (see `classify(_:dialect:)`).
-                        var inner = classify(statements: split(body, dialect: dialect), dialect,
-                                             inBody: asBody, depth: depth + 1)
-                        if body.contains("\\") {
-                            inner = merge(inner, classify(
-                                statements: split(body, dialect: dialect, backslashEscapes: dialect != .mysql),
-                                dialect, inBody: asBody, depth: depth + 1))
-                        }
-                        v = merge(v, inner)
+                        v = merge(v, classify(body, dialect, inBody: asBody, depth: depth + 1))
                     }
                 case .hidden(let operation):
                     v = merge(v, Verdict(kind: .otherWrite, operation: operation, unlocksReadOnly: false,
@@ -344,10 +355,17 @@ public enum SQLClassifier {
     /// (`SET default_transaction_read_only`, `set_config('transaction_read_only', …)`,
     /// MySQL's `transaction_read_only` / `tx_read_only`). Settings are matched
     /// in identifiers and in string literals alike — `set_config` takes the
-    /// name as a string.
+    /// name as a string. A name that can't be read (computed, a parameter,
+    /// written with escapes) counts as one of them.
     private static func unlocksReadOnly(_ words: [String]) -> Bool {
-        let setsSomething = words.first == "SET" || words.first == "RESET" || words.contains("SET_CONFIG")
+        let setsSomething = words.first == "SET" || words.first == "RESET" || words.contains(where: isSetConfig)
         for (i, w) in words.enumerated() {
+            if isSetConfig(w) {
+                guard i + 1 < words.count, words[i + 1].hasPrefix("'"),
+                      i + 2 >= words.count || words[i + 2] != unreadableName else { return true }
+            }
+            // U&"…": an identifier spelled with escapes.
+            if setsSomething, w == "U", i + 1 < words.count, words[i + 1].hasPrefix("\"") { return true }
             if w == "READ", i + 1 < words.count, words[i + 1] == "WRITE" { return true }
             // Reading the setting (`SHOW`, `current_setting`, `@@…` in a
             // SELECT) is fine; changing it isn't.
@@ -356,15 +374,21 @@ public enum SQLClassifier {
         return false
     }
 
+    private static func isSetConfig(_ word: String) -> Bool { word == "SET_CONFIG" || word == "\"SET_CONFIG" }
+    /// The word after a `set_config` name that isn't one plain literal.
+    private static let unreadableName = "|"
+
     // MARK: - Lexer
 
     /// Split `sql` into statements, each a list of its upper-cased code words.
     /// String literals contribute their contents as one word prefixed with a
     /// quote (so settings named in strings are still seen by
-    /// `unlocksReadOnly`, but never count as keywords); quoted identifiers and
-    /// comments contribute nothing. MySQL's executable comments (`/*! … */`,
-    /// `/*+ … */` hints are plain comments) are code.
-    static func split(_ sql: String, dialect: Dialect, backslashEscapes: Bool? = nil) -> [[String]] {
+    /// `unlocksReadOnly`, but never count as keywords); quoted identifiers do
+    /// the same with a double quote; comments contribute nothing. MySQL's
+    /// executable comments (`/*! … */`; `/*+ … */` hints are plain comments)
+    /// are code unless `versionedComments` is false.
+    static func split(_ sql: String, dialect: Dialect, backslashEscapes: Bool? = nil,
+                      versionedComments: Bool = true, ansiQuotes: Bool = false) -> [[String]] {
         let plainBackslash = backslashEscapes ?? (dialect == .mysql)
         let s = Array(sql.unicodeScalars)
         var out: [[String]] = []
@@ -387,7 +411,8 @@ public enum SQLClassifier {
             if c == "-", next == "-",
                dialect == .postgres || i + 2 >= n || s[i + 2].properties.isWhitespace || s[i + 2].value < 0x20 {
                 flushWord()
-                while i < n, s[i] != "\n" { i += 1 }
+                // A carriage return ends it too in Postgres.
+                while i < n, s[i] != "\n", dialect == .mysql || s[i] != "\r" { i += 1 }
                 continue
             }
             if dialect == .mysql, c == "#" {
@@ -397,7 +422,7 @@ public enum SQLClassifier {
             }
             if c == "/", next == "*" {
                 flushWord()
-                if dialect == .mysql, i + 2 < n,
+                if dialect == .mysql, versionedComments, i + 2 < n,
                    s[i + 2] == "!" || (s[i + 2] == "M" && i + 3 < n && s[i + 3] == "!") {
                     // Executable comment (MySQL `/*!`, MariaDB `/*M!`): its
                     // body is code. Skip the marker and the optional version
@@ -420,7 +445,7 @@ public enum SQLClassifier {
                 flushWord(); i += 2; continue
             }
             // String literals.
-            if c == "'" || (dialect == .mysql && c == "\"") {
+            if c == "'" || (dialect == .mysql && c == "\"" && !ansiQuotes) {
                 flushWord()
                 let quote = c
                 // Postgres E'…' strings honour backslash escapes; plain
@@ -431,10 +456,13 @@ public enum SQLClassifier {
                 let backslash = plainBackslash || prev == "E"
                 if dialect == .postgres, prev == "E" { cur.removeLast() }
                 var lit = ""
+                var escaped = false
                 i += 1
                 while i < n {
                     let d = s[i]
-                    if backslash, d == "\\", i + 1 < n { lit.unicodeScalars.append(s[i + 1]); i += 2; continue }
+                    if backslash, d == "\\", i + 1 < n {
+                        lit.unicodeScalars.append(s[i + 1]); i += 2; escaped = true; continue
+                    }
                     if d == quote {
                         if i + 1 < n, s[i + 1] == quote { lit.unicodeScalars.append(d); i += 2; continue }
                         i += 1; break
@@ -442,21 +470,27 @@ public enum SQLClassifier {
                     lit.unicodeScalars.append(d); i += 1
                 }
                 cur.append("'" + lit.uppercased())
+                if cur.count > 1, isSetConfig(cur[cur.count - 2]) {
+                    var k = i
+                    while k < n, s[k].properties.isWhitespace { k += 1 }
+                    if escaped || k >= n || s[k] != "," { cur.append(unreadableName) }
+                }
                 continue
             }
             // Quoted identifiers: never keywords.
-            if (dialect == .postgres && c == "\"") || (dialect == .mysql && c == "`") {
+            if ((dialect == .postgres || ansiQuotes) && c == "\"") || (dialect == .mysql && c == "`") {
                 flushWord()
                 let quote = c
+                var name = ""
                 i += 1
                 while i < n {
                     if s[i] == quote {
                         if i + 1 < n, s[i + 1] == quote { i += 2; continue }
                         i += 1; break
                     }
-                    i += 1
+                    name.unicodeScalars.append(s[i]); i += 1
                 }
-                cur.append("\"")
+                cur.append("\"" + name.uppercased())
                 continue
             }
             // Postgres dollar quoting: $$…$$ or $tag$…$tag$ (a function or DO
@@ -503,7 +537,7 @@ public enum SQLClassifier {
         // parentheses' contribution (none — punctuation makes no word) and
         // statements made only of literals.
         return out.map { stmt in
-            guard let firstCode = stmt.firstIndex(where: { !$0.hasPrefix("'") && $0 != "\"" }) else { return [] }
+            guard let firstCode = stmt.firstIndex(where: { !$0.hasPrefix("'") && !$0.hasPrefix("\"") }) else { return [] }
             return Array(stmt[firstCode...])
         }
     }

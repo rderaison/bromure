@@ -16,7 +16,7 @@ import Testing
 @MainActor
 struct LiveQAS2NewRunTests {
     private func tempStore() -> AgentSessionStore {
-        AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
     }
 
@@ -119,7 +119,7 @@ struct LiveQAS2KimiFolderTests {
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
             // Through a file: Process arguments and environment go through
             // the file system representation, which decomposes "é".
-            let f = FileManager.default.temporaryDirectory.appendingPathComponent("kdir-\(UUID().uuidString)")
+            let f = testTemp.appendingPathComponent("kdir-\(UUID().uuidString)")
             try Data(d.utf8).write(to: f)
             defer { try? FileManager.default.removeItem(at: f) }
             p.arguments = ["-c", "d=$(cat \"$1\"); r=\"$d\"; " + AgentSessionLocator.kimiBucketVars + "printf 'wd_%s_%s' \"$kb\" \"$kh\"",
@@ -167,7 +167,7 @@ struct LiveQAS2KimiFolderTests {
 struct LiveQAS2ProviderErrorTests {
     @Test("S1-3: an error card puts a working session under Needs you, worded for the error")
     func providerErrorBucket() {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let ws = UUID()
         var s = AgentSession(profileID: ws, tool: .omp, title: "Retry", cwd: "~/r",

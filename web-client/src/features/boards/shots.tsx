@@ -114,7 +114,7 @@ export function BoardShot({ name }: { name: string }) {
   // sheet is drawn flat at the window's origin, on the window color.
   const isSheet = /^(hub-task-editor|hub-assign|task-answer|task-editor-files)$/.test(name);
   const frame = isSheet
-    ? `body{background:var(--shot-window)}:root{--shot-window:#fff}:root[data-theme="dark"]{--shot-window:#1e1e1e}
+    ? `body{background:var(--shot-window)}:root{--shot-window:#fff}:root[data-theme="dark"]{--shot-window:#101319}
        .sheet-backdrop{background:transparent;justify-content:flex-start}
        .sheet{margin-top:32px;max-height:none;border-radius:0;box-shadow:none;background:var(--shot-window)}
        .bx-te{height:calc(100vh - 32px)}`

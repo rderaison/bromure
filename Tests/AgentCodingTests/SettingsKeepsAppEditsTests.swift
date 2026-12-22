@@ -125,7 +125,7 @@ struct SettingsKeepsAppEditsTests {
     func baseTravels() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         func src(_ p: String) throws -> String { try String(contentsOf: top.appendingPathComponent(p), encoding: .utf8) }
-        let ac = try src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let set = try #require(ac.range(of: "func setNotes(_ id: Profile.ID, _ text: String, ifStill base: String? = nil)"))
         let write = try #require(ac[set.upperBound...].range(of: "try store.update(p)"))
         #expect(ac[set.upperBound..<write.lowerBound].contains("if let base, !Self.notesStill(p.comments, base) { return .superseded(p.comments) }"))
@@ -168,7 +168,7 @@ struct SettingsKeepsAppEditsTests {
         let v = try src("Sources/AgentCoding/VMDashboard.swift")
         let won = try #require(v.range(of: "if case .superseded(let won) = outcome {"))
         #expect(v[won.upperBound...].prefix(120).contains("notesSaved = won"))
-        let ac = try src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let setter = try #require(ac.range(of: "    var profiles: [Profile] = [] {"))
         #expect(ac[setter.upperBound...].prefix(1600).contains("unifiedWindow?.refreshVMDashboard()"))
         let edits = try src("Sources/AgentCoding/ProfileEdits.swift")

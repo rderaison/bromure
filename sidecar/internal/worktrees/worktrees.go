@@ -88,12 +88,19 @@ func readIncludes(file string) []string {
 	return out
 }
 
-// Slug is AgentSession.worktreeSlug.
+// Slug is AgentSession.worktreeSlug: ASCII only (the agents' own stores
+// mangle a folder named in another script), accents folded.
 func Slug(name string) string {
 	var b strings.Builder
 	lastDash := false
 	for _, r := range strings.ToLower(name) {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+		if unicode.Is(unicode.Mn, r) {
+			continue // an accent typed as its own character
+		}
+		if f, ok := unaccented[r]; ok {
+			r = f
+		}
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 			lastDash = false
 		} else if !lastDash {
@@ -102,14 +109,53 @@ func Slug(name string) string {
 		}
 	}
 	t := strings.Trim(b.String(), "-")
-	if rs := []rune(t); len(rs) > 40 {
-		t = string(rs[:40])
+	if len(t) > 40 {
+		t = t[:40]
 	}
 	t = strings.Trim(t, "-")
 	if t == "" {
 		return "worktree"
 	}
 	return t
+}
+
+// unaccented is each accented Latin letter without its marks.
+var unaccented = func() map[rune]rune {
+	m := map[rune]rune{}
+	for base, marked := range accents {
+		for _, r := range marked {
+			m[r] = rune(base[0])
+		}
+	}
+	return m
+}()
+
+var accents = map[string]string{
+	"a": "àáâãäåāăąǎǟǡǻȁȃȧḁạảấầẩẫậắằẳẵặ",
+	"b": "ḃḅḇ",
+	"c": "çćĉċčḉ",
+	"d": "ďḋḍḏḑḓ",
+	"e": "èéêëēĕėęěȅȇȩḕḗḙḛḝẹẻẽếềểễệ",
+	"f": "ḟ",
+	"g": "ĝğġģǧǵḡ",
+	"h": "ĥȟḣḥḧḩḫẖ",
+	"i": "ìíîïĩīĭįǐȉȋḭḯỉị",
+	"j": "ĵǰ",
+	"k": "ķǩḱḳḵ",
+	"l": "ĺļľḷḹḻḽ",
+	"m": "ḿṁṃ",
+	"n": "ñńņňǹṅṇṉṋ",
+	"o": "òóôõöōŏőơǒǫǭȍȏȫȭȯȱṍṏṑṓọỏốồổỗộớờởỡợ",
+	"p": "ṕṗ",
+	"r": "ŕŗřȑȓṙṛṝṟ",
+	"s": "śŝşšșṡṣṥṧṩ",
+	"t": "ţťțṫṭṯṱẗ",
+	"u": "ùúûüũūŭůűųưǔǖǘǚǜȕȗṳṵṷṹṻụủứừửữự",
+	"v": "ṽṿ",
+	"w": "ŵẁẃẅẇẉẘ",
+	"x": "ẋẍ",
+	"y": "ýÿŷȳẏẙỳỵỷỹ",
+	"z": "źżžẑẓẕ",
 }
 
 // Made is a new checkout (virtual paths).
@@ -125,8 +171,24 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// Make makes the checkout (bromure-agentd's `_worktree_create`, git part).
-func Make(dir, name string, initGit bool, base, tool string) (Made, error) {
+// IsBranchSlug: a run's branch name as Bromure AC sends it, safe as the
+// branch's last part and as a folder name: lowercase ASCII letters, digits
+// and inner dashes, at most 128 (ScheduledAutomationEngine.machineSlug).
+func IsBranchSlug(s string) bool {
+	return s != "" && len(s) <= 128 && !strings.Contains(s, "--") && !strings.HasPrefix(s, "-") &&
+		!strings.HasSuffix(s, "-") &&
+		strings.IndexFunc(s, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') }) < 0
+}
+
+// IsRepo: the folder is inside a git work tree.
+func IsRepo(dir string) bool {
+	top, ok := sh("git -C " + bp(dir) + " rev-parse --show-toplevel 2>/dev/null")
+	return ok && top != ""
+}
+
+// Make makes the checkout (bromure-agentd's `_worktree_create`, git part),
+// named slug when given, else after name.
+func Make(dir, name, slug string, initGit bool, base, tool string) (Made, error) {
 	d := bp(dir)
 	if top, _ := sh("git -C " + d + " rev-parse --show-toplevel 2>/dev/null"); top == "" {
 		if !initGit {
@@ -168,7 +230,10 @@ func Make(dir, name string, initGit bool, base, tool string) (Made, error) {
 		}
 		start, parent = base, base
 	}
-	s := Slug(name)
+	s := slug
+	if s == "" {
+		s = Slug(name)
+	}
 	repoName := path.Base(root)
 	repoDirV := vpath.GuestHome + "/.bromure/worktrees/" + repoName
 	_ = os.MkdirAll(real(repoDirV), 0o755)
@@ -217,20 +282,26 @@ func Remove(root, branch string) {
 	}
 	r := bp(root)
 	list, _ := sh("git -C " + r + " worktree list --porcelain")
-	for _, block := range strings.Split(list, "\n\n") {
-		if !strings.Contains(block, "branch refs/heads/"+branch) {
-			continue
-		}
-		for _, l := range strings.Split(block, "\n") {
-			if strings.HasPrefix(l, "worktree ") {
-				sh("git -C " + r + " worktree remove --force " + Q(strings.TrimPrefix(l, "worktree ")))
-			}
-		}
-		break
+	if dir := checkoutOf(list, branch); dir != "" {
+		sh("git -C " + r + " worktree remove --force " + Q(dir))
 	}
 	sh("git -C " + r + " branch -D " + Q(branch))
 	sh("git -C " + r + " worktree prune")
 	registryDel(vpath.GuestHome+"/.bromure/worktrees/"+path.Base(root), branch)
+}
+
+// checkoutOf is the folder `git worktree list --porcelain` has branch
+// checked out in: that branch, not one whose name starts with it.
+func checkoutOf(list, branch string) string {
+	dir := ""
+	for _, l := range strings.Split(strings.ReplaceAll(list, "\r", ""), "\n") {
+		if d, ok := strings.CutPrefix(l, "worktree "); ok {
+			dir = d
+		} else if l == "branch refs/heads/"+branch {
+			return dir
+		}
+	}
+	return ""
 }
 
 // The registry: `<repo>/.registry` — branch, parent, display, tool, 0x1f
@@ -310,19 +381,22 @@ func TryMerge(root, branch, into, source string, squash bool) Outcome {
 
 // Landed: has the branch landed in the target (a merge, or a squash's
 // content)?
-func Landed(root, branch, target string, squash bool) bool {
-	if UnsafeBranch(branch, target) != "" {
-		return false
-	}
-	r, b, t := bp(root), Q(branch), Q(target)
-	var check string
-	if squash {
-		check = "[ -z \"$(git -C " + r + " diff " + DiffFlags + " " + t + " " + b + " -- 2>/dev/null)\" ] && echo merged"
-	} else {
-		check = "git -C " + r + " merge-base --is-ancestor " + b + " " + t + " 2>/dev/null && echo merged"
-	}
-	out, _ := sh(check + "; true")
+func Landed(root, branch, target string, squash bool, source, startTip string) bool {
+	m := vpath.Default()
+	out, _ := sh(LandedCheck(m.MapForBash(root), branch, target, squash, m.MapForBash(source), startTip))
 	return strings.Contains(out, "merged")
+}
+
+// Tip is the branch's commit ("" when it can't be read).
+func Tip(root, branch string) string {
+	out, _ := sh(TipCommand(vpath.Default().MapForBash(root), branch))
+	return out
+}
+
+// IsClean: nothing uncommitted in the checkout (or no checkout).
+func IsClean(dir string) bool {
+	out, ok := sh(Uncommitted(vpath.Default().MapForBash(dir)))
+	return ok && out == ""
 }
 
 // IsWorktreeDir: under ~/.bromure/worktrees/ (virtual).

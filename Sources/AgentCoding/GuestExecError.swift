@@ -22,3 +22,28 @@ enum GuestExecError: LocalizedError {
         }
     }
 }
+
+/// How a send's trouble is written to the app's log (`SendTrace`, and the
+/// remote route of a client that has no trace of its own).
+enum SendLog {
+    static func errorText(_ e: Error) -> String {
+        if let g = e as? GuestExecError, case let .commandFailed(code, stderr) = g {
+            let s = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "exit \(code)" + (s.isEmpty ? "" : ": " + s)
+        }
+        return (e as? LocalizedError)?.errorDescription ?? String(describing: e)
+    }
+
+    /// One line, at most 300 characters.
+    static func clip(_ s: String) -> String {
+        let one = s.replacingOccurrences(of: "\n", with: " | ")
+        return one.count > 300 ? String(one.prefix(300)) + "…" : one
+    }
+
+    /// stderr, which the GUI process tees into its log file (`AppLog`).
+    static func write(_ line: String) {
+        let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current,
+                                                formatOptions: [.withInternetDateTime, .withFractionalSeconds])
+        FileHandle.standardError.write(Data("[\(stamp)] send \(line)\n".utf8))
+    }
+}

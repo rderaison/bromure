@@ -76,7 +76,7 @@ struct UntilStopRulesTests {
 
     @Test("the app ends them at launch before anything boots, and at every boot and reboot")
     func wired() throws {
-        let app = try src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         // Right after the profiles load: before the control socket, the
         // restore, an automation -- anything that can boot.
         let load = try #require(app.range(of: "        profiles = store.loadAll()\n        // \"Until the workspace stops\""))

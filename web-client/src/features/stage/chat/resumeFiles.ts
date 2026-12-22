@@ -1,4 +1,4 @@
-// A paused session's composer sends its files with the resume
+// A paused session's composer sends its words and files with the resume
 // (ChatView's resumeWithFiles). Kept apart from the view so its failure
 // paths are testable without a DOM.
 
@@ -6,7 +6,7 @@ export interface ResumeAttachment { name: string; data: string; isImage: boolean
 
 export interface ResumeIO {
   /** POST …/resume; resolves to the answer, or null when none came. */
-  request(body: { message: string; attachments: ResumeAttachment[] }): Promise<any>;
+  request(body: { message: string; attachments?: ResumeAttachment[] }): Promise<any>;
   setText(f: (t: string) => string): void;
   setFiles(f: (x: File[]) => File[]): void;
   setNotice(n: string | null): void;
@@ -47,14 +47,16 @@ export async function resumeWithFiles(words: string, f: File[], io: ResumeIO): P
       return false;
     }
     let r: any = null;
-    try { r = await io.request({ message: words, attachments }); } catch { r = null; }
+    try { r = await io.request(f.length ? { message: words, attachments } : { message: words }); } catch { r = null; }
     io.refreshSoon();
-    if (r?.ok !== true || (typeof r.attachments === 'number' && r.attachments !== f.length)) {
+    // (Words alone: older servers answer without an `ok`.)
+    const taken = f.length ? r?.ok === true : r != null && !r.error;
+    if (!taken || (typeof r.attachments === 'number' && r.attachments !== f.length)) {
       giveBack();
       io.setNotice(NOT_TAKEN);
       return false;
     }
-    if (r.attachments == null) {
+    if (f.length && r.attachments == null) {
       io.setFiles(x => [...f, ...x]);
       io.setNotice(FILES_NOT_TAKEN);
     }

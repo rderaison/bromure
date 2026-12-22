@@ -42,7 +42,7 @@ struct AutomationParallelismTests {
     /// counted nothing, and the same commit fired again and again.
     @Test("a launch still cloning or booting holds its slot and its event")
     @MainActor func launchUnderWayHolds() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let engine = ScheduledAutomationEngine(store: store, delegate: nil)
         let held = engine.holdLaunch(aid, "commit:abc")

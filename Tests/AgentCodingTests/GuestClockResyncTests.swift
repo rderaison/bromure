@@ -14,7 +14,7 @@ struct GuestClockResyncTests {
         .appendingPathComponent("Sources/AgentCoding/Resources/vm-setup")
 
     private func run(_ script: String) throws -> String {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("clock-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("clock-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let p = Process()
@@ -36,7 +36,7 @@ struct GuestClockResyncTests {
     }
 
     private func runAttestd(_ script: String) throws -> String {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("attestd-clock-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("attestd-clock-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let p = Process()

@@ -19,12 +19,16 @@ import urllib.error, urllib.parse, urllib.request
 DATA = "/var/lib/bromure-msgbridge"
 CONFIG = os.path.join(DATA, "config.json")
 INBOX = os.path.join(DATA, "inbox.jsonl")
+INBOX_SENT = os.path.join(DATA, "inbox-sent.json")   # the batch the host was last given
 SLACK_CONFIG = os.path.join(DATA, "slack.json")
 SLACK_STATUS = os.path.join(DATA, "slack-status.json")
 SLACK_API = "https://slack.com/api/"
 SIGNAL = "http://127.0.0.1:18080"   # 8080 is the base image's own
 WHATSAPP = "http://127.0.0.1:3000"
 WEBHOOK_PORT = 9000
+# Slack pings an open socket well within every 30 s (its own SDK gives up on
+# one after that): this quiet, it's dead (the machine slept, a NAT forgot it).
+SLACK_SILENCE = 90
 
 
 def out(obj):
@@ -69,6 +73,7 @@ def append_inbox(item):
     with open(INBOX, "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.write(line)
+        f.flush()   # before the lock goes: a drain in between cut it off
         fcntl.flock(f, fcntl.LOCK_UN)
 
 
@@ -303,7 +308,7 @@ def slack_loop():
             backoff *= 2
             continue
         try:
-            sock = ws_connect(res["url"], timeout=None)
+            sock = ws_connect(res["url"], timeout=SLACK_SILENCE)
             slack_status(configured=True, connected=True)
             backoff = 3
             for text in ws_messages(sock):
@@ -337,20 +342,40 @@ def daemon():
 
 # -------------------------------------------------------------------- verbs
 
-def drain():
-    items = []
+def drain(ack=None):
+    """The inbox, for the host. `ack`: the `batch` of the last reply it got
+    ("-": none yet) -- only then do those messages go, so a reply lost on the
+    way is given again. A host that passes nothing gets each message once,
+    whether or not the reply reaches it."""
+    items, batch = [], ""
     if os.path.exists(INBOX):
-        with open(INBOX, "r+") as f:
+        with open(INBOX, "rb+") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
-            for line in f:
+            data = f.read()
+            if ack is not None:
+                try:
+                    with open(INBOX_SENT) as s:
+                        sent = json.load(s)
+                except (OSError, ValueError):
+                    sent = {}
+                keep = data[int(sent.get("bytes") or 0):] if sent.get("batch") == ack else data
+            else:
+                keep = b""
+            for line in (data if ack is None else keep).splitlines():
                 try:
                     items.append(json.loads(line))
                 except ValueError:
                     pass
-            f.seek(0)
-            f.truncate()
+            if keep != data:
+                f.seek(0)
+                f.write(keep)
+                f.truncate()
+                f.flush()
+            if ack is not None:
+                batch = os.urandom(8).hex()
+                write_private(INBOX_SENT, {"batch": batch, "bytes": len(keep)})
             fcntl.flock(f, fcntl.LOCK_UN)
-    out({"messages": items})
+    out({"messages": items, "batch": batch})
 
 
 def configure(b64):

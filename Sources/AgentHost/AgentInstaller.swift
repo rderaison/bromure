@@ -228,56 +228,24 @@ final class AgentInstaller: ObservableObject {
 
     /// One installer, its output streamed line by line (ANSI stripped).
     nonisolated private static func runInstaller(_ s: AgentSpec, onLine: @escaping @Sendable (String) -> Void) -> Bool {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = ["-c", "set -o pipefail; " + s.installCommand]
         var env = HostEnvironment.forCommands()
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")
         env["TERM"] = "dumb"
         env["NO_COLOR"] = "1"
         env["CI"] = "1"          // installers skip interactive prompts
-        p.environment = env
-        p.currentDirectoryURL = URL(fileURLWithPath: AgentHostPaths.userHome)
-        p.standardInput = FileHandle.nullDevice
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = pipe
-        let buffer = LineBuffer()
-        pipe.fileHandleForReading.readabilityHandler = { h in
-            let data = h.availableData
-            guard !data.isEmpty else { return }
-            let lines = buffer.append(data)
-            for l in lines {
-                let clean = l.replacingOccurrences(of: #"\u{1B}\[[0-9;?]*[A-Za-z]"#, with: "", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespaces)
-                if !clean.isEmpty { onLine(clean) }
-            }
+        var lines = LineSplitter()
+        func say(_ l: String) {
+            let clean = l.replacingOccurrences(of: #"\u{1B}\[[0-9;?]*[A-Za-z]"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+            if !clean.isEmpty { onLine(clean) }
         }
-        do { try p.run() } catch { onLine("Couldn't start the installer: \(error.localizedDescription)"); return false }
-        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 15 * 60, execute: killer)
-        p.waitUntilExit()
-        killer.cancel()
-        pipe.fileHandleForReading.readabilityHandler = nil
-        return p.terminationStatus == 0
-    }
-}
-
-/// Splits a pipe's chunks into lines (\n or \r: installers draw progress
-/// bars with carriage returns).
-private final class LineBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending = ""
-
-    func append(_ data: Data) -> [String] {
-        lock.lock(); defer { lock.unlock() }
-        pending += String(decoding: data, as: UTF8.self)
-        var lines: [String] = []
-        // isNewline: "\r\n" is one Character, equal to neither "\n" nor "\r".
-        while let nl = pending.firstIndex(where: \.isNewline) {
-            lines.append(String(pending[..<nl]))
-            pending = String(pending[pending.index(after: nl)...])
+        let r = HostProcess.run(executable: "/bin/bash", args: ["-c", "set -o pipefail; " + s.installCommand],
+                                env: env, cwd: AgentHostPaths.userHome, timeout: 15 * 60) { data in
+            lines.append(data).forEach(say)
         }
-        return lines
+        if let last = lines.finish() { say(last) }
+        if r.timedOut { say("The installer didn't finish within 15 minutes.") }
+        if r.status == 127, r.stdout.isEmpty { say(r.stderr) }
+        return r.status == 0 && !r.timedOut
     }
 }

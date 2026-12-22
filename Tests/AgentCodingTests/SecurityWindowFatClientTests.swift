@@ -25,7 +25,7 @@ struct SecurityWindowFatClientTests {
         #expect(S.machine(frontHost: nil, mirroredHosts: true) == "")
         #expect(S.machine(frontHost: nil, mirroredHosts: false) == nil)
 
-        let app = try source("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let open = try #require(app.range(of: "@objc func openSecurityTimelineAction(_ sender: Any?) {"))
         let body = app[open.upperBound...].prefix(4000)
         #expect(body.contains("(front as? RemoteHostWindow)?.controller.securityMirrorKey"))
@@ -148,7 +148,7 @@ struct SecurityWindowFatClientTests {
         #expect(L.route(profileID: theirs, hostID: nil, localProfiles: [mine], connectedHosts: []) == nil)
         #expect(L.route(profileID: theirs, hostID: gone, localProfiles: [mine], connectedHosts: [studio]) == nil)
 
-        let app = try source("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("c.profiles.map { var s = SecurityPosture(profile: $0); s.machine = c.securityMirrorKey; s.hostID = c.host.id; return s }"))
         let view = try source("Sources/AgentCoding/SecurityTimelineView.swift")
         #expect(view.contains("SecurityEditorLauncher.open(profileID: p.id, hostID: p.hostID, category: Self.columnCategories[i])"))

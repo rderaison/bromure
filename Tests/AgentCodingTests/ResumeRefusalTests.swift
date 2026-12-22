@@ -16,7 +16,7 @@ import Testing
 struct ResumeRefusalTests {
     @Test("Turned away on the spot: the reason, nothing started")
     func refused() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("sessions-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = AgentSessionStore(fileURL: url)
         let engine = AgentSessionEngine(store: store, delegate: nil)

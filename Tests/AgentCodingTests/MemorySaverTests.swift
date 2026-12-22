@@ -612,7 +612,7 @@ struct MemorySaverTests {
 
     @Test("A vm run --rm workspace is never shut down: its stop would delete it")
     func ephemeralNotWatched() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ms-rm-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("ms-rm-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "rm", tool: .claude, authMode: .token)

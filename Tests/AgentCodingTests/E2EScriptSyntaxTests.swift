@@ -17,7 +17,7 @@ struct E2EScriptSyntaxTests {
         let scripts = try FileManager.default.contentsOfDirectory(atPath: tests.path)
             .filter { $0.hasSuffix(".mjs") }.sorted()
         #expect(!scripts.isEmpty)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("e2e-syntax-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("e2e-syntax-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         for name in scripts {

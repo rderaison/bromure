@@ -44,7 +44,7 @@ struct AutomationTimeZoneTests {
 
     @Test("the editor's next-run preview runs on the host's clock, not the viewer's")
     @MainActor func nextFireOnHostClock() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("tz-\(UUID().uuidString).json"))
         store.mirror(automations: [], runs: [], timeZone: eastern)
         #expect(store.scheduleTimeZone == eastern)
@@ -116,7 +116,7 @@ struct AutomationTimeZoneTests {
     /// plants on the editor's calendar, and a zone change replans what's ahead.
     @Test("this Mac's schedule zone is read live; a zone change replans the fires still ahead")
     @MainActor func hostZoneFollowsTheMac() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("tz-\(UUID().uuidString).json"))
         #expect(store.scheduleTimeZone == TimeZone.current)
         let ahead = daily(9), due = daily(10)
@@ -148,7 +148,7 @@ struct AutomationTimeZoneTests {
         #expect(store.scheduleTimeZone == TimeZone.current)
 
         // A mirror keeps the host's zone, and its planned fires.
-        let mirror = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let mirror = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("tz-\(UUID().uuidString).json"))
         let elsewhere = TimeZone.current.secondsFromGMT() == eastern.secondsFromGMT() ? tokyo : eastern
         mirror.mirror(automations: [daily(9)], runs: [], nextFires: [:], timeZone: elsewhere)

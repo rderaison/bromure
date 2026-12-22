@@ -8,7 +8,7 @@ import Testing
 @Suite("Restore at next start")
 struct LaunchRestoreTests {
     private static func tmpURL() -> URL {
-        FileManager.default.temporaryDirectory
+        testTemp
             .appendingPathComponent("restore-\(UUID().uuidString)").appendingPathComponent("restore-at-launch.json")
     }
     private static func src(_ path: String) throws -> String {
@@ -67,7 +67,7 @@ struct LaunchRestoreTests {
 
     @Test("the quit confirmation asks, and only a quit that happens writes the plan")
     func quitWiring() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let confirm = try #require(ac.range(of: "private func confirmQuit() -> Bool {"))
         let body = ac[confirm.upperBound...].prefix(6000)
         #expect(body.contains("alert.accessoryView = restoreBox"))

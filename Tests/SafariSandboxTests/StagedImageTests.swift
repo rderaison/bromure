@@ -8,7 +8,7 @@ import Testing
 @Suite("Staged base-image builds")
 struct StagedImageTests {
     private func makeManager() throws -> (LinuxImageManager, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("staged-image-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let manager = LinuxImageManager(storageDir: dir)
@@ -164,7 +164,7 @@ struct StagedImageTests {
 
     @Test("A first install killed midway leaves no half image to boot")
     func crashFirstInstall() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("staged-image-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("staged-image-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try journal(dir, [("linux-base.img", false), ("vmlinuz", false), ("initrd", false)])

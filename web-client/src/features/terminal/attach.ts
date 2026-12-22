@@ -92,7 +92,8 @@ export class AttachSession {
   kick = () => {
     if (this.stopped || this.phase === 'exited') return;
     this.delay = 1000;
-    if (!this.pumping) this.pump();
+    // Waiting out its backoff counts as pumping: dial now instead.
+    if (!this.pumping || this.timer) this.pump();
   };
 
   private pump() {

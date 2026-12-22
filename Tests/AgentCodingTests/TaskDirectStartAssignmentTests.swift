@@ -44,7 +44,7 @@ struct TaskDirectStartAssignmentTests {
                                     windowIDs: Set<String>?, strict: Bool) {}
         func planStreamLive(profileID: Profile.ID, branch: String) -> Bool { false }
         func endPlanStream(profileID: Profile.ID, branch: String) {}
-        let agentSessionStore = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let agentSessionStore = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("direct-start-sessions-\(UUID().uuidString).json"))
         func dispatcherSendBack(_ taskID: UUID, feedback: String) async -> Bool { false }
         func dispatcherSteerLanding(_ taskID: UUID, text: String) async -> Bool { false }
@@ -61,7 +61,7 @@ struct TaskDirectStartAssignmentTests {
     private func setup(resumeBranch: String? = nil) -> (Host, CodingTaskStore, CodingTaskEngine, CodingTask) {
         let ws = Profile(name: "ws", tool: .claude, authMode: .token)
         let host = Host(ws: ws)
-        let store = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let store = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("direct-start-\(UUID().uuidString).json"))
         let engine = CodingTaskEngine(store: store, delegate: host)
         var t = CodingTask(title: "Fix the thing", profileID: ws.id)

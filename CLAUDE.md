@@ -41,10 +41,20 @@ The app renders each window offscreen (`bromure __shot-ui`, `Sources/Browser/Man
 
 ## Architecture
 
-**Three SPM targets** (defined in `Package.swift`):
-- **`bromure`** (executable, `Sources/CLI/`) — App entry point, SwiftUI views, AppKit window management. `SafariSandbox.swift` is the main entry point containing the app delegate and NSApplication setup.
-- **`SandboxEngine`** (library, `Sources/SandboxEngine/`) — Core VM lifecycle, image management, file transfer, profiles. Contains an SPM resource bundle (`Resources/vm-setup/`) with guest OS setup scripts, configs, and a Python file transfer agent.
-- **`HostServices`** (library, `Sources/HostServices/`) — Host-side clipboard bridge.
+Three apps share this repository (`Package.swift`):
+
+- **`bromure`** (`Sources/Browser/`) — Bromure Web, the browser this file describes first. `SafariSandbox.swift` is the entry point; the app delegate is `GUIAppDelegate*.swift` and a browser window is `BrowserSession*.swift`.
+- **`bromure-ac`** (`Sources/AgentCoding/`) — Bromure Agentic Coding. The app delegate holds its state in `BromureAC.swift`, and what it does is in `App+<Subject>.swift`: put new code in the file for its subject, not in `BromureAC.swift`. Tests that read this source as text use `AppSource.text()`.
+- **`bromure-sidecar`** (`Sources/AgentHost/`) — the Mac Sidecar, which attaches a Mac to Bromure Agentic Coding. It shares some of that app's files by symlink (`Shared/`).
+
+They stand on two libraries:
+
+- **`SandboxEngine`** — VM lifecycle, images, networking, file transfer, clipboard, profiles. Its resource bundle (`Resources/vm-setup/`) holds the guest's setup scripts and agents.
+- **`BrowserBridges`** — host side of the guest browser (tabs, CDP, WebAuthn), used by both apps.
+
+Outside Swift packages: `sidecar/` (Windows Sidecar, Go), `web-client/` (React and Electron), `ios/`, and `linux/ACLinux/` (the Linux daemon, which builds many of the Mac's files through symlinks listed in `port/config.json`; `tools/portmap check` tells which ports are out of date). Design notes and plans are in `docs/`.
+
+For Bromure Web:
 
 **Key data flow**: `AppState` (@Observable) → `VMPool` (pre-warms VMs) → `LinuxSandboxVM` (configures VZ) → `SandboxVM` (lifecycle) → `EphemeralDisk` (APFS CoW clone). Settings stored in UserDefaults; profiles persisted as JSON in `~/Library/Application Support/Bromure/profiles/`.
 
@@ -58,8 +68,8 @@ The app renders each window offscreen (`bromure __shot-ui`, `Sources/Browser/Man
 - `@unchecked Sendable` on types wrapping VZ/AppKit APIs that require main thread
 - AppKit + SwiftUI hybrid: SwiftUI views embedded via NSHostingView
 - Tests use Swift Testing (`@Suite`, `@Test`, `#expect`) — not XCTest
-- Only dependency: `swift-argument-parser` for CLI subcommands (`init`, `run`, `setup`)
-- Entitlements required: `com.apple.security.virtualization` (in `Sources/CLI/SafariSandbox.entitlements`)
+- Dependencies are pinned in `Package.swift`; don't add one for what a few lines can do
+- Entitlements required: `com.apple.security.virtualization` (in `Sources/Browser/SafariSandbox.entitlements`)
 
 ## Important Constraints
 

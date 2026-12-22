@@ -32,7 +32,7 @@ struct DelegationTests {
     }
 
     private func fixture() -> Fixture {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
         let sessions = AgentSessionStore(fileURL: tmp.appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let store = DelegationStore(fileURL: tmp.appendingPathComponent("delegations-\(UUID().uuidString).json"))
         let sessionEngine = AgentSessionEngine(store: sessions, delegate: nil)
@@ -436,7 +436,7 @@ struct DelegationTests {
 
     @Test("what the host owes a session is on the record, not in a queue")
     func unnoticedOnRecord() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("delegations-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("delegations-\(UUID().uuidString).json")
         let store = DelegationStore(fileURL: url)
         var d = Delegation(profileID: UUID(), parentSessionID: UUID(), childSessionID: UUID(), title: "One", brief: "b")
         let ask = DelegationMessage(kind: .ask, from: .child, to: .parent, text: "q")
@@ -516,7 +516,7 @@ struct DelegationTests {
 
     @Test("the store finds a delegation by id or unique prefix and persists messages")
     func storeLookups() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("delegations-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("delegations-\(UUID().uuidString).json")
         let store = DelegationStore(fileURL: url)
         let pid = UUID()
         var d = Delegation(profileID: pid, parentSessionID: UUID(), childSessionID: UUID(), title: "One", brief: "b")
@@ -1198,7 +1198,7 @@ struct DelegationTests {
     private final class FakeMachine: AgentHostLink {
         let agentHostID: UUID? = UUID()
         let hostName = "macdev2-native"
-        let hostSessions = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let hostSessions = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("machine-sessions-\(UUID().uuidString).json"))
         let hostHome: String? = "/Users/someone"
         var commands: [String] = []
@@ -1215,7 +1215,7 @@ struct DelegationTests {
     private final class RecordingMachine: AgentHostLink {
         let agentHostID: UUID? = UUID()
         let hostName = "recorder"
-        let hostSessions = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let hostSessions = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("machine-sessions-\(UUID().uuidString).json"))
         let hostHome: String? = nil
         var commands: [String] = []
@@ -1602,7 +1602,7 @@ struct DelegationTests {
         #expect(await nicks().contains("@orphan"), "before: still offered, Paused")
 
         // The workspace's directory is gone, Lab's isn't.
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("profiles-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("profiles-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root.appendingPathComponent(kept.uuidString), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent(f.profileID.uuidString), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -14,7 +14,7 @@ struct SecurityTimelineLoadBoundTests {
     let pid = UUID()
 
     private func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-bound-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tl-bound-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

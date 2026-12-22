@@ -36,7 +36,7 @@ struct SidecarTypingTests {
 
         init?() {
             guard let tmux = SidecarTypingTests.tmuxBinary() else { return nil }
-            dir = FileManager.default.temporaryDirectory
+            dir = testTemp
                 .appendingPathComponent("sct-\(UUID().uuidString.prefix(8))")
             let bin = dir.appendingPathComponent("bin")
             try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)

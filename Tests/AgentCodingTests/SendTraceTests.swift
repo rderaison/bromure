@@ -57,7 +57,7 @@ struct SendTraceTests {
         for o: ChatQueueStore.Outcome in [.failed, .unreachable, .unconfirmed, .dropped, .held, .refused(.agent)] {
             #expect(SendTrace.worthLogging(o, seconds: 0.5))
         }
-        #expect(SendTrace.clip(String(repeating: "a", count: 400)).count == 301)
-        #expect(!SendTrace.clip("a\nb").contains("\n"))
+        #expect(SendLog.clip(String(repeating: "a", count: 400)).count == 301)
+        #expect(!SendLog.clip("a\nb").contains("\n"))
     }
 }

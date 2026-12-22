@@ -1,111 +1,5 @@
 import Foundation
 
-/// An agent session, as a fat client decodes it (`AgentSession`, JSON with
-/// ISO-8601 dates): the same keys, the subset this host fills in. Unknown
-/// extras (`transcriptPath`) are ignored by the client.
-struct HostSession: Codable, Equatable {
-    var id: UUID
-    var profileID: UUID
-    var tool: String
-    var title: String
-    var cwd: String
-    var cloneURL: String?
-    var openingMessage: String?
-    var createdAt: Date
-    var windowIndex: Int?
-    var launchingSince: Date?
-    var endedAt: Date?
-    var lastSeenAt: Date?
-    /// When the agent last finished a turn or asked (the window's hook
-    /// stamp): what a client's session card counts from. `lastSeenAt` moves
-    /// while the window is there, every 30 s (`restamp`).
-    var activeAt: Date?
-    var agentSeenAt: Date?
-    var agentAlive: Bool?
-    var resumedAt: Date?
-    var userTitled: Bool?
-    var launchDisplay: String?
-    var archivedAt: Date?
-    var deletedAt: Date?
-    var nickname: String?
-    var agentTranscriptID: String?
-    /// Delegation (records kept by the Bromure AC that serves the MCP): the
-    /// session that started this one as its delegate, and their delegation.
-    var parentSessionID: UUID?
-    var delegationID: UUID?
-    /// A branch session (Worktrees.swift): the session it branched from,
-    /// its branch, the branch it came from and the main checkout — and what
-    /// the last probe read, and a merge under way (the shapes Bromure AC's
-    /// BranchInfo / BranchMerge decode).
-    var worktreeOf: UUID?
-    var worktreeBranch: String?
-    var branchParent: String?
-    var branchRoot: String?
-    var branchInfo: BranchInfo?
-    var branchMerge: BranchMerge?
-    var folderMissing: Bool?
-    /// The review window's comments on this session's changes, and which
-    /// files were marked viewed (at which diff) — Bromure AC's shapes, kept
-    /// here because a server's copy of this record is rewritten from it.
-    var reviewComments: [ReviewComment]?
-    var reviewViewed: [String: String]?
-    /// The transcript the agent's hook last reported (host-only).
-    var transcriptPath: String?
-    /// How many times the agent finished a turn or asked (`countsReply`),
-    /// and how many of those someone has read (`POST …/read`): a client
-    /// shows the session unread while `replies > readReplies`. Always in
-    /// the JSON, 0 included — a client tells a host that counts by the key.
-    @ZeroDefault var replies: Int = 0
-    @ZeroDefault var readReplies: Int = 0
-}
-
-/// An Int that is always encoded, and reads as 0 from a record saved
-/// before it existed (synthesized Codable would refuse the missing key).
-@propertyWrapper
-struct ZeroDefault: Codable, Equatable {
-    var wrappedValue: Int
-    init(wrappedValue: Int = 0) { self.wrappedValue = wrappedValue }
-    init(from decoder: Decoder) throws { wrappedValue = try decoder.singleValueContainer().decode(Int.self) }
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(wrappedValue)
-    }
-}
-
-extension KeyedDecodingContainer {
-    func decode(_ type: ZeroDefault.Type, forKey key: Key) throws -> ZeroDefault {
-        try decodeIfPresent(type, forKey: key) ?? ZeroDefault()
-    }
-}
-
-struct BranchInfo: Codable, Equatable {
-    var ahead: Int
-    var behind: Int
-    var changed: Int
-    var checkedAt: Date
-}
-
-struct BranchMerge: Codable, Equatable {
-    var target: String
-    var squash: Bool
-    var removeAfter: Bool
-    var startedAt: Date
-    /// requested / merging / conflicts / merged / failed
-    var phase: String
-    var detail: String?
-    var askedBy: UUID?
-}
-
-/// Bromure AC's ReviewComment, over the wire.
-struct ReviewComment: Codable, Equatable {
-    var id: UUID
-    var text: String
-    var file: String?
-    var line: Int?
-    var createdAt: Date
-    var sentAt: Date?
-}
-
 /// Owns the sessions and keeps them bound to tmux windows. A window we open
 /// carries `@bromure_session = <id>`, so a binding survives index reuse and
 /// app restarts (the tmux server outlives the app). An agent the user starts
@@ -115,10 +9,11 @@ final class SessionEngine: @unchecked Sendable {
 
     /// The one pseudo-machine this host presents ("This Mac").
     let hostID: UUID
-    static let tools = ["claude", "codex", "grok", "kimi", "omp"]
+    static let tools = AgentProgram.tools
 
     private let queue = DispatchQueue(label: "agent-host.sessions")
     private var sessions: [HostSession] = []
+    private var file = RecordFile(AgentHostPaths.sessionsFile)
     private var lastWindows: [Tmux.Window] = []
     private var lastAgents: [Int: String] = [:]   // window index → running tool
     private var lastPrompting: Set<Int> = []
@@ -128,23 +23,32 @@ final class SessionEngine: @unchecked Sendable {
     /// what `countsReply` compares against. In memory only: a session seen
     /// for the first time since launch is a baseline, never a reply.
     private var replyBaseline: [UUID: String] = [:]
+    /// Messages on their way to an agent, and the turn to type into a tab
+    /// (Delivery.swift).
+    let ops = SendOps()
+    let lanes = TypingLanes()
+    /// Held while a session's tab is looked for and opened.
+    let launchLock = NSLock()
 
     /// Posted on the main queue when the session list changes.
     static let didChange = Notification.Name("AgentHostSessionsDidChange")
 
     private init() {
-        if let s = try? String(contentsOf: AgentHostPaths.hostIDFile, encoding: .utf8),
-           let id = UUID(uuidString: s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        let known = try? String(contentsOf: AgentHostPaths.hostIDFile, encoding: .utf8)
+        if let known, let id = UUID(uuidString: known.trimmingCharacters(in: .whitespacesAndNewlines)) {
             hostID = id
         } else {
             hostID = UUID()
-            try? hostID.uuidString.write(to: AgentHostPaths.hostIDFile, atomically: true, encoding: .utf8)
+            // A new id is a new machine to every client: a file that only
+            // couldn't be read this time is left for the next start.
+            if known != nil || !FileManager.default.fileExists(atPath: AgentHostPaths.hostIDFile.path) {
+                try? hostID.uuidString.write(to: AgentHostPaths.hostIDFile, atomically: true, encoding: .utf8)
+            }
         }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        if let data = try? Data(contentsOf: AgentHostPaths.sessionsFile),
-           let list = try? dec.decode([HostSession].self, from: data) {
-            sessions = list
-        }
+        let (list, problem) = file.load(HostSession.self, decoder: dec)
+        sessions = list
+        if let problem { AgentHostLog.log("sessions: \(file.url.lastPathComponent): \(problem)") }
     }
 
     // MARK: Snapshot
@@ -183,7 +87,8 @@ final class SessionEngine: @unchecked Sendable {
             return
         }
         tmuxUp = true
-        let agents = Self.runningAgents(in: windows)
+        // `ps` failed (or timed out): what ran a moment ago still does.
+        let agents = Self.runningAgents(in: windows) ?? lastAgents
         lastWindows = windows
         lastAgents = agents
         lastPrompting = Set(windows.filter { agents[$0.index] != nil && $0.status.isEmpty && Self.waitsOnUser($0.index) }
@@ -310,11 +215,12 @@ final class SessionEngine: @unchecked Sendable {
     }
 
     /// Which agent runs in each window: the pane's process tree searched for
-    /// a known agent binary. The pane's foreground command name is no good —
+    /// a known agent binary; nil when `ps` failed. The pane's foreground command name is no good —
     /// Claude's native build runs as `…/claude/versions/2.1.3`.
-    static func runningAgents(in windows: [Tmux.Window]) -> [Int: String] {
+    static func runningAgents(in windows: [Tmux.Window]) -> [Int: String]? {
         let r = HostProcess.run(executable: "/bin/ps", args: ["-A", "-o", "pid=,ppid=,args="],
                                 env: ["PATH": "/usr/bin:/bin"], timeout: 5)
+        guard r.status == 0 else { return nil }
         var children: [Int32: [Int32]] = [:]
         var argsOf: [Int32: String] = [:]
         for line in r.stdout.split(separator: "\n") {
@@ -329,7 +235,7 @@ final class SessionEngine: @unchecked Sendable {
             var seen = Set<Int32>()
             search: while let pid = stack.popLast() {
                 guard seen.insert(pid).inserted else { continue }
-                if pid != w.panePID, let tool = agentTool(argsOf[pid] ?? "") {
+                if pid != w.panePID, let tool = AgentProgram.tool(argsOf[pid] ?? "") {
                     out[w.index] = tool
                     break search
                 }
@@ -339,38 +245,15 @@ final class SessionEngine: @unchecked Sendable {
         return out
     }
 
-    /// An agent holds window `idx`'s foreground: a process in its tty's
+    /// Whether an agent holds a terminal's foreground: a process in its
     /// foreground group (tpgid == pgid) runs one. An agent elsewhere in the
     /// window (suspended, backgrounded) doesn't count: the shell reads then.
-    static func agentInForeground(_ idx: Int) -> Bool {
-        let tty = Tmux.run(["display-message", "-p", "-t", "\(Tmux.session):\(idx)", "#{pane_tty}"], timeout: 5).out
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard tty.hasPrefix("/dev/") else { return false }
+    static func front(tty: String) -> TypingFront {
+        guard tty.hasPrefix("/dev/") else { return .unknown }
         let r = HostProcess.run(executable: "/bin/ps", args: ["-A", "-o", "tty=", "-o", "tpgid=", "-o", "pgid=", "-o", "args="],
                                 env: ["PATH": "/usr/bin:/bin"], timeout: 5)
-        guard r.status == 0 else { return false }
-        return foregroundAgent(ps: r.stdout, tty: String(tty.dropFirst("/dev/".count))) != nil
-    }
-
-    static func foregroundAgent(ps: String, tty: String) -> String? {
-        ForegroundGroup.agent(ps: ps, tty: tty, agentTool: agentTool)
-    }
-
-    /// The agent a command line runs, if any: its program (first word, or
-    /// the script an interpreter runs) named after a known agent, or
-    /// Claude's versioned native binary.
-    static func agentTool(_ args: String) -> String? {
-        let words = args.split(separator: " ").map(String.init)
-        guard let first = words.first else { return nil }
-        if first.contains("/claude/versions/") { return "claude" }
-        let candidates = [first] + (["node", "bun"].contains((first as NSString).lastPathComponent)
-                                    ? Array(words.dropFirst().prefix(1)) : [])
-        for c in candidates {
-            let base = (c as NSString).lastPathComponent
-            if tools.contains(base) { return base }
-            if c.contains("/claude-code/") { return "claude" }
-        }
-        return nil
+        guard r.status == 0 else { return .unknown }
+        return ForegroundGroup.agent(ps: r.stdout, tty: String(tty.dropFirst("/dev/".count))) != nil ? .agent : .other
     }
 
     /// A picker on screen ("Enter to confirm", Claude's trust dialog).
@@ -420,16 +303,20 @@ final class SessionEngine: @unchecked Sendable {
         } else {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         }
-        var message = req.message ?? ""
-        let staged = Self.stage(req.attachments)
-        if !staged.isEmpty {
-            message += (message.isEmpty ? "" : "\n\n") + staged.joined(separator: "\n")
+        let message: String
+        switch Self.stage(req.attachments) {
+        case .success(let staged): message = Self.withFiles(req.message ?? "", staged)
+        case .failure(let e): return .failure(e)
         }
         let id = UUID()
         let title = Self.title(for: message, tool: req.tool, cwd: dir)
-        let inner = Self.launchCommand(tool: req.tool, message: message.isEmpty ? nil : message,
-                                       resume: nil, cloneURL: clone, extraArgs: req.extraArgs)
-        guard let idx = Tmux.newWindow(cwd: dir, name: req.tool, command: Self.wrap(inner),
+        let line: String
+        switch Self.launchLine(tool: req.tool, message: message.isEmpty ? nil : message,
+                               resume: nil, cloneURL: clone, extraArgs: req.extraArgs) {
+        case .success(let l): line = l
+        case .failure(let e): return .failure(e)
+        }
+        guard let idx = Tmux.newWindow(cwd: dir, name: req.tool, command: line,
                                        options: ["@display": title, "@bromure_session": id.uuidString])
         else { return .failure(.failed("Couldn't open a tmux window")) }
         var s = HostSession(id: id, profileID: hostID, tool: req.tool, title: title,
@@ -439,64 +326,37 @@ final class SessionEngine: @unchecked Sendable {
         s.windowIndex = idx
         s.launchingSince = Date()
         s.launchDisplay = title
-        queue.sync {
-            sessions.append(s)
-            saveLocked()
-            lastRefresh = .distantPast
-        }
-        notify()
+        add(s)
         AgentHostLog.log("sessions: started \(req.tool) \(id) in window \(idx) (\(dir))")
         return .success((id, idx))
     }
 
+    /// A session verb (`POST /agent-sessions/<id>/<action>`).
     func command(_ id: UUID, _ action: String, _ body: [String: Any]) -> Result<[String: Any], HostError> {
-        guard var s = session(id) else { return .failure(.notFound("unknown session")) }
+        guard let s = session(id) else { return .failure(.notFound("unknown session")) }
         let live = s.windowIndex
+        func text(_ key: String) -> String {
+            ((body[key] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         switch action {
-        case "resume":
-            let message = (body["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            if let live {
-                if let message {
-                    DispatchQueue.global().async { Tmux.type(live, message) { Self.agentInForeground(live) } }
-                }
-            } else {
-                let inner = Self.launchCommand(tool: s.tool, message: message,
-                                               resume: s.agentTranscriptID ?? "", cloneURL: nil)
-                guard let idx = Tmux.newWindow(cwd: s.cwd, name: s.tool, command: Self.wrap(inner),
-                                               options: ["@display": s.title, "@bromure_session": s.id.uuidString])
-                else { return .failure(.failed("Couldn't open a tmux window")) }
-                s.windowIndex = idx
-                s.launchDisplay = s.title
-                s.launchingSince = Date()
-                s.resumedAt = Date()
-                s.endedAt = nil
-            }
-            s.archivedAt = nil
-        case "send":
-            guard let text = body["text"] as? String, !text.isEmpty else { return .failure(.bad("text required")) }
-            guard let live else { return command(id, "resume", ["message": text]) }
-            DispatchQueue.global().async { Tmux.type(live, text) { Self.agentInForeground(live) } }
+        case "resume": return resumeCommand(id, body)
+        case "send": return sendCommand(id, body["text"] as? String)
+        case "send-status": return ops.status(id, op: body["op"] as? String)
         case "keys":
             let keys = (body["keys"] as? [String]) ?? []
             guard let live, !keys.isEmpty, keys.count <= 12 else { return .failure(.bad("keys required on a live session")) }
-            DispatchQueue.global().async { Tmux.sendKeys(live, keys) }
+            guard Tmux.sendKeys(live, keys) else { return .failure(.failed("The session's tab didn't take the keys.")) }
         case "close":
-            if let live { Tmux.killWindow(live) }
-            s.windowIndex = nil
-            s.agentAlive = false
-            s.endedAt = Date()
+            closeTab(s) { if $0.endedAt == nil { $0.endedAt = Date() } }
         case "archive":
-            if let live { Tmux.killWindow(live) }
-            s.windowIndex = nil
-            s.agentAlive = false
-            if s.endedAt == nil { s.endedAt = Date() }
-            s.archivedAt = Date()
+            closeTab(s) {
+                if $0.endedAt == nil { $0.endedAt = Date() }
+                $0.archivedAt = Date()
+            }
         case "unarchive":
-            s.archivedAt = nil
+            update(id) { $0.archivedAt = nil }
         case "delete":
-            if let live { Tmux.killWindow(live) }
-            s.windowIndex = nil
-            s.deletedAt = Date()
+            closeTab(s) { $0.deletedAt = Date() }
         case "forget":
             if let live { Tmux.killWindow(live) }
             queue.sync {
@@ -504,22 +364,19 @@ final class SessionEngine: @unchecked Sendable {
                 saveLocked()
             }
             notify()
-            return .success(["ok": true])
         case "rename":
-            guard let t = (body["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !t.isEmpty else { return .failure(.bad("title required")) }
-            s.title = t
-            s.userTitled = true
+            let t = text("title")
+            guard !t.isEmpty else { return .failure(.bad("title required")) }
             // The tab is known by this name from now on: a client checks
             // `launchDisplay` against the tab's `@display` before it types
             // (PaneTypeGuard) — left at the old name, every chat send to a
             // renamed session was refused as another's tab.
-            s.launchDisplay = t
+            update(id) { $0.title = t; $0.userTitled = true; $0.launchDisplay = t }
             if let live { Tmux.setWindowOption(live, "@display", t) }
         case "worktree":
             // {name, tool?, message?, initGit?, base?}: a new session on a
             // branch of this one's folder.
-            var name = ((body["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var name = text("name")
             if name.isEmpty {
                 // No name: after the message's first words.
                 let words = ((body["message"] as? String) ?? "").split(whereSeparator: \.isWhitespace).prefix(6)
@@ -529,91 +386,10 @@ final class SessionEngine: @unchecked Sendable {
                                  message: body["message"] as? String,
                                  initGit: body["initGit"] as? Bool ?? false, base: body["base"] as? String)
                 .map { ["ok": true, "id": $0.id.uuidString, "window": $0.window] }
-        case "branch-request":
-            // An agent asks to merge (worktree_merge): it waits for the user.
-            guard s.worktreeBranch != nil else { return .failure(.bad("not a branch session")) }
-            if let p = s.branchMerge?.phase, p == "merging" || p == "conflicts" {
-                return .failure(.bad("a merge is already under way"))
-            }
-            let target = (body["into"] as? String) ?? s.branchParent ?? "main"
-            if let bad = BranchMergeCommands.unsafeBranch(s.worktreeBranch, target) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
-            s.branchMerge = BranchMerge(target: target,
-                                        squash: body["squash"] as? Bool ?? false, removeAfter: true,
-                                        startedAt: Date(), phase: "requested",
-                                        askedBy: (body["askedBy"] as? String).flatMap(UUID.init(uuidString:)))
-        case "branch-merge":
-            guard s.worktreeBranch != nil else { return .failure(.bad("not a branch session")) }
-            let into = (body["into"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? s.branchMerge?.target ?? s.branchParent ?? "main"
-            if let bad = BranchMergeCommands.unsafeBranch(s.worktreeBranch, into) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
-            s.branchMerge = BranchMerge(target: into, squash: body["squash"] as? Bool ?? false,
-                                        removeAfter: body["removeAfter"] as? Bool ?? true,
-                                        startedAt: Date(), phase: "merging", askedBy: s.branchMerge?.askedBy)
-            let snapshot = s
-            DispatchQueue.global().async { self.merge(snapshot) }
-        case "branch-decline":
-            guard let m = s.branchMerge, m.phase == "requested" else { return .success(["ok": true]) }
-            s.branchMerge = nil
-            let asker = m.askedBy.flatMap { self.session($0) } ?? s
-            let msg = "The user declined merging '\(s.worktreeBranch ?? "")' into '\(m.target)' for now. Don't ask again unless they bring it up."
-            DispatchQueue.global().async { _ = self.command(asker.id, "resume", ["message": msg]) }
-        case "branch-pr":
-            guard let branch = s.worktreeBranch else { return .failure(.bad("not a branch session")) }
-            let into = (body["into"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? s.branchParent ?? "main"
-            if let bad = BranchMergeCommands.unsafeBranch(branch, into) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
-            let msg = Worktrees.pullRequestPrompt(branch: branch, into: into)
-            DispatchQueue.global().async { _ = self.command(id, "resume", ["message": msg]) }
-        case "branch-discard":
-            // The checkout, the branch and the session.
-            guard let branch = s.worktreeBranch else { return .failure(.bad("not a branch session")) }
-            if let live { Tmux.killWindow(live) }
-            if let root = s.branchRoot { DispatchQueue.global().async { Worktrees.remove(root: root, branch: branch) } }
-            s.windowIndex = nil
-            s.deletedAt = Date()
-        case "branch-keep":
-            // Nothing reopens branches at boot here: keeping is the default.
-            return .success(["ok": true])
+        case "branch-request", "branch-merge", "branch-decline", "branch-pr", "branch-discard", "branch-keep":
+            return branchCommand(s, action, body)
         case "review":
-            // The review window's comments (Bromure AC's verbs): add / remove /
-            // viewed, and send — the drafts go to the agent as one message.
-            switch body["op"] as? String {
-            case "add":
-                let text = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { return .failure(.bad("text required")) }
-                s.reviewComments = (s.reviewComments ?? []) + [ReviewComment(
-                    id: UUID(), text: text, file: body["file"] as? String, line: body["line"] as? Int,
-                    createdAt: Date(), sentAt: nil)]
-            case "remove":
-                guard let cid = (body["comment"] as? String).flatMap(UUID.init(uuidString:)) else {
-                    return .failure(.bad("comment required"))
-                }
-                s.reviewComments?.removeAll { $0.id == cid }
-                if s.reviewComments?.isEmpty == true { s.reviewComments = nil }
-            case "viewed":
-                guard let path = body["path"] as? String else { return .failure(.bad("path required")) }
-                var v = s.reviewViewed ?? [:]
-                v[path] = body["fingerprint"] as? String
-                s.reviewViewed = v.isEmpty ? nil : v
-            case "send":
-                let drafts = (s.reviewComments ?? []).filter { $0.sentAt == nil }
-                guard !drafts.isEmpty else { return .success(["ok": true, "sent": 0]) }
-                let now = Date(), ids = Set(drafts.map(\.id))
-                s.reviewComments = s.reviewComments?.map { c in
-                    var c = c
-                    if ids.contains(c.id) { c.sentAt = now }
-                    return c
-                }
-                let message = Self.reviewMessage(drafts)
-                let saved = s
-                queue.sync {
-                    storeLocked(saved)
-                    saveLocked()
-                }
-                notify()
-                DispatchQueue.global().async { _ = self.command(id, "resume", ["message": message]) }
-                return .success(["ok": true, "sent": drafts.count])
-            default:
-                return .failure(.bad("op must be add, remove, viewed or send"))
-            }
+            return reviewCommand(id, body)
         case "signin":
             // The agent's account sign-in, headless (see AgentLogin).
             return AgentLogin.shared.start(s.tool)
@@ -627,48 +403,68 @@ final class SessionEngine: @unchecked Sendable {
         case "restart":
             // After a sign-in: the agent again, on the new credential — its
             // own conversation when it had one, else its opening message.
+            launchLock.lock(); defer { launchLock.unlock() }
             if let live { Tmux.killWindow(live) }
             let transcript = s.agentTranscriptID.flatMap { $0.isEmpty ? nil : $0 }
-            let inner = Self.launchCommand(tool: s.tool, message: transcript == nil ? s.openingMessage : nil,
-                                           resume: transcript, cloneURL: nil)
-            guard let idx = Tmux.newWindow(cwd: s.cwd, name: s.tool, command: Self.wrap(inner),
-                                           options: ["@display": s.title, "@bromure_session": s.id.uuidString])
-            else { return .failure(.failed("Couldn't open a tmux window")) }
-            s.windowIndex = idx
-            s.launchingSince = Date()
-            s.resumedAt = Date()
-            s.endedAt = nil
-            s.archivedAt = nil
-            s.launchDisplay = s.title
+            if case .failure(let e) = openTab(s, message: transcript == nil ? s.openingMessage : nil, resume: transcript) {
+                return .failure(e)
+            }
         case "delegation-link":
-            s.parentSessionID = (body["parentSessionID"] as? String).flatMap(UUID.init(uuidString:))
-            s.delegationID = (body["delegationID"] as? String).flatMap(UUID.init(uuidString:))
+            update(id) {
+                $0.parentSessionID = (body["parentSessionID"] as? String).flatMap(UUID.init(uuidString:))
+                $0.delegationID = (body["delegationID"] as? String).flatMap(UUID.init(uuidString:))
+            }
         case "nickname":
-            let n = ((body["nickname"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-            s.nickname = n.isEmpty ? nil : n
+            let n = text("nickname").trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+            update(id) { $0.nickname = n.isEmpty ? nil : n }
         default:
             return .failure(.notSupported("\(action) isn't available on a native machine"))
         }
-        let updated = s
-        queue.sync {
-            storeLocked(updated)
-            saveLocked()
-            lastRefresh = .distantPast
-        }
-        notify()
         return .success(["ok": true])
     }
 
-    /// `s` back in the list, over the stored record — but with that record's
-    /// reply counts: `s` was copied before the queue was taken, and a
-    /// refresh may have counted a reply (or a client read one) since.
-    private func storeLocked(_ s: HostSession) {
-        guard let i = sessions.firstIndex(where: { $0.id == s.id }) else { return }
-        var s = s
-        s.replies = sessions[i].replies
-        s.readReplies = sessions[i].readReplies
-        sessions[i] = s
+    /// Kill the session's tab and record what became of it.
+    func closeTab(_ s: HostSession, _ change: (inout HostSession) -> Void) {
+        if let w = s.windowIndex { Tmux.killWindow(w) }
+        update(s.id) {
+            $0.windowIndex = nil
+            $0.launchingSince = nil
+            $0.agentAlive = false
+            change(&$0)
+        }
+    }
+
+    /// The review window's comments (Bromure AC's verbs): add / remove /
+    /// viewed, and send — the drafts go to the agent as one message.
+    private func reviewCommand(_ id: UUID, _ body: [String: Any]) -> Result<[String: Any], HostError> {
+        switch body["op"] as? String {
+        case "add":
+            let text = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return .failure(.bad("text required")) }
+            let comment = ReviewComment(id: UUID(), text: text, file: body["file"] as? String,
+                                        line: body["line"] as? Int, createdAt: Date(), sentAt: nil)
+            update(id) { $0.reviewComments = ($0.reviewComments ?? []) + [comment] }
+        case "remove":
+            guard let cid = (body["comment"] as? String).flatMap(UUID.init(uuidString:)) else {
+                return .failure(.bad("comment required"))
+            }
+            update(id) {
+                $0.reviewComments?.removeAll { $0.id == cid }
+                if $0.reviewComments?.isEmpty == true { $0.reviewComments = nil }
+            }
+        case "viewed":
+            guard let path = body["path"] as? String else { return .failure(.bad("path required")) }
+            update(id) {
+                var v = $0.reviewViewed ?? [:]
+                v[path] = body["fingerprint"] as? String
+                $0.reviewViewed = v.isEmpty ? nil : v
+            }
+        case "send":
+            return reviewSend(id)
+        default:
+            return .failure(.bad("op must be add, remove, viewed or send"))
+        }
+        return .success(["ok": true])
     }
 
     /// A client read the session up to `seen` replies (`POST …/read`).
@@ -705,197 +501,30 @@ final class SessionEngine: @unchecked Sendable {
         return try? h.readToEnd()
     }
 
-    // MARK: Branches
-
-    /// A session on a new branch of `parent`'s folder (Worktrees.make), its
-    /// agent started there with `message`.
-    func startWorktree(from parent: HostSession, name: String, tool: String, message: String?,
-                       initGit: Bool, base: String?) -> Result<(id: UUID, window: Int), HostError> {
-        guard Self.tools.contains(tool) else { return .failure(.bad("unknown agent \(tool)")) }
-        let made: Worktrees.Made
-        switch Worktrees.make(from: parent.cwd, name: name, initGit: initGit, base: base, tool: tool) {
-        case .success(let m): made = m
-        case .failure(let e): return .failure(e)
-        }
-        return launchBranch(made, name: name, tool: tool, message: message, worktreeOf: parent.id,
-                            from: "“\(parent.title)”")
-    }
-
-    /// An automation's run (the VM guest's `run`): the agent on a new branch
-    /// `wt/<slug>` of the folder when it's a git repository, else in the
-    /// folder itself. The branch, when one was made, comes back too.
-    func startRun(cwd: String, slug: String, name: String, tool: String, message: String?,
-                  base: String?) -> Result<(id: UUID, window: Int, branch: String?), HostError> {
-        guard Self.tools.contains(tool) else { return .failure(.bad("unknown agent \(tool)")) }
-        if let missing = Self.notInstalled(tool) { return .failure(missing) }
-        let dir = Self.expand(cwd)
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else {
-            return .failure(.bad("No folder \(dir) on this Mac"))
-        }
-        guard Worktrees.isRepo(dir) else {
-            return start(.init(tool: tool, cwd: dir, message: message)).map { ($0.id, $0.window, nil) }
-        }
-        let made: Worktrees.Made
-        switch Worktrees.make(from: dir, name: name, initGit: false, base: base, tool: tool, exactSlug: slug) {
-        case .success(let m): made = m
-        case .failure(let e): return .failure(e)
-        }
-        return launchBranch(made, name: name, tool: tool, message: message, worktreeOf: nil, from: "an automation")
-            .map { ($0.id, $0.window, made.branch) }
-    }
-
-    /// The agent in a checkout `Worktrees.make` just made, known as its branch.
-    private func launchBranch(_ made: Worktrees.Made, name: String, tool: String, message: String?,
-                              worktreeOf: UUID?, from: String) -> Result<(id: UUID, window: Int), HostError> {
-        let id = UUID()
-        let msg = message.flatMap { $0.isEmpty ? nil : $0 }
-        let inner = Self.launchCommand(tool: tool, message: msg, resume: nil, cloneURL: nil)
-        guard let idx = Tmux.newWindow(cwd: made.dir, name: tool, command: Self.wrap(inner), options: [
-            "@display": name, "@bromure_session": id.uuidString,
-            "@worktree": made.branch, "@parent_branch": made.parent, "@root_repo": made.root,
-        ]) else { return .failure(.failed("Couldn't open a tmux window")) }
-        var s = HostSession(id: id, profileID: hostID, tool: tool, title: name, cwd: made.dir, createdAt: Date())
-        s.openingMessage = msg
-        s.windowIndex = idx
-        s.launchingSince = Date()
-        s.launchDisplay = name
-        s.userTitled = true
-        s.worktreeOf = worktreeOf
-        s.worktreeBranch = made.branch
-        s.branchParent = made.parent
-        s.branchRoot = made.root
+    /// A session just started.
+    func add(_ s: HostSession) {
         queue.sync {
             sessions.append(s)
             saveLocked()
             lastRefresh = .distantPast
         }
         notify()
-        AgentHostLog.log("sessions: branch \(made.branch) of \(from) → window \(idx)")
-        return .success((id, idx))
     }
 
-    /// The Branches window's "Open in a session": an agent in a branch's
-    /// checkout nobody looks after, known as that branch.
-    func openBranch(dir: String, branch: String, parent: String, root: String, display: String,
-                    tool: String) -> Result<(id: UUID, window: Int), HostError> {
-        guard dir.hasPrefix(NSHomeDirectory() + "/.bromure/worktrees/") else { return .failure(.bad("Not a Bromure worktree")) }
-        let r = start(.init(tool: tool, cwd: dir))
-        guard case .success(let made) = r else { return r }
-        for (k, v) in ["@worktree": branch, "@parent_branch": parent, "@root_repo": root,
-                       "@display": display.isEmpty ? branch : display] where !v.isEmpty {
-            Tmux.setWindowOption(made.window, k, v)
-        }
-        update(made.id) {
-            $0.title = display.isEmpty ? branch : display
-            $0.launchDisplay = display.isEmpty ? branch : display
-            $0.userTitled = true
-            $0.worktreeBranch = branch
-            $0.branchParent = parent.isEmpty ? nil : parent
-            $0.branchRoot = root.isEmpty ? nil : root
-        }
-        return r
-    }
+    /// Every session, as last read (no look at tmux).
+    var known: [HostSession] { queue.sync { sessions } }
 
-    /// The Branches window's "Discard": with its session, or just the
-    /// checkout and the branch.
-    func discardWorktree(root: String, branch: String, session: UUID?) {
-        if let session, self.session(session)?.worktreeBranch == branch {
-            _ = command(session, "branch-discard", [:])
-            return
-        }
-        guard !root.isEmpty, branch.hasPrefix("wt/") else { return }
-        Worktrees.remove(root: root, branch: branch)
-        AgentHostLog.log("sessions: discarded left-behind \(branch)")
-    }
-
-    private func update(_ id: UUID, _ change: (inout HostSession) -> Void) {
+    /// Change a session's stored record, field by field: a copy written back
+    /// whole undid what a refresh or another request changed meanwhile.
+    func update(_ id: UUID, _ change: (inout HostSession) -> Void) {
         queue.sync {
             guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
             let before = sessions[i]
             change(&sessions[i])
             if sessions[i] != before { saveLocked() }
+            lastRefresh = .distantPast
         }
         notify()
-    }
-
-    /// Both names reach git — from the merge script and from the agent's
-    /// brief — so a name git would read as an option is refused up front.
-    static func unsafeBranchWhy(_ name: String) -> String {
-        "“\(name)” isn't a plain branch name — git would read it as an option. Rename the branch, then retry."
-    }
-
-    /// The merge the user asked for: on its own when the branch is clean,
-    /// else the session's agent finishes it (watched by the branch loop).
-    private func merge(_ s: HostSession) {
-        guard let branch = s.worktreeBranch, let root = s.branchRoot, let m = s.branchMerge else { return }
-        let outcome = Worktrees.tryMerge(root: root, branch: branch, into: m.target, source: s.cwd, squash: m.squash)
-        AgentHostLog.log("sessions: merge \(branch) → \(m.target): \(outcome)")
-        if outcome == .merged { landed(s.id); return }
-        update(s.id) { $0.branchMerge?.phase = "conflicts" }
-        _ = command(s.id, "resume", ["message": Worktrees.mergePrompt(branch: branch, into: m.target,
-                                                                      squash: m.squash, why: outcome)])
-    }
-
-    /// The branch is in: tell whoever asked, and tidy up as asked.
-    private func landed(_ id: UUID) {
-        guard let s = session(id), let m = s.branchMerge else { return }
-        update(id) { $0.branchMerge?.phase = "merged"; $0.branchInfo = nil }
-        if let asker = m.askedBy, asker != id, session(asker) != nil {
-            _ = command(asker, "resume", ["message": "'\(s.worktreeBranch ?? "")' (session “\(s.title)”) is merged into '\(m.target)'."])
-        }
-        guard m.removeAfter, let branch = s.worktreeBranch, let root = s.branchRoot else { return }
-        if let w = s.windowIndex { Tmux.killWindow(w) }
-        Worktrees.remove(root: root, branch: branch)
-        update(id) {
-            $0.windowIndex = nil
-            $0.agentAlive = false
-            $0.folderMissing = true
-            if $0.endedAt == nil { $0.endedAt = Date() }
-            $0.archivedAt = Date()
-        }
-    }
-
-    /// Every few seconds: merges finishing; every 20 s: each open branch's
-    /// ahead / behind / uncommitted counts.
-    func startBranchLoop() {
-        Thread.detachNewThread { [weak self] in
-            var tick = 0
-            while let self {
-                Thread.sleep(forTimeInterval: 5)
-                tick += 1
-                let all = self.queue.sync { self.sessions }
-                for s in all {
-                    guard let branch = s.worktreeBranch, let root = s.branchRoot, s.deletedAt == nil else { continue }
-                    if let m = s.branchMerge, m.phase == "merging" || m.phase == "conflicts" {
-                        if Worktrees.landed(root: root, branch: branch, target: m.target, squash: m.squash) {
-                            self.landed(s.id)
-                        } else if Date().timeIntervalSince(m.startedAt) > 30 * 60 {
-                            self.update(s.id) {
-                                $0.branchMerge?.phase = "failed"
-                                $0.branchMerge?.detail = "The merge hasn't landed after 30 minutes — ask the agent where it stands."
-                            }
-                        }
-                        continue
-                    }
-                    guard tick % 4 == 0, s.branchMerge?.phase != "merged", s.folderMissing != true else { continue }
-                    if let p = Worktrees.probe(dir: s.cwd, parent: s.branchParent),
-                       let data = try? JSONSerialization.data(withJSONObject: p.info) {
-                        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-                        let info = try? dec.decode(BranchInfo.self, from: data)
-                        self.update(s.id) {
-                            let changed = $0.branchInfo.map { o in
-                                o.ahead != info?.ahead || o.behind != info?.behind || o.changed != info?.changed } ?? true
-                            if changed { $0.branchInfo = info }
-                            if $0.branchRoot == nil { $0.branchRoot = p.root }
-                            if $0.branchParent == nil { $0.branchParent = p.parent }
-                        }
-                    } else if !FileManager.default.fileExists(atPath: s.cwd) {
-                        self.update(s.id) { $0.folderMissing = true }
-                    }
-                }
-            }
-        }
     }
 
     /// Bromure AC's AgentSessionEngine.reviewMessage, word for word.
@@ -916,207 +545,18 @@ final class SessionEngine: @unchecked Sendable {
         return lines.joined(separator: "\n")
     }
 
-    // MARK: Launch commands
-
-    /// The agent's command line. Claude gets our hooks through `--settings`
-    /// (merged over the user's own settings — theirs are never touched).
-    static func launchCommand(tool: String, message: String?, resume: String?, cloneURL: String?,
-                              extraArgs: [String] = []) -> String {
-        var cmd: String
-        switch tool {
-        case "claude":
-            cmd = "claude --settings \(shellQuote(AgentHostPaths.claudeSettings.path))"
-                // `=` form: the flag takes several values and would swallow
-                // the prompt that follows as another config file.
-                + " " + shellQuote("--mcp-config=" + AgentHostPaths.claudeMCPConfig.path)
-            if let resume { cmd += resume.isEmpty ? " --continue" : " --resume \(shellQuote(resume))" }
-        case "codex":
-            cmd = "codex " + codexMCPFlags
-            if let resume { cmd += resume.isEmpty ? " resume --last" : " resume \(shellQuote(resume))" }
-        default:
-            cmd = tool
-        }
-        for f in AgentApprovals.flags(tool) { cmd += " \(shellQuote(f))" }
-        for a in extraArgs { cmd += " \(shellQuote(a))" }
-        if let message { cmd += " \(shellQuote(HostExec.mapHome(message)))" }
-        if let cloneURL {
-            let folder = ((cloneURL as NSString).lastPathComponent as NSString).deletingPathExtension
-            // `--`: a URL that starts with "-" is never read as an option.
-            cmd = "git clone -- \(shellQuote(cloneURL)) && cd \(shellQuote(folder)) && \(cmd)"
-        }
-        return cmd
-    }
-
-    /// Codex's delegation MCP, as per-launch `-c` overrides (the user's
-    /// ~/.codex/config.toml is never touched). Codex hands MCP servers a
-    /// filtered environment: TMUX + TMUX_PANE must be allow-listed, or the
-    /// shim can't say which window it runs in and every call is refused.
-    static var codexMCPFlags: String {
-        func json(_ v: Any) -> String {
-            let d = (try? JSONSerialization.data(withJSONObject: v, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data()
-            return String(decoding: d, as: UTF8.self)
-        }
-        let prefix = "mcp_servers.delegation."
-        return ([
-            prefix + "command=" + json(AgentHostPaths.stableExecutable),
-            prefix + "args=" + json(["__mcp-delegation"]),
-            prefix + "env_vars=" + json(["TMUX", "TMUX_PANE"]),
-            // Agent-to-agent traffic never waits on an approval prompt.
-            prefix + "default_tools_approval_mode=" + json("approve"),
-        ] + AgentApprovals.codexOverrides().map { $0.key + "=" + json($0.value) }).map { "-c " + shellQuote($0) }.joined(separator: " ")
-    }
-
-    /// Run `inner` under the user's interactive login shell (their PATH,
-    /// nvm, …), leaving a shell in the tab when the agent exits.
-    static func wrap(_ inner: String) -> String {
-        let sh = Tmux.userShell
-        return "exec \(shellQuote(sh)) -l -i -c \(shellQuote(inner + "; exec \(shellQuote(sh)) -l"))"
-    }
-
-    static func title(for message: String, tool: String, cwd: String) -> String {
-        let first = message.split(separator: "\n").first.map(String.init)?
-            .trimmingCharacters(in: .whitespaces) ?? ""
-        guard !first.isEmpty else { return defaultTitle(tool: tool, cwd: cwd) }
-        return first.count > 60 ? String(first.prefix(57)) + "…" : first
-    }
-
-    static func expand(_ path: String) -> String {
-        let home = NSHomeDirectory()
-        if path.isEmpty || path == "~" { return home }
-        if path.hasPrefix("~/") { return home + String(path.dropFirst(1)) }
-        if path.hasPrefix("/home/ubuntu") { return home + String(path.dropFirst("/home/ubuntu".count)) }
-        if path.hasPrefix("/") { return path }
-        return home + "/" + path
-    }
-
-    /// Files dropped on a client's new-session screen ({name, data, folder?}),
-    /// written to ~/.bromure/drops; their paths.
-    static func stage(_ attachments: [[String: Any]]) -> [String] {
-        guard !attachments.isEmpty else { return [] }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: AgentHostPaths.dropsDir, withIntermediateDirectories: true)
-        let stamp = Int(Date().timeIntervalSince1970)
-        var paths: [String] = []
-        for (i, a) in attachments.enumerated() {
-            guard let name = (a["name"] as? String).map({ ($0 as NSString).lastPathComponent }),
-                  !name.isEmpty, let b64 = a["data"] as? String, let data = Data(base64Encoded: b64)
-            else { continue }
-            let dest = AgentHostPaths.dropsDir.appendingPathComponent("\(stamp)_\(i)_\(name)")
-            if a["folder"] as? Bool == true {
-                let tar = dest.appendingPathExtension("tar")
-                guard (try? data.write(to: tar)) != nil else { continue }
-                try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
-                _ = HostProcess.run(executable: "/usr/bin/tar", args: ["-xf", tar.path, "-C", dest.path],
-                                    env: ["PATH": "/usr/bin:/bin"], timeout: 60)
-                try? fm.removeItem(at: tar)
-            } else {
-                guard (try? data.write(to: dest)) != nil else { continue }
-            }
-            paths.append(dest.path)
-        }
-        return paths
-    }
-
     // MARK: Persistence
 
     private func saveLocked() {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(sessions) {
-            try? data.write(to: AgentHostPaths.sessionsFile, options: .atomic)
+        do { try file.save(enc.encode(sessions)) } catch {
+            AgentHostLog.log("sessions: couldn't save the sessions: \(error.localizedDescription)")
         }
     }
 
     private func notify() {
         DispatchQueue.main.async { NotificationCenter.default.post(name: Self.didChange, object: nil) }
-    }
-}
-
-enum HostError: Error {
-    case bad(String), notFound(String), failed(String), notSupported(String)
-    var status: Int {
-        switch self {
-        case .bad: return 400
-        case .notFound: return 404
-        case .failed: return 500
-        case .notSupported: return 501
-        }
-    }
-    var message: String {
-        switch self {
-        case .bad(let m), .notFound(let m), .failed(let m), .notSupported(let m): return m
-        }
-    }
-}
-
-
-/// How each agent asks before acting on this Mac — the user's choice per
-/// agent in the Sidecar menu (the agent's own default unless they pick
-/// otherwise). Applied as launch flags on every start and resume; the
-/// agents' own config files are never touched.
-enum AgentApprovals: String, CaseIterable {
-    /// The agent's default: it asks.
-    case ask
-    /// The agent's middle mode: routine work runs, risky actions still ask
-    /// (Codex: never asks, but its sandbox confines commands).
-    case auto
-    /// Never asks, no limits.
-    case full
-
-    static func key(_ tool: String) -> String { "approvals.\(tool)" }
-
-    static func current(_ tool: String) -> AgentApprovals {
-        let d = UserDefaults.standard
-        if let raw = d.string(forKey: key(tool)), let v = AgentApprovals(rawValue: raw) { return v }
-        // fb916c3e stored Codex's under its own key.
-        if tool == "codex", let old = d.string(forKey: "codex.approvals") {
-            return old == "sandboxed" ? .auto : old == "unrestricted" ? .full : .ask
-        }
-        return .ask
-    }
-
-    static func set(_ level: AgentApprovals, for tool: String) {
-        UserDefaults.standard.set(level.rawValue, forKey: key(tool))
-        if tool == "codex" { UserDefaults.standard.removeObject(forKey: "codex.approvals") }
-    }
-
-    /// The levels `tool` has (Oh My Pi has no middle mode).
-    static func levels(_ tool: String) -> [AgentApprovals] {
-        tool == "omp" ? [.ask, .full] : allCases
-    }
-
-    /// Flags after the agent's command. Codex's go in as `-c` overrides
-    /// (codexOverrides) so `codex resume` gets them too.
-    static func flags(_ tool: String) -> [String] {
-        switch (tool, current(tool)) {
-        case (_, .ask): return []
-        case ("claude", .auto): return ["--permission-mode", "auto"]
-        case ("claude", .full): return ["--dangerously-skip-permissions"]
-        case ("grok", .auto): return ["--permission-mode", "auto"]
-        case ("grok", .full): return ["--always-approve"]
-        case ("kimi", .auto): return ["--yolo"]
-        case ("kimi", .full): return ["--auto"]
-        case ("omp", .full): return ["--auto-approve"]
-        default: return []
-        }
-    }
-
-    static func codexOverrides() -> [(key: String, value: String)] {
-        switch current("codex") {
-        case .ask: return []
-        case .auto: return [("approval_policy", "never"), ("sandbox_mode", "workspace-write")]
-        case .full: return [("approval_policy", "never"), ("sandbox_mode", "danger-full-access")]
-        }
-    }
-
-    func title(_ tool: String) -> String {
-        switch (self, tool) {
-        case (.ask, _): return "Ask Before Acting (Default)"
-        case (.auto, "codex"): return "Never Ask, Keep Codex’s Sandbox"
-        case (.auto, "kimi"): return "Ask Only When Needed"
-        case (.auto, _): return "Auto Mode (Asks Only When Risky)"
-        case (.full, _): return "Never Ask, No Limits"
-        }
     }
 }

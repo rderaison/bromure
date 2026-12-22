@@ -14,7 +14,7 @@ struct AttestorDeletedSuffixTests {
 
     /// Runs `body` with the attestor module loaded as `a`, in a temp dir `d`; returns stdout.
     static func python(_ body: String) throws -> String {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("attest-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("attest-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let p = Process()

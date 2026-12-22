@@ -63,7 +63,7 @@ struct ModelSettingsMigrationTests {
 
     @MainActor
     @Test("seedIfEmpty populates once, then is idempotent") func seedOnce() {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("ms-mig-\(UUID().uuidString).enc")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let store = ModelSettingsStore(url: tmp)

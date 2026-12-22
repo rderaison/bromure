@@ -1,0 +1,164 @@
+{
+  "commands": [
+    {
+      "command": "claude",
+      "agent": "claude"
+    },
+    {
+      "command": "/Users/you/.local/share/claude/versions/2.1.3 --resume x",
+      "agent": "claude"
+    },
+    {
+      "command": "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+      "agent": "claude"
+    },
+    {
+      "command": "node --max-old-space-size=8192 /usr/local/bin/codex -c x",
+      "agent": "codex"
+    },
+    {
+      "command": "/usr/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex-aarch64-apple-darwin",
+      "agent": "codex"
+    },
+    {
+      "command": "bun /home/x/.bun/bin/omp",
+      "agent": "omp"
+    },
+    {
+      "command": "kimi --yolo",
+      "agent": "kimi"
+    },
+    {
+      "command": "/home/x/.grok/bin/grok",
+      "agent": "grok"
+    },
+    {
+      "command": "-zsh",
+      "agent": null
+    },
+    {
+      "command": "node server.js",
+      "agent": null
+    },
+    {
+      "command": "node server.js claude",
+      "agent": null
+    },
+    {
+      "command": "grep claude",
+      "agent": null
+    },
+    {
+      "command": "vim claude",
+      "agent": null
+    },
+    {
+      "command": "tail -f claude.log",
+      "agent": null
+    },
+    {
+      "command": "claude-monitor",
+      "agent": null
+    },
+    {
+      "command": "",
+      "agent": null
+    },
+    {
+      "command": "C:\\Users\\you\\.local\\bin\\claude.exe --settings x",
+      "agent": "claude",
+      "windows": true
+    },
+    {
+      "command": "\"C:\\Program Files\\nodejs\\node.exe\" C:\\Users\\you\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js -c x",
+      "agent": "codex",
+      "windows": true
+    },
+    {
+      "command": "C:\\Users\\you\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\vendor\\x86_64-pc-windows-msvc\\codex\\codex-x86_64-pc-windows-msvc.exe",
+      "agent": "codex",
+      "windows": true
+    },
+    {
+      "command": "C:\\Program Files\\Git\\usr\\bin\\bash.exe --login -i",
+      "agent": null,
+      "windows": true
+    }
+  ],
+  "terminals": [
+    {
+      "name": "the agent in front",
+      "agent": "claude",
+      "processes": [
+        {
+          "command": "-bash",
+          "foreground": false
+        },
+        {
+          "command": "claude",
+          "foreground": true
+        }
+      ]
+    },
+    {
+      "name": "with a helper of its own beside it",
+      "agent": "claude",
+      "processes": [
+        {
+          "command": "-bash",
+          "foreground": false
+        },
+        {
+          "command": "caffeinate -i",
+          "foreground": true
+        },
+        {
+          "command": "claude",
+          "foreground": true
+        }
+      ]
+    },
+    {
+      "name": "the shell in front, the agent stopped behind it",
+      "agent": null,
+      "processes": [
+        {
+          "command": "-bash",
+          "foreground": true
+        },
+        {
+          "command": "claude",
+          "foreground": false
+        }
+      ]
+    },
+    {
+      "name": "another program in front",
+      "agent": null,
+      "processes": [
+        {
+          "command": "-bash",
+          "foreground": false
+        },
+        {
+          "command": "node /x/claude-code/cli.js",
+          "foreground": false
+        },
+        {
+          "command": "vim notes.txt",
+          "foreground": true
+        }
+      ]
+    },
+    {
+      "name": "no agent at all",
+      "agent": null,
+      "processes": [
+        {
+          "command": "-bash",
+          "foreground": true
+        }
+      ]
+    }
+  ]
+}

@@ -49,10 +49,10 @@ struct VMSizingDefaultsTests {
 
     @Test("free space is read where the home will be, or its nearest existing parent")
     func freeNear() throws {
-        let missing = FileManager.default.temporaryDirectory
+        let missing = testTemp
             .appendingPathComponent("no-such-\(UUID().uuidString)/profiles/X", isDirectory: true)
         let free = SessionDisk.freeBytes(near: missing)
-        let there = EphemeralDisk.freeBytes(at: FileManager.default.temporaryDirectory.path)
+        let there = EphemeralDisk.freeBytes(at: testTemp.path)
         let (a, b) = (try #require(free), try #require(there))
         #expect(max(a, b) - min(a, b) < Self.gib, "same volume (other tests write meanwhile)")
     }
@@ -63,7 +63,7 @@ struct VMSizingDefaultsTests {
         let saved = UserDefaults.standard.object(forKey: key)
         defer { saved.map { UserDefaults.standard.set($0, forKey: key) } ?? UserDefaults.standard.removeObject(forKey: key) }
         UserDefaults.standard.removeObject(forKey: key)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("vmsize-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("vmsize-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         var p = Profile(name: "h", tool: .claude, authMode: .token)

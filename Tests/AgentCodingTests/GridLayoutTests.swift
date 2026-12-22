@@ -7,7 +7,7 @@ struct GridLayoutTests {
 
     @MainActor
     private func freshStore() -> GridLayoutStore {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("grid-test-\(UUID().uuidString).json")
         return GridLayoutStore(saveURL: url)
     }
@@ -51,7 +51,7 @@ struct GridLayoutTests {
         // Both windows' Grid branches read it, not the running rows.
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fc = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/FatClientController.swift"), encoding: .utf8)
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(fc.contains("ids.formUnion(controller.gridStore.profileIDs)"))
         #expect(!fc.contains("ids.formUnion(model.profileRows.filter { $0.state == .running"))
         #expect(ac.contains("if m.gridSelected { return w.gridStore.profileIDs.contains(id) }"))
@@ -106,7 +106,7 @@ struct GridLayoutTests {
     @Test("Persistence round-trips membership")
     @MainActor
     func persistence() {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("grid-persist-\(UUID().uuidString).json")
         let pid = UUID()
         do {
@@ -176,7 +176,7 @@ struct GridLayoutTests {
     @Test("The auto-fill flag persists")
     @MainActor
     func autoFillPersists() {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("grid-test-\(UUID().uuidString).json")
         let a = GridLayoutStore(saveURL: url)
         a.setAutoFill(false)

@@ -35,6 +35,22 @@ func serve(args []string) int {
 		fmt.Fprintln(os.Stderr, "serve: Bromure Sidecar is already running")
 		return 0
 	}
+	// Two started at once both find nobody answering: one takes the lock.
+	// It is waited for a little: an update's new daemon may come up while
+	// the old one is still closing.
+	var unlock func()
+	for i := 0; ; i++ {
+		var err error
+		if unlock, err = panes.LockFile(filepath.Join(paths.DataDir(), "instance.lock")); err == nil {
+			break
+		}
+		if i == 50 || ctlclient.Healthy() {
+			fmt.Fprintln(os.Stderr, "serve: Bromure Sidecar is already running")
+			return 0
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	defer unlock()
 	// Started from inside a Claude Code session (a terminal tab, `claude`
 	// launcher): its session markers must not reach the agents we start —
 	// an inherited CLAUDE_CODE_CHILD_SESSION turns their transcripts off.
@@ -178,7 +194,10 @@ func copyFile(src, dst string) error {
 		os.Remove(tmp)
 		return err
 	}
-	out.Close()
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
 	_ = os.Remove(dst)
 	return os.Rename(tmp, dst)
 }

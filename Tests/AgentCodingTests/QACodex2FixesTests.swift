@@ -229,7 +229,7 @@ struct QACodex2FixesTests {
 
     @Test("An editor save keeps the stored lastUsedAt and clone stamp")
     func editorKeepsRuntimeFields() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("qa-cx2-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("qa-cx2-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         var p = Profile(name: "ws", tool: .codex, authMode: .token, apiKey: nil)
@@ -251,7 +251,7 @@ struct QACodex2FixesTests {
 
     @Test("An editor save keeps the base-image answers the app recorded while it was open")
     func editorKeepsBaseImageAnswers() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("qa-cx2-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("qa-cx2-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         var p = Profile(name: "ws", tool: .codex, authMode: .token, apiKey: nil)

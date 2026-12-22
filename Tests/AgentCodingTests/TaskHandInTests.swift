@@ -12,7 +12,7 @@ import Testing
 @MainActor
 struct TaskHandInTests {
     private func board() -> (CodingTaskStore, CodingTaskEngine) {
-        let s = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let s = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("handin-\(UUID().uuidString).json"))
         return (s, CodingTaskEngine(store: s, delegate: nil))
     }
@@ -136,7 +136,7 @@ struct TaskHandInTests {
     @Test("the hand-in reaches the engine from the status file")
     func hostWiring() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         #expect(ac.contains("handIn: AgentStatus.handsIn(signal: signal))"))
         #expect(ac.contains("codingTaskEngine.agentFinished(profileID: id, worktreeBranch: branch, handIn: handIn)"))
         #expect(ac.components(separatedBy: "routedTab: routedTab, handIn: handIn)").count - 1 == 2)
@@ -174,7 +174,7 @@ struct TaskHandInTests {
     /// that one, files left as found (a later report's).
     private func runStatus(_ arg: String, event: String?, outbox shared: URL? = nil) throws -> String? {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("handin-hook-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("handin-hook-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
         let seed = root.appendingPathComponent("seed")
@@ -224,7 +224,7 @@ struct TaskHandInTests {
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
     func handInSurvivesNextReports() throws {
         let fm = FileManager.default
-        let outbox = fm.temporaryDirectory.appendingPathComponent("handin-race-\(UUID().uuidString)")
+        let outbox = testTemp.appendingPathComponent("handin-race-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: outbox) }
         // An unread done in the tab's file doesn't hold the hand-in up...
         try fm.createDirectory(at: outbox, withIntermediateDirectories: true)

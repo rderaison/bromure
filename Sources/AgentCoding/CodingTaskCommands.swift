@@ -236,6 +236,8 @@ extension CodingTaskEngine {
         case menuOpen
         /// Someone else's text sat in the agent's input box.
         case draftInBox
+        /// Typed twice, and the agent kept it neither time.
+        case notTaken
         /// The guard refused: the window isn't the intended one any more, or
         /// no agent holds it. Nothing was typed; never retried.
         case refused(PaneRefusal)
@@ -250,7 +252,7 @@ extension CodingTaskEngine {
 
     nonisolated static func inputProbeCommand(target: PaneTarget) -> String {
         PaneTypeGuard.resolve(target)
-            + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | tail -n 30"
+            + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows)"
     }
 
     nonisolated static func cursorProbeCommand(target: PaneTarget) -> String {
@@ -315,8 +317,18 @@ extension CodingTaskEngine {
         // shows now is ours, however the agent drew it (omp's paste chip).
         var typedUnconfirmed = false
         var unconfirmedRounds = 0
+        /// Something of ours may be in the box: a round ran.
+        var tried = false
+        var drops = 0
+        // One send, however many rounds it takes: what an earlier round
+        // pasted is never pasted again.
+        var agentTarget = target
+        agentTarget.foreground = .agent
+        if agentTarget.sendID == nil { agentTarget.sendID = UUID().uuidString }
         while true {
             let screen = (try? await exec(inputProbeCommand(target: target))) ?? ""
+            // It wasn't in the box, and now the agent works: it went in late.
+            if drops > 0, screen.lowercased().contains("esc to interrupt") { return .typed }
             var command: String? = nil   // nil: the guarded type (staged when long)
             var held = false
             var box = AgentInputBox.content(screen)
@@ -332,7 +344,9 @@ extension CodingTaskEngine {
                 // user's (`confirmTaken` already pressed what it could tie
                 // to us): left alone, and not delivered -- typing ours again
                 // could send it twice.
-                if AgentInputBox.isOwn(draft, of: text) {
+                // Before our first try, a few words that open our text too
+                // ("Please…") are the user's: only a good stretch of it is ours.
+                if AgentInputBox.isOwn(draft, of: text), tried || draft.count >= min(40, text.count) {
                     BACDebug.log("type", "\(label): our text is already in the box — Enter only")
                     command = guardedEnterCommand(target: target)
                 } else if typedUnconfirmed && PaneTypeGuard.isPasteStandIn(draft) {
@@ -345,9 +359,8 @@ extension CodingTaskEngine {
                 }
             }
             if !held {
-                var agentTarget = target
-                agentTarget.foreground = .agent
                 let run: String?
+                tried = true
                 if let command {
                     run = try? await exec(command)
                 } else if let type, case .output(let out) = await type(agentTarget, text) {
@@ -383,6 +396,14 @@ extension CodingTaskEngine {
                 if out.contains(typeHeldMarker) {
                     BACDebug.log("type", "held text for \(label): a menu or dialog is open")
                     last = .menuOpen
+                } else if PaneTypeGuard.dropped(in: out) {
+                    // Its box is empty and no turn began: once more, as a
+                    // new send, unless the agent turns out to be on it.
+                    BACDebug.log("type", "\(label): the agent didn't keep the text")
+                    last = .notTaken
+                    drops += 1
+                    guard drops < 2 else { return last }
+                    agentTarget.sendID = UUID().uuidString
                 } else {
                     // Ran, but didn't go through (tmux refused it): try
                     // again — what did land is found in the box next time.
@@ -394,6 +415,15 @@ extension CodingTaskEngine {
             await onHold?(last)
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
+    }
+
+    /// Whether the user has unsent text in the agent's box (not `text`,
+    /// ours): a line typed now would go out glued to it.
+    static func userDraft(in target: PaneTarget, besides text: String,
+                          exec: (String) async -> String?) async -> Bool {
+        guard let screen = await exec(inputProbeCommand(target: target)),
+              case .text(let draft) = AgentInputBox.content(screen) else { return false }
+        return !AgentInputBox.isOwn(draft, of: text)
     }
 
     /// Enter for text already in the box — unless a menu came up, or the

@@ -345,7 +345,7 @@ struct CredentialMintTests {
     func savesKeepMinted() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let app = try String(contentsOf: root.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let app = try AppSource.text()
         let script = try String(contentsOf: root.appendingPathComponent("Sources/AgentCoding/ScriptCommands.swift"), encoding: .utf8)
         // The editor: the app's current list, before saveEdited writes the secrets blob.
         let edits = try String(contentsOf: root.appendingPathComponent("Sources/AgentCoding/ProfileEdits.swift"), encoding: .utf8)

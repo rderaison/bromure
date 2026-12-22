@@ -6,7 +6,7 @@ import Darwin
 
 // MARK: - P2P device identity
 
-/// One Bromure installation's control-plane identity (REMOTE_P2P_PLAN.md
+/// One Bromure installation's control-plane identity (docs/plans/remote-p2p.md
 /// §"Identity, pairing & trust"): a non-exportable-in-spirit Ed25519 signing
 /// key plus the bearer credential the control plane issues at enrollment.
 ///

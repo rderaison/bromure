@@ -6,7 +6,7 @@
   flex: 1; min-height: 0; display: flex; flex-direction: column;
   background: var(--window-bg-sec, #FFFFFF); color: var(--label);
 }
-:root[data-theme="dark"] .sec-window { --window-bg-sec: #1E1E1E; }
+:root[data-theme="dark"] .sec-window { --window-bg-sec: #101319; }
 
 /* ── Toolbar ──────────────────────────────────────────────────────────── */
 .sec-toolbar {

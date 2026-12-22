@@ -32,7 +32,7 @@ struct DeclaredDoneQuietTests {
     }
 
     private static func tempHome() throws -> URL {
-        let h = FileManager.default.temporaryDirectory.appendingPathComponent("ddq-\(UUID().uuidString.prefix(8))")
+        let h = testTemp.appendingPathComponent("ddq-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: h, withIntermediateDirectories: true)
         return h
     }

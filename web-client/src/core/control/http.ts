@@ -90,9 +90,10 @@ export async function controlRequest(conn: SSHConnection, method: string, path: 
       clearTimeout(timeout);
       try { ch.close(); } catch {}
       if (err) { reject(err); return; }
-      if (expected >= 0 && buf.length < expected) { reject(new ControlError('Truncated response')); return; }
       const he = findHeaderEnd(buf);
       if (he < 0) { reject(new ControlError('Invalid HTTP response from agent')); return; }
+      // The link dropped partway: half an answer isn't one.
+      if (expected >= 0 && buf.length < expected) { reject(new ControlError(`connection lost: ${method} ${path}`)); return; }
       const { status, headers } = parseHead(fromUtf8(buf.subarray(0, he - 4)));
       let raw: Uint8Array = buf.subarray(he);
       if (expected >= 0) raw = raw.subarray(0, expected - he);

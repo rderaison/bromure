@@ -179,8 +179,10 @@ extension AgentSessionEngine {
         }
     }
 
-    private func restartInPlace(_ s: AgentSession) async {
-        guard let delegate, let w = s.windowIndex else { return }
+    /// False when nothing was typed (its tab went, or something else is in front).
+    @discardableResult
+    func restartInPlace(_ s: AgentSession) async -> Bool {
+        guard let delegate, let w = s.windowIndex else { return false }
         let pid = s.profileID
         if await probeAlive(profileID: pid, window: w) ?? false {
             _ = try? await delegate.guestExec(
@@ -202,7 +204,7 @@ extension AgentSessionEngine {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         }
-        guard let current = store.session(s.id), current.windowIndex == w else { return }
+        guard let current = store.session(s.id), current.windowIndex == w else { return false }
         let words: [String] = [s.tool.rawValue,
                                Self.resumeFlags(for: s, sharedFolder: sharesFolder(s)),
                                roleFlags(for: s)]
@@ -215,7 +217,7 @@ extension AgentSessionEngine {
             timeout: 15)) ?? ""
         if let r = PaneTypeGuard.refusal(in: out) {
             BACDebug.log("models", "restart “\(s.title)” refused (\(r.rawValue)) — nothing typed")
-            return
+            return false
         }
         if let tab = delegate.tabsModel(for: pid)?.tabs.first(where: { $0.index == w }) {
             tab.agentStatus = .done
@@ -228,5 +230,6 @@ extension AgentSessionEngine {
             $0.resumedAt = Date(); $0.agentAlive = nil
             $0.changesSeenAt = nil
         }
+        return true
     }
 }

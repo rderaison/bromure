@@ -51,7 +51,7 @@ final class StatePushFeed: @unchecked Sendable {
     private var feedRunning = false
     nonisolated static let feedDeltasKept = 16
 
-    private func feedSubscribe(compact: Bool, build: @escaping @Sendable () -> [String: Any]) {
+    func feedSubscribe(compact: Bool, build: @escaping @Sendable () -> [String: Any]) {
         feedCondition.lock()
         feedSubscribers += 1
         if compact { compactSubscribers += 1 }
@@ -65,7 +65,7 @@ final class StatePushFeed: @unchecked Sendable {
         }
     }
 
-    private func feedUnsubscribe(compact: Bool) {
+    func feedUnsubscribe(compact: Bool) {
         feedCondition.lock()
         feedSubscribers -= 1
         if compact { compactSubscribers -= 1 }
@@ -136,7 +136,7 @@ final class StatePushFeed: @unchecked Sendable {
     }
 
     /// Wait up to `timeout` for a change past `seq`; the change it's at now.
-    private func waitForFeed(after seq: Int, timeout: TimeInterval) -> Int {
+    func waitForFeed(after seq: Int, timeout: TimeInterval) -> Int {
         feedCondition.lock()
         defer { feedCondition.unlock() }
         let deadline = Date().addingTimeInterval(timeout)

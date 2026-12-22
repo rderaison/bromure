@@ -10,7 +10,7 @@ import Testing
 struct AutomationRunAnywayTests {
     @MainActor private func setup(_ trigger: ScheduledAutomation.TriggerKind = .githubIssue)
         -> (ScheduledAutomationStore, ScheduledAutomationEngine, ScheduledAutomation) {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let a = ScheduledAutomation(profileID: UUID(), trigger: trigger)
         store.upsert(a)

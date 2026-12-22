@@ -60,6 +60,7 @@ Section index
 import base64
 import errno
 import fcntl
+import functools
 import glob
 import hashlib
 import itertools
@@ -73,6 +74,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -1344,8 +1346,8 @@ def _recv_exact(sock, n):
     return data
 
 
-def _send_frame(sock, ftype, payload=b""):
-    sock.sendall(bytes([ftype]) + struct.pack(">I", len(payload)) + payload)
+def _frame(ftype, payload=b""):
+    return bytes([ftype]) + struct.pack(">I", len(payload)) + payload
 
 
 def _set_winsize(fd, rows, cols):
@@ -1473,6 +1475,51 @@ def _wait_session_step(timeout=15.0):
                      "hasn't made it after %.0f ms; going on" % ms)
 
 
+class _PtyInput:
+    """What the host typed that the pty hasn't taken yet."""
+    LIMIT = 1024 * 1024
+
+    def __init__(self):
+        self.pending = bytearray()
+        self.eof = False
+        self.line_open = False   # the last byte written left a line unfinished
+
+    @property
+    def full(self):
+        return len(self.pending) >= self.LIMIT
+
+    def flush(self, master):
+        self._write(master)
+        if self.eof and not self.pending:
+            self.eof = False
+            self.pending += self._eof_keys(master)
+            self._write(master)
+
+    def _write(self, master):
+        try:
+            while self.pending:
+                n = os.write(master, self.pending[:65536])
+                self.line_open = self.pending[n - 1] not in b"\r\n"
+                del self.pending[:n]
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.pending.clear()
+
+    def _eof_keys(self, master):
+        """End of input, as a terminal says it: its EOF character, twice after
+        an unfinished line (the first only hands that line over). Nothing for
+        a program that took the terminal raw: it would read a plain Ctrl-D."""
+        try:
+            attrs = termios.tcgetattr(master)
+        except (OSError, termios.error):
+            return b""
+        if not attrs[3] & (termios.ICANON | termios.ISIG):
+            return b""
+        char = attrs[6][termios.VEOF]
+        return char * 2 if self.line_open else char
+
+
 def _run_interactive(vsock_sock, req):
     """Allocate a pty, run the command on it, and bridge it to the vsock."""
     cmd = req.get("cmd", "")
@@ -1544,22 +1591,41 @@ def _run_interactive(vsock_sock, req):
             os._exit(127)
 
     # Parent: pump pty master <-> vsock until the child exits or the host hangs up.
+    # Neither side blocks a write: a program that echoes a large paste fills
+    # both ways at once, and this thread is the only one draining either.
     _set_winsize(master, rows, cols)
+    os.set_blocking(master, False)
     buf = b""
+    keys = _PtyInput()
+    shown = bytearray()   # frames the host hasn't taken yet
     try:
         while True:
             try:
-                rlist, _, _ = select.select([vsock_sock, master], [], [])
+                rlist, wlist, _ = select.select(
+                    ([] if len(shown) >= keys.LIMIT else [master])
+                    + ([] if keys.full else [vsock_sock]),
+                    ([master] if keys.pending else []) + ([vsock_sock] if shown else []), [])
             except (OSError, ValueError):
                 break
+            if vsock_sock in wlist:
+                try:
+                    del shown[:vsock_sock.send(shown[:65536], socket.MSG_DONTWAIT)]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    break
+            if master in wlist:
+                keys.flush(master)
             if master in rlist:
                 try:
                     out = os.read(master, 65536)
+                except BlockingIOError:
+                    continue
                 except OSError:
                     out = b""
                 if not out:
                     break  # child closed the pty (exited)
-                _send_frame(vsock_sock, FRAME_DATA, out)
+                shown += _frame(FRAME_DATA, out)
             if vsock_sock in rlist:
                 try:
                     chunk = vsock_sock.recv(65536)
@@ -1576,15 +1642,15 @@ def _run_interactive(vsock_sock, req):
                     payload = buf[5:5 + flen]
                     buf = buf[5 + flen:]
                     if ftype == FRAME_DATA:
-                        try:
-                            os.write(master, payload)
-                        except OSError:
-                            pass
+                        keys.pending += payload
                     elif ftype == FRAME_RESIZE and flen >= 4:
                         c, r = struct.unpack(">HH", payload[:4])
                         _set_winsize(master, r, c)
-                    elif ftype == FRAME_EOF:
-                        break
+                    elif ftype == FRAME_EOF and not req.get("view"):
+                        # Never on a view: closing the window would end the
+                        # shell of the tab it was showing.
+                        keys.eof = True
+                keys.flush(master)
     finally:
         # Closing the master hangs up the pty, which is what ends the shell in
         # both flavors. For the sandboxed one that also closes agentd's end of
@@ -1615,7 +1681,7 @@ def _run_interactive(vsock_sock, req):
             except OSError:
                 pass
         try:
-            _send_frame(vsock_sock, FRAME_EXIT, struct.pack(">i", code))
+            vsock_sock.sendall(bytes(shown) + _frame(FRAME_EXIT, struct.pack(">i", code)))
         except OSError:
             pass
 
@@ -2895,7 +2961,7 @@ def _proxy_allowed_nets():
     try:
         out = subprocess.check_output(
             ["ip", "-o", "-f", "inet", "addr", "show"],
-            text=True, stderr=subprocess.DEVNULL)
+            text=True, stderr=subprocess.DEVNULL, timeout=5)
         for line in out.splitlines():
             parts = line.split()
             if len(parts) >= 4 and (parts[1].startswith("docker")
@@ -2931,6 +2997,9 @@ def bridge_http_proxy_service():
                    ", ".join(str(n) for n in allowed)))
     while True:
         conn, addr = s.accept()
+        if not _proxy_peer_allowed(allowed, addr[0]):
+            # dockerd starts on demand and adds bridges later: look again.
+            allowed = _proxy_allowed_nets()
         if not _proxy_peer_allowed(allowed, addr[0]):
             _bridge_log("[http] refused %s (not loopback / docker bridge)"
                         % addr[0])
@@ -3890,13 +3959,18 @@ def _sys_env():
     return env
 
 
-def _sys_capture_docker(args, timeout=None):
+# A dockerd that hangs must not take the status loop with it.
+DOCKER_STATUS_TIMEOUT = 20.0
+
+
+def _sys_capture_docker(args, timeout=DOCKER_STATUS_TIMEOUT, failed=""):
     """The docker status loops. See `_sys_env` for why DOCKER_CONFIG is pinned."""
-    return _sys_capture(args, "docker status", timeout=timeout)
+    return _sys_capture(args, "docker status", timeout=timeout, failed=failed)
 
 
-def _sys_capture(args, reason, timeout=None):
-    """Run one housekeeping command as agentd and return its stdout.
+def _sys_capture(args, reason, timeout=None, failed=""):
+    """Run one housekeeping command as agentd and return its stdout, or
+    `failed` when it couldn't run or didn't end in time.
 
     `reason` is mandatory and logged ONCE per reason, not per call: these run in
     two-second loops, and a line each would be its own kind of noise.
@@ -3910,7 +3984,7 @@ def _sys_capture(args, reason, timeout=None):
                            timeout=timeout, env=_sys_env())
         return p.stdout
     except Exception:
-        return ""
+        return failed
 
 
 def _capture(args, timeout=None):
@@ -4013,8 +4087,24 @@ def _tmux_ok(*args):
         return False
 
 
+# What tmux itself says when the session, or its whole server, is gone.
+# (Not every "error connecting": a server too busy to accept is still there.)
+_TMUX_GONE = re.compile(r"can't find session|no server running|no sessions|"
+                        r"error connecting to .*\((No such file or directory|Connection refused)\)")
+
+
+def _session_state():
+    """True: the session is there. False: tmux says it's gone. None: the probe
+    couldn't tell (timed out, no memory to fork, refused), which must never be
+    read as gone: the VM powers off on that."""
+    p = _tmux("has-session", "-t", TMUX_S)
+    if p.returncode == 0:
+        return True
+    return False if _TMUX_GONE.search(p.stderr or "") else None
+
+
 def _has_session():
-    return _tmux_ok("has-session", "-t", TMUX_S)
+    return _session_state() is True
 
 
 def _new_window(command=None, cwd=None, env=None, background=False):
@@ -4092,6 +4182,46 @@ def _sp(s):
     if i < 0:
         return s, s
     return s[:i], s[i + 1:]
+
+
+# ── the agents' own config files ────────────────────────────────────────────
+# Tabs, tasks and automations launch on threads of their own (_bg), and each
+# edits ~/.claude.json, settings.json, config.toml...: one read-modify-write at
+# a time, or the later one drops what the earlier one added (a lost trust entry
+# stops an unattended run at a dialog). Reentrant: seeding calls the others.
+_CONFIG_LOCK = threading.RLock()
+
+
+def _config_locked(fn):
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with _CONFIG_LOCK:
+            return fn(*args, **kwargs)
+    return locked
+
+
+def _replace_file(path, text, mode=None):
+    """Write `path` whole, through a temp file no other writer shares. Without
+    `mode` the file keeps the one it has. A link stays one: what it points at
+    is replaced."""
+    path = os.path.realpath(path)
+    if mode is None:
+        try:
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+        except OSError:
+            mode = 0o644
+    tmp = "%s.tmp.%d.%d" % (path, os.getpid(), threading.get_ident())
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ── atomic outbox publishing ────────────────────────────────────────────────
@@ -4204,6 +4334,7 @@ def _wt_registry(repo_name):
                         repo_name, ".registry")
 
 
+@_config_locked
 def _wt_registry_add(repo_name, branch, parent, display, tool):
     reg = _wt_registry(repo_name)
     try:
@@ -4218,6 +4349,7 @@ def _wt_registry_add(repo_name, branch, parent, display, tool):
         pass
 
 
+@_config_locked
 def _wt_registry_del(repo_name, branch):
     reg = _wt_registry(repo_name)
     if not os.access(reg, os.R_OK):
@@ -4239,16 +4371,10 @@ def _wt_registry_del(repo_name, branch):
         r_tool = fields[3] if len(fields) > 3 else ""
         kept.append("%s%s%s%s%s%s%s\n" % (r_branch, US, r_parent, US,
                                           r_display, US, r_tool))
-    tmp = "%s.tmp.%d" % (reg, os.getpid())
     try:
-        with open(tmp, "w") as f:
-            f.writelines(kept)
-        os.replace(tmp, reg)
+        _replace_file(reg, "".join(kept))
     except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        pass
 
 
 def _read_registry(repo_name):
@@ -4433,6 +4559,7 @@ _YOLO_FLAGS = {
 }
 
 
+@_config_locked
 def _preaccept_yolo(tool):
     """Claude Code shows a one-time interactive "Bypass Permissions mode"
     acceptance screen the first time it runs with its YOLO flag — which
@@ -4465,11 +4592,7 @@ def _preaccept_yolo(tool):
         if settings.get("skipDangerousModePermissionPrompt") is not True:
             settings["skipDangerousModePermissionPrompt"] = True
             os.makedirs(claude_dir, exist_ok=True)
-            tmp = spath + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(settings, f, indent=2)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, spath)
+            _replace_file(spath, json.dumps(settings, indent=2), 0o600)
     except Exception as e:
         log("worktree", "yolo pre-accept (settings.json) failed:", e)
     path = os.path.join(HOME, ".claude.json")
@@ -4481,10 +4604,7 @@ def _preaccept_yolo(tool):
         if cfg.get("bypassPermissionsModeAccepted") is True:
             return
         cfg["bypassPermissionsModeAccepted"] = True
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(cfg, f, indent=2)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps(cfg, indent=2))
     except Exception as e:
         # Non-fatal: the run still starts, worst case Claude prompts.
         log("worktree", "yolo pre-accept failed:", e)
@@ -4520,6 +4640,11 @@ def _pretrust(tool, *dirs):
         return
     if tool != "claude":
         return
+    _trust_claude(_claude_trust_paths(*dirs))
+
+
+@_config_locked
+def _trust_claude(paths):
     path = os.path.join(HOME, ".claude.json")
     try:
         cfg = {}
@@ -4531,7 +4656,7 @@ def _pretrust(tool, *dirs):
             projects = {}
             cfg["projects"] = projects
         changed = False
-        for d in _claude_trust_paths(*dirs):
+        for d in paths:
             entry = projects.get(d)
             if not isinstance(entry, dict):
                 entry = {}
@@ -4540,10 +4665,7 @@ def _pretrust(tool, *dirs):
                 entry["hasTrustDialogAccepted"] = True
                 changed = True
         if changed:
-            tmp = path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(cfg, f, indent=2)
-            os.replace(tmp, path)
+            _replace_file(path, json.dumps(cfg, indent=2))
     except Exception as e:
         # Non-fatal: the run still starts, worst case Claude prompts.
         log("worktree", "pretrust failed:", e)
@@ -4621,6 +4743,7 @@ def _claude_theme_from_spec():
     return "dark"
 
 
+@_config_locked
 def _preonboard_claude():
     path = os.path.join(HOME, ".claude.json")
     cfg = {}
@@ -4654,10 +4777,7 @@ def _preonboard_claude():
                 cfg[key] = value
                 changed = True
     if changed:
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(cfg, f, indent=2)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps(cfg, indent=2))
     # The key this launch will actually export: api_key.env is rewritten on
     # every boot (a model/credential change rotates the stand-in key) while
     # the seed spec that carries the approved suffix only lands when the
@@ -4695,6 +4815,7 @@ def _utc_now_iso():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+@_config_locked
 def _settle_claude_tui():
     """An explicit `tui` in ~/.claude/settings.json means "the user chose a
     renderer": Claude Code neither upsells nor trials the fullscreen one over
@@ -4716,10 +4837,7 @@ def _settle_claude_tui():
         return
     settings["tui"] = "default"
     os.makedirs(claude_dir, exist_ok=True)
-    tmp = path + ".bromure-tui-tmp"
-    with open(tmp, "w") as f:
-        json.dump(settings, f, indent=2, sort_keys=True)
-    os.replace(tmp, path)
+    _replace_file(path, json.dumps(settings, indent=2, sort_keys=True))
 
 
 # Claude Code names its one-time nudges by convention — `hasSeen…` booleans
@@ -4884,10 +5002,7 @@ def _claude_nudge_keys_sweep():
     log("home", "claude nudge sweep: %d keys in %s (%.1fs)" % (len(keys), bundle, time.time() - t0))
     try:
         os.makedirs(os.path.dirname(_NUDGE_CACHE), exist_ok=True)
-        tmp = _NUDGE_CACHE + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(dict(stamp, keys=keys), f, indent=2, sort_keys=True)
-        os.replace(tmp, _NUDGE_CACHE)
+        _replace_file(_NUDGE_CACHE, json.dumps(dict(stamp, keys=keys), indent=2, sort_keys=True))
     except OSError:
         pass
     return keys
@@ -4909,6 +5024,7 @@ def _kimi_workdir_key(path):
     return "wd_%s_%s" % (slug, hashlib.sha256(p.encode()).hexdigest()[:12])
 
 
+@_config_locked
 def _pretrust_kimi(cwd):
     """Kimi Code remembers a trusted folder as a JSON document at
     ~/.kimi-code/workspace-trust/<wd key> = {"root": <path>, "trustedAt":
@@ -4930,10 +5046,7 @@ def _pretrust_kimi(cwd):
             path = os.path.join(tdir, _kimi_workdir_key(root))
             if os.path.exists(path):
                 continue
-            tmp = path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump({"root": root, "trustedAt": now_ms}, f)
-            os.replace(tmp, path)
+            _replace_file(path, json.dumps({"root": root, "trustedAt": now_ms}))
     except Exception as e:
         log("worktree", "kimi pretrust failed:", e)
 
@@ -4973,6 +5086,7 @@ def _grok_trust_block(path, now):
     return '[folders."%s"]\ntrusted = true\ndecided_at = %d\n' % (key, now)
 
 
+@_config_locked
 def _pretrust_grok(*dirs):
     """Grok Build remembers folder trust in ~/.grok/trusted_folders.toml:
         [folders."<canonical path>"]
@@ -5041,15 +5155,13 @@ def _pretrust_grok(*dirs):
         if text and not text.endswith("\n\n"):
             sep += "\n"
         os.makedirs(gdir, exist_ok=True)
-        tmp = path + ".tmp.%d" % os.getpid()
-        with open(tmp, "w") as f:
-            f.write(text + sep + add)
-        os.replace(tmp, path)
+        _replace_file(path, text + sep + add)
         log("worktree", "grok pretrust: " + ", ".join(missing))
     except Exception as e:
         log("worktree", "grok pretrust failed:", e)
 
 
+@_config_locked
 def _pretrust_codex(cwd):
     """Codex records folder trust in ~/.codex/config.toml as
     [projects."<abs path>"] trust_level = "trusted". Append the table when
@@ -5067,10 +5179,7 @@ def _pretrust_codex(cwd):
     if not re.search(r"^\s*check_for_update_on_startup\s*=", text, re.M):
         os.makedirs(cdir, exist_ok=True)
         text = "check_for_update_on_startup = false\n" + text
-        tmp = path + ".tmp.%d" % os.getpid()
-        with open(tmp, "w") as f:
-            f.write(text)
-        os.replace(tmp, path)
+        _replace_file(path, text)
     key = '[projects."%s"]' % d
     if key in text:
         return
@@ -5116,6 +5225,7 @@ def _codex_hook_trust(event, command, matcher, timeout):
     return snake, "sha256:" + hashlib.sha256(blob.encode()).hexdigest()
 
 
+@_config_locked
 def _seed_codex_hooks():
     """Write the managed status hooks — and their trust — into
     ~/.codex/config.toml, replacing an earlier managed block. A hook's
@@ -5159,15 +5269,13 @@ def _seed_codex_hooks():
     if new == (open(path).read() if os.path.exists(path) else None):
         return
     os.makedirs(cdir, exist_ok=True)
-    tmp = path + ".tmp.%d" % os.getpid()
-    with open(tmp, "w") as f:
-        f.write(new)
-    os.replace(tmp, path)
+    _replace_file(path, new)
 
 
 _TASK_MCP_SHIM = "/mnt/bromure-meta/bromure-task-mcp.py"
 
 
+@_config_locked
 def _task_mcp_setup(branch, tool, workdir):
     """For a coding-board session: wire the board MCP tools (a stdio shim
     that pipes to the host over vsock, announcing the branch so the host
@@ -5242,8 +5350,7 @@ def _task_mcp_setup(branch, tool, workdir):
             servers["bromure-board"] = {
                 "command": "python3", "args": [_TASK_MCP_SHIM, branch]}
             existing["mcpServers"] = servers
-            with open(path, "w") as f:
-                json.dump(existing, f, indent=2)
+            _replace_file(path, json.dumps(existing, indent=2))
             ex = _capture(["git", "-C", workdir, "rev-parse",
                            "--git-path", "info/exclude"]).strip()
             if ex:
@@ -5265,6 +5372,7 @@ def _task_mcp_setup(branch, tool, workdir):
 _DELEGATION_MCP_SHIM = "/mnt/bromure-meta/bromure-delegation-mcp.py"
 
 
+@_config_locked
 def _git_exclude(workdir, pattern):
     """Add `pattern` to the checkout's local git exclude (never to a
     tracked .gitignore), so a settings file we drop in the tree can't
@@ -5337,7 +5445,10 @@ def _user_scope_mcp_file(tool):
     """The user-scope MCP file grok, kimi or omp reads (written at login
     from the host's list), or None."""
     return {"kimi": os.path.join(HOME, ".kimi-code", "mcp.json"),
-            "grok": os.path.join(HOME, ".grok", "user-settings.json"),
+            # Grok Build has no file of its own for it but reads Claude
+            # Code's (its [compat.claude] mcps, on by default); it never
+            # read the ~/.grok/user-settings.json also written at login.
+            "grok": os.path.join(HOME, ".claude.json"),
             "omp": os.path.join(HOME, ".omp", "agent", "mcp.json")}.get(tool)
 
 
@@ -5354,6 +5465,7 @@ def _user_scope_mcp_has(tool, shim):
     return any(shim in (v.get("args") or []) for v in servers.values() if isinstance(v, dict))
 
 
+@_config_locked
 def _project_mcp_remove(tool, workdir, name, shim):
     """Drop the project-scope entry `name` if it runs `shim` (one an older
     build wrote next to the user-scope one)."""
@@ -5383,8 +5495,7 @@ def _project_mcp_remove(tool, workdir, name, shim):
     del servers[name]
     existing["mcpServers"] = servers
     try:
-        with open(path, "w") as f:
-            json.dump(existing, f, indent=2)
+        _replace_file(path, json.dumps(existing, indent=2))
     except OSError as e:
         log("worktree", "%s %s mcp cleanup failed: %s" % (tool, name, e))
 
@@ -5405,6 +5516,7 @@ def _switchboard_mcp_setup(tool, workdir):
     _project_mcp_add(tool, workdir, "switchboard", _SWITCHBOARD_MCP_SHIM)
 
 
+@_config_locked
 def _project_mcp_add(tool, workdir, name, shim, extra_args=None):
     """Merge one stdio MCP server into the project-scope file grok, kimi or
     omp reads in `workdir` (git-excluded). No-op for other agents.
@@ -5431,8 +5543,7 @@ def _project_mcp_add(tool, workdir, name, shim, extra_args=None):
         servers = existing.get("mcpServers", {}) or {}
         servers[name] = {"command": "python3", "args": [shim] + list(extra_args or [])}
         existing["mcpServers"] = servers
-        with open(path, "w") as f:
-            json.dump(existing, f, indent=2)
+        _replace_file(path, json.dumps(existing, indent=2))
         _git_exclude(workdir, exclude)
     except OSError as e:
         log("worktree", "%s %s mcp setup failed: %s" % (tool, name, e))
@@ -5506,6 +5617,7 @@ def _grok_user_declares(outside, name):
                      % re.escape(name), outside) is not None
 
 
+@_config_locked
 def _grok_project_mcp_update(workdir, change):
     """Read-modify-write the project's .grok/config.toml: `change(servers,
     outside)` edits our servers in place. Atomic, git-excluded; never
@@ -5530,10 +5642,7 @@ def _grok_project_mcp_update(workdir, change):
         return
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = "%s.tmp.%d" % (path, os.getpid())
-        with open(tmp, "w") as f:
-            f.write(new)
-        os.replace(tmp, path)
+        _replace_file(path, new)
         _git_exclude(workdir, ".grok/")
     except OSError as e:
         log("worktree", "grok mcp config write failed: %s" % e)
@@ -5566,6 +5675,7 @@ def _grok_project_mcp_remove(workdir, name, shim):
     _grok_legacy_settings_remove(workdir, name, shim)
 
 
+@_config_locked
 def _grok_legacy_settings_remove(workdir, name, shim):
     """An older build declared Grok's project MCP servers in
     .grok/settings.json: drop that entry (ours only — same name, same shim)."""
@@ -5590,8 +5700,7 @@ def _grok_legacy_settings_remove(workdir, name, shim):
         if not servers and set(existing) == {"mcpServers"}:
             os.remove(path)
         else:
-            with open(path, "w") as f:
-                json.dump(existing, f, indent=2)
+            _replace_file(path, json.dumps(existing, indent=2))
     except OSError as e:
         log("worktree", "grok legacy settings cleanup failed: %s" % e)
 
@@ -5849,6 +5958,7 @@ def _agent_tab(cwd, display, tool, prompt_b64, flags="", background=False):
         _set_window_option(win, "@display", display)
 
 
+@_config_locked
 def _seed_question_hooks():
     """Make a pending AskUserQuestion visible to the host. Claude Code only
     writes an assistant turn to the session transcript when the turn
@@ -5886,10 +5996,7 @@ def _seed_question_hooks():
         return
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(cfg, f, indent=2)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps(cfg, indent=2))
         log("plan", "question hooks seeded into ~/.claude/settings.json")
     except OSError as e:
         log("plan", "question hook seeding failed: %s" % e)
@@ -6911,7 +7018,7 @@ def publish_roster():
             content = "".join(line + "\n" for line in out_lines)
             _roster_note("publish", _atomic_publish(".tabs.tmp", "tabs.txt", content),
                          "couldn't write tabs.txt to the outbox: the host keeps the last tab list")
-        elif _has_session():
+        elif _session_state() is not False:
             _roster_note("list", False, "tmux list-windows failed (%d): %s"
                          % (p.returncode, (p.stderr or "").strip()[:200]))
         else:
@@ -7067,7 +7174,7 @@ def oom_order_service():
 # A long-lived guest's agentd was seen holding 934 MB, 84% of it in glibc's
 # per-thread arenas and only 43 MB in the main heap: freed memory that long-lived
 # threads keep, and nothing else returns. On a guest that is running out of memory
-# that is several agents' worth. See MEMORY_MANAGEMENT.md.
+# that is several agents' worth. See docs/memory-management.md.
 MALLOC_TRIM_INTERVAL = 60
 
 
@@ -7315,8 +7422,11 @@ def docker_loop_service():
             time.sleep(2)
             continue
         out = _sys_capture_docker(["docker", "ps", "-a", "--no-trunc",
-                        "--format", "{{json .}}"])
-        _atomic_publish(".docker.tmp", "docker.txt", out)
+                        "--format", "{{json .}}"], failed=None)
+        # No answer in time says nothing about the containers: the last list
+        # stands (an empty one would let Memory saver shut them down).
+        if out is not None:
+            _atomic_publish(".docker.tmp", "docker.txt", out)
         if watched:
             s = _sys_capture_docker(["docker", "stats", "--no-stream",
                           "--format", "{{json .}}"])
@@ -7341,11 +7451,12 @@ def docker_loop_service():
             a = ""
             for cid in _sys_capture_docker(["docker", "ps", "-q"]).split():
                 img = _capture(
-                    ["docker", "inspect", "--format", "{{.Image}}", cid]).strip()
+                    ["docker", "inspect", "--format", "{{.Image}}", cid],
+                    timeout=DOCKER_STATUS_TIMEOUT).strip()
                 ar = _capture(
                     ["docker", "image", "inspect", "--format",
                      "{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}",
-                     img]).strip()
+                     img], timeout=DOCKER_STATUS_TIMEOUT).strip()
                 a += "%s\t%s\n" % (cid, ar)
             _atomic_publish(".docker-arch.tmp", "docker-arch.txt", a)
             # Volumes: one inspect call covers every volume (cheap). Sizes need
@@ -7355,7 +7466,7 @@ def docker_loop_service():
                 try:
                     df = json.loads(_capture(
                         ["docker", "system", "df", "-v",
-                         "--format", "{{json .}}"]) or "{}")
+                         "--format", "{{json .}}"], timeout=120) or "{}")
                     vol_sizes = {d.get("Name", ""): d.get("Size", "")
                                  for d in df.get("Volumes") or []}
                 except ValueError:
@@ -7891,16 +8002,27 @@ def create_session():
         _SANDBOX_READY.set()
 
 
+# Consecutive "it's gone" answers before the VM powers off.
+SESSION_GONE_PROBES = 3
+
+
+def _session_over(state, gone):
+    """(whether the session is over, the "gone" streak) after one more probe."""
+    gone = gone + 1 if state is False else 0
+    return gone >= SESSION_GONE_PROBES, gone
+
+
 def session_monitor_service():
     """Watch the tmux session; when it dies (user closed the last window, or the
     OS is rebooting) poweroff — VZ guestDidStop fires and the host decides
     relaunch (reboot marker) vs teardown. Mirrors the kitty foreground's
     post-exit `signal_reboot_if_pending; poweroff`."""
-    seen = False
+    seen, gone = False, 0
     while _RUNNING.is_set():
-        if _has_session():
-            seen = True
-        elif seen:
+        state = _session_state()
+        seen = seen or state is True
+        over, gone = _session_over(state, gone)
+        if seen and over:
             signal_reboot_if_pending()
             log("tabs", "session over — powering off")
             try:
@@ -8284,6 +8406,7 @@ def _apply_home_seed_locked():
         log("home", "codex hook seeding failed:\n" + traceback.format_exc())
 
 
+@_config_locked
 def _approve_claude_api_key(suffix):
     """Add `suffix` to customApiKeyResponses.approved in ~/.claude.json —
     Claude Code's own state file, so read-modify-write, everything else
@@ -8304,10 +8427,7 @@ def _approve_claude_api_key(suffix):
     approved.append(suffix)
     resp["approved"] = approved
     cfg["customApiKeyResponses"] = resp
-    tmp = path + ".bromure-seed-tmp"
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=2)
-    os.replace(tmp, path)
+    _replace_file(path, json.dumps(cfg, indent=2))
 
 
 # Claude Code permissions.allow rules merged into settings.json (mirrors
@@ -8323,6 +8443,7 @@ _CLAUDE_INBOX_DIR = "~/.bromure/inbox"
 _AUTOMODE_TAG = "[managed by Bromure]"
 
 
+@_config_locked
 def _seed_claude_settings():
     """Guest-side twin of the ~/.claude/settings.json logic in
     ProfileStore.populateManagedHome (virtiofs branch) — the one managed
@@ -8369,11 +8490,7 @@ def _seed_claude_settings():
     def _write(obj):
         os.makedirs(claude_dir, exist_ok=True)
         os.chmod(claude_dir, 0o700)
-        tmp = path + ".bromure-seed-tmp"
-        with open(tmp, "w") as f:
-            json.dump(obj, f, indent=2, sort_keys=True)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps(obj, indent=2, sort_keys=True), 0o600)
 
     if isinstance(bedrock_env, dict):
         # Bedrock on: settings restart from the managed env block (same
@@ -8548,11 +8665,7 @@ def _read_permission_mode_record(path):
 
 def _write_permission_mode_record(path, mode):
     try:
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"mode": mode}, f, sort_keys=True)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps({"mode": mode}, sort_keys=True), 0o600)
     except OSError as e:
         log("home", "permission-mode record write failed:", e)
 
@@ -8639,11 +8752,7 @@ def _write_ship_owned(path, owned, reclaimed=None):
     record["_version"] = 1
     if reclaimed:
         record[_SHIP_RECLAIMED_KEY] = reclaimed
-    tmp = path + ".bromure-seed-tmp"
-    with open(tmp, "w") as f:
-        json.dump(record, f, indent=2, sort_keys=True)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    _replace_file(path, json.dumps(record, indent=2, sort_keys=True), 0o600)
 
 
 def _fsck_home_if_needed(dev, info):

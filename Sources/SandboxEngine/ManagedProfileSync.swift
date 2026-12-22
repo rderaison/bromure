@@ -81,25 +81,12 @@ public final class ManagedProfileSync {
         }
         var aggregate: [ManagedProfile] = []
         var firstError: Error?
-        var syncedIds: Set<UUID> = []
         for identity in installs {
             do {
                 let saved = try await syncProfiles(for: identity.installId, fireCallback: false)
-                for p in saved { syncedIds.insert(p.id) }
                 aggregate.append(contentsOf: saved)
             } catch {
                 firstError = firstError ?? error
-            }
-        }
-        // Remove any locally-stored profile that no enrollment still claims.
-        for existing in ManagedProfileStore.shared.loadAll() where !syncedIds.contains(existing.id) {
-            // Only drop profiles whose owning install is still present — if the
-            // install itself is gone (unenrolled separately) the caller will
-            // have pruned already. Here we only want to expire profiles that
-            // the server dropped from an install we did successfully sync.
-            if installs.contains(where: { $0.installId == existing.installId }) {
-                ManagedProfileStore.shared.remove(id: existing.id)
-                deleteMTLSPrivateKey(for: existing.id)
             }
         }
         Self.onSyncComplete?()
@@ -217,7 +204,9 @@ public final class ManagedProfileSync {
 
             if managed.mtls.enabled,
                !hasValidLeafCert(for: pid, expiringSoonerThan: 60 * 60) {
-                try await issueMTLSLeaf(for: managed)
+                // The next sync tries again; the other profiles go on.
+                do { try await issueMTLSLeaf(for: managed) }
+                catch { print("[ManagedProfileSync] no client certificate for \(entry.profileId): \(error)") }
             }
         }
 

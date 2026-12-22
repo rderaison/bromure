@@ -9,7 +9,7 @@ import Testing
 struct TaskTranscriptArchiveTests {
 
     private func withTempArchive(_ body: () throws -> Void) rethrows {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("task-archive-\(UUID().uuidString)")
         TaskTranscriptArchive.directoryOverride = dir
         defer {
@@ -49,14 +49,14 @@ struct TaskTranscriptArchiveTests {
 
     @Test("removing a card drops its archived transcript with it")
     func storeRemoveCleansArchive() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("task-archive-\(UUID().uuidString)")
         TaskTranscriptArchive.directoryOverride = dir
         defer {
             TaskTranscriptArchive.directoryOverride = nil
             try? FileManager.default.removeItem(at: dir)
         }
-        let storeURL = FileManager.default.temporaryDirectory
+        let storeURL = testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: storeURL) }
         let store = await CodingTaskStore(fileURL: storeURL)

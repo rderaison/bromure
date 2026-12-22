@@ -180,6 +180,7 @@ final class ARQConnection: @unchecked Sendable {
     private var lastRecvAt: Int64 = 0
     private var lastSendAt: Int64 = 0
     private var lastAckProgressAt: Int64 = 0
+    private var lastUpdateAt: Int64 = 0
     private var needAck = false           // a cumulative ack is owed
     private var closedFired = false
     private var aborted = false
@@ -205,6 +206,7 @@ final class ARQConnection: @unchecked Sendable {
         self.lastRecvAt = now
         self.lastSendAt = now
         self.lastAckProgressAt = now
+        self.lastUpdateAt = now
         if isInitiator {
             // The SYN is sent by the first `update()`, not here: the owner wires
             // `output` only after init returns, so emitting now would drop the
@@ -306,10 +308,17 @@ final class ARQConnection: @unchecked Sendable {
         lock.lock()
         if aborted { lock.unlock(); return 1000 }
 
+        // Not driven for a while (the app was suspended): the peer's silence
+        // meanwhile says nothing.
+        if now - lastUpdateAt > keepaliveIdle { lastRecvAt = max(lastRecvAt, now) }
+        lastUpdateAt = now
+
         // Dead-link guard: no forward progress (acks) for `deadLink` while we
-        // still have unacked data ⇒ the path is gone. Abort so the SSH layer
-        // sees EOF instead of hanging forever.
-        if (!sndBuf.isEmpty || wantClose) && now - lastAckProgressAt > deadLink {
+        // still have unacked data, or nothing at all heard from a peer that
+        // pings when idle ⇒ the path is gone. Abort so the SSH layer sees EOF
+        // instead of hanging forever.
+        if (!sndBuf.isEmpty || (wantClose && !established)) && now - lastAckProgressAt > deadLink
+            || established && now - lastRecvAt > deadLink {
             lock.unlock()
             abort()
             return 1000
@@ -341,7 +350,7 @@ final class ARQConnection: @unchecked Sendable {
         // Keepalive so a half-open path is detected (and NAT/relay bindings stay
         // warm) even when the SSH stream is idle.
         if established && now - lastSendAt >= keepaliveIdle {
-            emit(ARQSegment(conv: conv, cmd: .ping, wnd: recvWindow(), seq: sndNxt, una: rcvNxt))
+            enqueueControl(.ping, now: now)
         }
 
         maybeCheckClosed(now: now)
@@ -365,6 +374,9 @@ final class ARQConnection: @unchecked Sendable {
     /// once the queue drains, assign the FIN its seq.
     private func pump(now: Int64) {
         guard established else { return }
+        // The wait for an ack starts with the first segment that needs one,
+        // not at the last ack: that was before the session went idle.
+        if sndBuf.isEmpty { lastAckProgressAt = now }
         while sndBuf.count < inflightLimit(), !sndQueue.isEmpty {
             let chunk = sndQueue.removeFirst()
             var seg = OutSeg(seq: sndNxt, data: Array(chunk), cmd: .data,
@@ -520,17 +532,23 @@ final class ARQConnection: @unchecked Sendable {
         return max(1, next - now)
     }
 
+    /// Held from taking a batch of stream bytes until it's delivered: the
+    /// receive, uplink and ticker threads all flush, and two batches could swap.
+    private let deliverLock = NSLock()
+
     /// Push buffered emissions/deliveries to the sinks with the lock released.
     private func flush() {
+        deliverLock.lock()
         lock.lock()
         let out = pendingOut; pendingOut = []
         let del = pendingDeliver; pendingDeliver = []
         let close = pendingClose; pendingClose = false
         let eof = pendingEOF; pendingEOF = false
         lock.unlock()
-        for d in out { output(d) }
         for d in del { deliver(d) }
         if eof { onDeliverEOF() }   // after the last bytes, before any full close
+        deliverLock.unlock()
+        for d in out { output(d) }
         if close { onClosed() }
     }
 
@@ -645,11 +663,14 @@ final class ARQEndpoint: @unchecked Sendable {
 
     // localFD ← app writes → ARQ.write
     private func startUplink() {
+        // Its own copy of the fd: stop() closes pumpFD without waiting for us.
+        let fd = Darwin.dup(pumpFD)
         Thread.detachNewThread { [weak self] in
+            defer { if fd >= 0 { Darwin.close(fd) } }
             guard let self else { return }
             var buf = [UInt8](repeating: 0, count: 65536)
             while true {
-                let n = Darwin.read(self.pumpFD, &buf, buf.count)
+                let n = Darwin.read(fd, &buf, buf.count)
                 if n > 0 { self.arq.write(Array(buf[0..<n]), now: Self.nowMS()) }
                 else { break }   // app closed its end → half-close the stream
             }
@@ -659,7 +680,9 @@ final class ARQEndpoint: @unchecked Sendable {
 
     // ARQ in-order output → localFD (blocking, decoupled from the engine).
     private func startDelivery() {
+        let fd = Darwin.dup(pumpFD)   // its own, as startUplink's
         Thread.detachNewThread { [weak self] in
+            defer { if fd >= 0 { Darwin.close(fd) } }
             guard let self else { return }
             var didEOF = false
             while true {
@@ -671,10 +694,10 @@ final class ARQEndpoint: @unchecked Sendable {
                 let done = self.deliverClosed
                 let doEOF = self.deliverEOF && !didEOF
                 self.deliverCond.unlock()
-                for chunk in batch where !Self.writeAll(self.pumpFD, chunk) { return }
+                for chunk in batch where !Self.writeAll(fd, chunk) { return }
                 // All delivered peer bytes are written; now signal EOF to the
                 // local consumer by half-closing the write side of the pipe.
-                if doEOF { didEOF = true; Darwin.shutdown(self.pumpFD, SHUT_WR) }
+                if doEOF { didEOF = true; Darwin.shutdown(fd, SHUT_WR) }
                 if done && batch.isEmpty { return }
             }
         }

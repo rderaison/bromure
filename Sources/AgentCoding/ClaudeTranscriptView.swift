@@ -165,7 +165,7 @@ struct ChatComposer: View {
                      ? NSLocalizedString("⎋ stop   ⏎ send   ⇧⏎ newline", comment: "composer hint")
                      : NSLocalizedString("⏎ send   ⇧⏎ newline", comment: "composer hint")))
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.quaternary)
+                    .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 if let accessory { accessory }
                 if working {

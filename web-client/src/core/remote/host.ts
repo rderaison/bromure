@@ -76,6 +76,8 @@ export class RemoteHost {
   }
   private connecting: Promise<SSHConnection> | null = null;
   private backoff = 1000;
+  /** The key was refused or the host's changed: no dial until `start`. */
+  private refusal: Error | null = null;
 
   constructor(readonly target: HostTarget, private cb: HostCallbacks) {}
 
@@ -94,8 +96,16 @@ export class RemoteHost {
 
   async start(): Promise<void> {
     this.stopped = false;
+    this.refusal = null;
     await this.ensureConnection();
     this.startStateFeed();
+  }
+
+  /** The user's "Try Again" on a link that failed: from there it reconnects
+   *  on its own again. */
+  retry() {
+    this.backoff = 1000;
+    this.start().catch(() => { if (!this.stopped && !this.refusal) this.scheduleReconnect(); });
   }
 
   stop() {
@@ -157,6 +167,7 @@ export class RemoteHost {
   private async ensureConnection(): Promise<SSHConnection> {
     if (this.conn?.isOpen) return this.conn;
     if (this.connecting) return this.connecting;
+    if (this.refusal) throw this.refusal;
     this.connecting = (async () => {
       this.setStatus(this.connectedAt ? 'reconnecting' : 'connecting');
       const key = await this.cb.clientKey();
@@ -210,6 +221,9 @@ export class RemoteHost {
         }
         this.setStatus('connected');
         return conn;
+      } catch (e: any) {
+        if (!this.stopped && (e?.code === 'hostkey' || e?.code === 'auth')) this.refused(e);
+        throw e;
       } finally {
         this.connecting = null;
       }
@@ -217,16 +231,21 @@ export class RemoteHost {
     return this.connecting;
   }
 
+  /** Asking again gets the same answer (and prompts the user each time). */
+  private refused(e: Error) {
+    this.refusal = e;
+    this.streamGen++;
+    if (this.pollTimer) { clearTimeout(this.pollTimer); this.pollTimer = null; }
+    this.setStatus('failed', e.message);
+  }
+
   private scheduleReconnect() {
     const delay = this.backoff;
     this.backoff = Math.min(this.backoff * 2, 15000);
     setTimeout(async () => {
-      if (this.stopped || this.conn) return;
+      if (this.stopped || this.conn || this.refusal) return;
       try { await this.ensureConnection(); this.startStateFeed(); }
-      catch (e: any) {
-        if (e?.code === 'hostkey' || e?.code === 'auth') { this.setStatus('failed', e.message); return; }
-        this.scheduleReconnect();
-      }
+      catch { if (!this.refusal) this.scheduleReconnect(); }
     }, delay);
   }
 
@@ -276,6 +295,9 @@ export class RemoteHost {
   // ── state feed ─────────────────────────────────────────────────────────
 
   private applyState(s: RemoteState, via = 'GET /state') {
+    // Not a list of workspaces, or one its host says isn't it: keep the last
+    // good state (FatClientController.apply's "degenerate").
+    if (this.state && (!Array.isArray(s?.workspaces) || s.workspacesListed === false)) return;
     if (this.timing) this.mark(via, true);
     this.state = s;
     this.emitState();

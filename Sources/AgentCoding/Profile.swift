@@ -2371,7 +2371,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// Default for new workspaces since plan phase 3; existing profiles
     /// keep whatever they had (decode default false) until edited. Both
     /// paths are views of the same tmux session, so the toggle is safe to
-    /// flip between launches. See NATIVE_TERMINAL_PLAN.md.
+    /// flip between launches. See docs/plans/native-terminal.md.
     public var nativeTerminal: Bool
 
     /// What to do with the VM when the user closes the session window.
@@ -6407,17 +6407,21 @@ public final class ProfileStore {
                   return "";
                 }
               };
+              // One report at a time, in the order they happened: run at
+              // once, a turn that failed right away could end with its
+              // "working" written over its "done", and the tab stayed busy.
+              let last: Promise<unknown> = Promise.resolve();
+              const run = (cmd: string): void => {
+                // status reporting must never break a turn
+                last = last.then(() => pi.exec("sh", ["-c", cmd])).catch(() => {});
+              };
               const report = (state: string, ctx?: any): void => {
                 if (!pane) return;
                 const json = ctx ? sessionJSON(ctx) : "";
                 const feed = json ? "echo " + Buffer.from(json).toString("base64") + " | base64 -d | " : "";
                 const cmd = feed + "TMUX='" + tmux + "' TMUX_PANE='" + pane +
                   "' /home/ubuntu/.bromure/agent-status.sh '" + state + "'";
-                try {
-                  Promise.resolve(pi.exec("sh", ["-c", cmd])).catch(() => {});
-                } catch {
-                  /* status reporting must never break a turn */
-                }
+                run(cmd);
               };
               pi.on("session_start", (_event: any, ctx: any) => { report("start", ctx); });
               // agent_start / agent_end bracket the whole run of one prompt.
@@ -6439,14 +6443,11 @@ public final class ProfileStore {
                 const b64 = Buffer.from(payload).toString("base64");
                 const cmd = "echo " + b64 + " | base64 -d | TMUX='" + tmux + "' TMUX_PANE='" + pane +
                   "' /home/ubuntu/.bromure/agent-status.sh working";
-                try {
-                  Promise.resolve(pi.exec("sh", ["-c", cmd])).catch(() => {});
-                } catch {
-                  /* status reporting must never break a turn */
-                }
+                run(cmd);
               });
               pi.on("agent_end", () => { report("done"); });
-              pi.on("session_shutdown", () => { report("done"); });
+              // Waited for: omp exits once this returns.
+              pi.on("session_shutdown", async () => { report("done"); await last; });
             }
             """#
             let ompHookURL = ompHooksDir.appendingPathComponent("agent-status.ts")
@@ -7070,12 +7071,7 @@ public final class ProfileStore {
                 cp /mnt/bromure-meta/mcp/claude.json "$HOME/.claude.json"
             fi
         fi
-        # Grok CLI — same mcpServers JSON shape, merged into its settings.
-        # Best-effort: the exact grok settings path can vary by version.
-        if [ -r /mnt/bromure-meta/mcp/claude.json ]; then
-            mkdir -p "$HOME/.grok"
-            python3 -c "import json,os,sys;p=os.path.expanduser('~/.grok/user-settings.json');e=(json.load(open(p)) if os.path.exists(p) else {});m=json.load(open(sys.argv[1]));e['mcpServers']={**e.get('mcpServers',{}),**m.get('mcpServers',{})};t=p+'.tmp.'+str(os.getpid());json.dump(e,open(t,'w'),indent=2);os.replace(t,p)" /mnt/bromure-meta/mcp/claude.json 2>/dev/null || true
-        fi
+        # Grok reads Claude's (~/.claude.json) by itself.
         # Kimi Code — same mcpServers JSON shape as Claude, merged into
         # ~/.kimi-code/mcp.json (its user-scope MCP declaration file).
         if [ -r /mnt/bromure-meta/mcp/claude.json ]; then
@@ -8795,7 +8791,7 @@ public final class ProfileStore {
 
 }
 
-private extension JSONDecoder {
+extension JSONDecoder {
     static func iso8601() -> JSONDecoder {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
@@ -8803,7 +8799,7 @@ private extension JSONDecoder {
     }
 }
 
-private extension JSONEncoder {
+extension JSONEncoder {
     static func iso8601() -> JSONEncoder {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601

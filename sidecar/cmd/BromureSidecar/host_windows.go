@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"unsafe"
 
@@ -391,8 +390,6 @@ func arg[T any](args []json.RawMessage, i int) T {
 	}
 	return v
 }
-
-var _ = strings.TrimSpace
 
 // show makes the window and its WebView visible (UI thread). A controller
 // created in a hidden window doesn't draw until told it's visible, with

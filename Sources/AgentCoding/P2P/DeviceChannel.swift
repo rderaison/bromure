@@ -6,7 +6,7 @@ import FoundationNetworking
 // MARK: - Device channel (persistent outbound signaling WebSocket)
 
 /// The single outbound control connection every P2P-enabled Bromure holds to
-/// the control plane (REMOTE_P2P_PLAN.md §Architecture: "outbound is the whole
+/// the control plane (docs/plans/remote-p2p.md §Architecture: "outbound is the whole
 /// trick — NATs allow outbound freely"). It carries presence (the server marks
 /// us online while it's up) and grant-bound signaling frames both ways.
 ///

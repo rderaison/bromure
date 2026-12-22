@@ -199,9 +199,7 @@ final class MediaPreviewModel: ObservableObject {
     let captureSession = AVCaptureSession()
 
     private var audioEngine: AVAudioEngine?
-    private var levelTimer: Timer?
     private var currentCameraInput: AVCaptureDeviceInput?
-    private var currentAudioDevice: AVCaptureDevice?
     private var videoOutput: AVCaptureVideoDataOutput?
     private var frameDelegate: FrameProcessingDelegate?
 
@@ -254,14 +252,7 @@ final class MediaPreviewModel: ObservableObject {
             currentCameraInput = nil
         }
 
-        let camera: AVCaptureDevice?
-        if let deviceID, let specific = AVCaptureDevice(uniqueID: deviceID) {
-            camera = specific
-        } else {
-            camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified)
-        }
-
-        if let camera, let input = try? AVCaptureDeviceInput(device: camera) {
+        if let camera = WebcamBridge.camera(id: deviceID), let input = try? AVCaptureDeviceInput(device: camera) {
             if captureSession.canAddInput(input) {
                 captureSession.addInput(input)
                 currentCameraInput = input

@@ -1,0 +1,103 @@
+{
+  "safe": [
+    "main",
+    "wt/fix-it-261010-2237",
+    "release/5.2",
+    "feature_x",
+    "v1.2.3",
+    "a-b",
+    "café",
+    "it's",
+    "a\"b",
+    "a;b",
+    "$HOME",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "unsafe": [
+    "",
+    "-x",
+    "--upload-pack=./pwn.sh",
+    "--exec=./pwn.sh",
+    "a b",
+    "a..b",
+    "a/",
+    "/a",
+    "a//b",
+    "a.lock",
+    "a.lock/b",
+    ".hidden",
+    "a/.b",
+    "x@{1}",
+    "@",
+    "a~1",
+    "a^",
+    "a:b",
+    "a?",
+    "a*",
+    "a[",
+    "a\\b",
+    "a\nb",
+    "a\tb",
+    "a",
+    "a.",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "slugs": [
+    {
+      "name": "Fix the login",
+      "slug": "fix-the-login"
+    },
+    {
+      "name": "  Fix: the (login)!  ",
+      "slug": "fix-the-login"
+    },
+    {
+      "name": "Café crème",
+      "slug": "cafe-creme"
+    },
+    {
+      "name": "修复登录",
+      "slug": "worktree"
+    },
+    {
+      "name": "修复 login 2",
+      "slug": "login-2"
+    },
+    {
+      "name": "",
+      "slug": "worktree"
+    },
+    {
+      "name": "---",
+      "slug": "worktree"
+    },
+    {
+      "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "slug": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx y",
+      "slug": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  ],
+  "runSlugs": {
+    "valid": [
+      "nightly-1",
+      "a",
+      "0",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "invalid": [
+      "",
+      "-a",
+      "a-",
+      "a--b",
+      "A",
+      "a/b",
+      "a.b",
+      "a b",
+      "é",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+  }
+}

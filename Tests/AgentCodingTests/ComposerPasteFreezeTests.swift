@@ -15,7 +15,7 @@ struct ComposerPasteFreezeTests {
     }
 
     private func tempFile(_ name: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("composer-paste-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(name)

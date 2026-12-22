@@ -104,7 +104,7 @@ struct AutomationSidecarTests {
         let perSession = try #require(server.range(of: "case (\"POST\", let p) where p.hasPrefix(\"/agent-sessions/\"):"))
         #expect(run.lowerBound < perSession.lowerBound)
         // The Mac's own approval setting applies: the run adds no flags.
-        let sessions = try Self.src("Sources/AgentHost/Sessions.swift")
+        let sessions = try Self.src("Sources/AgentHost/SessionBranchCommands.swift")
         let startRun = try #require(sessions.range(of: "func startRun("))
         let body = sessions[startRun.lowerBound...].prefix(1500)
         #expect(!body.contains("extraArgs"))
@@ -137,7 +137,7 @@ struct AutomationSidecarTests {
 
     @Test("a Sidecar run is followed to its end across polls and a restart, and stamped done once")
     @MainActor func followed() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("auto-\(UUID().uuidString).json")
+        let file = testTemp.appendingPathComponent("auto-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         let machine = UUID(), sid = UUID()
         var store = ScheduledAutomationStore(fileURL: file)
@@ -179,7 +179,7 @@ struct AutomationSidecarTests {
     @Test("an agent without Sidecar hooks finishes when its process exits, or its session ends")
     @MainActor func unhooked() {
         func setup(_ tool: Profile.Tool) -> (ScheduledAutomationStore, ScheduledAutomationEngine, UUID) {
-            let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+            let store = ScheduledAutomationStore(fileURL: testTemp
                 .appendingPathComponent("auto-\(UUID().uuidString).json"))
             let machine = UUID()
             let a = ScheduledAutomation(profileID: machine)
@@ -211,7 +211,7 @@ struct AutomationSidecarTests {
 
     @Test("the app hands every Sidecar poll to the engine")
     func pollWiring() throws {
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("self.scheduledAutomationEngine.machinePolled(m.id)"))
         // The Linux server's attached machines too (LinuxMachines).
         let linux = try Self.src("linux/ACLinux/Sources/ACLinux/DaemonMachines.swift")
@@ -247,7 +247,7 @@ struct AutomationSidecarTests {
         let refuse = try #require(engine.range(of: "next.lastError = a.trigger.sidecarRefusal"))
         let tokens = try #require(engine.range(of: "profile.gitHTTPSCredentials.first(where:"))
         #expect(refuse.lowerBound < tokens.lowerBound)
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         let upsert = try #require(app.range(of: "func automationUpsertScheduled("))
         #expect(app[upsert.lowerBound...].prefix(900).contains("automation.trigger.sidecarRefusal != nil"))
         // The Linux server's remote save (a fat client's upsert) too.
@@ -282,7 +282,7 @@ struct AutomationSidecarTests {
 
     @Test("a short run that no poll saw working finishes after two polls with its agent gone, and only then")
     @MainActor func shortRun() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let machine = UUID()
         let a = ScheduledAutomation(profileID: machine)
@@ -334,7 +334,7 @@ struct AutomationSidecarTests {
         let vmGate = try #require(engine.range(of: "transcriptKept: kept || cloneID != nil"))
         let vmClose = try #require(engine.range(of: "delegate.archiveFinishedSession(profileID: profileID, worktreeBranch: branch)"))
         #expect(vmGate.lowerBound < vmClose.lowerBound)
-        let app = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let app = try AppSource.text()
         #expect(app.contains("tool: Profile.Tool = .claude) async -> Bool {"))
     }
 
@@ -373,7 +373,7 @@ struct AutomationSidecarTests {
         let routes = try Self.src("sidecar/internal/control/routes.go")
         #expect(routes.contains("e.TranscriptExact(id)"))
         #expect(routes.contains("\"exact\": true"))
-        let go = try Self.src("sidecar/internal/sessions/commands.go")
+        let go = try Self.src("sidecar/internal/sessions/transcript.go")
         let pick = try #require(go.range(of: "func PickTranscript("))
         let body = go[pick.lowerBound...].prefix(900)
         let stop = try #require(body.range(of: "if exact {\n\t\treturn \"\"\n\t}"))

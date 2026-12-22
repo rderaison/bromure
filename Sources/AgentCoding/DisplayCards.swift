@@ -2,6 +2,9 @@ import Charts
 import CryptoKit
 import SwiftUI
 import WebKit
+#if os(macOS)
+import SandboxEngine
+#endif
 #if canImport(AVKit)
 import AVKit
 #endif
@@ -28,7 +31,11 @@ struct DisplayFileReader {
     /// The machine it reads from, so cached media never crosses machines.
     var scope = ""
 
-    func cacheKey(_ path: String) -> String { scope + "\u{1}" + path }
+    /// `sendID`: the tool call that showed it. The agent draws
+    /// /tmp/plot.png again and shows it again: two pictures.
+    func cacheKey(_ path: String, sendID: String? = nil) -> String {
+        [scope, sendID, path].compactMap { $0 }.joined(separator: "\u{1}")
+    }
 
     /// Read `path`, else the copy the machine kept when it was shown (the
     /// original sat in /tmp, emptied at every boot, or was deleted since).
@@ -123,6 +130,9 @@ struct DisplayFileReader {
     /// download's included — that took the name meanwhile; `.exact` replaces
     /// what's there in one rename, never leaving the name empty.
     static func place(_ partial: URL, at dest: Destination) throws -> URL {
+        #if os(macOS)
+        FileTransferBridge.quarantine(partial)
+        #endif
         switch dest {
         case .exact(let url):
             guard rename(partial.path, url.path) == 0 else { throw DownloadError.cantWrite }
@@ -344,7 +354,7 @@ struct DisplayCard: View {
         case .chart(let spec, _, _):
             ChartView(spec: spec, fill: expanded)
         case .media(let path, _, _):
-            MediaView(path: path, expanded: expanded)
+            MediaView(path: path, expanded: expanded, sendID: sendID)
         case .file(let path, let note):
             FileDownloadCard(path: path, note: note, sendID: sendID)
         }
@@ -352,7 +362,7 @@ struct DisplayCard: View {
 
     private func popOut() {
         #if os(macOS)
-        DisplayWindows.open(request: request, reader: reader)
+        DisplayWindows.open(request: request, reader: reader, sendID: sendID)
         #else
         poppedOut = true
         #endif
@@ -622,6 +632,8 @@ struct FileDownloadCard: View {
 struct MediaView: View {
     let path: String
     let expanded: Bool
+    /// The tool call that showed it (`DisplayFileReader.cacheKey`).
+    var sendID: String? = nil
     @Environment(\.displayFileReader) private var reader
     @State private var image: PlatformImage?
     @State private var videoURL: URL?
@@ -684,9 +696,10 @@ struct MediaView: View {
         .task(id: reader == nil) {
             guard let reader else {
                 // A paused session: the copy this run already fetched, if any.
-                if let d = DisplayMediaCache.image(anyScopeFor: path), let img = PlatformImage(data: d) {
+                let shown = [sendID, path].compactMap { $0 }.joined(separator: "\u{1}")
+                if let d = DisplayMediaCache.image(anyScopeFor: shown), let img = PlatformImage(data: d) {
                     image = img
-                } else if let u = DisplayMediaCache.video(anyScopeFor: path) {
+                } else if let u = DisplayMediaCache.video(anyScopeFor: shown) {
                     showVideo(u)
                 } else if kind != nil {
                     offline = true
@@ -696,7 +709,7 @@ struct MediaView: View {
                 return
             }
             offline = false
-            let key = reader.cacheKey(path)
+            let key = reader.cacheKey(path, sendID: sendID)
             if let d = DisplayMediaCache.image(key), let img = PlatformImage(data: d) { image = img; return }
             if let u = DisplayMediaCache.video(key) { showVideo(u); return }
             if kind == .image || expanded { load() }   // a video waits for a tap inline
@@ -736,7 +749,7 @@ struct MediaView: View {
         let path = self.path
         Task { @MainActor in
             let cap = kind == .image ? 25 * 1024 * 1024 : 500 * 1024 * 1024
-            let key = reader.cacheKey(path)
+            let key = reader.cacheKey(path, sendID: sendID)
             guard let data = await reader.readKept(path, cap) else {
                 loading = false
                 failure = String(format: NSLocalizedString("Couldn't read %@.", comment: "display card"),
@@ -993,7 +1006,7 @@ struct ChartView: View {
 enum DisplayWindows {
     private static var windows: [NSWindow] = []
 
-    static func open(request: DisplayRequest, reader: DisplayFileReader?) {
+    static func open(request: DisplayRequest, reader: DisplayFileReader?, sendID: String? = nil) {
         let title: String
         let content: AnyView
         switch request {
@@ -1002,7 +1015,7 @@ enum DisplayWindows {
             content = AnyView(ChartView(spec: spec, fill: true).padding(12))
         case .media(let path, let t, _):
             title = t ?? (path as NSString).lastPathComponent
-            content = AnyView(MediaView(path: path, expanded: true).padding(8))
+            content = AnyView(MediaView(path: path, expanded: true, sendID: sendID).padding(8))
         case .file:
             return
         }

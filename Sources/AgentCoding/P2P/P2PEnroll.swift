@@ -7,7 +7,7 @@ import FoundationNetworking
 
 /// Redeems a one-time enrollment code against the control plane and persists
 /// the resulting device identity. This is the two-round-trip key-possession
-/// proof from REMOTE_P2P_PLAN.md §"Recommended first-run experience":
+/// proof from docs/plans/remote-p2p.md §"Recommended first-run experience":
 ///
 /// 1. generate an Ed25519 key locally,
 /// 2. `POST /v1/devices/enroll {code, devicePubkey}` → challenge + signPayload,

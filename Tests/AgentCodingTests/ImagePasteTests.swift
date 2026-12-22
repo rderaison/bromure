@@ -29,7 +29,7 @@ struct ImagePasteTests {
     }
 
     private func writeTempFile(_ data: Data, ext: String) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("paste-test-\(UUID().uuidString).\(ext)")
         try data.write(to: url)
         return url
@@ -123,7 +123,7 @@ struct ImagePasteTests {
 
     @Test("A folder among the URLs falls back to text paste")
     func folderURL() throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("paste-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

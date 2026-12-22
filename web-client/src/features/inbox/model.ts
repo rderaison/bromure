@@ -11,7 +11,8 @@ import type { CodingTask } from '../boards/model';
 import type { TranscriptItem, TranscriptQuestion } from '../stage/transcript/types';
 import { questionResolved } from '../stage/transcript/types';
 import { confirmKey } from '../stage/transcript/guestCommands';
-import { classify, keysPicking, normalize, type TerminalPrompt, type SessionFailure, liveMenu, matches } from './screen';
+import { classify, failureStands, keysPicking, normalize, type TerminalPrompt, type SessionFailure, liveMenu, matches } from './screen';
+import { screenShowsBusy } from '../stage/chat/interrupt';
 
 export type DecisionKind = 'question' | 'approval' | 'signIn' | 'failure' | 'turnDone' | 'taskAsk' | 'consent';
 
@@ -510,7 +511,7 @@ export class DecisionInboxModel {
         if (screen != null) {
           const st = classify(screen, s.tool);
           if (st?.t === 'prompt' && st.p.kind !== 'notice') detail.prompt = st.p;
-          else if (st?.t === 'failure') detail.failure = st.f;
+          else if (st?.t === 'failure' && failureStands(st.f, items, screenShowsBusy(screen))) detail.failure = st.f;
         } else {
           // A capture that failed (a timeout) says nothing changed: keep what
           // the last reading of this key saw. Otherwise its signature drops

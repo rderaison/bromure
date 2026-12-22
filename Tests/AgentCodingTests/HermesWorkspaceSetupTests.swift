@@ -70,7 +70,7 @@ struct HermesWorkspaceSetupTests {
 
     @Test("a scan of a Mac's ~/.hermes leaves its install records")
     func scan() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("hscan-\(UUID().uuidString)", isDirectory: true)
+        let home = testTemp.appendingPathComponent("hscan-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: home) }
         let h = home.appendingPathComponent(".hermes", isDirectory: true)
         for (rel, body) in [("SOUL.md", "be kind"),

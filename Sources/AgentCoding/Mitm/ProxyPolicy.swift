@@ -274,22 +274,18 @@ enum ProxyPolicy {
     static func guardrailsAnswer(_ request: Data, guardrails: GuardrailsConfig, host: String, port: Int,
                                  method: String, path: String,
                                  broker: GuardrailsConsentBroker, profileID: UUID) async -> Data? {
-        // AWS needs the action name from the request, so parse X-Amz-Target /
-        // the Action= body param only for AWS hosts.
+        // AWS needs the action name from the request, so parse X-Amz-Target
+        // and Action= (query string and body) only for AWS hosts. All of
+        // them: which one AWS acts on is its business.
         var amzTarget: String?
         var formAction: String?
-        if guardrails.aws != .off, GuardrailsConfig.isAWSHost(host) {
-            let headerText: String
-            var bodyPrefix = ""
-            if let sep = request.range(of: Data("\r\n\r\n".utf8)) {
-                headerText = String(decoding: request[request.startIndex..<sep.lowerBound], as: UTF8.self)
-                let bEnd = request.index(sep.upperBound, offsetBy: 4096, limitedBy: request.endIndex) ?? request.endIndex
-                bodyPrefix = String(decoding: request[sep.upperBound..<bEnd], as: UTF8.self)
-            } else {
-                headerText = String(decoding: request, as: UTF8.self)
-            }
-            amzTarget = SubscriptionAuthRewrite.headerValue("x-amz-target", inHeaderSection: headerText)
-            formAction = amzTarget == nil ? formActionValue(bodyPrefix) : nil
+        if guardrails.aws != .off, GuardrailsConfig.isAWSHost(host), !GuardrailsConfig.isS3Host(host),
+           let parsed = ParsedHTTPRequest(rawRequest: request) {
+            let targets = parsed.headers.filter { $0.0.lowercased() == "x-amz-target" }.map(\.1)
+            amzTarget = targets.isEmpty ? nil : targets.joined(separator: ",")
+            let actions = [parsed.query, String(decoding: parsed.body, as: UTF8.self)]
+                .flatMap { CredentialMint.formValues("Action", in: $0) }
+            formAction = actions.isEmpty ? nil : actions.joined(separator: ",")
         }
         // ClickHouse carries the verb in the SQL — pull it from the URL
         // `query=` param and/or the request body (param leads, since
@@ -298,8 +294,10 @@ enum ProxyPolicy {
         if guardrails.dbNeedsQuery(host: host) {
             var sql = SubscriptionAuthRewrite.urlQueryParam("query", inPath: path) ?? ""
             if let sep = request.range(of: Data("\r\n\r\n".utf8)) {
-                let bEnd = request.index(sep.upperBound, offsetBy: 8192, limitedBy: request.endIndex) ?? request.endIndex
-                let body = String(decoding: request[sep.upperBound..<bEnd], as: UTF8.self)
+                var body = String(decoding: request[sep.upperBound...], as: UTF8.self)
+                // A body kept on disk isn't here: `?` stands for SQL nobody
+                // read, for when no statement comes before it.
+                if body.isEmpty, let n = lowercasedHeaders(of: request)["content-length"], n != "0" { body = "?" }
                 if !body.isEmpty { sql += (sql.isEmpty ? "" : "\n") + body }
             }
             dbQuery = sql
@@ -309,7 +307,7 @@ enum ProxyPolicy {
         // synchronously (off / destructive / readOnly) short-
         // circuit inside denyAsync and return immediately.
         guard let denial = await guardrails.denyAsync(
-            host: host, method: method, path: path,
+            host: host, port: port, method: method, path: path,
             amzTarget: amzTarget, formAction: formAction,
             dbQuery: dbQuery,
             broker: broker,
@@ -334,6 +332,21 @@ enum ProxyPolicy {
     }
 
     // MARK: - Helpers
+
+    /// Whether a request with a pumped `Upgrade` header is really that
+    /// protocol's handshake: no body, and a WebSocket key or SPDY's GET /
+    /// POST. Everything else is judged as the ordinary request it is — the
+    /// pump passes the reply on as it comes, unscanned — and so is one that
+    /// asks a cloud for a credential, whose reply must be rewritten.
+    static func isUpgradeHandshake(_ request: Data, host: String) -> Bool {
+        guard let parsed = ParsedHTTPRequest(rawRequest: request), parsed.body.isEmpty else { return false }
+        let headers = lowercasedHeaders(of: request)
+        guard headers["transfer-encoding"] == nil, (headers["content-length"] ?? "0") == "0",
+              CredentialMint.classify(rawRequest: request, host: host) == nil else { return false }
+        return headers["upgrade"]?.lowercased() == "websocket"
+            ? parsed.method == "GET" && headers["sec-websocket-key"] != nil
+            : parsed.method == "GET" || parsed.method == "POST"
+    }
 
     /// `request` with its body replaced and `Content-Length` set to match.
     static func replacingBody(of request: Data, with body: Data) -> Data {
@@ -457,19 +470,6 @@ enum ProxyPolicy {
             "path": .string(path),
             "reason": .string(denial.reason),
         ])
-    }
-
-    /// Extract the `Action` value from a form-urlencoded AWS query-protocol
-    /// body (e.g. `Action=TerminateInstances&Version=…`). `Action` need not
-    /// be the first field.
-    static func formActionValue(_ body: String) -> String? {
-        for pair in body.split(separator: "&") {
-            let kv = pair.split(separator: "=", maxSplits: 1)
-            if kv.count == 2, kv[0] == "Action" {
-                return kv[1].removingPercentEncoding ?? String(kv[1])
-            }
-        }
-        return nil
     }
 
     // MARK: - WebSocket (OpenShell `protocol: websocket` routes)

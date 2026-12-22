@@ -33,7 +33,7 @@ import Testing
     func promptAnsweredAfterBootBegan() {
         // A fresh id: the store's paths for it don't exist, so nothing real
         // is touched either way.
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("boots-\(UUID().uuidString)", isDirectory: true)
         let delegate = ACAppDelegate(
             imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp), headless: true)
@@ -64,7 +64,7 @@ import Testing
     /// and removed the disk the fresh VM was opening.
     @Test("a reboot's gap holds the disk in use, and its release leaves another boot's mark")
     func relaunchGapHoldsDisk() {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("boots-\(UUID().uuidString)", isDirectory: true)
         let delegate = ACAppDelegate(
             imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp), headless: true)
@@ -89,7 +89,7 @@ import Testing
     /// did nothing, so the VM that registered afterwards stayed up for good.
     @Test("a stop asked for during a boot is kept for its registration, and dropped with the boot")
     func stopDuringBootIsDeferred() async {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("boots-\(UUID().uuidString)", isDirectory: true)
         let delegate = ACAppDelegate(
             imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp), headless: true)
@@ -114,7 +114,7 @@ import Testing
     /// claiming the disk — Delete / reset / revert went through meanwhile.
     @Test("an await before launch claims the disk runs with the disk held")
     func provisioningHoldsDisk() async {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("boots-\(UUID().uuidString)", isDirectory: true)
         let delegate = ACAppDelegate(
             imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp), headless: true)

@@ -25,7 +25,7 @@ struct NextBootGrantsTests {
     static let leftover = "allow tcp leftover.example.com:443 #@until=stop"
 
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("nbg-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("nbg-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

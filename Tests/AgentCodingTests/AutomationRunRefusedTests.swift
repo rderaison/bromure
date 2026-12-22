@@ -25,7 +25,7 @@ struct AutomationRunRefusedTests {
 
     @Test("the refused run turns failed with the reason; other runs, and a done one, are left")
     @MainActor func refusedRunFails() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let pid = UUID()
         let a = ScheduledAutomation(profileID: pid, trigger: .githubCommit)
@@ -56,7 +56,7 @@ struct AutomationRunRefusedTests {
     /// reason.
     @Test("a forged refusal can't fail a live run; its text is data")
     @MainActor func forgedRefusal() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let pid = UUID()
         let a = ScheduledAutomation(profileID: pid, trigger: .githubCommit)
@@ -101,7 +101,7 @@ struct AutomationRunRefusedTests {
     /// done (Codex, Grok, omp); a task card kept the red error the same way.
     @Test("a refusal before the tab can be listed is held: dropped if the tab comes up, applied once the grace runs out")
     @MainActor func heldInGrace() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let pid = UUID()
         let a = ScheduledAutomation(profileID: pid, trigger: .githubCommit)
@@ -138,7 +138,7 @@ struct AutomationRunRefusedTests {
         #expect(run(early.id)?.outcome == .launched)
 
         // A coding task's card: no red error while its tab can still come up.
-        let tasks = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let tasks = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
         let up = CodingTask(profileID: pid, stage: .inProgress, branchSlug: "task-up", startedAt: t0)
         let gone = CodingTask(profileID: pid, stage: .inProgress, branchSlug: "task-gone", startedAt: t0)
@@ -170,7 +170,7 @@ struct AutomationRunRefusedTests {
     /// for it either: tmux's @worktree is any process's to set.
     @Test("nothing the guest says brings a refused run back")
     @MainActor func forgedDoneOnRefusedRun() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let pid = UUID()
         let a = ScheduledAutomation(profileID: pid, trigger: .githubCommit)

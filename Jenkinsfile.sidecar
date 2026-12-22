@@ -118,8 +118,9 @@ pipeline {
                 sh '''
                     BUILD_DIR=$(swift build --build-system "${SWIFT_BUILD_SYSTEM:-native}" -c release --arch arm64 --show-bin-path 2>/dev/null)
                     cp "$BUILD_DIR/BromureSidecar.dmg" "${WORKSPACE}/BromureSidecar-${SIDECAR_VERSION}.dmg"
+                    cp "$BUILD_DIR/bromure-sidecar.dSYM.zip" "${WORKSPACE}/BromureSidecar-${SIDECAR_VERSION}.dSYM.zip"
                 '''
-                archiveArtifacts artifacts: "BromureSidecar-${SIDECAR_VERSION}.dmg", fingerprint: true
+                archiveArtifacts artifacts: "BromureSidecar-${SIDECAR_VERSION}.dmg, BromureSidecar-${SIDECAR_VERSION}.dSYM.zip", fingerprint: true
             }
         }
 

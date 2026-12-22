@@ -12,7 +12,7 @@ import Testing
 @Suite("Security Timeline: a journal outlives a failed recovery write", .serialized)
 struct SecurityTimelineRecoveryWriteFailureTests {
     private func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-rec-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tl-rec-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

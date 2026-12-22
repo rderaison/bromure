@@ -2892,6 +2892,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                         icon: "gearshape", tint: .gray, keywords: "settings defaults", shortcut: "⌘,") {
                 delegate.openPreferencesAction(nil)
             },
+            PaletteItem(section: .actions, title: NSLocalizedString("Update Agents in All Workspaces", comment: ""),
+                        icon: "arrow.down.circle", tint: .blue, keywords: "upgrade reinstall restart claude codex models version") {
+                delegate.updateAgentsAction(nil)
+            },
             PaletteItem(section: .actions, title: NSLocalizedString("New Machine…", comment: "command palette"),
                         icon: "cpu", tint: .teal, keywords: "workspace vm create") {
                 delegate.beginNewWorkspace(withWizard: false)
@@ -5803,7 +5807,7 @@ private struct VMIcon: View {
                 Circle()
                     .fill(statusColor)
                     .frame(width: 8, height: 8)
-                    .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.4))
+                    .overlay(Circle().strokeBorder(Color.platformWindowBackground, lineWidth: 1.4))
                     .opacity(state == .booting && pulse ? 0.4 : 1)
                     .offset(x: 3, y: 3)
             }

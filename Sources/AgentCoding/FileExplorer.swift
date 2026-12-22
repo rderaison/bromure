@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
+import SandboxEngine
 import AppKit
 #endif
 
@@ -378,7 +379,7 @@ final class FileExplorerModel {
             out = o
         } else {
             out = await PaneTypeGuard.runType(target: target, text: msg) { [weak self] in
-                try? await self?.exec($0, timeout: 25)
+                try? await self?.exec($0, timeout: PaneTypeGuard.execTimeout)
             }
         }
         guard let out, PaneTypeGuard.typed(in: out) else { return false }
@@ -727,6 +728,7 @@ final class FileExplorerModel {
                 // Off the main actor, under the first free name the copy itself claims.
                 let dst = try await OffMainCopy.copyToFreeName(local, in: downloads)
 #if os(macOS)
+                FileTransferBridge.quarantine(dst)
                 NSWorkspace.shared.activateFileViewerSelecting([dst])
 #endif
             } catch {

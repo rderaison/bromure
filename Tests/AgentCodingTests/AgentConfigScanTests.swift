@@ -10,7 +10,7 @@ struct AgentConfigScanTests {
 
     /// A fake home with one agent's config dir laid out under it.
     private func fixture(_ files: [String: String]) throws -> URL {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = testTemp
             .appendingPathComponent("agentcfg-\(UUID().uuidString)", isDirectory: true)
         for (rel, body) in files {
             let url = root.appendingPathComponent(rel)
@@ -170,7 +170,7 @@ struct ImportedClaudeSettingsTests {
 
     @Test("imported settings survive, Bromure's defaults are added around them")
     func mergesRatherThanClobbers() throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = testTemp
             .appendingPathComponent("bromure-claude-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -195,7 +195,7 @@ struct ImportedClaudeSettingsTests {
 
     @Test("an imported permission mode is respected, not overridden")
     func respectsExplicitMode() throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = testTemp
             .appendingPathComponent("bromure-claude2-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -224,7 +224,7 @@ struct ImportedClaudeSettingsTests {
 struct AgentRoutingTests {
 
     private func fixture(_ files: [String: String]) throws -> URL {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = testTemp
             .appendingPathComponent("routing-\(UUID().uuidString)", isDirectory: true)
         for (rel, body) in files {
             let url = root.appendingPathComponent(rel)

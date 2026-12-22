@@ -170,7 +170,7 @@ struct FileDragOutTests {
                     "size": blob.count, "eof": off + len >= blob.count]
         }
         m.setLocation(profileID: UUID(), cwd: "/home/ubuntu/proj", repoRoot: nil)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("drop-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let dest = dir.appendingPathComponent("config.yaml")
@@ -181,10 +181,10 @@ struct FileDragOutTests {
 
     @Test("two saves of one file at once land under two names")
     func freeNames() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("save-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("save-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let src = FileManager.default.temporaryDirectory.appendingPathComponent("report-\(UUID().uuidString).txt")
+        let src = testTemp.appendingPathComponent("report-\(UUID().uuidString).txt")
         try Data("x".utf8).write(to: src)
         defer { try? FileManager.default.removeItem(at: src) }
         try Data("old".utf8).write(to: dir.appendingPathComponent(src.lastPathComponent))
@@ -220,7 +220,7 @@ struct FileDragOutTests {
             probe.copying = false
             try FileManager.default.copyItem(at: src, to: dst)
         }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("drop-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let src = dir.appendingPathComponent("src.bin")
@@ -258,7 +258,7 @@ struct FileDragOutTests {
         m.setLocation(profileID: a, cwd: "/home/ubuntu/proj", repoRoot: nil)
         let fetch = try #require(m.downloader(for: "notes.txt"))   // the drag starts
         m.setLocation(profileID: b, cwd: "/home/ubuntu/proj", repoRoot: nil)   // the pane moves on
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("drop-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let dest = dir.appendingPathComponent("notes.txt")
@@ -343,7 +343,7 @@ struct FilesPaneConcurrentDownloadTests {
             let data = try h.readToEnd() ?? Data()
             try data.write(to: dst)
         }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("save-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("save-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         async let saved1 = OffMainCopy.$copier.withValue(slowCopier) {
@@ -381,7 +381,7 @@ struct LongFileNameTests {
     private let longName = String(repeating: "n", count: 246) + ".txt"   // 250 bytes
 
     private func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("long-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("long-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

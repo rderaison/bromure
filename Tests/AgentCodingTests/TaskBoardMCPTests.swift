@@ -9,7 +9,7 @@ import Testing
 struct TaskBoardMCPTests {
 
     private func makeFixture() -> (TaskBoardMCPServer, CodingTaskStore, UUID, String) {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("mcp-tasks-\(UUID().uuidString).json")
         let store = CodingTaskStore(fileURL: tmp)
         let engine = CodingTaskEngine(store: store, delegate: nil)

@@ -943,6 +943,7 @@ struct ProfileEditorView: View {
         #if os(macOS)
         // Flexible, with a minimum that fits the whole sidebar (Security group
         // included) and the widest pane; the hosting window sizes to the ideal.
+        .background(Color.platformWindowBackground)
         .frame(minWidth: Self.minWindowSize.width, idealWidth: Self.idealWindowSize.width,
                maxWidth: .infinity,
                minHeight: Self.minWindowSize.height, idealHeight: Self.idealWindowSize.height,
@@ -1137,7 +1138,7 @@ struct ProfileEditorView: View {
                                     } icon: {
                                         categoryIcon(category)
                                             .frame(width: 22, height: 22)
-                                            .background(category.color.gradient,
+                                            .background(category.color.opacity(0.13),
                                                         in: RoundedRectangle(cornerRadius: 5))
                                     }
                                     .tag(category)
@@ -1147,6 +1148,7 @@ struct ProfileEditorView: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
                 // The search lands on its first match.
                 .onChange(of: categorySearch) { _, _ in
                     if let first = searchedCategories.first, !searchedCategories.contains(selectedCategory) {
@@ -1157,10 +1159,11 @@ struct ProfileEditorView: View {
             // iOS renders sidebar rows in a larger type — 170pt wraps
             // "Credentials" / "Environment" into two lines there.
             #if os(macOS)
-            .frame(width: 170)
+            .frame(width: 180)
             #else
             .frame(width: 230)
             #endif
+            .background(Color.acSidebar)
 
             Divider()
 
@@ -1199,7 +1202,7 @@ struct ProfileEditorView: View {
                                     } icon: {
                                         categoryIcon(category)
                                             .frame(width: 22, height: 22)
-                                            .background(category.color.gradient,
+                                            .background(category.color.opacity(0.13),
                                                         in: RoundedRectangle(cornerRadius: 5))
                                     }
                                 }
@@ -1310,16 +1313,16 @@ struct ProfileEditorView: View {
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: 16, height: 16)
-                .foregroundStyle(.white)
+                .foregroundStyle(category.color)
         } else {
             Image(systemName: category.symbol)
                 .font(.system(size: 12))
-                .foregroundStyle(.white)
+                .foregroundStyle(category.color)
         }
         #else
         Image(systemName: category.symbol)
             .font(.system(size: 12))
-            .foregroundStyle(.white)
+            .foregroundStyle(category.color)
         #endif
     }
 
@@ -1590,6 +1593,7 @@ struct ProfileEditorView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         #else
         VStack(alignment: .leading, spacing: 16) {
             if draft.id != ProfileStore.templateID {
@@ -2296,7 +2300,7 @@ struct ProfileEditorView: View {
                 Text("Git Identity").font(.headline)
                 TextField("user.name", text: $draft.gitUserName, prompt: Text("Your Name"))
                     .textFieldStyle(.roundedBorder)
-                TextField("user.email", text: $draft.gitUserEmail, prompt: Text("you@example.com"))
+                TextField("user.email", text: $draft.gitUserEmail, prompt: Text(verbatim: "you@example.com"))
                     .textFieldStyle(.roundedBorder)
                 Text("Written to ~/.gitconfig in the VM. Leave both blank to keep git's defaults.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -4718,7 +4722,7 @@ struct ProfileEditorView: View {
                             .disabled(Profile.organizationRequiresStrictCredentials)
                     }
                     if draft.strictCredentials, !draft.unboundCredentialNames.isEmpty {
-                        Label("Give these credentials a host filter before saving (strict mode doesn't allow credentials usable on any host): "
+                        Label(NSLocalizedString("Give these credentials a host filter before saving (strict mode doesn't allow credentials usable on any host): ", comment: "strict mode")
                               + draft.unboundCredentialNames.joined(separator: ", "),
                               systemImage: "exclamationmark.triangle.fill")
                             .font(.caption2).foregroundStyle(.orange)
@@ -5647,7 +5651,7 @@ struct ProfileEditorView: View {
 
 }
 
-// MARK: - Local Models (vLLM.md)
+// MARK: - Local Models (docs/local-models.md)
 
 // The pane drives THIS machine's MLX catalog, downloads, and RAM gating —
 // macOS-only (iOS filters the category out of the editor sidebar).
@@ -5968,6 +5972,7 @@ struct LocalModelsSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 
     /// Installed repos absent from the curated catalog — server-side on the
@@ -6256,7 +6261,7 @@ private struct ManualTokenRow: View {
                 credFieldLabel("API host(s) (optional)")
                 HostListField(hosts: $token.hostFilters,
                               prompt: "api.stripe.com, api.example.com")
-                credFieldHint("Hostnames only, comma-separated, no https:// or path. The real key is substituted only on requests to these hosts and their subdomains. Leave blank to allow any host.")
+                credFieldHint("Hostnames only, comma-separated, no https:// or path. The real key is substituted only on requests to these hosts and their subdomains. Leave blank to allow any host. The key is never sent over plain HTTP, unless you write the host as http://host:port.")
             }
 
         }
@@ -6376,11 +6381,11 @@ private struct MCPServerRow: View {
                 TextField("Arguments", text: Binding(
                     get: { server.arguments.joined(separator: " ") },
                     set: { server.arguments = $0.components(separatedBy: " ").filter { !$0.isEmpty } }
-                ), prompt: Text("-y @upstash/context7-mcp"))
+                ), prompt: Text(verbatim: "-y @upstash/context7-mcp"))
                     .textFieldStyle(.roundedBorder)
             }
         case .http:
-            TextField("URL", text: $server.url, prompt: Text("https://mcp.example.com/mcp"))
+            TextField("URL", text: $server.url, prompt: Text(verbatim: "https://mcp.example.com/mcp"))
                 .textFieldStyle(.roundedBorder)
             DisclosureGroup("Authentication") {
                 VStack(alignment: .leading, spacing: 6) {

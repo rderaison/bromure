@@ -4,7 +4,7 @@ import Foundation
 
 /// The bromure-defined body carried inside a signaling frame's `payload`
 /// object. The server relays it verbatim between the two paired peers and never
-/// inspects it (REMOTE_P2P_PLAN.md §"The server never sees SSH bytes"), so its
+/// inspects it (docs/plans/remote-p2p.md §"The server never sees SSH bytes"), so its
 /// shape is entirely ours.
 ///
 /// - `offer` / `answer`: a bulk candidate list a peer is advertising up front.

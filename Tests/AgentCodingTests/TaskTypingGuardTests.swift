@@ -95,7 +95,7 @@ struct TaskTypingGuardTests {
     @Test("Live tmux: agent in front → typed; shell in front, wrong marker, reused index → refused, nothing typed")
     func liveDecisions() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tg-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("tg-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -216,7 +216,7 @@ struct TaskTypingGuardTests {
     @Test("Probe window ids: stamped once, a different id unbinds; archived ones are never stamped")
     @MainActor
     func windowIDBinding() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tg-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("tg-\(UUID().uuidString).json")
         let store = AgentSessionStore(fileURL: url)
         let ws = UUID()
         let live = AgentSession(profileID: ws, tool: .claude, title: "Live", windowIndex: 2)

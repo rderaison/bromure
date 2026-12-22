@@ -1,5 +1,5 @@
 // The pieces both boards share (AutomationKanbanView.swift): the column
-// container, card chrome, workspace chip, status pill, the board backdrop,
+// container, card chrome, workspace chip, status pill,
 // and a confirmation dialog in the macOS alert's shape.
 
 import { PlusGlyph } from './glyphs';
@@ -8,15 +8,6 @@ import { createPortal } from 'react-dom';
 import { SF } from '../../ui/icons';
 import { Button, cx, Spinner, useMenu, type MenuItem } from '../../ui/kit';
 import { keyOwnedByControl } from '../../ui/keys';
-
-export function BoardBackdrop({ tints, children, className }: { tints: string[]; children?: React.ReactNode; className?: string }) {
-  const [a, b, c] = tints;
-  return (
-    <div className={cx('bd-backdrop', className)} style={{ ['--t0' as any]: a, ['--t1' as any]: b, ['--t2' as any]: c }}>
-      {children}
-    </div>
-  );
-}
 
 export function columnWidth(count: number, available: number) {
   const split = (available - 36 - 14 * (count - 1)) / count;
@@ -34,7 +25,7 @@ export function KanbanColumn({ title, icon, count, tint, emptyText, subtitle, wi
          onDragOver={onDrop ? e => { if (e.dataTransfer.types.includes('text/x-bromure-task')) { e.preventDefault(); setOver(true); } } : undefined}
          onDragLeave={onDrop ? () => setOver(false) : undefined}
          onDrop={onDrop ? e => { setOver(false); const id = e.dataTransfer.getData('text/x-bromure-task'); if (id) { e.preventDefault(); onDrop([id]); } } : undefined}>
-      <div className="bd-col-head bd-glass">
+      <div className="bd-col-head bd-panel">
         <span className="bd-col-icon"><SF name={icon} size={11} weight={700} /></span>
         <div className="bd-col-titles">
           <div className="bd-col-title">{title}</div>

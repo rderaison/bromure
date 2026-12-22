@@ -120,7 +120,7 @@ func RunHost() int {
 	if _, err := hello(sock); err == nil {
 		return 0 // already running
 	}
-	unlock, err := lockFile(filepath.Join(paths.DataDir(), "panes.lock"))
+	unlock, err := LockFile(filepath.Join(paths.DataDir(), "panes.lock"))
 	if err != nil {
 		// Another pane host holds the lock (starting up, or running): it
 		// owns the socket.

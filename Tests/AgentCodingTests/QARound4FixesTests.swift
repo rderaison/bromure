@@ -133,21 +133,24 @@ struct QARound4FixesTests {
 
     // MARK: 2 — a dropped held message is retried, never "in the box"
 
-    @Test("A held message whose type was dropped is marked delivered (re-held if no turn comes of it)")
-    func droppedHeldIsDelivered() async {
-        let store = ChatQueueStore(fileURL: nil)
-        let key = "ephemeral:round4-\(UUID().uuidString)"
-        store.update(key) {
-            $0.append(QueuedMessage(text: "after esc", held: true, editable: true, baseline: 0,
-                                    target: .index(1)))
-        }
+    @Test("A held message whose type was dropped: a chat on show checks for its turn; with none, its row says so")
+    func droppedHeld() async {
         let driver = ChatQueueStore.Driver(isWorking: { false }, deliver: { _, _ in .dropped })
-        let outcome = await store.deliverHeld(key, driver: driver, fallback: nil)
-        #expect(outcome == .dropped)
-        let q = store.messages(key).first
-        #expect(q?.failure == nil)
-        #expect(q?.isDelivered == true)
-        #expect(q?.held == false)
+        for shown in [true, false] {
+            let store = ChatQueueStore(fileURL: nil), chat = NSObject()
+            let key = "ephemeral:round4-\(UUID().uuidString)"
+            store.update(key) {
+                $0.append(QueuedMessage(text: "after esc", held: true, editable: true, baseline: 0,
+                                        target: .index(1)))
+            }
+            if shown { store.attach(key, owner: chat, driver: nil) }
+            #expect(await store.deliverHeld(key, driver: driver, fallback: nil) == .dropped)
+            guard let q = store.messages(key).first else { Issue.record("the message is gone"); continue }
+            #expect(q.isDelivered == shown && q.held == !shown)
+            #expect((q.failure == nil) == shown)
+            // A turn that carries it after all clears the row.
+            #expect(BeautifiedSessionModel.arrivedAnyway(q, turns: ["after esc"]) == !shown)
+        }
     }
 
     // MARK: 5 — /model's card title, /compact

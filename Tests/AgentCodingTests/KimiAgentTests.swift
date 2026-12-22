@@ -11,7 +11,7 @@ import Testing
 struct KimiAgentTests {
 
     private func tempDir() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("kimi-agent-tests-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

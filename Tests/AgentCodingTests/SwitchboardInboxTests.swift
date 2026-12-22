@@ -22,7 +22,7 @@ struct SwitchboardInboxTests {
 
     @Test("the write lands at the path the pointer names, even in a home with a space and a quote")
     func writeCommand() throws {
-        let home = FileManager.default.temporaryDirectory
+        let home = testTemp
             .appendingPathComponent("inbox test \(UUID().uuidString.prefix(6)) it's").path
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: home) }
@@ -49,7 +49,7 @@ struct SwitchboardInboxTests {
         #expect(a != b)
         #expect(a.hasPrefix("reply-") && SwitchboardEngine.messageFolder(.switchboard).hasPrefix("switchboard-"))
         // Both written into one inbox, as two sends in one second did.
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-race-\(UUID().uuidString.prefix(6))").path
+        let home = testTemp.appendingPathComponent("inbox-race-\(UUID().uuidString.prefix(6))").path
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: home) }
         let base = try #require(SwitchboardEngine.inboxBase(attached: true, reportedHome: home))

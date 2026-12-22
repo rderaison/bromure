@@ -34,6 +34,8 @@ enum Darwin {
     // @port-skip linux-only: see Darwin
     static func listen(_ fd: Int32, _ backlog: Int32) -> Int32 { Glibc.listen(fd, backlog) }
     // @port-skip linux-only: see Darwin
+    static func dup(_ fd: Int32) -> Int32 { Glibc.dup(fd) }
+    // @port-skip linux-only: see Darwin
     @discardableResult static func shutdown(_ fd: Int32, _ how: Int) -> Int32 { Glibc.shutdown(fd, Int32(how)) }
 }
 

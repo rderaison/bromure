@@ -61,7 +61,7 @@ struct GrokKimiStandInTests {
     }
 
     private static func tempURL(_ tag: String) -> URL {
-        FileManager.default.temporaryDirectory
+        testTemp
             .appendingPathComponent("\(tag)-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("s.enc")
     }

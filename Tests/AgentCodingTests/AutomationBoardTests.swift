@@ -87,7 +87,7 @@ struct AutomationBoardTests {
 struct AutomationRunArchiveTests {
     /// Point the archive at a scratch dir for the duration of one test.
     private func withScratch<T>(_ body: () throws -> T) rethrows -> T {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-run-archive-\(UUID().uuidString)")
         AutomationRunArchive.directoryOverride = dir
         defer {

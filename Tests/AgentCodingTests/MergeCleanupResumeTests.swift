@@ -16,7 +16,7 @@ struct MergeCleanupResumeTests {
     final class Calls { var removes = 0 }
 
     private func setUp() -> (AgentSessionStore, AgentSessionEngine, AgentSession, URL) {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json")
         let store = AgentSessionStore(fileURL: url)
         let engine = AgentSessionEngine(store: store, delegate: nil)
@@ -135,7 +135,7 @@ struct MergeCleanupResumeTests {
 
     @Test("a Done task: a Resume calls its pending cleanup off, and is refused while the removal runs")
     func taskResume() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tasks-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("tasks-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = CodingTaskStore(fileURL: url)
         let engine = CodingTaskEngine(store: store, delegate: nil)

@@ -383,3 +383,18 @@ func TestWatchdogDropsSilentRelay(t *testing.T) {
 		t.Fatalf("held %v", held)
 	}
 }
+
+// Its agent gone while no hub answers, the shim ends: it used to dial for
+// ever, one process left per agent.
+func TestShimEndsWithItsAgent(t *testing.T) {
+	done := make(chan int, 1)
+	go func() {
+		done <- runShim(shimOptions{stdin: strings.NewReader(""), stdout: io.Discard,
+			socket: filepath.Join(t.TempDir(), "none.sock"), hello: "w1"})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still dialling")
+	}
+}

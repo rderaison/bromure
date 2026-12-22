@@ -105,10 +105,41 @@ struct EgressWebMethodTests {
         #expect(c.deny(host: "api.acme.com", method: "DELETE", path: "/x", amzTarget: nil, formAction: nil) != nil)
     }
 
+    @Test("The rule holds on its own port, and on a host a guardrail also covers")
+    func portAndGuardrail() throws {
+        let c = try cfg("allow web api.acme.com:8443 read-only\ndefault allow")
+        #expect(c.deny(host: "api.acme.com", port: 8443, method: "POST", path: "/x", amzTarget: nil, formAction: nil) != nil)
+        #expect(c.deny(host: "api.acme.com", port: 8443, method: "GET", path: "/x", amzTarget: nil, formAction: nil) == nil)
+        #expect(c.deny(host: "api.acme.com", port: 443, method: "POST", path: "/x", amzTarget: nil, formAction: nil) == nil)
+        let both = GuardrailsConfig(
+            kubernetes: .off, kubeHosts: [], digitalOcean: .promptOnWrite,
+            egressPolicy: try EgressPolicy.parse("allow web api.digitalocean.com read-only\ndefault allow"))
+        let d = both.deny(host: "api.digitalocean.com", method: "POST", path: "/v2/droplets", amzTarget: nil, formAction: nil)
+        #expect(d?.isFirewall == true)   // a hard 403: never the guardrail's prompt
+        #expect(both.deny(host: "api.digitalocean.com", method: "GET", path: "/v2/droplets", amzTarget: nil, formAction: nil) == nil)
+    }
+
     @Test("Host with no web rule allows every verb")
     func noRule() throws {
         let c = try cfg("allow tcp api.acme.com:443\ndefault allow")
         #expect(c.deny(host: "api.acme.com", method: "DELETE", path: "/x", amzTarget: nil, formAction: nil) == nil)
+    }
+}
+
+@Suite("Database ports: servers no credential is for")
+struct UnmatchedDatabaseTests {
+    @Test("A server that isn't the brokered database still answers to the firewall")
+    func unmatchedDatabase() throws {
+        func refusal(_ pf: String?, strict: Bool = false, ip: String = "203.0.113.9", names: [String] = []) throws -> String? {
+            MitmEngine.unmatchedDatabaseRefusal(policy: try pf.map { try EgressPolicy.parse($0) }, strict: strict,
+                                                ip: EgressPolicy.parseIPv4Address(ip), names: names, port: 5432, identity: nil)
+        }
+        #expect(try refusal("allow tcp db.example.com:5432\ndefault deny") != nil)
+        #expect(try refusal("allow tcp db.example.com:5432\ndefault deny", names: ["db.example.com"]) == nil)
+        #expect(try refusal("deny tcp 203.0.113.0/24\ndefault allow") != nil)
+        #expect(try refusal("default allow") == nil)
+        #expect(try refusal(nil) == nil)
+        #expect(try refusal(nil, strict: true) != nil)
     }
 }
 

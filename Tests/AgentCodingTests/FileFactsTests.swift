@@ -16,7 +16,7 @@ struct FileFactsTests {
 
     @Test("nothing known at first, without waiting; then what was read")
     func firstReadIsInTheBackground() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("facts-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("facts-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("home.img")
@@ -54,7 +54,7 @@ struct FileFactsTests {
     @Test("the state snapshot's workspace list and VM list read no file themselves")
     func snapshotPathsUseTheCache() throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let ac = try String(contentsOf: top.appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let ac = try AppSource.text()
         func body(_ sig: String) throws -> Substring {
             let r = try #require(ac.range(of: sig))
             let rest = ac[r.upperBound...]

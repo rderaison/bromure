@@ -24,7 +24,7 @@ struct SessionPaneBeautifierLockTests {
         defaults.set(true, forKey: Self.key)
         // A headless delegate over a temp dir that is never touched — both
         // inits only store their arguments.
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("pane-lock-\(UUID().uuidString)", isDirectory: true)
         let delegate = ACAppDelegate(
             imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp), headless: true)

@@ -584,7 +584,7 @@ private struct DecisionReader: View {
     @State private var pickedRound: [TranscriptQuestion] = []
     /// Questions answered in words instead, by question.
     @State private var texts: [Int: String] = [:]
-    @State private var draft = ""
+    private var draft: String { model.drafts[decision.id] ?? "" }
     @FocusState private var composerFocused: Bool
     /// The question whose answer-in-words field has the keyboard.
     @FocusState private var wordsFocused: Int?
@@ -1186,7 +1186,7 @@ private struct DecisionReader: View {
 
     private var composer: some View {
         VStack(spacing: 0) {
-            TextField(placeholder, text: $draft, axis: .vertical)
+            TextField(placeholder, text: Binding(get: { draft }, set: { model.drafts[decision.id] = $0.isEmpty ? nil : $0 }), axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5))
                 .lineLimit(1...8)
@@ -1248,7 +1248,8 @@ private struct DecisionReader: View {
 
     private func quickReply(_ title: String, _ text: String) -> some View {
         Button {
-            Task { if await model.reply(decision.id, text) { draft = "" } }
+            // What is being written stays: this wasn't it.
+            Task { _ = await model.reply(decision.id, text) }
         } label: {
             Text(title)
                 .font(.system(size: 12, weight: .medium))
@@ -1268,9 +1269,9 @@ private struct DecisionReader: View {
 
     private func send() {
         guard !busy else { return }
-        let text = draft
+        let text = draft, id = decision.id
         Task {
-            if await model.reply(decision.id, text) { draft = "" }
+            if await model.reply(id, text) { model.drafts[id] = nil }
         }
     }
 }

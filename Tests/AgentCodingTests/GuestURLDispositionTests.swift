@@ -65,7 +65,7 @@ struct GuestURLDispositionTests {
 
     @Test("each Bromure-started sign-in binds its page to its agent; a card read off the terminal asks")
     func signInsBindTheirAgent() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         #expect(ac.contains("let waiting = self.proxySignIns[pid].flatMap { $0.finished ? nil : $0.provider.rawValue }"))
         #expect(ac.contains("Self.openGuestRelayedURL(url, workspace: self.profile(for: pid)?.name, signInFor: waiting)"))
         let reg = try Self.src("Sources/AgentCoding/ClaudeRegistrationCoordinator.swift")
@@ -148,7 +148,7 @@ struct GuestURLDispositionTests {
 
     @Test("every guest-URL hand-off goes through the disposition")
     func handOffsUseIt() throws {
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         let fn = try #require(ac.range(of: "static func openGuestRelayedURL(_ url: URL, workspace: String? = nil, signInFor: String? = nil) {"))
         let body = ac[fn.upperBound...].prefix(700)
         #expect(body.contains("switch GuestURLGate.disposition(for: url, signInFor: signInFor) {"))

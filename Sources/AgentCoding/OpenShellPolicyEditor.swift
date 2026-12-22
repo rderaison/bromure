@@ -236,11 +236,11 @@ struct OpenShellPolicyEditor: View {
                 .font(.caption).foregroundStyle(.red)
                 .fixedSize(horizontal: false, vertical: true)
         case .success(let p):
-            PolicyStatus(text: "Valid policy · \(p.networkPolicies.count) network rule\(p.networkPolicies.count == 1 ? "" : "s")",
+            PolicyStatus(text: String(format: NSLocalizedString("Valid policy · network rules: %d", comment: "policy editor"), p.networkPolicies.count),
                          tone: .ok)
             let unbound = p.networkPolicies.filter { $0.binaries.isEmpty }.map(\.key)
             if draft.effectiveStrictSandbox, !unbound.isEmpty {
-                PolicyStatus(text: "Binary identity is enforced, so rules without binaries allow nothing: " + unbound.joined(separator: ", "),
+                PolicyStatus(text: NSLocalizedString("Binary identity is enforced, so rules without binaries allow nothing: ", comment: "sandbox status") + unbound.joined(separator: ", "),
                              tone: .warn)
             }
             ForEach(p.warnings.filter { !(draft.effectiveStrictSandbox && $0.hasPrefix("binaries:")) }, id: \.self) { w in
@@ -352,7 +352,7 @@ struct OpenShellPolicyEditor: View {
                 // degraded ruleset, an `off` the guest says failed, or one
                 // asked for and not in force yet — never the policy's own
                 // "not configured" / "no paths configured".
-                PolicyStatus(text: (st.filesystemNotYetApplied ? "Filesystem not applied yet" : "Filesystem \(st.filesystem)")
+                PolicyStatus(text: (st.filesystemNotYetApplied ? NSLocalizedString("Filesystem not applied yet", comment: "sandbox status") : "Filesystem \(st.filesystem)")
                                  + (st.degradedReason.map { " (\($0))" } ?? "")
                                  + (st.runAsUser.map { " · runs as \($0)" } ?? "")
                                  + (st.landlockABI.map { " · Landlock ABI \($0)" } ?? ""),
@@ -364,7 +364,7 @@ struct OpenShellPolicyEditor: View {
                 }
                 ForEach(st.warnings, id: \.self) { w in PolicyStatus(text: w, tone: .warn) }
                 if !st.additionsReadWrite.isEmpty || !st.additionsReadOnly.isEmpty {
-                    PolicyStatus(text: "Added for Bromure: " + (st.additionsReadWrite.map { "\($0) (rw)" } + st.additionsReadOnly.map { "\($0) (ro)" })
+                    PolicyStatus(text: NSLocalizedString("Added for Bromure: ", comment: "sandbox status") + (st.additionsReadWrite.map { "\($0) (rw)" } + st.additionsReadOnly.map { "\($0) (ro)" })
                         .joined(separator: ", "))
                 }
             }
@@ -443,7 +443,7 @@ struct OpenShellPolicyEditor: View {
                 }
             }
         } label: {
-            Text("Revision history" + (revisions.first.map { " · v\($0.version)" } ?? ""))
+            Text(NSLocalizedString("Revision history", comment: "sandbox policy versions") + (revisions.first.map { " · v\($0.version)" } ?? ""))
         }
     }
 
@@ -626,12 +626,12 @@ struct KernelSentrySection: View {
                 }
             }
             if let snap = KernelSentryService.shared.snapshot(draft.id) {
-                PolicyStatus(text: (snap.connected ? "Connected" + (snap.kernel.map { " · kernel \($0)" } ?? "") : "Not connected")
+                PolicyStatus(text: (snap.connected ? NSLocalizedString("Connected", comment: "kernel sentry") + (snap.kernel.map { " · kernel \($0)" } ?? "") : NSLocalizedString("Not connected", comment: "kernel sentry"))
                                  + (snap.dropped > 0 ? " · \(snap.dropped) event(s) dropped under load" : ""),
                              tone: snap.connected ? (snap.dropped > 0 ? .warn : .ok) : .warn)
             }
             if let st = GuestSandboxStatusStore.shared.status(for: draft.id), st.sentry == "unavailable" {
-                PolicyStatus(text: "Couldn't start" + (st.sentryReason.map { ": \($0)" } ?? "."), tone: .bad)
+                PolicyStatus(text: NSLocalizedString("Couldn't start", comment: "kernel sentry") + (st.sentryReason.map { ": \($0)" } ?? "."), tone: .bad)
             }
         }
     }
@@ -716,8 +716,8 @@ struct OpenShellCredentialsSection: View {
                             set: { pendingProvider?.values[c.name] = $0 }))
                     }
                 }
-                Text("Bound to: " + (p.profile.credentialHostScopes.joined(separator: ", "))
-                     + (p.profile.credentialPathScopes.isEmpty ? "" : " — paths " + p.profile.credentialPathScopes.joined(separator: ", ")))
+                Text(NSLocalizedString("Bound to: ", comment: "hosts a credential may be used on") + (p.profile.credentialHostScopes.joined(separator: ", "))
+                     + (p.profile.credentialPathScopes.isEmpty ? "" : NSLocalizedString(" — paths ", comment: "follows the hosts a credential may be used on") + p.profile.credentialPathScopes.joined(separator: ", ")))
                     .font(.caption2).foregroundStyle(.secondary)
                 ForEach(p.profile.warnings, id: \.self) { w in
                     Label(w, systemImage: "info.circle").font(.caption2).foregroundStyle(.secondary)

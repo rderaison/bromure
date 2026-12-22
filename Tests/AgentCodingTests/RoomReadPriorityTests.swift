@@ -52,7 +52,7 @@ struct RoomReadPriorityTests {
 
     @Test("the Switchboard reads first; cells on show follow; other pages stay in the background")
     func switchboardFirst() async throws {
-        let store = AgentRoomStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentRoomStore(fileURL: testTemp
             .appendingPathComponent("rooms-\(UUID().uuidString).json"))
         let room = store.create(name: "R")
         store.setLayout(room.id, "2x1")

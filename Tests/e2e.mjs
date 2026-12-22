@@ -2,7 +2,7 @@
 /**
  * Bromure E2E Test Suite
  *
- * Automates TEST_PLAN.md using AppleScript (app control), HTTP API (sessions),
+ * Automates docs/test-plan.md using AppleScript (app control), HTTP API (sessions),
  * CDP (browser verification), and the debug shell (VM inspection).
  *
  * Prerequisites:

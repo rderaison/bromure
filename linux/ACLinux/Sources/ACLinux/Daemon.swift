@@ -724,7 +724,7 @@ public actor Daemon {
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", let p) where p.hasPrefix("/agent-sessions/"): h=6e93bc54d13b28c6 @70394ddf0
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / default: h=be4becd88b5244ad @f127f8ab
     // partial: router calls daemon functions directly; none of the debug UI command's fixtures (seed-board-demo, seed-hub-demo…) or window actions
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) h=54f73b54fe44165a @c092d8ef
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) h=974debba47f441a5 @7bba07fcc
     public func handle(_ req: ControlRequest) async -> ControlResponse {
         // A mutating request moves /state's generation on as it starts and
         // as its response goes out (macOS: route's noteMutation pair).
@@ -1046,7 +1046,7 @@ public actor Daemon {
     /// macOS's entry carries them (RunningSession's mirrors: a container's
     /// stats and arch merged by short id).
     // partial: the outbox read when /state is built and by the daemon's 500 ms loop; no ip.txt (the DHCP lease is the IP) nor home migration (ext4 homes)
-    // @port UbuntuSandboxVM.OutboxScanner.scan() h=a2d07c959a5647cf @f980d746b
+    // @port UbuntuSandboxVM.OutboxScanner.scan() h=97989eddf9ddb634 @bf81fc9eb
     // @port UbuntuSandboxVM.static parseListeningPorts(_: String) h=61192d9f084c50da @132bb730
     // partial: merged per /state build from outbox files
     // @port RunningSession.mirrorDockerList(_: [DockerContainer]) h=6271e800e20e457d @d3ebbda2
@@ -1417,7 +1417,7 @@ public actor Daemon {
     /// running (macOS: stopSession's floor check).
     // @port UbuntuSandboxVM.suspend() h=f3b02b7d4a7d5afb @132bb730
     // partial: same free-space floor refusal. No tabs.json save (resume keeps the guest's tmux). Snapshot failure is a 500, not resume-and-keep-running
-    // @port ACAppDelegate.stopSession(_: Profile.ID, action: Profile.CloseAction) / case .suspend: h=d7733ab22c876c3d @d3ebbda2
+    // @port ACAppDelegate.stopSession(_: Profile.ID, action: Profile.CloseAction) / case .suspend: h=a62aeebe35e38818 @d464d7e25
     // partial: refusal logged and returned as 409, no alert
     // @port ACAppDelegate.reportSuspendRefused(name: String, _: String) h=9f3a4453d066bea6 @d3ebbda2
     func suspend(_ rec: VMRecord, floor: UInt64 = EphemeralDisk.minimumFreeBytes) async -> ControlResponse {
@@ -1431,6 +1431,10 @@ public actor Daemon {
         explicitStops.insert(rec.id)
         suspending.insert(rec.id)
         defer { suspending.remove(rec.id) }
+        // A saved state that can't be restored is a power cut to the guest's
+        // disk: what it wrote last goes to it first (macOS: stopSession's
+        // sync). Bounded: a wedged guest doesn't hold the suspend up.
+        _ = try? await l.shell.request(["cmd": "sync", "timeout": 5], wait: .seconds(2), deadline: .seconds(5))
         let dir = snapshotDir(rec.id)
         try? FileManager.default.removeItem(atPath: dir)
         do {

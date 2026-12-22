@@ -800,6 +800,11 @@ export function paneTargetJSON(t: PaneTarget): string {
 
 export type PaneRefusal = 'gone' | 'identity' | 'shell' | 'agent';
 
+/** A captured screen's last 30 rows, counted from the last one with something
+ * on it: an agent just started at the top of a tall window leaves the bottom
+ * blank (AgentPhrases.tailRows). */
+export const TAIL_ROWS = String.raw`awk '{l[NR]=$0;s=$0;gsub(/\033\[[0-9;:]*m/,"",s);if(s~/[^ \t\r]/)n=NR} END{for(i=n>30?n-29:1;i<=n;i++)print l[i]}'`;
+
 /** Printed (with the reason) when a guard refused to type. */
 export const REFUSED_MARKER = 'BROMURE_TYPE_REFUSED';
 /** Printed when a guarded type held off because a menu or dialog is up. */
@@ -1034,7 +1039,7 @@ export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
 
 /** The bottom of "$_bt"'s screen with its escapes (for an input-box reader). */
 export function boxProbeCommand(t: PaneTarget): string {
-  return resolvePaneTarget(t) + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | tail -n 30";
+  return resolvePaneTarget(t) + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | " + TAIL_ROWS;
 }
 
 // MARK: - ChatQueueStore.Outcome

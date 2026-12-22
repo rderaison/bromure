@@ -99,7 +99,7 @@ struct DelegationMirrorTests {
 
     @Test("GET /delegations/{id} returns the whole record; an unknown or bad id doesn't")
     func wholeRecordRoute() async throws {
-        let path = NSTemporaryDirectory() + "dm-\(UUID().uuidString.prefix(6)).sock"
+        let path = testTemp.path + "/dm-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: path)
         let d = record(.done)
         server.onGetDelegation = { id in

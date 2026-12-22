@@ -51,7 +51,7 @@ struct GuardedTypeTests {
     @Test("holds while a picker is open; types and presses Enter at a bare prompt")
     func holdsOnMenus() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gt-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("gt-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -81,7 +81,7 @@ struct GuardedTypeTests {
     @Test("picker keys and chat keys go only to the window they're for")
     func keysFollowIdentity() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gk-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("gk-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -131,7 +131,7 @@ struct GuardedTypeTests {
     @Test("a digit that went in and an Enter tmux refused: the answer fails")
     func refusedEnterFails() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ge-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("ge-\(UUID().uuidString.prefix(8))")
         let shim = dir.appendingPathComponent("shim")
         try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -165,7 +165,7 @@ struct GuardedTypeTests {
     @Test("a lone single-select: 2.1 gets the digit alone; an older picker its Enter; one still waiting fails")
     func digitThenConfirm() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gc-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("gc-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -216,7 +216,7 @@ struct GuardedTypeTests {
     @Test("a picker that shows up after its digit was skipped gets no Enter: the answer fails, nothing chosen")
     func latePicker() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gl-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("gl-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -254,7 +254,7 @@ struct GuardedTypeTests {
     @Test("a lone single-select: a wrapped label still gets its Enter; an unseen one fails")
     func confirmWrappedOrUnseen() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gw-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("gw-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -298,7 +298,7 @@ struct GuardedTypeTests {
     @Test("a picker that replaced ours within the beat gets no Enter, whatever its title holds")
     func confirmReplacementPicker() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gr-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("gr-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -326,7 +326,7 @@ struct GuardedTypeTests {
     @Test("a label wrapping before a version number is confirmed; the next option is not its label")
     func confirmWrappedVersionNumber() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gr-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("gr-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -388,6 +388,43 @@ struct GuardedTypeTests {
         #expect(!AgentPhrases.menuOpen("● Done. Steps:\n  1. Install\n  2. Run\n\n❯ \n"))
     }
 
+    /// Screens with a live input box or a dialog, and whether a menu is up.
+    static let menuScreens: [(String, String, Bool)] = {
+        let rule = String(repeating: "─", count: 50)
+        let box = "\n\n\(rule)\n❯\u{00a0}\n\(rule)\n  ? for shortcuts\n"
+        let named = "\n\(rule) my-session ──\n❯\u{00a0}\n\(rule)\n"
+        return [
+            ("claude", "❯ 1. fix the parser\n● Done." + box, false),
+            ("claude", "● Press Esc to cancel, or ↑/↓ to move." + box, false),
+            ("claude", "❯ 1. fix the parser\n● Done." + named, false),
+            ("claude", claudePermission, true),
+            ("claude", "❯ hello\n\(rule)\n" + claudePermission, true),
+            ("claude", " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel", true),
+            ("codex", "• It says Enter to confirm.\n\n› Ask Codex to do anything\n\n  gpt-5 · 90% left", false),
+            ("codex", "› run it\n\n  Would you like to run it?\n› 1. Yes\n  2. No\n  Press enter to confirm or esc to cancel", true),
+            ("claude", "● Done.\n\(rule)\n❯ 1. fix the parser\n\(rule)\n  ? for shortcuts", false),
+            ("claude", "\(rule)\n❯ 1. Yes\n  2. No\n\(rule)", true),
+            // Drawn at the top of a tall window, blank below.
+            ("claude", claudePermission + String(repeating: "\n", count: 70), true),
+            ("claude", "● Done." + box + String(repeating: "\n", count: 70), false),
+            ("kimi", kimiApproval, true),
+            // Its dialogs may sit above a box that stays: held, to be safe.
+            ("grok", "● Esc to cancel" + box, true),
+        ]
+    }()
+
+    @Test("What the conversation says above a live input box is no menu; the guest's check agrees with the host's")
+    func conversationIsNoMenu() {
+        for (agent, screen, open) in Self.menuScreens {
+            #expect(AgentPhrases.menuOpen(screen, agent: agent) == open, "host \(agent): \(screen)")
+            // The guest's own pipeline, tmux standing in for the capture.
+            let b64 = Data(screen.utf8).base64EncodedString()
+            let cmd = "tmux() { echo \(b64) | base64 -d; }; _bt=@1; _ba=\(agent); \(PaneTypeGuard.menuFunction)_bm && echo OPEN || echo CLEAR"
+            let out = Self.sh(cmd, env: ["LC_ALL": "en_US.UTF-8"])
+            #expect(out.contains("OPEN") == open, "guest \(agent): \(screen) → \(out)")
+        }
+    }
+
     @Test("Every agent-bound type command (the composer's too) holds on a menu, in the same guest command")
     func composerCommandIsMenuGuarded() {
         let t = PaneTarget.chat(window: 2, windowID: "@4", display: "QH1", worktree: nil)
@@ -403,7 +440,7 @@ struct GuardedTypeTests {
     @Test("Live tmux: a composer send into Kimi's picker or Claude's permission dialog types nothing")
     func composerRefusesPickers() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gp-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("gp-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -479,7 +516,7 @@ struct GuardedTypeTests {
     @Test("Live tmux: a paste Hermes never saw end gets its end mark again, then its Enter submits it")
     func hermesStuckPaste() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hp-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("hp-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         // Named for the agent (its path is what the guard sees: python
@@ -544,7 +581,7 @@ struct GuardedTypeTests {
     @Test("Live tmux: CRLF text is one message; 20 KB and 200 KB arrive byte for byte")
     func pasteWhole() async throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pw-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("pw-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent
@@ -594,7 +631,7 @@ struct GuardedTypeTests {
     @Test("Live tmux: a type command that fails (no such server) is a failure, not a success")
     func failingTypeIsNotSuccess() async throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pf-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("pf-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bin = (tmux as NSString).deletingLastPathComponent

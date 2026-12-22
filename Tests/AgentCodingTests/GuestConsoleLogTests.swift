@@ -27,7 +27,7 @@ struct GuestConsoleLogTests {
 
     @Test("virtiofs tag markers are rewritten per boot")
     func tagMarkers() throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("vtags-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

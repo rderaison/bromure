@@ -7,8 +7,6 @@ import (
 	"os"
 )
 
-var version = "dev"
-
 // The tray is the Windows front end; on macOS and Linux run the daemon
 // directly (`bromure-sidecar serve`) and drive it with `bromure-sidecar ctl`.
 func main() {

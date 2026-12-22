@@ -226,7 +226,7 @@ struct ConfigFileSanitizeTests {
 struct ImportedConfigFileHomeTests {
 
     private func makeStore() throws -> (ProfileStore, URL) {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = testTemp
             .appendingPathComponent("bromure-imported-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return (ProfileStore(rootDir: root), root)
@@ -359,7 +359,7 @@ struct ImportedIdentityOwnershipTests {
 
     @Test("clearing the identity can't resurrect an imported one")
     func clearedIdentityStaysCleared() throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = testTemp
             .appendingPathComponent("bromure-ident-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -420,7 +420,7 @@ struct GlobalIgnoreTests {
 
     @Test("the ignore file lands in the guest home")
     func writtenToGuest() throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = testTemp
             .appendingPathComponent("bromure-ign-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -445,7 +445,7 @@ struct GlobalIgnoreTests {
 
     @Test("an imported file is seeded once, not rewritten over an in-VM edit")
     func seededOnce() throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = testTemp
             .appendingPathComponent("bromure-seed-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

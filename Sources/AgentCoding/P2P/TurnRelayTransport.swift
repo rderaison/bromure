@@ -4,7 +4,7 @@ import Foundation
 
 /// The relay leg of the candidate ladder. When neither peer can offer a
 /// reachable direct candidate (symmetric×symmetric NAT, UDP-blocked corporate
-/// networks), the session relays through coturn (REMOTE_P2P_PLAN.md §"Rung 4 —
+/// networks), the session relays through coturn (docs/plans/remote-p2p.md §"Rung 4 —
 /// TURN relay (fallback)"): the LISTENER allocates a TCP relay (RFC 6062, see
 /// `TurnRelayListener`) and advertises the relayed transport address as a
 /// `relay` candidate; the dialer then makes an ordinary TCP connection to it

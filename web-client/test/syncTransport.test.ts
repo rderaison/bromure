@@ -32,7 +32,7 @@ it('requests compressed replies and rejects incomplete transfers', async () => {
   expect(request).toContain('X-Bromure-Gzip: 1');
   expect(r.json.text).toHaveLength(4096);
   truncate = true;
-  await expect(controlRequest(conn,'GET','/state')).rejects.toThrow(/Truncated/);
+  await expect(controlRequest(conn,'GET','/state')).rejects.toThrow(/connection lost/);
 });
 
 it('reads a fragmented compressed snapshot, a v1 delta and a v2 patch on one subscription', async () => {
@@ -63,11 +63,11 @@ it('reads a fragmented compressed snapshot, a v1 delta and a v2 patch on one sub
     const done = new Promise<void>(resolve=>host.onState(()=>{
       if (host.state?.generation===3) resolve();
     }));
-    for (const byte of frame({generation:1,vms:[]},1)) stream.onData(Uint8Array.of(byte));
+    for (const byte of frame({generation:1,workspaces:[],vms:[]},1)) stream.onData(Uint8Array.of(byte));
     stream.onData(concat(frame({set:{generation:2,vms:[{cpu:7}]},unset:[]},2),
                          frame({generation:3,v:2,ops:[[['vms',0,'cpu'],9]]},3)));
     await done;
-    expect(host.state).toEqual({generation:3,vms:[{cpu:9}]});
+    expect(host.state).toEqual({generation:3,workspaces:[],vms:[{cpu:9}]});
   } finally {
     host.stop();
     await running;
@@ -83,7 +83,7 @@ it('drops an invalid patch, polls immediately and rebuilds from the next whole s
     streams.push(ch);
     return ch;
   };
-  host.request = async () => { polls++; return {generation:3,vms:[]}; };
+  host.request = async () => { polls++; return {generation:3,workspaces:[],vms:[]}; };
   function send(obj: object, delta = false) {
     const body = utf8(JSON.stringify(obj));
     const header = new Uint8Array(5);
@@ -96,13 +96,13 @@ it('drops an invalid patch, polls immediately and rebuilds from the next whole s
   const running = host.runPushStream(0);
   try {
     await vi.waitFor(() => expect(streams[0]?.onData).toBeTypeOf('function'));
-    send({generation:1, vms:[{id:'a'}]});
+    send({generation:1, workspaces:[], vms:[{id:'a'}]});
     await vi.waitFor(() => expect(host.pushActive).toBe(true));
     send({generation:2, v:2, ops:[[['vms',0,'id'],'b'],[['vms',9,'id'],'c']]},true);
     await vi.waitFor(() => expect(polls).toBe(1));
     expect(host.pushActive).toBe(false);
     await vi.waitFor(() => expect(streams[1]?.onData).toBeTypeOf('function'), {timeout:2500});
-    send({generation:4,vms:[{id:'z'}]});
+    send({generation:4,workspaces:[],vms:[{id:'z'}]});
     await vi.waitFor(() => expect(updates).toEqual([1,3,4]));
     expect(host.state.vms).toEqual([{id:'z'}]);
   } finally {

@@ -236,6 +236,9 @@ final class DecisionInboxModel {
     var openID: String?
     /// The row the keyboard is on.
     var focusID: String?
+    /// Replies being written, by decision: they outlive the reader (Esc, the
+    /// next message, an agent that went on by itself).
+    var drafts: [String: String] = [:]
 
     private(set) var needsYou: [Decision] = []
     private(set) var inProgress: [Decision] = []
@@ -619,7 +622,9 @@ final class DecisionInboxModel {
             if let screen = await host.inboxScreen(s) {
                 switch TerminalScan.classify(screen, agent: s.tool.rawValue) {
                 case .prompt(let p)? where p.kind != .notice: detail.prompt = p
-                case .failure(let f)?: detail.failure = f
+                case .failure(let f)?
+                    where f.stands(in: items, busy: TerminalScan.showsBusy(screen), settled: true):
+                    detail.failure = f
                 default: break
                 }
             } else if let was = details[id], was.signature == d.readKey, was.questions.isEmpty {

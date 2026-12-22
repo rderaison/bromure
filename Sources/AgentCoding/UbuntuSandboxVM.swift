@@ -1009,6 +1009,17 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
         return String(decoding: d, as: UTF8.self)
     }
 
+    /// Read and remove a file the guest replaces in place (a tab's status).
+    /// Moved aside first: a report renamed over it between the read and the
+    /// removal was deleted unread, and a "done" lost that way left its tab
+    /// working for good.
+    nonisolated static func take(_ url: URL) -> String? {
+        let aside = url.deletingLastPathComponent().appendingPathComponent(".taken-" + UUID().uuidString)
+        guard rename(url.path, aside.path) == 0 else { return nil }
+        defer { unlink(aside.path) }
+        return boundedText(aside)
+    }
+
     /// An agent hook's append-only tool-call log, read a window at a time
     /// (AgentToolLog, shared with the Linux daemon).
     typealias ToolLog = AgentToolLog
@@ -1397,7 +1408,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                 }
                 // agent-tool-<win>.jsonl — append-only, one line per tool
                 // call, written by the agents' PreToolUse hooks before the
-                // tool runs (NETWORK_LINEAGE.md). Read new complete lines;
+                // tool runs (docs/network-lineage.md). Read new complete lines;
                 // truncate once fully consumed and large, so it can't grow
                 // without bound (the hook appends with O_APPEND).
                 for entry in entries where entry.lastPathComponent.hasPrefix("agent-tool-")
@@ -1611,9 +1622,9 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                     // A hand-in comes in a file of its own
                     // (agent-status-<win>-handin-<nonce>.txt): same report.
                     if name.hasPrefix("agent-status-"), name.hasSuffix(".txt") {
-                        let raw = VM.boundedText(entry)?
+                        guard !isCancelled else { return found() }
+                        let raw = VM.take(entry)?
                             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        guard consume(entry) else { return found() }
                         if let idx = AgentStatus.reportWindow(fileName: name), !raw.isEmpty { oneShot { $0.onAgentStatus?(idx, raw) } }
                         continue
                     }

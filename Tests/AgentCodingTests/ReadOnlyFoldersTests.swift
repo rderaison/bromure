@@ -105,7 +105,7 @@ struct ReadOnlyFoldersTests {
     @Test("an entry naming the folder through a symlink still marks it read-only")
     func symlinkSpelling() throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("ro-link-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("ro-link-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: dir) }
         let real = dir.appendingPathComponent("real")
         try fm.createDirectory(at: real, withIntermediateDirectories: true)
@@ -123,7 +123,7 @@ struct ReadOnlyFoldersTests {
     @Test("the finding: on a case-sensitive volume, Repo and repo each keep their own mode")
     func caseDistinctFolders() throws {
         let fm = FileManager.default
-        let tmp = fm.temporaryDirectory.appendingPathComponent("ro-case-\(UUID().uuidString)")
+        let tmp = testTemp.appendingPathComponent("ro-case-\(UUID().uuidString)")
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmp) }
         // A small case-sensitive APFS volume of our own.
@@ -171,7 +171,7 @@ struct ReadOnlyFoldersTests {
     @Test("on a case-insensitive volume an entry in another case is still the same folder")
     func caseInsensitiveSameFolder() throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("ro-ci-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("ro-ci-\(UUID().uuidString)")
         let real = dir.appendingPathComponent("Docs")
         try fm.createDirectory(at: real, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
@@ -205,7 +205,7 @@ struct ReadOnlyFoldersTests {
         let vm = try Self.src("Sources/AgentCoding/UbuntuSandboxVM.swift")
         #expect(vm.contains("directory: VZSharedDirectory(url: share.url, readOnly: share.readOnly)"))
         #expect(!vm.contains("VZSharedDirectory(url: share.url, readOnly: false)"))
-        let ac = try Self.src("Sources/AgentCoding/BromureAC.swift")
+        let ac = try AppSource.text()
         #expect(!ac.contains("original.folderPaths != profile.folderPaths"))
         #expect(!ac.contains("existing.folderPaths != incoming.folderPaths"))
         #expect(!ac.contains("old.folderPaths != new.folderPaths"))

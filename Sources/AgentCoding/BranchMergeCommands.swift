@@ -89,6 +89,37 @@ enum BranchMergeCommands {
             + "else git -C \"$t\" merge --abort >/dev/null 2>&1; git -C \"$t\" reset -q --merge >/dev/null 2>&1; echo conflict; fi"
     }
 
+    /// Prints `branch`'s commit: what a merge starts from (`landedCheck`).
+    static func tipCommand(root: String, branch: String) -> String {
+        guard isSafeBranchName(branch) else { return "true" }
+        return "git -C \(q(root)) rev-parse -q --verify \(q("refs/heads/" + branch)) 2>/dev/null; true"
+    }
+
+    /// What `sourceDir` holds uncommitted; prints nothing when it's clean
+    /// or gone. A status that can't be read counts as a change.
+    static func uncommitted(_ sourceDir: String) -> String {
+        let d = q(sourceDir)
+        return "if [ -d \(d) ]; then ( \(RepoGitPrograms.off(d)){ git -C \(d) status --porcelain --ignore-submodules=dirty 2>/dev/null"
+            + "\(RepoGitPrograms.statusFailed); \(RepoGitPrograms.dirtySubmodules(d)) } ); fi"
+    }
+
+    /// Prints `merged` once a merge the agent finishes has landed: the
+    /// target holds the branch (merged), or all it changed (squashed). A
+    /// branch with no commit of its own is in its target from the start:
+    /// while its checkout holds uncommitted work and its tip is still
+    /// `startTip` (where the merge began; nil: unknown), nothing landed —
+    /// reading it as merged closed the agent, and removed that work.
+    static func landedCheck(root: String, branch: String, into: String, squash: Bool,
+                            sourceDir: String, startTip: String?) -> String {
+        guard isSafeBranchName(branch), isSafeBranchName(into) else { return "true" }
+        let r = q(root), b = q(branch), t = q(into)
+        let isIn = squash
+            ? "_bl=$(git -C \(r) diff \(RepoGitPrograms.diffFlags) \(t) \(b) -- 2>/dev/null) && [ -z \"$_bl\" ]"
+            : "git -C \(r) merge-base --is-ancestor \(b) \(t) 2>/dev/null"
+        let moved = startTip.map { "[ \"$(\(tipCommand(root: root, branch: branch)))\" != \(q($0)) ] || " } ?? ""
+        return "if \(isIn) && { \(moved)[ -z \"$(\(uncommitted(sourceDir)))\" ]; }; then echo merged; fi; true"
+    }
+
     enum Why { case dirty, elsewhere, conflict }
 
     static func why(_ scriptOutput: String) -> Why {

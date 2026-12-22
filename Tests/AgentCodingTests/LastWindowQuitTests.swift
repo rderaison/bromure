@@ -39,9 +39,7 @@ struct LastWindowQuitTests {
             .appendingPathComponent("Sources/AgentCoding/LocalMachine.swift"), encoding: .utf8)
         #expect(src.contains("case .starting, .running: return true"))
         #expect(src.contains("case .off, .external, .unavailable: return false"))
-        let app = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/AgentCoding/BromureAC.swift"), encoding: .utf8)
+        let app = try AppSource.text()
         #expect(app.contains("thisMacServing: LocalMachineHost.shared.servesFromThisApp)"))
     }
 }

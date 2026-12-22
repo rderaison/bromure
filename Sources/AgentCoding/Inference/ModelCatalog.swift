@@ -216,7 +216,7 @@ extension ModelCatalog {
     ])
 
     /// Coarse size tier from the memory requirement — drives the picker's
-    /// S / M / L / XL grouping (vLLM.md §5.3).
+    /// S / M / L / XL grouping (docs/local-models.md §5.3).
     public static func tier(forMinMemGB gb: Int) -> String {
         switch gb {
         case ...16: return "S"
