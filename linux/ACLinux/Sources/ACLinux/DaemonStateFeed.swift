@@ -107,12 +107,15 @@ final class StateFeed: @unchecked Sendable {
     }
 
     /// Waits up to `timeout` for a change past `seq`; the change it's at now.
-    // @port ACAutomationServer.waitForFeed(after: Int, timeout: TimeInterval) h=204e4af8fe64765e @61818379
+    // @port ACAutomationServer.waitForFeed(after: Int, timeout: TimeInterval) h=8c1f69c77ec5f560 @7bba07fcc
     func wait(after seq: Int, timeout: Duration) async -> Int {
         let deadline = ContinuousClock.now + timeout
         while true {
-            let now = state.withLockedValue { $0.seq }
-            if now > seq || ContinuousClock.now >= deadline || Task.isCancelled { return now }
+            // A change with no build held (the last subscriber's went with
+            // it) is no change to send yet: returning at once, a subscriber
+            // coming back spun until the next build (macOS 2b826d701).
+            let (now, held) = state.withLockedValue { ($0.seq, $0.snapshot != nil) }
+            if (now > seq && held) || ContinuousClock.now >= deadline || Task.isCancelled { return now }
             try? await Task.sleep(for: .milliseconds(25))
         }
     }

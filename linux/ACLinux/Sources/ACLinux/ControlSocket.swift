@@ -119,9 +119,8 @@ public final class ControlServer: Sendable {
         return Data(head.utf8) + body
     }
 
-    /// Reason phrases. Differs from macOS on purpose for 409, which macOS
-    /// sends as "OK" (it has no case for it).
-    // @port ACAutomationServer.httpStatusText(_: Int) h=dfa6bceb315533bf @70394ddf0
+    /// Reason phrases, macOS's.
+    // @port ACAutomationServer.httpStatusText(_: Int) h=350362f9a5a6aa3e @7bba07fcc
     static func httpStatusText(_ status: Int) -> String {
         switch status {
         case 200: return "OK"
@@ -132,6 +131,7 @@ public final class ControlServer: Sendable {
         case 404: return "Not Found"
         case 405: return "Method Not Allowed"
         case 409: return "Conflict"
+        case 413: return "Content Too Large"
         case 500: return "Internal Server Error"
         case 502: return "Bad Gateway"
         case 503: return "Service Unavailable"
@@ -332,7 +332,7 @@ final class ControlConnection: ChannelInboundHandler, @unchecked Sendable {
     }
 
     // @port-skip linux-only: NIO request framing
-    // @port ACAutomationServer.handleRequest(fd: Int32) h=a07bde442d3d9d73 @93499dd1c
+    // @port ACAutomationServer.handleRequest(fd: Int32) h=46aa23243766d80c @7bba07fcc
     private func process(_ context: ChannelHandlerContext) {
         guard authorized == true, !started else { return }
         // The SSH front door's mark on a test-login connection: the line
@@ -354,16 +354,20 @@ final class ControlConnection: ChannelInboundHandler, @unchecked Sendable {
         }
         let headLen = end.upperBound - buf.readerIndex
         let head = buf.getString(at: buf.readerIndex, length: headLen) ?? ""
-        var length = 0
         var headers: [String: String] = [:]
         for line in head.split(separator: "\r\n").dropFirst() {
             let parts = line.split(separator: ":", maxSplits: 1)
             guard parts.count == 2 else { continue }
             let name = parts[0].lowercased(), value = parts[1].trimmingCharacters(in: .whitespaces)
             headers[name] = value
-            if name == "content-length" { length = Int(value) ?? 0 }
         }
-        guard length <= Self.maxBody else { reply(context, .error(400, "Bad request")); return }
+        // A request whose body can't be framed must not run without it
+        // (macOS 2b826d701): a `suspend` cut short would shut the VM down.
+        guard headers["transfer-encoding"] == nil,
+              let length = Int(headers["content-length"] ?? "0"), length >= 0 else {
+            reply(context, .error(400, "A request's body needs a valid Content-Length")); return
+        }
+        guard length <= Self.maxBody else { reply(context, .error(413, "Request body over \(Self.maxBody) bytes")); return }
         guard buf.readableBytes >= headLen + length else {
             if inputClosed { context.close(promise: nil) }
             return
@@ -373,9 +377,10 @@ final class ControlConnection: ChannelInboundHandler, @unchecked Sendable {
         let line = head.split(separator: "\r\n").first?.split(separator: " ") ?? []
         guard line.count >= 2 else { reply(context, .error(400, "Bad request")); return }
         let bodyBytes = buf.getBytes(at: buf.readerIndex + headLen, length: length) ?? []
-        let body = (try? JSONDecoder().decode(JSONValue.self, from: Data(bodyBytes))) ?? .object([:])
-        let req = ControlRequest(method: String(line[0]), path: String(line[1]),
-                                 body: { if case .object = body { return body }; return .object([:]) }(),
+        guard let body = Self.requestBody(bodyBytes, contentLength: length) else {
+            reply(context, .error(400, "The request body is incomplete or isn't a JSON object")); return
+        }
+        let req = ControlRequest(method: String(line[0]), path: String(line[1]), body: body,
                                  headers: headers, testLoginUser: testLoginUser)
         let handler = self.handler
         let promise = context.eventLoop.makePromise(of: ControlResponse.self)
@@ -389,6 +394,17 @@ final class ControlConnection: ChannelInboundHandler, @unchecked Sendable {
                 handler.reply(context, r)
             }
         }
+    }
+
+    /// The JSON object a request carries, empty when it has no body; nil when
+    /// the body is short of its declared length or isn't one.
+    // @port ACAutomationServer.static requestBody(_: ArraySlice<UInt8>, contentLength: Int) h=42a4e0e488ce275f @7bba07fcc
+    static func requestBody(_ bytes: [UInt8], contentLength: Int) -> JSONValue? {
+        guard contentLength > 0 else { return .object([:]) }
+        guard bytes.count >= contentLength,
+              let v = try? JSONDecoder().decode(JSONValue.self, from: Data(bytes.prefix(contentLength))),
+              case .object = v else { return nil }
+        return v
     }
 
     /// The octet-stream header, then the connection is `body`'s: bytes the
