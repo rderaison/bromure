@@ -52,14 +52,20 @@ final class BrowserDownloadsModel {
         bridge.onTransferProgress = { [weak self] filename, received, total in
             self?.handleProgress(filename: filename, received: received, total: total)
         }
-        bridge.onFileReceived = { [weak self] filename, data in
-            self?.handleReceived(filename: filename, data: data)
+        bridge.onFileSaved = { [weak self] filename, url in
+            self?.handleReceived(filename: filename, at: url)
+        }
+        bridge.onTransferFailed = { [weak self] filename in
+            self?.dropInFlight(filename)
         }
     }
 
     func detach() {
         bridge?.onTransferProgress = nil
-        bridge?.onFileReceived = nil
+        bridge?.onFileSaved = nil
+        bridge?.onTransferFailed = nil
+        // What was still arriving won't finish.
+        items.removeAll { $0.progress != nil }
         bridge = nil
     }
 
@@ -84,22 +90,26 @@ final class BrowserDownloadsModel {
         }
     }
 
-    private func handleReceived(filename: String, data: Data) {
+    private func dropInFlight(_ filename: String) {
+        items.removeAll { $0.filename == filename && $0.progress != nil }
+    }
+
+    private func handleReceived(filename: String, at url: URL) {
         let dest = uniqueURL(for: filename, in: downloadsDir)
         do {
-            try data.write(to: dest)
+            try FileManager.default.moveItem(at: url, to: dest)
         } catch {
             print("[browser] download save failed for \(filename): \(error)")
-            // Drop the in-flight placeholder so a failed transfer doesn't linger.
-            items.removeAll { $0.filename == filename && $0.progress != nil && $0.localURL == nil }
+            dropInFlight(filename)
             return
         }
+        let size = (try? dest.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
         if let inFlight = items.first(where: { $0.filename == filename && $0.progress != nil && $0.localURL == nil }) {
             inFlight.progress = nil
-            inFlight.size = data.count
+            inFlight.size = size
             inFlight.localURL = dest
         } else {
-            items.insert(BrowserDownload(filename: dest.lastPathComponent, size: data.count, progress: nil), at: 0)
+            items.insert(BrowserDownload(filename: dest.lastPathComponent, size: size, progress: nil), at: 0)
             items.first?.localURL = dest
         }
         popoverShown = true   // Safari-style: reveal where it landed.

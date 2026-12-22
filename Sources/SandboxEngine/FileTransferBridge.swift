@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 import Virtualization
 
@@ -24,6 +25,18 @@ public final class FileTransferBridge: NSObject, @unchecked Sendable {
 
     /// The live bridge of each VM, for `whenSent`.
     private static let live = NSMapTable<VZVirtioSocketDevice, FileTransferBridge>.weakToWeakObjects()
+
+    /// Marks a file from the guest as downloaded, as any browser does, so
+    /// Gatekeeper checks it when it's opened. Moving it keeps the mark.
+    static func quarantine(_ url: URL) {
+        var url = url
+        var values = URLResourceValues()
+        values.quarantineProperties = [
+            kLSQuarantineAgentNameKey as String: "Bromure",
+            kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String,
+        ]
+        try? url.setResourceValues(values)
+    }
 
     /// Called when a file is received from the guest, with its name and data.
     public var onFileReceived: ((String, Data) -> Void)?
@@ -153,6 +166,7 @@ public final class FileTransferBridge: NSObject, @unchecked Sendable {
             case .failed(let name):
                 onTransferFailed?(name)
             case .file(let name, let url):
+                Self.quarantine(url)
                 if let onFileSaved {
                     onFileSaved(name, url)
                 } else if let onFileReceived {

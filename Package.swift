@@ -177,11 +177,6 @@ let package = Package(
                 .linkedFramework("AuthenticationServices"),
             ]
         ),
-        .target(
-            name: "HostServices",
-            dependencies: ["SandboxEngine"],
-            path: "Sources/HostServices"
-        ),
         .testTarget(
             name: "BromureTests",
             dependencies: ["SandboxEngine", "BrowserBridges"],

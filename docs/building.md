@@ -80,7 +80,7 @@ Look for a line like:
 
 ## Entitlements File
 
-The entitlements are defined in `Sources/CLI/SafariSandbox.entitlements`. For reference, it requests:
+The entitlements are defined in `Sources/Browser/SafariSandbox.entitlements`. For reference, it requests:
 
 | Entitlement | Purpose |
 |---|---|
@@ -102,7 +102,7 @@ You should not need to edit this file unless you are changing the bundle ID or t
 ```
 bromure/
   bromure.provisionprofile          # downloaded from Apple Developer portal
-  Sources/CLI/
+  Sources/Browser/
     SafariSandbox.entitlements       # entitlements plist (checked in)
     Info.plist                       # app bundle metadata (checked in)
   build.sh                           # local development build

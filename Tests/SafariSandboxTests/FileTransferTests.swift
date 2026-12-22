@@ -46,6 +46,17 @@ struct FileTransferTests {
         #expect(try VirusTotalClient.sha256(ofFileAt: url) == VirusTotalClient.sha256(ofFileAt: source))
     }
 
+    @Test("A file from the guest is marked downloaded, and stays so once moved")
+    func quarantined() throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let arrived = dir.appendingPathComponent("tool.command"), saved = dir.appendingPathComponent("saved.command")
+        try Data("echo hi".utf8).write(to: arrived)
+        FileTransferBridge.quarantine(arrived)
+        try FileManager.default.moveItem(at: arrived, to: saved)
+        #expect(getxattr(saved.path, "com.apple.quarantine", nil, 0, 0, 0) > 0)
+    }
+
     @Test("A send to a guest that stopped reading ends with the connection")
     func blockedSend() async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

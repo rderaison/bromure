@@ -130,7 +130,7 @@ that pattern** and gives a per-VM, loopback-only endpoint. Recommended.
 ## 3. Component plan (host)
 
 ### 3.1 `InferenceService` (new Swift module)
-Lives alongside `HostServices`, or in the AC target where the agent lives.
+Lives in the AC target, where the agent lives.
 
 - **Process supervisor** — spawn/supervise the `vllm-mlx` server subprocess.
   - Lazy-start on first request; readiness via `/v1/models` (or `/health`).
