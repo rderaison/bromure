@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io/fs"
 	"net"
 	"os"
@@ -98,14 +97,6 @@ func Fingerprint(k ssh.PublicKey) string {
 
 // MARK: known_hosts
 
-// HostToken is a known_hosts host token: host (port 22) or [host]:port.
-func HostToken(address string, port int) string {
-	if port == 22 {
-		return address
-	}
-	return fmt.Sprintf("[%s]:%d", address, port)
-}
-
 // PeerToken is the pin alias of an account device reached over P2P (its
 // endpoint changes every session; its identity doesn't).
 func PeerToken(deviceID string) string { return "bromure-peer-" + deviceID }
@@ -167,9 +158,6 @@ func (k KnownHosts) Pinned(token string) ssh.PublicKey {
 	return pk
 }
 
-// HasPin reports whether token is pinned.
-func (k KnownHosts) HasPin(token string) bool { return k.PinnedLine(token) != "" }
-
 // Pin replaces any prior entry for token with key.
 func (k KnownHosts) Pin(token string, key ssh.PublicKey) error {
 	khMu.Lock()
@@ -223,7 +211,7 @@ var (
 // Options for ClientWith.
 type Options struct {
 	User string
-	// Token is the known_hosts token (HostToken / PeerToken).
+	// Token is the known_hosts token (PeerToken).
 	Token string
 	// Strict: the host key MUST match an existing pin; otherwise
 	// accept-new (pin on first contact, refuse a changed key).

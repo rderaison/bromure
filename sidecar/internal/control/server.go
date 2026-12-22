@@ -146,10 +146,6 @@ func (s *Server) Close() error {
 	return nil
 }
 
-// ServeConn answers one request on an existing connection (the SSH
-// `control` bridge can hand one straight in).
-func (s *Server) ServeConn(c net.Conn) { s.handle(c) }
-
 func (s *Server) handle(c net.Conn) {
 	_ = c.SetReadDeadline(time.Now().Add(60 * time.Second))
 	rd := bufio.NewReaderSize(c, 64<<10)

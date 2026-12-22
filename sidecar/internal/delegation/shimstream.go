@@ -213,13 +213,6 @@ func (s *shimStream) watchdog(now time.Time) (orphans []shimCall, late *shimCall
 	return
 }
 
-// inFlight is what's in flight (tests).
-func (s *shimStream) inFlight() []shimCall {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]shimCall(nil), s.pending.calls...)
-}
-
 func closeWrite(c net.Conn) {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()

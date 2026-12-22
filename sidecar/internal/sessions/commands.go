@@ -11,6 +11,7 @@ import (
 	"github.com/rderaison/bromure/sidecar/internal/logx"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 	"github.com/rderaison/bromure/sidecar/internal/settings"
+	"github.com/rderaison/bromure/sidecar/internal/transcripts"
 	"github.com/rderaison/bromure/sidecar/internal/vpath"
 	"github.com/rderaison/bromure/sidecar/internal/worktrees"
 )
@@ -512,7 +513,7 @@ func PickTranscript(hook, agentID, cwd, home string, exact bool) string {
 			return hook
 		}
 	}
-	dir := filepath.Join(projects, ClaudeProjectDir(cwd))
+	dir := filepath.Join(projects, transcripts.ClaudeDir(cwd))
 	if IsClaudeSessionID(agentID) {
 		c := filepath.Join(dir, agentID+".jsonl")
 		if _, err := os.Stat(c); err == nil && (!exact || insideJSONL(c, projects)) {
@@ -561,23 +562,6 @@ func min64(a, b int64) int64 {
 		return a
 	}
 	return b
-}
-
-// ClaudeProjectDir is how Claude Code names a folder's project directory:
-// every character outside [a-zA-Z0-9] becomes '-' (per UTF-16 unit, as its
-// JavaScript does) — C:\Users\me\src\x → C--Users-me-src-x.
-func ClaudeProjectDir(real string) string {
-	var b strings.Builder
-	for _, r := range real {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else if r > 0xffff {
-			b.WriteString("--")
-		} else {
-			b.WriteByte('-')
-		}
-	}
-	return b.String()
 }
 
 // newest is the most recently modified file with ext in dir.

@@ -3,7 +3,6 @@ package shims
 import (
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -1202,5 +1201,3 @@ func decodeRune(s string) (rune, int) {
 	}
 	return r, n
 }
-
-var _ = fmt.Sprintf

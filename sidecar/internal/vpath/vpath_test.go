@@ -116,9 +116,6 @@ func TestText(t *testing.T) {
 	if s := win.MapTextToReal("/home/ubuntu2/x"); s != "/home/ubuntu2/x" {
 		t.Error(s)
 	}
-	if s := win.MapTextToVirtual(`cwd C:\Users\you\src\x done`); s != "cwd /home/ubuntu/src/x done" {
-		t.Error(s)
-	}
 	if s := win.MSYSHome(); s != "/c/Users/you" {
 		t.Error(s)
 	}

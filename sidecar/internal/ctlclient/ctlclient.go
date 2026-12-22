@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/rderaison/bromure/sidecar/internal/paths"
@@ -88,6 +87,3 @@ func truncate(b []byte) string {
 	}
 	return string(b)
 }
-
-// Itoa is a tiny helper for building paths.
-func Itoa(n int) string { return strconv.Itoa(n) }
