@@ -765,6 +765,7 @@ public actor Daemon {
             return await answerPrompt(String(p.dropFirst("/prompts/".count).dropLast("/answer".count)), req.body)
         case ("POST", "/sysops/workspace"):
             return await Self.sysopsRequest(req.body, daemon: self)
+        case ("POST", "/agent-update"): return await Self.agentUpdateRequest(req.body)
         case ("GET", "/state/subscribe"):
             let delta = req.headers["x-bromure-state-delta"] == "1"
             return stateSubscribe(delta: delta, compact: delta && req.headers["x-bromure-sync"] == "2")

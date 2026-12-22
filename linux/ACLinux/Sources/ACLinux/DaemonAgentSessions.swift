@@ -42,6 +42,9 @@ extension Daemon {
                 host?.listModel.profileRows.first { $0.id == id }?.name
             }
             stores.engine = AgentSessionEngine(store: stores.sessions, delegate: host)
+            // Agent updates: it resumes the restarts still owed from before
+            // a daemon restart (macOS: the app delegate's lazy agentUpdater).
+            host.agentUpdater = AgentUpdater(app: host)
             // Claude Code's /ship watches. Reported ones from before a
             // restart are old by now (stale) or heard from again at their
             // next wake-up.
