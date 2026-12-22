@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
+import SandboxEngine
 import AppKit
 #endif
 
@@ -727,6 +728,7 @@ final class FileExplorerModel {
                 // Off the main actor, under the first free name the copy itself claims.
                 let dst = try await OffMainCopy.copyToFreeName(local, in: downloads)
 #if os(macOS)
+                FileTransferBridge.quarantine(dst)
                 NSWorkspace.shared.activateFileViewerSelecting([dst])
 #endif
             } catch {

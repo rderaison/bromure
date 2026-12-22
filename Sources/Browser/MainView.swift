@@ -695,11 +695,15 @@ struct BrandHeader: View {
     var height: CGFloat = 150
     var markWidth: CGFloat = 54
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.controlActiveState) private var active
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             Brand.backdrop(scheme)
-            TimelineView(.animation) { context in
+            // Still behind another app's windows: the launch window can stay
+            // open all day, and drawing took 5% of a core.
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: active == .inactive || reduceMotion)) { context in
                 Canvas { ctx, size in
                     let t = context.date.timeIntervalSinceReferenceDate
                     let center = CGPoint(x: size.width / 2, y: size.height / 2)

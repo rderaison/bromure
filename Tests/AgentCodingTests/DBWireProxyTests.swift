@@ -54,6 +54,14 @@ struct SQLClassifierTests {
         #expect(kind("SELECT 1 # DROP TABLE t", .mysql) == .read)
     }
 
+    @Test("MySQL: under ANSI_QUOTES a name in double quotes takes no backslash, so what follows it counts")
+    func ansiQuotes() {
+        let v = SQLClassifier.classify(#"SELECT "\", 'it\'s'; DROP TABLE t; -- ""#, dialect: .mysql)
+        #expect(v.kind == .destructive)
+        // The same text is judged by its worse reading only: an ordinary string stays a read.
+        #expect(SQLClassifier.classify(#"SELECT "a \" b", 'it\'s'"#, dialect: .mysql).kind == .read)
+    }
+
     @Test("A backslash before a quote is read both ways: escape modes are session state")
     func backslashModes() {
         // NO_BACKSLASH_ESCAPES (MySQL) / standard_conforming_strings = off

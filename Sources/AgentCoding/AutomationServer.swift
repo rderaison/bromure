@@ -635,7 +635,7 @@ final class ACAutomationServer {
         let fields = Self.headerFields(headerBlock)
         // Any web page open on this Mac can send requests to the loopback port.
         if !isTrustedLocal, AutomationHTTP.Head(Data(data[0..<start]))?.isAllowed() != true {
-            sendResponse(fd: fd, status: 403, body: ["error": "Not from a web page"])
+            sendResponse(fd: fd, status: 403, body: ["error": "Web pages can't use this API"])
             return
         }
         // A request whose body didn't come whole must not run without it: a

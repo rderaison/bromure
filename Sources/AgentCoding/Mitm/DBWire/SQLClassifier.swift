@@ -42,6 +42,8 @@ public enum SQLClassifier {
         // standard_conforming_strings): a text that ends its strings
         // elsewhere under the other setting is judged both ways, and the
         // worse reading decides.
+        // MySQL's ANSI_QUOTES, too: a name in double quotes takes no
+        // backslash, so `"\"` ends there and what follows is code.
         // MySQL's versioned comments likewise: `/*!99999 … */` is code to one
         // server and a comment to an older one.
         classify(sql, dialect, inBody: false, depth: 0)
@@ -49,10 +51,16 @@ public enum SQLClassifier {
 
     private static func classify(_ sql: String, _ dialect: Dialect, inBody: Bool, depth: Int) -> Verdict {
         var verdict: Verdict?
-        for backslash in sql.contains("\\") ? [true, false] : [dialect == .mysql] {
+        var quoting: [(backslash: Bool, ansi: Bool)] = [(dialect == .mysql, false)]
+        if sql.contains("\\") {
+            // (Without backslashes both kinds of quotes end in the same place.)
+            quoting = [(true, false), (false, false)]
+            if dialect == .mysql, sql.contains("\"") { quoting.append((true, true)) }
+        }
+        for (backslash, ansi) in quoting {
             for versioned in dialect == .mysql && (sql.contains("/*!") || sql.contains("/*M!")) ? [true, false] : [true] {
                 let v = classify(statements: split(sql, dialect: dialect, backslashEscapes: backslash,
-                                                   versionedComments: versioned),
+                                                   versionedComments: versioned, ansiQuotes: ansi),
                                  dialect, inBody: inBody, depth: depth)
                 verdict = verdict.map { merge($0, v) } ?? v
             }
@@ -380,7 +388,7 @@ public enum SQLClassifier {
     /// executable comments (`/*! … */`; `/*+ … */` hints are plain comments)
     /// are code unless `versionedComments` is false.
     static func split(_ sql: String, dialect: Dialect, backslashEscapes: Bool? = nil,
-                      versionedComments: Bool = true) -> [[String]] {
+                      versionedComments: Bool = true, ansiQuotes: Bool = false) -> [[String]] {
         let plainBackslash = backslashEscapes ?? (dialect == .mysql)
         let s = Array(sql.unicodeScalars)
         var out: [[String]] = []
@@ -437,7 +445,7 @@ public enum SQLClassifier {
                 flushWord(); i += 2; continue
             }
             // String literals.
-            if c == "'" || (dialect == .mysql && c == "\"") {
+            if c == "'" || (dialect == .mysql && c == "\"" && !ansiQuotes) {
                 flushWord()
                 let quote = c
                 // Postgres E'…' strings honour backslash escapes; plain
@@ -470,7 +478,7 @@ public enum SQLClassifier {
                 continue
             }
             // Quoted identifiers: never keywords.
-            if (dialect == .postgres && c == "\"") || (dialect == .mysql && c == "`") {
+            if ((dialect == .postgres || ansiQuotes) && c == "\"") || (dialect == .mysql && c == "`") {
                 flushWord()
                 let quote = c
                 var name = ""

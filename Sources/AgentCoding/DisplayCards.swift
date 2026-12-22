@@ -1,6 +1,9 @@
 import CryptoKit
 import SwiftUI
 import WebKit
+#if os(macOS)
+import SandboxEngine
+#endif
 #if canImport(AVKit)
 import AVKit
 #endif
@@ -126,6 +129,9 @@ struct DisplayFileReader {
     /// download's included — that took the name meanwhile; `.exact` replaces
     /// what's there in one rename, never leaving the name empty.
     static func place(_ partial: URL, at dest: Destination) throws -> URL {
+        #if os(macOS)
+        FileTransferBridge.quarantine(partial)
+        #endif
         switch dest {
         case .exact(let url):
             guard rename(partial.path, url.path) == 0 else { throw DownloadError.cantWrite }

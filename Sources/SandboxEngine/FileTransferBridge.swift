@@ -28,7 +28,7 @@ public final class FileTransferBridge: NSObject, @unchecked Sendable {
 
     /// Marks a file from the guest as downloaded, as any browser does, so
     /// Gatekeeper checks it when it's opened. Moving it keeps the mark.
-    nonisolated static func quarantine(_ url: URL) {
+    public nonisolated static func quarantine(_ url: URL) {
         var url = url
         var values = URLResourceValues()
         values.quarantineProperties = [
@@ -38,11 +38,8 @@ public final class FileTransferBridge: NSObject, @unchecked Sendable {
         try? url.setResourceValues(values)
     }
 
-    /// Called when a file is received from the guest, with its name and data.
-    public var onFileReceived: ((String, Data) -> Void)?
-
-    /// Like `onFileReceived`, which it replaces when set, for a receiver that
-    /// wants the file itself: move it away, or it is deleted on return.
+    /// Called with a file received from the guest and its name: move it away,
+    /// or it is deleted on return.
     public var onFileSaved: ((String, URL) -> Void)?
 
     /// Called when a transfer that had progress won't complete.
@@ -167,16 +164,7 @@ public final class FileTransferBridge: NSObject, @unchecked Sendable {
                 onTransferFailed?(name)
             case .file(let name, let url):
                 Self.quarantine(url)
-                if let onFileSaved {
-                    onFileSaved(name, url)
-                } else if let onFileReceived {
-                    // Mapped, so its pages come from the file and not from memory.
-                    if let data = try? Data(contentsOf: url, options: .alwaysMapped) {
-                        onFileReceived(name, data)
-                    } else {
-                        onTransferFailed?(name)
-                    }
-                }
+                onFileSaved?(name, url)
                 try? FileManager.default.removeItem(at: url)
             }
         }

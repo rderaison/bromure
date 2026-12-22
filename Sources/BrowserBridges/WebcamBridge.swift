@@ -333,6 +333,13 @@ final class OverlayRenderer: @unchecked Sendable {
     /// Whether this renderer includes face swap processing.
     var hasFaceSwap: Bool { faceSwapEngine != nil }
 
+    /// A black frame.
+    static func blackYUYV(width: Int, height: Int) -> Data {
+        var data = Data(repeating: 128, count: width * height * 2)
+        for i in stride(from: 0, to: data.count, by: 2) { data[i] = 16 }
+        return data
+    }
+
     /// Render overlays onto a BGRA pixel buffer and return YUYV data.
     func renderOverlayAndConvert(pixelBuffer: CVPixelBuffer) -> Data {
         let width = CVPixelBufferGetWidth(pixelBuffer)
@@ -342,7 +349,7 @@ final class OverlayRenderer: @unchecked Sendable {
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
 
         guard let baseAddr = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-            return bgraToYUYV(pixelBuffer: pixelBuffer, width: width, height: height)
+            return Self.blackYUYV(width: width, height: height)   // never the bare camera
         }
 
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
@@ -357,7 +364,7 @@ final class OverlayRenderer: @unchecked Sendable {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else {
-            return bgraToYUYV(pixelBuffer: pixelBuffer, width: width, height: height)
+            return Self.blackYUYV(width: width, height: height)   // never the bare camera
         }
 
         if isFaceUnavailable {

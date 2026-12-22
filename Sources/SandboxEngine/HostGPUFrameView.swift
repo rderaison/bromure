@@ -534,6 +534,19 @@ public final class HostGPUFrameView: MTKView, MTKViewDelegate {
                                           1 - 0.5 / Float(texture.width), 1 - 0.5 / Float(texture.height))
             encoder.setFragmentBytes(&texelBounds, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            // The guest's width is a multiple of 8, the window's any: the few
+            // columns left over on each side continue the page's edge, not black.
+            let widest = Int((8 * scaleX).rounded(.up))
+            for (x, width, edge) in [(0, left, texelBounds.x), (right, drawable.texture.width - right, texelBounds.z)]
+            where width > 0 && width <= widest {
+                encoder.setViewport(MTLViewport(originX: Double(x), originY: (bounds.height - viewport.maxY) * scaleY,
+                                                width: Double(width), height: viewport.height * scaleY,
+                                                znear: 0, zfar: 1))
+                encoder.setScissorRect(MTLScissorRect(x: x, y: top, width: width, height: bottom - top))
+                var column = SIMD4<Float>(edge, texelBounds.y, edge, texelBounds.w)
+                encoder.setFragmentBytes(&column, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
         }
         encoder.endEncoding()
         inFlight += 1
