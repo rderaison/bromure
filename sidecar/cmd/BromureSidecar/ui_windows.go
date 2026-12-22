@@ -198,6 +198,19 @@ func showFlyout() {
 	})
 }
 
+func notifyFlyout() {
+	surfMu.Lock()
+	h := flyout
+	surfMu.Unlock()
+	if h.alive() {
+		h.dispatch(func() {
+			if visible, _, _ := procIsWindowVisible.Call(h.hwnd); visible != 0 {
+				h.chromium.Eval("window.sidecarChanged && window.sidecarChanged()")
+			}
+		})
+	}
+}
+
 func hideFlyout() {
 	surfMu.Lock()
 	h := flyout
@@ -325,6 +338,11 @@ func bridge() map[string]handler {
 			var body any
 			if len(a) > 2 && string(a[2]) != "null" {
 				body = json.RawMessage(a[2])
+			}
+			if method == "GET" && path == "/state" {
+				if snapshot := mirror.Load(); snapshot != nil {
+					return map[string]any{"status": 200, "body": snapshot}, nil
+				}
 			}
 			status, data, err := ctlclient.Do(method, path, body, 90*time.Second)
 			if err != nil {

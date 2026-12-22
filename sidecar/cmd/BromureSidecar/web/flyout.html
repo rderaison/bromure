@@ -393,6 +393,10 @@ $("btnUpd").onclick = async () => {
 $("btnQuit").onclick = () => window.sidecarQuit((S.status && S.status.agentsRunning) || 0);
 document.addEventListener("keydown", e => { if (e.key === "Escape") window.sidecarHide(); });
 
+window.sidecarChanged = async () => {
+  try { S.state = await api("GET", "/state"); if (S.status) renderSessions(); }
+  catch { /* refresh() handles a daemon restart */ }
+};
 window.sidecarShown = () => { show("viewMain"); refresh(); };
 refresh();
 setInterval(refresh, 2500);

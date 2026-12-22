@@ -106,7 +106,14 @@ func ensureDaemon() bool {
 	return false
 }
 
+var mirror ctlclient.StateMirror
+
 func ctl(method, path string, body any) (int, map[string]any) {
+	if method == "GET" && path == "/state" {
+		if snapshot := mirror.Load(); snapshot != nil {
+			return 200, snapshot
+		}
+	}
 	status, r, err := ctlclient.JSON(method, path, body, 60*time.Second)
 	if err != nil {
 		return 0, map[string]any{"error": err.Error()}
@@ -197,12 +204,19 @@ func onReady() {
 	}()
 	// The icon and tooltip follow the state (and the taskbar's theme).
 	go func() {
+		changes := make(chan struct{}, 1)
+		go mirror.Watch(changes)
 		last := ""
+		// Attachment and theme are outside /state. Keep their original
+		// cadence even when the session list is changing rapidly.
+		ticker := time.NewTicker(4 * time.Second)
+		defer ticker.Stop()
+		status, details := ctl("GET", "/sidecar/status", nil)
 		for {
 			state, tip := trayIdle, appName+" — not running"
-			if st, s := ctl("GET", "/sidecar/status", nil); st == 200 {
+			if status == 200 {
 				tip = appName
-				att, _ := s["attach"].(map[string]any)
+				att, _ := details["attach"].(map[string]any)
 				if linked, _ := att["linked"].(bool); linked {
 					state = trayLinked
 					if t, ok := att["target"].(map[string]any); ok {
@@ -225,7 +239,12 @@ func onReady() {
 				systray.SetTooltip(tip)
 				last = key
 			}
-			time.Sleep(4 * time.Second)
+			select {
+			case <-changes:
+				notifyFlyout()
+			case <-ticker.C:
+				status, details = ctl("GET", "/sidecar/status", nil)
+			}
 		}
 	}()
 }
