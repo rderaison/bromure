@@ -678,6 +678,88 @@ struct DecisionInboxTests {
         #expect(m.needsYou.map(\.preview) == ["And this?"])
     }
 
+    // Finding: "A failed background screen read brings dismissed approvals
+    // back into the inbox": a capture timeout read as "no dialog".
+    @Test("the finding: put away, an approval stays away through a failed screen read")
+    func dismissedApprovalFailedCapture() async {
+        let h = FakeHost()
+        let s = h.add("a", .needsYou) { $0.awaitingAnswer = true }
+        h.screens[s.id] = Self.proceed("ls -la")
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        await m.load(id, force: true)
+        #expect(m.details[id]?.prompt != nil)
+        m.dismiss(id)
+        #expect(m.needsYou.isEmpty)
+        // The capture times out; the timer's rereads run.
+        h.screens[s.id] = nil
+        m.rereadInterval = 0
+        for _ in 0..<5 {
+            m.refresh()
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(m.details[id]?.prompt != nil)
+        #expect(m.details[id]?.screenMissed == false)
+        #expect(m.needsYou.isEmpty)
+        // Read again: the same dialog, still away.
+        h.screens[s.id] = Self.proceed("ls -la")
+        await m.load(id, force: true)
+        #expect(m.needsYou.isEmpty)
+    }
+
+    @Test("the finding: put away, then a relaunch whose first screen read fails: still away; another dialog shows")
+    func dismissedApprovalRelaunchFailedCapture() async {
+        let h = FakeHost()
+        let s = h.add("a", .needsYou) { $0.awaitingAnswer = true }
+        h.screens[s.id] = Self.proceed("ls -la")
+        let defaults = UserDefaults(suiteName: "inbox-tests-\(UUID().uuidString)")!
+        let first = DecisionInboxModel(host: h, defaults: defaults)
+        first.refresh()
+        let id = first.needsYou[0].id
+        await first.load(id, force: true)
+        first.dismiss(id)
+        // Relaunched: nothing read yet, and the capture times out.
+        h.screens[s.id] = nil
+        let m = DecisionInboxModel(host: h, defaults: defaults)
+        m.refresh()
+        await m.load(id, force: true)
+        #expect(m.details[id]?.screenMissed == true)
+        m.refresh()
+        #expect(m.needsYou.isEmpty)
+        // The screen reads again, the same dialog: still away.
+        h.screens[s.id] = Self.proceed("ls -la")
+        await m.load(id, force: true)
+        #expect(m.details[id]?.prompt != nil)
+        m.refresh()
+        #expect(m.needsYou.isEmpty)
+        // Another dialog in the same turn: it shows.
+        h.screens[s.id] = Self.proceed("rm -rf /srv/data")
+        await m.load(id, force: true)
+        m.refresh()
+        #expect(m.needsYou.map(\.id) == [id])
+    }
+
+    @Test("the finding: put away before it was read, a failed screen read keeps the mark until the dialog is read")
+    func dismissBeforeReadFailedCapture() async {
+        let h = FakeHost()
+        let s = h.add("a", .needsYou) { $0.awaitingAnswer = true }
+        let m = model(h)
+        m.refresh()
+        let id = m.needsYou[0].id
+        m.dismiss(id)
+        for _ in 0..<50 where m.details[id] == nil { await Task.yield() }
+        #expect(m.details[id]?.screenMissed == true)
+        m.refresh()
+        #expect(m.needsYou.isEmpty)
+        // The screen reads now, the same approval: still away.
+        h.screens[s.id] = Self.proceed("ls -la")
+        await m.load(id, force: true)
+        #expect(m.details[id]?.prompt != nil)
+        m.refresh()
+        #expect(m.needsYou.isEmpty)
+    }
+
     @Test("put away before it was read: a question asked after that isn't hidden")
     func dismissBeforeReadNewerAsk() async {
         let h = FakeHost()

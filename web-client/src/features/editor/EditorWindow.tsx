@@ -28,6 +28,7 @@ import { CategoryIcon } from './glyphs';
 import { PANES } from './panes';
 import { useMonoTrack } from '../../ui/monoTrack';
 import './editor.css';
+import { composing } from '../../ui/keys';
 
 export interface EditorTarget {
   mode: EditorMode;
@@ -292,7 +293,7 @@ function EditorBody({ host, target, loaded, close, setTitle, registerCloseGuard,
     if (alert) return;
     const t = e.target as HTMLElement;
     if (e.key === 'Escape' && !document.querySelector('.menu, .popover, .sheet-backdrop')) { e.preventDefault(); close(); }
-    else if (e.key === 'Enter' && !e.shiftKey && (t.tagName !== 'TEXTAREA' || 'returnSaves' in t.dataset) && t.tagName !== 'BUTTON' && t.tagName !== 'SELECT' && t.tagName !== 'A' && !(t as HTMLElement).isContentEditable
+    else if (e.key === 'Enter' && !composing(e) && !e.shiftKey && (t.tagName !== 'TEXTAREA' || 'returnSaves' in t.dataset) && t.tagName !== 'BUTTON' && t.tagName !== 'SELECT' && t.tagName !== 'A' && !(t as HTMLElement).isContentEditable
              && !document.querySelector('.menu, .popover, .sheet-backdrop')) { e.preventDefault(); commitSave(); }
     else if (isMod(e) && e.key === 'f') { e.preventDefault(); rootRef.current?.querySelector<HTMLInputElement>('.ed-search input')?.focus(); }
   };

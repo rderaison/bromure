@@ -136,6 +136,9 @@ struct DecisionDetail: Equatable {
     /// The dialog on the agent's screen.
     var prompt: TerminalPrompt?
     var failure: SessionFailure?
+    /// Its screen was to be read and couldn't be (nothing known from
+    /// before): what it asks isn't known yet, and it's read again in a while.
+    var screenMissed = false
     /// The decision's read key this was read for.
     var signature: String
     var readAt = Date()
@@ -396,7 +399,7 @@ final class DecisionInboxModel {
         // away — unless what it reads was asked after (that's new).
         for d in needs {
             guard let mark = dismissed[d.id], mark.hasPrefix(Self.unreadMark + d.readKey + "@"),
-                  let read = details[d.id], read.signature == d.readKey else { continue }
+                  let read = details[d.id], read.signature == d.readKey, !read.screenMissed else { continue }
             let at = Double(mark.split(separator: "@").last ?? "").map(Date.init(timeIntervalSince1970:))
             if let asked = read.askedAt, let at, asked > at {
                 dismissed[d.id] = nil
@@ -413,13 +416,21 @@ final class DecisionInboxModel {
                 // Still unread (a relaunch, a reading that missed it):
                 // out of the list nothing else reads it, so read it here.
                 heldUnread[d.id] = d
-                if details[d.id]?.signature != d.readKey, !loading.contains(d.id) {
+                let read = details[d.id]
+                let stale = read == nil || read?.signature != d.readKey
+                    || (read?.screenMissed == true && Date().timeIntervalSince(read!.readAt) > rereadInterval)
+                if stale, !loading.contains(d.id) {
                     let id = d.id
                     Task { await self.load(id, force: true) }
                 }
                 return true
             }
-            guard mark == d.signature else { return false }
+            // A screen that couldn't be read (a relaunch: nothing kept) can't
+            // tell the dialog put away from none: held for this read key, and
+            // read again with the rest put away.
+            let blind = details[d.id].map { $0.screenMissed && $0.signature == d.readKey } == true
+                && Self.signatureKey(mark) == d.readKey
+            guard mark == d.signature || blind else { return false }
             if d.sessionID != nil, d.kind != .turnDone, d.kind != .taskAsk { putAway[d.id] = d }
             return true
         }
@@ -477,6 +488,11 @@ final class DecisionInboxModel {
     }
     static let rereadAfter: TimeInterval = 15
     static let unreadMark = "~"
+    /// The read key in a session decision's signature, "kind:replies:error:count:fingerprint".
+    static func signatureKey(_ sig: String) -> String? {
+        let parts = sig.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count == 5 ? parts[1...3].joined(separator: ":") : nil
+    }
 
     /// Most pressing first; among equals, the newest.
     /// What blocks an agent (asked, failed, a dialog) before what just
@@ -602,14 +618,25 @@ final class DecisionInboxModel {
         defer { loading.remove(id) }
         let items = await host.inboxTranscript(s)
         var detail = Self.detail(from: items, signature: d.readKey)
-        if d.kind != .turnDone, d.kind != .taskAsk, detail.questions.isEmpty,
-           let screen = await host.inboxScreen(s) {
-            switch TerminalScan.classify(screen, agent: s.tool.rawValue) {
-            case .prompt(let p)? where p.kind != .notice: detail.prompt = p
-            case .failure(let f)?
-                where f.stands(in: items, busy: TerminalScan.showsBusy(screen), settled: true):
-                detail.failure = f
-            default: break
+        if d.kind != .turnDone, d.kind != .taskAsk, detail.questions.isEmpty {
+            if let screen = await host.inboxScreen(s) {
+                switch TerminalScan.classify(screen, agent: s.tool.rawValue) {
+                case .prompt(let p)? where p.kind != .notice: detail.prompt = p
+                case .failure(let f)?
+                    where f.stands(in: items, busy: TerminalScan.showsBusy(screen), settled: true):
+                    detail.failure = f
+                default: break
+                }
+            } else if let was = details[id], was.signature == d.readKey, was.questions.isEmpty {
+                // A capture that failed (a timeout) says nothing changed:
+                // keep what the last reading of this key saw. Otherwise its
+                // signature drops the dialog and a dismissal of it no longer
+                // matches.
+                detail.prompt = was.prompt
+                detail.failure = was.failure
+                detail.screenMissed = was.screenMissed
+            } else {
+                detail.screenMissed = true
             }
         }
         details[id] = detail

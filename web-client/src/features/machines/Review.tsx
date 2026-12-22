@@ -17,6 +17,7 @@ import { accentOf, copyText, guestPath, prettyGuestPath } from './util';
 import { actions } from './actions';
 import type { WindowsAPI } from './index';
 import './machines.css';
+import { composing as imeComposing } from '../../ui/keys';
 
 interface Comment { id: string; text: string; file?: string; line?: number; createdAt?: string; sentAt?: string; undelivered?: boolean }
 
@@ -239,8 +240,8 @@ export function ReviewView({ host, sessionID, files: focusFiles, since }: { host
             <textarea rows={1} value={draft} placeholder={draftFile ? 'A comment on this file' : 'A comment on the whole change — or hover a line to comment on it'}
                       onChange={e => { setDraft(e.target.value); e.target.style.height = '0'; e.target.style.height = e.target.scrollHeight + 'px'; }}
                       onKeyDown={e => {
-                        if (e.key === 'Enter' && e.shiftKey && isMod(e)) { e.preventDefault(); send(); }
-                        else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commit(); }
+                        if (e.key === 'Enter' && !imeComposing(e) && e.shiftKey && isMod(e)) { e.preventDefault(); send(); }
+                        else if (e.key === 'Enter' && !imeComposing(e) && !e.shiftKey) { e.preventDefault(); commit(); }
                       }} />
             <span className="mc-tertiary" style={{ fontSize: 10 }}>⏎ add comment   ⇧⏎ newline   ⇧⌘⏎ send to agent</span>
           </div>
@@ -308,7 +309,7 @@ function DiffFileView({ file, viewed, comments, onComment, onToggleViewed, onLin
                   <div className="df-compose">
                     <SF name="text.bubble" size={10} color="var(--purple)" />
                     <TextField autoFocus value={draft} placeholder={`Comment on line ${l.newLine}`} style={{ flex: 1, fontSize: 11 }}
-                               onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') submit(l.newLine!); if (e.key === 'Escape') setComposing(null); }} />
+                               onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !imeComposing(e)) submit(l.newLine!); if (e.key === 'Escape') setComposing(null); }} />
                     <Button size="small" disabled={!draft.trim()} onClick={() => submit(l.newLine!)}>Add</Button>
                     <button className="mc-icon-btn" title="Cancel" onClick={() => setComposing(null)}><SF name="xmark.circle.fill" size={11} /></button>
                   </div>

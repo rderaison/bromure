@@ -27,6 +27,7 @@ import { showSheet, showAlert } from '../sidebar/Dialogs';
 import { openSurface } from '../sidebar/actions';
 import { SessionChat } from '../chat/SessionChat';
 import './room.css';
+import { composing } from '../../ui/keys';
 
 // ── layout (RoomLayout) ──────────────────────────────────────────────────
 
@@ -320,7 +321,7 @@ function RoomHeader({ room, accent, tally, zoomed, renaming, setRenaming, onRena
         <TextField autoFocus value={renaming} style={{ maxWidth: 240 }}
                    onChange={e => setRenaming(e.target.value)}
                    onBlur={() => onRename(renaming)}
-                   onKeyDown={e => { if (e.key === 'Enter') onRename(renaming); if (e.key === 'Escape') setRenaming(null); }} />
+                   onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) onRename(renaming); if (e.key === 'Escape') setRenaming(null); }} />
       ) : (
         <span className="room-name" onDoubleClick={() => setRenaming(room.name)} {...tip.bind('Double-click to rename')}>{room.name}</span>
       )}
@@ -655,7 +656,7 @@ function WakeComposer({ accent, placeholder, value, onChange, onSend }: {
     <div className="room-wake" style={{ ['--room-accent' as any]: accent }}>
       <textarea className="room-wake-field" placeholder={placeholder} value={value} rows={2}
                 onChange={e => onChange(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend(); } }} />
+                onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !composing(e)) { e.preventDefault(); onSend(); } }} />
       <div className="room-wake-foot">
         <span className="room-wake-hint">⏎ send</span><span className="room-wake-hint">⇧⏎ newline</span>
         <span style={{ flex: 1 }} />
@@ -680,7 +681,7 @@ function TargetPicker({ accent, m, members, switchboard, liveOf, selected, pick 
       <div className="room-picker-search">
         <SF name="magnifyingglass" size={13} style={{ color: 'var(--label-secondary)' }} />
         <input autoFocus placeholder="Send to…" value={q} onChange={e => setQ(e.target.value)}
-               onKeyDown={e => { if (e.key === 'Enter' && rows[0]) pick(rows[0].id); }} />
+               onKeyDown={e => { if (e.key === 'Enter' && !composing(e) && rows[0]) pick(rows[0].id); }} />
       </div>
       <div className="room-picker-list">
         {rows.map(r => {
@@ -722,7 +723,7 @@ function NicknameSheet({ s, sessions, close, onSet }: {
       <div className="room-nick-title">Nickname</div>
       <div className="secondary">Other sessions reach this one as @name.</div>
       <TextField autoFocus value={v} onChange={e => setV(e.target.value)} placeholder="nickname"
-                 onKeyDown={e => { if (e.key === 'Enter') save(); }} />
+                 onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) save(); }} />
       {verdict.kind === 'refused' && <div className="room-nick-why">{verdict.why}</div>}
       <div className="room-nick-buttons">
         <Button onClick={close}>Cancel</Button>

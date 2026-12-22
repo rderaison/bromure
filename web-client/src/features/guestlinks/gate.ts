@@ -28,8 +28,9 @@ export function opensInRealBrowser(raw: string): boolean {
   if (u.username || u.password) return false;
   if (!u.hostname) return false;
   // No longer than a DNS name can be: a huge one, shown in full, could
-  // still bury its real domain below the sheet's fold.
-  if (u.hostname.length > 253) return false;
+  // still bury its real domain below the sheet's fold. 253 characters, not
+  // counting the optional root dot ("example.com.").
+  if (u.hostname.replace(/\.$/, '').length > 253) return false;
   return !hostIsLocalOrPrivate(u.hostname);
 }
 

@@ -24,13 +24,17 @@ export const UNREADABLE = "Not sent: a file couldn't be read (moved or deleted s
 export const NOT_TAKEN = 'Not sent: the other machine didn\'t take it. Send again.';
 export const FILES_NOT_TAKEN = "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them.";
 
-/** Read every file first: one that can't be read (removed since it was
- *  picked) leaves the draft -- words and files -- where it was, with a
- *  notice. The composer is cleared only once the request is ready, and
- *  `resuming` goes off whatever happens. */
+/** The words and files being sent leave the draft first: what's dropped or
+ *  typed meanwhile stays the user's, and what's on its way has no Remove.
+ *  A file that can't be read (removed since it was picked) puts them back
+ *  -- ahead of anything added since -- with a notice; so does a resume that
+ *  isn't taken. `resuming` goes off whatever happens. */
 export async function resumeWithFiles(words: string, f: File[], io: ResumeIO): Promise<boolean> {
+  const giveBack = () => { io.setText(t => t ? words + '\n\n' + t : words); io.setFiles(x => [...f, ...x]); };
   io.setNotice(null);
   io.setResuming(true);
+  io.setText(() => '');
+  io.setFiles(x => x.filter(y => !f.includes(y)));
   try {
     let attachments: ResumeAttachment[];
     try {
@@ -38,17 +42,17 @@ export async function resumeWithFiles(words: string, f: File[], io: ResumeIO): P
         name: x.name, data: fileB64(new Uint8Array(await x.arrayBuffer())), isImage: x.type.startsWith('image/'),
       })));
     } catch {
+      giveBack();
       io.setNotice(UNREADABLE);
       return false;
     }
-    io.setText(() => ''); io.setFiles(() => []);
     let r: any = null;
     try { r = await io.request(f.length ? { message: words, attachments } : { message: words }); } catch { r = null; }
     io.refreshSoon();
     // (Words alone: older servers answer without an `ok`.)
     const taken = f.length ? r?.ok === true : r != null && !r.error;
     if (!taken || (typeof r.attachments === 'number' && r.attachments !== f.length)) {
-      io.setText(t => t ? words + '\n\n' + t : words); io.setFiles(x => [...f, ...x]);
+      giveBack();
       io.setNotice(NOT_TAKEN);
       return false;
     }

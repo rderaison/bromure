@@ -6,6 +6,7 @@ import { Button, TextField } from '../../ui/kit';
 import { SF } from '../../ui/icons';
 import type { AgentSession } from '../../core/remote/types';
 import { checkNickname, normalizeNickname } from './model';
+import { composing } from '../../ui/keys';
 
 export function NicknameSheet({ session, sessions, onSet, close }: {
   session: AgentSession; sessions: AgentSession[]; onSet: (nick: string, reclaim: boolean) => void; close: () => void;
@@ -38,7 +39,7 @@ export function NicknameSheet({ session, sessions, onSet, close }: {
         <span className="mono" style={{ fontSize: 14, fontWeight: 500, color: 'var(--label-secondary)' }}>@</span>
         <TextField ref={ref} mono value={name} placeholder="e.g. seclio" style={{ flex: 1 }}
                    onChange={e => { setName(e.target.value); setReclaim(null); setError(null); }}
-                   onKeyDown={e => { if (e.key === 'Enter') save(); }} />
+                   onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) save(); }} />
       </div>
       {reclaim ? <div className="sb-namesheet-note"><SF name="archivebox" size={12} />{reclaim}</div>
         : error ? <div className="sb-namesheet-note warn"><SF name="exclamationmark.triangle.fill" size={12} />{error}</div>

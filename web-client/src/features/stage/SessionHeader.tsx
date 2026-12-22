@@ -18,6 +18,7 @@ import { showSheet } from '../sidebar/Dialogs';
 import { bucketTint, headerStatusText, prettyGuestPath, shortFolder, toolDisplayName } from './sessionState';
 import { NewBranchSheet } from './Sheets';
 import { NicknameSheet } from '../sidebar/NicknameSheet';
+import { composing } from '../../ui/keys';
 
 /** line.3.horizontal.decrease.circle(.fill) — no Lucide twin. */
 function SquelchGlyph({ filled }: { filled: boolean }) {
@@ -251,7 +252,7 @@ export function SessionHeader({ s, m, sessions, workspaces }: { s: AgentSession;
             <input className="sh-title-edit" autoFocus value={draft} onChange={e => setDraft(e.target.value)}
                    onBlur={() => { rename(s.id, draft); setRenaming(false); }}
                    onKeyDown={e => {
-                     if (e.key === 'Enter') { rename(s.id, draft); setRenaming(false); }
+                     if (e.key === 'Enter' && !composing(e)) { rename(s.id, draft); setRenaming(false); }
                      if (e.key === 'Escape') setRenaming(false);
                    }} />
           ) : (

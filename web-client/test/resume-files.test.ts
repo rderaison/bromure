@@ -21,6 +21,15 @@ function composer(text: string, files: File[], answer: () => Promise<any>) {
 }
 
 const file = (name = 'a.txt') => new File([new Uint8Array([104, 105])], name, { type: 'text/plain' });
+/** A file whose bytes come when `release` is called (or fail with `fail`). */
+const slow = (name = 'slow.txt') => {
+  const f = new File([new Uint8Array([104, 105])], name, { type: 'text/plain' });
+  const real = f.arrayBuffer.bind(f);
+  let release!: () => void, fail!: () => void;
+  const gate = new Promise<void>((ok, no) => { release = ok; fail = () => no(new DOMException('gone', 'NotReadableError')); });
+  Object.defineProperty(f, 'arrayBuffer', { value: async () => { await gate; return real(); } });
+  return { f, release: () => release(), fail: () => fail() };
+};
 const gone = (name = 'gone.png') => {
   const f = new File([], name, { type: 'image/png' });
   Object.defineProperty(f, 'arrayBuffer', { value: () => Promise.reject(new DOMException('The requested file could not be read', 'NotReadableError')) });
@@ -71,5 +80,41 @@ describe('a paused chat sends its files with the resume', () => {
     const yes = composer('carry on', [], async () => ({ ok: true }));
     expect(await resumeWithFiles('carry on', [], yes.io)).toBe(true);
     expect(yes.st).toMatchObject({ text: '', notice: null });
+  });
+
+  // Finding CWE-362, "Paused chat discards files dropped while resume
+  // attachments are being read": the draft was reset after the read, wiping
+  // a file dropped meanwhile; the file on its way still had a Remove.
+  it('the finding: a file dropped while the others are read stays in the draft; what goes is out of it', async () => {
+    const a = slow('a.txt');
+    let sent: string[] = [];
+    const { st, io } = composer('look', [a.f], async () => ({ ok: true, attachments: 1 }));
+    const req = io.request;
+    io.request = async body => { sent = body.attachments!.map(x => x.name); return req(body); };
+    const going = resumeWithFiles('look', [a.f], io);
+    // On its way: out of the draft (no Remove), and the composer is empty.
+    expect(st.files).toEqual([]);
+    expect(st.text).toBe('');
+    const b = file('b.txt');
+    st.files = [...st.files, b];
+    a.release();
+    expect(await going).toBe(true);
+    expect(sent).toEqual(['a.txt']);
+    expect(st.files).toEqual([b]);
+    expect(st.resuming).toBe(false);
+  });
+
+  it('the finding: an unreadable file comes back ahead of one dropped meanwhile, with the words', async () => {
+    const a = slow('a.txt');
+    const { st, io } = composer('look', [a.f], async () => ({ ok: true, attachments: 1 }));
+    const going = resumeWithFiles('look', [a.f], io);
+    const b = file('b.txt');
+    st.files = [...st.files, b];
+    a.fail();
+    expect(await going).toBe(false);
+    expect(st.requests).toBe(0);
+    expect(st.files).toEqual([a.f, b]);
+    expect(st.text).toBe('look');
+    expect(st.notice).toBe(UNREADABLE);
   });
 });

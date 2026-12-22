@@ -17,13 +17,22 @@ interface ElementLike { closest?(sel: string): ElementLike | null; contains?(oth
  *  sheet's Return still means its default (Connect from the add-server form). */
 const LINE_FIELD = new Set(['text', 'search', 'url', 'email', 'tel', 'password', 'number', '']);
 
+/** The key is the input method's: Enter (or Space) confirming a candidate
+ *  while composing. It belongs to the field, never to a shortcut. Safari
+ *  sends the confirming Enter with keyCode 229 and isComposing already off. */
+export function composing(e: { isComposing?: boolean; keyCode?: number; nativeEvent?: { isComposing?: boolean; keyCode?: number } }): boolean {
+  return !!(e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229);
+}
+
 /** The focused control `key` belongs to, if it is one that handles the key
  *  itself (Enter, Space, Tab): a button, link, field or the like inside
  *  `container` (anywhere, when `container` is left out), never the container
  *  itself. Shortcuts should leave such a key alone. Enter in a single-line
- *  text field is not the field's: Return there still means the default. */
-export function keyOwnedByControl(e: { key: string; target: unknown }, container?: unknown): boolean {
+ *  text field is not the field's: Return there still means the default --
+ *  unless it confirms an input method's candidate (`composing`). */
+export function keyOwnedByControl(e: { key: string; target: unknown } & Parameters<typeof composing>[0], container?: unknown): boolean {
   if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Tab') return false;
+  if (composing(e)) return true;
   const t = e.target as ElementLike | null;
   if (!t || typeof t.closest !== 'function' || t === container) return false;
   const hit = t.closest(CONTROL);
