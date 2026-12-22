@@ -1346,8 +1346,8 @@ def _recv_exact(sock, n):
     return data
 
 
-def _send_frame(sock, ftype, payload=b""):
-    sock.sendall(bytes([ftype]) + struct.pack(">I", len(payload)) + payload)
+def _frame(ftype, payload=b""):
+    return bytes([ftype]) + struct.pack(">I", len(payload)) + payload
 
 
 def _set_winsize(fd, rows, cols):
@@ -1475,6 +1475,51 @@ def _wait_session_step(timeout=15.0):
                      "hasn't made it after %.0f ms; going on" % ms)
 
 
+class _PtyInput:
+    """What the host typed that the pty hasn't taken yet."""
+    LIMIT = 1024 * 1024
+
+    def __init__(self):
+        self.pending = bytearray()
+        self.eof = False
+        self.line_open = False   # the last byte written left a line unfinished
+
+    @property
+    def full(self):
+        return len(self.pending) >= self.LIMIT
+
+    def flush(self, master):
+        self._write(master)
+        if self.eof and not self.pending:
+            self.eof = False
+            self.pending += self._eof_keys(master)
+            self._write(master)
+
+    def _write(self, master):
+        try:
+            while self.pending:
+                n = os.write(master, self.pending[:65536])
+                self.line_open = self.pending[n - 1] not in b"\r\n"
+                del self.pending[:n]
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.pending.clear()
+
+    def _eof_keys(self, master):
+        """End of input, as a terminal says it: its EOF character, twice after
+        an unfinished line (the first only hands that line over). Nothing for
+        a program that took the terminal raw: it would read a plain Ctrl-D."""
+        try:
+            attrs = termios.tcgetattr(master)
+        except (OSError, termios.error):
+            return b""
+        if not attrs[3] & (termios.ICANON | termios.ISIG):
+            return b""
+        char = attrs[6][termios.VEOF]
+        return char * 2 if self.line_open else char
+
+
 def _run_interactive(vsock_sock, req):
     """Allocate a pty, run the command on it, and bridge it to the vsock."""
     cmd = req.get("cmd", "")
@@ -1546,22 +1591,41 @@ def _run_interactive(vsock_sock, req):
             os._exit(127)
 
     # Parent: pump pty master <-> vsock until the child exits or the host hangs up.
+    # Neither side blocks a write: a program that echoes a large paste fills
+    # both ways at once, and this thread is the only one draining either.
     _set_winsize(master, rows, cols)
+    os.set_blocking(master, False)
     buf = b""
+    keys = _PtyInput()
+    shown = bytearray()   # frames the host hasn't taken yet
     try:
         while True:
             try:
-                rlist, _, _ = select.select([vsock_sock, master], [], [])
+                rlist, wlist, _ = select.select(
+                    ([] if len(shown) >= keys.LIMIT else [master])
+                    + ([] if keys.full else [vsock_sock]),
+                    ([master] if keys.pending else []) + ([vsock_sock] if shown else []), [])
             except (OSError, ValueError):
                 break
+            if vsock_sock in wlist:
+                try:
+                    del shown[:vsock_sock.send(shown[:65536], socket.MSG_DONTWAIT)]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    break
+            if master in wlist:
+                keys.flush(master)
             if master in rlist:
                 try:
                     out = os.read(master, 65536)
+                except BlockingIOError:
+                    continue
                 except OSError:
                     out = b""
                 if not out:
                     break  # child closed the pty (exited)
-                _send_frame(vsock_sock, FRAME_DATA, out)
+                shown += _frame(FRAME_DATA, out)
             if vsock_sock in rlist:
                 try:
                     chunk = vsock_sock.recv(65536)
@@ -1578,15 +1642,15 @@ def _run_interactive(vsock_sock, req):
                     payload = buf[5:5 + flen]
                     buf = buf[5 + flen:]
                     if ftype == FRAME_DATA:
-                        try:
-                            os.write(master, payload)
-                        except OSError:
-                            pass
+                        keys.pending += payload
                     elif ftype == FRAME_RESIZE and flen >= 4:
                         c, r = struct.unpack(">HH", payload[:4])
                         _set_winsize(master, r, c)
-                    elif ftype == FRAME_EOF:
-                        break
+                    elif ftype == FRAME_EOF and not req.get("view"):
+                        # Never on a view: closing the window would end the
+                        # shell of the tab it was showing.
+                        keys.eof = True
+                keys.flush(master)
     finally:
         # Closing the master hangs up the pty, which is what ends the shell in
         # both flavors. For the sandboxed one that also closes agentd's end of
@@ -1617,7 +1681,7 @@ def _run_interactive(vsock_sock, req):
             except OSError:
                 pass
         try:
-            _send_frame(vsock_sock, FRAME_EXIT, struct.pack(">i", code))
+            vsock_sock.sendall(bytes(shown) + _frame(FRAME_EXIT, struct.pack(">i", code)))
         except OSError:
             pass
 

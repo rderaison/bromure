@@ -222,5 +222,75 @@ class Proxy(Case):
         self.assertEqual(len(asked), 2, "asked at start, then once for the first stranger")
 
 
+class Interactive(Case):
+    """_run_interactive, as the host drives it over the vsock."""
+
+    def run_it(self, req, frames, timeout=15):
+        m = self.m
+        m.META = "/nonexistent"
+        m.openshell_requested = lambda: False
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        t = threading.Thread(target=lambda: (m._run_interactive(theirs, req), theirs.close()), daemon=True)
+        t.start()
+        for f in frames:
+            if callable(f):
+                f()
+            else:
+                ours.sendall(m._frame(*f))
+        ours.settimeout(timeout)
+        out, code, buf = b"", None, b""
+        while True:
+            try:
+                chunk = ours.recv(65536)
+            except socket.timeout:
+                return out, "HUNG"
+            if not chunk:
+                return out, code
+            buf += chunk
+            while len(buf) >= 5 and len(buf) >= 5 + struct.unpack(">I", buf[1:5])[0]:
+                n = struct.unpack(">I", buf[1:5])[0]
+                kind, payload, buf = buf[0], buf[5:5 + n], buf[5 + n:]
+                if kind == m.FRAME_DATA:
+                    out += payload
+                elif kind == m.FRAME_EXIT:
+                    code = struct.unpack(">i", payload)[0]
+
+    def test_the_end_of_stdin_reaches_the_command(self):
+        for text in (b"hello\n", b"no newline", b""):
+            out, code = self.run_it({"cmd": "cat; echo ended"},
+                                    [(self.m.FRAME_DATA, text), (self.m.FRAME_EOF,)])
+            self.assertEqual(code, 0, (text, out))
+            self.assertIn(b"ended", out)
+            self.assertIn(text.strip(), out)
+
+    def test_a_program_in_raw_mode_is_not_typed_a_control_d(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        keys = self.m._PtyInput()
+        self.assertEqual(keys._eof_keys(master), b"\x04")
+        import tty
+        tty.setraw(slave)
+        self.assertEqual(keys._eof_keys(master), b"")
+
+    def test_closing_a_view_types_nothing_into_its_tab(self):
+        self.m.ensure_sandbox_server = lambda *a: True
+        self.m._wait_session_step = lambda: None
+        self.m._view_attach_command = lambda *a: "cat; echo ended"
+        out, code = self.run_it({"view": "v"}, [(self.m.FRAME_EOF,)], timeout=2)
+        self.assertEqual(code, "HUNG")
+        self.assertNotIn(b"ended", out)
+
+    def test_a_large_paste_into_a_program_that_echoes_it_gets_through(self):
+        line = b"x" * 99 + b"\n"
+        n = 6000
+        cmd = "stty raw -echo; echo READY; head -c %d | tee /dev/tty | wc -c; stty sane" % (len(line) * n)
+        frames = [lambda: time.sleep(1)] + [(self.m.FRAME_DATA, line * 600)] * (n // 600)
+        out, code = self.run_it({"cmd": cmd}, frames, timeout=20)
+        self.assertEqual(code, 0)
+        self.assertIn(str(len(line) * n).encode(), out)
+
+
 if __name__ == "__main__":
     unittest.main()
