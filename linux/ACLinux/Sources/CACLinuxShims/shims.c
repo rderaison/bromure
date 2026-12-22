@@ -609,10 +609,45 @@ int64_t acl_preinit_state(int memfd, uint64_t offset) { (void)memfd; (void)offse
 #endif
 
 #include <linux/openat2.h>
+#include <limits.h>
+#include <sys/stat.h>
+int acl_open_dir_nofollow_walk(const char *path) {
+    if (path == NULL || path[0] != '/') return -EINVAL;
+    size_t n = strlen(path);
+    if (n >= PATH_MAX) return -ENAMETOOLONG;
+    char buf[PATH_MAX];
+    memcpy(buf, path, n + 1);
+    int fd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    char *save = NULL;
+    for (char *c = strtok_r(buf, "/", &save); c != NULL; c = strtok_r(NULL, "/", &save)) {
+        if (strcmp(c, ".") == 0) continue;
+        int next = openat(fd, c, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) {
+            int e = errno;
+            // O_PATH | O_NOFOLLOW on a link opens the link itself, which
+            // O_DIRECTORY then refuses (ENOTDIR): said as openat2 says it.
+            struct stat st;
+            if (e == ENOTDIR && fstatat(fd, c, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode)) e = ELOOP;
+            close(fd);
+            return -e;
+        }
+        close(fd);
+        fd = next;
+    }
+    return fd;
+}
+
 int acl_open_dir_nofollow(const char *path) {
     struct open_how how = {0};
     how.flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
     how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
     long r = syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how));
-    return r < 0 ? -errno : (int)r;
+    if (r >= 0) return (int)r;
+    // ENOSYS: a kernel before 5.6, or a seccomp filter that can't look
+    // into open_how and refuses the call whole: systemd's
+    // RestrictSUIDSGID= (bromure-ac@.service) answers ENOSYS so a caller
+    // falls back to openat. Then one component at a time, none followed.
+    if (errno == ENOSYS) return acl_open_dir_nofollow_walk(path);
+    return -errno;
 }

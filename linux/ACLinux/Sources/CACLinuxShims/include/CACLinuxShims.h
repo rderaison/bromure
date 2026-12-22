@@ -85,8 +85,15 @@ int acl_pidfd_open(int pid);
 /// openat2(2) of the directory `path` (absolute) with RESOLVE_NO_SYMLINKS
 /// and RESOLVE_NO_MAGICLINKS: an O_PATH | O_DIRECTORY | O_CLOEXEC descriptor
 /// of what that very spelling names now, never through a link (-errno on
-/// failure; -ENOSYS before Linux 5.6).
+/// failure). Where openat2 answers ENOSYS (before Linux 5.6, or under
+/// systemd's RestrictSUIDSGID= seccomp filter, as bromure-ac@.service
+/// runs), acl_open_dir_nofollow_walk instead.
 int acl_open_dir_nofollow(const char *path);
+
+/// The same, without openat2: from "/", one component at a time with
+/// openat(O_PATH | O_DIRECTORY | O_NOFOLLOW) ("." skipped, ".." the real
+/// parent, as openat2 takes it); a link anywhere is -ELOOP.
+int acl_open_dir_nofollow_walk(const char *path);
 
 /// pidfd_send_signal(2): signals the process the pidfd refers to, never a recycled pid.
 int acl_pidfd_send_signal(int pidfd, int sig);

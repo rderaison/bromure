@@ -126,6 +126,39 @@ struct ShareRulesPinLinuxTests {
         }
     }
 
+    /// Where openat2 answers ENOSYS (systemd's RestrictSUIDSGID= filter, as
+    /// bromure-ac@.service runs it; a kernel before 5.6), the walk.
+    @Test("without openat2, the walk refuses a link anywhere on the way just the same")
+    func walkWithoutOpenat2() async throws {
+        try await withShareTree { _, home, ex in
+            let walk = { (p: String) -> Int32 in acl_open_dir_nofollow_walk(p) }
+            let sub = home + "/proj/app"
+            let judged = try ShareRules.judge(sub, home: home, excluded: ex, alreadyShared: []).get()
+            let fd = walk(judged)
+            try #require(fd >= 0)
+            #expect(ShareRules.opened(fd)?.path == judged)
+            close(fd)
+            // ".", "//" and ".." as openat2 takes them (".." the real parent).
+            let odd = walk(home + "/./proj//app/../app")
+            try #require(odd >= 0)
+            #expect(ShareRules.opened(odd)?.path == judged)
+            close(odd)
+            #expect(walk("proj/app") == -EINVAL)
+            #expect(walk(home + "/nothing") == -ENOENT)
+            FileManager.default.createFile(atPath: home + "/proj/file", contents: Data())
+            #expect(walk(home + "/proj/file") == -ENOTDIR)
+            try FileManager.default.removeItem(atPath: sub)
+            try FileManager.default.createSymbolicLink(atPath: sub, withDestinationPath: home + "/own")
+            #expect(walk(judged) == -ELOOP)
+            try FileManager.default.moveItem(atPath: home + "/proj", toPath: home + "/proj-was")
+            try FileManager.default.createSymbolicLink(atPath: home + "/proj", withDestinationPath: home + "/own")
+            try FileManager.default.createDirectory(atPath: home + "/own/app", withIntermediateDirectories: true)
+            #expect(walk(judged) == -ELOOP)
+            // A magic link (/proc/self/cwd) is a link too.
+            #expect(walk("/proc/self/cwd") == -ELOOP)
+        }
+    }
+
     @Test("what's opened passes; moved since, or one of Bromure's own, is refused")
     func checkOpened() async throws {
         try await withShareTree { base, home, ex in
