@@ -145,6 +145,10 @@ public enum LinuxMCP {
     // @port-skip linux-only: see LinuxMCP
     public static func run(_ arguments: [String]) throws {
         var command = try MCP.parse(arguments)
+        // A client that closes the pipe ends it quietly (macOS 540d95e5c):
+        // writeLine's failed write exits 0. Unignored, SIGPIPE killed it
+        // before the write could fail.
+        signal(SIGPIPE, SIG_IGN)
         try command.run()
     }
 }
