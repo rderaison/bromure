@@ -808,7 +808,7 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
     }
 
     // partial: the CONNECT and forward-proxy phase as a NIO handler (the preamble read inline)
-    // @port HTTPMitmConnection.drive() h=7f3159458662d106 @003f61e7
+    // @port HTTPMitmConnection.drive() h=0470a8d0a97ac7f8 @7bba07fcc
     private func step(_ context: ChannelHandlerContext) {
         while true {
             switch phase {
@@ -1324,7 +1324,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     /// macOS's order: the subscription swaps (5c–5e), the token map's, then
     /// the 5f sign-in capture on what would go out.
     // partial: the Linux request chain on NIO, its steps in MitmEgress, MitmMCPAuth, MitmInsecure, SupplyChainLinux and DaemonSquelch, MitmFusion; subscription auth before the token swap
-    // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) h=6a58d8d477c0e920 @81c0b354
+    // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) h=8fbde494297915ee @7bba07fcc
     static func rewrite(_ raw: Data, proxy: MitmProxy, profileID: UUID, host: String, port: Int, tls: Bool,
                         session: UInt64, trace: inout Trace?,
                         identity: OpenShellPolicy.BinaryIdentity? = nil, spooled: Bool = false) async -> Plan {
@@ -1505,7 +1505,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         // CredentialMint step). The reply is asked for uncompressed.
         var mint: CredentialMint.Kind?
         switch CredentialMint.classify(rawRequest: req, host: host) {
-        // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) / case .deny(let action)?: h=874cd336f92fc431 @003f61e7
+        // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) / case .deny(let action)?: h=70a5f72accd674c7 @7bba07fcc
         case .deny(let action)?:
             FileHandle.standardError.write(Data("[mitm] refused \(action) on \(host): issues an unswappable credential\n".utf8))
             return .answer(CredentialMint.denial(action))
@@ -1670,7 +1670,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     }
 
     // partial: the upgrade's dial, held bytes and gates as NIO handlers (ResponseRelay switches, WSClientFilter / OpenShellWebSocket gate the guest's frames)
-    // @port HTTPMitmConnection.handleWebSocketUpgrade(serverTLS: MitmServerStream, rawRequest: Data, host: String, port: Int, cleartext: Bool, captureBody: Bool, messagePolicy: ((String)->OpenShellWebSocket.MessageVerdict)?, messageTransform: ((String)->OpenShellWebSocket.MessageTransform)?, onViolation: @escaping@Sendable(String,Bool)->Void, binaryPolicy: (()->OpenShellWebSocket.MessageVerdict)?, contentGuard: WSContentGuard?, squelchLearnFor: UUID?, onUpstreamMessage: (@Sendable(WSMessage)->Void)?) h=f69fa5624005228a @1d74379cb
+    // @port HTTPMitmConnection.handleWebSocketUpgrade(serverTLS: MitmServerStream, rawRequest: Data, host: String, port: Int, cleartext: Bool, captureBody: Bool, messagePolicy: ((String)->OpenShellWebSocket.MessageVerdict)?, messageTransform: ((String)->OpenShellWebSocket.MessageTransform)?, onViolation: @escaping@Sendable(String,Bool)->Void, binaryPolicy: (()->OpenShellWebSocket.MessageVerdict)?, contentGuard: WSContentGuard?, squelchLearnFor: UUID?, onUpstreamMessage: (@Sendable(WSMessage)->Void)?) h=f179bad651faf075 @7bba07fcc
     private func send(_ plan: Plan, trace: Trace?, channel: Channel, host: String, port: Int, tls: Bool, session: UInt64) {
         switch plan {
         case .answer(let reply):
@@ -2140,7 +2140,7 @@ final class ResponseRelay: ChannelInboundHandler {
     }
 
     // partial: the response relayed raw on NIO (no URLSession decoding: a body that has to be read is asked for identity); the 502 in UpstreamError / MitmInsecure
-    // @port relayUpstream(rawRequest: Data, host: String, port: Int, session: URLSession, tls: MitmServerStream, upstreamScheme: String, bodyFile: URL?, insecureBypassAllowed: Bool, profileID: UUID, responseRestorer: ((String)->PIIResponseRestorer)?) h=50d00fb792cb52d9 @93499dd1c
+    // @port relayUpstream(rawRequest: Data, host: String, port: Int, session: URLSession, tls: MitmServerStream, upstreamScheme: String, bodyFile: URL?, insecureBypassAllowed: Bool, profileID: UUID, responseRestorer: ((String)->PIIResponseRestorer)?) h=a4accd632c93bac6 @7bba07fcc
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var b = unwrapInboundIn(data)
         if capture != nil || mint != nil || supplyChain != nil {
