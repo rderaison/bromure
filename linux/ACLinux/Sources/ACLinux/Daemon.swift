@@ -970,6 +970,11 @@ public actor Daemon {
             } else if let asked, asked.hasPrefix("/"), let at = ShareRules.resolved(asked),
                       let root = roots.first(where: { ShareRules.within($0, at) }) {
                 r = HostFolders.answer(requestPath, home: root, confined: true, excluding: excluding)
+            } else if ["outside", "unreadable"].contains(r.body["code"] as? String ?? "") {
+                // Neither the home folder (which may not be readable) nor a
+                // listed folder: said as outside both.
+                r = (403, ["code": "outside",
+                           "error": "Only folders in the home folder or in the ones this server's admin listed can be shared from here."])
             }
         }
         if r.status == 200 { r.body["roots"] = entries }

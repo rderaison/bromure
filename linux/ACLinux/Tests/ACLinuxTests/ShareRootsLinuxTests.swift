@@ -172,8 +172,15 @@ struct ShareRootsLinuxTests {
             r = ask("/host-folders?path=" + base + "/srv/data", home: base + "/no-such-home")
             #expect(r.status == 200 && r.body["parent"] as? String == base + "/srv")
             // Outside every one, and not the start: refused as before.
-            r = ask("/host-folders?path=" + base + "/run-own", home: base + "/no-such-home")
-            #expect(r.status == 403)
+            for q in [base + "/run-own", base, base + "/srv/../run-own"] {
+                r = ask("/host-folders?path=" + q, home: base + "/no-such-home")
+                #expect(r.status == 403 && r.body["code"] as? String == "outside", "\(q): \(r.body)")
+            }
+            // A folder of the home folder that isn't there: still "missing".
+            r = ask("/host-folders?path=" + home + "/nothing", home: home)
+            #expect(r.status == 404 && r.body["code"] as? String == "missing", "\(r.body)")
+            r = ask("/host-folders?path=" + base + "/elsewhere", home: home)
+            #expect(r.status == 403 && (r.body["error"] as? String)?.contains("admin listed") == true, "\(r.body)")
             // A home that can be read: its listing, the listed folders named
             // beside it, and theirs reachable by path.
             r = ask("/host-folders", home: home)
