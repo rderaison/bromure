@@ -114,8 +114,8 @@ final class StateFeed: @unchecked Sendable {
             var delta: Data?
             if changed, !onlyCompact { delta = Daemon.deltaFrame(snapshot: snapshot, set: set, unset: unset, enc) }
             if changed, compactAny, (compact?.count ?? .max) > 256, case .object(let b) = Self.syncBody(snapshot) {
-                let sections = Daemon.deltaFrame(snapshot: .object(b), set: set.filter { b[$0] != nil }, unset: unset, enc)
-                if (compact?.count ?? .max) >= sections.count { compact = sections }
+                if let sections = Daemon.deltaFrame(snapshot: .object(b), set: set.filter { b[$0] != nil }, unset: unset, enc),
+                   (compact?.count ?? .max) >= sections.count { compact = sections }
             }
             state.withLockedValue { s in
                 s.snapshot = snapshot
