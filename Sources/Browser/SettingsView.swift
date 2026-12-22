@@ -773,10 +773,11 @@ struct SettingsView: View {
                     Text("API Port").font(.headline)
                     Text("The port for the automation API server. Tools connect here to list profiles, create sessions, and get CDP endpoints.")
                         .settingDescription()
-                    TextField("Port", text: Binding(
-                        get: { String(automationPort) },
-                        set: { automationPort = Int($0) ?? automationPort }
-                    ))
+                    // By value: applied when editing ends, not at each digit.
+                    TextField("Port", value: Binding(
+                        get: { automationPort },
+                        set: { if AutomationHTTP.port($0) != nil { automationPort = $0 } }
+                    ), format: .number.grouping(.never))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 100)
                 }

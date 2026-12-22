@@ -376,7 +376,7 @@ final class GetAppSettingCommand: NSScriptCommand {
         case "vm.bridgedInterface": return d.string(forKey: key) ?? ""
         case "vm.dnsServers":     return d.string(forKey: key) ?? ""
         case "automation.enabled": return String(d.bool(forKey: key))
-        case "automation.port":   return String(d.integer(forKey: key))
+        case "automation.port":   return String(AutomationHTTP.port(d.integer(forKey: key)) ?? 9222)
         case "automation.bindAddress": return d.string(forKey: key) ?? "127.0.0.1"
         case "phishingAnalysis.serverURL": return d.string(forKey: key) ?? PhishingAnalysisBridge.defaultServerBaseURL.absoluteString
         case AppState.launchProfileKey: return d.string(forKey: key) ?? ""
@@ -410,7 +410,11 @@ final class SetAppSettingCommand: NSScriptCommand {
             case "vm.bridgedInterface": d.set(value, forKey: key)
             case "vm.dnsServers":       d.set(value, forKey: key)
             case "automation.enabled":  d.set(b, forKey: key)
-            case "automation.port":     d.set(Int(value) ?? 9222, forKey: key)
+            case "automation.port":
+                guard let port = Int(value).flatMap(AutomationHTTP.port) else {
+                    return fail("Not a port: \(value)")
+                }
+                d.set(Int(port), forKey: key)
             case "automation.bindAddress": d.set(value, forKey: key)
             case "phishingAnalysis.serverURL": d.set(value, forKey: key)
             case AppState.launchProfileKey:

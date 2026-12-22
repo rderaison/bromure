@@ -1,5 +1,7 @@
 import ArgumentParser
+import BrowserBridges
 import Foundation
+import SandboxEngine
 
 // MARK: - CLI Subcommand
 
@@ -342,30 +344,15 @@ private actor MCPServerImpl {
 
     /// Synchronous raw socket HTTP. Thread-safe, no actor.
     nonisolated private static func rawHTTP(base: String, method: String, path: String, bodyData: Data?) -> (json: [String: Any], data: Data?) {
-        guard let url = URL(string: "\(base)\(path)"),
-              let host = url.host, let port = url.port else {
+        guard let url = URLComponents(string: "\(base)\(path)"), let host = url.host else {
             return (["error": "Invalid API URL"], nil)
         }
-        let req = "\(method) \(url.path) HTTP/1.1\r\nHost: \(host):\(port)\r\nContent-Type: application/json\r\nContent-Length: \(bodyData?.count ?? 0)\r\nConnection: close\r\n\r\n"
+        let target = url.percentEncodedPath + (url.percentEncodedQuery.map { "?" + $0 } ?? "")
+        let req = "\(method) \(target) HTTP/1.1\r\nHost: \(host):\(url.port ?? 80)\r\nContent-Type: application/json\r\nContent-Length: \(bodyData?.count ?? 0)\r\nConnection: close\r\n\r\n"
 
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return (["error": "Socket failed"], nil) }
+        guard let fd = connectSocket(host: host, port: url.port ?? 80) else { return (["error": "Connect failed"], nil) }
         defer { Darwin.close(fd) }
-
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = UInt16(port).bigEndian
-        addr.sin_addr.s_addr = inet_addr(host)
-        guard withUnsafePointer(to: &addr, {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }) == 0 else { return (["error": "Connect failed"], nil) }
-
-        _ = req.withCString { Darwin.write(fd, $0, strlen($0)) }
-        if let bodyData {
-            bodyData.withUnsafeBytes { _ = Darwin.write(fd, $0.baseAddress!, bodyData.count) }
-        }
+        guard writeSocket(fd, Data(req.utf8) + (bodyData ?? Data())) else { return (["error": "Connect failed"], nil) }
 
         var response = Data()
         var buf = [UInt8](repeating: 0, count: 65536)
@@ -375,11 +362,10 @@ private actor MCPServerImpl {
             response.append(contentsOf: buf[0..<n])
         }
 
-        guard let str = String(data: response, encoding: .utf8),
-              let r = str.range(of: "\r\n\r\n") else {
+        guard let head = AutomationHTTP.Head(response) else {
             return (["error": "Invalid HTTP response"], nil)
         }
-        let body = Data(str[r.upperBound...].utf8)
+        let body = Data(response.dropFirst(head.length))
         let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? ["error": "Invalid JSON"]
         return (json, body)
     }
@@ -660,8 +646,10 @@ private actor MCPServerImpl {
     private func toolClick(_ args: [String: Any]) async throws -> [String: Any] {
         let conn = try await cdp(for: requireSession(args))
         let selector = args["selector"] as? String ?? ""
-        let js = "document.querySelector(\(jsQuote(selector)))?.click()"
-        _ = try await conn.evaluate(js)
+        let js = "(() => { const el = document.querySelector(\(jsQuote(selector))); el?.click(); return !!el; })()"
+        guard try await conn.evaluate(js) as? Bool == true else {
+            throw MCPError.apiFailed("Element not found: \(selector)")
+        }
         return text("Clicked: \(selector)")
     }
 
@@ -699,7 +687,7 @@ private actor MCPServerImpl {
     private func toolEvaluate(_ args: [String: Any]) async throws -> [String: Any] {
         let conn = try await cdp(for: requireSession(args))
         let expr = args["expression"] as? String ?? ""
-        let result = try await conn.evaluate(expr)
+        let result = try await conn.evaluate(expr, timeout: 120)
         if let s = result as? String { return text(s) }
         return text(jsonString(result as Any))
     }
@@ -730,7 +718,7 @@ private actor MCPServerImpl {
         let selector = args["selector"] as? String ?? ""
         let timeoutMs = args["timeout"] as? Int ?? 10000
         let js = """
-            await new Promise((resolve, reject) => {
+            new Promise((resolve, reject) => {
                 if (document.querySelector(\(jsQuote(selector)))) { resolve(); return; }
                 const timeout = setTimeout(() => { observer.disconnect(); reject(new Error('Timeout')); }, \(timeoutMs));
                 const observer = new MutationObserver(() => {
@@ -739,7 +727,7 @@ private actor MCPServerImpl {
                 observer.observe(document.documentElement, {childList: true, subtree: true});
             })
         """
-        _ = try await conn.evaluate(js)
+        _ = try await conn.evaluate(js, timeout: Double(timeoutMs) / 1000 + 10)
         return text("Found: \(selector)")
     }
 
@@ -748,7 +736,7 @@ private actor MCPServerImpl {
     private func toolSearch(_ args: [String: Any]) async throws -> [String: Any] {
         let query = args["query"] as? String ?? ""
         let profile = try await resolveProfile(args["profile"] as? String)
-        let url = "https://www.google.com/search?q=\(query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query)"
+        let url = "https://www.google.com/search?q=\(AutomationHTTP.queryValue(query))"
 
         let sess = try await apiCall("POST", "/sessions", body: ["profile": profile, "url": url])
         guard let sessionId = sess["id"] as? String else { throw MCPError.apiFailed(sess["error"] as? String ?? "Failed") }
@@ -859,11 +847,11 @@ private actor MCPServerImpl {
 
         // Build query string from filter parameters
         var query = ""
-        if let h = args["hostname"] as? String { query += "&hostname=\(h)" }
-        if let m = args["method"] as? String { query += "&method=\(m)" }
-        if let s = args["status"] as? String { query += "&status=\(s)" }
-        if let u = args["urlPattern"] as? String { query += "&url=\(u.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? u)" }
-        if let b = args["bodyContent"] as? String { query += "&body=\(b.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? b)" }
+        if let h = args["hostname"] as? String { query += "&hostname=\(AutomationHTTP.queryValue(h))" }
+        if let m = args["method"] as? String { query += "&method=\(AutomationHTTP.queryValue(m))" }
+        if let s = args["status"] as? String { query += "&status=\(AutomationHTTP.queryValue(s))" }
+        if let u = args["urlPattern"] as? String { query += "&url=\(AutomationHTTP.queryValue(u))" }
+        if let b = args["bodyContent"] as? String { query += "&body=\(AutomationHTTP.queryValue(b))" }
         if let tf = args["timeFrom"] as? Double { query += "&timeFrom=\(tf)" }
         if let tt = args["timeTo"] as? Double { query += "&timeTo=\(tt)" }
         if let tab = args["tabId"] as? Int { query += "&tabId=\(tab)" }
@@ -962,6 +950,8 @@ private actor MCPServerImpl {
     private func toolClearTrace(_ args: [String: Any]) async throws -> [String: Any] {
         let sessionId = args["sessionId"] as? String ?? ""
         guard !sessionId.isEmpty else { throw MCPError.missingParam("sessionId") }
+        let data = try await apiCall("DELETE", "/sessions/\(sessionId)/trace")
+        if let err = data["error"] as? String { throw MCPError.apiFailed(err) }
         return text("Trace cleared for session \(sessionId)")
     }
 
@@ -1032,6 +1022,40 @@ private actor MCPServerImpl {
     }
 }
 
+// MARK: - Sockets
+
+/// Connect to a server by address or name. Blocks.
+private func connectSocket(host: String, port: Int) -> Int32? {
+    var hints = addrinfo()
+    hints.ai_family = AF_INET  // the automation server listens on IPv4 only
+    hints.ai_socktype = SOCK_STREAM
+    var found: UnsafeMutablePointer<addrinfo>?
+    guard getaddrinfo(host, String(port), &hints, &found) == 0, let found else { return nil }
+    defer { freeaddrinfo(found) }
+    let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    var on: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    guard Darwin.connect(fd, found.pointee.ai_addr, found.pointee.ai_addrlen) == 0 else {
+        Darwin.close(fd)
+        return nil
+    }
+    return fd
+}
+
+private func writeSocket(_ fd: Int32, _ data: Data) -> Bool {
+    data.withUnsafeBytes { buf in
+        var sent = 0
+        while sent < buf.count {
+            let n = Darwin.write(fd, buf.baseAddress! + sent, buf.count - sent)
+            if n < 0, errno == EINTR { continue }
+            if n <= 0 { return false }
+            sent += n
+        }
+        return true
+    }
+}
+
 // MARK: - CDP WebSocket Connection
 
 private final class CDPConnection: @unchecked Sendable {
@@ -1039,6 +1063,8 @@ private final class CDPConnection: @unchecked Sendable {
     private var fd: Int32 = -1
     private var nextId = 1
     private let lock = NSLock()
+    /// Held to write or close `fd`, never while `lock` is needed to go on.
+    private let writing = NSLock()
     private var pending: [Int: CheckedContinuation<[String: Any], any Error>] = [:]
     private(set) var isConnected = false
 
@@ -1048,96 +1074,84 @@ private final class CDPConnection: @unchecked Sendable {
 
     /// Connect via raw socket + WebSocket handshake on a background thread.
     func connect() async throws {
-        let connectURL = url
-        let result: Int32 = try await withCheckedThrowingContinuation { continuation in
+        let url = url
+        let (fd, early): (Int32, Data) = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let host = connectURL.host, let port = connectURL.port else {
-                    continuation.resume(throwing: MCPError.cdpFailed("Invalid CDP URL"))
-                    return
-                }
-
-                let sockFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-                guard sockFD >= 0 else {
-                    continuation.resume(throwing: MCPError.cdpFailed("Socket failed"))
-                    return
-                }
-
-                var addr = sockaddr_in()
-                addr.sin_family = sa_family_t(AF_INET)
-                addr.sin_port = UInt16(port).bigEndian
-                addr.sin_addr.s_addr = inet_addr(host)
-                let ok = withUnsafePointer(to: &addr) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Darwin.connect(sockFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    }
-                }
-                guard ok == 0 else {
-                    Darwin.close(sockFD)
-                    continuation.resume(throwing: MCPError.cdpFailed("Connect failed"))
-                    return
-                }
-
-                // WebSocket upgrade handshake
-                var keyBytes = [UInt8](repeating: 0, count: 16)
-                _ = SecRandomCopyBytes(kSecRandomDefault, 16, &keyBytes)
-                let wsKey = Data(keyBytes).base64EncodedString()
-                let path = connectURL.path.isEmpty ? "/" : connectURL.path
-
-                let upgradeReq = "GET \(path) HTTP/1.1\r\nHost: \(host):\(port)\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: \(wsKey)\r\nSec-WebSocket-Version: 13\r\n\r\n"
-                _ = upgradeReq.withCString { Darwin.write(sockFD, $0, strlen($0)) }
-
-                // Read upgrade response
-                var buf = [UInt8](repeating: 0, count: 4096)
-                let n = Darwin.read(sockFD, &buf, buf.count)
-                guard n > 0, let resp = String(bytes: buf[0..<n], encoding: .utf8), resp.contains("101") else {
-                    Darwin.close(sockFD)
-                    continuation.resume(throwing: MCPError.cdpFailed("WebSocket upgrade failed"))
-                    return
-                }
-
-                continuation.resume(returning: sockFD)
+                continuation.resume(with: Result { try Self.open(url) })
             }
         }
+        writing.withLock { self.fd = fd }
+        lock.withLock { isConnected = true }
+        // Reads until the connection ends, and alone closes the descriptor:
+        // closed elsewhere, its number could name another file under the read.
+        DispatchQueue.global(qos: .userInitiated).async { self.receiveLoop(fd: fd, early: early) }
+    }
 
-        self.fd = result
-        isConnected = true
-
-        // Start reading frames on a background thread
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.receiveLoop()
+    /// The upgraded socket, and what the server sent right after its reply.
+    private static func open(_ url: URL) throws -> (Int32, Data) {
+        guard let host = url.host else { throw MCPError.cdpFailed("Invalid CDP URL") }
+        let port = url.port ?? 80
+        guard let fd = connectSocket(host: host, port: port) else { throw MCPError.cdpFailed("Connect failed") }
+        let key = Data((0..<16).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
+        let path = url.path.isEmpty ? "/" : url.path
+        let request = "GET \(path) HTTP/1.1\r\nHost: \(host):\(port)\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: \(key)\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        var received = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        if writeSocket(fd, Data(request.utf8)) {
+            while received.count < AutomationHTTP.maxHead {
+                if let head = AutomationHTTP.Head(received) {
+                    guard head.startLine.contains(" 101") else { break }
+                    return (fd, Data(received.dropFirst(head.length)))
+                }
+                let n = Darwin.read(fd, &buf, buf.count)
+                if n <= 0 { break }
+                received.append(contentsOf: buf[0..<n])
+            }
         }
+        Darwin.close(fd)
+        throw MCPError.cdpFailed("WebSocket upgrade failed")
     }
 
+    /// End the connection; the reader then closes it and fails what waits.
     func disconnect() {
-        isConnected = false
-        if fd >= 0 { Darwin.close(fd); fd = -1 }
-        lock.lock()
-        let p = pending
-        pending.removeAll()
-        lock.unlock()
-        for (_, cont) in p { cont.resume(throwing: MCPError.cdpFailed("Disconnected")) }
+        lock.withLock { isConnected = false }
+        // Not waiting for a write in progress: this is what ends a stuck one.
+        if fd >= 0 { shutdown(fd, SHUT_RDWR) }
     }
 
-    func send(_ method: String, params: [String: Any]? = nil) async throws -> [String: Any] {
-        guard fd >= 0, isConnected else { throw MCPError.cdpFailed("Not connected") }
-        let id: Int = lock.withLock { let v = nextId; nextId += 1; return v }
-
+    /// Send a command and wait for its reply. The page may never give one: an
+    /// `alert()` stops everything until someone answers it.
+    func send(_ method: String, params: [String: Any]? = nil, timeout: TimeInterval = 30) async throws -> [String: Any] {
+        let id = lock.withLock { defer { nextId += 1 }; return nextId }
         var msg: [String: Any] = ["id": id, "method": method]
         if let params { msg["params"] = params }
-        let data = try JSONSerialization.data(withJSONObject: msg)
+        let frame = WebSocketFrame(payload: try JSONSerialization.data(withJSONObject: msg)).masked()
 
-        // Store continuation BEFORE writing frame to avoid race with receiveLoop
         return try await withCheckedThrowingContinuation { cont in
-            lock.lock()
-            pending[id] = cont
-            lock.unlock()
-            Self.writeWSFrame(fd: fd, data: data)
+            let sent = lock.withLock {
+                guard isConnected else { return false }
+                // Waiting before it is sent: the reply can't come first.
+                pending[id] = cont
+                return true
+            }
+            guard sent else { return cont.resume(throwing: MCPError.cdpFailed("Not connected")) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
+                self?.take(id)?.resume(throwing: MCPError.cdpFailed(
+                    "No reply to \(method) after \(Int(timeout))s. The page may be waiting on a dialog."))
+            }
+            if !writing.withLock({ fd >= 0 && writeSocket(fd, frame) }) {
+                take(id)?.resume(throwing: MCPError.cdpFailed("Connection closed"))
+            }
         }
     }
 
-    func evaluate(_ expression: String) async throws -> Any? {
+    private func take(_ id: Int) -> CheckedContinuation<[String: Any], any Error>? {
+        lock.withLock { pending.removeValue(forKey: id) }
+    }
+
+    func evaluate(_ expression: String, timeout: TimeInterval = 30) async throws -> Any? {
         let params: [String: Any] = ["expression": expression, "returnByValue": true, "awaitPromise": true]
-        let result = try await send("Runtime.evaluate", params: params)
+        let result = try await send("Runtime.evaluate", params: params, timeout: timeout)
         if let exn = result["exceptionDetails"] as? [String: Any],
            let text = (exn["exception"] as? [String: Any])?["description"] as? String {
             throw MCPError.cdpFailed(text)
@@ -1148,94 +1162,45 @@ private final class CDPConnection: @unchecked Sendable {
 
     func waitForLoad(timeout: TimeInterval = 15) async throws {
         _ = try? await send("Page.enable")
-        _ = try? await evaluate("await new Promise(r => { if (document.readyState === 'complete') r(); else window.addEventListener('load', r, {once: true}); setTimeout(r, \(Int(timeout * 1000))); })")
+        _ = try? await evaluate("new Promise(r => { if (document.readyState === 'complete') r(); else window.addEventListener('load', r, {once: true}); setTimeout(r, \(Int(timeout * 1000))); })", timeout: timeout + 10)
     }
 
-    // MARK: - Raw WebSocket frame I/O
-
-    /// Write a WebSocket text frame (masked, as required by client-to-server).
-    private static func writeWSFrame(fd: Int32, data: Data) {
-        var frame = Data()
-        frame.append(0x81) // FIN + text opcode
-        let len = data.count
-        if len < 126 {
-            frame.append(UInt8(len) | 0x80) // masked
-        } else if len < 65536 {
-            frame.append(126 | 0x80)
-            frame.append(UInt8((len >> 8) & 0xFF))
-            frame.append(UInt8(len & 0xFF))
-        } else {
-            frame.append(127 | 0x80)
-            for i in (0..<8).reversed() { frame.append(UInt8((len >> (i * 8)) & 0xFF)) }
-        }
-        // Mask key (random)
-        var mask = [UInt8](repeating: 0, count: 4)
-        _ = SecRandomCopyBytes(kSecRandomDefault, 4, &mask)
-        frame.append(contentsOf: mask)
-        // Masked payload
-        for (i, byte) in data.enumerated() {
-            frame.append(byte ^ mask[i % 4])
-        }
-        frame.withUnsafeBytes { _ = Darwin.write(fd, $0.baseAddress!, frame.count) }
-    }
-
-    /// Read WebSocket frames continuously on a background thread.
-    private func receiveLoop() {
+    /// Read replies until the connection ends.
+    private func receiveLoop(fd: Int32, early: Data) {
+        var received = early
         var buf = [UInt8](repeating: 0, count: 65536)
-        var accumulated = Data()
-
-        while isConnected && fd >= 0 {
+        reading: while true {
+            do {
+                while let (frame, consumed) = try WebSocketFrame.parse(received) {
+                    received.removeFirst(consumed)
+                    switch frame.opcode {
+                    case 0x8: break reading
+                    case 0x9: _ = writing.withLock { writeSocket(fd, WebSocketFrame(opcode: 0xA, payload: frame.payload).masked()) }
+                    default: handleMessage(frame.payload)
+                    }
+                }
+            } catch { break }
             let n = Darwin.read(fd, &buf, buf.count)
+            if n < 0, errno == EINTR { continue }
             if n <= 0 { break }
-            accumulated.append(contentsOf: buf[0..<n])
-
-            // Parse complete frames from accumulated data
-            while let (payload, consumed) = Self.parseWSFrame(accumulated) {
-                accumulated = Data(accumulated.dropFirst(consumed))
-                handleMessage(payload)
-            }
+            received.append(contentsOf: buf[0..<n])
         }
-        isConnected = false
-        // Fail any pending continuations
-        lock.lock()
-        let p = pending
-        pending.removeAll()
-        lock.unlock()
-        for (_, cont) in p { cont.resume(throwing: MCPError.cdpFailed("Connection closed")) }
-    }
-
-    /// Parse one WebSocket frame from data. Returns (payload, bytesConsumed) or nil if incomplete.
-    private static func parseWSFrame(_ data: Data) -> (Data, Int)? {
-        guard data.count >= 2 else { return nil }
-        let byte1 = data[1] & 0x7F
-        var offset = 2
-        var payloadLen: Int
-
-        if byte1 < 126 {
-            payloadLen = Int(byte1)
-        } else if byte1 == 126 {
-            guard data.count >= 4 else { return nil }
-            payloadLen = Int(data[2]) << 8 | Int(data[3])
-            offset = 4
-        } else {
-            guard data.count >= 10 else { return nil }
-            payloadLen = 0
-            for i in 0..<8 { payloadLen = (payloadLen << 8) | Int(data[2 + i]) }
-            offset = 10
+        writing.withLock {
+            self.fd = -1
+            Darwin.close(fd)
         }
-
-        // Server frames are not masked
-        guard data.count >= offset + payloadLen else { return nil }
-        let payload = Data(data[offset..<offset + payloadLen])
-        return (payload, offset + payloadLen)
+        let waiting = lock.withLock {
+            isConnected = false
+            defer { pending.removeAll() }
+            return pending
+        }
+        for (_, cont) in waiting { cont.resume(throwing: MCPError.cdpFailed("Connection closed")) }
     }
 
     private func handleMessage(_ data: Data) {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         guard let id = json["id"] as? Int else { return } // ignore events
-        lock.lock()
-        let cont = pending.removeValue(forKey: id)
-        lock.unlock()
+        let cont = take(id)
         if let error = json["error"] as? [String: Any] {
             cont?.resume(throwing: MCPError.cdpFailed(error["message"] as? String ?? "CDP error"))
         } else {

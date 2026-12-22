@@ -315,6 +315,9 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
                     self.startAutomationServerIfNeeded()
                 } else if !enabled && self.automationServer != nil {
                     self.stopAutomationServer()
+                } else if let server = self.automationServer,
+                          (server.bindAddress, server.port) != Self.automationEndpoint {
+                    self.startAutomationServerIfNeeded()
                 }
             }
         }
@@ -2132,6 +2135,13 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
 
     // MARK: - Automation
 
+    /// Where the settings put the automation server.
+    private static var automationEndpoint: (address: String, port: UInt16) {
+        let defaults = UserDefaults.standard
+        return (defaults.string(forKey: "automation.bindAddress") ?? "127.0.0.1",
+                AutomationHTTP.port(defaults.integer(forKey: "automation.port")) ?? 9222)
+    }
+
     @MainActor func startAutomationServerIfNeeded() {
         let defaults = UserDefaults.standard
         guard defaults.bool(forKey: "automation.enabled") else { return }
@@ -2141,9 +2151,8 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             stopAutomationServer()
         }
 
-        let port = UInt16(defaults.integer(forKey: "automation.port"))
-        let bindAddr = defaults.string(forKey: "automation.bindAddress") ?? "127.0.0.1"
-        let server = AutomationServer(port: port > 0 ? port : 9222, bindAddress: bindAddr)
+        let endpoint = Self.automationEndpoint
+        let server = AutomationServer(port: endpoint.port, bindAddress: endpoint.address)
 
         server.onListSessions = { [weak self] in
             guard let self else { return [] }
@@ -2214,6 +2223,12 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
                     Task { @MainActor in autoSuspend?.resumeForAPIRequest() }
                 }
             )
+        }
+
+        server.onClearTrace = { [weak self] sessionID in
+            guard let bridge = self?.sessions.first(where: { $0.id.uuidString == sessionID })?.traceBridge else { return false }
+            bridge.clearTrace()
+            return true
         }
 
         server.onGetTrace = { [weak self] sessionID, filters in
