@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// A guest chooses the scheme of its requests: `http://api.openai.com/` put
 /// the real key on the wire in the clear.
