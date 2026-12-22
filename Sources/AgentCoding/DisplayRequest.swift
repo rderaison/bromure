@@ -811,3 +811,20 @@ struct AgentMod: Decodable, Equatable, Identifiable {
         return result
     }
 }
+
+/// What a file shown in a card is, by its extension (nil: neither).
+/// Here, not with the card's views: the request's check uses it, and the
+/// Linux daemon builds this file without them.
+enum DisplayMediaKind {
+    case image, video
+
+    static let imageExt: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff"]
+    static let videoExt: Set<String> = ["mp4", "m4v", "mov"]
+
+    init?(path: String) {
+        let ext = (path as NSString).pathExtension.lowercased()
+        if Self.imageExt.contains(ext) { self = .image }
+        else if Self.videoExt.contains(ext) { self = .video }
+        else { return nil }
+    }
+}
