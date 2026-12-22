@@ -309,7 +309,7 @@ extension SessionDisk {
             proxyLines.append("export BROMURE_REGISTRY=\(shellQuote(first))")
         }
 
-        // Local inference (Path 1, vLLM.md §3.3). For each tool the user
+        // Local inference (Path 1, docs/local-models.md §3.3). For each tool the user
         // set to "Local model", pin it at the on-host engine via the
         // vsock bridge (127.0.0.1:11434 → vsock 8446 → loopback engine)
         // and point every model slot at the selected model. 127.0.0.1 is

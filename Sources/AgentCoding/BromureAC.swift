@@ -3534,7 +3534,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// usable if the selection is too small); judge falls back to the first
     /// usable provider + engine default model.
     /// Push the profile's routing mode into the MITM
-    /// engine at session launch (vLLM.md §4). The model label (catalog id
+    /// engine at session launch (docs/local-models.md §4). The model label (catalog id
     /// or repo) is what the `served-by` trace marker shows.
     /// Providers with a real interactive-subscription login usable by this
     /// profile (its own, or the shared one it inherits). Fed to the model
@@ -4363,7 +4363,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         VMNetSwitch.shared.setEgressObserver { SwitchEgressReport.record($0, engine: egressEngine) }
 
         // Refresh the MLX model catalog from the hosted manifest in the
-        // background (vLLM.md §5.1). Non-fatal — falls back to the bundled
+        // background (docs/local-models.md §5.1). Non-fatal — falls back to the bundled
         // catalog.json on any network failure, so this never blocks launch.
         // No-op when the `catalog.refreshDisabled` default is set (testing).
         Task.detached(priority: .background) { await CatalogStore.shared.refresh() }
@@ -7390,7 +7390,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     /// `vm routing cloud|local` — set the per-profile backend
-    /// routing and push it live to the MITM engine (vLLM.md §4.2).
+    /// routing and push it live to the MITM engine (docs/local-models.md §4.2).
     @MainActor private func automationSetRouting(idOrName: String, mode: String) -> [String: Any] {
         guard let id = resolveRunningSessionID(idOrName), let session = runningSessions[id] else {
             return ["ok": false, "error": "VM not found: \(idOrName)"]

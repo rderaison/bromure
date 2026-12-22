@@ -338,7 +338,7 @@ rearrange the grid on B → A's stage matches.
 - **SSH bridge surface area** (Phase 4): the exec-verb whitelist is parsed
   host-side before anything runs; verbs map to in-process handlers, never to
   a shell. The bridge already grants attach via the menu, so the capability
-  set is unchanged — but the doc (`REMOTE_CONTROL_AC.md`) must be updated to
+  set is unchanged — but the doc (`../remote-control-ac.md`) must be updated to
   describe the machine-client verbs.
 - **Anything graphical left in the AC VM?** Audit found none (no browser in
   the AC image; X11 exists to run kitty). Phase 3 audit re-verifies before

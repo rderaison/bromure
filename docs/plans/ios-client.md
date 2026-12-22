@@ -1,6 +1,6 @@
 # Bromure Remote — iOS / iPadOS Fat Client
 
-Port of bromure-ac's **fat-client role** (REMOTE_FAT_CLIENT_PLAN.md) to iOS and
+Port of bromure-ac's **fat-client role** (remote-fat-client.md) to iOS and
 iPadOS: mirror a remote bromure-ac 1:1 — workspaces, terminals, coding-task and
 automation boards, file manager — from an iPhone or iPad. Client only.
 

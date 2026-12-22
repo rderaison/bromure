@@ -14,7 +14,7 @@ import Darwin
 ///
 /// Deliberately not a general STUN stack: no ICE, no FINGERPRINT emission, no
 /// response-integrity verification — the relay is untrusted by design
-/// (REMOTE_P2P_PLAN.md security invariant: SSH end-to-end is the boundary; a
+/// (docs/plans/remote-p2p.md security invariant: SSH end-to-end is the boundary; a
 /// hostile relay can only deny service, never read or impersonate).
 struct STUNMessage {
     // Message types (method | class, RFC 5389 §6 bit-interleave, precomputed).

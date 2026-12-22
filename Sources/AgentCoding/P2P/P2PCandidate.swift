@@ -16,7 +16,7 @@ private let ifUp = Int32(IFF_UP), ifLoopback = Int32(IFF_LOOPBACK)
 
 /// One reachable-endpoint hypothesis exchanged between two paired bromure-ac
 /// instances over the control plane's signaling relay. This mirrors the
-/// `Candidate` shape in REMOTE_P2P_PLAN.md and is deliberately opaque to the
+/// `Candidate` shape in docs/plans/remote-p2p.md and is deliberately opaque to the
 /// server — it never parses it (§"The server never sees SSH bytes").
 ///
 /// The dialer collects the listener's candidates, orders them by `prio`

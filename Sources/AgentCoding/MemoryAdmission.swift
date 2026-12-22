@@ -11,7 +11,7 @@ struct GuestMemorySnapshot: Equatable {
 }
 
 /// Whether one more agent fits in a workspace, or would push it into the OOM
-/// killer, which takes running agents down with it. See MEMORY_MANAGEMENT.md.
+/// killer, which takes running agents down with it. See docs/memory-management.md.
 enum MemoryAdmission {
     /// What an agent costs. One survey of a live guest: 456 MB of agent and
     /// about 380 MB of per-agent MCP helpers, for three Claude agents.

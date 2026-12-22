@@ -1408,7 +1408,7 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
                 }
                 // agent-tool-<win>.jsonl — append-only, one line per tool
                 // call, written by the agents' PreToolUse hooks before the
-                // tool runs (NETWORK_LINEAGE.md). Read new complete lines;
+                // tool runs (docs/network-lineage.md). Read new complete lines;
                 // truncate once fully consumed and large, so it can't grow
                 // without bound (the hook appends with O_APPEND).
                 for entry in entries where entry.lastPathComponent.hasPrefix("agent-tool-")

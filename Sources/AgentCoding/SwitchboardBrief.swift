@@ -2,7 +2,7 @@ import Foundation
 
 /// The Switchboard's standing brief — written as CLAUDE.md into its folder on
 /// every launch (SwitchboardEngine.briefCommand), so an app update's brief
-/// reaches an existing Switchboard. See SWITCHBOARD_PLAN.md §7.
+/// reaches an existing Switchboard. See docs/plans/switchboard.md §7.
 enum SwitchboardBrief {
     /// Appended for a room's Switchboard.
     static func roomSection(_ room: String) -> String {

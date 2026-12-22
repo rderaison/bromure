@@ -1,6 +1,6 @@
 # Bromure Agentic Coding on Windows — port plan
 
-Goal: the same headless `bromure-ac` server on Windows as on Linux (see `LINUX_PORT_PLAN.md`), at 1:1 parity with the Linux and macOS servers: workspaces in VMs on the same guest image, the MITM proxy, guardrails, the control plane, the SSH front door, P2P. The macOS app and the other clients manage it as they manage a Linux host.
+Goal: the same headless `bromure-ac` server on Windows as on Linux (see `linux-port.md`), at 1:1 parity with the Linux and macOS servers: workspaces in VMs on the same guest image, the MITM proxy, guardrails, the control plane, the SSH front door, P2P. The macOS app and the other clients manage it as they manage a Linux host.
 
 It is a port of `linux/ACLinux`, not a rewrite: the Windows build compiles ACLinux's sources (and, through them, the macOS shared core) unchanged wherever possible, and replaces only the platform files. The C# app on the `windows` branch is a separate, older effort (an app, not this server).
 

@@ -110,7 +110,7 @@ struct ToolCallRepairTests {
     }
 }
 
-// MARK: - Model catalog + RAM-fit gating (vLLM.md §5)
+// MARK: - Model catalog + RAM-fit gating (docs/local-models.md §5)
 
 @Suite("ModelCatalog")
 struct ModelCatalogTests {
@@ -193,7 +193,7 @@ struct ModelCatalogTests {
     }
 }
 
-// MARK: - Repo validation (vLLM.md §5.5/§5.6 — reject GGUF)
+// MARK: - Repo validation (docs/local-models.md §5.5/§5.6 — reject GGUF)
 
 @Suite("ModelDownloader.classify")
 struct ModelValidationTests {
@@ -213,7 +213,7 @@ struct ModelValidationTests {
     }
 }
 
-// MARK: - Routing decision (vLLM.md §4)
+// MARK: - Routing decision (docs/local-models.md §4)
 
 @Suite("LLMRouting")
 struct LLMRoutingTests {

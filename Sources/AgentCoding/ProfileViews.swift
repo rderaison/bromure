@@ -5651,7 +5651,7 @@ struct ProfileEditorView: View {
 
 }
 
-// MARK: - Local Models (vLLM.md)
+// MARK: - Local Models (docs/local-models.md)
 
 // The pane drives THIS machine's MLX catalog, downloads, and RAM gating —
 // macOS-only (iOS filters the category out of the editor sidebar).

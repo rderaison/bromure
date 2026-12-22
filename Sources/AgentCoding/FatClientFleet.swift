@@ -15,7 +15,7 @@ import Foundation
 ///
 /// A dev page that emits an *absolute* literal `http://192.168.64.x` link inside
 /// an aliased remote can still misroute — rare, and literal remotes are immune;
-/// documented in REMOTE_FAT_CLIENT_PLAN.md.
+/// documented in docs/plans/remote-fat-client.md.
 enum FleetRouter {
     /// A connected remote and the subnet it advertised via `/state`.
     struct HostSubnet: Equatable {

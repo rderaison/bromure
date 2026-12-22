@@ -5,7 +5,7 @@ import Darwin
 
 // MARK: - Rung 2: explicit port mapping (PCP / NAT-PMP)
 //
-// REMOTE_P2P_PLAN.md §"Rung 2 — Explicit port mapping on the listener". The
+// docs/plans/remote-p2p.md §"Rung 2 — Explicit port mapping on the listener". The
 // server designates the LISTENER (this Mac) as the mapper: it asks the home
 // router to forward a public TCP port straight to the embedded sshd, and
 // advertises the resulting public `ip:port` as a `.portMapped` candidate. A

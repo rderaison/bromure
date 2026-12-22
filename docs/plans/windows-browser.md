@@ -1,7 +1,7 @@
 # Bromure (web) on Windows — port plan and status
 
 Branch `wt/windows-browser-port`, off `wt/windows-server-port` (the headless
-`bromure-ac` server on HCS, `WINDOWS_PORT_PLAN.md`). Goal: the browser's
+`bromure-ac` server on HCS, `windows-port.md`). Goal: the browser's
 disposable sessions on Windows, with an x86 guest image built locally and an
 accelerated graphics path equivalent to macOS's (macOS 27: a custom Virtio GPU
 with virglrenderer on ANGLE/Metal; `tools/gpu/README.md`).

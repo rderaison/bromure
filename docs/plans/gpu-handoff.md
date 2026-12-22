@@ -1,6 +1,6 @@
 **Shared implementation branch: `feature/macos27-gpu`**
 
-The user authorized implementation after reviewing `GPU_FEASIBILITY_STUDY.md`, assigned this session the Linux work, and assigned `@macos-gpu-work` the macOS work. Both checkouts should track this same remote branch. Start from its tip; preserve unrelated local files; commit and push small changes. Pull/rebase clean local commits when the other checkout advances the branch, resolve conflicts, and never force-push the shared branch. Do not merge to main as part of this handoff.
+The user authorized implementation after reviewing `gpu-feasibility.md`, assigned this session the Linux work, and assigned `@macos-gpu-work` the macOS work. Both checkouts should track this same remote branch. Start from its tip; preserve unrelated local files; commit and push small changes. Pull/rebase clean local commits when the other checkout advances the branch, resolve conflicts, and never force-push the shared branch. Do not merge to main as part of this handoff.
 
 Peer communication is established with `@macos-gpu-work`, working in an isolated macOS checkout on this shared branch. The study was made against main `2f04f294`. The macOS owner has since committed the running browser integration, real hardware H.264 playback and GPU workload measurements through `38232b01`. Results and limits are recorded under `tools/gpu/results/` and `tools/gpu/benchmarks/`.
 

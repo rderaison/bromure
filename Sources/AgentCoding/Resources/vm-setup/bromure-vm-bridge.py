@@ -51,7 +51,7 @@ SSH_AGENT_VSOCK_PORT = 8444
 SSH_AGENT_UNIX_PATH = "/tmp/bromure-agent.sock"
 AWS_CREDS_VSOCK_PORT = 8445
 AWS_CREDS_UNIX_PATH = "/tmp/bromure-aws-creds.sock"
-# Local inference engine (Path 1, vLLM.md §2.2). The coding agent reaches
+# Local inference engine (Path 1, docs/local-models.md §2.2). The coding agent reaches
 # the host's vllm-mlx server at 127.0.0.1:11434 via ANTHROPIC_BASE_URL /
 # OPENAI_BASE_URL; we splice that TCP to vsock 8446 → host loopback engine.
 LLM_ENGINE_TCP_PORT = 11434

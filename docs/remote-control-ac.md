@@ -191,7 +191,7 @@ See `BromureAC.sdef` for the complete dictionary.
 
 A local bromure-ac can connect to a **remote** bromure-ac and mirror its full UI 1:1 —
 the grid, workspaces with their tabs/worktrees, and automations — with bidirectional
-edits and interactive terminals. See `REMOTE_FAT_CLIENT_PLAN.md` for the architecture;
+edits and interactive terminals. See `plans/remote-fat-client.md` for the architecture;
 Phases 1–3 are implemented.
 
 **Transport.** The embedded SSH server (`remote enable`) gains one machine-client verb:

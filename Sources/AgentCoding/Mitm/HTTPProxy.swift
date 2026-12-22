@@ -327,7 +327,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // open the stream with `BROMURE-CLIENT 1 sport=<n> peer=<ip>\n`: the
         // client socket this request came from, which the kernel sentry
         // reports as a loopback flow. It ties the CONNECT target to the
-        // process chain (NETWORK_LINEAGE.md). Optional: older guests omit it.
+        // process chain (docs/network-lineage.md). Optional: older guests omit it.
         // The target is only ever recorded for a connection counted above:
         // one whose line didn't arrive at once (agentd's always does) can't
         // label a flow, so it can't dodge the claimant count either.
@@ -1761,7 +1761,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // Engaged purely by the per-session UI toggle (the title-bar
         // lightning bolt). No env override — otherwise toggling Fusion
         // off in the UI wouldn't actually turn it off.
-        // Local-inference routing (vLLM.md §4). For LLM hosts under
+        // Local-inference routing (docs/local-models.md §4). For LLM hosts under
         // Local/Hybrid routing, re-route this turn to the on-host engine,
         // reached at the loopback splice the vsock-8446 bridge serves.
         // Pure decision; cloud is an identity pass-through. The session

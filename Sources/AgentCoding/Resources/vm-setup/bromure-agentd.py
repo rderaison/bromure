@@ -7174,7 +7174,7 @@ def oom_order_service():
 # A long-lived guest's agentd was seen holding 934 MB, 84% of it in glibc's
 # per-thread arenas and only 43 MB in the main heap: freed memory that long-lived
 # threads keep, and nothing else returns. On a guest that is running out of memory
-# that is several agents' worth. See MEMORY_MANAGEMENT.md.
+# that is several agents' worth. See docs/memory-management.md.
 MALLOC_TRIM_INTERVAL = 60
 
 

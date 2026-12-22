@@ -11,7 +11,7 @@ import Foundation
 /// (`control.sock`) over an SSH `exec` channel. The client speaks the EXISTING
 /// control-socket HTTP API over the tunnel (state polling, commands, and the
 /// hijacked interactive-exec pump for terminals), so almost nothing on the
-/// wire is new — the whole control plane is reused. See REMOTE_FAT_CLIENT_PLAN.md.
+/// wire is new — the whole control plane is reused. See docs/plans/remote-fat-client.md.
 enum FatClient {
     /// The SSH `exec` command a fat client sends. When the embedded SSH server
     /// (RemoteAccessServer) sees exactly this command on a session channel, it
@@ -26,7 +26,7 @@ enum FatClient {
     /// command is `bromure-fatclient/1 forward <ip> <port>`. The server dials
     /// that guest address (restricted to its vmnet subnet) and splices the SSH
     /// channel to it — this is how a local process / the local browser reaches
-    /// the REMOTE 192.168.x.y workspace subnet. See REMOTE_FAT_CLIENT_PLAN.md §4.
+    /// the REMOTE 192.168.x.y workspace subnet. See docs/plans/remote-fat-client.md §4.
     static let forwardVerbPrefix = "bromure-fatclient/1 forward "
 
     /// Parse `<prefix><ip> <port>` → (ip, port).
@@ -55,7 +55,7 @@ enum FatClient {
     /// <workspaceID>`. The server splices the workspace agent's vsock-5830 MCP
     /// stream (line-delimited JSON-RPC) to this channel, so the fat client's own
     /// `BrowserMCPServer` — driving the LOCAL browser pane — answers the remote
-    /// agent. See REMOTE_FAT_CLIENT_PLAN.md "Browser pane".
+    /// agent. See docs/plans/remote-fat-client.md "Browser pane".
     static let browserMCPVerbPrefix = "bromure-fatclient/1 browser-mcp "
 
     /// Parse `<prefix><workspaceID>` → the workspace id string.

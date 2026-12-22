@@ -308,7 +308,7 @@ final class ACAutomationServer {
     /// read them — it decrypts and ships plaintext over the (encrypted) tunnel.
     var onLoadTraceBody: ((_ id: UUID, _ kind: TraceStore.BodyKind) -> Data?)?
     var onSetFusion: ((_ idOrName: String, _ engaged: Bool) -> [String: Any])?
-    // Local-inference routing (vLLM.md): `vm routing`, `model use`.
+    // Local-inference routing (docs/local-models.md): `vm routing`, `model use`.
     var onSetRouting: ((_ idOrName: String, _ mode: String) -> [String: Any])?
     var onSetModel: ((_ idOrName: String, _ modelID: String) -> [String: Any])?
 

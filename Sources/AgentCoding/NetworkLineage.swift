@@ -1,7 +1,7 @@
 import Foundation
 
 /// Explains each network flow out of a workspace, end to end
-/// (NETWORK_LINEAGE.md): the agent's tool call and the reasoning behind it,
+/// (docs/network-lineage.md): the agent's tool call and the reasoning behind it,
 /// the processes that ran (from the kernel sentry's `exec`), the flow (the
 /// sentry's `net_flow`), and the decision the host made about it (the switch's
 /// firewall, the MITM's L7 policy, or none for ICMP).

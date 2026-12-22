@@ -71,7 +71,7 @@ final class P2PSession: @unchecked Sendable {
 /// connection (one per SSH ControlMaster / stream), opens a fresh transport
 /// connection to the winning candidate and byte-pumps the two together. The
 /// endpoint is always loopback so nothing above SSH learns which rung won
-/// (REMOTE_P2P_PLAN.md §"The broker's loopback-shim interface").
+/// (docs/plans/remote-p2p.md §"The broker's loopback-shim interface").
 final class P2PLoopbackShim: @unchecked Sendable {
     let port: Int
     let winner: P2PCandidate

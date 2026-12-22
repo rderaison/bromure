@@ -2371,7 +2371,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// Default for new workspaces since plan phase 3; existing profiles
     /// keep whatever they had (decode default false) until edited. Both
     /// paths are views of the same tmux session, so the toggle is safe to
-    /// flip between launches. See NATIVE_TERMINAL_PLAN.md.
+    /// flip between launches. See docs/plans/native-terminal.md.
     public var nativeTerminal: Bool
 
     /// What to do with the VM when the user closes the session window.

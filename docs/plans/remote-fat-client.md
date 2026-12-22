@@ -8,7 +8,7 @@ reflected on the other, live. Interactive terminals feel local. The browser
 pane renders locally but its page traffic is tunneled so the local browser
 hitting `192.168.64.x` actually reaches the **remote** VM subnet.
 
-This is the same idea as the (unimplemented) Phase 4 in `NATIVE_TERMINAL_PLAN.md`
+This is the same idea as the (unimplemented) Phase 4 in `native-terminal.md`
 ("tmux-for-GUIs, over the existing embedded SSH server"), taken all the way:
 full state mirroring, bidirectional edits, a browser pane, system-wide network
 encapsulation, and a multi-host fleet.

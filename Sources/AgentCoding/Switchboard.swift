@@ -4,7 +4,7 @@ import Foundation
 //
 // One agent session that keeps track of all the others: what's running,
 // what's stuck, what needs the user; it relays their answers and starts,
-// resumes or puts away sessions for them (SWITCHBOARD_PLAN.md). Underneath
+// resumes or puts away sessions for them (docs/plans/switchboard.md). Underneath
 // it's an ordinary Claude session with a role — its own folder
 // (~/.bromure/switchboard, whose CLAUDE.md is its brief) in one of the
 // user's workspaces, launched with the `bromure-switchboard` MCP on its

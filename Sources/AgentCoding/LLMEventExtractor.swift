@@ -81,7 +81,7 @@ enum LLMEventExtractor {
         }
 
         // The reasoning behind each call: the thinking and text the model
-        // produced in this turn since the previous call (NETWORK_LINEAGE.md).
+        // produced in this turn since the previous call (docs/network-lineage.md).
         // Often empty: models may go straight to the call, and some return
         // their thinking opaque (a signature, no text). So the prompt that led
         // here and the call's own stated intent travel with it too.

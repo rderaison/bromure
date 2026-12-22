@@ -13,7 +13,7 @@ import Virtualization
 // WorkspaceBrowserController through the `on*` callbacks. With no VM attached
 // it shows a globe placeholder.
 //
-// See BROWSER_PANE_PLAN.md.
+// See docs/plans/browser-pane.md.
 
 @MainActor
 @Observable

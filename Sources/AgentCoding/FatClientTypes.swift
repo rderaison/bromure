@@ -83,7 +83,7 @@ struct RemoteHost: Codable, Identifiable, Equatable, Hashable {
     /// Last successful connect — orders the "Recent Servers" list.
     var lastConnected: Date? = nil
     /// When set, this host is reached peer-to-peer through the P2P broker
-    /// (REMOTE_P2P_PLAN.md) rather than by dialing `address:port` directly. The
+    /// (docs/plans/remote-p2p.md) rather than by dialing `address:port` directly. The
     /// broker resolves it to a live loopback endpoint; `address`/`port` then
     /// carry that `127.0.0.1:N` for the session. Absent ⇒ the classic direct
     /// dial, unchanged. Optional so existing hosts.json decodes untouched.

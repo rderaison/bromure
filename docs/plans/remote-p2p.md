@@ -6,7 +6,7 @@ the traffic, except as a last-resort fallback for the NAT combinations nothing
 else can beat.
 
 This is a transport substrate underneath the existing fat client
-(`REMOTE_FAT_CLIENT_PLAN.md`): it changes *how a dialer reaches a listener*, and
+(`remote-fat-client.md`): it changes *how a dialer reaches a listener*, and
 nothing above it.
 
 **Status.** Shipped: rung 1 (LAN / host candidates), **rung 2 (explicit port

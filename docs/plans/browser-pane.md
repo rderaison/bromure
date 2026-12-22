@@ -162,7 +162,7 @@ AC-owned). When the shared Web image exists, symlink
 lands at that path instead. Either way AC never mutates the shared image — it's
 only ever a read/clone source.
 
-### Prebuilt distribution — LANDED (see PREBUILT_IMAGE.md)
+### Prebuilt distribution — LANDED (see ../prebuilt-image.md)
 
 The Web side now publishes a prebuilt browser image weekly
 (`Jenkinsfile.browser-image` → `scripts/publish-browser-image.sh` →
