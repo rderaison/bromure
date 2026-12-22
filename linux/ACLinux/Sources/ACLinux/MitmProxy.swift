@@ -1437,6 +1437,14 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             }
         }
         let dial = depiKey.map { _ in (host: DepiRegistry.host, port: DepiRegistry.port) }
+        // A package fetch has no body: a streamed one would go by the checks
+        // below unseen (macOS 2ae353910).
+        if spooled, method == "GET" || method == "HEAD", SupplyChainRegistry.isRegistryRequest(host: host, path: path) {
+            return .answer(ProxyPolicy.beforePolicyAnswer(
+                status: 400, error: "invalid_http_request",
+                detail: "Bromure: a \(method) to a package registry with a body is refused.",
+                host: host, port: port, profileID: profileID, scheme: tls ? "https" : "http"))
+        }
         switch spooled ? .none : await supplyChainStep(req, proxy: proxy, profileID: profileID, host: host, method: method,
                                                         path: path, depiKey: depiKey) {
         // @port-skip linux-only: a case of the Linux request chain's own steps (see rewrite's @port)

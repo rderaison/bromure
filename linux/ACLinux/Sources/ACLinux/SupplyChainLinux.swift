@@ -178,6 +178,13 @@ extension RequestReader {
                 emit(r)
             })
         case .passthrough:
+            // A download with no readable name and version can't be checked:
+            // refused while a check is on (macOS 2ae353910).
+            if enforce, SupplyChainRegistry.isUnrecognisedArtifact(host: host, path: path) {
+                let reason = "\(host)\(path): no package name and version in this download, so it can't be checked"
+                SupplyChainLog.shared.record("[supply-chain] unrecognised artifact 451: \(host)\(path)")
+                return .answer(SupplyChainEnforcer.blockResponse(reason: reason))
+            }
             return .none
         }
     }
