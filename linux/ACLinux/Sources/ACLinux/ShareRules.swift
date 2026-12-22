@@ -144,6 +144,11 @@ enum ShareRules {
         func no(_ why: String) -> Result<String, Refusal> { .failure(Refusal(folder: path, reason: why)) }
         guard path.hasPrefix("/") else { return no("“\(path)” can't be shared: a shared folder needs its full path.") }
         guard let at = resolved(path) else {
+            // A home the daemon can't open (ProtectHome hides /home) is
+            // usually why: said so, for a folder that isn't kept.
+            if home == nil, !alreadyShared.contains(where: { $0 == path || Profile.folderKey($0) == Profile.folderKey(path) }) {
+                return no("“\(path)” can't be shared: only folders in your home folder can be added, and this server can't open yours.")
+            }
             return no("“\(path)” can't be shared: this server can't look at every folder on its way to tell where it leads.")
         }
         guard let mounts else {

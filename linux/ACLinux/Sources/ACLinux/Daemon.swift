@@ -921,9 +921,13 @@ public actor Daemon {
         let env = ProcessInfo.processInfo.environment
         let data = env["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 }
             ?? (env["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()) + "/.local/share"
+        // A multi-user server's whole state root: each account's
+        // StateDirectory (its HOME and XDG dirs, and a system account's
+        // passwd home), the other accounts', root's vault.
         return [config.stateDir, config.runtimeDir, data + "/bromure-ac", config.configuredImageDir,
                 config.userImageDir, SecretsVault.defaultDirectory(),
                 (config.controlSocketPath as NSString).deletingLastPathComponent]
+            + (config.multiUser ? [MultiUserAdmin.stateRoot] : [])
     }
 
     /// `GET /host-folders`: this host's folders, for a client picking one to

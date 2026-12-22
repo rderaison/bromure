@@ -318,13 +318,40 @@ extension DaemonGlobalSuites {
                 Daemon.hostFoldersHome = { shut }
                 if geteuid() != 0 {
                     #expect(Daemon.shareHome() == nil)
+                    // Under it, nothing can be looked at either (ProtectHome's
+                    // /home): said as a home it can't open.
                     n.folderPaths = [shut + "/proj"]
-                    #expect(throws: ShareRules.Refusal.self) { try w.store.save(n) }
+                    do { _ = try w.store.save(n); Issue.record("saved under a shut home") } catch let r as ShareRules.Refusal {
+                        #expect(r.reason.contains("can't open yours"), "\(r.reason)")
+                    }
+                    // Kept, it can't be judged: said as that.
+                    let kept = ShareRules.judge(shut + "/proj", home: nil, excluded: [], alreadyShared: [shut + "/proj"])
+                    if case .failure(let r) = kept { #expect(r.reason.contains("can't look at every folder"), "\(r.reason)") }
+                    else { Issue.record("a kept folder under a shut home was judged") }
                 }
                 Daemon.hostFoldersHome = { "" }
                 #expect(Daemon.shareHome() == nil)
                 Daemon.hostFoldersHome = { w.home }
                 #expect(Daemon.shareHome() == w.home)
+            }
+        }
+
+        @Test("a multi-user daemon's own folders are its whole state root (a system account's home is in it)")
+        func multiUserStateRoot() async throws {
+            try await Self.withWorld { w in
+                var c = w.d.config
+                c.multiUser = false
+                #expect(!Daemon.hostFoldersExcluded(c).contains(MultiUserAdmin.stateRoot))
+                c.multiUser = true
+                let ex = Daemon.hostFoldersExcluded(c)
+                #expect(ex.contains(MultiUserAdmin.stateRoot))
+                // `admin add`'s account: its passwd home is its StateDirectory.
+                let home = MultiUserAdmin.stateRoot + "/someone"
+                for p in [home, home + "/proj", MultiUserAdmin.stateRoot + "/other/x", MultiUserAdmin.stateRoot + "/secrets"] {
+                    let r = ShareRules.judge(p, home: home, excluded: ex, alreadyShared: [p], mounts: [])
+                    if case .failure(let why) = r { #expect(why.reason.contains("Bromure's own data"), "\(why.reason)") }
+                    else { Issue.record("\(p) shared") }
+                }
             }
         }
 
