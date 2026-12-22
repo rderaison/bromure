@@ -233,6 +233,9 @@ final class DecisionInboxModel {
     var openID: String?
     /// The row the keyboard is on.
     var focusID: String?
+    /// Replies being written, by decision: they outlive the reader (Esc, the
+    /// next message, an agent that went on by itself).
+    var drafts: [String: String] = [:]
 
     private(set) var needsYou: [Decision] = []
     private(set) var inProgress: [Decision] = []

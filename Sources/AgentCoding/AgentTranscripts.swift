@@ -1,5 +1,9 @@
 import Foundation
 
+/// The end of a transcript's record. Not `isNewline`: JSON may hold U+2028,
+/// U+2029 or U+0085 as they are, and a record cut there was lost.
+func isRecordEnd(_ c: Character) -> Bool { c == "\n" || c == "\r\n" }
+
 // The agents' transcript models and parsers (Claude, Codex, Grok, Kimi,
 // omp): what a transcript says, without SwiftUI. The views that render them
 // are in ClaudeTranscriptView.swift.
@@ -305,7 +309,7 @@ enum ClaudeTranscriptParser {
         // In batches, each in its own autorelease pool: every line's JSON is a
         // tree of autoreleased Foundation objects, and a 944 MB transcript
         // held all of them at once (4.1 GB) until the parse returned.
-        let lines = text.split(whereSeparator: \.isNewline)
+        let lines = text.split(whereSeparator: isRecordEnd)
         var next = 0
         while next < lines.count {
             let batchEnd = min(next + 256, lines.count)
@@ -457,6 +461,8 @@ enum ClaudeTranscriptParser {
         "<local-command-stdout>", "<local-command-caveat>",
         "<bash-input>", "<bash-stdout>", "<bash-stderr>",
         "<system-reminder>",
+        // A background task or subagent of its own came back.
+        "<task-notification>",
     ]
     static func isLocalRecord(_ text: String) -> Bool {
         localTags.contains { text.hasPrefix($0) }
@@ -730,7 +736,7 @@ enum AgentTranscript {
 
     static func sniff(_ data: Data) -> String {
         guard let text = String(data: data, encoding: .utf8) else { return "claude" }
-        for line in text.split(whereSeparator: \.isNewline).prefix(sniffLines) {
+        for line in text.split(whereSeparator: isRecordEnd).prefix(sniffLines) {
             guard let obj = try? JSONSerialization.jsonObject(
                 with: Data(line.utf8)) as? [String: Any] else { continue }
             // Grok: persisted ACP notifications — {"method":"session/update",
@@ -810,7 +816,7 @@ enum OmpTranscriptParser {
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let isoPlain = ISO8601DateFormatter()
 
-        for line in text.split(whereSeparator: \.isNewline) {
+        for line in text.split(whereSeparator: isRecordEnd) {
             guard let obj = try? JSONSerialization.jsonObject(
                 with: Data(line.utf8)) as? [String: Any] else { continue }
             guard obj["type"] as? String == "message",
@@ -838,7 +844,9 @@ enum OmpTranscriptParser {
                 // The todo result is the authoritative per-item status — fold it
                 // into the consolidated checklist (once a plan is anchored)
                 // instead of rendering its verbose text.
-                if tool == "todo", todoAnchor != nil {
+                // An error's text names no item, and an item it doesn't name
+                // reads as done.
+                if tool == "todo", todoAnchor != nil, !(message["isError"] as? Bool ?? false) {
                     todoResult = content
                     continue
                 }
@@ -1119,7 +1127,7 @@ enum CodexTranscriptParser {
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let isoPlain = ISO8601DateFormatter()
 
-        for line in text.split(whereSeparator: \.isNewline) {
+        for line in text.split(whereSeparator: isRecordEnd) {
             guard let obj = try? JSONSerialization.jsonObject(
                 with: Data(line.utf8)) as? [String: Any] else { continue }
             let stamp = (obj["timestamp"] as? String).flatMap {
@@ -1177,7 +1185,7 @@ enum CodexTranscriptParser {
     static func latestModel(_ data: Data) -> String? {
         let text = String(decoding: data, as: UTF8.self)
         var model: String?
-        for line in text.split(whereSeparator: \.isNewline) where line.contains("\"turn_context\"") {
+        for line in text.split(whereSeparator: isRecordEnd) where line.contains("\"turn_context\"") {
             guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   obj["type"] as? String == "turn_context",
                   let p = obj["payload"] as? [String: Any] else { continue }
@@ -1301,6 +1309,7 @@ enum CodexTranscriptParser {
             || t.hasPrefix("<user_instructions>")
             || t.hasPrefix("<environment_context>")
             || t.hasPrefix("<INSTRUCTIONS>")
+            || t.hasPrefix("<turn_aborted>")
     }
 
     private static func cellID(_ v: Any?) -> String? {
@@ -1870,7 +1879,7 @@ enum GrokTranscriptParser {
         var recordKind = ""
         var lastUserPromptIndex: Int?
 
-        for line in text.split(whereSeparator: \.isNewline) {
+        for line in text.split(whereSeparator: isRecordEnd) {
             guard let obj = try? JSONSerialization.jsonObject(
                     with: Data(line.utf8)) as? [String: Any],
                   let params = obj["params"] as? [String: Any],
@@ -2100,7 +2109,7 @@ enum KimiTranscriptParser {
         let tail = data.suffix(256_000)
         let text = String(decoding: tail, as: UTF8.self)
         var lastTime: Double?
-        for line in text.split(whereSeparator: \.isNewline).reversed() {
+        for line in text.split(whereSeparator: isRecordEnd).reversed() {
             guard line.contains("\"type\""),
                   let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
             else { continue }
@@ -2129,7 +2138,7 @@ enum KimiTranscriptParser {
         /// accumulating — parts of the same step and type concatenate.
         var lastPartStep: String?
 
-        for line in text.split(whereSeparator: \.isNewline) {
+        for line in text.split(whereSeparator: isRecordEnd) {
             guard let obj = try? JSONSerialization.jsonObject(
                 with: Data(line.utf8)) as? [String: Any] else { continue }
             let stamp = (obj["time"] as? Double)
@@ -2321,9 +2330,12 @@ enum TodoParse {
     /// reliably mutate state). The text lists remaining items with a `[status]`
     /// tag, or all items as `- [X]`/`- [ ]`. An item ABSENT from the text is
     /// done: the "remaining items" form omits completed ones.
-    static func statusFromResult(itemText: String, resultText: String) -> TodoStatus {
+    /// `others`: the plan's other items — a line about "Write tests for X"
+    /// says nothing of "Write tests".
+    static func statusFromResult(itemText: String, resultText: String, others: [String] = []) -> TodoStatus {
+        let longer = others.filter { $0 != itemText && $0.contains(itemText) }
         for line in resultText.split(whereSeparator: \.isNewline) {
-            guard line.contains(itemText) else { continue }
+            guard line.contains(itemText), !longer.contains(where: { line.contains($0) }) else { continue }
             let l = line.lowercased()
             if l.contains("[x]") { return .done }
             if l.contains("[in_progress]") || l.contains("[in progress]") { return .active }
@@ -2339,9 +2351,10 @@ enum TodoParse {
     /// the plan shows as-is (all pending).
     static func merge(initRows: [TodoRowModel], resultText: String?) -> [TodoRowModel] {
         guard let resultText, !resultText.isEmpty else { return initRows }
+        let all = initRows.map(\.text)
         return initRows.map {
             TodoRowModel(text: $0.text,
-                         status: statusFromResult(itemText: $0.text, resultText: resultText),
+                         status: statusFromResult(itemText: $0.text, resultText: resultText, others: all),
                          phase: $0.phase)
         }
     }

@@ -820,7 +820,12 @@ final class BeautifiedSessionModel: ObservableObject {
     /// Locally-echoed turns awaiting confirmation from the real transcript. Kept
     /// appended (so nothing flickers off) until the parse contains the same text
     /// — or they age out, in case the agent never records the turn.
-    private struct Pending { let item: TranscriptItem; let added: Date; var ttl: TimeInterval = 45 }
+    private struct Pending {
+        let item: TranscriptItem; let added: Date; var ttl: TimeInterval = 45
+        /// The user turns recorded when it was sent: the same words said
+        /// earlier ("continue") are not this message.
+        var baseline = 0
+    }
     private var pending: [Pending] = []
     /// A session started with an opening message: the message is echoed
     /// before the agent has written anything, and the thinking cue is held
@@ -975,7 +980,7 @@ final class BeautifiedSessionModel: ObservableObject {
     private func appendOptimistic(_ kind: TranscriptItem.Kind) -> Int {
         let id = nextOptimisticID
         pending.append(Pending(item: TranscriptItem(id: id, kind: kind, timestamp: nil),
-                               added: Date()))
+                               added: Date(), baseline: Self.userPrompts(in: parsedItems)))
         nextOptimisticID -= 1
         rebuild()
         localRevision &+= 1
@@ -1369,6 +1374,13 @@ final class BeautifiedSessionModel: ObservableObject {
         localRevision &+= 1
     }
 
+    /// A message put back in the composer to redo, in front of what is being
+    /// written there.
+    func takeBack(_ text: String) {
+        guard !composerText.hasPrefix(text) else { return }
+        composerText = composerText.isEmpty ? text : text + "\n\n" + composerText
+    }
+
     /// Drop a queued message. Only one Bromure holds (or one that couldn't
     /// be typed) can be dropped alone.
     func deleteQueued(_ id: UUID) {
@@ -1412,7 +1424,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 }
             }
             let key = EchoKey(t)
-            return recorded!.contains { key.matches($0) }
+            return recorded!.dropFirst(p.baseline).contains { key.matches($0) }
         }
     }
 
@@ -1683,6 +1695,11 @@ final class BeautifiedSessionModel: ObservableObject {
         // continuously for nothing.
         let read = await provider.readTranscript(known: known, mode: .tail, agent: agentKind)
         if Task.isCancelled { return }
+        // Another poll (a send runs its own) banked its read meanwhile: this
+        // one starts where the history no longer ends, and taken for a new
+        // conversation it wiped the one on show. The next poll reads on.
+        let now: TranscriptCursor? = currentPath.flatMap { p in buffers[p].map { (p, $0.end) } }
+        guard now?.path == known?.path, now?.offset == known?.offset else { return }
         let issue = loadTracker.record(read, at: Date(), showing: !parsedItems.isEmpty, working: isWorking)
         if issue != loadIssue { loadIssue = issue }
         guard case .fetched(let fetch) = read else {
@@ -1955,6 +1972,7 @@ final class BeautifiedSessionModel: ObservableObject {
         // Moved now, with the bytes: until the reparse lands, a baseline
         // ahead of the loaded list only waits — it never clears a row on a
         // turn from before the send.
+        for i in pending.indices { pending[i].baseline += prepended }
         if prepended > 0, !queued.isEmpty {
             queueStore.update(queueKey) { l in for i in l.indices { l[i].baseline += prepended } }
         }
@@ -2798,7 +2816,13 @@ final class BeautifiedSessionModel: ObservableObject {
     /// agree on where the conversation stands.
     private func closeTUIMenuIfOpen(_ out: CommandOutput?) {
         guard let out, out.live || out.menu else { return }
-        Task { [weak self] in await self?.provider.pressKeys(["Escape"]) }
+        Task { [weak self] in
+            // Looked at again: answered since the card last saw it, the menu
+            // is gone, and Esc would stop the agent's turn.
+            guard let self, let screen = await self.provider.captureScreen(),
+                  Self.looksLikeMenu(screen, agent: self.agentKind), !Self.screenShowsBusy(screen) else { return }
+            await self.provider.pressKeys(["Escape"])
+        }
     }
 
     func dismissCommandOutput() {
@@ -2871,8 +2895,12 @@ final class BeautifiedSessionModel: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 guard var out = self.commandOutput, out.command == command, !out.live else { return }
                 let last = i == gaps.count - 1
-                if let screen = await self.provider.captureScreen() {
-                    out.menu = Self.looksLikeMenu(screen)
+                let captured = await self.provider.captureScreen()
+                // Closed, or opened by hand, while the screen was read: a card
+                // put away must not come back.
+                guard !Task.isCancelled, let shown = self.commandOutput, shown.command == command, !shown.live else { return }
+                if let screen = captured {
+                    out.menu = Self.looksLikeMenu(screen, agent: self.agentKind)
                     // Not the conversation re-wrapped by the redraw: only
                     // what the command printed.
                     out.lines = Self.commandLines(screen, excluding: self.commandBaseline, command: command)
@@ -2922,7 +2950,8 @@ final class BeautifiedSessionModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, var out = self.commandOutput, out.command == command, out.live else { return }
                 guard let screen = await self.provider.captureScreen() else { continue }
-                if Self.looksLikeMenu(screen) { sawMenu = true; calm = 0; continue }
+                guard !Task.isCancelled, self.commandOutput?.command == command, self.commandOutput?.live == true else { return }
+                if Self.looksLikeMenu(screen, agent: self.agentKind) { sawMenu = true; calm = 0; continue }
                 // Not a menu any more. Only fold once we've actually seen the
                 // menu open, and only after the idle screen holds for two ticks.
                 guard sawMenu else { continue }
@@ -2978,8 +3007,10 @@ final class BeautifiedSessionModel: ObservableObject {
     /// The footer a picker prints while it's open ("Enter to confirm · Esc
     /// to exit", "↑/↓ providers · Esc close"). Never the idle prompt's own
     /// hints ("? for shortcuts", "esc to interrupt").
-    nonisolated static func menuHints(_ screen: String) -> Bool {
-        let tail = screen.split(whereSeparator: \.isNewline).suffix(30).joined(separator: "\n")
+    nonisolated static func menuHints(_ screen: String, agent: String? = nil) -> Bool {
+        let rows = screen.split(whereSeparator: \.isNewline).suffix(30).map(String.init)
+        // A footer the conversation quotes, above the input box, is no menu.
+        let tail = AgentScreen.dialogLines(rows, agent: agent).joined(separator: "\n")
         let low = AgentPhrases.normalize(tail)
         return AgentPhrases.matches(tail, .footer, agent: nil)
             || (low.contains("arrow") && low.contains("select"))
@@ -2988,8 +3019,8 @@ final class BeautifiedSessionModel: ObservableObject {
     /// A menu is open: its footer hints, or the shape of one — a cursor on
     /// one of sibling options at the bottom of the screen (`AgentScreen`),
     /// never the agent's input box, which starts with the same glyph.
-    nonisolated static func looksLikeMenu(_ screen: String) -> Bool {
-        if menuHints(screen) { return true }
+    nonisolated static func looksLikeMenu(_ screen: String, agent: String? = nil) -> Bool {
+        if menuHints(screen, agent: agent) { return true }
         let lines = screen.split(whereSeparator: \.isNewline).suffix(40).map(String.init)
         return AgentScreen.liveMenu(lines, after: -1) != nil
     }
@@ -4465,7 +4496,7 @@ struct BeautifiedSessionView: View {
             let paths = GuestDrop.imagePaths(in: text).filter { model.imagesByPath[$0] != nil }
             // Your last message can be taken back into the composer to redo.
             MessageChrome(item: item, copyText: long?.whole,
-                          onEdit: item.id == lastUserID ? { model.composerText = whole } : nil) {
+                          onEdit: item.id == lastUserID ? { model.takeBack(whole) } : nil) {
                 VStack(alignment: .leading, spacing: 4) {
                     TranscriptItemView(item: item,
                                        continuesMessage: long.map { $0.itemID != item.id } ?? false,

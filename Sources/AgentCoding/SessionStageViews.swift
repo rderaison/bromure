@@ -220,15 +220,21 @@ extension DroppedFile {
                   let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count <= maxBytes else { continue }
             let isImg = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
             files.append(DroppedFile(name: url.lastPathComponent, data: data, isImage: isImg))
-            out = out.replacingOccurrences(of: tok, with: "")
+            out = Self.removing(tok, from: out)
         }
         guard !files.isEmpty else { return (text, []) }
-        // Collapse what the removal left behind (a double space, a bare line).
-        let cleaned = out.split(whereSeparator: \.isNewline)
-            .map { $0.split(separator: " ").joined(separator: " ") }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
-        return (cleaned, files)
+        return (out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : out, files)
+    }
+
+    /// `text` without `token`, the space beside it, or the line it had to
+    /// itself. Every other line keeps its blank lines and indentation.
+    private static func removing(_ token: String, from text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).compactMap { line -> String? in
+            guard line.contains(token) else { return String(line) }
+            var l = String(line)
+            for t in [" " + token, token + " ", token] { l = l.replacingOccurrences(of: t, with: "") }
+            return l.allSatisfy(\.isWhitespace) ? nil : l
+        }.joined(separator: "\n")
     }
 
 }
@@ -2099,11 +2105,6 @@ struct NewSessionView: View {
         content
             // Cancelled while a drop loaded: the queued start doesn't go.
             .onDisappear { drops.cancelWaiting() }
-            // Another machine: its own agent (the one last used there, else
-            // the one it's set up for).
-            .onChange(of: profileID) { _, pid in
-                if let t = Self.rememberedTool(for: pid) ?? profiles.first(where: { $0.id == pid })?.tool { tool = t }
-            }
     }
 
     private var content: some View {
@@ -2573,6 +2574,10 @@ struct NewSessionView: View {
                 ForEach(profiles) { p in
                     let running = runningIDs.contains(p.id)
                     Button {
+                        // Another machine: its own agent (the one last used
+                        // there, else the one it's set up for). Only here: a
+                        // recent start names its agent itself.
+                        if p.id != profileID { tool = Self.rememberedTool(for: p.id) ?? p.tool }
                         profileID = p.id; machinePopover = false
                     } label: {
                         let native = nativeTargets.contains(p.id)

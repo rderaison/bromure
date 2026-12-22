@@ -367,7 +367,7 @@ final class ComposerNSTextView: NSTextView {
             // Shift-Return reaches here as a plain insertNewline: — AppKit
             // binds only Option-Return to a distinct selector.
             if let e = NSApp.currentEvent, e.type == .keyDown,
-               e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .shift {
+               e.modifierFlags.intersection([.shift, .control, .option, .command]) == .shift {
                 insertText("\n", replacementRange: selectedRange())
                 return
             }
