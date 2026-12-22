@@ -49,6 +49,7 @@ enum HTTPRequestFraming {
             } catch {
                 return .rejected("HTTP request head can't be read")
             }
+            if let n = strictLength, contentLength(String(n)) == nil { return .rejected("Content-Length too large") }
         }
         if chunked {
             switch dechunk(buf[headEnd...], strict: strict) {
@@ -65,7 +66,7 @@ enum HTTPRequestFraming {
         if let n = strictLength {
             length = n
         } else if let cl = headers["content-length"] {
-            guard let n = Int(cl.trimmingCharacters(in: .whitespaces)), n >= 0 else { return .invalid }
+            guard let n = contentLength(cl.trimmingCharacters(in: .whitespaces)) else { return .invalid }
             length = n
         } else {
             length = 0
@@ -105,7 +106,7 @@ enum HTTPRequestFraming {
         let crlf = Data("\r\n".utf8)
         while true {
             guard let eol = s[i...].range(of: crlf) else {
-                if strict, s.distance(from: i, to: s.endIndex) > OpenShellHTTP.maxChunkLineBytes {
+                if s.distance(from: i, to: s.endIndex) > (strict ? OpenShellHTTP.maxChunkLineBytes : maxChunkLineBytes) {
                     return .rejected("Chunk-size line exceeds limit")
                 }
                 return .needMore
@@ -125,9 +126,10 @@ enum HTTPRequestFraming {
                 // Trailers, then the empty line (bounded under OpenShell's rules).
                 var fields = 0, bytes = 0
                 while true {
+                    let maxTrailers = strict ? OpenShellHTTP.maxHeaderBytes : maxTrailerBytes
                     guard let e = s[i...].range(of: crlf) else {
-                        if strict, bytes + s.distance(from: i, to: s.endIndex) > OpenShellHTTP.maxHeaderBytes {
-                            return .rejected("Chunk trailers exceed \(OpenShellHTTP.maxHeaderBytes) bytes")
+                        if bytes + s.distance(from: i, to: s.endIndex) > maxTrailers {
+                            return .rejected("Chunk trailers exceed \(maxTrailers) bytes")
                         }
                         return .needMore
                     }
@@ -136,8 +138,8 @@ enum HTTPRequestFraming {
                     i = e.upperBound
                     if empty { return .complete(body, Data(s[i...])) }
                     fields += 1
-                    if strict, bytes > OpenShellHTTP.maxHeaderBytes {
-                        return .rejected("Chunk trailers exceed \(OpenShellHTTP.maxHeaderBytes) bytes")
+                    if bytes > maxTrailers {
+                        return .rejected("Chunk trailers exceed \(maxTrailers) bytes")
                     }
                     if strict, fields > OpenShellHTTP.maxTrailerFields {
                         return .rejected("Chunk trailers exceed \(OpenShellHTTP.maxTrailerFields) fields")
@@ -155,6 +157,21 @@ enum HTTPRequestFraming {
             i = s.index(end, offsetBy: 2)
         }
     }
+
+    /// A request's Content-Length: digits only, up to 1 TiB (nil: refuse the
+    /// request). The guest picks it, and offsets are computed from it.
+    // @port mitmContentLength(_: String) h=437ae00eacdd8a29 @7bba07fcc
+    static func contentLength(_ value: String) -> Int? {
+        guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),
+              let n = Int(value), n <= 1 << 40 else { return nil }
+        return n
+    }
+
+    /// The lenient reader's limits on what it buffers while looking for the
+    /// end of a chunk-size line or of the trailers (macOS: mitmMaxChunkLineBytes,
+    /// mitmMaxTrailerBytes); strict reads keep OpenShell's.
+    static let maxChunkLineBytes = 256 * 1024
+    static let maxTrailerBytes = 256 * 1024
 
     /// `raw` (a head, or a head and body) with the `drop` headers removed and
     /// `add` (if any) after the start line.
@@ -298,8 +315,8 @@ extension HTTPRequestFraming {
         }
         if !lengths.isEmpty, !encodings.isEmpty { return "Content-Length and Transfer-Encoding together" }
         if lengths.count > 1 { return "more than one Content-Length" }
-        if let cl = lengths.first, !(cl.allSatisfy(\.isASCII) && !cl.isEmpty && cl.allSatisfy(\.isNumber)) {
-            return "a Content-Length that isn't a length"
+        if let cl = lengths.first, contentLength(cl) == nil {
+            return "a Content-Length that isn't a length (digits, at most 1 TiB)"
         }
         if encodings.count > 1 { return "more than one Transfer-Encoding" }
         if let te = encodings.first, te.lowercased() != "chunked" { return "a Transfer-Encoding other than chunked" }

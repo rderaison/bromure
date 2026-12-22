@@ -826,6 +826,8 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
                 guard parts.count >= 3 else { return reject(context, 400, "Bad Request") }
                 if parts[0] == "CONNECT" {
                     let (host, port) = Self.split(String(parts[1]), defaultPort: 443)
+                    // A port the policy would read modulo 65536 as another one.
+                    guard (1...65535).contains(port) else { return reject(context, 400, "Bad Request") }
                     if let claim { NetworkLineage.shared.noteProxied(profileID: profileID, claim: claim, host: host, port: port) }
                     // A quarantined workspace opens no tunnel (a `tls: skip`
                     // splice included, which never reaches RequestReader).
@@ -895,6 +897,7 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
                       let rawHost = url.host else { return reject(context, 405, "Method Not Allowed") }
                 let host = EgressPolicy.normalizedHost(rawHost)   // as every decision sees it
                 let port = url.port ?? 80
+                guard (1...65535).contains(port) else { return reject(context, 400, "Bad Request") }
                 if let claim { NetworkLineage.shared.noteProxied(profileID: profileID, claim: claim, host: host, port: port) }
                 let policy = proxy.guardrailsConfig(for: profileID)?.egressPolicy
                 if host.lowercased() != OpenShellAdvisor.host,
@@ -1192,7 +1195,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     /// inline cap, or a chunked body that grew past it; `length` is the
     /// declared one (nil: chunked).
     // partial: a body past the inline cap is streamed upstream as it arrives (no temp file); not under OpenShell's strict framing
-    // @port readRequestSpooling(via: MitmServerStream, inlineCap: Int, strict: Bool) h=61da3613f04a2f7c @003f61e7
+    // @port readRequestSpooling(via: MitmServerStream, inlineCap: Int, strict: Bool) h=37d41648521aec20 @7bba07fcc
     static func streamsBody(_ head: Data, buffered: Int) -> (stream: Bool, length: Int?) {
         let text = String(decoding: head, as: UTF8.self)
         if let te = SubscriptionAuthRewrite.headerValue("transfer-encoding", inHeaderSection: text),
@@ -1200,7 +1203,8 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             return (buffered > inlineCap, nil)
         }
         guard let cl = SubscriptionAuthRewrite.headerValue("content-length", inHeaderSection: text)
-                .flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }), cl > inlineCap else { return (false, nil) }
+                .flatMap({ HTTPRequestFraming.contentLength($0.trimmingCharacters(in: .whitespaces)) }),
+              cl > inlineCap else { return (false, nil) }
         return (true, cl)
     }
 
