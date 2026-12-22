@@ -20,16 +20,20 @@ public struct SessionTokenPlan: Sendable {
         public let consentDisplayName: String
         /// Request-path selectors the swap is limited to (empty = any path).
         public var pathScopes: [String] = []
+        /// The configured endpoint's URL, for a credential that has one: what
+        /// says whether it may go out over plain HTTP.
+        public var endpointURL: String?
         public init(realValue: String, fakeValue: String, purpose: Purpose,
                     consentCredentialID: String? = nil,
                     consentDisplayName: String = "",
-                    pathScopes: [String] = []) {
+                    pathScopes: [String] = [], endpointURL: String? = nil) {
             self.realValue = realValue
             self.fakeValue = fakeValue
             self.purpose = purpose
             self.consentCredentialID = consentCredentialID
             self.consentDisplayName = consentDisplayName
             self.pathScopes = pathScopes
+            self.endpointURL = endpointURL
         }
     }
 
@@ -155,10 +159,19 @@ public struct SessionTokenPlan: Sendable {
                 consentCredentialID: e.consentCredentialID,
                 consentDisplayName: e.consentCredentialID != nil
                     ? e.consentDisplayName : nil,
-                paths: e.pathScopes
+                paths: e.pathScopes,
+                cleartext: cleartext(for: e)
             )
         }
         return TokenMap(entries: mapped)
+    }
+
+    private func cleartext(for e: Entry) -> TokenMap.Entry.Cleartext {
+        if let url = e.endpointURL { return .of(url: url) }
+        // A Postgres / MySQL server's scope is host:port, but no HTTP goes there.
+        if case .httpDatabase(let h, _, _, _) = e.purpose,
+           wireDatabaseRoutes.contains(where: { h == $0.scope }) { return .never }
+        return .byScope
     }
 #endif
 
@@ -510,7 +523,8 @@ public extension Profile {
                                                            real: real, salt: salt),
                     purpose: spec.tool == .hermes ? .hermesAPIKey(host: host) : .ompAPIKey(host: host),
                     consentCredentialID: consentID,
-                    consentDisplayName: displayName))
+                    consentDisplayName: displayName,
+                    endpointURL: prov == .custom ? spec.ompBaseURL : nil))
             }
         }
 
@@ -533,7 +547,8 @@ public extension Profile {
                 fakeValue: SessionTokenPlan.deriveFake(prefix: prefix, real: extra.apiKey, salt: salt),
                 purpose: .cloudAPIKey(host: host),
                 consentCredentialID: nil,
-                consentDisplayName: "\(extra.provider.displayName) API key"))
+                consentDisplayName: "\(extra.provider.displayName) API key",
+                endpointURL: extra.baseURL))
         }
 
         for entry in manualTokens where entry.isUsable {
@@ -576,7 +591,8 @@ public extension Profile {
                                     envVarName: server.bearerTokenEnvVar,
                                     host: host),
                 consentCredentialID: nil,
-                consentDisplayName: "\u{201c}\(server.name)\u{201d} MCP token"))
+                consentDisplayName: "\u{201c}\(server.name)\u{201d} MCP token",
+                endpointURL: server.url))
         }
 
         // DigitalOcean PAT.
@@ -853,7 +869,8 @@ public extension Profile {
                 let placeholder = SessionTokenPlan.placeholderPrefix + variable
                 let n = SessionTokenPlan.Entry(realValue: e.realValue, fakeValue: placeholder, purpose: e.purpose,
                                                consentCredentialID: e.consentCredentialID,
-                                               consentDisplayName: e.consentDisplayName, pathScopes: e.pathScopes)
+                                               consentDisplayName: e.consentDisplayName, pathScopes: e.pathScopes,
+                                               endpointURL: e.endpointURL)
                 byFake[e.fakeValue] = n
                 return n
             }
@@ -865,7 +882,8 @@ public extension Profile {
                                                       purpose: original.purpose,
                                                       consentCredentialID: original.consentCredentialID,
                                                       consentDisplayName: original.consentDisplayName,
-                                                      pathScopes: original.pathScopes))
+                                                      pathScopes: original.pathScopes,
+                                                      endpointURL: original.endpointURL))
                 return (alias, placeholder)
             }
         }

@@ -12846,12 +12846,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 directClusters: kubeClusterEngine.directClusters(for: profile.id),
                 reusingExec: engine.kubeExecContexts(for: profile.id))
             kubeYAML = kubeMat.yaml
-            for swap in kubeMat.bearerSwaps {
-                fresh.entries.append(TokenMap.Entry(
-                    fake: swap.fakeToken, real: swap.realToken, host: swap.host,
-                    consentCredentialID: swap.consentCredentialID,
-                    consentDisplayName: swap.consentDisplayName))
-            }
+            fresh.entries += kubeMat.bearerSwaps.map(\.tokenEntry)
             // Merge rather than replace. A *changed* credential mints a new
             // fake, but the still-running agent's process env holds the
             // OLD one; preserving the old entries (whose fakes aren't
@@ -13572,12 +13567,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             // Credentials the VM minted in an earlier boot (`MintedCredential`).
             tokenMap.entries += MintedCredential.tokenEntries(profile.mintedCredentials, salt: salt)
             engine.awsCreds.setMinted(profile.mintedCredentials, for: profile.id)
-            for swap in kubeMat.bearerSwaps {
-                tokenMap.entries.append(TokenMap.Entry(
-                    fake: swap.fakeToken, real: swap.realToken, host: swap.host,
-                    consentCredentialID: swap.consentCredentialID,
-                    consentDisplayName: swap.consentDisplayName))
-            }
+            tokenMap.entries += kubeMat.bearerSwaps.map(\.tokenEntry)
             engine.swapper.setMap(tokenMap, for: profile.id)
 
             // Client identities for upstream mTLS (kubectl → API server),

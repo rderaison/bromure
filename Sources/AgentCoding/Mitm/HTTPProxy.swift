@@ -1015,7 +1015,11 @@ final class HTTPMitmConnection: @unchecked Sendable {
         var swap = insecure
             ? SwapResult(modified: request, swaps: [])
             : await swapper.swap(rawRequest: request, host: host, port: port, profileID: profileID,
-                                 placeholderBody: placeholderBody)
+                                 placeholderBody: placeholderBody, cleartext: cleartext)
+        if swap.withheld > 0 {
+            SupplyChainLog.shared.record(
+                "[credentials] \(swap.withheld) credential(s) for \(host):\(port) not sent over plain http; give the credential the host http://\(host):\(port) to allow it (\(profileID.uuidString.prefix(8)))")
+        }
         if !swap.swaps.isEmpty {
             for s in swap.swaps {
                 FileHandle.standardError.write(Data(
@@ -1046,7 +1050,8 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // accepts the request. Only fires when the request doesn't
         // already carry an Authorization header.
         if !insecure, let mcpReal = swapper.entries(for: profileID)
-            .first(where: { $0.host == host && $0.fake.hasPrefix("brm-mcp_") })?.real {
+            .first(where: { $0.host == host && $0.fake.hasPrefix("brm-mcp_")
+                && (!cleartext || $0.allowsCleartext(port: port)) })?.real {
             if let hdr = Self.rawHeaderSection(of: swap.modified),
                Self.headerValue("authorization", inHeaderSection: hdr) == nil {
                 // Append our bearer to the header block; the byte-safe splice
@@ -1060,8 +1065,9 @@ final class HTTPMitmConnection: @unchecked Sendable {
 
         // 5c–5e′. Subscription auth: the agents' stand-ins swapped for the
         //     host's live tokens, or answered here (SubscriptionAuthRewrite).
+        //     Their providers are https only: never on plain HTTP.
         var subInjected = SubscriptionAuthRewrite.Injected()
-        if !insecure {
+        if !insecure, !cleartext {
             switch await SubscriptionAuthRewrite.apply(rawRequest: swap.modified, host: host, method: reqMethod,
                                                        path: reqPath, profileID: profileID,
                                                        spooledBody: bodyFile != nil) {
@@ -1097,6 +1103,8 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 return
             }
             if !capture.spent, capture.matches(host: host, method: reqMethod, path: reqPath, body: exchangeBody) {
+                // Neither the code nor the credential it buys crosses in the clear.
+                if cleartext { try tls.write(SignInCapture.notKeptReply); return }
                 let upstream: Data
                 if let sim = capture.simulatedReply {
                     // The sign-in simulator (e2e): the provider's reply is canned,
@@ -1308,7 +1316,9 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // the real AWS secret, exactly the credential we won't put on an
         // unvalidated upstream. (An AWS endpoint never presents an untrusted
         // cert, so this path is moot in practice; kept for the invariant.)
-        let resignOutcome: AWSResigner.Outcome = insecure
+        // Nor over plain HTTP: the session token and the reply (an issued
+        // credential) would be readable on the way.
+        let resignOutcome: AWSResigner.Outcome = insecure || cleartext
             ? .unchanged
             : await awsResigner.resign(
                 rawRequest: swap.modified, host: host, profileID: profileID,
@@ -1457,6 +1467,8 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 "[depi] \(reqMethod) \(host)\(reqPath) NOT re-routed — \(why)")
         }
         let depiKey = scPolicy?.depiAPIKey ?? ""
+        // Depi is https whatever the guest asked for: its key rides the request.
+        let registryScheme = depiRouted ? "https" : upstreamScheme
 
         let enforce = scPolicy?.isActive ?? false
         // apt: observe-only, but every .deb an agent installs is recorded.
@@ -1512,7 +1524,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                     ? Self.forceFullNpmPackument(toForward) : toForward
                 let relay = try await relayUpstreamBuffered(
                     rawRequest: metaForward, host: upstreamHost, port: upstreamPort,
-                    session: session, tls: tls, scheme: upstreamScheme,
+                    session: session, tls: tls, scheme: registryScheme,
                     rewrite: SupplyChainProxy.metadataRewrite(
                         ecosystem: ecosystem, pkg: pkg, path: reqPath, depiRouted: depiRouted,
                         depiKey: depiKey, profileID: self.profileID, ageOn: ageOn, cutoff: cutoff,
@@ -1596,7 +1608,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                     var stripResult: NPMRegistryTransforms.TarballStrip = .notApplicable
                     let relay = try await relayUpstreamBuffered(
                         rawRequest: toForward, host: upstreamHost, port: upstreamPort,
-                        session: session, tls: tls, scheme: upstreamScheme,
+                        session: session, tls: tls, scheme: registryScheme,
                         rewrite: SupplyChainProxy.tarballRewrite(
                             pkg: pkg, version: version, path: reqPath, depiRouted: depiRouted,
                             depiKey: depiKey, profileID: self.profileID,
@@ -1927,7 +1939,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
             // tarballs already.
             relay = try await relayUpstreamBuffered(
                 rawRequest: toForward, host: upstreamHost, port: upstreamPort,
-                session: relaySession, tls: tls, scheme: upstreamScheme,
+                session: relaySession, tls: tls, scheme: registryScheme,
                 rewrite: { raw in
                     SupplyChainProxy.depiResponseGate(raw: raw, apiKey: depiKey,
                                                       profileID: self.profileID,
