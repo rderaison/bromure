@@ -121,6 +121,7 @@ final class SessionEngine: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "agent-host.sessions")
     private var sessions: [HostSession] = []
+    private var file = RecordFile(AgentHostPaths.sessionsFile)
     private var lastWindows: [Tmux.Window] = []
     private var lastAgents: [Int: String] = [:]   // window index → running tool
     private var lastPrompting: Set<Int> = []
@@ -141,18 +142,21 @@ final class SessionEngine: @unchecked Sendable {
     static let didChange = Notification.Name("AgentHostSessionsDidChange")
 
     private init() {
-        if let s = try? String(contentsOf: AgentHostPaths.hostIDFile, encoding: .utf8),
-           let id = UUID(uuidString: s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        let known = try? String(contentsOf: AgentHostPaths.hostIDFile, encoding: .utf8)
+        if let known, let id = UUID(uuidString: known.trimmingCharacters(in: .whitespacesAndNewlines)) {
             hostID = id
         } else {
             hostID = UUID()
-            try? hostID.uuidString.write(to: AgentHostPaths.hostIDFile, atomically: true, encoding: .utf8)
+            // A new id is a new machine to every client: a file that only
+            // couldn't be read this time is left for the next start.
+            if known != nil || !FileManager.default.fileExists(atPath: AgentHostPaths.hostIDFile.path) {
+                try? hostID.uuidString.write(to: AgentHostPaths.hostIDFile, atomically: true, encoding: .utf8)
+            }
         }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        if let data = try? Data(contentsOf: AgentHostPaths.sessionsFile),
-           let list = try? dec.decode([HostSession].self, from: data) {
-            sessions = list
-        }
+        let (list, problem) = file.load(HostSession.self, decoder: dec)
+        sessions = list
+        if let problem { AgentHostLog.log("sessions: \(file.url.lastPathComponent): \(problem)") }
     }
 
     // MARK: Snapshot
@@ -976,8 +980,8 @@ final class SessionEngine: @unchecked Sendable {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(sessions) {
-            try? data.write(to: AgentHostPaths.sessionsFile, options: .atomic)
+        do { try file.save(enc.encode(sessions)) } catch {
+            AgentHostLog.log("sessions: couldn't save the sessions: \(error.localizedDescription)")
         }
     }
 
