@@ -79,6 +79,9 @@ final class AttachSession: ObservableObject, @unchecked Sendable {
     /// A pump loop is live (running or between reconnect attempts). Guards
     /// against `attach` starting a second one — see `attach`.
     private var pumping = false
+    /// The pump whose stream counts: `stop` retires it, `startPump` makes the
+    /// next. A retired one still opening its stream closes it on arrival.
+    private var pumpID = 0
     private var stopped = false
     private var reattachDelay: TimeInterval = 1.0
     private var lastConnectAt = Date.distantPast
@@ -163,8 +166,11 @@ final class AttachSession: ObservableObject, @unchecked Sendable {
     }
 
     func stop() {
-        stateLock.lock(); stopped = true; pumping = false; stateLock.unlock()
-        DispatchQueue.main.async { [weak self] in self?.stoppedByUser = true }
+        stateLock.lock(); stopped = true; pumping = false; pumpID += 1; stateLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            self?.stoppedByUser = true
+            self?.connected = false
+        }
         closeFD()
     }
 
@@ -203,6 +209,8 @@ final class AttachSession: ObservableObject, @unchecked Sendable {
     private func startPump() {
         stateLock.lock()
         pumping = true
+        pumpID += 1
+        let id = pumpID
         let sinceLast = Date().timeIntervalSince(lastConnectAt)
         let delay = reattachDelay
         lastConnectAt = Date()
@@ -210,7 +218,7 @@ final class AttachSession: ObservableObject, @unchecked Sendable {
         stateLock.unlock()
         let host = self.host, vmID = self.vmID, win = self.windowIndex
         let t = Thread { [weak self] in
-            self?.pumpLoop(host: host, vmID: vmID, window: win, cols: c, rows: r)
+            self?.pumpLoop(id, host: host, vmID: vmID, window: win, cols: c, rows: r)
         }
         t.stackSize = 1 << 20
         // A quick reconnect spins under backoff so a hard-failing VM doesn't
@@ -225,7 +233,8 @@ final class AttachSession: ObservableObject, @unchecked Sendable {
     }
 
     /// Runs off the main actor: open the stream, then read frames until EOF/exit.
-    private func pumpLoop(host: RemoteHost, vmID: String, window: Int, cols: Int, rows: Int) {
+    private func pumpLoop(_ id: Int, host: RemoteHost, vmID: String, window: Int, cols: Int, rows: Int) {
+        guard isCurrent(id) else { return }   // stopped while it waited out its backoff
         // Timing brackets: the gaps between these lines in the on-device log show
         // where a slow terminal open is spent — peer resolve (P2P endpoint), the
         // GET /vms (which builds the term-lane SSH connection on first use), or
@@ -252,12 +261,20 @@ final class AttachSession: ObservableObject, @unchecked Sendable {
         } catch {
             let msg = error.localizedDescription
             FatClientLog.log("term win=\(window) vm=\(resolvedVM) openStream FAILED: \(msg)")
-            DispatchQueue.main.async { [weak self] in self?.onStreamEnded(error: msg) }
+            DispatchQueue.main.async { [weak self] in self?.onStreamEnded(id, error: msg) }
             return
         }
         FatClientLog.log("term win=\(window) vm=\(resolvedVM) openStream OK — streaming")
-        stateLock.lock(); streamFD = fd; stateLock.unlock()
-        DispatchQueue.main.async { [weak self] in self?.onConnected() }
+        stateLock.lock()
+        let wanted = id == pumpID
+        if wanted { streamFD = fd }
+        stateLock.unlock()
+        // The screen went away while this connected: nobody else knows the fd.
+        guard wanted else { Darwin.shutdown(fd, SHUT_RDWR); Darwin.close(fd); return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isCurrent(id) else { return }
+            self.onConnected()
+        }
 
         var inbuf = [UInt8](); inbuf.reserveCapacity(1 << 16)
         var rbuf = [UInt8](repeating: 0, count: 1 << 16)
@@ -280,12 +297,19 @@ final class AttachSession: ObservableObject, @unchecked Sendable {
             }
             if exited { cleanExit = true; break }
         }
-        closeFD()
-        DispatchQueue.main.async { [weak self] in self?.onStreamEnded(error: nil, cleanExit: cleanExit) }
+        closeFD(of: id)
+        DispatchQueue.main.async { [weak self] in self?.onStreamEnded(id, error: nil, cleanExit: cleanExit) }
     }
 
-    private func closeFD() {
+    private func isCurrent(_ id: Int) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return id == pumpID
+    }
+
+    /// `of`: only while that pump is the current one (the fd is its own).
+    private func closeFD(of id: Int? = nil) {
         stateLock.lock()
+        guard id == nil || id == pumpID else { stateLock.unlock(); return }
         let fd = streamFD
         streamFD = -1
         stateLock.unlock()
@@ -319,7 +343,8 @@ final class AttachSession: ObservableObject, @unchecked Sendable {
         }
     }
 
-    @MainActor private func onStreamEnded(error: String?, cleanExit: Bool = false) {
+    @MainActor private func onStreamEnded(_ id: Int, error: String?, cleanExit: Bool = false) {
+        guard isCurrent(id) else { return }
         connected = false
         lastError = error
         // The link just dropped — nudge a roster re-poll so a shrinking window
