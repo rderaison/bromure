@@ -46,7 +46,7 @@ private enum AppSettingsCategory: String, CaseIterable, Identifiable {
 // MARK: - Main View
 
 struct SettingsView: View {
-    @AppStorage("vm.memoryGB") private var memoryGB = 2
+    @AppStorage("vm.memoryGB") private var memoryGB = VMConfig.defaultMemoryGB
     @AppStorage("vm.cpuCount") private var cpuCount = 0
     // Audio moved to per-profile (ProfileSettings.enableAudio)
     @AppStorage("vm.swapCmdCtrl") private var swapCmdCtrl = true
@@ -83,11 +83,6 @@ struct SettingsView: View {
     @State private var keyboardLayout: String = ""
     @State private var naturalScrolling: Bool = true
     @State private var displayScale: Int = 2
-
-    private var autoCPU: Int {
-        let mem = memoryGB > 0 ? memoryGB : 2
-        return min(max(2, mem * 2), ProcessInfo.processInfo.processorCount)
-    }
 
     static let keyboardLayouts: [(label: String, value: String)] = [
         ("US (QWERTY)", "us"),
@@ -480,10 +475,10 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("CPU Cores").font(.headline)
-                Text("Number of processor cores available to the browser. Automatic scales with memory (2 cores per GB), up to the number of cores on this Mac.")
+                Text("Number of processor cores available to the browser. Automatic uses half of this Mac\u{2019}s cores, from 2 to 12.")
                     .settingDescription()
                 Picker("", selection: $cpuCount) {
-                    Text("Automatic (\(autoCPU))").tag(0)
+                    Text("Automatic (\(VMConfig.defaultCPUCount))").tag(0)
                     ForEach(1...ProcessInfo.processInfo.processorCount, id: \.self) { n in
                         Text("\(n)").tag(n)
                     }

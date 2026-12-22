@@ -362,7 +362,7 @@ final class GetAppSettingCommand: NSScriptCommand {
         let key = directParameter as? String ?? ""
         let d = UserDefaults.standard
         switch key {
-        case "vm.memoryGB":       return String(d.integer(forKey: key))
+        case "vm.memoryGB":       return String(d.object(forKey: key) as? Int ?? VMConfig.defaultMemoryGB)
         case "vm.cpuCount":       return String(d.integer(forKey: key))
         case "vm.keyboardLayout": return d.string(forKey: key) ?? VMConfig.detectKeyboardLayout()
         case "vm.naturalScrolling":

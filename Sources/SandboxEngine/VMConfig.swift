@@ -36,6 +36,13 @@ public struct VMConfig {
     /// Number of CPUs to allocate to the guest.
     public var cpuCount: Int
 
+    /// The cores and memory (GB) a browser gets when Settings names none.
+    public static let defaultCPUCount = max(2, min(ProcessInfo.processInfo.processorCount / 2, 12))
+    public static let defaultMemoryGB: Int = {
+        let host = ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024)
+        return host < 18 ? 2 : host < 36 ? 3 : 4
+    }()
+
     /// Memory in bytes.
     public var memorySize: UInt64
 
@@ -446,7 +453,7 @@ public struct VMConfig {
         // video was visibly choppy). Half the host cores, capped at 12,
         // matches what v1.0.0 shipped and what smooth 1080p60 software
         // playback needs. Idle vCPUs cost the host ~nothing.
-        self.cpuCount = cpuCount ?? max(2, min(ProcessInfo.processInfo.processorCount / 2, 12))
+        self.cpuCount = cpuCount ?? Self.defaultCPUCount
         self.memorySize = memorySize
         self.displayWidth = displayWidth
         self.displayHeight = displayHeight
