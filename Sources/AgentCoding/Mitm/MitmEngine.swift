@@ -1072,6 +1072,20 @@ private final class HTTPListenerDelegate: NSObject, VZVirtioSocketListenerDelega
     }
 }
 
+// Their reads block: a guest that connects and says nothing must hold a thread
+// of its own, not one of the cooperative pool's.
+extension SSHAgentServer {
+    func accept(fd: Int32, profileID: UUID) {
+        MitmTasks.spawn { await self.serve(fd: fd, profileID: profileID) }
+    }
+}
+
+extension AWSCredentialServer {
+    func accept(fd: Int32, profileID: UUID) {
+        MitmTasks.spawn { await self.serve(fd: fd, profileID: profileID) }
+    }
+}
+
 private final class SSHListenerDelegate: NSObject, VZVirtioSocketListenerDelegate {
     let profileID: UUID
     let sshAgent: SSHAgentServer
@@ -1087,9 +1101,7 @@ private final class SSHListenerDelegate: NSObject, VZVirtioSocketListenerDelegat
         let fd = dup(connection.fileDescriptor)
         let pid = profileID
         let agent = sshAgent
-        Task.detached(priority: .userInitiated) {
-            await agent.serve(fd: fd, profileID: pid)
-        }
+        agent.accept(fd: fd, profileID: pid)
         return true
     }
 }
@@ -1109,9 +1121,7 @@ private final class AWSCredsListenerDelegate: NSObject, VZVirtioSocketListenerDe
         let fd = dup(connection.fileDescriptor)
         let pid = profileID
         let server = awsCreds
-        Task.detached(priority: .userInitiated) {
-            await server.serve(fd: fd, profileID: pid)
-        }
+        server.accept(fd: fd, profileID: pid)
         return true
     }
 }

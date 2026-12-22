@@ -293,3 +293,23 @@ struct PortMappingFateTests {
         #expect(P2PBroker.mappingFate(cancelled: true, servingPort: 2222, port: 2222) == .leave)
     }
 }
+
+@Suite("Guest sockets that say nothing")
+struct SilentGuestTests {
+    /// Not async: it must not need the pool it measures.
+    @Test("more silent ssh-agent and AWS connections than cores leave the app's async work running")
+    func silentConnections() {
+        let agent = SSHAgentServer(consent: ConsentBroker()), aws = AWSCredentialServer(consent: ConsentBroker())
+        let guests = (0..<ProcessInfo.processInfo.activeProcessorCount * 2).map { i -> Int32 in
+            var p: [Int32] = [0, 0]
+            _ = socketpair(AF_UNIX, SOCK_STREAM, 0, &p)
+            if i % 4 == 3 { aws.accept(fd: p[1], profileID: UUID()) } else { agent.accept(fd: p[1], profileID: UUID()) }
+            return p[0]
+        }
+        defer { guests.forEach { close($0) } }
+        usleep(300_000)
+        let ran = DispatchSemaphore(value: 0)
+        Task.detached { ran.signal() }
+        #expect(ran.wait(timeout: .now() + 10) == .success)
+    }
+}
