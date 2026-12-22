@@ -359,6 +359,7 @@ extension BrowserSession {
                 self.updateRendererStatus()
             }
         }
+        timer.tolerance = 0.3
         rendererStatusTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }

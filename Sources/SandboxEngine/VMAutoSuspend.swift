@@ -135,6 +135,7 @@ public final class VMAutoSuspend {
                 self?.checkIdle()
             }
         }
+        checkTimer?.tolerance = 1   // lets the Mac group its wake-ups
 
         // Observe Low Power Mode changes: resume immediately on transition off,
         // reset idle tracking on transition on.

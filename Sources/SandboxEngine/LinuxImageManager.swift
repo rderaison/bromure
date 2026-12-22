@@ -981,7 +981,7 @@ public final class LinuxImageManager {
             let dnsSnapshot = consoleOutput.pollAndTrim(marker: "APKINDEX.tar.gz: DNS:")
             if dnsSnapshot.found {
                 throw SandboxError.diskCreationFailed(
-                    "DNS resolution failed inside the VM. If you use a VPN or security software that modifies DNS, set override DNS servers (e.g. 1.1.1.1, 1.0.0.1) in Settings \u{2192} Troubleshooting \u{2192} DNS Servers."
+                    "DNS resolution failed inside the VM. If you use a VPN or security software that modifies DNS, set override DNS servers (e.g. 1.1.1.1, 1.0.0.1) in Settings \u{2192} Network \u{2192} DNS Servers."
                 )
             }
             throw error
