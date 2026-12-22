@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 import NIOConcurrencyHelpers
+import NIOSSL
 import SandboxEngine
 import Testing
 @testable import ACLinux
