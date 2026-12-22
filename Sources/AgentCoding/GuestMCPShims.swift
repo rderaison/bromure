@@ -237,144 +237,87 @@ extension SessionDisk {
         ["command": "python3", "args": [browserMCPShimGuestPath]]
     }
 
-    /// Guest stdio ⇄ host-vsock shim. The MCP client (claude/codex/grok)
-    /// launches this; it connects to the host over vsock and pipes the
-    /// agent's stdin/stdout to the host BrowserMCPServer. Kept tiny and
-    /// dependency-free (stdlib only).
+    /// The browser server's stand-in when its resource is missing: a plain
+    /// relay to the host, which also drives the browser. It announces nothing.
+    static var browserMCPShimScript: String {
+        taskMCPShimScript
+            .replacingOccurrences(of: "PORT = \(taskBoardMCPVsockPort)", with: "PORT = \(browserMCPVsockPort)")
+            .replacingOccurrences(of: "bromure-task-mcp", with: "bromure-browser-mcp")
+            .replacingOccurrences(of: "task-board MCP", with: "browser MCP")
+            .replacingOccurrences(of: "HELLO = sys.argv[1] if len(sys.argv) > 1 else \"\"", with: "HELLO = \"\"")
+    }
+
+    /// Guest stdio ⇄ host-vsock shim: the MCP client (claude/codex/grok)
+    /// launches it, and it pipes the agent's stdin/stdout to the host's
+    /// board server. The other shims are this one with another port and
+    /// another way to say who they are.
+    ///
+    /// A "bromure-hello <branch>" line goes out after every (re)connect so
+    /// the host can bind the connection to its coding task. The branch
+    /// arrives as argv[1], baked into the per-run --mcp-config by agentd.
     ///
     /// RECONNECTS on any vsock drop instead of exiting: MCP clients
     /// (Claude Code) permanently withdraw a stdio server's tools when
     /// its process dies, so this process must survive host-side hiccups
-    /// and browser-VM restarts. The host handler is stateless per
-    /// request line (no session to re-handshake); at worst one in-flight
-    /// request errors per drop and the agent just retries the tool call.
-    /// It also retries the INITIAL connect (the host listener can come
-    /// up moments after the agent), and only exits once its own stdin
-    /// closes (the MCP client shutting the server down on purpose).
-    static let browserMCPShimScript = """
-    #!/usr/bin/env python3
-    # Bromure AC — browser MCP stdio↔vsock shim. Generated; do not edit.
-    # Bridges an MCP client's stdio to the host's BrowserMCPServer over
-    # vsock, reconnecting on drops so the MCP server never dies with the
-    # transport (see SessionDisk.browserMCPShimScript).
-    import socket, sys, threading, time
-    HOST_CID = socket.VMADDR_CID_HOST if hasattr(socket, "VMADDR_CID_HOST") else 2
-    PORT = \(browserMCPVsockPort)
-    import errno, os
-    \(shimVsockConnect)
-    state_lock = threading.Lock()
-    conn_lock = threading.Lock()
-    sock = None
-    stdin_open = True
-    reported = False
-    def current():
-        with state_lock:
-            return sock
-    def drop(s):
-        global sock
-        with state_lock:
-            if sock is s:
-                sock = None
-        try:
-            s.close()
-        except OSError:
-            pass
-    def ensure_conn():
-        # Serialize dials; whoever loses the race reuses the winner's
-        # socket. Backoff 0.2s -> 5s, forever while stdin is open.
-        global sock, reported
-        with conn_lock:
-            existing = current()
-            if existing is not None:
-                return existing
-            delay = 0.2
-            while stdin_open:
-                try:
-                    s = vsock_connect(PORT)
-                    with state_lock:
-                        sock = s
-                    return s
-                except OSError as e:
-                    if not reported:
-                        reported = True
-                        sys.stderr.write("bromure-browser-mcp: host not reachable yet (%s) — retrying\\n" % e)
-                    time.sleep(delay)
-                    delay = min(delay * 2, 5.0)
-            return None
-    def stdin_to_sock():
-        global stdin_open
-        while True:
-            line = sys.stdin.buffer.readline()
-            if not line:
-                break
-            while True:
-                s = current() or ensure_conn()
-                if s is None:
-                    return
-                try:
-                    s.sendall(line)
-                    break
-                except OSError:
-                    drop(s)
-        stdin_open = False
-        s = current()
-        if s is not None:
-            try:
-                s.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-    threading.Thread(target=stdin_to_sock, daemon=True).start()
-    while True:
-        s = current() or ensure_conn()
-        if s is None:
-            break
-        try:
-            chunk = s.recv(65536)
-        except OSError:
-            chunk = b""
-        if not chunk:
-            drop(s)
-            if not stdin_open:
-                break
-            time.sleep(0.2)
-            continue
-        sys.stdout.buffer.write(chunk)
-        sys.stdout.buffer.flush()
-
-    """
-
-    /// The task-board twin of `browserMCPShimScript`: same reconnecting
-    /// stdio↔vsock bridge, two differences — the port, and a
-    /// "bromure-hello <branch>" line sent after every (re)connect so the
-    /// host can bind the connection to its coding task. The branch arrives
-    /// as argv[1], baked into the per-run --mcp-config by agentd.
+    /// and browser-VM restarts. A call in flight is answered with an error
+    /// (it may have been done). It also retries the INITIAL connect (the
+    /// host listener can come up moments after the agent), and only exits
+    /// once its own stdin closes (the MCP client shutting the server down on
+    /// purpose).
     static let taskMCPShimScript = """
     #!/usr/bin/env python3
     # Bromure AC — task-board MCP stdio↔vsock shim. Generated; do not edit.
-    # Sibling of bromure-browser-mcp.py (see SessionDisk.taskMCPShimScript).
+    # (see SessionDisk.taskMCPShimScript).
     import socket, sys, threading, time
     HOST_CID = socket.VMADDR_CID_HOST if hasattr(socket, "VMADDR_CID_HOST") else 2
     PORT = \(taskBoardMCPVsockPort)
     import errno, os
     \(shimVsockConnect)
     HELLO = sys.argv[1] if len(sys.argv) > 1 else ""
+    \(shimHandOver)
+    hand_over("bromure-task-mcp")
+    import json
     state_lock = threading.Lock()
     conn_lock = threading.Lock()
     sock = None
     stdin_open = True
     reported = False
+    calls = {}   # in flight: id (as JSON) -> (the socket it went out on, id, method)
     def current():
         with state_lock:
             return sock
+    def to_agent(data):
+        with out_lock:
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+    out_lock = threading.Lock()
+    def message(line):
+        try:
+            m = json.loads(line)
+            return m if isinstance(m, dict) else {}
+        except ValueError:
+            return {}
     def drop(s):
+        # Whoever drops it answers for the calls that went down with it: they
+        # may have been done, so they aren't sent again.
         global sock
         with state_lock:
             if sock is s:
                 sock = None
+            gone = [k for k in calls if calls[k][0] is s]
+            lost = [calls.pop(k) for k in gone]
         try:
             s.close()
         except OSError:
             pass
+        text = "\(shimLostText)"
+        for _, i, method in lost:
+            r = {"jsonrpc": "2.0", "id": i}
+            if method == "tools/call":
+                r["result"] = {"content": [{"type": "text", "text": text}], "isError": True}
+            else:
+                r["error"] = {"code": -32603, "message": text}
+            to_agent((json.dumps(r) + "\\n").encode())
     def ensure_conn():
         # Serialize dials; whoever loses the race reuses the winner's
         # socket. Backoff 0.2s -> 5s, forever while stdin is open.
@@ -405,15 +348,26 @@ extension SessionDisk {
             line = sys.stdin.buffer.readline()
             if not line:
                 break
+            m = message(line)
+            key = json.dumps(m["id"]) if m.get("method") and m.get("id") is not None else None
             while True:
                 s = current() or ensure_conn()
                 if s is None:
                     return
+                if key is not None:
+                    with state_lock:
+                        calls[key] = (s, m["id"], m["method"])
                 try:
                     s.sendall(line)
                     break
                 except OSError:
+                    # Cut short, so the host never took it: sent again, unless
+                    # the reader saw the drop first and answered it.
+                    with state_lock:
+                        ours = key is None or calls.pop(key, None) is not None
                     drop(s)
+                    if not ours:
+                        break
         stdin_open = False
         s = current()
         if s is not None:
@@ -422,6 +376,7 @@ extension SessionDisk {
             except OSError:
                 pass
     threading.Thread(target=stdin_to_sock, daemon=True).start()
+    buf = b""
     while True:
         s = current() or ensure_conn()
         if s is None:
@@ -431,14 +386,53 @@ extension SessionDisk {
         except OSError:
             chunk = b""
         if not chunk:
+            buf = b""
             drop(s)
             if not stdin_open:
                 break
             time.sleep(0.2)
             continue
-        sys.stdout.buffer.write(chunk)
-        sys.stdout.buffer.flush()
+        # Whole lines only: half a reply followed by the next one is neither.
+        lines, nl, rest = (buf + chunk).rpartition(b"\\n")
+        buf = rest
+        if not nl:
+            continue
+        for line in lines.split(b"\\n"):
+            m = message(line) if calls else {}
+            if "method" not in m and m.get("id") is not None:
+                with state_lock:
+                    calls.pop(json.dumps(m["id"]), None)
+        to_agent(lines + nl)
 
+    """
+
+    /// What a call lost with its link is answered (the same words as
+    /// bromure-mcp-relay.pl's).
+    static let shimLostText = "The link to Bromure dropped while this call was under way, so it may or may not have been done. Check before retrying."
+
+    /// The shared relay, beside the shims in the meta share.
+    static let mcpRelayFile = "bromure-mcp-relay.pl"
+    /// Every agent session keeps several of these shims for its whole life,
+    /// and a Python interpreter each is most of what they cost. Once a shim
+    /// knows who it is, it becomes the Perl relay (perl-base, in every image).
+    /// The Python loop below stays for a guest where that can't start, and
+    /// for Hermes, whose shim re-reads its window at each call.
+    static let shimHandOver = """
+    def hand_over(name):
+        relay = os.path.join(os.path.dirname(os.path.abspath(__file__)), "\(mcpRelayFile)")
+        if "--hermes" in sys.argv[1:2] or not os.path.exists(relay):
+            return
+        env = {k: v for k, v in os.environ.items() if k not in ("PERL5OPT", "PERL5LIB")}
+        env["PERL_BADLANG"] = "0"   # no locale warnings
+        try:
+            # By descriptor: the Switchboard's hello holds its token.
+            r, w = os.pipe()
+            os.write(w, HELLO.encode())
+            os.close(w)
+            os.set_inheritable(r, True)
+            os.execve("/usr/bin/perl", ["perl", relay, name, str(PORT), str(r)], env)
+        except OSError:
+            pass
     """
 
     /// The agents' MCP configs (mcp/claude.json, mcp/codex.toml: the built-in
@@ -668,8 +662,8 @@ extension SessionDisk {
         // tools directly over VM↔VM TCP (host out of the CDP path — see the
         // file header) and forwards navigate/tabs/etc. to the host over
         // vsock 5830. Shipped from the AC resource bundle (no image bake);
-        // falls back to the reconnecting stdio↔vsock shim if the resource
-        // is somehow missing.
+        // falls back to a plain relay shim if the resource is somehow
+        // missing.
         // The display MCP (show the user a picture/video/chart in the
         // chat): a plain stdio server run in the guest, no host bridge —
         // the chat renders its calls straight from the transcript.
@@ -693,6 +687,13 @@ extension SessionDisk {
     /// into the meta share `tmp`.
     static func writeGuestMCPShims(into tmp: URL) throws {
         let fm = FileManager.default
+        // What the shims below become once they've worked out who they are.
+        if let src = acResourceBundle.url(forResource: "vm-setup/" + (mcpRelayFile as NSString).deletingPathExtension,
+                                          withExtension: "pl") {
+            let dest = tmp.appendingPathComponent(mcpRelayFile)
+            try? fm.removeItem(at: dest)
+            try fm.copyItem(at: src, to: dest)
+        }
         // Task-board MCP shim — staged unconditionally (coding tasks can run
         // in any workspace); agentd only wires it into a run's --mcp-config
         // for board tasks.
