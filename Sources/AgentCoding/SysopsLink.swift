@@ -14,6 +14,14 @@ struct SysopsCertificate: Error, Sendable {
 }
 
 #if !os(Linux)
+extension URLSession {
+    /// `bytes(for:)` alone never asks the session's delegate about the
+    /// certificate (nor about redirects): an approved one was refused.
+    func checkedBytes(for request: URLRequest) async throws -> (AsyncBytes, URLResponse) {
+        try await bytes(for: request, delegate: delegate as? URLSessionTaskDelegate)
+    }
+}
+
 /// Redirects remain disabled even after certificate approval. The same session
 /// handles discovery, token exchange, refresh, MCP and revocation.
 final class SysopsTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -21,7 +29,14 @@ final class SysopsTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendab
     private let approved: SysopsCertificate?
     private let lock = NSLock()
     private var failure: SysopsCertificate?
+    private var mismatch = false
+    private var trusted: String?
     var rejected: SysopsCertificate? { lock.withLock { failure } }
+    /// Not trusted, or not the approved one.
+    var refused: Bool { lock.withLock { mismatch || failure != nil } }
+    /// The certificate this Mac trusts by itself (its keychain may hold a
+    /// private CA, or the very certificate).
+    var seen: String? { lock.withLock { trusted } }
 
     init(endpoint: URL, approved: SysopsCertificate? = nil) {
         self.endpoint = endpoint
@@ -51,6 +66,7 @@ final class SysopsTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendab
         if let approved {
             guard approved.endpoint == endpoint,
                   PinnedUpstreamCertificate.leafFingerprint(trust) == approved.fingerprint else {
+                lock.withLock { mismatch = true }
                 completionHandler(.cancelAuthenticationChallenge, nil)
                 return
             }
@@ -66,6 +82,8 @@ final class SysopsTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendab
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
+        let leaf = PinnedUpstreamCertificate.leafFingerprint(trust)
+        lock.withLock { trusted = leaf }
         completionHandler(.performDefaultHandling, nil)
     }
 }
@@ -205,6 +223,7 @@ final class SysopsLink {
                                  expiresAt: auth.expiresIn.map { Date().addingTimeInterval(Double($0)) })
         let link = SysopsLink(endpoint: url, state: state, session: session)
         link.certificate = certificate
+        link.transport = transport
         if forHandoff { return link }
         do {
             try await link.loadTools()
@@ -243,6 +262,21 @@ final class SysopsLink {
     }
 
     private let session: SysopsSession
+    #if os(Linux)
+    /// The console's certificate isn't trusted here, or isn't the approved one.
+    func certificateRefused(_ error: Error) -> Bool { session.certificateRefused }
+    #else
+    private var transport: SysopsTransport?
+    func certificateRefused(_ error: Error) -> Bool {
+        if transport?.refused == true { return true }
+        switch (error as? URLError)?.code {
+        case .serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .serverCertificateHasBadDate, .serverCertificateNotYetValid: return true
+        default: return false
+        }
+    }
+    /// The certificate this Mac trusted without being asked.
+    var seenFingerprint: String? { transport?.seen }
+    #endif
     private var state: MCPOAuthState
     private var refresh: Task<MCPOAuthState, Error>?
     private var active = true
@@ -265,6 +299,7 @@ final class SysopsLink {
         #else
         let transport = SysopsTransport(endpoint: saved.endpoint, approved: pin)
         self.init(endpoint: saved.endpoint, state: saved.state, session: session ?? Self.makeSession(transport))
+        if session == nil { self.transport = transport }
         #endif
         certificate = pin
     }
@@ -474,7 +509,7 @@ final class SysopsLink {
         #if os(Linux)
         let (bytes, response) = try await session.data(for: request)
         #else
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await session.checkedBytes(for: request)
         #endif
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0

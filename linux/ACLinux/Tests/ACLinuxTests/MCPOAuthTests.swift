@@ -318,6 +318,26 @@ struct MCPOAuthTests {
         await #expect(throws: (any Error).self) { _ = try await PinnedHTTPS.send(req, to: lo, timeout: 5) }
     }
 
+    /// Sysops on a self-signed certificate the user approved: whatever name
+    /// it carries. Any other certificate, and it is refused as untrusted.
+    @Test func anApprovedCertificateNeedsNoMatchingName() async throws {
+        let leaf = try TestCA("unknown CA").leaf("console.internal", dns: ["console.internal"], client: false)
+        let server = try MTLSServer(host: "127.0.0.1", leaf: leaf, clientCA: nil)
+        defer { server.stop() }
+        let pin = TrustedUpstreamCertificate.fingerprint(ofDER: Data(try NIOSSLCertificate(bytes: Array(leaf.0.utf8), format: .pem).toDERBytes()))
+        let lo = OpenShellPolicy.IPAddress("127.0.0.1")!
+        for host in ["127.0.0.1", "sysops.test"] {
+            let req = URLRequest(url: URL(string: "https://\(host):\(server.port)/mcp")!)
+            #expect(try await PinnedHTTPS.send(req, to: lo, leafFingerprint: pin, timeout: 5).0.statusCode == 200, "\(host)")
+            for wrong in [nil, String(repeating: "ab", count: 32)] {
+                do {
+                    _ = try await PinnedHTTPS.send(req, to: lo, leafFingerprint: wrong, timeout: 5)
+                    Issue.record("\(host) accepted with \(wrong ?? "no pin")")
+                } catch { #expect(UpstreamFailure(error) == .untrusted, "\(error)") }
+            }
+        }
+    }
+
     /// One refresh per server and refresh token: concurrent stagings wait for
     /// the one under way, which saves its result once.
     @Test func concurrentStagingsShareOneRefresh() async throws { try await Self.onLoopback {

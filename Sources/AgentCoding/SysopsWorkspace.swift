@@ -42,6 +42,23 @@ enum SysopsWorkspace {
         !profile.mcpServers.contains { $0.enabled && $0.name == "infrastructure" }
     }
 
+    /// What went wrong between this host and the console, for the client's window.
+    static func failure(_ error: Error, _ link: SysopsLink) -> String {
+        let host = link.endpoint.host ?? "Sysops"
+        if link.certificateRefused(error) {
+            return link.certificate == nil
+                ? "The server doesn’t trust the certificate of \(host)."
+                : "The certificate \(host) shows the server isn’t the one your Mac accepted. Check what is between them."
+        }
+        switch error {
+        case let e as SysopsLink.Failure: return "The server couldn’t open Sysops: \(e.message)"
+        case let e as URLError where [.timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                                      .networkConnectionLost, .notConnectedToInternet].contains(e.code):
+            return "The server can’t reach \(host). Your Mac can, so check the server’s own network access."
+        default: return "The server couldn’t open Sysops: \(error.localizedDescription)"
+        }
+    }
+
     private static var installing = Set<UUID>()
 
     static func handle(_ body: [String: Any], profile: (UUID) -> Profile?,
@@ -73,22 +90,36 @@ enum SysopsWorkspace {
             }
             installing.insert(id)
             defer { installing.remove(id) }
-            let link = SysopsLink(saved: grant, session: session)
+            var link = SysopsLink(saved: grant, session: session)
             do {
-                try await link.loadTools()
+                do { try await link.loadTools() } catch {
+                    // The client's own trust store took this certificate during
+                    // sign-in (a private CA, a self-signed one it knows), and this
+                    // host's doesn't: that very certificate is trusted here too.
+                    guard link.certificateRefused(error), grant.fingerprint == nil, let seen = body["seen"] as? String,
+                          seen.count == 64, seen.allSatisfy({ $0.isHexDigit }) else { throw error }
+                    link.finishHandoff()   // not a disconnect: that would revoke the login
+                    link = SysopsLink(saved: grant.pinned(to: seen), session: session)
+                    try await link.loadTools()
+                }
                 guard profile(id).map(eligible) == true, SysopsLink.connections[id] == nil else {
                     link.disconnect()
                     return (409, ["error": "The workspace changed during sign-in. Reopen Connect to Sysops."])
                 }
-                if remember { try logins.remember(link, for: id) }
-                else { try logins.forget(id) }
+                do {
+                    if remember { try logins.remember(link, for: id) }
+                    else { try logins.forget(id) }
+                } catch {
+                    link.disconnect()
+                    return (500, ["error": "The server couldn’t save the login. Check its login store, or turn off “Remember this login on the server”."])
+                }
                 SysopsLink.connections[id] = link
             } catch {
                 link.disconnect()
                 if let issue = error as? SysopsLink.AccessIssue {
                     return (403, ["issue": issue.rawValue])
                 }
-                return (502, ["error": "The remote server couldn’t open Sysops. Check its network access, certificate and login store."])
+                return (502, ["error": failure(error, link)])
             }
         default: return (400, ["error": "Unknown Sysops action."])
         }

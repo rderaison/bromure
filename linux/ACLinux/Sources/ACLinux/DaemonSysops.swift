@@ -13,6 +13,9 @@ final class SysopsSession: @unchecked Sendable {
     private let pin: String?
     private let lock = NSLock()
     private var closed = false
+    private var refused = false
+    /// The console's certificate isn't trusted here, or isn't the approved one.
+    var certificateRefused: Bool { lock.withLock { refused } }
 
     init(grant: SysopsGrant) {
         workspace = grant.workspace
@@ -30,7 +33,7 @@ final class SysopsSession: @unchecked Sendable {
         let policy = MCPOAuthBroker.EndpointPolicy(multiUser: await Self.multiUser, egress: profile.resolvedEgressPolicy)
         let addresses: [OpenShellPolicy.IPAddress]
         switch await MCPOAuthBroker.endpointAddresses(url, policy) {
-        case .refused(let reason): throw SysopsLink.Failure(reason)
+        case .refused(let reason): throw SysopsLink.Failure(reason.replacingOccurrences(of: "the token endpoint", with: host))
         case .pinned(let checked): addresses = checked
         case .unchecked:
             addresses = await SecureDir.offPool { MitmProxy.resolve(host, port: url.port ?? 443) }
@@ -42,7 +45,12 @@ final class SysopsSession: @unchecked Sendable {
                 let (response, data) = try await PinnedHTTPS.send(request, to: ip, leafFingerprint: pin, timeout: 45)
                 guard !lock.withLock({ closed }) else { throw URLError(.cancelled) }
                 return (data, response)
-            } catch is PinnedHTTPS.ConnectFailed { continue }
+            } catch is PinnedHTTPS.ConnectFailed {
+                continue
+            } catch {
+                if UpstreamFailure(error) == .untrusted { lock.withLock { refused = true } }
+                throw error
+            }
         }
         throw URLError(.cannotConnectToHost)
     }

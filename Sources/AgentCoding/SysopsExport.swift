@@ -80,7 +80,7 @@ struct SysopsExport: Sendable {
         #if os(Linux)
         let (chunk, response) = try await session.data(for: request)
         #else
-        let (stream, response) = try await session.bytes(for: request)
+        let (stream, response) = try await session.checkedBytes(for: request)
         defer { stream.task.cancel() }
         #endif
         guard let http = response as? HTTPURLResponse, http.url == url,

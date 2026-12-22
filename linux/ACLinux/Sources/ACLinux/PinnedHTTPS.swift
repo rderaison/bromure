@@ -37,6 +37,9 @@ enum PinnedHTTPS {
         }
         var tls = TLSConfiguration.makeClientConfiguration()
         tls.applicationProtocols = ["http/1.1"]
+        // The approved certificate itself is the proof: a self-signed one often
+        // names another host, which NIOSSL checks even after our callback.
+        if leafFingerprint != nil { tls.certificateVerification = .noHostnameVerification }
         if !extraRoots.isEmpty { tls.additionalTrustRoots = [.certificates(extraRoots)] }
         let context = try NIOSSLContext(configuration: tls)
         let sni = (try? SocketAddress(ipAddress: host, port: 0)) == nil ? host : nil

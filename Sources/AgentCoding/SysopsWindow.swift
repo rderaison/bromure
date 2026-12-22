@@ -337,7 +337,7 @@ private struct SysopsView: View {
     }
 
     private func command(_ controller: RemoteHostController, _ id: UUID, _ action: String,
-                         grant: SysopsGrant? = nil) async throws -> [String: Any] {
+                         grant: SysopsGrant? = nil, seen: String? = nil) async throws -> [String: Any] {
         guard controller.connected, controller.profilesByID[id] != nil else {
             throw SysopsLink.Failure("Reconnect to this server before continuing.")
         }
@@ -345,6 +345,7 @@ private struct SysopsView: View {
         if let grant {
             body["grant"] = try JSONEncoder().encode(grant).base64EncodedString()
             body["remember"] = remember
+            body["seen"] = seen
         }
         let host = controller.host
         let response = await Task.detached {
@@ -422,7 +423,7 @@ private struct SysopsView: View {
                 if let remote {
                     // After a dropped reply the server may already own the grant.
                     defer { link.finishHandoff() }
-                    let result = try await command(remote, id, "connect", grant: link.grant(for: id))
+                    let result = try await command(remote, id, "connect", grant: link.grant(for: id), seen: link.seenFingerprint)
                     guard !Task.isCancelled, attempt == nonce else { return }
                     guard let status = result["status"] as? [String: Any], let installed = SysopsStatus(wire: status) else {
                         throw SysopsLink.Failure("The server didn’t confirm the connection. Reopen Connect to Sysops.")

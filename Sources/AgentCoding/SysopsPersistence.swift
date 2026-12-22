@@ -15,6 +15,10 @@ struct SysopsGrant: Codable {
     let fingerprint: String?
     let state: MCPOAuthState
 
+    func pinned(to fingerprint: String) -> Self {
+        SysopsGrant(workspace: workspace, endpoint: endpoint, fingerprint: fingerprint, state: state)
+    }
+
     @MainActor func checked(for id: UUID) throws -> Self {
         let base = endpoint.deletingLastPathComponent()
         guard workspace == id, try SysopsLink.endpoint(for: base.absoluteString) == endpoint,
