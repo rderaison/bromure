@@ -162,4 +162,4 @@ More in [docs/](docs/README.md): building, the test plan, remote control, networ
 ## Author
 
 - [Renaud Deraison](https://www.linkedin.com/in/rderaison/) (prompting)
-- [Claude + Opus 4.7](https://www.anthropic.com) (implementation)
+- [Claude](https://www.anthropic.com) + a variety of models (Opus, Fable, DeepSeek, Astra) (implementation)
