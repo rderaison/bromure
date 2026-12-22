@@ -131,7 +131,9 @@ public final class NetworkFilter: @unchecked Sendable {
         self.lanSubnet = networkInfo.subnet
         self.lanMask = networkInfo.subnetMask
         self.gatewayIP = networkInfo.gateway
-        self.dnsServers = Set(networkInfo.dnsServers)
+        // The override servers are the ones the guest will ask, so they get
+        // the same way through LAN isolation as the host's own.
+        self.dnsServers = Set(networkInfo.dnsServers + dnsOverrideServers)
         self.dnsOverrideServers = dnsOverrideServers
         self.bridgedInterface = switchPort == nil ? bridgedInterface : nil
 
@@ -169,7 +171,7 @@ public final class NetworkFilter: @unchecked Sendable {
         self.lanRules = OSAllocatedUnfairLock(initialState: LANIsolationRules(
             vmnetGateway: vGateway, vmnetSubnet: vSubnet, vmnetMask: vMask,
             lanSubnet: networkInfo.subnet, lanMask: networkInfo.subnetMask,
-            hostGateway: networkInfo.gateway, dnsServers: Set(networkInfo.dnsServers)))
+            hostGateway: networkInfo.gateway, dnsServers: self.dnsServers))
 
         if dnsDebug {
             if dnsOverrideServers.isEmpty {
@@ -186,11 +188,8 @@ public final class NetworkFilter: @unchecked Sendable {
         // Start vmnet interface in shared (NAT) / bridged mode — unless we're
         // riding on the shared switch, which already owns the vmnet interface.
         if case .vmnet = uplink {
-            guard startVmnet() else {
-                Darwin.close(vmSideFD)
-                Darwin.close(hostFD)
-                return nil
-            }
+            // On failure `deinit` closes both ends of the socketpair.
+            guard startVmnet() else { return nil }
             if fwDebug { print("[NetworkFilter] vmnet proxy started (pass-through until activateFiltering())") }
         } else if fwDebug {
             print("[NetworkFilter] switch-backed proxy started (pass-through until activateFiltering())")
@@ -379,19 +378,9 @@ public final class NetworkFilter: @unchecked Sendable {
 
         while !stopped {
             let n = Darwin.read(fd, buf, bufSize)
+            if n < 0, errno == EINTR { continue }
             guard n > 0 else { break }
-            _packetCount.withLock { $0 += 1 }
-
-            if !dnsOverrideServers.isEmpty,
-               let rewritten = rewriteDHCPDNS(buf, count: n) {
-                let w = rewritten.withUnsafeBytes { ptr in
-                    Darwin.write(hostFD, ptr.baseAddress!, rewritten.count)
-                }
-                if w <= 0 { break }
-            } else {
-                let w = Darwin.write(hostFD, buf, n)
-                if w <= 0 { break }
-            }
+            guard deliverToVM(buf, count: n) else { break }
         }
     }
 
@@ -415,19 +404,31 @@ public final class NetworkFilter: @unchecked Sendable {
             }
             guard ret == vmnet_return_t(rawValue: kVmnetSuccess), count > 0 else { break }
 
-            let size = pktSize
-            _packetCount.withLock { $0 += 1 }
+            guard deliverToVM(buf, count: pktSize) else { break }
+        }
+    }
 
-            // Rewrite DNS servers in DHCP responses if override is configured
-            if !dnsOverrideServers.isEmpty,
-               let rewritten = rewriteDHCPDNS(buf, count: size) {
-                let n = rewritten.withUnsafeBytes { ptr in
-                    Darwin.write(hostFD, ptr.baseAddress!, rewritten.count)
-                }
-                if n <= 0 { break }
-            } else {
-                let n = Darwin.write(hostFD, buf, size)
-                if n <= 0 { break }
+    /// Hand one inbound frame to the guest NIC, with the DNS servers of a DHCP
+    /// reply replaced when an override is configured. False once the VM's end
+    /// of the socketpair is gone.
+    private func deliverToVM(_ buf: UnsafeMutablePointer<UInt8>, count: Int) -> Bool {
+        _packetCount.withLock { $0 += 1 }
+        if !dnsOverrideServers.isEmpty, let rewritten = rewriteDHCPDNS(buf, count: count) {
+            return rewritten.withUnsafeBytes { Self.sendFrame($0, to: hostFD) }
+        }
+        return Self.sendFrame(UnsafeRawBufferPointer(start: buf, count: count), to: hostFD)
+    }
+
+    /// Write one frame. A full socket (the VM is paused, or slow) loses this
+    /// frame, as a real link would, and is not a reason to stop: false is only
+    /// for a socket that will never take another.
+    static func sendFrame(_ frame: UnsafeRawBufferPointer, to fd: Int32) -> Bool {
+        while true {
+            if Darwin.write(fd, frame.baseAddress, frame.count) >= 0 { return true }
+            switch errno {
+            case EINTR: continue
+            case ENOBUFS, EAGAIN, EMSGSIZE: return true
+            default: return false
             }
         }
     }
@@ -440,6 +441,7 @@ public final class NetworkFilter: @unchecked Sendable {
 
         while !stopped {
             let n = Darwin.read(hostFD, buf, bufSize)
+            if n < 0, errno == EINTR { continue }
             guard n > 0 else { break }
 
             // Filter outbound packets
