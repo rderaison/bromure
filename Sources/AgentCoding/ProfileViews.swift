@@ -4722,7 +4722,7 @@ struct ProfileEditorView: View {
                             .disabled(Profile.organizationRequiresStrictCredentials)
                     }
                     if draft.strictCredentials, !draft.unboundCredentialNames.isEmpty {
-                        Label("Give these credentials a host filter before saving (strict mode doesn't allow credentials usable on any host): "
+                        Label(NSLocalizedString("Give these credentials a host filter before saving (strict mode doesn't allow credentials usable on any host): ", comment: "strict mode")
                               + draft.unboundCredentialNames.joined(separator: ", "),
                               systemImage: "exclamationmark.triangle.fill")
                             .font(.caption2).foregroundStyle(.orange)

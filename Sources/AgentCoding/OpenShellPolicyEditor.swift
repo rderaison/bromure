@@ -443,7 +443,7 @@ struct OpenShellPolicyEditor: View {
                 }
             }
         } label: {
-            Text("Revision history" + (revisions.first.map { " · v\($0.version)" } ?? ""))
+            Text(NSLocalizedString("Revision history", comment: "sandbox policy versions") + (revisions.first.map { " · v\($0.version)" } ?? ""))
         }
     }
 
@@ -716,7 +716,7 @@ struct OpenShellCredentialsSection: View {
                             set: { pendingProvider?.values[c.name] = $0 }))
                     }
                 }
-                Text("Bound to: " + (p.profile.credentialHostScopes.joined(separator: ", "))
+                Text(NSLocalizedString("Bound to: ", comment: "hosts a credential may be used on") + (p.profile.credentialHostScopes.joined(separator: ", "))
                      + (p.profile.credentialPathScopes.isEmpty ? "" : " — paths " + p.profile.credentialPathScopes.joined(separator: ", ")))
                     .font(.caption2).foregroundStyle(.secondary)
                 ForEach(p.profile.warnings, id: \.self) { w in
