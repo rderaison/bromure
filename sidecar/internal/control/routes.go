@@ -166,6 +166,32 @@ func (a *API) Route(req *Request) Response {
 		}
 		return JSON(200, map[string]any{"ok": true, "id": id, "window": w})
 
+	case req.Method == "POST" && p == "/agent-sessions/run":
+		// An automation's run: {tool, cwd, slug, name, message?, base?}.
+		slug := str(b["slug"])
+		if !worktrees.IsBranchSlug(slug) {
+			return Errorf(400, "a branch slug is required")
+		}
+		tool, cwd, name := str(b["tool"]), str(b["cwd"]), str(b["name"])
+		if tool == "" {
+			tool = "claude"
+		}
+		if cwd == "" {
+			cwd = "~"
+		}
+		if name == "" {
+			name = slug
+		}
+		id, w, branch, err := e.StartRun(cwd, slug, name, tool, str(b["message"]), str(b["base"]))
+		if err != nil {
+			return sessErr(err)
+		}
+		out := map[string]any{"ok": true, "id": id, "window": w}
+		if branch != "" {
+			out["branch"] = branch
+		}
+		return JSON(200, out)
+
 	case req.Method == "POST" && p == "/agent-sessions/folders":
 		path, _ := b["path"].(string)
 		if path == "" {

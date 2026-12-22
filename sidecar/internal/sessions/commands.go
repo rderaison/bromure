@@ -36,33 +36,9 @@ func validTool(t string) bool {
 
 // Start starts an agent; its session id and window index.
 func (e *Engine) Start(req StartRequest) (string, int, error) {
-	if !validTool(req.Tool) {
-		return "", 0, bad("unknown agent %s", req.Tool)
-	}
-	if spec, ok := agents.Get(req.Tool); ok && agents.IsKnownMissing(req.Tool) {
-		if spec.Unavailable != "" {
-			return "", 0, bad("%s: %s.", spec.Name, spec.Unavailable)
-		}
-		return "", 0, bad("%s isn't installed on this machine. Install it from Agents in the Bromure Sidecar menu.", spec.Name)
-	}
-	m := vpath.Default()
-	real, err := m.ToReal(req.Cwd)
+	dir, err := e.startFolder(req.Tool, req.Cwd, req.CloneURL != "")
 	if err != nil {
-		return "", 0, bad("%s", err.Error())
-	}
-	dir, err := m.ToVirtual(real)
-	if err != nil {
-		return "", 0, bad("%s", err.Error())
-	}
-	if err := vpath.CheckCwd(dir); err != nil {
-		return "", 0, bad("%s: %s", dir, err.Error())
-	}
-	if req.CloneURL == "" {
-		if st, err := os.Stat(real); err != nil || !st.IsDir() {
-			return "", 0, bad("No folder %s on this machine", dir)
-		}
-	} else {
-		_ = os.MkdirAll(real, 0o755)
+		return "", 0, err
 	}
 	staged, err := Stage(req.Attachments)
 	if err != nil {
@@ -96,6 +72,39 @@ func (e *Engine) Start(req StartRequest) (string, int, error) {
 	e.put(s)
 	logx.Printf("sessions: started %s %s in window %d (%s)", req.Tool, id, idx, dir)
 	return id, idx, nil
+}
+
+// startFolder is the folder to start tool in (virtual), when both are
+// here; create makes the folder (a clone goes into it).
+func (e *Engine) startFolder(tool, cwd string, create bool) (string, error) {
+	if !validTool(tool) {
+		return "", bad("unknown agent %s", tool)
+	}
+	if spec, ok := agents.Get(tool); ok && agents.IsKnownMissing(tool) {
+		if spec.Unavailable != "" {
+			return "", bad("%s: %s.", spec.Name, spec.Unavailable)
+		}
+		return "", bad("%s isn't installed on this machine. Install it from Agents in the Bromure Sidecar menu.", spec.Name)
+	}
+	m := vpath.Default()
+	real, err := m.ToReal(cwd)
+	if err != nil {
+		return "", bad("%s", err.Error())
+	}
+	dir, err := m.ToVirtual(real)
+	if err != nil {
+		return "", bad("%s", err.Error())
+	}
+	if err := vpath.CheckCwd(dir); err != nil {
+		return "", bad("%s: %s", dir, err.Error())
+	}
+	if create {
+		_ = os.MkdirAll(real, 0o755)
+	}
+	if st, err := os.Stat(real); err != nil || !st.IsDir() {
+		return "", bad("No folder %s on this machine", dir)
+	}
+	return dir, nil
 }
 
 // Command runs one verb on a session (`POST /agent-sessions/:id/<verb>`).
@@ -600,13 +609,46 @@ func (e *Engine) StartWorktree(parent Session, name, tool, message string, initG
 	if !validTool(tool) {
 		return "", 0, bad("unknown agent %s", tool)
 	}
-	made, err := worktrees.Make(parent.Cwd, name, initGit, base, tool)
+	made, err := e.makeWorktree(parent.Cwd, name, "", initGit, base, tool)
 	if err != nil {
-		if we, ok := err.(*worktrees.Error); ok {
-			return "", 0, &Error{we.Status, we.Message}
-		}
-		return "", 0, failed("%v", err)
+		return "", 0, err
 	}
+	return e.launchBranch(made, name, tool, message, ptr(parent.ID), "“"+parent.Title+"”")
+}
+
+func (e *Engine) makeWorktree(dir, name, slug string, initGit bool, base, tool string) (worktrees.Made, error) {
+	made, err := worktrees.Make(dir, name, slug, initGit, base, tool)
+	if we, ok := err.(*worktrees.Error); ok {
+		return made, &Error{we.Status, we.Message}
+	} else if err != nil {
+		return made, failed("%v", err)
+	}
+	return made, nil
+}
+
+// StartRun is an automation's run (`POST /agent-sessions/run`): the agent
+// on a new branch wt/<slug> of the folder when it's a git repository, else
+// in the folder itself. The branch, when one was made, comes back too.
+func (e *Engine) StartRun(cwd, slug, name, tool, message, base string) (id string, window int, branch string, err error) {
+	dir, err := e.startFolder(tool, cwd, false)
+	if err != nil {
+		return "", 0, "", err
+	}
+	if !worktrees.IsRepo(dir) {
+		id, window, err = e.Start(StartRequest{Tool: tool, Cwd: dir, Message: message})
+		return id, window, "", err
+	}
+	made, err := e.makeWorktree(dir, name, slug, false, base, tool)
+	if err != nil {
+		return "", 0, "", err
+	}
+	id, window, err = e.launchBranch(made, name, tool, message, nil, "an automation")
+	return id, window, made.Branch, err
+}
+
+// launchBranch starts the agent in a checkout worktrees.Make just made,
+// known as its branch.
+func (e *Engine) launchBranch(made worktrees.Made, name, tool, message string, of *string, from string) (string, int, error) {
 	id := NewUUID()
 	var msg *string
 	if message != "" {
@@ -628,12 +670,12 @@ func (e *Engine) StartWorktree(parent Session, name, tool, message string, initG
 	s.LaunchingSince = Now()
 	s.LaunchDisplay = ptr(name)
 	s.UserTitled = ptr(true)
-	s.WorktreeOf = ptr(parent.ID)
+	s.WorktreeOf = of
 	s.WorktreeBranch = ptr(made.Branch)
 	s.BranchParent = ptr(made.Parent)
 	s.BranchRoot = ptr(made.Root)
 	e.put(s)
-	logx.Printf("sessions: branch %s of “%s” → window %d", made.Branch, parent.Title, idx)
+	logx.Printf("sessions: branch %s of %s → window %d", made.Branch, from, idx)
 	return id, idx, nil
 }
 

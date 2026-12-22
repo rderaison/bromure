@@ -460,15 +460,26 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 					s.Replies += n
 				}
 				status = e.hookStatus[w.Index]
+				s.ActiveAt = now
 			} else if CountsReply(previous, seen, status) {
 				s.Replies++
 			}
 			s.WindowIndex = ptr(w.Index)
 			s.EndedAt = nil
-			s.LastSeenAt = now
+			// Restamped every 30 s, not every pass: a list that changed on
+			// every pass was saved, and rebuilt by each client, once a second.
+			opened := s.CreatedAt.Time
+			if s.ResumedAt != nil && s.ResumedAt.After(opened) {
+				opened = s.ResumedAt.Time
+			}
+			if restamp(s.LastSeenAt, now.Time, time.Time{}) {
+				s.LastSeenAt = now
+			}
 			s.AgentAlive = ptr(hasAgent)
 			if hasAgent {
-				s.AgentSeenAt = now
+				if restamp(s.AgentSeenAt, now.Time, opened) {
+					s.AgentSeenAt = now
+				}
 				s.LaunchingSince = nil
 			}
 			if w.AgentSessionID != "" {
@@ -535,6 +546,13 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 		return true
 	}
 	return false
+}
+
+const seenStride = 30 * time.Second
+
+// restamp: a "seen" time is due again, or is from before since.
+func restamp(stamp *Time, now, since time.Time) bool {
+	return stamp == nil || stamp.Before(since) || now.Sub(stamp.Time) >= seenStride
 }
 
 // runningAgents: which agent runs in each window — the window's process
