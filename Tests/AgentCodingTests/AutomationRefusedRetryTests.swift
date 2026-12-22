@@ -85,7 +85,7 @@ struct AutomationRefusedRetryTests {
         let src = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/AgentCoding/ScheduledAutomations.swift"), encoding: .utf8)
-        #expect(src.contains("if current.tipSHA != previous?.tipSHA { next.tipSHA = current.tipSHA }"))
+        #expect(src.contains("current.tipSHA != previous?.tipSHA {\n                    next.tipSHA = current.tipSHA"))
         #expect(src.contains("next.commitBases = previous?.commitBases"))
         // A commit fired with no tip yet (the first walk) still has a base:
         // its parent, where the walk stopped.

@@ -1968,7 +1968,11 @@ final class AgentSessionStore {
 
     // MARK: Persistence
 
-    private struct FilePayload: Codable {
+    private struct ReadPayload: Decodable {
+        var sessions: StoreFile.Each<AgentSession>
+        var hostLaunchedTabs: [String: [String: String]]? = nil
+    }
+    private struct FilePayload: Encodable {
         var sessions: [AgentSession]
         /// Sealed host tabs only ("<boot>|<window id>"): an unsealed one has
         /// nothing to check a restored roster against.
@@ -1978,8 +1982,8 @@ final class AgentSessionStore {
     private func load() {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: fileURL),
-              let payload = try? d.decode(FilePayload.self, from: data) else { return }
+        guard let payload = StoreFile.read(ReadPayload.self, from: fileURL, decoder: d,
+                                           lost: \.sessions.lost) else { return }
         for (pid, held) in payload.hostLaunchedTabs ?? [:] {
             guard let id = UUID(uuidString: pid) else { continue }
             let tabs = Dictionary(uniqueKeysWithValues: held.compactMap { w, v in Int(w).map { ($0, Optional(v)) } })
@@ -1987,7 +1991,7 @@ final class AgentSessionStore {
         }
         // A launch can't survive a restart; whatever it made is adopted. A
         // liveness verdict is only as fresh as the last probe.
-        sessions = payload.sessions.map { s in
+        sessions = payload.sessions.items.map { s in
             var s = s
             if s.launchingSince != nil { s.launchingSince = nil; s.launchBaselineIndex = nil; s.launchBaselineWindowID = nil }
             s.agentAlive = nil
@@ -2829,10 +2833,9 @@ final class AgentRoomStore {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        rooms = (try? dec.decode([AgentRoom].self, from: data)) ?? []
+        rooms = StoreFile.read(StoreFile.Each<AgentRoom>.self, from: fileURL, decoder: dec, lost: \.lost)?.items ?? []
     }
 
     private func save() {

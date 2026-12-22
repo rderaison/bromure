@@ -1560,15 +1560,15 @@ final class CodingTaskStore {
 
     // MARK: Persistence
 
-    private struct FilePayload: Codable { var tasks: [CodingTask] }
+    private struct FilePayload: Encodable { var tasks: [CodingTask] }
+    private struct ReadPayload: Decodable { var tasks: StoreFile.Each<CodingTask> }
 
     private func load() {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: fileURL),
-              let payload = try? d.decode(FilePayload.self, from: data)
-        else { return }
-        tasks = payload.tasks.map(CodingTask.migrateLegacy)
+        guard let payload = StoreFile.read(ReadPayload.self, from: fileURL, decoder: d,
+                                           lost: \.tasks.lost) else { return }
+        tasks = payload.tasks.items.map(CodingTask.migrateLegacy)
     }
 
     private func save() {
@@ -3274,6 +3274,14 @@ final class CodingTaskEngine {
         return NSLocalizedString("The workspace did not boot in time", comment: "task start")
     }
 
+    nonisolated static func reviewerCommand(folder: String, prompt: String) -> String {
+        // Quoted twice: the folder in the script, then the script itself.
+        func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        return "bash -ilc " + quoted("cd \(quoted(folder)) 2>/dev/null || cd ~; "
+            + "claude -p --dangerously-skip-permissions "
+            + "\"$(echo \(Data(prompt.utf8).base64EncodedString()) | base64 -d)\" 2>&1 | head -c 20000")
+    }
+
     private func runValidation(delegate: any CodingTaskHost, profileID: UUID,
                                guestPath: String, prompt: String) async -> String {
         // Make sure the workspace is up (same boot courtesy as start()).
@@ -3288,11 +3296,7 @@ final class CodingTaskEngine {
         // .bashrc gate on `-t 1` (a real tty), which an exec'd shell lacks,
         // so nothing auto-starts. Prompt travels base64 so arbitrary
         // markdown survives the shell.
-        let b64 = Data(prompt.utf8).base64EncodedString()
-        let q = "'" + guestPath.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let cmd = "bash -ilc 'cd \(q) 2>/dev/null || cd ~; "
-            + "claude -p --dangerously-skip-permissions "
-            + "\"$(echo \(b64) | base64 -d)\" 2>&1 | head -c 20000'"
+        let cmd = Self.reviewerCommand(folder: guestPath, prompt: prompt)
         do {
             let out = try await delegate.guestExec(profileID: profileID,
                                                    command: cmd, timeout: 240)
@@ -3403,6 +3407,16 @@ final class CodingTaskEngine {
 
         Task { [weak self] in
             guard let self, let delegate = self.delegate else { return }
+            // Still at it: a boot and a big clone outlast `isStarting`, and
+            // the start was then dropped without a word (or begun twice).
+            let beat = Task { [weak self] in
+                while true {
+                    try? await Task.sleep(nanoseconds: 300_000_000_000)
+                    guard !Task.isCancelled, let self, self.store.task(taskID)?.startingAt != nil else { return }
+                    self.store.mutate(taskID) { $0.startingAt = Date() }
+                }
+            }
+            defer { beat.cancel() }
             // Make sure the workspace is reachable (boot when it isn't).
             if let why = await self.ensureWorkspaceUp(profileID, delegate: delegate) {
                 BACDebug.log("tasks", "“\(title)”: \(why)")
@@ -3448,7 +3462,7 @@ final class CodingTaskEngine {
                 await delegate.pretrustGuestPath(profileID: profileID, dir: guestPath)
             }
             // Removed, stopped or started elsewhere while the checks ran.
-            guard let now = self.store.task(taskID), now.isStarting,
+            guard let now = self.store.task(taskID), now.startingAt != nil,
                   now.stage == priorStage else {
                 self.store.mutate(taskID) { $0.startingAt = nil }
                 return
@@ -3457,7 +3471,7 @@ final class CodingTaskEngine {
             // says where they are.
             let staged = await self.stageAttachments(taskID, profileID: profileID, delegate: delegate)
             // (Again: the copy takes a while for big files.)
-            guard let current = self.store.task(taskID), current.isStarting,
+            guard let current = self.store.task(taskID), current.startingAt != nil,
                   current.stage == priorStage else {
                 self.store.mutate(taskID) { $0.startingAt = nil }
                 return
@@ -3866,7 +3880,7 @@ final class CodingTaskEngine {
     /// Called from every Done transition (merge, close, PR) and deletes.
     func pumpQueue() {
         for t in store.tasks
-        where t.stage == .planning && t.queuedAt != nil
+        where (t.stage == .planning || t.stage == .backlog) && t.queuedAt != nil
             && t.unmetDependencies(in: store.tasks).isEmpty {
             BACDebug.log("tasks", "“\(t.title)”: dependencies met — auto-starting")
             start(t.id)
@@ -4820,6 +4834,7 @@ final class CodingTaskEngine {
         BACDebug.log("tasks", "“\(task.title)”: starting over on a fresh branch")
         store.mutate(taskID) {
             $0.stage = .backlog
+            $0.queuedAt = nil   // put back, not waiting to start
             $0.branchSlug = nil; $0.branch = nil; $0.worktreeDir = nil
             $0.parentBranch = nil; $0.rootRepo = nil
             $0.startedAt = nil; $0.testingAt = nil; $0.completedAt = nil
@@ -5870,6 +5885,7 @@ final class CodingTaskEngine {
                 }
             }
             $0.stage = .backlog
+            $0.queuedAt = nil   // put back, not waiting to start
             $0.startedAt = nil
             $0.branchSlug = nil
             $0.branch = nil

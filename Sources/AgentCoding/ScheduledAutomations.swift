@@ -29,6 +29,10 @@ struct ScheduledAutomation: Codable, Identifiable, Equatable, Sendable {
     /// Whether `other` polls the same events as this one: same trigger, repo
     /// or team, assignment and filters. An edit that keeps them keeps the
     /// poll state (high-water mark, commit tip).
+    /// Where its events are numbered: #12 of one repository isn't another's.
+    /// (A Linear identifier is the workspace's own.)
+    var eventSource: String { trigger == .linearIssue ? "" : githubRepo.lowercased() }
+
     func pollsSameSource(as other: ScheduledAutomation) -> Bool {
         trigger == other.trigger && githubRepo == other.githubRepo
             && linearTeam == other.linearTeam && assignmentFilter == other.assignmentFilter
@@ -454,6 +458,13 @@ struct AutomationRunRecord: Codable, Identifiable, Equatable, Sendable {
     /// counts as handled (`handledItemKeys`), and fires on the next poll
     /// without the screen while its prompt still hashes to `screenedDigest`.
     var runAnywayAt: Date?
+    /// The `eventSource` its `itemKey` is of (nil: recorded before it was
+    /// kept, or none).
+    var itemSource: String?
+    /// The host couldn't launch it (the workspace didn't start, the clone
+    /// failed, that Mac was away): its event is owed another try, each a
+    /// while longer after the last (`waitingItemKeys`). Until dismissed.
+    var retries: Bool?
 
     /// Can the user waive the screen for this run? A blocked event's still
     /// in Needs Attention: once, and not after a Dismiss.
@@ -577,9 +588,12 @@ final class ScheduledAutomationStore {
     }
 
     private let fileURL: URL
-    // Doubles as the dedup memory (processed itemKeys live in run records),
-    // so keep it generous — evicting a key would let that event re-fire.
     private static let maxRuns = 1000
+    /// Handled events whose runs left `runs`: "<source> <key>", oldest
+    /// first, per automation id. Every automation shares the 1000 runs, and
+    /// a busy one pushed the others' keys out: their open PRs fired again.
+    private var handledKeys: [String: [String]] = [:]
+    private static let maxHandledKeys = 5000
     /// Only the app's real store spills evicted runs to the on-disk archive.
     /// Stores with an explicit fileURL are mirrors (fat client) or test
     /// fixtures — neither owns this machine's run history.
@@ -634,6 +648,7 @@ final class ScheduledAutomationStore {
         runs.removeAll { $0.automationID == id }
         nextFires[id.uuidString] = nil
         pollStates[id.uuidString] = nil
+        handledKeys[id.uuidString] = nil
         save()
         if archivesRuns {
             AutomationRunArchive.removeRuns(automationID: id,
@@ -648,12 +663,17 @@ final class ScheduledAutomationStore {
     }
 
     func record(_ run: AutomationRunRecord) {
+        var run = run
+        if run.itemKey != nil, run.itemSource == nil { run.itemSource = automation(run.automationID)?.eventSource }
         runs.insert(run, at: 0)
         if runs.count > Self.maxRuns {
             // Nothing is ever dropped: runs leaving the in-memory window are
             // spilled to the per-run archive, where the board's Done column
             // can still load them.
             let evicted = runs.suffix(runs.count - Self.maxRuns)
+            for r in evicted.reversed() where Self.isHandled(r) {
+                keepHandled(r.itemKey ?? "", source: r.itemSource, of: r.automationID)
+            }
             if archivesRuns { evicted.forEach(AutomationRunArchive.archive) }
             runs.removeLast(runs.count - Self.maxRuns)
         }
@@ -716,10 +736,55 @@ final class ScheduledAutomationStore {
     ///
     /// A blocked run the user chose to run anyway gives its key up too, so
     /// its event is listed again (`screenWaivers`).
+    ///
+    /// Nor does one the host failed to launch (`retries`). Only events of the
+    /// repository it watches now count.
     func handledItemKeys(for automationID: UUID) -> Set<String> {
-        Set(runs(for: automationID)
-            .filter { $0.refusedByGuest != true && $0.runAnywayAt == nil }
+        let source = automation(automationID)?.eventSource
+        func here(_ s: String?) -> Bool { s == nil || s == "" || source == nil || s == source }
+        var out = Set(runs(for: automationID)
+            .filter { Self.isHandled($0) && here($0.itemSource) }
             .compactMap(\.itemKey))
+        for kept in handledKeys[automationID.uuidString] ?? [] {
+            guard let cut = kept.lastIndex(of: " "), here(String(kept[..<cut])) else { continue }
+            out.insert(String(kept[kept.index(after: cut)...]))
+        }
+        return out
+    }
+
+    private static func isHandled(_ r: AutomationRunRecord) -> Bool {
+        r.itemKey != nil && r.refusedByGuest != true && r.runAnywayAt == nil
+            && !(r.retries == true && r.acknowledgedAt == nil)
+    }
+
+    private func keepHandled(_ key: String, source: String?, of id: UUID) {
+        guard !key.isEmpty else { return }
+        let entry = (source ?? "") + " " + key
+        var kept = handledKeys[id.uuidString] ?? []
+        guard !kept.contains(entry) else { return }
+        kept.append(entry)
+        handledKeys[id.uuidString] = kept.suffix(Self.maxHandledKeys)
+    }
+
+    /// Events handled with no run to show for it (a backlog past its first
+    /// page).
+    func markHandled(_ keys: [String], for automationID: UUID) {
+        guard !keys.isEmpty else { return }
+        let source = automation(automationID)?.eventSource
+        keys.forEach { keepHandled($0, source: source, of: automationID) }
+        save()
+    }
+
+    /// Events whose launch failed and whose next try isn't due yet: 5
+    /// minutes after the first, twice as long after each, 6 hours at most.
+    func waitingItemKeys(for automationID: UUID, now: Date = Date()) -> Set<String> {
+        var tries: [String: (count: Int, last: Date)] = [:]
+        for r in runs(for: automationID) where r.retries == true {
+            guard let k = r.itemKey else { continue }
+            let t = tries[k] ?? (0, .distantPast)
+            tries[k] = (t.count + 1, max(t.last, r.firedAt))
+        }
+        return Set(tries.filter { now < $0.value.last.addingTimeInterval(min(21_600, 300 * pow(2, Double($0.value.count - 1)))) }.keys)
     }
 
     /// The events the user chose to run anyway, not fired since: key → the
@@ -887,11 +952,19 @@ final class ScheduledAutomationStore {
 
     // MARK: Persistence
 
-    private struct FilePayload: Codable {
+    private struct FilePayload: Encodable {
         var automations: [ScheduledAutomation]
         var runs: [AutomationRunRecord]
         var nextFires: [String: Date]?
         var pollStates: [String: PRPollState]?
+        var handledKeys: [String: [String]]?
+    }
+    private struct ReadPayload: Decodable {
+        var automations: StoreFile.Each<ScheduledAutomation>
+        var runs: StoreFile.Each<AutomationRunRecord>
+        var nextFires: [String: Date]?
+        var pollStates: [String: PRPollState]?
+        var handledKeys: [String: [String]]?
     }
 
     // Profile.swift's iso8601() factories are fileprivate; the store keeps
@@ -903,18 +976,19 @@ final class ScheduledAutomationStore {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let payload = try? Self.decoder().decode(FilePayload.self, from: data)
-        else { return }
-        automations = payload.automations
-        runs = payload.runs
+        guard let payload = StoreFile.read(ReadPayload.self, from: fileURL, decoder: Self.decoder(),
+                                           lost: { $0.automations.lost + $0.runs.lost }) else { return }
+        automations = payload.automations.items
+        runs = payload.runs.items
+        handledKeys = payload.handledKeys ?? [:]
         nextFires = payload.nextFires ?? [:]
         pollStates = payload.pollStates ?? [:]
     }
 
     private func save() {
         let payload = FilePayload(automations: automations, runs: runs,
-                                  nextFires: nextFires, pollStates: pollStates)
+                                  nextFires: nextFires, pollStates: pollStates,
+                                  handledKeys: handledKeys.isEmpty ? nil : handledKeys)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1085,7 +1159,7 @@ enum GitHubPRPoller {
     nonisolated static func fetchOpenItems(
         kind: ScheduledAutomation.TriggerKind, repo: String, token: String,
         assignment: ScheduledAutomation.AssignmentFilter? = nil,
-        baseBranch: String = "") async throws -> [TriggerItem] {
+        baseBranch: String = "", all: Bool = false) async throws -> [TriggerItem] {
         let path = kind == .githubIssue ? "issues" : "pulls"
         var query = [
             URLQueryItem(name: "state", value: "open"),
@@ -1105,12 +1179,20 @@ enum GitHubPRPoller {
         if kind == .githubPullRequest && !base.isEmpty {
             query.append(URLQueryItem(name: "base", value: base))
         }
-        var comps = URLComponents(string: "https://api.github.com/repos/\(repo)/\(path)")!
-        comps.queryItems = query
-        let data = try await get(comps.url!, token: token)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([APIItem].self, from: data)
+        var open: [APIItem] = []
+        // `all`: what a backlog is made of, up to 1000 (else its 31st item
+        // came onto the page as a newer one closed, and ran as new).
+        for page in 1...(all ? 10 : 1) {
+            var comps = URLComponents(string: "https://api.github.com/repos/\(repo)/\(path)")!
+            comps.queryItems = query + (all ? [URLQueryItem(name: "per_page", value: "100"),
+                                               URLQueryItem(name: "page", value: String(page))] : [])
+            let got = try decoder.decode([APIItem].self, from: try await get(comps.url!, token: token))
+            open += got
+            if got.count < 100 { break }
+        }
+        return open
             .filter { kind != .githubIssue || $0.pull_request == nil }
             .map {
                 TriggerItem(number: $0.number, title: $0.title, url: $0.html_url,
@@ -1474,7 +1556,7 @@ enum LinearPoller {
         assignment: ScheduledAutomation.AssignmentFilter, team: String,
         token: String,
         filters: ScheduledAutomation.TriggerFilters
-            = ScheduledAutomation.TriggerFilters()) async throws -> [TriggerItem] {
+            = ScheduledAutomation.TriggerFilters(), all: Bool = false) async throws -> [TriggerItem] {
         var filter: [String: Any] = [:]
         switch assignment {
         case .unassigned:   filter["assignee"] = ["null": true]
@@ -1501,7 +1583,7 @@ enum LinearPoller {
         }
         let query = """
         query($filter: IssueFilter) {
-          issues(first: 30, filter: $filter) {
+          issues(first: \(all ? 250 : 30), filter: $filter) {
             nodes { number identifier title url description branchName createdAt \
         creator { displayName } }
           }
@@ -1781,6 +1863,21 @@ final class ScheduledAutomationEngine {
         }
     }
 
+    /// Whether `a`, as a poll found it, is still on and watching the same.
+    private func watchesStill(_ a: ScheduledAutomation) -> Bool {
+        guard let now = store.automation(a.id) else { return false }
+        return now.enabled == a.enabled && now.pollsSameSource(as: a)
+    }
+
+    /// Record a run that couldn't be launched. Its event is owed another try,
+    /// and a commit watch walks back to it.
+    private func recordMiss(_ run: AutomationRunRecord) {
+        var run = run
+        if run.itemKey != nil { run.retries = true }
+        store.record(run)
+        if run.itemKey != nil { rewindTip(run.automationID) }
+    }
+
     /// One poll of the automation's event source. Any failure (bad scope, no
     /// token, network, auth) just advances lastPolledAt — the next interval
     /// retries; run records are reserved for actual fires and skips.
@@ -1797,11 +1894,16 @@ final class ScheduledAutomationEngine {
             // keeping it would poll every tick, backoff gone (Finding
             // CWE-670, "Event automations poll every tick once an early poll
             // has been requested").
-            if let current = store.pollState(for: a.id) {
-                if current.tipSHA != previous?.tipSHA { next.tipSHA = current.tipSHA }
+            // Pointed elsewhere, switched off or deleted while it ran: what
+            // it learned is of the old source, whose mark would skip the new
+            // one's baseline and fire its whole backlog.
+            if watchesStill(a) {
+                if let current = store.pollState(for: a.id), current.tipSHA != previous?.tipSHA {
+                    next.tipSHA = current.tipSHA
+                }
+                if repollRequested.contains(a.id) { next.lastPolledAt = nil }
+                store.setPollState(next, for: a.id)
             }
-            if repollRequested.contains(a.id) { next.lastPolledAt = nil }
-            store.setPollState(next, for: a.id)
         }
 
         // A Bromure Sidecar Mac: no credentials to poll with (its stand-in
@@ -1817,6 +1919,8 @@ final class ScheduledAutomationEngine {
             return
         }
 
+        /// This poll only notes what is open already (`ignoreBacklog`).
+        let baseline = previous?.highWater == nil && a.ignoreBacklog
         let items: [TriggerItem]
         var landed: [GitHubPRPoller.LandedCommit] = []
         var reviewedBefore: (GitHubPRPoller.LandedCommit) -> Bool = { _ in false }
@@ -1868,7 +1972,7 @@ final class ScheduledAutomationEngine {
                     items = try await GitHubPRPoller.fetchOpenItems(
                         kind: a.trigger, repo: a.githubRepo, token: token,
                         assignment: a.trigger == .githubIssue ? a.assignmentFilter : nil,
-                        baseBranch: a.filters.baseBranch)
+                        baseBranch: a.filters.baseBranch, all: baseline)
                 }
             case .linearIssue:
                 guard !profile.linearToken.isEmpty else {
@@ -1880,7 +1984,7 @@ final class ScheduledAutomationEngine {
                 scope = a.linearTeam.isEmpty ? "Linear" : "Linear/\(a.linearTeam)"
                 items = try await LinearPoller.fetchIssues(
                     assignment: a.assignmentFilter, team: a.linearTeam,
-                    token: profile.linearToken, filters: a.filters)
+                    token: profile.linearToken, filters: a.filters, all: baseline)
             case .schedule, .afterAutomation:
                 return
             }
@@ -1890,6 +1994,7 @@ final class ScheduledAutomationEngine {
             return
         }
 
+        guard watchesStill(a) else { return }
         next.lastError = nil
         next.lastOpenCount = items.count
         let label = GitHubPRPoller.contextLabel(for: a.trigger)
@@ -1904,6 +2009,7 @@ final class ScheduledAutomationEngine {
         // first run is still working.
         let processed = store.handledItemKeys(for: a.id)
             .union(launchesUnderWay(a.id))
+        let waiting = store.waitingItemKeys(for: a.id, now: now)
         let waivers = store.screenWaivers(for: a.id)
 
         let firstPoll = previous?.highWater == nil
@@ -1916,7 +2022,11 @@ final class ScheduledAutomationEngine {
             // The commit trigger's baseline is its tip, set below: the
             // commits already there need no record (they listed as a run of
             // skipped commits — noise beside the reviews).
-            for item in items where a.trigger != .githubCommit {
+            // (The rest of a long one is only noted: a run each would push
+            // every automation's history out.)
+            let seeds = a.trigger == .githubCommit ? [] : items
+            store.markHandled(seeds.dropFirst(30).map { GitHubPRPoller.eventKey($0, kind: a.trigger) }, for: a.id)
+            for item in seeds.prefix(30) {
                 store.record(AutomationRunRecord(
                     automationID: a.id, firedAt: now, outcome: .skipped,
                     detail: "\(label) \(item.displayKey): \(item.title) \(AutomationRunRecord.backlogMarker)",
@@ -1954,6 +2064,7 @@ final class ScheduledAutomationEngine {
         where a.filters.matches(item, kind: a.trigger) {
             let key = GitHubPRPoller.eventKey(item, kind: a.trigger)
             if processed.contains(key) { continue }   // already dispatched/blocked
+            if waiting.contains(key) { continue }     // didn't launch: again later
             guard slots > 0 else {
                 BACDebug.log("automation", "“\(a.name)”: \(a.maxParallelRuns) run(s) at a time — the rest wait for one to finish")
                 break
@@ -2012,6 +2123,9 @@ final class ScheduledAutomationEngine {
                 store.record(blocked)
                 continue
             }
+            // Edited, switched off or deleted while its comments were read
+            // and screened: the next poll goes by what it is now.
+            guard watchesStill(a), store.automation(a.id)?.prompt == a.prompt else { break }
             BACDebug.log("automation", "“\(a.name)”: firing for \(label) \(enriched.displayKey)")
             slots -= 1
             noteCommitBase()
@@ -2038,7 +2152,7 @@ final class ScheduledAutomationEngine {
         for r in runs {
             guard let k = r.itemKey else { continue }
             if r.outcome == .launched, r.completedAt == nil { keep.insert(k) }
-            if r.refusedByGuest == true, !handled.contains(k) { keep.insert(k) }
+            if r.refusedByGuest == true || r.retries == true, !handled.contains(k) { keep.insert(k) }
             if r.canRunAnyway || (r.runAnywayAt != nil && !handled.contains(k)) { keep.insert(k) }
         }
         return bases.filter { keep.contains($0.key) }
@@ -2277,7 +2391,7 @@ final class ScheduledAutomationEngine {
         // otherwise the fire is recorded as skipped — visible, not silent.
         guard a.startWorkspaceIfNeeded else {
             BACDebug.log("automation", "skipping “\(a.name)” — workspace not running, auto-start off")
-            store.record(AutomationRunRecord(
+            recordMiss(AutomationRunRecord(
                 automationID: a.id, firedAt: now, outcome: .skipped,
                 detail: NSLocalizedString(
                     "The workspace isn't running and this automation doesn't start it",
@@ -2322,7 +2436,7 @@ final class ScheduledAutomationEngine {
             guard let self else { return }
             self.pendingBoots.remove(a.profileID)
             BACDebug.log("automation", "“\(a.name)”: \(why)")
-            self.store.record(AutomationRunRecord(
+            self.recordMiss(AutomationRunRecord(
                 automationID: a.id, firedAt: now, outcome: .failed, detail: why,
                 itemKey: itemKey))
         }
@@ -2346,7 +2460,7 @@ final class ScheduledAutomationEngine {
             // Queued on the Mac when it answered: the launch grace counts
             // from there, not from the fire tick before a slow /run.
             if r.outcome == .launched { run.queuedAt = Date() }
-            store.record(run)
+            if r.outcome == .launched { store.record(run) } else { recordMiss(run) }
         }
         let slug = Self.machineSlug(Self.branchSlug(for: a.name, at: now), suffix: slugSuffix)
         let body: [String: Any]
@@ -2491,7 +2605,7 @@ final class ScheduledAutomationEngine {
             }
             @MainActor func failed(_ why: String) {
                 BACDebug.log("automation", "“\(a.name)”: \(why)")
-                self.store.record(AutomationRunRecord(
+                self.recordMiss(AutomationRunRecord(
                     automationID: a.id, firedAt: now, outcome: .failed, detail: why,
                     itemKey: itemKey))
             }
@@ -2501,7 +2615,7 @@ final class ScheduledAutomationEngine {
             case .unreachable: break
             }
             guard a.startWorkspaceIfNeeded else {
-                self.store.record(AutomationRunRecord(
+                self.recordMiss(AutomationRunRecord(
                     automationID: a.id, firedAt: now, outcome: .skipped,
                     detail: NSLocalizedString(
                         "The workspace isn't running and this automation doesn't start it",
@@ -2546,7 +2660,7 @@ final class ScheduledAutomationEngine {
             // CoW copy, so the clone is as fresh as a live source allows.
             guard let clone = await delegate.cloneWorkspaceForAutomation(
                 a.profileID, runSlug: slug) else {
-                self.store.record(AutomationRunRecord(
+                self.recordMiss(AutomationRunRecord(
                     automationID: a.id, firedAt: now, outcome: .failed,
                     detail: NSLocalizedString("Couldn't clone the workspace",
                                               comment: "failed automation run"),
@@ -2575,7 +2689,7 @@ final class ScheduledAutomationEngine {
                 }
             }
             BACDebug.log("automation", "“\(a.name)”: \(why)")
-            self.store.record(AutomationRunRecord(
+            self.recordMiss(AutomationRunRecord(
                 automationID: a.id, firedAt: now, outcome: .failed, detail: why,
                 itemKey: itemKey))
             self.delegate?.destroyAutomationClone(clone.id)
@@ -2687,12 +2801,18 @@ final class ScheduledAutomationEngine {
     /// anyway) commit not yet fired again — its poll tip had moved
     /// past it, so it would never be listed. Then a poll soon.
     func requeueRefused(_ automationID: UUID) {
+        guard store.automation(automationID) != nil else { return }
+        rewindTip(automationID)
+        repollSoon(automationID)
+    }
+
+    private func rewindTip(_ automationID: UUID) {
         guard let a = store.automation(automationID) else { return }
         if a.trigger == .githubCommit, var state = store.pollState(for: automationID),
            let bases = state.commitBases {
             let handled = store.handledItemKeys(for: automationID)
             let oldest = store.runs(for: automationID)
-                .filter { $0.refusedByGuest == true || $0.runAnywayAt != nil }
+                .filter { $0.refusedByGuest == true || $0.runAnywayAt != nil || $0.retries == true }
                 .compactMap { r in r.itemKey.flatMap { k in handled.contains(k) ? nil : bases[k].map { (r.firedAt, $0) } } }
                 .min { $0.0 < $1.0 }
             if let base = oldest?.1, state.tipSHA != base {
@@ -2700,7 +2820,6 @@ final class ScheduledAutomationEngine {
                 store.setPollState(state, for: automationID)
             }
         }
-        repollSoon(automationID)
     }
 
     /// Held refusals: dropped once the run's tab is listed (or the run is
