@@ -1348,8 +1348,13 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         // past the per-request policy) goes on as plain HTTP/1.1, its Upgrade,
         // Connection and HTTP2-Settings dropped as hop-by-hop. The WebSocket
         // steps below read frames: an SPDY stream is an opaque pipe.
+        // And only a real handshake (macOS 4c6a40474): no body, a WebSocket
+        // key on a GET (SPDY's GET or POST), not a call that issues a
+        // credential; anything else is the plain request it is, judged and
+        // its reply read like any other.
         var webSocket = false
-        if upgrade, ResponseRelay.pumpedUpgrade(headerBlock: head) {
+        if upgrade, !spooled, ResponseRelay.pumpedUpgrade(headerBlock: head),
+           ProxyPolicy.isUpgradeHandshake(req, host: host) {
             webSocket = ResponseRelay.upgradeToken(head) == "websocket"
         } else if upgrade || SubscriptionAuthRewrite.headerValue("http2-settings", inHeaderSection: head) != nil {
             req = HTTPRequestFraming.replacingHeaders(req, drop: ["upgrade", "http2-settings", "connection"], add: nil)
@@ -2449,8 +2454,8 @@ final class ResponseRelay: ChannelInboundHandler {
     /// line (which an upstream joins to the header above) would still offer
     /// h2c: none of them is pumped.
     // @port HTTPMitmConnection.static pumpedUpgrade(headerBlock: String) h=031a5782274474c1 @a6507010
-    // partial: the request half: the rule alone (the Connection header doesn't decide it)
-    // @port HTTPMitmConnection.isWebSocketUpgrade(rawRequest: Data) h=b7521939c43dc0ee @003f61e7
+    // partial: the request half: the rule alone (the Connection header doesn't decide it); ProxyPolicy.isUpgradeHandshake is checked beside it, in rewrite
+    // @port HTTPMitmConnection.isWebSocketUpgrade(rawRequest: Data, host: String) h=e86d9342c0894f71 @7bba07fcc
     static func pumpedUpgrade(headerBlock: String) -> Bool {
         var protocols: [String]?
         for (i, line) in headerBlock.split(separator: "\r\n", omittingEmptySubsequences: false).enumerated() where i > 0 {
