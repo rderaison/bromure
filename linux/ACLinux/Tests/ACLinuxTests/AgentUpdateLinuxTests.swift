@@ -119,6 +119,36 @@ extension DaemonGlobalSuites {
             await done()
         }
 
+        /// The pending restarts wait on this: before b6f315111 it asked
+        /// workspaceUp, which a server doesn't answer, so every agent stayed
+        /// unreachable and "Restarts when idle" never cleared.
+        @Test("an agent at rest in a running workspace is ready; busy, it's working; down or stopping, unreachable")
+        func readinessOnAServer() async throws {
+            let (d, done) = try await Self.rig()
+            let host = try #require(LinuxSessionHost.shared), updater = try #require(host.agentUpdater)
+            let stores = try #require(SessionStores.shared)
+            let ws = UUID()
+            let s = AgentSession(profileID: ws, tool: .codex, title: "t", cwd: "~", windowIndex: 1)
+            stores.sessions.upsert(s)
+            let outbox = host.stateDir + "/vms/" + ws.uuidString.lowercased() + "/outbox"
+            try FileManager.default.createDirectory(atPath: outbox, withIntermediateDirectories: true)
+            try "0\t0\tbash\n1\t1\tcodex\n".write(toFile: outbox + "/tabs.txt", atomically: true, encoding: .utf8)
+
+            #expect(updater.readiness(s.id) == .unreachable, "the workspace isn't running")
+            LinuxSessionHost.running.withLockedValue { _ = $0.insert(ws) }
+            defer { LinuxSessionHost.running.withLockedValue { _ = $0.remove(ws) } }
+            host.agentStatus[ws] = [1: .done]
+            #expect(updater.readiness(s.id) == .ready, "its tab is idle")
+            host.agentStatus[ws] = [1: .working]
+            #expect(updater.readiness(s.id) == .working, "its tab is busy")
+            host.agentStatus[ws] = [1: .done]
+            LinuxSessionHost.stoppingNow.withLockedValue { _ = $0.insert(ws) }
+            #expect(updater.readiness(s.id) == .unreachable, "the workspace is stopping")
+            LinuxSessionHost.stoppingNow.withLockedValue { _ = $0.remove(ws) }
+            #expect(updater.readiness(s.id) == .ready)
+            await done()
+        }
+
         @Test("without the session engine's updater: 503")
         func noUpdater() async throws {
             let (d, done) = try await Self.rig()
