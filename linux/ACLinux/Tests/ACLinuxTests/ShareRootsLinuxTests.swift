@@ -209,6 +209,13 @@ struct ShareRootsLinuxTests {
             #expect(Daemon.readOnlyHere([ro, ro + "/not-there/x", base + "/srv"]) == [ro, ro + "/not-there/x"])
             let notes = Daemon.shareNotices(["name": "t", "folderPaths": [base + "/srv", ro]])
             #expect(notes.count == 1 && notes[0].contains("“\(ro)” is read-only on this server"), "\(notes)")
+            // One the workspace shares read-only anyway (marked, as the save
+            // answer's readOnlyFolderPaths names it): no notice; unmarked: one.
+            let sub = ro + "/not-there"
+            #expect(Daemon.shareNotices(["name": "t", "folderPaths": [ro, sub], "readOnlyFolderPaths": [ro]])
+                == ["“\(sub)” is read-only on this server: the workspace can read it but not write to it."])
+            #expect(Daemon.shareNotices(["name": "t", "folderPaths": [ro], "readOnlyFolderPaths": [ro + "/"]]).isEmpty)
+            #expect(Daemon.shareNotices(["name": "t", "folderPaths": [ro], "readOnlyFolderPaths": [String]()]).count == 1)
         }
     }
 }
